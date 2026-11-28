@@ -81,6 +81,20 @@ export interface AttemptView {
   trashed: boolean;
   /** It has a branch Keep can act on (its git facts are on the card). */
   keepable: boolean;
+  /** Next leaps 23-a (the council): one of the user's coding tools (its id,
+   *  "" = Jarvis on a model) and its Build › Code session ("Open"). */
+  tool: string;
+  session: string;
+  /** The council's ONE check of this attempt's copy, run by Iron Jarvis. */
+  proof: AttemptProof | null;
+}
+
+/** Next leaps 23-a: the same check, run by Iron Jarvis in every copy. */
+export interface AttemptProof {
+  tests: "passed" | "failed" | "none" | "off" | "not_run" | "ask";
+  ran: number | null;
+  passed: number | null;
+  command: string;
 }
 
 /** The card the reply line keeps. */
@@ -104,6 +118,9 @@ export interface AttemptsCard {
   fromSession: string;
   /** Review: Discard all was pressed (when). */
   discardedAt: string;
+  /** Next leaps 23-a: a council's card, and the ONE check it ran. */
+  council: boolean;
+  check: string;
 }
 
 const rec = (v: unknown): Record<string, unknown> | null =>
@@ -164,7 +181,18 @@ function blank(id: string): AttemptView {
     kept: false,
     trashed: false,
     keepable: false,
+    tool: "",
+    session: "",
+    proof: null,
   };
+}
+
+const PROOF_TESTS: ReadonlySet<string> = new Set(["passed", "failed", "none", "off", "not_run", "ask"]);
+
+function decodeProof(raw: unknown): AttemptProof | null {
+  const r = rec(raw);
+  if (!r || typeof r.tests !== "string" || !PROOF_TESTS.has(r.tests)) return null;
+  return { tests: r.tests as AttemptProof["tests"], ran: int(r.ran), passed: int(r.passed), command: str(r.command, 500) };
 }
 
 /** Fold one row's data (a live frame, or a saved item) into ``base``. */
@@ -204,6 +232,9 @@ function fold(base: AttemptView, r: Record<string, unknown>): AttemptView {
   if (r.trashed === true) a.trashed = true;
   const git = rec(r.git);
   if (git && typeof git.worktree === "string" && typeof git.branch === "string") a.keepable = true;
+  if (r.kind === "tool") take("tool", r.tool, 40);
+  take("session", r.session, 80);
+  if ("proof" in r) a.proof = decodeProof(r.proof);
   return a;
 }
 
@@ -249,6 +280,8 @@ export function decodeAttemptsCard(raw: unknown): AttemptsCard | null {
     landed: r.landed === true,
     fromSession: str(r.from_session, 80),
     discardedAt: str(r.discarded_at, 40),
+    council: r.council === true,
+    check: str(r.check, 500),
   };
 }
 
@@ -286,6 +319,23 @@ export function endWords(a: AttemptView): string {
       return a.error ? `${statusWords("failed").word}: ${a.error}` : statusWords("failed").word;
     default:
       return statusWords("cancelled").word;
+  }
+}
+
+/** Next leaps 23-a: the council's same check, in words ("Same check passed
+ *  (14 of 14)"); null when the attempt has none (not a council's). */
+export function proofWords(p: AttemptProof | null): string | null {
+  if (!p) return null;
+  const count = p.ran !== null && p.passed !== null && p.ran > 0 ? ` (${p.passed} of ${p.ran})` : "";
+  switch (p.tests) {
+    case "passed":
+      return `Same check passed${count}`;
+    case "failed":
+      return `Same check failed${count}`;
+    case "none":
+      return "Same check found no tests";
+    default:
+      return "Not checked";
   }
 }
 
@@ -447,11 +497,14 @@ export async function discardAttempts(threadId: string, turnId: string): Promise
 
 // ----------------------------------------------------------------- Try on…
 
-/** A model the "Try on…" control picked (a model-menu row). */
+/** A model the "Council…" control picked (a model-menu row) — or, next
+ *  leaps 23-a, one of the user's coding tools (`tool`: its id; provider and
+ *  model are then ""). */
 export interface TryOnPick {
   provider: string;
   model: string;
   label: string;
+  tool?: string;
 }
 
 /** A model-menu row as the control reads it. */
@@ -472,8 +525,11 @@ export function tryOnChoices(rows: readonly TryOnRow[], localOnly: boolean): Try
   );
 }
 
-export function sameRow(a: { provider: string; model: string }, b: { provider: string; model: string }): boolean {
-  return a.provider === b.provider && a.model === b.model;
+export function sameRow(
+  a: { provider: string; model: string; tool?: string },
+  b: { provider: string; model: string; tool?: string },
+): boolean {
+  return (a.tool ?? "") === (b.tool ?? "") && a.provider === b.provider && a.model === b.model;
 }
 
 /** Tick or untick one row; at most MAX_ATTEMPTS stay ticked. */
@@ -483,9 +539,10 @@ export function togglePick(picks: readonly TryOnPick[], row: TryOnPick): TryOnPi
   return [...picks, row];
 }
 
-/** The body field the turn route reads. */
+/** The body field the turn route reads (models only: a council with a
+ *  coding tool starts from its start card, lib/council). */
 export function tryOnBody(picks: readonly TryOnPick[]): { provider: string; model: string }[] {
-  return picks.map((p) => ({ provider: p.provider, model: p.model }));
+  return picks.filter((p) => !p.tool).map((p) => ({ provider: p.provider, model: p.model }));
 }
 
 /** The control's list, FIXED to the window above its chip (a portal: the
@@ -504,8 +561,9 @@ export function tryOnMenuPosition(
   return { left: Math.round(left), bottom: Math.round(bottom), width: Math.round(width), maxHeight: Math.round(maxHeight) };
 }
 
-/** The chip's words once models are picked. */
+/** The chip's words once models are picked. Next leaps 23-a (D-23.1): the
+ *  feature is the council ("Council…"; "Try on" still finds it in search). */
 export function tryOnChipWords(picks: readonly TryOnPick[]): string {
-  if (!picks.length) return "Try on…";
-  return picks.length === 1 ? `Try on ${picks[0].label}` : `Try on ${picks.length} models`;
+  if (!picks.length) return "Council…";
+  return picks.length === 1 ? `Council: ${picks[0].label}` : `Council of ${picks.length}`;
 }

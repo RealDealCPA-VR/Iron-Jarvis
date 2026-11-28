@@ -277,7 +277,7 @@ describe("a message queued while a reply works keeps its Try on picks", () => {
       ]);
     });
     // The picks went with that message; the chip asks again.
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on…");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council…");
     // The reply ends: the waiting message goes — WITH its picks.
     api.gets["/build/sessions/s1"] = view({
       messages: [

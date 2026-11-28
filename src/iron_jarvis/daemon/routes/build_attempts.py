@@ -15,6 +15,16 @@
 * ``POST /build/sessions/{id}/attempts/keep {turn_id, attempt}`` — KEEP one:
   a person's press, off the loop under the session's git lock, refused while
   the session runs (the attempts are part of its running turn).
+* Next leaps 23-a (THE COUNCIL, ``harness/council``):
+  ``POST /build/sessions/{id}/council/plan {task, seats}`` reads only and
+  answers the START CARD (each seat's place, cost and usage window, the one
+  check, "About three times the usage of one reply") or one refusal in
+  words; ``POST /build/sessions/{id}/council/start {plan_id, turn_id}``
+  starts ONLY what that card showed (the plan id proves it was seen; a seat
+  whose cost, account or check changed since is refused) as an attempts
+  turn whose tool seats are Build › Code sessions in their own copies.
+  Keep and Discard all archive a council's tool sessions before their copies
+  go to the trash.
 """
 
 from __future__ import annotations
@@ -50,6 +60,22 @@ class KeepBody(BaseModel):
 
 class DiscardBody(BaseModel):
     turn_id: str = Field(min_length=1, max_length=80)
+
+
+class CouncilPlanBody(BaseModel):
+    """Next leaps 23-a: the start card's request — the task (the words in
+    the box; "" = the session's last question) and up to three seats:
+    ``{"tool": "claude-code"}``, ``{"provider", "model"}`` or ``{"name"}``."""
+
+    task: str = Field(default="", max_length=20_000)
+    seats: list[dict[str, str]] = Field(default_factory=list, max_length=10)
+
+
+class CouncilStartBody(BaseModel):
+    plan_id: str = Field(min_length=1, max_length=80)
+    turn_id: str = Field(default="", max_length=80)
+    device_id: str = Field(default="", max_length=200)
+    ids: bool = False
 
 
 def menu_rows(d: Any) -> list[dict[str, Any]]:
@@ -95,7 +121,7 @@ def _undo(made: list[dict[str, str]], sha: str) -> None:
 
 
 async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any, *,
-                      started_by: str = "person") -> Any:
+                      started_by: str = "person", council: Any = None) -> Any:
     """Start the attempts turn and return its ``TurnLog`` — or None when the
     message asks for no attempts. Raises ``routes/build.SessionBusy`` (a
     turn runs), ``HTTPException`` in words (every refusal, before anything
@@ -104,7 +130,13 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
     v1.398.0 (night shift N1): ``started_by`` — ``"night"`` when a night task
     asks to try its work on several models: refused while Emergency stop is
     on, run under the night posture and the night wait (``harness/night``,
-    the attempts' tasks copy it), and listed so Emergency stop stops it."""
+    the attempts' tasks copy it), and listed so Emergency stop stops it.
+
+    Next leaps 23-a: ``council`` — a start card's plan
+    (``harness/council.Prepared``, checked against a fresh reading by the
+    caller): its seats are the attempts (a tool seat is a Build › Code
+    session in its own copy), and every attempt is judged by its ONE check.
+    By day only (a night council is 23-e)."""
     from ...agents import model_team as MT
     from ...harness import night as _night
 
@@ -133,7 +165,7 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
     )
     from .chat import _turn_logs
 
-    req = request_of(body, text)
+    req = request_of(body, text) if council is None else A.Request(task=council.task)
     if req is None:
         return None
     platform = d.platform
@@ -183,7 +215,8 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
         menu = A.Menu(rows=rows, members=members, session_provider=session_pair[0],
                       session_model=session_pair[1])
         try:
-            targets = await asyncio.to_thread(A.resolve, platform, req, menu, local_only=local_only)
+            targets = (list(council.targets) if council is not None else
+                       await asyncio.to_thread(A.resolve, platform, req, menu, local_only=local_only))
         except A.AttemptsRefused as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc)) from None
         if targets is None:
@@ -217,6 +250,13 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
         refused: dict[int, str] = {}
         try:
             for n, t in enumerate(targets):
+                if t.kind == "tool":
+                    # Next leaps 23-a: a tool seat's rules were read for the
+                    # start card a moment ago (``council.prepare``, the
+                    # caller compared them): it runs on its tool's own
+                    # account, never an Iron Jarvis pin.
+                    pins.append(None)
+                    continue
                 try:
                     pins.append(await asyncio.to_thread(
                         A.check_target, platform, t, local_only=local_only, session_pair=session_pair,
@@ -266,6 +306,15 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
                 ))
                 continue
             got = next(made_iter)
+            if target.kind == "tool":
+                facts = {k: v for k, v in got.items() if k != "folder"}
+                seat = council.seats[n - 1] if council is not None else None
+                attempts.append(A.Attempt(
+                    id=aid, target=target, pin=None, git=facts, folder=got.get("folder") or facts["worktree"],
+                    sid=A.attempt_sid(thread_id, aid), turn_id=f"{turn_id}.{aid}",
+                    cost=(seat.cost if seat is not None and seat.cost in ("free", "plan", "pay") else ""),
+                ))
+                continue
             provider = str(getattr(pin, "ij_provider", "") or "") if pin is not None else ""
             if provider and provider != target.provider:
                 # The account's vendor CLI serves it (a keyless API name).
@@ -296,6 +345,20 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
             max_running=_night.max_at_once(platform.config) if night else None,
             level_watch=level_watch,
         )
+        if council is not None:
+            # Next leaps 23-a: the council's own facts — its ONE check, the
+            # written hand-off for its tool seats, each tool seat's mode and
+            # account as the start card showed them.
+            from ...harness import council as _C
+
+            handoff = ""
+            if any(t.kind == "tool" for t in targets):
+                handoff = await asyncio.to_thread(_C.handoff_text, row,
+                                                  event_bus=getattr(platform, "event_bus", None))
+            plan.council = _C.Run(
+                check=dict(council.check), handoff=handoff,
+                seats={a.id: council.seats[i] for i, a in enumerate(attempts)},
+            )
         question: dict[str, Any] = {"role": "user", "content": text or task, "turnId": turn_id}
         from ...providers import egress as _egress
 
@@ -353,9 +416,78 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
             await asyncio.to_thread(_undo, made, start.sha)
 
 
+def _archiver(d: Any) -> Any:
+    """Next leaps 23-a: Keep and Discard all archive a council's tool
+    sessions (``council.archiver``) — on this loop, from the git thread."""
+    from ...harness import council as _C
+
+    return _C.archiver(d.platform, asyncio.get_running_loop())
+
+
 def register(app: FastAPI, d: Any) -> None:
     from .build import _COMPACTING, _STARTING, COMPACTING_SENTENCE, _running_turn
     from .build_git import _GIT_ACTING, GIT_BUSY, GIT_RUNNING, _locked
+
+    @app.post("/build/sessions/{thread_id}/council/plan")
+    async def council_plan(thread_id: str, body: CouncilPlanBody) -> Any:
+        """Next leaps 23-a: THE START CARD — reads only, starts nothing. Each
+        seat's place and cost, its account's usage window as last read, the
+        one check, and "About three times the usage of one reply"; or ONE
+        refusal in words (a tool not installed or not signed in, a cloud
+        tool under Local only, a pay-per-use seat past its limit, …)."""
+        from ...harness import council as _C
+
+        try:
+            prep = await _C.prepare(d, thread_id, body.task, list(body.seats or []))
+        except _C.CouncilRefused as exc:
+            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+        _C.keep_plan(prep)
+        return prep.card()
+
+    @app.post("/build/sessions/{thread_id}/council/start")
+    async def council_start(thread_id: str, body: CouncilStartBody) -> Any:
+        """Next leaps 23-a: START what the start card showed (SSE: the same
+        frames as the session's turn route). The plan id proves the card was
+        seen; the seats are read again and a change since (a seat that would
+        be pay per use now, another account, another check) is refused in
+        words — nothing starts that the card did not show."""
+        import secrets
+
+        from ...harness import council as _C
+        from .build import RUNNING_SENTENCE, SessionBusy, _TURN_ID_RX
+        from .chat import _follow_response, _turn_logs
+
+        turn_id = (body.turn_id or "").strip()
+        if turn_id and not _TURN_ID_RX.match(turn_id):
+            raise HTTPException(status_code=400, detail="turn_id may hold letters, digits, '-', '_' and '.' only")
+        if turn_id:
+            existing = _turn_logs(d).get(turn_id)
+            if existing is not None:
+                if existing.thread_id != thread_id:
+                    raise HTTPException(status_code=409, detail="That turn belongs to another conversation.")
+                return _follow_response(existing.follow(with_ids=body.ids))
+        else:
+            turn_id = "bt_" + secrets.token_hex(8)
+        try:
+            shown = _C.take_plan(body.plan_id, thread_id)
+            now = await _C.prepare(d, thread_id, shown.task, shown.seats_in)
+        except _C.CouncilRefused as exc:
+            return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+        what = _C.changed(shown, now)
+        if what:
+            return JSONResponse(status_code=409, content={"detail": _C.PLAN_CHANGED.format(what=what)})
+        start_body = SimpleNamespace(device_id=body.device_id or "")
+        try:
+            lg = await maybe_start(d, thread_id, shown.task, turn_id, start_body, council=now)
+        except SessionBusy:
+            _C.put_back(shown)
+            return JSONResponse(
+                status_code=409,
+                content={"detail": RUNNING_SENTENCE, "turn_id": _running_turn(d, thread_id)},
+            )
+        if lg is None:  # never for a council (its request is never None)
+            raise HTTPException(status_code=500, detail="The council could not start.")
+        return _follow_response(lg.follow(with_ids=body.ids))
 
     @app.post("/build/sessions/{thread_id}/attempts/keep")
     async def keep_attempt(thread_id: str, body: KeepBody) -> Any:
@@ -377,8 +509,10 @@ def register(app: FastAPI, d: Any) -> None:
         _GIT_ACTING.add(thread_id)
         platform = d.platform
         try:
+            archive = _archiver(d)
             return await asyncio.to_thread(
-                _locked, thread_id, lambda: A.keep(platform, thread_id, body.turn_id, body.attempt),
+                _locked, thread_id,
+                lambda: A.keep(platform, thread_id, body.turn_id, body.attempt, before_trash=archive),
             )
         except A.AttemptsRefused as exc:
             return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
@@ -412,8 +546,9 @@ def register(app: FastAPI, d: Any) -> None:
         _GIT_ACTING.add(thread_id)
         platform = d.platform
         try:
+            archive = _archiver(d)
             return await asyncio.to_thread(
-                _locked, thread_id, lambda: A.discard(platform, thread_id, body.turn_id),
+                _locked, thread_id, lambda: A.discard(platform, thread_id, body.turn_id, before_trash=archive),
             )
         except A.AttemptsRefused as exc:
             return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
@@ -427,4 +562,5 @@ def register(app: FastAPI, d: Any) -> None:
             _STARTING.discard(thread_id)
 
 
-__all__ = ["DiscardBody", "KeepBody", "WORDS_ONLY", "maybe_start", "menu_rows", "register", "request_of"]
+__all__ = ["CouncilPlanBody", "CouncilStartBody", "DiscardBody", "KeepBody", "WORDS_ONLY", "maybe_start",
+           "menu_rows", "register", "request_of"]

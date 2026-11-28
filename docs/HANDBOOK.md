@@ -129,6 +129,60 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The council: one task, several coding tools (v1.607.0)
+
+In a coding session (Chat › Code), the chip in the message box now reads
+**Council…** (it was **Try on…**). Open it and you can pick up to three:
+your own **coding tools** first (Claude Code, Codex and any other tool that
+is installed and signed in), then **models** as before. Each one does your
+next message in **its own copy of the folder**, and you keep the one you
+like. Each try is an **attempt**.
+
+When a coding tool is among your picks, pressing Send shows the council's
+**start card** first, and nothing starts until you press **Start**:
+
+- what will happen, in one sentence: *The council will do this task 3
+  times: Claude Code on your plan (42% of this window used), Codex on your
+  plan (10% of this window used) and Jarvis on your local model (free).*
+- each seat on its own row: where it runs (this PC, your network, cloud) and
+  what it costs (free, your plan, pay per use, or the tool's own sign-in),
+  with the account's usage window as Iron Jarvis last read it;
+- *About three times the usage of one reply.*
+- the **same check** every attempt is judged by: the folder's test command,
+  which Iron Jarvis runs itself in each copy. If you never said yes to that
+  command in this folder, Start says yes for this council only. A folder
+  with no test command says so ("No check").
+- what the tools are given: your words, plus a summary of the session so far
+  when it already has messages (written by Iron Jarvis from its own record,
+  never by a model).
+
+**Cancel** leaves your words and picks in the box. Start runs exactly what
+the card showed: if something changed in the meantime (a tool would now be
+pay per use, another account, another check command), it stops and asks you
+to look at the card again. A tool that is not installed or not signed in, a
+cloud tool in a Local only session, or a tool that cannot ask as often as
+your session does is refused on the card in plain words. A tool never runs
+in Full access.
+
+Each coding tool works in a **Build › Code session of its own**, titled
+*Council: …*, in its attempt's copy of the folder. **Open its session** on
+its row shows it; its questions and approval cards are answered there (the
+bell lists them too) — the council never answers them for you. **Stop** stops
+every attempt, the tools included.
+
+When they finish, one card shows each attempt side by side: how it ended,
+the same check's result (*Same check passed (14 of 14)*), the files it
+changed, its time and its usage (what the tool itself reported). **Keep** on
+one brings only its work into the session; **Discard all** moves every copy
+to the trash. Either way the branches stay, and the council's tool sessions
+are archived. At phone width the attempts stack in one column. On the
+**Board**, the attempts sit under their session's card.
+
+A council of models only starts at once, as before. Ctrl K finds it by
+*council*, *try on* or *race*.
+
+---
+
 ## A team's workers leave notes, and the team lead steps in when one is stuck (v1.606.0)
 
 A coding session's team now talks in two more ways while it works. There is

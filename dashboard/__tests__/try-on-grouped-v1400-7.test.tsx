@@ -253,7 +253,7 @@ describe("the control: provider rows, a pop-out of each one's models, at most th
     expect(within(groupRow("claude-cli")).getByTestId("harness-try-on-group-picked")).toHaveTextContent("1 picked");
     // The picks sit at the top, where the pop-out cannot hide them.
     expect(screen.getByTestId("harness-try-on-picked")).toHaveTextContent("Opus 4.8 · Claude Code");
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on Opus 4.8");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council: Opus 4.8");
   });
 
   it("the mixed server's pop-out says which models stay on the network and which go to the cloud", () => {
@@ -281,7 +281,7 @@ describe("the control: provider rows, a pop-out of each one's models, at most th
     fireEvent.click(rowFor("openai", "gpt-5.5"));
     fireEvent.click(groupRow("claude-cli"));
     fireEvent.click(rowFor("claude-cli", "claude-opus-5-5"));
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent(`Try on ${MAX_ATTEMPTS} models`);
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent(`Council of ${MAX_ATTEMPTS}`);
     expect(rowFor("claude-cli", "claude-sonnet-5-5")).toBeDisabled();
     expect(rowFor("claude-cli", "claude-opus-5-5")).not.toBeDisabled();
     const last = onPicks.mock.calls.at(-1)![0] as TryOnPick[];
@@ -292,7 +292,7 @@ describe("the control: provider rows, a pop-out of each one's models, at most th
     ]);
     // A pick is taken back from the picked list.
     fireEvent.click(screen.getByRole("button", { name: "Do not try it on gpt-5.5" }));
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on 2 models");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 2");
     expect(rowFor("claude-cli", "claude-sonnet-5-5")).not.toBeDisabled();
   });
 

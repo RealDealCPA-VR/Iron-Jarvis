@@ -375,6 +375,11 @@ class Target:
     record: Any = None
     #: What the user wrote for it ("" for the control).
     said: str = ""
+    #: Next leaps 23-a (the council): "model" (Jarvis on this model, as
+    #: before) or "tool" — one of the user's coding tools in a Build › Code
+    #: session of its own (``tool`` is its ``hosted/words.LABELS`` id).
+    kind: str = "model"
+    tool: str = ""
 
 
 #: A word that names a PROVIDER (the model it means is the session's own
@@ -1335,6 +1340,12 @@ class Attempt:
     #: Fourth review CS4: Plan was switched on while it ran (the stream
     #: lane's done frame says ``plan_now``).
     plan_now: bool = False
+    #: Next leaps 23-a (the council): a tool attempt's Build › Code session
+    #: (its id, so "Open" opens it), how its reply ended there, and the ONE
+    #: check Iron Jarvis ran in its copy (``council.check_copy``).
+    session: str = ""
+    tool_status: str = ""
+    proof: "dict[str, Any] | None" = None
 
     def metered_usd(self) -> float:
         """The METERED dollars this attempt spent (a subscription's list-price
@@ -1392,6 +1403,15 @@ class Attempt:
             out["served_model"] = self.served_model
         if self.trust:
             out["trust"] = self.trust
+        if self.target.kind == "tool":
+            # Next leaps 23-a: only a council's tool attempt carries these
+            # (a model attempt's frame is as before).
+            out["kind"] = "tool"
+            out["tool"] = self.target.tool
+            if self.session:
+                out["session"] = self.session
+        if self.proof is not None:
+            out["proof"] = dict(self.proof)
         return out
 
     # -- what the attempt's own frames say ------------------------------- #
@@ -1405,6 +1425,8 @@ class Attempt:
             return False
         if not isinstance(data, dict):
             return False
+        if event in _COUNCIL_EVENTS:
+            return self._fold_council(event, data)
         if self.state == "starting" and event not in ("phase",):
             self.state = "running"
         if event == "tool_call":
@@ -1490,6 +1512,38 @@ class Attempt:
             return True
         return False
 
+    def _fold_council(self, event: str, data: dict[str, Any]) -> bool:
+        """Next leaps 23-a: a council lane's own side frames — a tool
+        attempt's session, its state while its tool works, how its reply
+        ended, and the ONE check of its copy (any attempt of a council)."""
+        from .council import EV_DONE, EV_PROOF, EV_SESSION, EV_STATE, slim_proof
+
+        if event == EV_PROOF:
+            self.proof = slim_proof(data)
+            return True
+        if event == EV_SESSION:
+            self.session = str(data.get("session") or "")[:80]
+            self.state = "running"
+            return True
+        steps = data.get("steps")
+        if isinstance(steps, int) and not isinstance(steps, bool) and steps >= 0:
+            self.steps = max(self.steps, steps)
+        if event == EV_STATE:
+            self.state = "waiting" if data.get("state") == "waiting" else "running"
+            return True
+        if event == EV_DONE:
+            self.tool_status = str(data.get("status") or "")[:40]
+            self.reply = _short(data.get("reply"), REPLY_CHARS)
+            err = str(data.get("error") or "").strip()
+            if err:
+                self.error = _short(err, ERROR_CHARS)
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+            self._add_usage(usage)
+            if self.tool_status in ("done", "completed"):
+                self.done = True
+            return True
+        return False
+
     def _alive(self) -> bool:
         now = time.monotonic()
         if now - self.last_said >= ALIVE_EVERY_S:
@@ -1520,6 +1574,9 @@ class Attempt:
             if not self.t0:
                 # Third plan NA7: Stop reached it while it waited its turn.
                 self.words = STOPPED_BEFORE_START
+        elif self.target.kind == "tool" and not self.done and self.tool_status in _TOOL_ENDINGS:
+            # Next leaps 23-a: how the tool's own reply ended in its session.
+            self.state, self.why, self.words = _TOOL_ENDINGS[self.tool_status]
         elif self.done and self.cut:
             # Fourth review CS2 (decision D12): cut short is the model's
             # failure, never "Finished" — read BEFORE a limit, the night's
@@ -1559,6 +1616,17 @@ class Attempt:
         else:
             self.state, self.why = "failed", "failed"
             self.words = f"{WHY_WORDS['failed']}: {self.error}" if self.error else WHY_WORDS["failed"]
+
+
+#: Next leaps 23-a: the side frames of a council's lanes (``council.EV_*``).
+_COUNCIL_EVENTS = frozenset({"council_session", "council_state", "council_done", "council_proof"})
+#: How a tool attempt's reply ended in its own session, when it did not
+#: finish: (state, why, words).
+_TOOL_ENDINGS = {
+    "interrupted": ("stopped", "stopped", "Stopped in its own session"),
+    "max_turns": ("stopped", "stopped", STEP_LIMIT_WORDS),
+    "time_limit": ("stopped", "stopped", "Stopped at the session's time limit"),
+}
 
 
 def not_started(aid: str, target: Target, said: str, *, thread_id: str, turn_id: str,
@@ -1651,6 +1719,10 @@ class Plan:
     #: stricter level or Plan the user sets while they run reaches each from
     #: its next step. None = none (as before).
     level_watch: Any = None
+    #: Next leaps 23-a: a COUNCIL's own facts (``council.Run``: the one
+    #: check, the hand-off for its tool seats, each seat's mode and
+    #: account). None = attempts on several models, exactly as before.
+    council: Any = None
 
     def by_id(self, aid: str) -> "Attempt | None":
         return next((a for a in self.attempts if a.id == aid), None)
@@ -1901,6 +1973,21 @@ async def _run_one(platform: Any, personas: dict, plan: Plan, a: Attempt, queue:
 
     a.t0 = time.monotonic()
     a.wall_start = _rc.WALL()
+    council = getattr(plan, "council", None)
+    if a.target.kind == "tool":
+        # Next leaps 23-a: a coding tool in its own Build › Code session.
+        from . import council as _council
+
+        try:
+            await _council.run_tool(platform, plan, a, queue)
+            if council is not None and not a.cancelled and not stopped():
+                await _council.check_copy(platform, plan, a, queue)
+        except asyncio.CancelledError:
+            a.cancelled = True
+            raise
+        finally:
+            queue.put_nowait(("end", a.id, "", ""))
+        return
     try:
         try:
             gen = await stream_chat_turn(
@@ -1924,6 +2011,12 @@ async def _run_one(platform: Any, personas: dict, plan: Plan, a: Attempt, queue:
             async for chunk in frames:
                 for event, data in parse_chunk(chunk):
                     queue.put_nowait(("frame", a.id, event, data))
+        if council is not None and not stopped():
+            # Next leaps 23-a: the council judges every attempt by the same
+            # check, in its own copy (a model seat's finish check is its own).
+            from . import council as _council
+
+            await _council.check_copy(platform, plan, a, queue)
     except asyncio.CancelledError:
         a.cancelled = True
         raise
@@ -1964,11 +2057,22 @@ def summary_words(card: dict[str, Any]) -> str:
     """The reply line's words for the card (the next turn's model reads them
     in its history; the screen shows the card above them)."""
     items = card.get("items") or []
-    lines = [f"Tried this on {len(items)} model{'s' if len(items) != 1 else ''}, each on its own branch:"]
+    council = card.get("council") is True
+    if council:
+        # Next leaps 23-a: the council's card (tools and models).
+        n = len(items)
+        lines = [f"The council did this task {n} time{'s' if n != 1 else ''}, each attempt in its own copy "
+                 "of the folder:"]
+    else:
+        lines = [f"Tried this on {len(items)} model{'s' if len(items) != 1 else ''}, each on its own branch:"]
     for it in items:
         bits = [str(it.get("words") or WHY_WORDS.get(str(it.get("why") or ""), "Ended"))]
         tests = str(it.get("tests") or "")
-        if tests in ("passed", "failed"):
+        if council and isinstance(it.get("proof"), dict):
+            from .council import proof_words
+
+            bits.append(proof_words(it["proof"]))
+        elif tests in ("passed", "failed"):
             bits.append(f"tests {tests}")
         files = it.get("files") or []
         if files:
@@ -2006,6 +2110,12 @@ def card_head(plan: Plan) -> dict[str, Any]:
     if left:
         # Third plan G13: what the night commit's screen kept out of them.
         out["left_out"] = left
+    council = getattr(plan, "council", None)
+    if council is not None:
+        # Next leaps 23-a: a council's card, and the ONE check it ran.
+        out["council"] = True
+        if council.command:
+            out["check"] = _short(council.command, 500)
     return out
 
 
@@ -2205,6 +2315,8 @@ _ITEM_STRINGS = {
     "branch": 200, "state": 20, "why": 20, "words": 600, "tests": 20, "reply": REPLY_CHARS,
     "error": ERROR_CHARS, "account": 120, "account_name": 80, "folder": 1000,
     "served_provider": 120, "served_model": 200, "trash": 1000, "note": 400,
+    # Next leaps 23-a: a council's tool attempt.
+    "kind": 10, "tool": 40, "session": 80,
 }
 
 
@@ -2255,6 +2367,15 @@ def _saved_item(raw: Any) -> "dict[str, Any] | None":
     # leaves its calls out).
     if raw.get("trust") in ("full", "low"):
         out["trust"] = raw["trust"]
+    if out.get("kind") not in (None, "tool"):
+        out.pop("kind", None)
+    if isinstance(raw.get("proof"), dict):
+        # Next leaps 23-a: the council's ONE check of this attempt's copy.
+        from .council import slim_proof
+
+        proof = slim_proof(raw["proof"])
+        if proof is not None:
+            out["proof"] = proof
     if out.get("state") not in STATES:
         out["state"] = "stopped"
     return out
@@ -2281,9 +2402,11 @@ def saved_card(raw: Any, *, cut_off: bool = False) -> "dict[str, Any] | None":
         if isinstance(v, str) and v:
             out[key] = v[:cap]
     out["adopt"] = raw.get("adopt") is True
-    for key in ("carried", "landed"):
+    for key in ("carried", "landed", "council"):
         if raw.get(key) is True:
             out[key] = True
+    if isinstance(raw.get("check"), str) and raw["check"]:
+        out["check"] = raw["check"][:500]
     left = _saved_left_out(raw.get("left_out"))
     if left:
         out["left_out"] = left
@@ -2391,7 +2514,8 @@ def _keep_message(card: dict[str, Any], item: dict[str, Any]) -> str:
     )
 
 
-def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str) -> dict[str, Any]:
+def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
+         before_trash: Any = None) -> dict[str, Any]:
     """KEEP ONE ATTEMPT (a person's press). BLOCKING (git); the route runs it
     off the loop under the session's git lock, refused while the session runs.
 
@@ -2517,6 +2641,12 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str) -> dict[s
     # (a session that MOVED onto the kept branch works in that folder now).
     home = getattr(getattr(platform, "config", None), "home", None)
     notes: list[str] = []
+    if before_trash is not None:
+        # Next leaps 23-a: a council's tool sessions in those folders are
+        # archived first (their tool's process stops, so the folder can move).
+        with contextlib.suppress(Exception):
+            before_trash([str(it.get("session")) for it in card["items"] if it.get("session")
+                          and not (it.get("id") == attempt_id and adopt)])
     for it in card["items"]:
         if it.get("id") == attempt_id and adopt:
             continue
@@ -2680,7 +2810,7 @@ def _trash_items(home: Any, items: list[dict[str, Any]]) -> list[str]:
     return notes
 
 
-def discard(platform: Any, thread_id: str, turn_id: str) -> dict[str, Any]:
+def discard(platform: Any, thread_id: str, turn_id: str, *, before_trash: Any = None) -> dict[str, Any]:
     """DISCARD ALL (a person's press): every attempt's folder of that message
     goes to the trash; every BRANCH stays (its commits kept until the user
     deletes it). The card says so. Refused for a copied card, and when
@@ -2705,6 +2835,11 @@ def discard(platform: Any, thread_id: str, turn_id: str) -> dict[str, Any]:
     if not items:
         raise AttemptsRefused(DISCARD_KEPT if card.get("kept") else DISCARD_NONE, 409)
     home = getattr(getattr(platform, "config", None), "home", None)
+    if before_trash is not None:
+        # Next leaps 23-a: Discard all also archives a council's tool
+        # sessions (first: their tool's process stops, so the folder moves).
+        with contextlib.suppress(Exception):
+            before_trash([str(it.get("session")) for it in items if it.get("session")])
     notes = _trash_items(home, items)
     from ..core.ids import utcnow
 

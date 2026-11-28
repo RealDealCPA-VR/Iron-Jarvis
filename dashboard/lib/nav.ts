@@ -111,6 +111,11 @@ export const NAV: NavSectionDef[] = [
           "coding sessions",
           "IJ harness",
           "harness",
+          // Next leaps 23-a (D-23.1): the council lives in Chat › Code's box;
+          // "try on" (its old name) and "race" still find it.
+          "council",
+          "try on",
+          "race",
         ],
         blurb: CHAT_BLURB,
       },

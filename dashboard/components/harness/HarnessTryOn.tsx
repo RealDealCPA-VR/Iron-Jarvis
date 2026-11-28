@@ -27,6 +27,13 @@
  * same box with that reason in place of the list — never a chip that silently
  * does nothing.
  *
+ * Next leaps 23-a (THE COUNCIL, D-23.1): the chip reads "Council…" and lists
+ * the user's coding tools that are installed and signed in (Claude Code,
+ * Codex, …) ABOVE the models (`tools`, read when the list first opens:
+ * `onOpen`). A pick of a tool makes the next message start from the
+ * council's start card (lib/council); under Local only no tool is offered
+ * (each works in the cloud, or cannot be told to stay local).
+ *
  * The list is PORTALED to the page and fixed above the chip, always inside
  * the window (`tryOnMenuPosition`): the session's columns clip what overflows
  * them, and on a phone the chip sits mid-row. A provider's pop-out floats
@@ -52,14 +59,15 @@ import {
   type TryOnRow,
 } from "@/lib/buildAttempts";
 import { tryOnGroups } from "@/lib/tryOnMenu";
+import { toolPick, type CouncilTool } from "@/lib/council";
 import { TRY_ON_ALONE } from "@/lib/sessionTeam";
 import type { CatalogRow } from "@/lib/answeredModel";
 
 type Place = ReturnType<typeof tryOnMenuPosition>;
 
-/** The try-on chip's tooltip. */
+/** The council chip's tooltip (next leaps 23-a: tools and models). */
 const TRY_ON_TITLE =
-  "Try this message on up to three models at once, each on its own branch — then keep the one you want";
+  "The council: your coding tools and models each do this message in their own copy of the folder — then keep the one you want";
 
 /** v1.403.0: the tooltip while the session has a TEAM — "Try on" is not the
  *  team: each model does the whole task alone. */
@@ -78,6 +86,8 @@ export function TryOnControl({
   unavailable = "",
   fix,
   fixNote = null,
+  tools = [],
+  onOpen,
 }: {
   models: readonly (TryOnRow & CatalogRow)[];
   localOnly: boolean;
@@ -97,6 +107,10 @@ export function TryOnControl({
   fix?: { label: string; busy?: boolean; onPress: () => void };
   /** What that press said (done, or why not). */
   fixNote?: string | null;
+  /** Next leaps 23-a: the coding tools listed above the models. */
+  tools?: readonly CouncilTool[];
+  /** Next leaps 23-a: the list opened (the host reads the tools then). */
+  onOpen?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<Place | null>(null);
@@ -115,6 +129,18 @@ export function TryOnControl({
     setOpenedFor(open);
     if (open) setSub(null);
   }
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
+  useEffect(() => {
+    if (open) onOpenRef.current?.();
+  }, [open]);
+  // Next leaps 23-a: the coding tools, above the models (never under Local only).
+  const shownTools = localOnly ? [] : tools;
+  const toolPicked = (id: string) => picks.some((p) => p.tool === id);
+  const toggleTool = (t: CouncilTool) => {
+    if (toolPicked(t.id)) onChange(picks.filter((p) => p.tool !== t.id));
+    else if (picks.length < MAX_ATTEMPTS) onChange([...picks, toolPick(t)]);
+  };
 
   const measure = useCallback(() => {
     const chip = chipRef.current;
@@ -211,7 +237,7 @@ export function TryOnControl({
       ref={boxRef}
       data-testid="harness-try-on-menu"
       role="group"
-      aria-label="Models to try this on"
+      aria-label="Who does this in the council"
       onKeyDown={onMenuKey}
       style={{
         position: "fixed",
@@ -254,10 +280,42 @@ export function TryOnControl({
           ) : null}
           <p className="shrink-0 px-1 pb-1 text-[12px] leading-5 text-zinc-400">
             {/* v1.455.0 (0j.4 item 33): the user's words, never "branch". */}
-            Pick up to {MAX_ATTEMPTS} models. Each tries your next message in its own copy of the folder; you keep one.
+            Pick up to {MAX_ATTEMPTS}. Each does your next message in its own copy of the folder; you keep one.
             {localOnly ? " Local only: models on this PC or your network." : ""}
             {teamSet ? " Each one works alone, without the team." : ""}
           </p>
+          {shownTools.length ? (
+            <div data-testid="council-tools" role="group" aria-label="Coding tools" className="mb-1 shrink-0 px-1">
+              <p className="pb-0.5 text-[11px] uppercase tracking-wide text-zinc-500">Coding tools</p>
+              <ul className="grid gap-0.5">
+                {shownTools.map((t) => {
+                  const picked = toolPicked(t.id);
+                  const full = !picked && picks.length >= MAX_ATTEMPTS;
+                  return (
+                    <li key={t.id}>
+                      <label
+                        data-testid="council-tool"
+                        data-tool={t.id}
+                        title={full ? `At most ${MAX_ATTEMPTS} attempts` : undefined}
+                        className={`flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-[12px] text-zinc-200 hover:bg-white/[0.05] ${full ? "opacity-50" : ""}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={picked}
+                          disabled={full}
+                          onChange={() => toggleTool(t)}
+                          className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+                        />
+                        <span className="min-w-0 truncate">{t.label}</span>
+                        <span className="ml-auto shrink-0 text-[11px] text-zinc-500">its own session</span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="pt-1 text-[11px] uppercase tracking-wide text-zinc-500">Models</p>
+            </div>
+          ) : null}
           <TryOnModels
             groups={groups}
             picks={picks}
@@ -334,8 +392,8 @@ export function TryOnControl({
         <button
           type="button"
           data-testid="harness-try-on-clear"
-          aria-label="Do not try this on several models"
-          title="Do not try this on several models"
+          aria-label="Do not ask the council"
+          title="Do not ask the council"
           onClick={() => onChange([])}
           className="ml-0.5 inline-grid h-5 w-5 place-items-center rounded-full text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200"
         >

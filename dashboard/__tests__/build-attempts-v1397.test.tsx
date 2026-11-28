@@ -447,7 +447,7 @@ describe("the \"Try on…\" control: opt-in, for the next message, at most three
     }
     render(<Harness />);
     const chip = screen.getByTestId("harness-try-on");
-    expect(chip).toHaveTextContent("Try on…");
+    expect(chip).toHaveTextContent("Council…");
     fireEvent.click(chip);
     // v1.400.7: one row per provider, local first; a provider's models open
     // in its pop-out (lib/tryOnMenu).
@@ -467,7 +467,7 @@ describe("the \"Try on…\" control: opt-in, for the next message, at most three
     ]);
     fireEvent.click(tryOnRow("glm-local"));
     expect(tryOnRow("qwen-local")).toBeDisabled();
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on 3 models");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 3");
     // Escape closes the pop-out, then the list.
     fireEvent.keyDown(screen.getByTestId("harness-try-on-menu"), { key: "Escape" });
     fireEvent.keyDown(screen.getByTestId("harness-try-on-menu"), { key: "Escape" });
@@ -487,7 +487,7 @@ describe("the \"Try on…\" control: opt-in, for the next message, at most three
     openTryOnGroup("ollama");
     fireEvent.click(tryOnRow("glm-local"));
     fireEvent.click(screen.getByTestId("harness-try-on-done"));
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on 2 models");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 2");
     await send("fix add in calc.py");
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -499,7 +499,7 @@ describe("the \"Try on…\" control: opt-in, for the next message, at most three
     ]);
     expect(body.text).toBe("fix add in calc.py");
     // One message only: the chip is back to asking.
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on…");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council…");
     s.end();
   });
 

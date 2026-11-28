@@ -581,7 +581,7 @@ export function queuedWords(item: QueuedItem): string {
   const n = (item.files?.length ?? 0) + (item.attachments?.length ?? 0);
   if (n) parts.push(n === 1 ? "1 file" : `${n} files`);
   if (item.skill) parts.push(`skill ${item.skill.name}`);
-  if (item.tryOn?.length) parts.push(item.tryOn.length === 1 ? `try on ${item.tryOn[0].label}` : `try on ${item.tryOn.length} models`);
+  if (item.tryOn?.length) parts.push(item.tryOn.length === 1 ? `council: ${item.tryOn[0].label}` : `council of ${item.tryOn.length}`);
   if (item.comments?.length) parts.push(commentCountWords(item.comments.length));
   return parts.join(" · ");
 }

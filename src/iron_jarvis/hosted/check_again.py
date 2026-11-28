@@ -533,7 +533,10 @@ async def _judge_in(svc: Any, sid: str, chain: Chain, turn_id: str, events: list
 
     table = chains(svc)
     row = await asyncio.to_thread(store.get, svc.engine, sid)
-    if row is None or row.archived_at is not None or getattr(row, "handed_from", None):
+    if (row is None or row.archived_at is not None or getattr(row, "handed_from", None)
+            # Next leaps 23-a: a council's tool attempt is judged by the
+            # council's ONE check in its copy, never sent back on its own.
+            or getattr(row, "council_of", None)):
         table.pop(sid, None)
         return
     # 22-a: Iron Jarvis runs the folder's tests FIRST; its record is in the

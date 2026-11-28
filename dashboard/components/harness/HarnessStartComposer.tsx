@@ -186,33 +186,33 @@ export function tryOnAvailability(o: {
 // never "git repository" / "branch". A folder that is not set up for copies
 // yet gets the press that sets it up (`TRY_ON_SET_UP`, POST /build/git/init).
 export const TRY_ON_NEEDS_FOLDER =
-  "Try on lets several models each work in their own copy of a folder, and you keep the one you like. Choose a folder first.";
-export const TRY_ON_CHECKING = "Checking whether this folder is ready for Try on…";
-export const TRY_ON_UNREAD = "Iron Jarvis could not check this folder, so Try on is off for now.";
+  "The council lets several models each work in their own copy of a folder, and you keep the one you like. Choose a folder first.";
+export const TRY_ON_CHECKING = "Checking whether this folder is ready for the council…";
+export const TRY_ON_UNREAD = "Iron Jarvis could not check this folder, so the council is off for now.";
 export const TRY_ON_NO_GIT =
-  "Try on needs Git, a free program that keeps each model's copy of the folder apart. It is not installed on this PC.";
+  "The council needs Git, a free program that keeps each attempt's copy of the folder apart. It is not installed on this PC.";
 export const TRY_ON_NOT_A_REPO =
-  "Try on gives each model its own copy of the folder, and this folder is not set up for copies yet.";
+  "The council gives each attempt its own copy of the folder, and this folder is not set up for copies yet.";
 /** The press under TRY_ON_NOT_A_REPO. */
-export const TRY_ON_SET_UP = "Set this folder up for Try on";
+export const TRY_ON_SET_UP = "Set this folder up for the council";
 const TRY_ON_NO_BRANCH_LEAD = "This folder cannot make a separate copy right now.";
-const TRY_ON_NEEDS_BRANCH = "Try on needs one for each model.";
+const TRY_ON_NEEDS_BRANCH = "The council needs one for each attempt.";
 
 /** What the set-up press says when it worked (the daemon's own note when it
  *  did nothing). Plain words: the first copy is Git's first commit. */
 export function tryOnSetUpWords(r: RepoMade): string {
   if (!r.made) return r.note || "This folder was already set up.";
-  const head = "Done: this folder is set up for Try on, with a first saved copy of its files.";
+  const head = "Done: this folder is set up for the council, with a first saved copy of its files.";
   if (r.leftOut.length === 0) return head;
   const names = r.leftOut.slice(0, 3).map((x) => x.path).join(", ");
   const more = r.leftOut.length > 3 ? ` and ${r.leftOut.length - 3} more` : "";
   return `${head} Left out of it: ${names}${more}.`;
 }
 export const TRY_ON_PLANNING =
-  "This session starts by planning. Turn Plan off to try your first message on several models.";
+  "This session starts by planning. Turn Plan off to ask the council with your first message.";
 /** The daemon's WORDS_ONLY refusal, said before anything is made. */
 export const TRY_ON_WORDS_ONLY =
-  "Trying on several models takes the message's words only. Remove the attached files, or clear Try on.";
+  "The council takes the message's words only. Remove the attached files, or clear the council.";
 /** The model menu's one line under Local only: it lists only those models. */
 export const START_LOCAL_ONLY_MENU_LINE = "Local only: models on this PC or your network";
 

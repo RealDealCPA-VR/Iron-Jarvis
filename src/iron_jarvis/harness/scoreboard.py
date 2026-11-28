@@ -905,7 +905,7 @@ def note_hosted_reply(engine: Any, sid: str, turn_id: str, *, checked: str = "",
     raises."""
     try:
         row = _hosted_row(engine, sid)
-        if row is None or not turn_id or getattr(row, "handed_from", None):
+        if row is None or not turn_id or getattr(row, "handed_from", None) or getattr(row, "council_of", None):
             return False  # (a helper's work is its lead session's, decided there)
         from ..hosted import session_git as SG
 

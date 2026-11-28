@@ -269,9 +269,9 @@ export function TryOnModels({
             const where = pickWhere(groups, p);
             return (
               <li
-                key={`${p.provider}::${p.model}`}
+                key={p.tool ? `tool::${p.tool}` : `${p.provider}::${p.model}`}
                 className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-white/[0.06] py-0.5 pl-2 pr-0.5 text-[11px] text-zinc-200"
-                title={`${p.provider} · ${p.model}`}
+                title={p.tool ? p.label : `${p.provider} · ${p.model}`}
               >
                 <span className="min-w-0 truncate">
                   {p.label}

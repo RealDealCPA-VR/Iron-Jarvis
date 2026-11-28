@@ -727,6 +727,12 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         running = bool(live is not None and getattr(live, "turn", None) is not None
                        and getattr(live.turn, "running", False))
         asking = bool(live is not None and getattr(live, "asks", None))
+        if str(getattr(r, "council_of", "") or "") and not asking:
+            # Next leaps 23-a: a council's tool attempt is one attempt of its
+            # Chat › Code session's card (nested there, like a model attempt),
+            # never a card of its own — unless it waits for the user's answer
+            # (its own Needs you card, like a helper's).
+            continue
         # The newest reply's own ending (this process's live state): its
         # account's limit card, or a reply that failed or stopped at its limit.
         turn = getattr(live, "turn", None) if live is not None else None

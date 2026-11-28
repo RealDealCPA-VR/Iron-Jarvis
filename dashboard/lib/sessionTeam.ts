@@ -36,7 +36,7 @@ export const WORKER_DUTY = "Write the code and run the tests, one piece at a tim
 export const REVIEWER_DUTY = "Checks every change before the reply ends.";
 
 /** v1.403.0 (the contract's words): Try on is not the team. */
-export const TRY_ON_ALONE = "Try on runs each model alone, without the team";
+export const TRY_ON_ALONE = "The council runs each attempt alone, without the team";
 
 /** A member's state, from the daemon's CACHED team view (never a live call). */
 export type MemberState = "ready" | "busy" | "limit" | "unavailable" | "unknown";

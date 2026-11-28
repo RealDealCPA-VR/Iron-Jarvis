@@ -14,6 +14,13 @@
  *                    attempt's work and merges it into the session's branch;
  *                    the others' folders go to the trash, their branches kept.
  *
+ * Next leaps 23-a (THE COUNCIL): an attempt may be one of the user's coding
+ * tools, working in a Build › Code session of its own — its row and column
+ * carry "Open" (that session, where its own questions are answered), and a
+ * council's card shows THE SAME CHECK Iron Jarvis ran in every copy
+ * ("Same check passed (14 of 14)") in place of each model's own finish check.
+ * At 390 px the attempts stack in one column (the grid's one track).
+ *
  * The card reads the reply line's `attempts` (the daemon writes it before the
  * turn's last frame), so a reload, a return and a restart all show the same
  * card. Every button is `type="button"` (a component a form may contain).
@@ -24,6 +31,7 @@ import { Check, GitBranch, Loader2 } from "lucide-react";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { WorkRow } from "@/components/chat/WorkLine";
 import { ConfirmButton } from "@/components/ui";
+import { buildCodeHref } from "@/lib/buildApp";
 import {
   afterKeepWords,
   attemptName,
@@ -36,6 +44,7 @@ import {
   keepAttempt,
   keepOffered,
   liveWords,
+  proofWords,
   testsWords,
   timeWords,
   usageWords,
@@ -85,9 +94,10 @@ function LiveAttemptRow({ attempt: a }: { attempt: AttemptView }) {
         icon={FINAL.has(a.state) && !failed ? Check : GitBranch}
         running={running}
         failed={failed}
-        title={`${attemptName(a)} — ${liveWords(a)}`}
+        title={`${attemptName(a)} — ${a.tool && a.state === "waiting" ? WAITING_IN_ITS_SESSION : liveWords(a)}`}
         detail={a.branch ? `On ${a.branch}` : null}
       />
+      {a.session ? <OpenSession id={a.session} /> : null}
       {a.state === "waiting" && a.ask ? (
         <div data-testid="attempt-ask" className="mt-1 pl-[22px]">
           <ApprovalCard
@@ -106,6 +116,23 @@ function LiveAttemptRow({ attempt: a }: { attempt: AttemptView }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Next leaps 23-a: a tool attempt that waits for the user — its question
+ *  is in its own session (the bell lists it too); the council answers none. */
+export const WAITING_IN_ITS_SESSION = "Waiting for you in its own session";
+
+/** Next leaps 23-a: "Open" — the tool attempt's own Build › Code session. */
+function OpenSession({ id }: { id: string }) {
+  return (
+    <a
+      data-testid="attempt-open"
+      href={buildCodeHref(id)}
+      className="mt-0.5 inline-block pl-[22px] text-[12px] text-accent hover:underline"
+    >
+      Open its session
+    </a>
   );
 }
 
@@ -154,7 +181,22 @@ export function AttemptsCardView({
   // (Not while a Keep is on its way: a press then would be swallowed.)
   const canDiscard = canKeep && hasLiveFolders(card) && (busy === null || busy === "discard");
   return (
-    <section data-testid="attempts-card" className="mb-2 min-w-0" aria-label="Attempts on several models">
+    <section
+      data-testid="attempts-card"
+      data-council={card.council ? "true" : undefined}
+      className="mb-2 min-w-0"
+      aria-label={card.council ? "The council's attempts" : "Attempts on several models"}
+    >
+      {card.council ? (
+        <h3 data-testid="council-card-title" className="mb-1 text-[13px] font-medium text-zinc-200">
+          The council
+          {card.check ? (
+            <span className="ml-2 break-all text-[12px] font-normal text-zinc-500">
+              · each attempt checked with <code className="text-zinc-400">{card.check}</code>
+            </span>
+          ) : null}
+        </h3>
+      ) : null}
       <div className="grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {card.items.map((a) => (
           <AttemptColumn
@@ -245,8 +287,12 @@ function AttemptColumn({
         <Fact label="Ended" testid="attempt-why" tone={a.why === "finished" ? "" : "warn"}>
           {endWords(a)}
         </Fact>
-        <Fact label="Check" testid="attempt-tests" tone={a.tests === "failed" ? "warn" : ""}>
-          {testsWords(a.tests)}
+        <Fact
+          label="Check"
+          testid="attempt-tests"
+          tone={(a.proof ? a.proof.tests : a.tests) === "failed" ? "warn" : ""}
+        >
+          {proofWords(a.proof) ?? testsWords(a.tests)}
         </Fact>
         <Fact label="Files" testid="attempt-files" title={a.files.join("\n")}>
           {filesWords(a.files)}
@@ -262,6 +308,15 @@ function AttemptColumn({
         <p className="mt-1 break-all text-[11px] text-zinc-500" title="This attempt's own branch">
           {a.branch}
         </p>
+      ) : null}
+      {a.session ? (
+        <a
+          data-testid="attempt-open"
+          href={buildCodeHref(a.session)}
+          className="mt-1 inline-block text-[12px] text-accent hover:underline"
+        >
+          Open its session
+        </a>
       ) : null}
       {after ? (
         <p data-testid="attempt-after" className="mt-1 text-[12px] text-zinc-400">

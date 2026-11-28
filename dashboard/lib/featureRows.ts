@@ -36,11 +36,15 @@ export const FEATURE_ROWS: readonly FeatureRow[] = [
   },
   {
     id: "try-on",
-    title: "Try on several models",
-    section: "Try one task on several models",
-    href: helpGuideHref("handbook", "Try one task on several models"),
-    desc: "In a coding session, the Try on chip runs one task on up to three models, each on its own branch, and you keep the one you like.",
-    aliases: ["try on", "compare models", "several models", "which model is best", "attempts"],
+    // Next leaps 23-a (D-23.1): "Try on several models" is the council now.
+    title: "The council",
+    section: "The council: one task, several coding tools",
+    href: helpGuideHref("handbook", "The council: one task, several coding tools"),
+    desc: "In a coding session, the Council… chip gives one task to up to three of your coding tools and models, each in its own copy of the folder, and you keep the one you like.",
+    aliases: [
+      "try on", "try on several models", "compare models", "several models", "which model is best", "attempts",
+      "council", "race", "race the tools", "claude code and codex at once",
+    ],
   },
   {
     id: "local-only",

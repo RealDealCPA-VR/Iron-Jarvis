@@ -169,6 +169,15 @@ import { SessionEditorProvider } from "@/components/harness/OpenInEditor";
 // (Keep) and the box's "Try on…" control.
 import { LiveAttemptRows } from "@/components/harness/HarnessAttempts";
 import { TryOnControl } from "@/components/harness/HarnessTryOn";
+import { CouncilStartCard } from "@/components/council/CouncilStartCard";
+import {
+  councilStartPath,
+  councilTools,
+  needsStartCard,
+  planCouncil,
+  type CouncilPlan,
+  type CouncilTool,
+} from "@/lib/council";
 import { TeamControl } from "@/components/harness/HarnessTeam";
 import { EMPTY_ROSTER, sessionRoster, type TeamRoster } from "@/lib/sessionTeam";
 // v1.374.0 (part 2, Phase 3): the task list under the reply, how full the
@@ -421,6 +430,9 @@ interface TurnExtras {
   typed?: string;
   /** v1.397.0: the models the "Try on…" control picked for this message. */
   tryOn?: TryOnPick[];
+  /** Next leaps 23-a: Start on the council's start card — its plan id (the
+   *  turn goes to `/council/start`; nothing else rides it). */
+  council?: string;
   /** v1.422.0 (B1): "Continue from where it stopped" — the failed reply's
    *  turn id; the daemon carries it on from its kept rounds (nothing typed
    *  is sent, nothing goes back in the box). */
@@ -527,6 +539,11 @@ export interface FirstMessage {
    *  first message is tried on them (as a waiting message keeps its picks). */
   tryOn?: TryOnPick[];
 }
+
+/** Next leaps 23-a: the council takes the message's words only (the daemon's
+ *  own rule for attempts, said before anything is asked). */
+export const COUNCIL_WORDS_ONLY =
+  "The council takes the message's words only. Send the files, the skill, the command or the comments in a message of their own first, then ask the council.";
 
 /** What a send into an archived session says (the daemon's own sentence). */
 export const ARCHIVED_SEND_WORDS = "This session is archived. Bring it back before you continue it.";
@@ -883,6 +900,12 @@ export function HarnessSession({
   const [tryOn, setTryOn] = useState<TryOnPick[]>([]);
   const tryOnRef = useRef<TryOnPick[]>([]);
   tryOnRef.current = tryOn;
+  // Next leaps 23-a: the coding tools the council chip lists (read when its
+  // list first opens), and the start card waiting for Start or Cancel.
+  const [councilToolRows, setCouncilToolRows] = useState<CouncilTool[]>([]);
+  const councilToolsRead = useRef(false);
+  const [councilCard, setCouncilCard] = useState<{ plan: CouncilPlan; text: string; picks: TryOnPick[] } | null>(null);
+  const [councilBusy, setCouncilBusy] = useState(false);
   const [atFiles, setAtFiles] = useState<AtFile[]>([]);
   const atFilesRef = useRef<AtFile[]>([]);
   atFilesRef.current = atFiles;
@@ -1587,6 +1610,15 @@ export function HarnessSession({
         const res = await stream.run(
           rejoinId
             ? undefined
+            : extras?.council
+              ? {
+                  // Next leaps 23-a: Start on the council's start card — only
+                  // its plan id (the daemon starts what that card showed).
+                  plan_id: extras.council,
+                  turn_id: id,
+                  device_id: getDeviceId(),
+                  ids: true,
+                }
             : extras?.continueTurn
               ? {
                   // v1.422.0 (B1): carry a failed reply on from its kept
@@ -1641,7 +1673,9 @@ export function HarnessSession({
                 },
               }
             : {
-                path: `/build/sessions/${encodeURIComponent(threadId)}/turn`,
+                path: extras?.council
+                  ? councilStartPath(threadId)
+                  : `/build/sessions/${encodeURIComponent(threadId)}/turn`,
                 onPosition,
                 onFrame: (e, d) => {
                   started = true;
@@ -2054,6 +2088,27 @@ export function HarnessSession({
         return;
       }
     }
+    if (needsStartCard(trying)) {
+      // Next leaps 23-a: a council with a coding tool in it starts only from
+      // its START CARD (where each seat runs and what it costs, the one
+      // check). The box keeps the words and the picks until Start.
+      if (files.length || picks.length || picked || command || boxComments || ownComments.length) {
+        setError(COUNCIL_WORDS_ONLY);
+        return;
+      }
+      setError(null);
+      setCouncilBusy(true);
+      const got = await planCouncil(threadId, text, trying);
+      setCouncilBusy(false);
+      if (!got.plan) {
+        setError(got.refused);
+        if (!fromBox && trying.length) setTryOn(trying);
+        if (!fromBox && text) setInput((cur) => withMessageRestored(cur, text));
+        return;
+      }
+      setCouncilCard({ plan: got.plan, text, picks: trying });
+      return;
+    }
     const paths = files.map((f) => f.path);
     const filePaths = picks.map((f) => f.path);
     // (Taken out of the store with the box's words; a message that never
@@ -2096,6 +2151,34 @@ export function HarnessSession({
 
   const sendNowRef = useRef(send);
   sendNowRef.current = send;
+
+  /** Next leaps 23-a: Start on the council's start card — the box's words
+   *  and picks leave it now; a council that never starts puts them back. */
+  async function startCouncil(planId: string) {
+    const card = councilCard;
+    if (!card || busy || councilBusy) return;
+    setCouncilCard(null);
+    setInput("");
+    clearDraft(draftKeyOf(threadId));
+    setCaret(0);
+    setTryOn([]);
+    setUsageNote(null);
+    atBottomRef.current = true;
+    setPending({ role: "user", content: card.plan.task || card.text, at: new Date().toISOString() });
+    await runTurn(card.text, undefined, {
+      attachments: [],
+      files: [],
+      skill: null,
+      council: planId,
+      tryOn: card.picks,
+    });
+  }
+
+  function loadCouncilTools() {
+    if (councilToolsRead.current) return;
+    councilToolsRead.current = true;
+    void councilTools().then(setCouncilToolRows);
+  }
 
   /** v1.379.0: the session's own "/" commands — picked from the menu or typed
    *  ("/plan fix the login" plans first and sends the words). */
@@ -4247,6 +4330,15 @@ export function HarnessSession({
               ))}
             </div>
           ) : null}
+          {councilCard ? (
+            // Next leaps 23-a: the council's start card, before anything starts.
+            <CouncilStartCard
+              plan={councilCard.plan}
+              busy={busy}
+              onStart={(planId) => void startCouncil(planId)}
+              onCancel={() => setCouncilCard(null)}
+            />
+          ) : null}
           <div
             data-testid="harness-composer"
             data-dock-composer=""
@@ -4418,6 +4510,9 @@ export function HarnessSession({
                 localOnly={view.setup.localOnly}
                 picks={tryOn}
                 onChange={setTryOn}
+                // Next leaps 23-a: the coding tools, above the models.
+                tools={councilToolRows}
+                onOpen={loadCouncilTools}
                 disabled={view.archived || view.mode === "plan"}
                 iconOnly={harnessOn("tryon")}
                 // v1.403.0: Try on is not the team (its tooltip says so).

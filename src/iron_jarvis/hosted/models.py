@@ -69,6 +69,11 @@ class HostedSessionRecord(SQLModel, table=True):
     #: one as a helper (``hosted/handoff``). "" = a session the user started.
     #: A helper can never hand off again. NULL on older rows = "".
     handed_from: str | None = Field(default="")
+    #: Next leaps 23-a (the council): the Chat › Code attempts turn this
+    #: session is one tool attempt of (``"<thread>:<turn>"``, written once by
+    #: ``harness/council.run_tool``). Its reply is judged by the council's own
+    #: check, not this session's. NULL / "" = a session the user started.
+    council_of: str | None = Field(default="")
     #: 22-b (R3.4): the session's git facts, JSON — written ONLY by the
     #: create and the git routes (``hosted/session_git``), never by a PATCH.
     #: A session on its OWN branch keeps the facts ``harness/branches.start``

@@ -465,7 +465,7 @@ describe("Try on in a new session", () => {
     fireEvent.click(chip);
     tickTryOn(["claude-cli", "opus"], ["ollama", "glm-local"]);
     fireEvent.click(screen.getByTestId("harness-try-on-done"));
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on 2 models");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 2");
     send();
     await waitFor(() => expect(got).toHaveLength(1));
     expect(got[0].tryOn?.map((p) => `${p.provider}::${p.model}`)).toEqual(["claude-cli::opus", "ollama::glm-local"]);
@@ -497,7 +497,7 @@ describe("Try on in a new session", () => {
     cleanup();
     renderBox({ initialFolder: NOTES });
     await waitFor(() => expect(screen.getByTestId("harness-try-on")).toHaveAttribute("title", TRY_ON_NOT_A_REPO));
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on…");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council…");
   });
 
   // v1.455.0 (0j.4 item 33): Try on explains itself in the user's words, and
@@ -524,7 +524,7 @@ describe("Try on in a new session", () => {
     );
     // Read again: the chip is usable now, and the note says what was done.
     await waitFor(() => expect(screen.getByTestId("harness-try-on")).not.toHaveAttribute("aria-disabled"));
-    expect(screen.getByTestId("harness-try-on-fix-note").textContent).toMatch(/set up for Try on/);
+    expect(screen.getByTestId("harness-try-on-fix-note").textContent).toMatch(/set up for the council/);
     expect(screen.queryByTestId("harness-try-on-fix")).toBeNull();
   });
 
@@ -579,7 +579,7 @@ describe("Try on in a new session", () => {
       },
     });
     await waitFor(() => expect(screen.getByTestId("harness-try-on")).toHaveAttribute("title", TRY_ON_PLANNING));
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on…");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council…");
   });
 
   it("files with picks are refused in words before anything is made", async () => {
@@ -595,7 +595,7 @@ describe("Try on in a new session", () => {
         problem: "",
       },
     });
-    await waitFor(() => expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on GLM local"));
+    await waitFor(() => expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council: GLM local"));
     send("look at this");
     expect(await screen.findByTestId("harness-new-problem")).toHaveTextContent(TRY_ON_WORDS_ONLY);
     expect(got).toEqual([]);
@@ -633,7 +633,7 @@ describe("Local only never offers a cloud model", () => {
       "Opus 5.5, GPT-6 leave this PC, so they are not used while Local only is on.",
     );
     expect(startModel()).toBe("");
-    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on GLM local");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council: GLM local");
     // The "Try on…" list offers only what stays here.
     fireEvent.click(screen.getByTestId("harness-try-on"));
     expect(screen.getAllByTestId("harness-try-on-group").map((g) => g.getAttribute("data-group"))).toEqual(["ollama"]);
@@ -706,7 +706,7 @@ describe("the first message of the session the box makes", () => {
     });
     expect(await screen.findByTestId("harness-new-problem")).toHaveTextContent("Trying on several models");
     expect(screen.getByTestId("harness-new-folder")).not.toHaveAttribute("data-problem");
-    await waitFor(() => expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on 2 models"));
+    await waitFor(() => expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 2"));
   });
 });
 
@@ -754,7 +754,7 @@ describe("the rules, pure", () => {
     expect(
       tryOnAvailability({ folder: REPO, git: git({ canBranch: false, note: "HEAD is detached." }), gitKnown: true, plan: false })
         .why,
-    ).toMatch(/^HEAD is detached\. Try on needs one/);
+    ).toMatch(/^HEAD is detached\. The council needs one/);
     expect(tryOnAvailability({ folder: REPO, git: git(), gitKnown: true, plan: true }).why).toBe(TRY_ON_PLANNING);
     expect(tryOnAvailability({ folder: REPO, git: git(), gitKnown: true, plan: false })).toEqual({ why: "", settled: true });
   });

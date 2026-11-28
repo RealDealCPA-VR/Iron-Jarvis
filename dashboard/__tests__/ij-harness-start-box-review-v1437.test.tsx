@@ -362,7 +362,7 @@ describe("Local only takes back a cloud team member the box put on the team", ()
       fireEvent.click(screen.getByTestId("harness-new-local-only"));
       expect(screen.queryByTestId("harness-new-local-note")).toBeNull();
       expect(screen.getByTestId("harness-team")).toHaveAttribute("data-count", "2");
-      expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Try on GLM local");
+      expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council: GLM local");
     } finally {
       glm.available = true;
     }
