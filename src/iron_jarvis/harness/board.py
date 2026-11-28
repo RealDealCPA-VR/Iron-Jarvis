@@ -6,15 +6,18 @@ The board you already have (the Board view of Agent runs) gets a second
 view, Coding: every piece of coding work is ONE card in one of five lanes,
 worked out here from Iron Jarvis's OWN records, never a tool's words:
 
-* **Queued** — a night task waiting on Tonight's list.
+* **Queued** — a night task waiting on Tonight's list. (A Build › Code
+  message waiting behind a running reply, or a reply waiting for a free
+  place, belongs to a running reply: that card is Working.)
 * **Working** — a reply running (Chat › Code or Build › Code), a night task
   running, Iron Jarvis running a folder's tests after a reply, or fixing a
   pull request's checks.
-* **Needs you** — a question or card open, an account limit card, a night
-  task that ended failed or needing you, and work whose newest check failed
-  or whose newest reply did not finish (failed, stopped at its limit, points
-  of the request still open), checks that still fail after the fix loop, and
-  attempts of which none finished.
+* **Needs you** — a question or card open, an account limit card (or a wait
+  armed on the account's reset), a night task that ended failed or needing
+  you while its turn is still the session's newest work, and work whose
+  newest check failed or whose newest reply did not finish (failed, stopped
+  at its limit, points of the request still open), checks that still fail
+  after the fix loop, and attempts of which none finished.
 * **Ready to review** — changes not merged yet whose newest check passed or
   that had no check (the card says which), an open pull request whose checks
   pass, attempts waiting for the user to keep one.
@@ -45,7 +48,6 @@ review"; a check's words are its own record's.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import threading
@@ -169,7 +171,7 @@ def lane_of(f: dict[str, Any], now: "datetime | None" = None) -> str:
     (the folder's tests run after a reply), ``fixing`` (a pull request's
     checks being fixed), ``queued``, ``limit`` (an account limit card),
     ``night_needs`` (a night task ended failed or needing you, not settled
-    since), ``not_done`` (the newest reply says the work is not done: its
+    since and not carried on from in its session), ``not_done`` (the newest reply says the work is not done: its
     words), ``check`` ("passed" | "failed" | ""), ``attempts`` ({finished,
     total} of an undecided attempts card, or None), ``unsettled`` (changes
     not merged and not thrown away), ``pr_open``, ``pr_checks`` and
@@ -244,7 +246,8 @@ def line_facts(messages: Iterable[Any]) -> dict[str, Any]:
     newest reply's ending (``not_done`` words), the newest reply
     WITH a finish record's check (``check``, the same reading as the night
     shift's: ``night.finish_tests`` / ``finish_needs_you``), and an undecided
-    attempts card (``attempts``: {finished, total, items}). Pure."""
+    attempts card (``attempts``: {finished, total, items}), and the newest
+    reply's ``turn``. Pure."""
     from .attempts import LINE_KEY, card_reading, saved_card
     from .finish import saved_record
     from .night import (
@@ -252,10 +255,11 @@ def line_facts(messages: Iterable[Any]) -> dict[str, Any]:
     )
 
     lines = [m for m in messages if isinstance(m, dict) and m.get("role") == "assistant"]
-    out: dict[str, Any] = {"not_done": "", "check": "", "attempts": None, "merged": None}
+    out: dict[str, Any] = {"not_done": "", "check": "", "attempts": None, "merged": None, "turn": ""}
     if not lines:
         return out
     newest = lines[-1]
+    out["turn"] = str(newest.get("turnId") or "")
     if str(newest.get("error") or "").strip():
         out["not_done"] = W_REPLY_FAILED
     elif isinstance(newest.get("stepLimit"), dict) or newest.get("capMet"):
@@ -592,7 +596,13 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             unsettled, merged_at = True, ""
         night_state = str((task or {}).get("state") or "")
         night_needs = ""
-        if night_state in (N.FAILED, N.NEEDS_YOU) and not merged_at and not thrown:
+        # A night task's ending is the card's story only while its turn is the
+        # session's newest work: once the user carried on in that session (a
+        # newer reply, on record or in the transcript), the newer work decides.
+        night_turn = str((task or {}).get("turn_id") or "")
+        carried_on = bool(night_turn) and any(
+            t and t != night_turn for t in (str(rec.get("turn") or ""), str(lf.get("turn") or "")))
+        if night_state in (N.FAILED, N.NEEDS_YOU) and not merged_at and not thrown and not carried_on:
             from .night_morning import summary_row
 
             needs = summary_row(task or {}).get("needs") or []
@@ -704,15 +714,31 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     # ---- Build › Code sessions -------------------------------------------
     from ..hosted import session_git as SG
 
+    from ..hosted import carry_on as CO
+    from ..hosted import news as NEWS
     from ..hosted import proof as PROOF
 
     live_map = getattr(svc, "live", None) or {}
+    home = getattr(svc, "home", None)
     for r in hosted_rows:
         sid = str(r.id)
         live = live_map.get(sid) if hasattr(live_map, "get") else None
         running = bool(live is not None and getattr(live, "turn", None) is not None
                        and getattr(live.turn, "running", False))
         asking = bool(live is not None and getattr(live, "asks", None))
+        # The newest reply's own ending (this process's live state): its
+        # account's limit card, or a reply that failed or stopped at its limit.
+        turn = getattr(live, "turn", None) if live is not None else None
+        ended = "" if turn is None or running else NEWS.outcome_of(str(getattr(turn, "status", "") or ""))
+        limit = bool(turn is not None and not running and getattr(turn, "account_limit", False))
+        if not limit and home is not None:
+            # A wait armed on the account's reset (the page's ``account_wait``;
+            # on disk, so it outlives a restart). BLOCKING, one small file.
+            try:
+                wait = CO.read_limits(home, sid).get("wait")
+            except Exception:  # noqa: BLE001 — an unreadable wait is no wait
+                wait = None
+            limit = isinstance(wait, dict) and str(wait.get("account") or "") == str(getattr(r, "account", "") or "")
         checking = False
         if svc is not None:
             try:
@@ -734,7 +760,9 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         pr_url = (git or {}).get("pr_url", "") or (direct or {}).get("url", "")
         pr_number = (git or {}).get("pr_number", "") or str((direct or {}).get("number") or "")
         facts = {
-            "asking": asking, "running": running, "checking": checking,
+            "asking": asking, "running": running, "checking": checking, "limit": limit,
+            "not_done": (W_REPLY_FAILED if ended == "failed" else W_AT_LIMIT if ended == "limit" else "")
+            if unsettled else "",
             "check": rec["check"], "unsettled": unsettled,
             "pr_open": bool(pr_url) and not merged_at, "pr_checks": "",
             "merged_at": merged_at, "merged_words": merged_words,

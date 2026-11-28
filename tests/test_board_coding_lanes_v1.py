@@ -227,6 +227,39 @@ def test_a_failed_night_task_is_needs_you_until_its_session_is_archived(engine, 
     assert f"code:{sid}" not in ids and f"night:{task['id']}" not in ids
 
 
+def _failed_night_task(engine, folder: str, sid: str, turn: str = "t1") -> dict:
+    task = N.add_task(engine, folder=folder, words="Do it")
+    N.mark_running(engine, task["id"], "2026-11-27")
+    N.set_session(engine, task["id"], thread_id=sid, turn_id=turn)
+    N.finish_task(engine, task["id"], N.FAILED)
+    return task
+
+
+def test_a_failed_night_task_the_user_carried_on_from_is_its_newest_work(engine, folder):
+    """The night task's failure is the card's story only while its turn is
+    the session's newest work: a newer reply the user asked for decides."""
+    fixed = session(engine, folder, "Fixed by day", git={},
+                    lines=[failed_line("t1"), {"role": "user", "turnId": "t2", "content": "fix it"},
+                           passed_line("t2")])
+    changed(engine, fixed, folder, turn="t1", checked="failed")
+    changed(engine, fixed, folder, turn="t2", checked="passed")
+    _failed_night_task(engine, folder, fixed)
+    # A newer reply that changed nothing still means the user has carried on.
+    asked = session(engine, folder, "Asked by day", git={},
+                    lines=[passed_line("t1"), {"role": "assistant", "turnId": "t2", "content": "it is fine"}])
+    changed(engine, asked, folder, turn="t1", checked="passed")
+    _failed_night_task(engine, folder, asked)
+    # ... and one nobody carried on from still needs you.
+    left = session(engine, folder, "Left alone", git={}, lines=[passed_line("t1")])
+    changed(engine, left, folder, turn="t1", checked="passed")
+    _failed_night_task(engine, folder, left)
+    view = board(engine)
+    by_id = {c["id"]: c for c in view["cards"]}
+    assert (by_id[f"code:{fixed}"]["lane"], by_id[f"code:{fixed}"]["why"]) == (BD.READY, BD.W_PASSED)
+    assert (by_id[f"code:{asked}"]["lane"], by_id[f"code:{asked}"]["why"]) == (BD.READY, BD.W_PASSED)
+    assert (by_id[f"code:{left}"]["lane"], by_id[f"code:{left}"]["why"]) == (BD.NEEDS_YOU, BD.W_NIGHT_FAILED)
+
+
 def test_a_session_that_changed_nothing_is_absent(engine, folder):
     quiet = session(engine, folder, "Just asked", lines=[{"role": "assistant", "turnId": "t1", "content": "hi"}])
     thrown = session(engine, folder, "Thrown away", git={"removed_at": NOW.isoformat()})
@@ -290,6 +323,50 @@ def test_a_build_code_reply_whose_check_failed_is_needs_you(engine, folder):
     assert lanes["tool:app_y"] == BD.NEEDS_YOU  # an open question
     assert "tool:app_z" not in lanes
     assert next(c for c in view["cards"] if c["id"] == "tool:app_x")["tool"] == "codex"
+
+
+def test_a_build_code_limit_card_or_a_reply_that_did_not_finish_is_needs_you(engine, folder, tmp_path):
+    """Build › Code's own live state: the newest reply showed its account's
+    limit card, an armed wait on the account's reset, a reply that failed or
+    stopped at its limit. A limit card is Needs you even with no changes."""
+    from iron_jarvis.hosted import carry_on as CO
+    from iron_jarvis.hosted import store as HSTORE
+    from iron_jarvis.hosted.models import HostedSessionRecord
+
+    HSTORE.ensure_table(engine)
+    ids = ("app_l", "app_n", "app_f", "app_m", "app_w", "app_ok", "app_old")
+    with session_scope(engine) as db:
+        for sid in ids:
+            db.add(HostedSessionRecord(id=sid, harness="claude-code", folder=folder, title=sid))
+        db.commit()
+    for sid in ("app_l", "app_f", "app_m", "app_w", "app_ok", "app_old"):
+        changed(engine, sid, folder, surface=SB.SURFACE_TOOL, tool="claude-code")
+
+    def turn(status: str, account_limit: bool = False):
+        return SimpleNamespace(running=False, status=status, account_limit=account_limit)
+
+    home = tmp_path / "home"
+    CO._write(CO._path(home, "app_w", CO.LIMITS_FILE),
+              {"wait": {"account": "", "resets_at": "2026-11-28T15:00:00Z", "armed_at": NOW.isoformat()}})
+    live = {
+        "app_l": SimpleNamespace(turn=turn("failed", True), asks={}),
+        "app_n": SimpleNamespace(turn=turn("failed", True), asks={}),
+        "app_f": SimpleNamespace(turn=turn("failed"), asks={}),
+        "app_m": SimpleNamespace(turn=turn("max_turns"), asks={}),
+        "app_w": SimpleNamespace(turn=None, asks={}),
+        "app_ok": SimpleNamespace(turn=turn("done"), asks={}),
+        # An old limit the newest reply moved past is not the card's story.
+        "app_old": SimpleNamespace(turn=turn("done"), asks={}, limit=object()),
+    }
+    view = BD.cards(engine, SimpleNamespace(live=live, home=home), now=NOW)
+    got = {c["id"]: (c["lane"], c["why"]) for c in view["cards"]}
+    assert got["tool:app_l"] == (BD.NEEDS_YOU, BD.W_LIMIT)
+    assert got["tool:app_n"] == (BD.NEEDS_YOU, BD.W_LIMIT)
+    assert got["tool:app_f"] == (BD.NEEDS_YOU, BD.W_REPLY_FAILED)
+    assert got["tool:app_m"] == (BD.NEEDS_YOU, BD.W_AT_LIMIT)
+    assert got["tool:app_w"] == (BD.NEEDS_YOU, BD.W_LIMIT)
+    assert got["tool:app_ok"] == (BD.READY, BD.W_UNCHECKED)
+    assert got["tool:app_old"] == (BD.READY, BD.W_UNCHECKED)
 
 
 def test_only_the_named_folder(engine, folder, tmp_path):

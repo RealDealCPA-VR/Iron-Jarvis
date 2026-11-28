@@ -63,13 +63,18 @@ def d(tmp_path_factory):
 
 def test_a_question_arms_the_reader_in_both_lanes_and_a_near_miss_arms_nothing(d):
     bad = []
+    from iron_jarvis.daemon import chat_turn as CT
+
     for text in QUESTIONS:
-        armed, ask = _lanes(d, text)
-        if "coding_board" not in set(armed) | set(ask):
-            bad.append(("question", text))
+        _armed, ask = _lanes(d, text)
+        if "coding_board" not in set(ask):
+            bad.append(("stream lane", text))
+        # The POST lane arms its record tools through its own seam.
+        if "coding_board" not in CT.post_record_tools(d, text, []):
+            bad.append(("POST lane", text))
     for text in NEAR_MISSES:
         armed, ask = _lanes(d, text)
-        if "coding_board" in set(armed) | set(ask):
+        if "coding_board" in set(armed) | set(ask) | set(CT.post_record_tools(d, text, [])):
             bad.append(("near miss", text))
     assert bad == []
 
