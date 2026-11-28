@@ -561,6 +561,32 @@ def _reads_outside(texts: "list[str]", view: dict) -> bool:
     return False
 
 
+def _held_ref(texts: "list[str]", view: dict) -> str:
+    """Leap 06-b review: the name of a step a REHEARSAL held (its output
+    carries ``rehearsed``) that any ``{{name}}`` in *texts* reads, found as
+    :func:`_reads_outside` finds it; "" when none."""
+    from .validate import _ref_base
+
+    for text in texts:
+        for m in _TEMPLATE_RX.finditer(text or ""):
+            ref = m.group(1).strip()
+            for name in (ref, _ref_base(ref)):
+                out = view.get(name)
+                if isinstance(out, dict) and out.get("rehearsed"):
+                    return name
+    return ""
+
+
+def _step_texts(step: "Step") -> "list[str]":
+    """The templates a step renders before it runs (its task, its message,
+    its arguments)."""
+    try:
+        args = json.dumps(step.args, ensure_ascii=False, default=str) if step.args else ""
+    except (TypeError, ValueError):
+        args = ""
+    return [str(step.task or ""), str(step.message or ""), args]
+
+
 class UnreadableData(ValueError):
     """A step's stored JSON could not be read (it was clipped to the record's
     bound, :data:`_MAX_STEP_DATA`), so no field can be read from it."""
@@ -787,6 +813,26 @@ class _AskPark(Exception):
         self.at = at
 
 
+class _RehearsalEnd(_AskPark):
+    """Leap 06-b review: a REHEARSAL ends here, the way it ends at an ask:
+    the next decision or read would be made on what a held change would have
+    made, which the rehearsal does not have. ``question`` is what it would
+    do ("decide using what “W” would have made"); never raised in a real
+    run.
+
+    Review 2: ``own`` names the steps of the If or For each it stopped at
+    (both lanes, or the body), which come first in what was not rehearsed;
+    ``items_block`` / ``items_words`` say, for a For each of several items
+    at once, what of its items was not rehearsed (counted from the items
+    never started, not from the stopping item's place)."""
+
+    def __init__(self, *a: Any, own: "list[str] | None" = None, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self.own = list(own or [])
+        self.items_block = ""
+        self.items_words: list[str] = []
+
+
 @dataclass
 class _RunCtx:
     """What every step of one drive shares (idea 09: the block runner reads
@@ -909,6 +955,85 @@ def _item_extras(item: Any, n: int, outside: bool) -> dict:
     return {"item": entry, "index": {"status": "completed", "summary": str(n), "kind": "item"}}
 
 
+def _held_any(engine: Any, session_id: str) -> bool:
+    """Did the run ``session_id`` have a change HELD (a rehearsed row that is
+    not a refusal, nor one that acts only after the run)? BLOCKING. Never
+    raises."""
+    try:
+        from sqlmodel import select
+
+        from ..core.models import ToolInvocation
+        from ..tools.rehearsal import AFTER_THE_RUN
+
+        with session_scope(engine) as db:
+            row = db.exec(
+                select(ToolInvocation.id).where(
+                    ToolInvocation.session_id == session_id,
+                    ToolInvocation.rehearsed == True,  # noqa: E712
+                    ToolInvocation.would != "refuse",
+                    # a lesson kept, a chat report: only after the run
+                    ToolInvocation.tool.not_in(sorted(AFTER_THE_RUN)),  # type: ignore[union-attr]
+                )
+            ).first()
+        return row is not None
+    except Exception:  # noqa: BLE001 — unknown: count it held (the safe side)
+        return True
+
+
+def _rehearsal_option() -> str:
+    """The run option a rehearsal rides on (``tools/rehearsal``)."""
+    from ..tools.rehearsal import REHEARSAL_OPTION
+
+    return REHEARSAL_OPTION
+
+
+def _after_ask(steps: "list[Step]", ask: "_AskPark", outputs: dict) -> list[str]:
+    """Leap 06-b: what comes after an ``ask`` a rehearsal stopped at, in
+    words, innermost first: each step after it in the list it sits in
+    ("“Tell”"), the items a For each it sits in had left ("2 more items of
+    “Each file”"), then the steps after its block, up to the workflow's own.
+    Read from the definition (``ask.at``) and the For each's stored list;
+    never raises (what cannot be read is left out, never guessed)."""
+    try:
+        at = list(ask.at or [])
+        if not at:
+            return [f"“{s.name}”" for s in steps[ask.index + 1:]]
+        # levels: (the list, the index in it, the block holding it, its key)
+        levels: list[tuple[list, int, Any, str]] = [(steps, int(at[0]), None, "")]
+        cur, idx, key = steps, int(at[0]), steps[int(at[0])].name
+        k = 1
+        while k + 1 < len(at):
+            block = cur[idx]
+            seg, nxt = str(at[k]), int(at[k + 1])
+            cur = list(getattr(block, seg) or [])
+            if block.kind == "for_each":
+                rest = ask.step[len(key) + 1:] if ask.step.startswith(key + "/") else ""
+                lane = rest.split("/", 1)[0]
+            else:
+                lane = "then" if seg == "steps" else "else"
+            levels.append((cur, nxt, block, key))
+            key = f"{key}/{lane}/{cur[nxt].name}"
+            idx = nxt
+            k += 2
+        words: list[str] = []
+        for lst, i, block, bkey in reversed(levels):
+            words.extend(f"“{s.name}”" for s in lst[i + 1:])
+            if block is not None and block.kind == "for_each" and getattr(ask, "items_block", "") == bkey:
+                words.extend(ask.items_words)
+            elif block is not None and block.kind == "for_each":
+                held = outputs.get(bkey) if isinstance(outputs.get(bkey), dict) else {}
+                items = held.get("list") if isinstance(held.get("list"), list) else None
+                rest = ask.step[len(bkey) + 1:] if ask.step.startswith(bkey + "/") else ""
+                lane = rest.split("/", 1)[0]
+                if items is not None and lane.isdigit():
+                    left = len(items) - int(lane)
+                    if left > 0:
+                        words.append(f"{left} more item{'s' if left != 1 else ''} of “{block.name}”")
+        return words
+    except Exception:  # noqa: BLE001 — the row still says the question
+        return [f"“{s.name}”" for s in steps[ask.index + 1:]]
+
+
 def settle_open_blocks(outputs: dict, final_status: str) -> bool:
     """A run that ENDED with a block still open (stopped while it worked, or
     while it waited on an ask inside it): the block reads "cancelled" (or
@@ -990,6 +1115,29 @@ class WorkflowEngine:
         self.orchestrator = orchestrator
         #: Idea 09: step runs taken so far, per run id (:data:`MAX_STEP_RUNS`).
         self._step_runs: dict[str, int] = {}
+        #: Leap 06-b: the rehearsal each run this engine drives belongs to,
+        #: by run id, read from the RECORD when its drive starts
+        #: (:meth:`run_record`); absent for a real run.
+        self._rehearsals: dict[str, str] = {}
+        #: Leap 06-b: the scratch folder a rehearsal's tool steps were given
+        #: (no project folder), removed when its run ends.
+        self._rehearsal_dirs: dict[str, str] = {}
+        #: Leap 06-b review: the steps a rehearsal held so far, in order, by
+        #: run id (a read that fails after one ends the rehearsal).
+        self._held_steps: dict[str, list[str]] = {}
+
+    def rehearsal_of(self, run_id: str) -> str:
+        """The rehearsal the run ``run_id`` belongs to ("" for a real run)."""
+        return self._rehearsals.get(str(run_id or ""), "")
+
+    async def _publish(self, run_id: str, etype: Any, payload: dict) -> None:
+        """Publish a workflow event, unless the run is a REHEARSAL (leap
+        06-b): a rehearsal's run publishes nothing, so no bell, phone line,
+        outgoing webhook, rule that starts when a workflow ends, or parked
+        question hears it. Its report is read where it was asked for."""
+        if self.rehearsal_of(run_id):
+            return
+        await self.platform.event_bus.publish(etype, payload)
 
     @staticmethod
     def _has_runnable_steps(workflow: WorkflowDef) -> bool:
@@ -1007,6 +1155,7 @@ class WorkflowEngine:
         *,
         started_by: str = "",
         chat_thread_id: str = "",
+        rehearsal_id: str = "",
     ) -> WorkflowRunRecord:
         """Persist a fresh ``running`` record for *workflow* and return it.
 
@@ -1021,6 +1170,13 @@ class WorkflowEngine:
         Run — the record carries it, so the run's agent steps (and a resume
         of it) are admitted under Emergency stop. Every other door leaves it
         ``""``.
+
+        ``rehearsal_id`` (leap 06-b): this run is a REHEARSAL
+        (``tools/rehearsal_runs``, the only caller that passes it). It is
+        stored on the record, and the run reads it from there: a tool step
+        passes it in its ``ToolContext`` (the registry holds every call that
+        would change something), a notify step sends nothing, an ``ask``
+        step ends the run, an agent step's run carries it.
         """
         if not self._has_runnable_steps(workflow):
             raise ValueError("workflow has no steps")
@@ -1060,6 +1216,7 @@ class WorkflowEngine:
             ),
             # Idea 39 (39-a): run from a chat, its end is reported there.
             chat_thread_id=str(chat_thread_id or "").strip(),
+            rehearsal_id=str(rehearsal_id or "").strip(),
         )
         with session_scope(self.platform.engine) as db:
             db.add(record)
@@ -1111,14 +1268,30 @@ class WorkflowEngine:
     ) -> WorkflowRunRecord:
         """Drive *workflow*'s steps (:meth:`_drive_record`); a driver that
         RAISES outside a step ends the run Failed with the reason before the
-        exception goes on (v1.505.0, :meth:`_settled_on_raise`)."""
-        return await self._settled_on_raise(
-            record.id,
-            workflow.name,
-            self._drive_record(
-                record, workflow, start_index, outputs, session_ids, inputs
-            ),
-        )
+        exception goes on (v1.505.0, :meth:`_settled_on_raise`).
+
+        Leap 06-b: whether the run is a REHEARSAL is read from its record
+        here, once."""
+        rehearsal = str(getattr(record, "rehearsal_id", "") or "").strip()
+        if rehearsal:
+            self._rehearsals[record.id] = rehearsal
+        try:
+            return await self._settled_on_raise(
+                record.id,
+                workflow.name,
+                self._drive_record(
+                    record, workflow, start_index, outputs, session_ids, inputs
+                ),
+            )
+        finally:
+            if rehearsal:
+                self._rehearsals.pop(record.id, None)
+                self._held_steps.pop(record.id, None)
+                scratch = self._rehearsal_dirs.pop(record.id, "")
+                if scratch:
+                    import shutil
+
+                    await asyncio.to_thread(shutil.rmtree, scratch, True)
 
     async def _settled_on_raise(self, run_id: str, workflow_name: str, coro):
         """Await *coro*; when it raises, end the run's row honestly, then
@@ -1173,7 +1346,8 @@ class WorkflowEngine:
         if not ended:
             return  # the row had already ended (or is parked): it is honest
         try:
-            await self.platform.event_bus.publish(
+            await self._publish(
+                run_id,
                 EventType.WORKFLOW_COMPLETED,
                 {
                     "workflow": workflow_name,
@@ -1282,6 +1456,10 @@ class WorkflowEngine:
                 return workspace_root
             if "d" not in _tool_ws:
                 _tool_ws["d"] = tempfile.mkdtemp(prefix=f"ijwf-{run_id[:12]}-")
+                if self.rehearsal_of(run_id):
+                    # Leap 06-b: a rehearsal's scratch folder goes when its
+                    # run ends (:meth:`run_record`); nothing was written in it.
+                    self._rehearsal_dirs[run_id] = _tool_ws["d"]
             return _tool_ws["d"]
 
         steps = list(workflow.steps)
@@ -1394,6 +1572,12 @@ class WorkflowEngine:
                     for s in (steps[i] for i in range(batch[0], len(steps))):
                         outputs.setdefault(s.name, {"status": "skipped"})
                     break
+                if self.rehearsal_of(run_id):
+                    # Leap 06-b: a REHEARSAL never asks and never parks. It
+                    # ends here; one rehearsed row says the question and the
+                    # steps after it, which were not rehearsed.
+                    await self._rehearse_ask(run_id, steps, ask, outputs)
+                    break
                 # PARK (v1.121.0): the run waits durably for the user. Idea 09:
                 # an ask inside a block adds where its definition is (``at``),
                 # and ``step`` is its path-qualified key.
@@ -1409,7 +1593,8 @@ class WorkflowEngine:
                         }
                     ),
                 )
-                await self.platform.event_bus.publish(
+                await self._publish(
+                    run_id,
                     "workflow.waiting",
                     {
                         "run_id": run_id,
@@ -1471,7 +1656,8 @@ class WorkflowEngine:
             finished_at=utcnow(),
             waiting_json="",
         )
-        await self.platform.event_bus.publish(
+        await self._publish(
+            run_id,
             EventType.WORKFLOW_COMPLETED,
             {
                 "workflow": workflow.name,
@@ -1540,7 +1726,8 @@ class WorkflowEngine:
         """Idea 39 (39-a): a workflow run from a chat writes ONE report there
         when it ends: how it ended (the run's own status), the step that ended
         a failed run, else the last step's summary. A run the user stopped
-        writes nothing. Never raises."""
+        writes nothing. Never raises. (Leap 06-b: a rehearsal's run is
+        never set up from a chat, so it reports nowhere.)"""
         try:
             from ..agents import chat_delivery as _cd
             from ..agents import outcome as _oc
@@ -1683,7 +1870,8 @@ class WorkflowEngine:
                             }
                         ),
                     )
-                    await self.platform.event_bus.publish(
+                    await self._publish(
+                        record.id,
                         "workflow.waiting",
                         {
                             "run_id": record.id,
@@ -1714,7 +1902,8 @@ class WorkflowEngine:
             # asks again) and routes it by the ask's own "if this fails".
             folded["folded"] = True
         outputs[name] = folded
-        await self.platform.event_bus.publish(
+        await self._publish(
+            record.id,
             EventType.WORKFLOW_STEP_COMPLETED,
             {
                 "run_id": record.id,
@@ -1749,7 +1938,8 @@ class WorkflowEngine:
                 finished_at=utcnow(),
                 waiting_json="",
             )
-            await self.platform.event_bus.publish(
+            await self._publish(
+                record.id,
                 EventType.WORKFLOW_COMPLETED,
                 {
                     "workflow": record.workflow_name,
@@ -1897,7 +2087,8 @@ class WorkflowEngine:
         key = key or step.name
         scope = view if view is not None else outputs
         in_block = {"block": block} if block else {}
-        await self.platform.event_bus.publish(
+        await self._publish(
+            run_id,
             EventType.WORKFLOW_STEP_STARTED,
             {
                 "run_id": run_id,
@@ -1962,7 +2153,7 @@ class WorkflowEngine:
                 # v1.226.0: delivery is a serial Slack/Telegram/SMTP round-trip
                 # (15s timeout per channel) — off the loop, or a slow webhook
                 # parks the whole daemon (/health included) for the duration.
-                out = await asyncio.to_thread(self._run_notify_step, step, scope)
+                out = await asyncio.to_thread(self._run_notify_step, step, scope, run_id)
             else:
                 out = await self._run_agent_step(
                     orch, run_id, workflow, step, outputs, completed,
@@ -1974,7 +2165,9 @@ class WorkflowEngine:
             # the attempt loop so a failed expectation routes through
             # on_failure exactly like any other failure (retry re-attempts,
             # skip continues, halt stops the run).
-            if out.get("status") == "completed" and step.expect:
+            # Leap 06-b: a step a rehearsal HELD made nothing to check; its
+            # expectation is not judged (never a failed step, never a pass).
+            if out.get("status") == "completed" and step.expect and not out.get("rehearsed"):
                 problem = self._expect_failure(step, out)
                 await self._note_expect_check(run_id, step.name, problem)  # release 5: the record of checks
                 if problem is not None:
@@ -1991,6 +2184,37 @@ class WorkflowEngine:
                 # check DECLINED — the same task to the same model is declined
                 # again (the router never retries one either).
                 break
+        rehearsal = self.rehearsal_of(run_id)
+        if (
+            rehearsal
+            and not out.get("rehearsed")
+            and out.get("status") == "completed"
+            and _held_ref(_step_texts(step), scope)
+        ):
+            # Review 2: it RAN, but on what a held step would have made; its
+            # result is worked out without that change, so it counts as
+            # held for every later decision (transitively).
+            out["rehearsed"] = True
+        if rehearsal and out.get("rehearsed"):
+            self._held_steps.setdefault(run_id, []).append(step.name)
+        if (
+            rehearsal
+            and out.get("status") == "failed"
+            and step.kind == "tool"
+            and not absent
+            and not unreadable
+            and self._held_steps.get(run_id)
+            and self._only_reads(step.tool)
+        ):
+            # Leap 06-b review: a READ that failed after a held change read
+            # the world without that change; the real run may read what it
+            # wrote. The rehearsal ends here instead of failing on a guess.
+            first = self._held_steps[run_id][0]
+            raise _RehearsalEnd(
+                idx if park_index is None else park_index, key,
+                f"read what “{first}” would have written",
+                at=at if view is not None else None,
+            )
         if out.get("status") == "failed" and step.on_failure == "skip":
             # The failure stays VISIBLE on the step, but the run continues.
             out["handled"] = "skipped"
@@ -2002,7 +2226,8 @@ class WorkflowEngine:
         outputs[key] = out
         await self._persist(run_id, session_ids=session_ids, outputs=outputs)
 
-        await self.platform.event_bus.publish(
+        await self._publish(
+            run_id,
             EventType.WORKFLOW_STEP_COMPLETED,
             {
                 "run_id": run_id,
@@ -2060,6 +2285,13 @@ class WorkflowEngine:
             key=key, view=_scope_view(ctx.outputs, frame), at=[*frame.at, i],
             park_index=frame.top_index, block=frame.top_name,
         )
+
+    def _only_reads(self, tool_name: str) -> bool:
+        """Is ``tool_name`` a tool a rehearsal lets run (a read)?"""
+        from ..tools import rehearsal as _rehearsal
+
+        tool = self.platform.registry.get(str(tool_name or ""))
+        return tool is not None and not _rehearsal.holds(tool)
 
     async def _cancelling(self, run_id: str) -> bool:
         current = await asyncio.to_thread(self._get_record, run_id)
@@ -2132,7 +2364,8 @@ class WorkflowEngine:
         top_name = frame.top_name or step.name
         at = [*frame.at, i]
         in_block = {"block": frame.top_name} if frame.top_name else {}
-        await self.platform.event_bus.publish(
+        await self._publish(
+            ctx.run_id,
             EventType.WORKFLOW_STEP_STARTED,
             {
                 "run_id": ctx.run_id, "workflow": ctx.workflow.name, "step": key,
@@ -2153,7 +2386,8 @@ class WorkflowEngine:
             out["handled"] = "skipped"
         ctx.outputs[key] = out
         await self._persist(ctx.run_id, session_ids=ctx.session_ids, outputs=ctx.outputs)
-        await self.platform.event_bus.publish(
+        await self._publish(
+            ctx.run_id,
             EventType.WORKFLOW_STEP_COMPLETED,
             {
                 "run_id": ctx.run_id, "workflow": ctx.workflow.name, "step": key,
@@ -2189,6 +2423,18 @@ class WorkflowEngine:
         outside = bool(prior.get("outside")) if took in ("then", "else") else False
         if took not in ("then", "else"):
             view = _scope_view(outputs, frame)
+            held = (
+                _held_ref(logic.condition_texts(step.condition), view)
+                if self.rehearsal_of(ctx.run_id) else ""
+            )
+            if held:
+                # Leap 06-b review: the real run decides on what the held
+                # step would have made; a rehearsal never guesses a lane.
+                raise _RehearsalEnd(
+                    top_index, key, f"decide using what “{held}” would have made",
+                    at=at if frame.prefix else None,
+                    own=[f"“{s.name}”" for s in [*step.steps, *step.else_steps]],
+                )
             outside = _reads_outside(logic.condition_texts(step.condition), view)
             mark = {"outside": True} if outside else {}
             absent = missing_values(step, view)
@@ -2350,6 +2596,23 @@ class WorkflowEngine:
         if prior.get("status") == "failed" and isinstance(prior.get("list"), list):
             return prior
         if not (prior.get("status") == "running" and isinstance(prior.get("list"), list)):
+            over = step.over if isinstance(step.over, dict) else {}
+            files = over.get("files") if isinstance(over.get("files"), dict) else {}
+            held = (
+                _held_ref(
+                    [str(over.get("from") or ""), str(files.get("folder") or ""), str(files.get("glob") or "")],
+                    _scope_view(outputs, frame),
+                )
+                if self.rehearsal_of(ctx.run_id) else ""
+            )
+            if held:
+                # Leap 06-b review: the list is what the held step would
+                # have made; the rehearsal ends here.
+                raise _RehearsalEnd(
+                    top_index, key, f"work through what “{held}” would have made",
+                    at=at if frame.prefix else None,
+                    own=[f"“{s.name}”" for s in step.steps],
+                )
             items, found, outside, problem = await self._items_for(
                 ctx, step, _scope_view(outputs, frame)
             )
@@ -2449,7 +2712,7 @@ class WorkflowEngine:
                             "status": o.get("status"),
                             "summary": str(o.get("summary") or "")[:_MAX_ITEM_SUMMARY],
                         }
-                        for keep in ("kind", "handled", "took", "session_id", "bound", "folded", "outside"):
+                        for keep in ("kind", "handled", "took", "session_id", "bound", "folded", "outside", "rehearsed"):
                             if o.get(keep) not in (None, ""):
                                 small[keep] = o[keep]
                         outputs[k] = small
@@ -2496,8 +2759,13 @@ class WorkflowEngine:
             gate = asyncio.Semaphore(parallel)
             halted = asyncio.Event()
 
+            ended: "_RehearsalEnd | None" = None
+            started: set[int] = set()
+            finished: set[int] = set()
+            ended_at = 0
+
             async def guarded(n: int, item: Any) -> None:
-                nonlocal stop, cancelled
+                nonlocal stop, cancelled, ended, ended_at
                 async with gate:
                     if halted.is_set():
                         return
@@ -2505,8 +2773,16 @@ class WorkflowEngine:
                         cancelled = True
                         halted.set()
                         return
+                    started.add(n)
                     try:
                         res = await one(n, item)
+                    except _RehearsalEnd as end:
+                        # Leap 06-b review: the rehearsal ends; the items
+                        # under way finish, no new one starts.
+                        if ended is None:
+                            ended, ended_at = end, n
+                        halted.set()
+                        return
                     except _AskPark:
                         # ``validate`` refuses an ask here; an unchecked def
                         # still never parks half a batch of items.
@@ -2517,6 +2793,7 @@ class WorkflowEngine:
                         rows[n] = {"n": n, "label": _item_label(item, n), "status": "failed",
                                    "summary": res["failed"][1]["summary"], "halts": True}
                         await note_progress()
+                    finished.add(n)
                     if res["status"] == "cancelled":
                         cancelled = True
                         halted.set()
@@ -2528,6 +2805,18 @@ class WorkflowEngine:
                         halted.set()
 
             await asyncio.gather(*(guarded(n, it) for n, it in pending))
+            if ended is not None:
+                # Review 2: what of the items was not rehearsed, from what
+                # really ran: those started and left part way, and those
+                # never started.
+                under_way = started - finished - {ended_at}
+                never = len(pending) - len(started)
+                ended.items_block = key
+                ended.items_words = (
+                    (["the rest of the items under way"] if under_way else [])
+                    + ([f"{never} more item{'s' if never != 1 else ''} of “{step.name}”"] if never > 0 else [])
+                )
+                raise ended
 
         done, failed, not_run = counts()
         out: dict = {
@@ -2610,6 +2899,13 @@ class WorkflowEngine:
             **({"started_by_person": True} if person_started else {}),
             # v1.502.0: passed ONLY for a signal the router marked low.
             **signal_trust(scope),
+            # Leap 06-b: a rehearsal's agent step runs as a rehearsal (the
+            # same agent, model and account; every change it would make is
+            # held). Passed ONLY then, so every other call is as before.
+            **(
+                {"options": {_rehearsal_option(): self.rehearsal_of(run_id)}}
+                if self.rehearsal_of(run_id) else {}
+            ),
         )
         session_ids.append(session.id)
         # Record the live session id BEFORE running, so a cancel arriving
@@ -2684,6 +2980,9 @@ class WorkflowEngine:
             "kind": "agent",
             # Additive: the verdict itself (None for a run with none).
             "outcome": ending.outcome,
+            # Leap 06-b: a rehearsal's agent step whose run HELD a change.
+            **({"rehearsed": True} if self.rehearsal_of(run_id) and await asyncio.to_thread(
+                _held_any, self.platform.engine, session.id) else {}),
         }
 
     async def _failed_run_words(self, orch, session, exc: BaseException) -> str:
@@ -2760,8 +3059,10 @@ class WorkflowEngine:
         # by perm_key, the lesson chat already learned (grouped tools share
         # one key; a name-keyed grant silently denies them); everything else
         # refuses with the honest next step.
+        rehearsal = self.rehearsal_of(run_id)
         base = self.platform.permissions.authorize(tool_impl.perm_key(), rendered, None)
         grant = None
+        refused_by_tier = ""
         if not base.allowed:
             if getattr(tool_impl, "reversibility", None) is Reversibility.READONLY:
                 grant = [tool_impl.perm_key()]
@@ -2769,12 +3070,14 @@ class WorkflowEngine:
                 # Third plan PG2 (step 3): in the app's words. Never "set the
                 # tool to auto-approve": a floor tool cannot be, and a stored
                 # workflow is not the place to lift a tool's ask.
-                return {
-                    "status": "failed",
-                    "summary": tier_refusal_words(step, base),
-                    "tool": step.tool,
-                    "kind": "tool",
-                }
+                refused_by_tier = tier_refusal_words(step, base)
+                if not rehearsal:
+                    return {
+                        "status": "failed",
+                        "summary": refused_by_tier,
+                        "tool": step.tool,
+                        "kind": "tool",
+                    }
         ctx = ToolContext(
             workspace=Path(workspace_root)
             if workspace_root
@@ -2784,6 +3087,10 @@ class WorkflowEngine:
             config=self.platform.config,
             event_bus=self.platform.event_bus,
             engine=self.platform.engine,
+            # Leap 06-b: set ONLY from the run's own record (never a step's
+            # arguments): the registry holds every call that would change
+            # something and writes what it would have done.
+            **({"rehearsal_id": rehearsal} if rehearsal else {}),
         )
         # THE TOOL'S OWN CHECK (third plan PG2, decision K2). The tier above
         # is not the whole gate: a tool may ask about THIS call every time
@@ -2793,7 +3100,17 @@ class WorkflowEngine:
         # in words through the registry's deny seam, so the ledger records
         # the refusal and the tool never runs. If the registry ever asks the
         # check itself, it sees this ``deny_reason`` first: one refusal.
-        refusal = await self._own_check_refusal(step, rendered, ctx)
+        #
+        # Leap 06-b: in a REHEARSAL the tier's refusal (only a rehearsal
+        # reaches here with one; a real run returned above) is recorded
+        # through this SAME call, so the report lists it under "Would be
+        # refused"; otherwise the own check is read, rehearsal or not, and a
+        # step it refuses is "Would be refused" in its words, never "Would
+        # write". One refusal call, one table row.
+        if refused_by_tier:
+            refusal, label = refused_by_tier, "permission denied"
+        else:
+            refusal, label = await self._own_check_refusal(step, rendered, ctx), OWN_CHECK_LABEL
         if refusal:
             try:
                 await self.platform.registry.invoke(
@@ -2803,7 +3120,7 @@ class WorkflowEngine:
                     self.platform.permissions,
                     None,
                     deny_reason=refusal,
-                    deny_label=OWN_CHECK_LABEL,
+                    deny_label=label,
                 )
             except Exception:  # noqa: BLE001 — the ledger row is best effort; the step still fails
                 log.warning("workflow tool step %s: could not record the refusal", step.name, exc_info=True)
@@ -2866,6 +3183,9 @@ class WorkflowEngine:
             "tool": step.tool,
             "kind": "tool",
         }
+        if rehearsal and isinstance(result.data, dict) and result.data.get("rehearsed"):
+            # Leap 06-b: the registry HELD this call (nothing was done).
+            out["rehearsed"] = True
         # Idea 09 (09-a review 4): what a tool read from a file, a page or a
         # program (``returns_untrusted_content``: read_file, read_document,
         # extract_pdf, shell…) is outside words, as ``{{Trigger}}`` is, unless
@@ -2922,7 +3242,7 @@ class WorkflowEngine:
             return ""
         return own_check_refusal_words(step, check)
 
-    def _run_notify_step(self, step: Step, outputs: dict) -> dict:
+    def _run_notify_step(self, step: Step, outputs: dict, run_id: str = "") -> dict:
         message = render_template(step.message or step.task, outputs).strip()
         if not message:
             return {
@@ -2930,6 +3250,10 @@ class WorkflowEngine:
                 "summary": "notify step has no message",
                 "kind": "notify",
             }
+        if self.rehearsal_of(run_id):
+            # Leap 06-b (a side door): a rehearsal sends nothing. ONE
+            # rehearsed row says what would have been sent, and where.
+            return self._rehearse_notify(run_id, message)
         ok, detail = self._deliver(message)
         # A notify step's ENTIRE job is delivery — a swallowed failure would
         # show a green run whose message never arrived (and on_failure could
@@ -2946,6 +3270,85 @@ class WorkflowEngine:
         if _reads_outside([step.message or step.task], outputs):
             out["outside"] = True
         return out
+
+    # ------------------------------------------------------------------ #
+    # rehearsals (leap 06-b)
+    # ------------------------------------------------------------------ #
+
+    def _rehearse_notify(self, run_id: str, message: str) -> dict:
+        """A notify step in a REHEARSAL: nothing is sent; one rehearsed row
+        (``SIDE_DOORS["workflow_notify"]``) says the message and where it
+        would go. BLOCKING (one insert): called off the loop."""
+        from ..tools import rehearsal as _rehearsal
+        from ..tools.rehearsal_runs import destination_names
+
+        quoted = " ".join(message.split())
+        quoted = quoted if len(quoted) <= 80 else quoted[:79] + "…"
+        where = destination_names(self.platform)
+        words = f"send the message “{quoted}”" + (f" to {where}" if where else "")
+        _rehearsal.record_side_door(
+            self.platform.engine, session_id=run_id, run_id=run_id,
+            door="workflow_notify", words=words,
+        )
+        return {
+            "status": "completed",
+            "summary": f"Rehearsal: not sent. Would {words}.",
+            "kind": "notify",
+            "rehearsed": True,
+        }
+
+    async def _rehearse_ask(
+        self, run_id: str, steps: "list[Step]", ask: _AskPark, outputs: dict
+    ) -> None:
+        """An ``ask`` step in a REHEARSAL: the rehearsal ENDS here. Nothing is
+        asked, parked or delivered; one rehearsed row
+        (``SIDE_DOORS["workflow_ask"]``) says "ask you: <question>" and
+        names, in ``after``, what comes after it and so was not rehearsed:
+        the rest of the block it sits in (the steps after it there, and the
+        items a For each had left), then the workflow's own later steps."""
+        from ..tools import rehearsal as _rehearsal
+
+        after = _after_ask(steps, ask, outputs)
+        question = " ".join(str(ask.question or "").split())
+        guess = isinstance(ask, _RehearsalEnd)
+        if guess:
+            after = [*ask.own, *after]
+        # Leap 06-b review: a decision or a read the rehearsal cannot make
+        # without a held change ends it the same way (``workflow_held``).
+        if guess:
+            await asyncio.to_thread(
+                lambda: _rehearsal.record_side_door(
+                    self.platform.engine, session_id=run_id, run_id=run_id,
+                    door="workflow_held", words=question, extra={"after": after},
+                )
+            )
+        else:
+            await asyncio.to_thread(
+                lambda: _rehearsal.record_side_door(
+                    self.platform.engine, session_id=run_id, run_id=run_id,
+                    door="workflow_ask", words=f"ask you: {question}", extra={"after": after},
+                )
+            )
+        if guess:
+            prior = outputs.get(ask.step) if isinstance(outputs.get(ask.step), dict) else {}
+            outputs[ask.step] = {
+                **{k: v for k, v in prior.items() if k == "kind"},
+                "status": "skipped",
+                "summary": f"Not rehearsed: it would {question}."[:_MAX_STEP_SUMMARY],
+            }
+        else:
+            outputs[ask.step] = {
+                "status": "completed",
+                "kind": "ask",
+                "summary": f"Rehearsal: stopped here. Would ask you: {question}"[:_MAX_STEP_SUMMARY],
+                "rehearsed": True,
+            }
+        for s in steps[ask.index + 1:]:
+            outputs.setdefault(s.name, {
+                "status": "skipped", "kind": s.kind,
+                "summary": "Not rehearsed: the rehearsal stopped at the question before it.",
+            })
+        await self._persist(run_id, outputs=outputs)
 
     # ------------------------------------------------------------------ #
     # verified steps (v1.170.0, contract 8)
@@ -3017,7 +3420,9 @@ class WorkflowEngine:
         ONE row of the record of checks (``checks/existing.workflow_check``:
         held, did not hold, or could not be looked for), under the workflow
         run. What the step and the run do with ``problem`` is unchanged. Off
-        the loop; never raises."""
+        the loop; never raises. A rehearsal's run writes none (leap 06-b)."""
+        if self.rehearsal_of(str(run_id or "")):
+            return
         try:
             from ..checks import existing as _existing
             from ..checks import record as _checks
