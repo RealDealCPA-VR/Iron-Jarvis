@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.600.1 (2026-11-19).*
+holds itself to. Current as of v1.601.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,81 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## Rehearse a workflow or a goal before it runs for real (v1.601.0)
+
+A saved workflow and a goal can now run once as a **rehearsal**, the way a
+rule or a schedule already could. It reads for real and changes nothing:
+everything it would write, rename, send or run is listed instead of done.
+
+**Where.** On **Workflows**, every saved workflow has **Rehearse** beside
+**Load**. On **Autonomy**, a goal that is active or paused has **Rehearse**
+beside its other buttons. In chat, say "rehearse my Monday summary
+workflow" or "what would my weekly plan goal do on its next try?". The
+report shows under the workflow's row, on the goal's card, or in the chat.
+
+**What you see.** The same card as a rule's or a schedule's rehearsal: one
+sentence that counts what it would have done, for example "This would write
+1 file, send 1 message and ask you 1 question. Nothing was changed.", and
+every item underneath ("Would write summary.txt", "Would send the message
+“The summary is ready.” to this PC", "Would ask you: Send it to the team?").
+Press **Keep it** when you are happy with it; the workflow's row then says
+**Rehearsed** with the date.
+
+**Where a rehearsal stops being the real run.**
+
+- **A workflow that asks you a question stops there.** A rehearsal never
+  asks you anything, so it ends at the question and says what came after it
+  and was not rehearsed: "It stopped where it would ask you, so what comes
+  after was not rehearsed: “Archive”." When the question sits inside a
+  "For each", the items it did not reach are named too ("2 more items of
+  “Each file”").
+- **A decision or a read that needs a change it did not make.** Because
+  nothing is changed, the rehearsal never guesses what a held step would
+  have made. An "If" that decides on it, or a "For each" that works through
+  it, ends the rehearsal there: "It stopped where it would decide using what
+  “Write” would have made, so what comes after was not rehearsed: “Tell”."
+  A step that reads and finds nothing because of a change that was held
+  ends it the same way ("would read what “Write” would have written").
+- **A step that read after a change it did not make.** The report then
+  says: "Steps after the first change were worked out without it, so the
+  real run may differ." This line shows on a rule's and a schedule's
+  rehearsal too.
+
+**Good to know.**
+
+- A workflow made only of fixed steps (tools, messages, questions) is
+  rehearsed without asking a model at all. A step that asks a helper to do
+  the work runs on the same model and account the real run would use, and
+  everything that helper would change is held too.
+- "If" and "For each" are rehearsed like any other step: the folder is
+  listed for real, and each item's write is listed.
+- A step the real run would refuse is listed under **Would be refused**, in
+  the tool's own words, and the rehearsal stops there as the real run
+  would: a tool set to ask (a saved workflow has no one to ask), or a file
+  written, renamed or saved outside the folder the work runs in.
+- A workflow's rehearsal sends no message, rings no bell, starts no rule
+  that waits for a workflow to finish, writes nothing into a chat, and is
+  not added to the workflow's run history. A webhook that tells another app
+  when a workflow finishes is not told (the report lists it).
+- **A goal's rehearsal spends nothing of its budget.** Its spent figures,
+  the notes it carries from try to try, its breaker and its state are the
+  same after the rehearsal as before, whether the try worked or failed. A
+  goal that would be refused a real try (stopped, finished, tripped, out of
+  budget) is refused a rehearsal too, with the same reason ("A real try
+  would not run: goal is stopped"). A paused goal can be rehearsed and stays
+  paused; its report says "This goal is paused, so it will not run until
+  you resume it." A goal whose chat is Local only is rehearsed Local only; if it
+  reports to a chat, the report it would write there is listed, not written.
+- It does use your model once for any step that needs one, like a real run,
+  and that use is counted under the goal or workflow like a real run's.
+- It reads for real: files, web pages and searches, and a connected app's
+  tools that the app marks as read only.
+
+**Not yet.** A workflow that takes values when it starts is rehearsed
+without them (a step that needs one stops and says which). A schedule or a
+rule that starts a workflow or a goal still says it cannot be rehearsed yet:
+rehearse the workflow or the goal itself.
 
 ## A rule works hands-off inside the limits you approved once (v1.600.0)
 

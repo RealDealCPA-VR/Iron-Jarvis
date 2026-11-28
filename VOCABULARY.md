@@ -113,6 +113,12 @@ PR that ships it.
 | The once-only question that offers it | the card's own words: **Use <model> to double-check finished work? It reads the request, the reply and the files' text. About one small request per task on <account>.**; buttons **Yes, double-check** / **No** | opt in, enable verification, consent dialog |
 | A pass when not every file was read whole | **it found nothing wrong in the N of M files it read in full** | checked everything, all files verified |
 | The line while it runs | **<model> is double-checking this…** | pending, in progress, verifying |
+| Running a saved workflow or one try of a goal once so it reads for real and changes nothing, then listing what it would have written, sent, asked or run (leap 06-b; joins the rule and schedule row of 06-a) | **rehearse**; one such run is a **rehearsal**; the press on its report is **Keep it** | Test, dry run, simulate |
+| The line on a workflow's rehearsal that ended at its question (leap 06-b) | **It stopped where it would ask you, so what comes after was not rehearsed: …** | paused, parked, halted |
+| The line on a workflow's rehearsal that ended where it needed what a held step would have made (06-b review) | **It stopped where it would decide using / work through what “W” would have made** / **would read what “W” would have written** | guessed, assumed |
+| The line on a paused goal's rehearsal (06-b review) | **This goal is paused, so it will not run until you resume it.** | inactive, disabled |
+| The line on any rehearsal where a step read after a change that was held (leap 06-b) | **Steps after the first change were worked out without it, so the real run may differ.** | guessed, simulated, approximate |
+| The chat's activity line for the `rehearse` tool (was "Rehearsed a rule or a schedule") | **Ran a rehearsal** / **Running a rehearsal** | dry-ran, simulated |
 
 Two-way is a per-destination *upgrade*, not a new noun (decided in the
 messaging plan, shipped v1.136.0): the toggle that creates one reads
