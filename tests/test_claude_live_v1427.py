@@ -170,9 +170,16 @@ class Upstream:
     def answer(self, body: dict) -> bytes:
         return _sse(self.answer_events(body))
 
+    def steps_for(self, body: dict) -> list:
+        """The steps that answer THIS request. A subclass that answers some
+        requests by other steps returns them here and changes nothing on the
+        object: every request is answered on its own thread, at once."""
+        return self.steps
+
     def answer_events(self, body: dict) -> list[dict]:
         step = sum(1 for m in body.get("messages") or [] if m.get("role") == "assistant")
-        kind, payload = self.steps[min(step, len(self.steps) - 1)]
+        steps = self.steps_for(body)
+        kind, payload = steps[min(step, len(steps) - 1)]
         usage = {"input_tokens": 10, "output_tokens": 1, "cache_read_input_tokens": 4,
                  "cache_creation_input_tokens": 2}
         events = [{"type": "message_start", "message": {

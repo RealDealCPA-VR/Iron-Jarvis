@@ -36,6 +36,10 @@ from tests.test_team_review_finish_v1401 import (  # noqa: F401 — `world` is a
     world,
     write_then_end,
 )
+from tests.test_team_review_finish_ship_v1401 import (
+    _limit_counts_from_the_reviewers_start as _limit_counts_from,
+    _the_reviewer_starts_late as _the_review_call_starts_late,
+)
 
 LIMIT_S = 0.5
 HOLD_S = 0.7
@@ -46,26 +50,44 @@ async def _never(rec):
     return "never"
 
 
-def _hold(platform, event: str) -> None:
+def _hold(platform, event: str, entered: "asyncio.Event | None" = None) -> None:
+    """Hold the start at *event* for ``HOLD_S``. *entered* (an event of the
+    running loop) is set when the hold begins: the run's row is saved by then,
+    so the start is inside the window these tests are about."""
+    loop = asyncio.get_running_loop()
+
     def slow(ev):
         if ev.type == event:
+            if entered is not None:
+                loop.call_soon_threadsafe(entered.set)
             time.sleep(HOLD_S)  # in the handlers' worker thread, never on the loop
 
     platform.event_bus.add_handler(slow)
 
 
+@pytest.mark.parametrize("late", [False, True], ids=["starts-at-once", "starts-late"])
 @pytest.mark.parametrize("event", ["session.created", "delegation.started"])
-async def test_a_review_stopped_while_its_run_was_starting_leaves_no_active_run(world, monkeypatch, event):
+async def test_a_review_stopped_while_its_run_was_starting_leaves_no_active_run(world, monkeypatch, event, late):
     monkeypatch.setattr(F, "REVIEW_DEADLINE_S", LIMIT_S)
+    # The limit must land INSIDE the start (the row saved, the hold running).
+    # It was a real 0.5 s from the review call's first line, so a call that
+    # took longer than that to reach the row was stopped before there was any
+    # run to settle, and the test passed only on its retry (Release
+    # 45103764875 and 46089397636: no helper session to read). The limit's
+    # clock now starts when the hold begins; `starts-late` is that runner.
+    inside = _limit_counts_from(monkeypatch)
+    if late:
+        _the_review_call_starts_late(monkeypatch)
     reviewer(world.p)
     capture_finish(monkeypatch)
     write_then_end(world)
     world.reviewer = [_never]
-    _hold(world.p, event)
+    _hold(world.p, event, inside)
     out = await asyncio.wait_for(stream(world.p, body(world.ws)), 60)
     done = out["done"]
     assert done is not None, "the reply ended on the review instead of going on"
     assert done["finish"]["review"]["state"] == "stopped", done["finish"]["review"]
+    assert inside.is_set(), "the limit ran out before the start reached the window"
     (kid,) = helper_sessions(world.p)
     assert kid.status is SessionStatus.CANCELLED, kid.status
     assert kid.finished_at is not None

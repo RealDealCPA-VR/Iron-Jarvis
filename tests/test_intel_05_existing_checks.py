@@ -11,6 +11,7 @@ run is settled, and its result card's line is read from the record.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -877,14 +878,26 @@ async def test_the_lines_read_back_and_the_homing_of_its_rows_run_off_the_event_
 # --------------------------------------------------------------------------- #
 # S7: a reply never waits on the record longer than its cap
 # --------------------------------------------------------------------------- #
+#: How long a write may take to end once the database is free (reached only
+#: by a write that never happens: a broken run).
+WRITE_ENDS_S = 60.0
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["writes-on-their-way", "writes-not-started-yet"])
 async def test_a_reply_never_waits_on_the_record_while_another_writer_holds_the_database(
-        platform, tmp_path, monkeypatch):
+        platform, tmp_path, monkeypatch, late):
     """Another writer holds the database (a real write lock, from another
     connection). A reply that made no file used to wait on its one row for as
     long as the lock was held (up to the database's 30 s wait); a file reply
     three times that. Both now go out at their cap, with NO line (never a
     line the record does not hold), and the write still lands once the lock
-    is gone. Nothing is timed here: the ORDER of what happened is read."""
+    is gone. Nothing is timed here: the ORDER of what happened is read.
+
+    `writes-not-started-yet`: a busy PC. The step BEFORE each write (is the
+    chat Local only?) has not ended when its reply goes out. The reply's
+    checks were cancelled there, so those rows were never written at all:
+    on a runner this test passed only on its retry (Tests 46111690480,
+    backend (9): "a write never ended"). The rows are written all the same."""
     import sqlite3
     import threading
 
@@ -908,6 +921,15 @@ async def test_a_reply_never_waits_on_the_record_while_another_writer_holds_the_
 
     monkeypatch.setattr(R, "write", watched)
     monkeypatch.setattr(T, "RECORD_WAIT_S", 0.3)
+    all_out = threading.Event()
+    if late:
+        real_home = T.reply_is_local_only
+
+        def held(*a, **kw):
+            all_out.wait(60)        # every reply has gone out before any write starts
+            return real_home(*a, **kw)
+
+        monkeypatch.setattr(T, "reply_is_local_only", held)
     other = sqlite3.connect(str(engine.url.database), timeout=0.1, isolation_level=None)
     other.execute("BEGIN IMMEDIATE")            # the write lock, held by somebody else
     try:
@@ -922,6 +944,7 @@ async def test_a_reply_never_waits_on_the_record_while_another_writer_holds_the_
         order.append("the coding reply went out")
         while_locked = list(order)              # read BEFORE the lock goes: the writes cannot have ended
     finally:
+        all_out.set()
         other.execute("ROLLBACK")
         other.close()
     assert got is None
@@ -929,12 +952,68 @@ async def test_a_reply_never_waits_on_the_record_while_another_writer_holds_the_
     assert while_locked == ["the plain reply went out", "the file reply went out", "the coding reply went out"], (
         "a reply waited for its write to end while another writer held the database")
     # The writes were on their way: with the lock gone they land (bounded by the database's own wait).
-    assert all(ended.acquire(timeout=60) for _ in range(3)), "a write never ended"
+    # (waited for off the loop: a write that had not started yet needs the loop to start it)
+    assert all([await asyncio.to_thread(ended.acquire, True, WRITE_ENDS_S) for _ in range(3)]), "a write never ended"
     assert sorted(order[3:]) == ["the write for turn_code ended", "the write for turn_file ended",
                                  "the write for turn_plain ended"]
     assert [r.check for r in _rows(engine, turn_id="turn_code")] == [R.TESTS]
     assert [r.check for r in _rows(engine, turn_id="turn_plain")] == [R.CLAIMS]
     assert {r.check for r in _rows(engine, turn_id="turn_file")} == {R.FILE_OPENS, R.DOC_TEXT, R.CLAIMS}
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["in-time", "past-its-cap"])
+async def test_checks_that_end_after_their_reply_went_out_only_write_their_rows(platform, tmp_path, monkeypatch, late):
+    """A file reply's checks that did not fit their cap still write their
+    rows, and do nothing else: no line is handed back, and the second model's
+    double-check is never started for a reply that went out without a line.
+    In time, the same reply gets its line and the double-check is asked."""
+    import threading
+
+    from iron_jarvis.checks import second as S2
+
+    made = tmp_path / "notes.md"
+    made.write_text("hello\n", encoding="utf-8")
+    asked: list[str] = []
+
+    async def for_reply(platform, **kw):
+        asked.append(kw["turn"])
+        return {"token": "t", "who": "a second model"}
+
+    monkeypatch.setattr(S2, "for_reply", for_reply)
+    out = threading.Event()
+    if late:
+        real_home = T.reply_is_local_only
+
+        def held(*a, **kw):
+            out.wait(WRITE_ENDS_S)      # the reply has gone out before its write starts
+            return real_home(*a, **kw)
+
+        monkeypatch.setattr(T, "reply_is_local_only", held)
+    second: dict = {}
+    line = await T.checked_for_turn(platform, turn_id="turn_late", thread_id="thread_x", made_docs=[str(made)],
+                                    cap_s=0.8 if late else None, record_wait_s=0.3 if late else None, second=second)
+    out.set()
+    await asyncio.wait_for(T.late_writes_done(), WRITE_ENDS_S)
+    assert {r.check for r in _rows(platform.engine, turn_id="turn_late")} >= {R.FILE_OPENS, R.DOC_TEXT}
+    if late:
+        assert line is None and asked == [] and second == {}
+    else:
+        assert line is not None and asked == ["turn_late"] and second == {"double_check": {"token": "t", "who": "a second model"}}
+
+
+async def test_a_late_write_of_a_loop_that_has_gone_is_never_waited_for():
+    """The late writes are kept per process. One whose event loop has closed
+    (a daemon that was stopped and started again in one process; here, an
+    earlier test) can never end: it is let go, never waited for."""
+    other = asyncio.new_event_loop()
+    stale = other.create_future()
+    other.close()
+    T._LATE_WRITES.add(stale)
+    try:
+        await asyncio.wait_for(T.late_writes_done(), 10)
+        assert stale not in T._LATE_WRITES
+    finally:
+        T._LATE_WRITES.discard(stale)
 
 
 def test_the_whole_of_a_file_replys_check_is_inside_one_cap():

@@ -103,6 +103,17 @@ async def test_a_round_that_waited_says_its_failure_once_not_once_per_try(tmp_pa
     next(iso)
     try:
         monkeypatch.setattr(DesktopChannel, "sink", lambda title, msg: None)
+        # The router tries one adapter three times and really sleeps between
+        # the tries (1.5 s, then 3.75 s, each times a random 0.5 to 1.5): 5 to
+        # 16 s of this test were those sleeps, inside the 30 s `open_turn`
+        # gives a reply, and on a busy runner the reply was cut at its first
+        # "trying again" line (Release 45846576167: it passed only on its
+        # retry). The tries are what this test counts, not the time between
+        # them: no jitter, so no wait.
+        from iron_jarvis.providers import router as router_mod
+
+        slept: list[float] = []
+        monkeypatch.setattr(router_mod.random, "uniform", lambda a, b: slept.append(a) or 0.0)
         app = create_app(str(tmp_path / "home"))
         work = tmp_path / "work"
         work.mkdir()
@@ -117,6 +128,8 @@ async def test_a_round_that_waited_says_its_failure_once_not_once_per_try(tmp_pa
         status, raw = await open_turn(app, view["id"], {"text": "hi", "turn_id": "t-alert"})
         assert status == 200 and frames_of(raw)[-1][0] == "done", raw[-300:]
         assert waits == [5.0, 15.0]
+        # Two router calls failed after three tries each: two waits apiece.
+        assert len(slept) == 4, slept
         with session_scope(app.state.platform.engine) as db:
             failed = [json.loads(r.payload_json) for r in db.exec(select(EventRecord)).all()
                       if r.type == "provider.failed"]

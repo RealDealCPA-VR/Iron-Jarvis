@@ -977,11 +977,26 @@ def test_a_stop_as_the_recording_ends_waiting_for_a_yes_promises_no_card(tmp_pat
     assert result.ok and [Path(x).name for x in result.created_paths or []] == ["meeting transcript.md"]
 
 
-def test_the_reply_waits_only_until_just_before_the_calls_deadline_which_is_a_stop(tmp_path):
+#: What one float sum may add to a wait. The deadline is "now + 100 s" on the
+#: loop's own clock; read back before that clock has ticked, "deadline - now"
+#: is 100 s give or take ONE rounding (a clock reading is a large float).
+_ROUNDING_S = 1e-6
+#: A clock reading at which ``(t + 100.0) - t`` rounds UP (found by search).
+_ROUNDS_UP_AT = 4062.6074164021334
+
+
+@pytest.mark.parametrize("tick", [None, _ROUNDS_UP_AT], ids=["the-real-clock", "a-clock-that-has-not-ticked"])
+def test_the_reply_waits_only_until_just_before_the_calls_deadline_which_is_a_stop(tmp_path, tick):
     """The wait for a recording ends DEADLINE_MARGIN_S before the call's own
     deadline (the phone's 8 minutes too), so the deadline does not cut a call
     that waits; if it does cut one, its record says the call was stopped, so
-    the recording is stopped with it."""
+    the recording is stopped with it.
+
+    The wait is compared give or take one float rounding: on a runner whose
+    clock had not ticked between the deadline's set and its read, the wait was
+    85.00000000000006 s against "at most 85.0" and the test passed only on
+    its retry (Tests 45892241157, backend (2)). The second case holds the
+    clock still at a reading where the sum rounds up, every time."""
     import asyncio
 
     from iron_jarvis.documents import recording_tools as RT
@@ -992,12 +1007,19 @@ def test_the_reply_waits_only_until_just_before_the_calls_deadline_which_is_a_st
                       config=SimpleNamespace(home=tmp_path), event_bus=None, engine=None, turn_id="")
 
     async def _go():
-        async with asyncio.timeout(100.0) as cm:
-            token = registry._DEADLINE_SCOPE.set(cm)
-            try:
-                waits = RT._wait_s(phone=True), RT._wait_s(phone=False)
-            finally:
-                registry._DEADLINE_SCOPE.reset(token)
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        if tick is not None:
+            loop.time = lambda: tick  # the clock does not move between the set and the read
+        try:
+            async with asyncio.timeout(100.0) as cm:
+                token = registry._DEADLINE_SCOPE.set(cm)
+                try:
+                    waits = RT._wait_s(phone=True), RT._wait_s(phone=False)
+                finally:
+                    registry._DEADLINE_SCOPE.reset(token)
+        finally:
+            loop.time = real_time
         pressed = None
         try:
             async with asyncio.timeout(0.01) as cm:
@@ -1014,7 +1036,9 @@ def test_the_reply_waits_only_until_just_before_the_calls_deadline_which_is_a_st
         return waits, pressed, RT._wait_s(phone=True), RT._stop_pressed(ctx)
 
     (phone, here), pressed, unbounded, no_cut = asyncio.run(_go())
-    assert 100.0 - RT.DEADLINE_MARGIN_S - 5 < phone <= 100.0 - RT.DEADLINE_MARGIN_S, phone
+    assert 100.0 - RT.DEADLINE_MARGIN_S - 5 < phone <= 100.0 - RT.DEADLINE_MARGIN_S + _ROUNDING_S, phone
+    if tick is not None:
+        assert phone > 100.0 - RT.DEADLINE_MARGIN_S, "this case no longer rounds up: it shows nothing"
     assert here == J.INLINE_WAIT_S
     assert pressed is True, "the call's own deadline is a stop"
     assert unbounded == RT.PHONE_WAIT_S and no_cut is False

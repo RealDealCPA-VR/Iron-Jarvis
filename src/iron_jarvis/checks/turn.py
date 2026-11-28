@@ -54,6 +54,7 @@ import contextvars
 import functools
 import logging
 import os
+import threading
 import time
 import uuid
 from typing import Any, Callable, Iterable
@@ -69,14 +70,21 @@ TURN_CAP_S = 3.0
 #: no file waits this long at most on its one row.
 RECORD_WAIT_S = 1.0
 
-#: Finish-check writes still going after the reply stopped waiting for them.
+#: Writes to the record still going after their reply stopped waiting for
+#: them (a chat reply's checks past its cap, a coding reply's finish check).
 _LATE_WRITES: "set[asyncio.Future]" = set()
 
 
 async def late_writes_done() -> None:
-    """Wait for the finish-check writes a reply stopped waiting for."""
+    """Wait for the writes to the record a reply stopped waiting for."""
     from ..core.tasks import drain_tasks
 
+    # A write of an event loop that has gone can never end (and cannot be
+    # awaited from this one): it is let go.
+    loop = asyncio.get_running_loop()
+    for task in list(_LATE_WRITES):
+        if task.get_loop() is not loop:
+            _LATE_WRITES.discard(task)
     await drain_tasks(_LATE_WRITES)
 
 
@@ -153,19 +161,34 @@ async def checked_for_turn(
         record_wait = max(0.0, RECORD_WAIT_S if record_wait_s is None else float(record_wait_s))
         cap = max(0.0, TURN_CAP_S if cap_s is None else float(cap_s)) if made else record_wait
         files_wait = max(0.0, min(content.HARD_WAIT_S, cap - record_wait))
+        # The reply waits `cap` at most. Work that takes longer (a busy PC,
+        # another writer holding the database) is NOT cancelled: its rows are
+        # still written, so "What did you check?" finds them. A cancel at the
+        # cap used to drop every row whose write had not STARTED yet (it was
+        # still reading whether the chat is Local only), and nothing said so.
+        # Past the cap it only writes: it draws no line and starts no
+        # double-check (`gone`), since the reply has gone out without one.
+        gone = threading.Event()
+        task = asyncio.ensure_future(
+            _checked(engine, turn, str(thread_id or "").strip(), docs if made else [], str(reply or ""),
+                     until, deliverables, escalate, clock, files_wait,
+                     platform=platform, request=str(request or ""), second=second,
+                     answered_by=answered_by, gone=gone.is_set))
+        _LATE_WRITES.add(task)
+        task.add_done_callback(_LATE_WRITES.discard)
         try:
-            return await asyncio.wait_for(
-                _checked(engine, turn, str(thread_id or "").strip(), docs if made else [], str(reply or ""),
-                         until, deliverables, escalate, clock, files_wait,
-                         platform=platform, request=str(request or ""), second=second,
-                         answered_by=answered_by),
-                cap,
-            )
+            return await asyncio.wait_for(asyncio.shield(task), cap)
         except asyncio.TimeoutError:
-            # The reply goes out now, with no line. (A write already on its
-            # way finishes on its own thread; the record may hold the rows.)
+            # The reply goes out now, with no line; the record gets the rows
+            # when their write ends.
+            gone.set()
             log.info("a reply's checks did not fit their time: the reply goes out with no line")
             return None
+        except asyncio.CancelledError:
+            # The reply itself was stopped: its checks stop with it, as before.
+            gone.set()
+            task.cancel()
+            raise
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 — a line is never worth a failed reply
@@ -177,9 +200,12 @@ async def _checked(engine: Any, turn: str, thread_id: str, docs: "list[str]", re
                    deliverables: Any, escalate: bool, clock: Callable[[], float],
                    files_wait: float, *, platform: Any = None, request: str = "",
                    second: "dict[str, Any] | None" = None,
-                   answered_by: "tuple[str, str] | None" = None) -> "dict[str, Any] | None":
+                   answered_by: "tuple[str, str] | None" = None,
+                   gone: "Callable[[], bool] | None" = None) -> "dict[str, Any] | None":
     """The work :func:`checked_for_turn` bounds. *docs* is empty for a reply
-    that gets no line (it made no file, a coding session, a hand-off)."""
+    that gets no line (it made no file, a coding session, a hand-off).
+    *gone* answers True once the reply went out without waiting any longer:
+    the rows are still written, and nothing after the write is done."""
     # The checks of the made files come first in the record (and so in the
     # list a press opens); the reply's older checks follow them.
     rows: list[record.Check] = []
@@ -209,12 +235,14 @@ async def _checked(engine: Any, turn: str, thread_id: str, docs: "list[str]", re
         chat = _chat_of(turn)
         if chat:
             await asyncio.to_thread(record.home_ids, engine, mine, chat)
-    if not docs:
+    if not docs or (gone is not None and gone()):
         return None
     kept = await asyncio.to_thread(record.by_ids, engine, mine)
     if not record.has_content(kept):
         return None
     line = record.payload(kept)
+    if gone is not None and gone():
+        return None  # the reply went out while the rows were read back: no line, no double-check
     if second is not None and platform is not None and line is not None:
         # 5b: the line goes out, so the once-only offer, or the second
         # model's double-check (in the background: never waited on here).

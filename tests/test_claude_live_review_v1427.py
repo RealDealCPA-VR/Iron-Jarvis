@@ -38,16 +38,21 @@ from tests.test_claude_live_v1427 import (  # noqa: F401 — fixtures
 
 class _SideUpstream(Upstream):
     """A request whose first message says ``SIDE`` is answered in text (a judge,
-    a summary, a rewrite: a one-shot call with no tools); the rest by step."""
+    a summary, a rewrite: a one-shot call with no tools); the rest by step.
 
-    def answer(self, body: dict) -> bytes:
+    Nothing on the object changes while it answers. It used to put the side
+    steps in ``self.steps`` for the length of one answer and put the old ones
+    back; four side requests are answered at once, each on its own thread, so
+    one could save the side steps as "the old ones" and leave them there. The
+    lead's next step was then answered "side" (Linux release 46168227292:
+    ``'side REAL-a' == 'Done REAL-a|REAL-b'``, passed only on its retry)."""
+
+    SIDE = [("text", "side")]
+
+    def steps_for(self, body: dict) -> list:
         if "SIDE" in json.dumps(body["messages"][:1]):
-            steps, self.steps = self.steps, [("text", "side")]
-            try:
-                return super().answer(body)
-            finally:
-                self.steps = steps
-        return super().answer(body)
+            return self.SIDE
+        return self.steps
 
 
 # --------------------------------------------------------------------------- #
