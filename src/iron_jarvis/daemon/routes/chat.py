@@ -4524,8 +4524,6 @@ async def chat_stream(
     # ``daemon/chat_prefix``): what this chat keeps between replies, read
     # once here. Inactive for a coding session (every call below then hands
     # back what it was given). MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-    from ...context.prefix import held as _tail_held
-    from ...context.prefix import own as _tail_own
     from ..chat_prefix import begin as _stable_begin
 
     _stable = await _stable_begin(
@@ -4693,47 +4691,33 @@ async def chat_stream(
     ) or str(getattr(getattr(d.platform, "config", None), "default_provider", "") or "")
     # v1.362.0: and its model (MIRROR NOTE, lock-step: chat_turn's lane).
     _where_model = _chat_turn.where_model(body, resolved_proj, getattr(d.platform, "config", None))
-    system = persona + (
-        "\n\n# Environment\n"
-        + _chat_turn.model_where_line(d.platform, _where_provider, _where_model)
-        # The two exit lines (escalate / workflow card): the ONE constant both
-        # lanes send, so a TEXT-ONLY turn can swap exactly these bytes below
-        # (`text_only_system`, v1.330.0). MIRROR NOTE (lock-step): chat_turn.
-        + _chat_turn._ENV_EXIT_LINES
+    # ONE BUILDER (the intelligence plan, release 12, ``daemon/chat_prompt``):
+    # the POST lane builds its prompt with the same parts, in the same order
+    # (``chat_prompt.PARTS``), and a test drives both lanes and compares what
+    # the model is sent. A model release 9 MEASURED as holding little gets
+    # the short variant of three optional parts; any other model, today's
+    # prompt. Everything is added BEFORE the planner, so its cost is priced.
+    # THIS is the lane a user watches (the drafts fence, the browser
+    # section the Build pane asks about), so nothing here is lane-only.
+    from ..chat_prompt import ChatPrompt as _ChatPrompt
+    from ..chat_prompt import ToolFacts as _ToolFacts
+    from ..chat_prompt import holds_little as _holds_little
+
+    _where_line = _chat_turn.model_where_line(d.platform, _where_provider, _where_model)
+    _prompt = _ChatPrompt(
+        short=await asyncio.to_thread(_holds_little, d.platform, _where_provider, _where_model),
     )
-    # USER PROFILE (v1.144.0) — the lock-step copy of chat_turn's injection.
-    # MIRROR NOTE: edit both or neither.
     # v1.415.0: each section a coding session's Context drop-down names is
-    # kept by name too (``_ctx_pieces``; MIRROR NOTE, lock-step: chat_turn).
-    _ctx_pieces: dict[str, list[str]] = {}
+    # kept by name (the builder's ``pieces``).
+    _ctx_pieces = _prompt.pieces
     _profile_text = _profile_section(d.platform)
-    _ctx_pieces.setdefault("memory", []).append(_profile_text)
-    system += _profile_text
-    # DRAFT FENCE (v1.161.0) — lock-step copy of chat_turn's injection. This
-    # is the STREAMING lane, which is the one a user actually watches write
-    # an email; if the instruction reached only the non-streaming lane the
-    # feature would look broken exactly where it is most used.
-    # v1.420.0 (C3.8): never on a CODING turn (harness mode) — nor the chart
-    # fence or the browser section below. MIRROR NOTE (lock-step): chat_turn.
-    if harness is None:
-        system += DRAFT_BLOCK
-    # CHART FENCE (v1.325.0) — the lock-step copy of chat_turn's injection.
-    # MIRROR NOTE: edit both or neither. Before the planner, like DRAFT_BLOCK.
-    if harness is None:
-        system += CHART_BLOCK
-    # YOUR BROWSER (v1.236.0, D16/D21) — the lock-step copy of chat_turn's
-    # injection. MIRROR NOTE: edit both or neither. This is the STREAMING
-    # lane, which is the one the Build pane uses, so D16's own interaction
-    # ("what page do I have open?" in a Build chat) lives on THIS side: an
-    # ambient block that reached only the non-streaming lane would be a
-    # feature nobody could see. Placed at the same seam, before
-    # `_plan_context`, so the section is priced by the budget planner. Kept
-    # by name (v1.330.0) so a TEXT-ONLY turn can swap exactly these bytes for
-    # the tool-free form below. MIRROR NOTE (lock-step): chat_turn.
     _browser_block = (
         _browser_section(d, getattr(body, "pane_id", "") or "") if harness is None else ""
     )
-    system += _browser_block
+    _prompt.head(
+        persona=persona, where_line=_where_line, profile=_profile_text,
+        coding=harness is not None, browser=_browser_block,
+    )
     # (`pid` / `resolved_proj` are read above the Environment line — v1.351.0.)
 
     # GROUNDING (v1.311.0) — the ONE helper chat_turn.run_chat_turn calls at
@@ -4760,19 +4744,11 @@ async def chat_stream(
     if _ground_out is _PREP_STOPPED or await _stop():
         return
     _grounding, _brain = _ground_out
-    # v1.420.0 (C3.7, PROMPT ORDER FOR THE CACHE) — the lock-step copy of
-    # chat_turn's: the query-dependent sections are kept in ``_query_tail``
-    # and joined LAST (after the tool list), priced with the rest.
-    _grounding.live_beside = _stable.active  # release 7: no live figure in the head (lock-step)
-    _query_tail = _tail_own(_brain.block)  # release 7: Iron Jarvis's own words (lock-step)
-    # v1.326.0: this join also carries the project folder's AGENTS.md /
-    # CLAUDE.md sections (right after the project block). MIRROR NOTE
-    # (lock-step): chat_turn.run_chat_turn joins the same object.
-    system += _grounding.stable()
-    _query_tail += _grounding.query()
-    # v1.436.0 (Wave 5, B3): the lock-step copy of chat_turn's page-step and
-    # "not offered" lines ("" when the message names none — byte-identical).
-    _query_tail += _tail_own(_chat_turn.page_steps_block(body, platform))
+    # v1.420.0 (C3.7, PROMPT ORDER FOR THE CACHE): the query-dependent
+    # sections are kept in the builder's ``tail`` and joined LAST (beside the
+    # newest message for a plain chat reply), priced with the rest.
+    _grounding.live_beside = _stable.active  # release 7: no live figure in the head
+    _prompt.grounding(_grounding, _brain, body, platform)
     # v1.506.0 (north-star plan 6.10): a turn cut to the browser's tools (the
     # sidebar's ceiling) is told so in one fixed line: what the sidebar does,
     # and that anything else is done in the Iron Jarvis window. Stable text,
@@ -4783,7 +4759,7 @@ async def chat_stream(
     if tool_ceiling is not None and arm_family is not None:
         from ...browser.panel import CEILING_LINE as _CEILING_LINE
 
-        system += "\n\n" + _CEILING_LINE
+        _prompt.ceiling(_CEILING_LINE)
     # Release 7: the switched-on extensions' tools this chat was already sent
     # stay, in their order (``keep_conn``). MIRROR NOTE (lock-step).
     conn_tools = _stable.keep_conn(d, _grounding.conn_tools, _chat_turn._MAX_CONNECTOR_TOOLS)
@@ -4802,7 +4778,7 @@ async def chat_stream(
     # A turn that can use tools keeps its prompt byte for byte.
     text_only_pick = _chat_turn.is_text_only_pick(d, body, provider_choice, model_choice)
     if text_only_pick:
-        system = _chat_turn.text_only_system(system, _browser_block)
+        _prompt.text_only()
         _grounding.text_only = True
     # IJ HARNESS MODE (v1.366.0) — the lock-step copy of chat_turn's: the
     # dialect, the coding tools (the ask tier ask-armed: this lane cards) and
@@ -4826,13 +4802,12 @@ async def chat_stream(
             # user's tools — its model is told so.
             session_id=_tool_session,
         )
-        system = _harness.system_without_exits(system, _chat_turn._ENV_EXIT_LINES)
+        _prompt.coding_exits(_harness)
         _grounding.harness = True
     # BRAIN PROFILE (v1.406.0 review): no brain tool in this turn (text-only
-    # model, coding session) → rules that name none. MIRROR NOTE (lock-step):
-    # chat_turn.run_chat_turn swaps at the same seam.
-    if (text_only_pick or harness is not None) and _brain.block:
-        _query_tail = _query_tail.replace(_brain.block, _brain.without_tools(), 1)
+    # model, coding session) → rules that name none.
+    if text_only_pick or _harness is not None:
+        _prompt.brain_without_tools(_brain)
     _inline_budget, _rag_budget, _rag_k = _attachment_budgets(
         d,
         provider_choice or d.platform.config.default_provider,
@@ -4958,13 +4933,10 @@ async def chat_stream(
     if _attached is _PREP_STOPPED or await _stop():
         return
     images, attach_block = _attached
-    if attach_block:
-        # Release 7: the files' own text is what was FOUND (inside the fence);
-        # Iron Jarvis's own lines about them are read last. It all rides ONCE,
-        # beside this message. MIRROR NOTE (lock-step).
-        _attached = _stable.attached(attach_block)
-        _query_tail += _attached
-        _ctx_pieces.setdefault("attachments", []).append(str(_attached))
+    # Release 7: the files' own text is what was FOUND (inside the fence);
+    # Iron Jarvis's own lines about them are read last. It all rides ONCE,
+    # beside this message.
+    _prompt.attachments(_stable, attach_block)
     # THE PAGE THE USER IS ASKING ABOUT (v1.325.0) — the lock-step copy of
     # chat_turn's: the ONE helper, at the attachments seam, under an
     # attachment's policy, raced against Stop like the attachments.
@@ -4972,8 +4944,7 @@ async def chat_stream(
         _page = await _prep_step(_prep.take("page"))
         if _page is _PREP_STOPPED:
             return
-        _query_tail += _tail_own(_page)  # release 7: it carries its own fence (lock-step)
-        _ctx_pieces.setdefault("attachments", []).append(_page)
+        _prompt.page(_page)  # release 7: it carries its own fence
     # RESOURCES FROM THE USER'S APPS (v1.324.0) — the lock-step copy of
     # chat_turn's: the ONE helper, at the attachments seam, raced against Stop
     # like the attachments. Only a turn that carries resources pays anything.
@@ -4983,9 +4954,7 @@ async def chat_stream(
         if _res is _PREP_STOPPED:
             return
         _res_block, resources_receipt = _res
-        if _res_block:
-            _query_tail += "\n\n# Resources from the user's apps (attached this turn)" + _res_block
-            _ctx_pieces.setdefault("attachments", []).append(_res_block)
+        _prompt.resources(_res_block)
     # EARLIER CHATS THE USER POINTED TO (v1.326.0) — the lock-step copy of
     # chat_turn's: the ONE helper, at the attachments seam, raced against Stop
     # like the attachments. Only a turn that carries thread_refs pays anything.
@@ -4995,8 +4964,7 @@ async def chat_stream(
         if _refs is _PREP_STOPPED:
             return
         _refs_block, thread_refs_receipt = _refs
-        _query_tail += _tail_own(_refs_block)  # release 7: it carries its own fence (lock-step)
-        _ctx_pieces.setdefault("attachments", []).append(_refs_block)
+        _prompt.refs(_refs_block)  # release 7: it carries its own fence
 
     if (body.skill or "").strip():
         sk = _skill_early if _skill_early is not None else await _chat_turn.turn_skill_async(d.platform, body)
@@ -5021,29 +4989,19 @@ async def chat_stream(
                 _chat_turn._context_window(d, provider_choice, model_choice),
             )
         )
-        _skill_text = (
-            f"\n\n# Skill invoked by the user: {sk.name}\n"
-            "FOLLOW this playbook for this request.\n"
-            + _playbook
-        )
         # Release 7, fourth check: the person's own request, never shed with
-        # the block: it rides at the end of the instructions (lock-step).
-        _query_tail += _tail_held(_skill_text)
-        _ctx_pieces.setdefault("skills", []).append(_skill_text)
+        # the block: it rides at the end of the instructions.
+        _prompt.skill(sk.name, _playbook)
 
     # CAPABILITY ROSTER (v1.139.0) + SAVED WORKFLOWS (v1.170.0), computed in
     # the grounding gather above and appended in their old place — after the
     # skills section, before the tools block and BEFORE the budget planner
     # runs, so their cost is priced (the repo rule). This is the lane the
     # dashboard uses, so skipping them here would make the model roster- and
-    # workflow-blind on every real turn. MIRROR NOTE (lock-step): chat_turn.
-    system += _grounding.after_skill()
-    # Release 7: the roster carries each agent's live state and counts, so
-    # for a plain chat reply it joins the tail (read last, beside the newest
-    # message), here, before the planner prices it. MIRROR NOTE (lock-step).
-    # (Its place: a standing note, BEFORE what was found; the per-message
-    # directives are what a model reads last.)
-    _query_tail += _tail_own(_grounding.live_last())
+    # workflow-blind on every real turn. Release 7: the roster carries each
+    # agent's live state and counts, so for a plain chat reply it joins the
+    # tail (a standing note beside the newest message).
+    _prompt.roster(_grounding)
 
     # WORKSPACE GROUNDING (v1.210.0) — the lock-step copy of chat_turn's
     # injection: a chat bound to a folder (the Build pane's per-pane chat
@@ -5073,20 +5031,15 @@ async def chat_stream(
             _deliv = await _chat_turn.TurnDeliverables.start(body.messages, _ws_resolved)
             if _deliv is not None:
                 _ws_resolved = _deliv.resolved(_ws_resolved)
-        _ws_text = _workspace_grounding_block(body.workspace_dir, _ws_resolved)
-        system += _ws_text
-        _ctx_pieces.setdefault("project", []).append(_ws_text)
+        _prompt.folder(_workspace_grounding_block(body.workspace_dir, _ws_resolved))
         if _deliv is not None:
-            _dv_text = _deliv.prompt()
-            system += _dv_text
-            _ctx_pieces.setdefault("project", []).append(_dv_text)
+            _prompt.deliverables(_deliv.prompt())
 
     # IJ HARNESS (v1.366.0): the folder's own instruction files (when the
     # grounding did not already carry them) and the component tree, at the
-    # Tools seam and BEFORE the planner so their cost is priced. MIRROR NOTE
-    # (lock-step): chat_turn.run_chat_turn appends the same two here.
+    # Tools seam and BEFORE the planner so their cost is priced.
     if _harness is not None:
-        system += _harness_rules + _harness.block()
+        _prompt.coding(_harness_rules, _harness)
 
     # CONTEXT PROTECTION (v1.146.0) + COMPACTION (v1.153.0) — the lock-step
     # copy of chat_turn's. MIRROR NOTE: edit both or neither.
@@ -5100,9 +5053,9 @@ async def chat_stream(
         return
     _summarizing = asyncio.Event()
     # v1.420.0 (C3.7): priced WITH the query tail (it is sent, last).
-    _system_before_compaction = system + _query_tail
+    _system_before_compaction = _prompt.whole()
     _compaction = asyncio.ensure_future(_apply_compaction(
-        d, body, system + _query_tail, provider_choice, model_choice,
+        d, body, _prompt.whole(), provider_choice, model_choice,
         on_summarize=_summarizing.set,
     ))
     _said_summarizing = False
@@ -5143,11 +5096,11 @@ async def chat_stream(
         yield _sse("phase", {"phase": "summarizing"})
     _ctx_system, _ctx_messages, context_report = _compaction.result()
     # A stored summary the compaction added joins the head (lock-step).
-    system, _query_tail = _chat_turn.split_query_tail(_ctx_system, system, _query_tail)
+    _prompt.split(_ctx_system)
     if await _stop():
         return
     plan = _plan_context(
-        d, body, system + _query_tail, provider_choice, model_choice, messages=_ctx_messages
+        d, body, _prompt.whole(), provider_choice, model_choice, messages=_ctx_messages
     )
     # Release 6: the size of each part of this reply's prompt, as it began
     # (it reads; nothing sent changes). MIRROR NOTE (lock-step): chat_turn.
@@ -5157,8 +5110,7 @@ async def chat_stream(
         messages=_ctx_messages, harness=_harness, harness_rules=_harness_rules,
         grounding=_grounding, brain=_brain, pieces=_ctx_pieces, plan=plan,
     )
-    if plan.recap:
-        system += "\n\n" + plan.recap
+    _prompt.summary(plan)
     msgs: list[LLMMessage] = [
         LLMMessage(role=m["role"], content=m["content"]) for m in plan.messages
     ]
@@ -5639,192 +5591,36 @@ async def chat_stream(
         from ...tools.tool_script import prewarm as _prewarm_script
 
         _prewarm_script(d.platform, armed, ctx)
-        # THE AGENT'S BRIEF (v1.262.0): only on a turn that can actually act in
-        # the browser — a brief that says "you can click" beside no click tool
-        # is a lie. MIRROR NOTE (lock-step): chat_turn's Tools seam.
-        if _is_browser_agent_turn({*armed, *ask_armed}):
-            # Release 7: a brief that follows a tool armed for THIS message rides
-            # beside the message (``later``), never in the system prompt (lock-step).
-            system += _stable.later("\n\n" + browser_agent_block({*armed, *ask_armed}))
-        # v1.454.0: the user's browsing preferences (Settings › Your browser):
-        # any turn with a browser tool, "" when unset. MIRROR NOTE
-        # (lock-step): chat_turn's Tools seam.
-        _browse_prefs = browsing_preferences_block(
-            d.platform.config, {*armed, *ask_armed}, event_bus=d.platform.event_bus
-        )
-        if _browse_prefs:
-            system += _stable.later("\n\n" + _browse_prefs)
-        # THE MEMORY BRIEF (v1.279.0). MIRROR NOTE (lock-step): chat_turn's
-        # Tools seam.
-        _pref = preference_block({*armed, *ask_armed})
-        if _pref:
-            system += _stable.later("\n\n" + _pref)
-        # v1.470.0: the skill brief, only beside `skill_create`. MIRROR NOTE
-        # (lock-step): chat_turn's Tools seam.
-        _skill_brief = _chat_turn.skill_block({*armed, *ask_armed})
-        if _skill_brief:
-            system += _stable.later("\n\n" + _skill_brief)
-        # v1.479.0: the lookup's brief, only beside `find_capability`.
-        # MIRROR NOTE (lock-step): chat_turn's Tools seam.
-        _cap_brief = _chat_turn.capability_block({*armed, *ask_armed}, d.platform.config)
-        if _cap_brief:
-            system += "\n\n" + _cap_brief
-        # v1.473.0: the skills this message fits, named only beside
-        # `skill_load` (off the loop: a skill that is not the user's own is
-        # scanned). MIRROR NOTE (lock-step): chat_turn's Tools seam.
+        # THE BRIEFS (``ChatPrompt.briefs``): each only beside the tool it is
+        # about, among every tool this reply holds (the ones that ask first
+        # too): a brief that says "you can click" beside no click tool is a
+        # lie. v1.473.0: the skills this message fits are read off the loop
+        # (a skill that is not the user's own is scanned).
+        _skills_fit = ""
         if _skills_offered:
             _skills_fit = await asyncio.to_thread(
                 _chat_turn.skills_offer_block, d.platform, _skills_offered,
                 {*armed, *ask_armed},
             )
-            if _skills_fit:
-                # Release 7: it follows THIS message's words, so it rides
-                # beside the message (``later``). MIRROR NOTE (lock-step).
-                system += _stable.later("\n\n" + _skills_fit)
+        _prompt.briefs(_stable, {*armed, *ask_armed}, d.platform, _skills_fit)
         _explicit_now = lambda: [  # noqa: E731
             t for t in armed if t not in auto_armed and t not in conn_tools
         ]
         # v1.366.0: a harness turn's tool guidance is its component tree
-        # (rendered before the planner, in the dialect's own names), so
-        # this chat block - which names the REAL tools - is left out.
-        # MIRROR NOTE (lock-step): the other lane skips it the same way.
-        # Release 7: built when the request is SENT (``_stable.when_sent``), from
-        # the tool list as it stands then, and placed beside the newest message:
-        # the system prompt of a plain chat names no tool, so a tool the lookup
-        # joins after this seam is named in this reply as in the next one.
-        # MIRROR NOTE (lock-step): chat_turn's Tools seam.
-        _tools_text = lambda: (  # noqa: E731
-            "\n\n# Tools\n"
-            + (
-                "The user armed these tools for this chat: "
-                + ", ".join(_explicit_now())
-                + ". "
-                if _explicit_now()
-                else ""
-            )
-            + (
-                "Auto-selected from this request: " + ", ".join(auto_armed) + ". "
-                if auto_armed
-                else ""
-            )
-            + (
-                "Connector tools the user toggled on: "
-                + ", ".join(conn_tools)
-                + ". "
-                if conn_tools
-                else ""
-            )
-            + "Use them when they help; answer directly when they don't."
-            # RECOVERY (v1.344.0, M1): what to do when a call fails — beside
-            # the tools it applies to, only on a turn that armed or ask-armed
-            # one. MIRROR NOTE (lock-step): chat_turn.py's Tools seam carries
-            # the same constant at the same place — edit both or neither.
-            + "\n" + RECOVERY_BLOCK
-            # ASKING (v1.402.0): the asking policy's short form, only on a
-            # turn that armed or ask-armed a tool that does work. MIRROR NOTE
-            # (lock-step): chat_turn.py's Tools seam, same constant, same place.
-            + ("\n" + CHAT_ASK_POLICY if arms_work({*armed, *ask_armed}) else "")
-            + (
-                "\nSPREADSHEET FIGURES: never compute numbers yourself —"
-                " call excel_query (profile the workbook first with"
-                " excel_profile) and report its computed results exactly."
-                if any(t.startswith("excel_") for t in armed)
-                else ""
-            )
-            + (
-                "\nREDACTION: scan first (redact_scan), present the"
-                " numbered findings, and get the user's confirmation of"
-                " exactly which to remove BEFORE calling redact_pii —"
-                " pass the confirmed values via terms."
-                if any(t.startswith("redact") for t in armed)
-                else ""
-            )
-            + (
-                # Lock-step with chat_turn.py's non-stream lane (v1.167.0):
-                # the dashboard STREAMS, so this — the lane users actually
-                # see — shipped without the PDF guidance for a full wave.
-                "\nPDF PAGES: for page-level PDF work (merge/split/rotate/"
-                "reorder) use pdf_arrange/pdf_split — they write NEW files"
-                " and never modify the original."
-                if any(t in ("pdf_arrange", "pdf_split") for t in armed)
-                else ""
-            )
-            + (
-                # Lock-step with chat_turn.py's non-stream lane (v1.170.0):
-                # the workflow tool sentences, each gated on ITS OWN
-                # arming. workflow_list is auto-safe and routinely arms
-                # ALONE while workflow_run is ask-gated and never
-                # auto-armed, so a combined any() gate had the prompt
-                # claim a runnable tool absent from tool_specs — a lie
-                # the model relays. The saved-workflows LIST rides the
-                # prompt above regardless.
-                "\nWORKFLOWS: workflow_list lists the user's saved workflows."
-                if "workflow_list" in armed
-                else ""
-            )
-            + (
-                "\nWORKFLOWS: workflow_run runs a saved workflow by name and"
-                " returns its run id — prefer running a saved workflow over"
-                " redoing its steps by hand."
-                if "workflow_run" in armed
-                else ""
-            )
-            # NO MEDIA SERVICE (v1.353.0, G40): worded by what this turn can
-            # reach. MIRROR NOTE (lock-step): chat_turn.py's Tools seam.
-            + _chat_turn.no_media_service_line(_media_unready, {*armed, *ask_armed})
-            + (
-                f"\nYour file tools operate INSIDE the folder {tool_ws}; "
-                "read, edit, and create files there directly, and use the absolute paths "
-                "that file_search returns."
-                if in_project_folder
-                else ""
-            )
-            + (
-                # ASK-TIER sentence (v1.187.0, THIS LANE ONLY — see the
-                # arming above): the model must know these tools pause for
-                # a human, or a denial reads to it as a broken tool and it
-                # retries the exact call the user just refused. The
-                # posture rewrites it (v1.188.0) because each mode makes a
-                # DIFFERENT promise and the prompt must not claim a pause
-                # that will not happen (yolo) or stay silent about ones
-                # that will (always_ask).
-                "\nAPPROVAL-GATED: "
-                + ", ".join(sorted(ask_armed))
-                + " are pre-approved for this conversation (the user"
-                " chose auto-approve) — they run without pausing. Still"
-                " prefer the specialized tools when one fits."
-                if ask_armed and approval_mode == "yolo"
-                else "\nAPPROVAL-GATED: "
-                + ", ".join(sorted(ask_armed))
-                + " will PAUSE this turn while the user is asked to"
-                " approve the call — the user sees the exact command/code"
-                " you pass. Use them when the task genuinely needs them;"
-                " prefer the specialized tools when one fits, and if the"
-                " user declines, do not retry the same call."
-                if ask_armed
-                else ""
-            )
-            + (
-                "\nSTRICT APPROVAL: the user chose to approve every file"
-                " edit and internet call — document/file-writing tools"
-                " and web_search/web_fetch also pause for approval."
-                " One approval per call unless the user grants the tool"
-                " for the conversation; if they decline, do not retry"
-                " the same call."
-                if approval_mode == "always_ask"
-                else ""
-            )
-            # Lock-step with chat_turn.py (v1.186.0). THIS is the lane the
-            # dashboard uses, and the failure it was built from happened
-            # here: a local model read nine documents and wrote nothing.
-            # A directive that reached only the non-stream lane would have
-            # fixed the report without fixing the user's experience of it.
-            # Release 7: this message's own directive rides beside the
-            # message, still last (``later``). MIRROR NOTE (lock-step).
-            + _stable.later(_write_directive(body, armed))
-        )
+        # (rendered before the planner, in the dialect's own names), so the
+        # Tools section - which names the REAL tools - is left out. Release 7:
+        # built when the request is SENT, from the tool list as it stands
+        # then (``facts`` is read at that moment: the ask-first list may be
+        # narrowed below), and placed beside the newest message. This lane can
+        # show a card, so it says which tools pause for one.
         if _harness is None:
-            system += _stable.when_sent(_tools_text)
+            _prompt.tools(_stable, lambda: _ToolFacts(
+                explicit=_explicit_now(), auto_armed=auto_armed, conn_tools=conn_tools,
+                armed=armed, held={*armed, *ask_armed}, ask_armed=ask_armed, can_ask=True,
+                approval_mode=approval_mode, media_unready=_media_unready,
+                tool_ws=tool_ws, in_project_folder=in_project_folder,
+                write_directive=_write_directive(body, armed),
+            ))
     overrides: dict[str, str] = {}
     for _name in armed:
         overrides[_name] = "allow"
@@ -5853,7 +5649,7 @@ async def chat_stream(
     # loop in ``gen()`` closes over this dict and a taint narrows it later.
     if _trust_state["low"]:
         overrides.update(low_trust_overrides(overrides))
-        system += "\n\n" + LOW_TRUST_PROMPT
+        _prompt.low_trust()
     # v1.420.0 (C3.7): the query-dependent sections LAST. Release 7: for a
     # plain chat reply they no longer join the system prompt at all
     # (``_stable.place`` below puts them beside the newest message, after the
@@ -5890,22 +5686,19 @@ async def chat_stream(
             **_chat_turn.trust_causes(_trust_state), can_ask=True,
             found_asks=_looked_up,
         )
-        if _routed_section:
-            system += _stable.later("\n\n" + _routed_section)  # release 7 (lock-step)
+        _prompt.looked_up(_stable, _routed_section)  # release 7: beside the message
     # v1.577.0: what each app of the reply said about its own tools when it
     # started (MCP `instructions`), fenced and scanned. Release 7: read HERE,
     # after the lookup's head start joined, so an app whose tool joined is
-    # covered in this reply as in the next. MIRROR NOTE (lock-step).
+    # covered in this reply as in the next.
     if armed or ask_armed:
-        _app_notes = await asyncio.to_thread(_chat_turn.app_instructions, [*armed, *ask_armed])
-        if _app_notes:
-            system += _app_notes
+        _prompt.app_notes(await asyncio.to_thread(_chat_turn.app_instructions, [*armed, *ask_armed]))
     # THE STABLE PREFIX (release 7): the system prompt is final and the tool
     # definitions are known, so the history is planned once more with the
     # tools counted, and what changes with this message is placed beside it.
     # MIRROR NOTE (lock-step): chat_turn.run_chat_turn calls it at the same seam.
     system, msgs, plan = await _stable.place(
-        d, body, system=system, tail=_query_tail, plan=plan, msgs=msgs, images=images,
+        d, body, system=_prompt.system, tail=_prompt.tail, plan=plan, msgs=msgs, images=images,
         tool_specs=tool_specs, provider=provider_choice, model=model_choice,
         ctx_messages=_ctx_messages,
     )

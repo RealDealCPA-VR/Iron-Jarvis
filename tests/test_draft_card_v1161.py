@@ -62,16 +62,21 @@ def test_the_instruction_reaches_BOTH_chat_lanes():
     # line, so `"DRAFT_BLOCK" in source` stays true with the injection deleted.
     # Caught by the mutation sweep — the first version of this test passed with
     # the streaming lane's injection removed, i.e. it asserted nothing.
+    # Release 12: ONE builder adds it (``ChatPrompt.head``) and both lanes
+    # call the builder (``tests/test_intel_12_one_builder.py`` compares what
+    # the two lanes really send).
+    from iron_jarvis.daemon.chat_prompt import ChatPrompt
+
+    assert re.search(r'self\._sys\("drafts", DRAFT_SHORT if self\.short else ct\.DRAFT_BLOCK\)',
+                     inspect.getsource(ChatPrompt.head))
     turn = inspect.getsource(run_chat_turn)
-    assert re.search(r"system\s*\+=\s*DRAFT_BLOCK", turn), (
-        "the non-streaming lane never adds the instruction"
-    )
+    assert re.search(r"_prompt\.head\(", turn), "the non-streaming lane never adds the instruction"
 
     stream = (
         Path(__file__).resolve().parents[1]
         / "src" / "iron_jarvis" / "daemon" / "routes" / "chat.py"
     ).read_text(encoding="utf-8")
-    assert re.search(r"system\s*\+=\s*DRAFT_BLOCK", stream), (
+    assert re.search(r"_prompt\.head\(", stream), (
         "the STREAMING lane never adds the instruction — drafts would only be "
         "boxed on non-streamed turns, which reads as the feature being flaky"
     )
@@ -81,7 +86,7 @@ def test_the_instruction_is_added_before_the_budget_planner():
     """This repo's rule: anything added to the system prompt after the planner
     runs is a cost the budget cannot see."""
     turn = inspect.getsource(run_chat_turn)
-    assert turn.index("DRAFT_BLOCK") < turn.index("plan = _plan_context"), (
+    assert turn.index("_prompt.head(") < turn.index("plan = _plan_context"), (
         "DRAFT_BLOCK is added after the planner, so its tokens are invisible "
         "to the context budget"
     )

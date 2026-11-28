@@ -423,8 +423,11 @@ _SEAMS = (
     "harness_turn_knobs(harness, round_budget, stay_in_chat)",
     "_harness, _harness_rules = await _build_harness(d, body, harness,"
     + "|" + "_harness, _harness_rules = await _chat_turn._build_harness( d, body, harness,",
-    "system = _harness.system_without_exits(system,", "_grounding.harness = True",
-    "system += _harness_rules + _harness.block()", "tool_specs = _harness.specs(d.platform.registry)",
+    # Release 12: the prompt's harness parts are built by the ONE builder
+    # (``daemon/chat_prompt``); both lanes call it (``_BUILDER_SEAMS`` pins
+    # what the builder does and that each call comes before the planner).
+    "_prompt.coding_exits(_harness)", "_grounding.harness = True",
+    "_prompt.coding(_harness_rules, _harness)", "tool_specs = _harness.specs(d.platform.registry)",
     "armed, auto_armed = list(_harness.plan.armed), []",
     "_harness.narrow(overrides, d.platform.registry, d.platform.permissions)",
     # v1.425.0 (C4): with the round's serving model (moved on purpose).
@@ -435,7 +438,7 @@ _SEAMS = (
     "harness_check_gate(_trust_state)", "_harness.model_text(tc,",
     "name=(_harness.called_as(tc) if _harness is not None else tc.name)",
     '**({"harness": _harness.route_info()} if _harness is not None else {})',
-    "if _harness is None: system += _stable.when_sent(_tools_text)",
+    "if _harness is None: _prompt.tools(_stable, lambda: _ToolFacts(",
     "workflow_draft = _draft_from_calls(calls, armed) if _harness is None else None",
     ") if _harness is None else None",
     "if not text_only_pick and _harness is None:",
@@ -444,6 +447,32 @@ _SEAMS = (
 
 def _src(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+#: Release 12: what the one builder does at each harness seam both lanes
+#: call (whitespace folded, as above).
+_BUILDER_SEAMS = (
+    ("def coding_exits(", "self.system = harness.system_without_exits(self.system, ct._ENV_EXIT_LINES)"),
+    ("def coding(", 'self._sys("coding", rules + harness.block())'),
+    ("def tools(", "self.system += stable.when_sent(lambda: tools_section(stable, facts()))"),
+)
+
+
+@pytest.mark.parametrize("method, does", _BUILDER_SEAMS)
+def test_the_builder_does_each_harness_seam_and_both_lanes_call_it_before_the_planner(method, does):
+    norm = lambda s: re.sub(r"\s+", " ", s).replace("( ", "(")  # noqa: E731
+    one = norm(_src("src/iron_jarvis/daemon/chat_prompt.py"))
+    at = one.index(norm(method))
+    nxt = one.find(" def ", at + len(method))
+    assert norm(does) in one[at: nxt if nxt > 0 else None], f"the builder's {method} lost {does!r}"
+    call = {"def coding_exits(": "_prompt.coding_exits(_harness)",
+            "def coding(": "_prompt.coding(_harness_rules, _harness)",
+            "def tools(": "_prompt.tools(_stable,"}[method]
+    for lane in ("src/iron_jarvis/daemon/chat_turn.py", "src/iron_jarvis/daemon/routes/chat.py"):
+        src = norm(_src(lane))
+        assert src.count(norm(call)) == 1, f"{lane} calls {call!r} {src.count(norm(call))} times"
+        if method != "def tools(":  # the Tools section is built when the request is SENT (release 7)
+            assert src.index(norm(call)) < src.index("plan = _plan_context("), f"{lane}: {call} after the planner"
 
 
 @pytest.mark.parametrize("seam", _SEAMS)

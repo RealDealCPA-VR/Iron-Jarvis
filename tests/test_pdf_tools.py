@@ -505,13 +505,18 @@ def test_tools_page_lists_pdf_tools(tmp_path):
 
 
 def test_chat_turn_nudge_line_source_pinned():
-    from iron_jarvis.daemon import chat_turn
+    from iron_jarvis.daemon import chat_prompt, chat_turn
+    from iron_jarvis.daemon.routes import chat as chat_routes
 
-    src = inspect.getsource(chat_turn)
+    # Release 12: the nudge lives in the ONE Tools section builder both
+    # lanes call (``chat_prompt.tools_section``).
+    src = inspect.getsource(chat_prompt)
     # The nudge ships, says what matters, and is gated on the pdf tools.
     assert "pdf_arrange/pdf_split" in src
     assert "never modify the original" in src
-    assert 'any(t in ("pdf_arrange", "pdf_split") for t in armed)' in src
+    assert 'any(t in ("pdf_arrange", "pdf_split") for t in f.armed)' in src
+    for lane in (chat_turn, chat_routes):
+        assert "_prompt.tools(_stable, lambda: _ToolFacts(" in inspect.getsource(lane)
 
 
 # --- integration: the REAL engine (green once pdf_pages lands) ---------------

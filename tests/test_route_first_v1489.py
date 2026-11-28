@@ -23,6 +23,7 @@ model and the real ``registry.invoke``:
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -444,10 +445,41 @@ def quick_head_start(monkeypatch):
     monkeypatch.setattr(RT, "HEAD_START_S", 0.05)
 
 
+def routing_in_before_the_round_ends(app, monkeypatch, tool: str) -> list:
+    """Round 0's tool returns only once the turn's routing call is IN (its
+    task, kept by ``chat_turn.RouteFirst``, awaited shielded, never polled):
+    the routing call is released inside round 0, and whether its task had
+    finished by the end of that round's tool was a race the scheduler
+    decided (CI passed it only on a retry). The answer then joins at the
+    round's end (``RouteFirst.late``) every time."""
+    from iron_jarvis.daemon import chat_turn
+
+    routes: list = []
+    real_init = chat_turn.RouteFirst.__init__
+
+    def keep(self, task):
+        real_init(self, task)
+        routes.append(self)
+
+    monkeypatch.setattr(chat_turn.RouteFirst, "__init__", keep)
+    real = app.state.platform.registry.get(tool)
+    run = real.execute
+
+    async def after_the_routing(args, ctx):
+        out = await run(args, ctx)
+        await asyncio.shield(routes[-1].task)
+        return out
+
+    monkeypatch.setattr(real, "execute", after_the_routing)
+    return routes
+
+
 @pytest.mark.asyncio
-async def test_the_first_round_does_not_wait_and_the_picks_join_at_a_tool_rounds_end(desk, quick_head_start):
+async def test_the_first_round_does_not_wait_and_the_picks_join_at_a_tool_rounds_end(desk, quick_head_start,
+                                                                                    monkeypatch):
     app, ws = desk
     (ws / "notes.txt").write_text("hello\n", encoding="utf-8")
+    routes = routing_in_before_the_round_ends(app, monkeypatch, "list_files")
 
     def first(m):
         m.gate.set()  # the routing call answers while this round's tool runs
@@ -459,6 +491,7 @@ async def test_the_first_round_does_not_wait_and_the_picks_join_at_a_tool_rounds
         "Not added.",
     ], picks=["model_server_add"])
     _frames, cards, _done = await _stream(app, _body(ws, ASK), model, decision="deny")
+    assert len(routes) == 1 and routes[0].task.done()
     assert model.pending_at_round[0] is True, "the first round waited for the routing call"
     assert "model_server_add" not in model.offered[0]
     assert RT.SECTION_HEAD not in model.systems[0], "nothing is promised before it is known"

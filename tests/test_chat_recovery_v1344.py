@@ -488,14 +488,19 @@ async def test_an_ordinary_failure_earns_no_footnote(tmp_path):
 
 
 def test_the_two_lanes_hold_the_three_seams_lock_step():
+    # M1: the block sits in the ONE Tools section builder (release 12,
+    # ``chat_prompt.tools_section``), once, right after the "use them"
+    # sentence, and both lanes build their Tools section with it.
+    from iron_jarvis.daemon import chat_prompt
+
+    one = inspect.getsource(chat_prompt).replace("\r\n", "\n")
+    assert one.count('+ "\\n" + ct.RECOVERY_BLOCK') == 1
+    head = one.index("Use them when they help; answer directly when they don't.")
+    assert one.index('+ "\\n" + ct.RECOVERY_BLOCK') - head < 600
     for module in (chat_turn, chat_routes):
         src = inspect.getsource(module).replace("\r\n", "\n")
         where = module.__name__
-        # M1: the block sits in the Tools block builder, once, right after the
-        # "use them" sentence.
-        assert src.count('+ "\\n" + RECOVERY_BLOCK') == 1, where
-        head = src.index("Use them when they help; answer directly when they don't.")
-        assert src.index('+ "\\n" + RECOVERY_BLOCK') - head < 600, where
+        assert src.count("_prompt.tools(_stable, lambda: _ToolFacts(") == 1, where
         # M2: the note is applied where the repeat counter is bumped.
         assert src.count("with_second_failure_note(content, _failed_calls[_call_key])") == 1, where
         # M3: the refusal is classified at the result and footnoted at the reply.

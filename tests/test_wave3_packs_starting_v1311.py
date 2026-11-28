@@ -154,8 +154,11 @@ def test_the_lanes_and_the_runtime_share_the_one_helper():
     runtime = (root / "agents" / "runtime.py").read_text(encoding="utf-8")
     assert "out.packs_starting = await wait_for_starting_packs(platform)" in lane_post
     assert "note = packs_starting_note(self.packs_starting)" in lane_post
+    # Release 12: both lanes join it through the ONE prompt builder.
+    one = (root / "daemon" / "chat_prompt.py").read_text(encoding="utf-8")
+    assert "after = grounding.after_skill()" in one and "self.system += after" in one
     for src in (lane_post, lane_stream):
-        assert "system += _grounding.after_skill()" in src
+        assert "_prompt.roster(_grounding)" in src
     assert "await wait_for_starting_packs(self.p)" in runtime
     assert "packs_starting_note(packs_starting)" in runtime
 

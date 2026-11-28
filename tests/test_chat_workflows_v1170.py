@@ -339,20 +339,20 @@ _WF_RUN_PHRASE = "WORKFLOWS: workflow_run runs a saved workflow by name"
 #: auto-safe and routinely arms alone while workflow_run is ask-gated, so a
 #: combined any() gate claimed a runnable tool that was not in tool_specs.
 _WF_GATES = (
-    (_WF_LIST_PHRASE, '"workflow_list" in armed'),
-    (_WF_RUN_PHRASE, '"workflow_run" in armed'),
+    (_WF_LIST_PHRASE, '"workflow_list" in f.armed'),
+    (_WF_RUN_PHRASE, '"workflow_run" in f.armed'),
 )
 #: The full sentences, byte-identical in both lanes (wording drift = two
 #: models hearing two rules), each carrying its per-tool gate.
 _WF_LIST_RX = re.compile(
-    r'"\\nWORKFLOWS: workflow_list lists the user\'s saved workflows\."\s*\n'
-    r'\s*if "workflow_list" in armed'
+    r'"\\nWORKFLOWS: workflow_list lists the user\'s saved workflows\."\s*'
+    r'if "workflow_list" in f\.armed'
 )
 _WF_RUN_RX = re.compile(
     r'"\\nWORKFLOWS: workflow_run runs a saved workflow by name and"\s*\n'
     r'\s*" returns its run id — prefer running a saved workflow over"\s*\n'
     r'\s*" redoing its steps by hand\."\s*\n'
-    r'\s*if "workflow_run" in armed'
+    r'\s*if "workflow_run" in f\.armed'
 )
 
 
@@ -363,9 +363,11 @@ def test_block_is_injected_in_both_lanes_before_the_planner():
     # call (chat_turn._gather_grounding) and appended by each lane as
     # `_grounding.after_skill()` — still before the planner.
     assert "return _saved_workflows_block(platform)" in _lane("chat_turn.py")
+    # Release 12: the ONE builder joins it (``ChatPrompt.roster``).
+    assert "after = grounding.after_skill()" in _lane("chat_prompt.py")
     for name in ("chat_turn.py", "routes/chat.py"):
         src = _lane(name)
-        at = src.find("system += _grounding.after_skill()")
+        at = src.find("_prompt.roster(_grounding)")
         assert at >= 0, f"{name} never injects the saved-workflows block"
         assert at < src.index("plan = _plan_context"), (
             f"{name} adds the block after the budget planner runs"
@@ -373,7 +375,10 @@ def test_block_is_injected_in_both_lanes_before_the_planner():
 
 
 def test_each_tool_sentence_carries_its_OWN_gate_in_both_lanes():
+    # Release 12: both lanes say them through the ONE Tools section builder.
     for name in ("chat_turn.py", "routes/chat.py"):
+        assert "_prompt.tools(_stable, lambda: _ToolFacts(" in _lane(name), name
+    for name in ("chat_prompt.py",):
         src = _lane(name)
         for phrase, gate in _WF_GATES:
             assert phrase in src, f"{name} lost the sentence: {phrase!r}"
@@ -389,9 +394,11 @@ def test_each_tool_sentence_carries_its_OWN_gate_in_both_lanes():
 
 
 def test_the_two_lanes_say_exactly_the_same_thing():
+    # Release 12: one text, said by both lanes through the one builder.
     for rx in (_WF_LIST_RX, _WF_RUN_RX):
-        assert rx.search(_lane("chat_turn.py"))
-        assert rx.search(_lane("routes/chat.py"))
+        assert rx.search(_lane("chat_prompt.py"))
+    for name in ("chat_turn.py", "routes/chat.py"):
+        assert "_prompt.tools(_stable, lambda: _ToolFacts(" in _lane(name), name
 
 
 def test_workflow_run_capture_is_in_both_lanes():

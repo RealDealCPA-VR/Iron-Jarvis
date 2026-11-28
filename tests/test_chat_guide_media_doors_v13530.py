@@ -732,9 +732,13 @@ def test_both_lanes_carry_the_fix_door_and_the_media_line_lock_step():
         at = src.index(needle)
         gate = src.rindex("refused_tools.append((tc.name, _label))", 0, at)
         assert at - gate < 800, f"{where}: the fix door drifted from the refusal site"
-        assert src.count("no_media_service_line(_media_unready,") == 1, where
+        # Release 12: said through the one builder's Tools section.
+        assert src.count("media_unready=_media_unready") == 1, where
         assert src.count("_media_unready = False") == 1, where
         assert src.count("_media_unready = True") == 1, where
+    from iron_jarvis.daemon import chat_prompt
+
+    assert inspect.getsource(chat_prompt).count("ct.no_media_service_line(f.media_unready, f.held)") == 1
     # The swap is the stream lane's alone: the POST lane never ask-arms.
     routes_src = inspect.getsource(chat_routes)
     assert routes_src.count("swap_media_for_connect(") == 1

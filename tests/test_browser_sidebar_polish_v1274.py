@@ -163,10 +163,14 @@ def test_a_panel_turn_that_asks_for_a_new_tab_is_told_it_has_one(tmp_path, monke
 def test_both_seams_render_the_roster():
     turn = _src(ROOT / "src" / "iron_jarvis" / "daemon" / "chat_turn.py")
     lane = _src(ROOT / "src" / "iron_jarvis" / "daemon" / "routes" / "chat.py")
-    # (Release 7: through ``later``, so it rides beside the newest message.)
-    assert 'system += _stable.later("\\n\\n" + browser_agent_block(armed))' in turn
-    assert 'system += _stable.later("\\n\\n" + browser_agent_block({*armed, *ask_armed}))' in lane
-    assert '"\\n\\n" + BROWSER_AGENT_BLOCK' not in turn and '"\\n\\n" + BROWSER_AGENT_BLOCK' not in lane
+    one = _src(ROOT / "src" / "iron_jarvis" / "daemon" / "chat_prompt.py")
+    # Release 12: ONE builder adds it (``ChatPrompt.briefs``), beside every
+    # tool the reply holds; release 7: through ``later``, beside the message.
+    assert 'self.system += stable.later("\\n\\n" + ct.browser_agent_block(held))' in one
+    assert "_prompt.briefs(_stable, armed, d.platform, _skills_fit)" in turn
+    assert "_prompt.briefs(_stable, {*armed, *ask_armed}, d.platform, _skills_fit)" in lane
+    for src in (turn, lane, one):
+        assert '"\\n\\n" + BROWSER_AGENT_BLOCK' not in src
 
 
 # --------------------------------------------------------------------------- #

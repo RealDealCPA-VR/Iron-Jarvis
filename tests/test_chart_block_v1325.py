@@ -116,16 +116,21 @@ def test_every_key_the_block_names_is_one_the_parser_reads():
 
 def test_both_lanes_append_it_beside_the_draft_block_before_the_planner():
     # The ADDITION, not the name (the name is also in the import line).
+    # Release 12: ONE builder adds both fences (``ChatPrompt.head``), the
+    # chart right after the drafts; both lanes call it before the planner.
+    from iron_jarvis.daemon.chat_prompt import ChatPrompt
+
+    head = inspect.getsource(ChatPrompt.head)
+    add = re.search(r'self\._sys\("charts", CHART_SHORT if self\.short else ct\.CHART_BLOCK\)', head).start()
+    draft = re.search(r'self\._sys\("drafts", DRAFT_SHORT if self\.short else ct\.DRAFT_BLOCK\)', head).start()
+    assert draft < add
     turn = inspect.getsource(run_chat_turn)
     stream = _read(_STREAM_LANE)
     for label, src in (("POST /chat", turn), ("POST /chat/stream", stream)):
-        assert len(re.findall(r"system\s*\+=\s*CHART_BLOCK\b", src)) == 1, label
-        add = re.search(r"system\s*\+=\s*CHART_BLOCK\b", src).start()
-        draft = re.search(r"system\s*\+=\s*DRAFT_BLOCK\b", src).start()
-        planner = src.index("plan = _plan_context(")
-        assert draft < add < planner, (
-            f"{label}: CHART_BLOCK must sit at the DRAFT_BLOCK seam, before the "
-            "budget planner (a section added after it is a cost the budget cannot see)"
+        assert len(re.findall(r"_prompt\.head\(", src)) == 1, label
+        assert src.index("_prompt.head(") < src.index("plan = _plan_context("), (
+            f"{label}: the fences must be added before the budget planner "
+            "(a section added after it is a cost the budget cannot see)"
         )
 
 

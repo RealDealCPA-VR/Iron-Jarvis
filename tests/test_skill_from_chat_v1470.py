@@ -131,13 +131,15 @@ def test_both_lanes_append_the_brief():
     root = Path(CT.__file__).parent
     post = (root / "chat_turn.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     stream = (root / "routes" / "chat.py").read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert "_skill_brief = skill_block(armed)" in post
-    assert "_skill_brief = _chat_turn.skill_block({*armed, *ask_armed})" in stream
-    for src in (post, stream):
-        at = src.index("_skill_brief = ")
-        # (Release 7: through ``later``, so the brief rides beside the newest
-        # message it was armed for, never in the system text.)
-        assert 'system += _stable.later("\\n\\n" + _skill_brief)' in src[at: at + 200]
+    one = (root / "chat_prompt.py").read_text(encoding="utf-8").replace("\r\n", "\n")
+    # Release 12: ONE builder adds it (``ChatPrompt.briefs``) beside every tool
+    # the reply holds, and both lanes call it.
+    assert "_prompt.briefs(_stable, armed, d.platform, _skills_fit)" in post
+    assert "_prompt.briefs(_stable, {*armed, *ask_armed}, d.platform, _skills_fit)" in stream
+    at = one.index("skill = ct.skill_block(held)")
+    # (Release 7: through ``later``, so the brief rides beside the newest
+    # message it was armed for, never in the system text.)
+    assert 'self.system += stable.later("\\n\\n" + skill)' in one[at: at + 200]
 
 
 def _ctx(p, tmp_path, session_id):

@@ -146,8 +146,10 @@ class CapabilityProfile:
     #: the largest made-up text, in CHARACTERS, the model read back to its
     #: first line. 0 = not measured — a consumer asks
     #: ``field_measured("holds_chars")``, never the number. Deliberately NOT
-    #: the planning window (``honest_context``): nothing here changes what a
-    #: chat or a run is sent; it is what the Model servers card says.
+    #: the planning window (``honest_context``): it is what the Model servers
+    #: card says, and (release 12, ``daemon/chat_prompt.holds_little``) a
+    #: model BRACKETED under five pages gets three optional instructions
+    #: worded shorter; it never changes the window a chat or a run plans with.
     holds_chars: int = 0
     #: 1 when the size in ``holds_chars`` was the LARGEST the probe tried and
     #: the window the app plans with is larger still, so the model may hold

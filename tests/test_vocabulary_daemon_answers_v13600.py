@@ -60,6 +60,9 @@ SRC = ROOT / "src" / "iron_jarvis"
 
 FULL_READ: tuple[Path, ...] = (
     *sorted((SRC / "daemon" / "routes").glob("*.py")),
+    # Release 12: the chat's tools section lives in the ONE prompt builder
+    # both lanes call (it was read here as the stream lane's own text).
+    SRC / "daemon" / "chat_prompt.py",
     SRC / "mcp" / "tools.py",
     SRC / "mcp" / "import_config.py",
     SRC / "mcp" / "import_sources.py",
@@ -157,7 +160,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/iron_jarvis/mcp/pack_door.py", "MCP pack ", _VAULT),
     ("src/iron_jarvis/daemon/routes/terminals.py", "embedded in a dashboard shell pane", _MODEL + " (the terminal assist's prompt; pinned by test_build_context_v1280)"),
     ("src/iron_jarvis/daemon/routes/terminals.py", "This pane is ", _MODEL + " (the terminal assist's prompt; pinned by test_build_context_v1280)"),
-    ("src/iron_jarvis/daemon/routes/chat.py", "Connector tools the user toggled on", _MODEL + " (the chat's tools section)"),
+    ("src/iron_jarvis/daemon/chat_prompt.py", "Connector tools the user toggled on", _MODEL + " (the chat's tools section)"),
     ("src/iron_jarvis/onboarding/doctor.py", "check daemon.log for the boot error", _FILE),
     ("src/iron_jarvis/onboarding/doctor.py", "daemon.log has the error", _FILE),
     # Readiness 12A: tools/selfcare.py is read in full now; its tools'
