@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.604.0
+
+**A worker can ask the team lead a question.** When a coding session has a team, the team lead hands each piece of the work to a worker.
+
 ## v1.603.0
 
 **Every piece of coding work on one board.** The board you already had (**Agent runs › Board**) is now called **Board**, and it has two views: **Coding** and **Agent runs**.
@@ -77,7 +81,3 @@
 ## v1.587.0
 
 **What you asked for that Iron Jarvis can't do yet.** When you ask for something Iron Jarvis has no feature for, it now keeps a note of it.
-
-## v1.586.0
-
-**Search by meaning, offered with what it costs here.** **Search by meaning** finds notes, files and memories by what they are about, not only by their words: "the angry email about shipping" finds the message that says "customer furious, parcel late".

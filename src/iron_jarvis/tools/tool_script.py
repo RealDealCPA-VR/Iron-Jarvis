@@ -142,7 +142,7 @@ EXTRA_READERS: frozenset[str] = frozenset({
 #: each one talks to the user, shows a card, starts a model or another agent,
 #: opens a page, or waits. A script has nobody to show anything to.
 NOT_FROM_A_SCRIPT: frozenset[str] = frozenset({
-    "ask_user", "exit_plan_mode", "consult", "config_secret", "plan_update",
+    "ask_user", "exit_plan_mode", "consult", "ask_lead", "config_secret", "plan_update",
     "page_open", "page_read", "page_screenshot", "web_look", "pane_wait",
     "view_image", "excel_live_look",
     # v1.479.0: a lookup brings tools into the reply; a script must not make

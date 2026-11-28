@@ -247,6 +247,8 @@ _TOOL_WORDS: dict[str, tuple[str, str]] = {
     "memory_search": ("searched notes for “{q}”", "searched notes without a result"),
     "shell": ("ran a command", "ran a command that failed"),
     "consult": ("asked {a} for advice", "could not reach {a} for advice"),
+    # v1.604.0 (the team talks): a worker's question to its team lead.
+    "ask_lead": ("asked the team lead a question", "got no answer from the team lead"),
     "blackboard_post": ("posted a note for the team", "could not post a note"),
     "message_agent": ("messaged a teammate", "could not message a teammate"),
     "worklist_add": ("listed the items to work through", "could not list the items"),
@@ -490,6 +492,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "excel_query": ("queried a workbook", "workbook query"),
     "compare_documents": ("compared documents", "document compare"),
     "consult": ("asked a teammate for advice", "request for advice"),
+    "ask_lead": ("asked the team lead a question", "question to the team lead"),
     "delegate": ("handed work to a teammate", "hand-off"),
     "spawn_agent": ("started a helper agent", "helper agent start"),
     # v1.474.0 (Hand off): a Build › Code session's tool and its helper.

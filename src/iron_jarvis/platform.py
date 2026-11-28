@@ -1957,6 +1957,16 @@ def build_platform(
     # consult back). Same assembled platform for the same reason delegate needs
     # it — the roster, the registries and the router all hang off it.
     platform.registry.register(ConsultTool(platform))
+    # THE TEAM TALKS (v1.604.0): a worker on a coding session's team asks the
+    # team lead a question in the middle of its piece (harness/ask_lead).
+    # Armed ONLY for such a worker (harness/helpers.helper_definition); on no
+    # roster, never in chat. "allow" like consult, and for the same reason: a
+    # worker's run has no one to card, and the answer is words, with no tools.
+    from .harness.ask_lead import ASK_LEAD, AskLeadTool
+
+    platform.registry.register(AskLeadTool(platform))
+    platform.permissions._base.setdefault(ASK_LEAD, "allow")
+    platform.config.permissions.setdefault(ASK_LEAD, "allow")
     # Declared beside the registration exactly as the worklist keys are below,
     # and for the identical fail-closed reason: the permission engine resolves
     # an unknown key to "ask", and a headless "ask" (no resolver) is a DENY, so

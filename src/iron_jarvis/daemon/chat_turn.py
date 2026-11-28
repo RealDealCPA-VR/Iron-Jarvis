@@ -9556,6 +9556,7 @@ def helper_parent_now(
     tools: Any = (),
     review_only: bool = False,
     request: str = "",
+    lead_view: Any = None,
 ):
     """The parent a helper call starts from, completed AT CALL TIME: the
     provider + model that serve the turn now (its route), its approval
@@ -9578,7 +9579,11 @@ def helper_parent_now(
 
     v1.570.0: ``request`` — the words the PERSON typed in this turn
     (``core/auto_approve.request_of``), for the helper's quick check under
-    Auto (``HelperParent.request``). Both lanes pass it (MIRROR NOTE)."""
+    Auto (``HelperParent.request``). Both lanes pass it (MIRROR NOTE).
+
+    v1.604.0: ``lead_view`` — ``() -> (system prompt, messages)`` of this
+    reply as it stands, for a worker's question to the team lead
+    (``harness/ask_lead``). Both lanes pass it (MIRROR NOTE)."""
     if base is None:
         return None
     import dataclasses as _dc
@@ -9693,6 +9698,7 @@ def helper_parent_now(
         rules=tuple(sorted(rules.items())),
         review_only=bool(review_only),
         request=str(request or ""),
+        lead_view=lead_view,
     )
 
 
@@ -15833,6 +15839,10 @@ async def run_chat_turn(
                                 # helper's quick check under Auto
                                 # (lock-step: the stream lane).
                                 request=_auto.request_of(getattr(body, "messages", None)),
+                                # v1.604.0: this reply as it stands, for a
+                                # worker's question to the team lead
+                                # (lock-step: the stream lane).
+                                lead_view=lambda: (system, list(msgs)),
                             ),
                             tc.id, tc.name, tc.arguments,
                             lambda: _registry_invoke(tc, _deny_kw),

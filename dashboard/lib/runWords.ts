@@ -78,6 +78,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   compare_documents: { did: "Compared documents", noun: "document compare" },
   // agents/*: the team.
   consult: { did: "Asked a teammate for advice", noun: "request for advice", nouns: "requests for advice" },
+  // v1.604.0 (the team talks): a worker's question to its team lead.
+  ask_lead: { did: "Asked the team lead a question", noun: "question to the team lead", nouns: "questions to the team lead" },
   delegate: { did: "Handed work to a teammate", noun: "hand-off" },
   spawn_agent: { did: "Started a helper agent", noun: "helper agent start" },
   message_agent: { did: "Messaged a teammate", noun: "message to a teammate", nouns: "messages to a teammate" },

@@ -16,6 +16,7 @@
     "app_tools_find",
     "apply_changes",
     "apply_patch",
+    "ask_lead",
     "ask_user",
     "assign_work",
     "backup_now",
@@ -285,6 +286,7 @@
     "app_tools_find": "look up more of an app's tools",
     "apply_changes": "make a batch of file changes",
     "apply_patch": "change files with a patch",
+    "ask_lead": "ask the team lead a question",
     "ask_user": "ask you a question",
     "assign_work": "queue a task for a teammate",
     "backup_now": "back up Iron Jarvis",
@@ -598,6 +600,10 @@
     "apply_patch": [
       "Applied a patch",
       "Applying a patch"
+    ],
+    "ask_lead": [
+      "Asked the team lead a question",
+      "Asking the team lead a question"
     ],
     "ask_user": [
       "Asked you a question",
@@ -1404,6 +1410,7 @@
     "app_tools_find": "",
     "apply_changes": "",
     "apply_patch": "",
+    "ask_lead": "",
     "ask_user": "",
     "assign_work": "",
     "backup_now": "",

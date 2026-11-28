@@ -464,6 +464,9 @@ WORKER_RULES = (
     "- When a tool call fails, read the error before anything else: it often shows the file's "
     "current lines or names the right command. Change the call before you try again, and read a "
     "file before you edit it; never send the same failing call twice.\n"
+    "- When the piece is unclear, or you must choose between ways that change what the rest of "
+    "the work relies on, ask the team lead with `ask_lead` instead of guessing: one clear "
+    "question with the facts you found. Small choices are yours; you have 3 questions a piece.\n"
     "- End with a report: the files you changed, the tests you ran with their results, and "
     "anything you left undone."
 )

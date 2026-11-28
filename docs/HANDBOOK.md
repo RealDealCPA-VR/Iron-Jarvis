@@ -1,6 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
+holds itself to. Current as of v1.604.0 (2026-11-19).*
 holds itself to. Current as of v1.603.1 (2026-11-19).*
 
 ---
@@ -126,6 +127,44 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## A worker can ask the team lead a question (v1.604.0)
+
+When a coding session has a team, the team lead hands each piece of the work
+to a worker. Until now a worker that met something the piece did not settle
+had to guess, and the lead learned of the guess only from the worker's report.
+
+Now a worker can stop in the middle of its piece and ask the team lead. The
+lead's own model answers in a few sentences, and the worker carries on with
+the answer. This is what lets a model on your own PC do more of the work with
+a stronger model leading: the worker does the typing, and asks when a choice
+matters.
+
+**What you see.** In the worker's row, one more step: *Asked the team lead a
+question*. Open it to read the question and the answer. There is nothing to
+set up and nothing to turn on: a session with a team has it, a session without
+a team is unchanged.
+
+**What keeps it in bounds.**
+
+- A worker has **3 questions a piece**. After that it is told to decide with
+  what it has and to say in its report what it assumed.
+- The team lead answers in words only. It cannot change files or run anything
+  while it answers.
+- The answer comes from the lead's own model and account, the one you chose
+  for the session. If that model cannot answer, the worker is told so by name
+  and carries on; no other model answers in its place. With **Local only** on,
+  a lead that is not on this PC is refused the same way.
+- The lead reads back what it was asked and what it answered, together with
+  the worker's report, so it can check the work against what it said.
+- Each answer is counted in the session's usage, as *The team lead's answer to
+  a worker's question*.
+
+**Not yet.** Workers cannot leave notes for each other, and the lead cannot
+step in while a worker is in the middle of a piece unless the worker asks.
+The reviewer still speaks at the end of the reply.
 
 ---
 

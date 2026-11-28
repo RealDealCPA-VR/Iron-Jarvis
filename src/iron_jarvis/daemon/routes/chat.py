@@ -8085,6 +8085,10 @@ async def chat_stream(
                                         # for the helper's quick check under
                                         # Auto (lock-step: the POST lane).
                                         request=_auto.request_of(getattr(body, "messages", None)),
+                                        # v1.604.0: this reply as it stands,
+                                        # for a worker's question to the team
+                                        # lead (lock-step: the POST lane).
+                                        lead_view=lambda: (system, list(msgs)),
                                     ),
                                     tc.id, tc.name, tc.arguments,
                                     lambda: _registry_invoke(tc, _p, _low_kw, _deny_reason, _deny_label),

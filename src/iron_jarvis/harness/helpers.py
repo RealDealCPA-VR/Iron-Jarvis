@@ -152,6 +152,9 @@ def build_thread_of(session_id: Any) -> str:
 ASK_POLL_S = 0.4
 #: Caps on what a frame / a saved helper carries.
 TASK_CHARS = 240
+#: v1.604.0: how much of a piece a helper's call keeps whole (what a worker's
+#: question to the team lead quotes: ``harness/ask_lead``).
+PIECE_CHARS = 8000
 RESULT_CHARS = 1200
 OUTPUT_CHARS = 400
 MAX_SAVED_STEPS = 20
@@ -257,6 +260,12 @@ class HelperParent:
     #: helper_standard``). None: no section (a turn that is not a Build
     #: session's with a folder) — every helper's prompt exactly as before.
     standard: Any = None
+    #: v1.604.0 (the team talks, ``harness/ask_lead``): ``() -> (system
+    #: prompt, messages)`` of the LEAD's reply as it stands, set by both chat
+    #: lanes at call time (``chat_turn.helper_parent_now``; MIRROR NOTE). A
+    #: worker's question is answered by the lead's own model over it. None:
+    #: the lead answers from the person's words and the piece alone.
+    lead_view: Any = None
 
     def grants(self) -> tuple[list[str], str]:
         """``(allow_tools, approval_mode)`` for the helper's row:
@@ -541,9 +550,15 @@ def helper_definition(parent: "HelperParent | None", definition: Any, *, custom:
         team is not None and not parent.review_only and parent.member
         and getattr(team, "team", None) is not None and team.team.is_worker(parent.member)
     ):
+        from .ask_lead import ASK_LEAD
         from .team import worker_rules
 
         prompt += worker_rules()
+        # v1.604.0 (the team talks): a worker can ask the team lead a
+        # question in the middle of its piece. Armed HERE and nowhere else:
+        # never the lead's own set (``worker_tools``), never a solo helper's.
+        if ASK_LEAD not in tools:
+            tools = [*tools, ASK_LEAD]
     return replace(definition, tools=tools, permission_overrides=overrides, system_prompt=prompt)
 
 
@@ -656,6 +671,21 @@ def child_parent(session_id: str, child: str) -> "HelperParent | None":
     with _LIVE_LOCK:
         call = _LIVE.get(str(session_id or ""), {}).get(str(child or ""))
     return getattr(call, "parent", None)
+
+
+def live_call_of(child: str) -> "HelperCall | None":
+    """The live :class:`HelperCall` whose helper session is ``child``
+    (v1.604.0: a worker's own tool finds the lead that handed it its piece),
+    or None. In memory; never raises."""
+    key = str(child or "")
+    if not key:
+        return None
+    with _LIVE_LOCK:
+        for calls in _LIVE.values():
+            call = calls.get(key)
+            if call is not None:
+                return call
+    return None
 
 
 def asking(session_id: str) -> bool:
@@ -776,6 +806,18 @@ class HelperCall:
     #: record for reading", "waited: …") — on the row and its Timeline row.
     role: str = ""
     reason: str = ""
+    #: v1.604.0 (the team talks): what this worker asked the team lead on
+    #: this piece and what it was told (``harness/ask_lead``: ``{"question",
+    #: "answer"}``, capped there). The lead reads them back with the worker's
+    #: report (:func:`with_talk`).
+    talk: list = field(default_factory=list)
+    #: v1.604.0: how many questions of this piece REACHED the lead's model
+    #: (answered or not): what the limit counts, so a lead that keeps
+    #: failing is not asked without end.
+    asked: int = 0
+    #: v1.604.0: the piece as it was handed over, whole (``task`` is the
+    #: row's short form), bounded by :data:`PIECE_CHARS`.
+    piece: str = ""
 
     # -- frames ------------------------------------------------------------- #
 
@@ -824,6 +866,7 @@ class HelperCall:
             self.agent = _short(agent, 80)
         if task:
             self.task = _short(task, TASK_CHARS)
+            self.piece = str(task)[:PIECE_CHARS]
         self.state = "running"
         self._platform = platform
         with _LIVE_LOCK:
@@ -1268,6 +1311,10 @@ async def invoke_helper(parent: "HelperParent | None", call_id: str, name: str, 
                     usage = await call.read_usage(result)
             finally:
                 call.finish(result, stopped=stopped, usage=usage)
+            if not stopped:
+                from .ask_lead import with_talk
+
+                result = with_talk(result, call)
         return result, stopped
 
 

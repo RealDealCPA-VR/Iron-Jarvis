@@ -355,6 +355,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # harness/helpers.helper_definition arms it for a review-only helper and
     # nothing else does (tests/test_git_read_v14210.py pins that).
     "git_read",
+    # v1.604.0 (the team talks): a worker's question to its team lead. Armed
+    # only for a worker on a coding session's team (harness/helpers.
+    # helper_definition); tests/test_ask_lead_v1604.py pins that.
+    "ask_lead",
     # v1.499.0 (leap 3 Phase 3): the owner's clients from chat, where the
     # owner is present (the card names the client; the Undo is on it); chat
     # arms them (settings.records_clients.clients_tools_for). Pinned by

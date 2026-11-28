@@ -260,6 +260,10 @@ def default_permissions() -> dict[str, str]:
         # construction — the consulted agent answers with tools=[], so it can
         # advise but cannot act, and it cannot consult back (no fan-out).
         "consult": "allow",
+        # v1.604.0 (the team talks): a worker's question to its team lead,
+        # answered in words by the lead's own model with no tools; armed only
+        # for a worker on a coding session's team (harness/ask_lead).
+        "ask_lead": "allow",
         # Agents authoring their own reusable tools. Listing is read-only; creating
         # or deleting a tool (it runs commands) asks for approval like create_agent.
         # Each created tool runs under "custom:<name>", which defaults to ASK.

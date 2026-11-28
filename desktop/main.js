@@ -4522,6 +4522,7 @@ const TOOL_WORDS_BUILTIN = {
   apply_changes: "make a batch of file changes",
   apply_patch: "change files with a patch",
   approve_plan: "follow this plan",
+  ask_lead: "ask the team lead a question",
   ask_user: "ask you a question",
   assign_work: "queue a task for a teammate",
   backup_now: "back up Iron Jarvis",

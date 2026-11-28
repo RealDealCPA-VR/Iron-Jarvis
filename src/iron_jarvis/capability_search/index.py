@@ -64,7 +64,7 @@ from typing import Any
 NOT_FOR_CHAT = frozenset({
     "find_capability", "app_tools_find", "ask_user", "exit_plan_mode", "plan_update", "notebook",
     "worklist_add", "worklist_done", "worklist_next", "worklist_status",
-    "blackboard_post", "blackboard_read", "message_agent", "consult",
+    "blackboard_post", "blackboard_read", "message_agent", "consult", "ask_lead",
     "capability_propose", "memory_propose", "secret_set",
     # Next leaps 12-a: coding work from the phone — armed only in the phone's
     # own chat turn by its door (``harness/phone_code.door_open``); anywhere
