@@ -430,15 +430,23 @@ async def test_a_helper_writes_only_where_the_rules_run_may(tmp_path, quick_asks
             [_write("h1", path, "hi"), *extra],
         ])
 
+    # Leap 06-b: the helper works in its own work folder, so its write to
+    # Intake is refused by the file tool in a real run; the rehearsal lists
+    # it under "Would be refused" in the tool's words, and Keep it approves
+    # only what the rehearsal showed it would do: never Intake.
     p.router.stream = _delegating(str(intake / "sorted.txt"))
     view = await _rehearse(p, "Sort it")
+    assert [r["words"] for r in view["refused"]] == [f"write {intake / 'sorted.txt'}"], view["refused"]
+    assert "escapes the session workspace" in view["refused"][0]["why"], view["refused"]
+    assert not [w for w in view["would"] if str(intake) in w["words"]], view["would"]
     await RR.keep(p, view["id"])
-    assert L.decoded(p.reflex.get(rule.id))["folders"] == [str(intake)]
-    assert not (intake / "sorted.txt").exists()
     started = RR.RehearsalStore.sessions(RR.RehearsalStore(p.engine).get(view["id"]))
     with session_scope(p.engine) as db:
         pinned = db.get(SessionRow, started[0]).workspace_path
     assert pinned and p.reflex.get(rule.id).workspace_root == pinned
+    # Nothing wider than what it showed: the run's own folder, not Intake.
+    assert L.decoded(p.reflex.get(rule.id))["folders"] == [pinned]
+    assert not (intake / "sorted.txt").exists()
 
     outside = tmp_path / "Elsewhere"
     outside.mkdir()
@@ -478,7 +486,7 @@ async def test_a_helper_writes_only_where_the_rules_run_may(tmp_path, quick_asks
         opts = json.loads(child.options_json or "{}") if child else {}
         own = [r for r in rows if r.session_id == (child.id if child else "") and r.ok]
     assert refused and child is not None and child.id != run.id, [(r.session_id, r.ok, r.output[:80]) for r in rows]
-    assert opts.get(L.LIMITS_OPTION) == {"rule_id": rule.id, "folders": [str(intake)], "helper": True}
+    assert opts.get(L.LIMITS_OPTION) == {"rule_id": rule.id, "folders": [pinned], "helper": True}
     # A helper may always write in its own work folder.
     assert Path(child.workspace_path).resolve() != intake.resolve()
     assert own and (Path(child.workspace_path) / "scratch.txt").exists()
@@ -494,7 +502,9 @@ async def test_a_helper_working_right_in_the_rules_folder_has_its_writes_there_a
     p = app.state.platform
     router = app.state.reflex_router
     intake = tmp_path / "Intake"
-    reports = tmp_path / "Reports"
+    # Leap 06-b: a folder INSIDE the one the run works in (a write outside
+    # it is refused by the file tool in a real run, and so in its rehearsal).
+    reports = intake / "Reports"
     intake.mkdir()
     reports.mkdir()
     rule = p.reflex.add(name="Sort it", source="webhook", match="sort-it", action="session",
@@ -507,14 +517,14 @@ async def test_a_helper_working_right_in_the_rules_folder_has_its_writes_there_a
             list(writes),
         ])
 
-    # (A write outside the folder a run works in is refused by the file tool
-    # itself in a real run; a rehearsal holds it before that, so it lists it.)
     p.router.stream = _delegating(_write("h1", str(intake / "a.txt"), "a"),
                                   _write("h2", str(reports / "b.txt"), "b"))
     view = await _rehearse(p, "Sort it")
+    assert view["refused"] == [], view["refused"]
     await RR.keep(p, view["id"])
     kept = L.decoded(p.reflex.get(rule.id))
-    assert sorted(kept["folders"]) == sorted([str(intake), str(reports)]), kept
+    # Both writes are inside the folder the run works in: that folder.
+    assert kept["folders"] == [str(intake)], kept
     p.router.stream = _delegating(_write("h3", str(intake / "a.txt"), "a"))
     run = await _fire(p, router, "sort-it")
     with session_scope(p.engine) as db:
@@ -580,14 +590,16 @@ async def test_a_rule_with_no_folder_keeps_its_rehearsals_folder_and_clearing_ru
     assert Path(folder, "kept.txt").read_text() == "k", "the rule's folder went to the trash"
 
 
-async def test_a_rehearsal_carries_no_limits_so_keep_it_again_widens_them(tmp_path):
+async def test_a_rehearsal_carries_no_limits_and_keep_it_again_replaces_them(tmp_path):
     app = create_app(str(tmp_path / "home"))
     p = app.state.platform
     rule, intake = await _kept_rule(tmp_path, p)
     (first_ok,) = L.decoded(rule)["grants"]
-    reports = tmp_path / "Reports"
-    reports.mkdir()
-    p.router.stream = _scripted([[_write("r1", str(reports / "sum.txt"), "s")]])
+    # Leap 06-b: the next rehearsal writes where a real run can (inside the
+    # folder it works in; a write outside it is refused by the file tool,
+    # in a real run and so in its rehearsal). It carries no Limits, and Keep
+    # it again replaces the first one's: its OK and its folders.
+    p.router.stream = _scripted([[_write("r1", "Reports/sum.txt", "s")]])
     view = await _rehearse(p, "File it")
     assert view["refused"] == [], "the old limits refused a step of the rehearsal"
     sessions = RR.sessions_of(p, RR.RehearsalStore(p.engine).get(view["id"]))
@@ -596,7 +608,7 @@ async def test_a_rehearsal_carries_no_limits_so_keep_it_again_widens_them(tmp_pa
     assert L.LIMITS_OPTION not in opts
     await RR.keep(p, view["id"])
     kept = L.decoded(p.reflex.get(rule.id))
-    assert kept["folders"] == [str(reports)]
+    assert kept["folders"] == [str(intake)]
     assert p.grants.get(first_ok).revoked_at is not None, "the earlier Keep it's OK outlived it"
     assert len([g for g in kept["grants"] if p.grants.get(g).revoked_at is None]) == 1
 
@@ -695,7 +707,7 @@ def _app_tool():
     ("mcp__fakeapp__create_item", {"title": "x"}, "To use your apps it still asks you each time."),
     # File steps whose target the Limits cannot read: their writes are never
     # refused at the Limits, so an OK would let them write anywhere.
-    ("download_manage", {"download": "dl_1", "action": "move", "to": "C:/Elsewhere"},
+    ("download_manage", {"download": "dl_1", "action": "move", "to": "Elsewhere"},
      "To move or rename files it still asks you each time."),
     ("excel_live_edit", {"workbook": "Book1.xlsx", "ops": [{"op": "set", "range": "A1", "value": "1"}]},
      "To change files it still asks you each time."),
@@ -709,6 +721,17 @@ async def test_a_step_an_ok_could_not_keep_inside_the_limits_gets_none_and_still
     intake.mkdir()
     if tool.startswith("mcp__"):
         p.registry.register(_app_tool(), mcp=True)
+    if tool == "download_manage":
+        # Leap 06-b: a download the browser really made (``dl_1``), moved to
+        # a folder that exists, so the real run would reach its ask (an
+        # unseen download is refused by the tool itself, and so by its
+        # rehearsal).
+        downloads = tmp_path / "Downloads"
+        downloads.mkdir()
+        (downloads / "statement.pdf").write_bytes(b"%PDF")
+        (intake / "Elsewhere").mkdir()
+        seen = p.browser.downloads.record({"local_path": str(downloads / "statement.pdf")})
+        assert seen and seen["id"] == "dl_1", seen
     registered = p.registry.get(tool)
     assert registered is not None, f"{tool} is not registered"
     p.permissions._base[registered.perm_key()] = "ask"
