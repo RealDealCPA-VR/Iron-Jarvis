@@ -787,6 +787,15 @@ def register(app: FastAPI, d) -> None:
         if not discover:
             body["discover_skipped"] = True
         body["status"] = svc.status()
+        if not body["status"]["running"]:
+            # The accounts above were just listed, so Iron-Proxy answered. A
+            # read that could not reach it (the usage, the login scan) drops
+            # the service's cached address (the client's `on_unreachable`),
+            # and this answer then said "not running" over a full account
+            # list. Look once more (a file read and one health probe) before
+            # saying so; an Iron-Proxy that really stopped is still said.
+            if await asyncio.to_thread(svc.check):
+                body["status"] = svc.status()
         return body
 
     @app.get("/iron-proxy")

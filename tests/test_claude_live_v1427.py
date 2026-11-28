@@ -853,6 +853,148 @@ async def test_a_two_tool_step_with_one_denial_line_per_tool_ends_at_once(
     assert parked[0]["waited"] == 0, "the step waited out HELD_SETTLE_S"
 
 
+# --------------------------------------------------------------------------- #
+# 8b. the relay's hold is read BEFORE the answer's closing lines
+# --------------------------------------------------------------------------- #
+#: How long a held line waits for what must come first (reached only by a
+#: broken run: a hold that is never told, a step that never resumes).
+_ORDER_S = 30.0
+
+
+class _HoldReadFirst:
+    """The worst order, every time. The relay's hold notice and the CLI's own
+    lines reach the session from two threads. With eager denials the last
+    denial line is FOLLOWED by the answer's closing stream lines
+    (``message_delta``, ``message_stop``), written before the follow-up is
+    posted but read by another thread: the two tests above passed only on
+    their retry on Linux (Linux release 45870459229, 46159049636, 46176066363:
+    "live session not reused (dead)", two processes). Here each tool step's
+    closing lines are handed over only after that step's hold (``first`` =
+    "hold"), or, for the first step, only once the NEXT step has claimed the
+    session (``first`` = "claimed": they are read inside that step)."""
+
+    def __init__(self, monkeypatch, first: str) -> None:
+        self.holds: list[threading.Event] = []
+        self.stops: list[threading.Event] = []
+        self.claimed = threading.Event()
+        self._lock = threading.Lock()
+        self._held = 0
+        self._steps = 0
+        self._closing = False
+        me = self
+        real_post = live._Channel.post
+        real_fill = live.LiveRoute.fill
+
+        def post(channel, item) -> None:
+            if isinstance(item, live._Held):
+                with me._lock:
+                    k, me._held = me._held, me._held + 1
+                real_post(channel, item)
+                me._event(me.holds, k).set()
+                return
+            native = item.get("event") if isinstance(item, dict) and item.get("type") == "stream_event" else None
+            if isinstance(native, dict):  # (only the session's one stdout reader gets here)
+                if (native.get("type") == "message_delta"
+                        and (native.get("delta") or {}).get("stop_reason") == "tool_use"):
+                    k, me._steps, me._closing = me._steps, me._steps + 1, True
+                    gate = me.claimed if (k == 0 and first == "claimed") else me._event(me.holds, k)
+                    gate.wait(_ORDER_S)
+                elif native.get("type") == "message_stop" and me._closing:
+                    me._closing = False
+                    real_post(channel, item)
+                    me._event(me.stops, me._steps - 1).set()
+                    return
+            real_post(channel, item)
+
+        def fill(route, results, extras) -> bool:
+            ok = real_fill(route, results, extras)
+            me.claimed.set()
+            return ok
+
+        monkeypatch.setattr(live._Channel, "post", post)
+        monkeypatch.setattr(live.LiveRoute, "fill", fill)
+
+    def _event(self, events: list, k: int) -> threading.Event:
+        with self._lock:
+            while len(events) <= k:
+                events.append(threading.Event())
+            return events[k]
+
+    async def closing_lines_read(self, step: int) -> None:
+        """Tool step ``step``'s ``message_stop`` line has reached the session."""
+        assert await asyncio.to_thread(self._event(self.stops, step).wait, _ORDER_S), (
+            f"tool step {step}'s closing lines never reached the session")
+
+
+@pytest.mark.parametrize("first", ["hold", "claimed"],
+                         ids=["closing-lines-before-the-next-step", "closing-lines-inside-the-next-step"])
+async def test_a_hold_read_before_the_answers_closing_lines_still_continues_the_same_process(
+        tmp_path, upstream, monkeypatch, trace, first):
+    """The closing lines of the answer a session is parked on are that answer's
+    own: left over, or read inside the next step, they are dropped, never taken
+    for a dead CLI (a miss: a new process and the whole conversation again) and
+    never counted as the next answer's end."""
+    monkeypatch.setenv("FAKE_LIVE_EAGER", "1")
+    monkeypatch.setattr(live, "HELD_SETTLE_S", 60.0)
+    order = _HoldReadFirst(monkeypatch, first)
+    up = upstream(THREE)
+    ad = _adapter(tmp_path, up)
+    msgs = [_user("fix it")]
+    async with _scope():
+        one = await _call(ad, msgs)
+        msgs = _answer(msgs, one)
+        if first == "hold":
+            await order.closing_lines_read(0)
+        two = await _call(ad, msgs)
+        msgs = _answer(msgs, two)
+        await order.closing_lines_read(1)
+        final = await _call(ad, msgs)
+        assert len(_starts()) == 1, "a step's own closing lines were read as a dead CLI"
+        assert [len(r.tool_calls) for r in (one, two, final)] == [1, 1, 0]
+        assert final.text == "Done REAL-a|REAL-b"
+        assert _results_in(up.bodies[2]) == ["REAL-a", "REAL-b"]
+    assert _phases(trace, "live_miss") == [] and _phases(trace, "live_unheld") == []
+    assert [i.get("reason") for i in _phases(trace, "live_resume")] == ["tools", "tools"]
+    parked = _phases(trace, "live_parked")
+    assert [(i["tools"], i["waited"]) for i in parked[:2]] == [(1, 0), (1, 0)], "a step waited out HELD_SETTLE_S"
+
+
+def _parked_with(tail_open: bool, *lines) -> live.LiveSession:
+    s = object.__new__(live.LiveSession)
+    s.channel = live._Channel()
+    s.tail_open = tail_open
+    for line in lines:
+        s.channel.post(line)
+    return s
+
+
+def _stream(kind: str) -> dict:
+    return {"type": "stream_event", "event": {"type": kind}}
+
+
+def test_only_the_parked_answers_own_closing_lines_are_dropped():
+    """What a parked CLI may have said: the closing lines of the answer it is
+    parked on, once, when the step ended before they were read. Anything else
+    it says while parked still reads as a CLI nobody can continue."""
+    rate = {"type": "rate_limit_event"}
+    s = _parked_with(True, _stream("message_delta"), _stream("message_stop"), rate)
+    assert s.leftovers_ok() and s.tail_open is False
+    # ...once: the same lines again are another message's.
+    s.channel.post(_stream("message_delta"))
+    assert not s.leftovers_ok()
+    # A step whose closing lines were all read leaves none to drop.
+    assert not _parked_with(False, _stream("message_stop")).leftovers_ok()
+    assert not _parked_with(False, _stream("message_delta")).leftovers_ok()
+    # A new message, an answer, a result or an exit is never a closing line.
+    assert not _parked_with(True, _stream("message_start")).leftovers_ok()
+    assert not _parked_with(True, _stream("message_stop"), _stream("content_block_delta")).leftovers_ok()
+    assert not _parked_with(True, {"type": "assistant", "message": {}}).leftovers_ok()
+    assert not _parked_with(True, _stream("message_delta"), {"type": "result"}).leftovers_ok()
+    assert not _parked_with(True, live._EOF).leftovers_ok()
+    assert not _parked_with(True, live._Held(frozenset({"t"}))).leftovers_ok()
+    assert _parked_with(True, rate, {"type": "user", "message": {}}).leftovers_ok()
+
+
 async def test_each_miss_is_one_info_line_naming_only_its_reason(tmp_path, upstream, caplog):
     """The benchmark's log is how the misses are counted: one INFO line per miss,
     the reason WORD only (never a path, a body or an id); a resume and a new

@@ -539,6 +539,13 @@ class LiveSession:
         #: True once the CURRENT call's round runs on it (its own ``finally`` then
         #: owns it); cleared when a call claims it.
         self.driven = False
+        #: True while the CLI's own ``message_stop`` line of the step this
+        #: session is parked on has not been read. The relay's hold notice and
+        #: the CLI's lines reach the loop from two threads: with eager denials
+        #: the last denial line is followed by the answer's closing stream
+        #: lines, and the hold can be read before them. Those lines are that
+        #: answer's own, never a sign of a dead CLI (:meth:`leftovers_ok`).
+        self.tail_open = False
 
     @property
     def route(self) -> LiveRoute:
@@ -662,14 +669,23 @@ class LiveSession:
 
     def leftovers_ok(self) -> bool:
         """BLOCKING-free: drop what a parked CLI said since its step ended (status,
-        rate-limit, the denial) — False when it said something only a dead or
-        confused CLI says (it exited, answered, errored)."""
+        rate-limit, the denial, and the closing stream lines of the answer it is
+        parked on when the step ended before they were read: :attr:`tail_open`)
+        — False when it said something only a dead or confused CLI says (it
+        exited, answered, errored, began another message)."""
         while True:
             item = self.channel.get_nowait()
             if item is _EMPTY:
                 return True
             if item is _EOF or isinstance(item, (T._Unreadable, _Held)):
                 return False
+            if isinstance(item, dict) and item.get("type") == "stream_event" and self.tail_open:
+                native = item.get("event") if isinstance(item.get("event"), dict) else {}
+                if native.get("type") == "message_stop":
+                    self.tail_open = False  # the answer's last line: nothing more is its own
+                    continue
+                if native.get("type") != "message_start":
+                    continue
             if isinstance(item, dict) and item.get("type") in ("assistant", "result", "stream_event"):
                 return False
 
@@ -1162,6 +1178,14 @@ async def _drive(
                 break
             elif kind == "stream_event":
                 native = event.get("event") if isinstance(event.get("event"), dict) else {}
+                if s.tail_open and native.get("type") != "message_start":
+                    # The closing lines of the answer this session was parked
+                    # on, read only now (they were not there yet when the call
+                    # claimed it): the earlier step's, never this one's.
+                    if native.get("type") == "message_stop":
+                        s.tail_open = False
+                    continue
+                s.tail_open = False
                 if native.get("type") == "message_stop":
                     got.stopped = True
                 delta = native.get("delta") if isinstance(native.get("delta"), dict) else {}
@@ -1211,8 +1235,11 @@ async def _drive(
             s.known = presented + [{"type": "assistant", "message": copy.deepcopy(message)}]
             if end == "tools":
                 ids = frozenset(c.id for c in response.tool_calls)
+                # Set before the park: a parked session can be claimed at once.
+                s.tail_open = not got.stopped
                 kept = held is not None and ids == held and POOL.park(s, "parked_tools", held)
             elif not s.helper:
+                s.tail_open = False  # a `result` line follows every line of its answer
                 key = await asyncio.to_thread(done_key, s.known, s.facts, s.scope)
                 kept = POOL.park(s, "parked_done", key)
             if kept:

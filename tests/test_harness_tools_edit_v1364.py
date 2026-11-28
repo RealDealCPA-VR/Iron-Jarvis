@@ -335,12 +335,44 @@ def test_a_big_file_is_not_checked(ws):
     assert verify.check_file(ws / "x.txt") is None
 
 
+#: The longest this file waits for the REAL ``node`` to start and answer
+#: (reached only by a node that never answers: a broken run).
+_REAL_NODE_S = 180.0
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not on PATH")
-def test_node_checks_javascript(ws):
+def test_node_checks_javascript(ws, monkeypatch):
+    # This test starts the real `node`, and what it pins is node's ANSWER. The
+    # product gives the check 10 s and then says it skipped it, which is right
+    # for a reply and wrong for a pin: a cold `node` on a busy Windows runner
+    # took longer, and the test passed only on its retry (Tests 46073529395,
+    # backend (11): "Check: skipped — node --check took over 10 s"). The 10 s
+    # limit itself is pinned below with a stand-in, no real process.
+    monkeypatch.setattr(verify, "NODE_TIMEOUT_S", _REAL_NODE_S)
     (ws / "ok.js").write_text("const a = 1;\n", encoding="utf-8")
     (ws / "bad.js").write_text("const a = ;\n", encoding="utf-8")
     assert verify.check_file(ws / "ok.js") == verify.PARSES
     assert verify.check_file(ws / "bad.js").startswith("Check: SyntaxError at line 1")
+
+
+def test_a_node_that_takes_too_long_is_said_and_given_ten_seconds(ws, monkeypatch):
+    """The check's limit, with no real process: ``node --check`` is given
+    ``NODE_TIMEOUT_S`` (10 s) through ``core.procs``, and a check that ran out
+    of it says so in one line instead of holding the write's answer."""
+    from iron_jarvis.core import procs
+
+    asked: list[tuple[list[str], float]] = []
+
+    def run(argv, *, timeout, **kw):
+        asked.append((list(argv), timeout))
+        return procs.Result(-1, b"", b"", timed_out=True, args=argv, timeout=timeout)
+
+    monkeypatch.setattr(verify.shutil, "which", lambda _name: "node-stand-in")
+    monkeypatch.setattr(procs, "run", run)
+    (ws / "ok.js").write_text("const a = 1;\n", encoding="utf-8")
+    assert verify.NODE_TIMEOUT_S == 10.0
+    assert verify.check_file(ws / "ok.js") == "Check: skipped — node --check took over 10 s"
+    assert asked == [(["node-stand-in", "--check", str(ws / "ok.js")], 10.0)]
 
 
 def test_without_node_a_js_file_gets_no_line(ws, monkeypatch):

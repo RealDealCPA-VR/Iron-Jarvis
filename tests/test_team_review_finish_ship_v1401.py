@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 import pytest
 
 from iron_jarvis.core.models import SessionStatus
 from iron_jarvis.daemon import chat_turn
+from iron_jarvis.agents.delegate_tool import DelegateTool
 from iron_jarvis.harness import finish as F
 from iron_jarvis.harness import helpers as H
 from iron_jarvis.providers.adapters.base import ToolCall
@@ -43,6 +45,15 @@ INJECTED = (
 )
 
 
+#: The review's limit in these tests (10 minutes in the product).
+LIMIT_S = 0.5
+#: How long the limit's clock waits for the reviewer to begin (reached only by
+#: a reviewer that never begins: a broken run).
+_BEGUN_S = 30.0
+#: How late the reviewer starts in the "starts late" case: past the limit.
+_LATE_S = LIMIT_S + 0.4
+
+
 def _hang(started: "asyncio.Event | None" = None):
     async def hang(rec):
         if started is not None:
@@ -53,13 +64,68 @@ def _hang(started: "asyncio.Event | None" = None):
     return hang
 
 
+def _limit_counts_from_the_reviewers_start(monkeypatch) -> asyncio.Event:
+    """The review's limit is half a second here, and these tests read what the
+    limit did to a reviewer that was RUNNING (its run cancelled, its row
+    stopped). A limit that runs out before the reviewer's run exists cancels
+    nothing: on a busy runner the run had not begun within the half second,
+    and the first test passed only on its retry (Tests 46086173126, backend
+    (12): no helper session to read). The product's own bound
+    (``helpers._bounded``, unchanged) still does the stopping; only its clock
+    starts when the reviewer's model is first asked. Returns the event the
+    reviewer sets (:func:`_hang`)."""
+    started = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def timeout(delay):
+        loop = asyncio.get_running_loop()
+        async with asyncio.timeout(None) as cm:
+            async def arm() -> None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(started.wait(), _BEGUN_S)
+                cm.reschedule(loop.time() + delay)
+
+            armer = asyncio.ensure_future(arm())
+            try:
+                yield cm
+            finally:
+                armer.cancel()
+
+    class _Asyncio:
+        """``asyncio`` as ``harness.helpers`` sees it: only ``timeout`` differs."""
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    shim = _Asyncio()
+    shim.timeout = timeout
+    monkeypatch.setattr(H, "asyncio", shim)
+    return started
+
+
+def _the_reviewer_starts_late(monkeypatch) -> None:
+    """A busy PC: the review call takes longer than the whole limit to reach
+    the reviewer (what the runner did, every time)."""
+    real = DelegateTool.execute
+
+    async def execute(self, args, ctx):
+        await asyncio.sleep(_LATE_S)
+        return await real(self, args, ctx)
+
+    monkeypatch.setattr(DelegateTool, "execute", execute)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["starts-at-once", "starts-late"])
 async def test_a_reviewer_that_never_ends_is_stopped_at_its_limit_and_the_reply_goes_on(
-        world, monkeypatch):
-    monkeypatch.setattr(F, "REVIEW_DEADLINE_S", 0.5)
+        world, monkeypatch, late):
+    monkeypatch.setattr(F, "REVIEW_DEADLINE_S", LIMIT_S)
+    started = _limit_counts_from_the_reviewers_start(monkeypatch)
+    if late:
+        _the_reviewer_starts_late(monkeypatch)
     reviewer(world.p)
     got = capture_finish(monkeypatch)
     write_then_end(world)
-    world.reviewer = [_hang()]
+    world.reviewer = [_hang(started)]
     out = await asyncio.wait_for(stream(world.p, body(world.ws)), 60)
     done = out["done"]
     assert done is not None, "the reply ended on the review instead of going on"
@@ -75,17 +141,24 @@ async def test_a_reviewer_that_never_ends_is_stopped_at_its_limit_and_the_reply_
     assert kid.status is SessionStatus.CANCELLED
     ends = [d for e, d in out["frames"] if e == "helper" and d.get("id") == F.REVIEW_CALL_ID]
     assert ends and ends[-1]["state"] in ("failed", "stopped")
+    assert started.is_set(), "the limit ran out before the reviewer had begun"
 
 
-async def test_the_post_lane_bounds_the_review_too(world, monkeypatch):
-    monkeypatch.setattr(F, "REVIEW_DEADLINE_S", 0.5)
+@pytest.mark.parametrize("late", [False, True], ids=["starts-at-once", "starts-late"])
+async def test_the_post_lane_bounds_the_review_too(world, monkeypatch, late):
+    monkeypatch.setattr(F, "REVIEW_DEADLINE_S", LIMIT_S)
+    started = _limit_counts_from_the_reviewers_start(monkeypatch)
+    if late:
+        _the_reviewer_starts_late(monkeypatch)
     reviewer(world.p)
     monkeypatch.setitem(world.p.permissions._base, "delegate", "allow")
     write_then_end(world)
-    world.reviewer = [_hang()]
+    world.reviewer = [_hang(started)]
     out = await asyncio.wait_for(post(world.p, body(world.ws)), 60)
     assert out["finish"]["review"]["state"] == "stopped"
     assert "took longer than" in out["finish"]["review"]["why"]
+    (kid,) = helper_sessions(world.p)
+    assert kid.status is SessionStatus.CANCELLED and started.is_set()
 
 
 def test_only_the_review_call_is_bounded():

@@ -127,7 +127,9 @@ def work(tmp_path):
 async def enable(app) -> dict:
     status, body = await asgi(app, "POST", "/iron-proxy/enable")
     assert status == 200, body
-    assert body["status"]["running"] is True, body
+    # (the status alone: the whole answer is cut short in a report, and the
+    # sentence that says why it is not running is the part that matters)
+    assert body["status"]["running"] is True, body["status"]
     return body
 
 
@@ -572,6 +574,50 @@ async def _new(app, work, **extra) -> dict:
     status, view = await asgi(app, "POST", "/build/sessions", body)
     assert status == 201, view
     return view
+
+
+def _drop_once(app, monkeypatch, path: str) -> list[str]:
+    """The service's NEXT read of ``path`` cannot reach the account manager
+    (a refused connection, as a loaded PC gives one); every other read goes
+    through. Returns the list the dropped path is noted in."""
+    import httpx
+
+    http = app.state.platform.iron_proxy._client._http
+    real = http.request
+    dropped: list[str] = []
+
+    def request(method, url, **kw):
+        if url == path and not dropped:
+            dropped.append(url)
+            raise httpx.ConnectError("refused")
+        return real(method, url, **kw)
+
+    monkeypatch.setattr(http, "request", request)
+    return dropped
+
+
+async def test_one_read_that_could_not_reach_the_account_manager_is_not_read_as_stopped(app, fake, monkeypatch):
+    """Tests 45948257603 (backend 10): the test below passed only on its
+    retry. Its first answer listed all five accounts and said "running: False"
+    in the same breath: one of the view's other reads had not reached the
+    account manager, which drops the service's cached address, and the status
+    was read after it. The view looks once more before it says "not running".
+    (Why that one read failed on the runner is not known: the answer's own
+    words name no read, and a refused connection here gives the same answer.)"""
+    await enable(app)
+    dropped = _drop_once(app, monkeypatch, "/iron/usage")
+    status, body = await asgi(app, "GET", "/iron-proxy")
+    assert status == 200 and dropped == ["/iron/usage"]
+    assert [a["id"] for a in body["accounts"]][:2] == ["c-work", "c-spare"]
+    assert body["status"]["running"] is True and body["status"]["url"] == fake.url, body["status"]
+    assert body["status"]["error"] is None
+    # An account manager that really is gone is still said: the same dropped
+    # read, and nothing answers at the address any more.
+    dropped = _drop_once(app, monkeypatch, "/iron/usage")
+    (fake.data_dir / "proxy.json").unlink()
+    status, body = await asgi(app, "GET", "/iron-proxy")
+    assert status == 200 and dropped == ["/iron/usage"]
+    assert body["status"]["running"] is False and body["status"]["url"] is None, body["status"]
 
 
 async def test_a_new_session_starts_on_the_vendors_default_account(app, fake, work):
