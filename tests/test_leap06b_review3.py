@@ -15,6 +15,7 @@ the thing really missing, still refused, which is true).
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -235,8 +236,11 @@ async def test_keep_it_on_a_rules_rehearsal_makes_an_ok_for_the_patch_step(tmp_p
 # --------------------------------------------------------------------------- #
 
 WHERE = {
+    # The destination is a folder the test makes (outside the work folder),
+    # which root_problem's own probe (``fs_policy.dir_writable``) is told it
+    # cannot write in: the same decision on any machine and any user.
     "a move into a folder this app may not write in": (
-        {"download": "dl_9", "action": "move", "to": "C:/Windows/System32"}, "not"),
+        {"download": "dl_9", "action": "move", "to": "<LOCKED>"}, "not writable by this app"),
     "a rename that names a folder": (
         {"download": "dl_9", "action": "rename", "to": "sub/new.txt"}, "give the new NAME only"),
     "a rename to a name Windows keeps": (
@@ -245,9 +249,17 @@ WHERE = {
 
 
 @pytest.mark.parametrize("case", sorted(WHERE))
-async def test_where_a_download_goes_is_refused_before_and_after_a_hold(daemon, case):
+async def test_where_a_download_goes_is_refused_before_and_after_a_hold(daemon, case, monkeypatch, tmp_path):
+    from iron_jarvis.core import fs_policy
+
     p, folder, pid = daemon
     args, words = WHERE[case]
+    locked = tmp_path / "Locked"
+    locked.mkdir()
+    real_probe = fs_policy.dir_writable
+    monkeypatch.setattr(fs_policy, "dir_writable",
+                        lambda path: False if Path(path).resolve() == locked.resolve() else real_probe(path))
+    args = {k: (str(locked) if v == "<LOCKED>" else v) for k, v in args.items()}
     tool = p.registry.get("download_manage")
     ctx = _ctx(p, folder, "reh_dl_where")
     before = tool.rehearsal_preflight(args, ctx, after_held=False)

@@ -1130,7 +1130,7 @@ class WorkflowEngine:
         """The rehearsal the run ``run_id`` belongs to ("" for a real run)."""
         return self._rehearsals.get(str(run_id or ""), "")
 
-    async def _publish(self, run_id: str, etype: Any, payload: dict) -> None:
+    async def _publish(self, etype: Any, payload: dict, *, run_id: str) -> None:
         """Publish a workflow event, unless the run is a REHEARSAL (leap
         06-b): a rehearsal's run publishes nothing, so no bell, phone line,
         outgoing webhook, rule that starts when a workflow ends, or parked
@@ -1347,7 +1347,6 @@ class WorkflowEngine:
             return  # the row had already ended (or is parked): it is honest
         try:
             await self._publish(
-                run_id,
                 EventType.WORKFLOW_COMPLETED,
                 {
                     "workflow": workflow_name,
@@ -1358,6 +1357,7 @@ class WorkflowEngine:
                     "reason": reason,
                     **(await self._chat_payload(run_id)),
                 },
+                run_id=run_id,
             )
         except Exception:  # noqa: BLE001 — the row is right; the notice is best effort
             log.debug("workflow.completed for a failed driver not published", exc_info=True)
@@ -1594,7 +1594,6 @@ class WorkflowEngine:
                     ),
                 )
                 await self._publish(
-                    run_id,
                     "workflow.waiting",
                     {
                         "run_id": run_id,
@@ -1602,6 +1601,7 @@ class WorkflowEngine:
                         "step": ask.step,
                         "question": ask.question,
                     },
+                    run_id=run_id,
                 )
                 await asyncio.to_thread(  # v1.226.0: network send off the loop
                     self._deliver,
@@ -1657,7 +1657,6 @@ class WorkflowEngine:
             waiting_json="",
         )
         await self._publish(
-            run_id,
             EventType.WORKFLOW_COMPLETED,
             {
                 "workflow": workflow.name,
@@ -1691,6 +1690,7 @@ class WorkflowEngine:
                 # the tray open that chat (absent for every other run).
                 **(await self._chat_payload(run_id, final)),
             },
+            run_id=run_id,
         )
         await self._report_end(
             run_id, workflow.name, final_status,
@@ -1871,7 +1871,6 @@ class WorkflowEngine:
                         ),
                     )
                     await self._publish(
-                        record.id,
                         "workflow.waiting",
                         {
                             "run_id": record.id,
@@ -1879,6 +1878,7 @@ class WorkflowEngine:
                             "step": name,
                             "question": question,
                         },
+                        run_id=record.id,
                     )
                     await asyncio.to_thread(  # v1.226.0: network send off the loop
                         self._deliver,
@@ -1903,7 +1903,6 @@ class WorkflowEngine:
             folded["folded"] = True
         outputs[name] = folded
         await self._publish(
-            record.id,
             EventType.WORKFLOW_STEP_COMPLETED,
             {
                 "run_id": record.id,
@@ -1918,6 +1917,7 @@ class WorkflowEngine:
                 "summary": str(folded.get("summary") or "")[:_MAX_STEP_SUMMARY],
                 **({"block": wf.steps[idx].name} if at else {}),
             },
+            run_id=record.id,
         )
         if at:
             await self._persist(
@@ -1939,7 +1939,6 @@ class WorkflowEngine:
                 waiting_json="",
             )
             await self._publish(
-                record.id,
                 EventType.WORKFLOW_COMPLETED,
                 {
                     "workflow": record.workflow_name,
@@ -1953,6 +1952,7 @@ class WorkflowEngine:
                     ),
                     **(await self._chat_payload(record.id, final)),
                 },
+                run_id=record.id,
             )
             await self._report_end(
                 record.id, record.workflow_name, "failed",
@@ -2088,7 +2088,6 @@ class WorkflowEngine:
         scope = view if view is not None else outputs
         in_block = {"block": block} if block else {}
         await self._publish(
-            run_id,
             EventType.WORKFLOW_STEP_STARTED,
             {
                 "run_id": run_id,
@@ -2101,6 +2100,7 @@ class WorkflowEngine:
                 "session_id": "",
                 **in_block,
             },
+            run_id=run_id,
         )
 
         # A VALUE NOTHING GAVE (the intelligence plan, release 3): a name in
@@ -2227,7 +2227,6 @@ class WorkflowEngine:
         await self._persist(run_id, session_ids=session_ids, outputs=outputs)
 
         await self._publish(
-            run_id,
             EventType.WORKFLOW_STEP_COMPLETED,
             {
                 "run_id": run_id,
@@ -2242,6 +2241,7 @@ class WorkflowEngine:
                 "summary": str(out.get("summary") or "")[:_MAX_STEP_SUMMARY],
                 **in_block,
             },
+            run_id=run_id,
         )
         return out
 
@@ -2365,13 +2365,13 @@ class WorkflowEngine:
         at = [*frame.at, i]
         in_block = {"block": frame.top_name} if frame.top_name else {}
         await self._publish(
-            ctx.run_id,
             EventType.WORKFLOW_STEP_STARTED,
             {
                 "run_id": ctx.run_id, "workflow": ctx.workflow.name, "step": key,
                 "index": i, "total": len(frame.steps), "agent": "", "kind": step.kind,
                 "session_id": "", **in_block,
             },
+            run_id=ctx.run_id,
         )
         if step.kind == "for_each":
             out = await self._exec_for_each(ctx, frame, step, key, at, top_index, top_name)
@@ -2387,7 +2387,6 @@ class WorkflowEngine:
         ctx.outputs[key] = out
         await self._persist(ctx.run_id, session_ids=ctx.session_ids, outputs=ctx.outputs)
         await self._publish(
-            ctx.run_id,
             EventType.WORKFLOW_STEP_COMPLETED,
             {
                 "run_id": ctx.run_id, "workflow": ctx.workflow.name, "step": key,
@@ -2397,6 +2396,7 @@ class WorkflowEngine:
                 "summary": str(out.get("summary") or "")[:_MAX_STEP_SUMMARY],
                 **in_block,
             },
+            run_id=ctx.run_id,
         )
         return out
 
