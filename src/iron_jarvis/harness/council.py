@@ -48,8 +48,29 @@ Usage of a tool attempt is what the tool itself reported (its ``usage``
 events, ``hosted/panes.totals``), never priced here. Nothing a model does
 starts a council: only the start card's Start (a person's press).
 
-The council's suggestion and the reviewer (23-b), Build › Code and chat
-(23-c), a plain folder (23-d) and the night (23-e) are later phases.
+THE SUGGESTION AND THE REVIEWER (next leaps 23-b, R3.8; choices D-23.2,
+D-23.4):
+
+* **The reviewer** is one more seat on the start card (:func:`reviewer_seat`,
+  its place and cost shown before Start): the model team's Review member,
+  else the checks' reviewer (``ci_fix.pick_reviewer``, the ``ci_reviewer``
+  setting) — only on your plan, on this PC or your network (D-23.2), never
+  pay per use, and refused IN WORDS under Local only when it is a cloud
+  model. When every attempt has ended, it reads every attempt that PASSED
+  the same check, side by side, in one read-only brief
+  (:func:`review_brief`: ``finish.review_brief`` around each copy's
+  ``ci_fix.change_for_review``, scanned and fenced per attempt, bounded);
+  its report ends with one line per attempt (``A approve`` / ``B changes:
+  …``) and ONLY those lines are read (:func:`verdict_lines`). Its words are
+  kept as the reviewer's, masked, and never reach a model.
+* **The suggestion** (:func:`suggest`) is pure, on the card's own record:
+  finished with a changed file, the same check passed, no point left open,
+  the reviewer's verdict, fewer lines, less time; the sentence names the
+  reason that decided it, with the numbers. No attempt passed: no pick
+  (D-23.4). It never presses Keep.
+
+Build › Code and chat (23-c), a plain folder (23-d) and the night (23-e)
+are later phases.
 """
 
 from __future__ import annotations
@@ -59,6 +80,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -426,11 +448,18 @@ class Prepared:
     history: bool
     plan_id: str = ""
     created: float = field(default_factory=time.monotonic)
+    #: Next leaps 23-b (D-23.2): the reviewer, one more seat on the card
+    #: (None = no reviewer), and why one may not read when it may not.
+    reviewer: "ReviewerSeat | None" = None
+    reviewer_note: str = ""
 
     def fingerprint(self) -> str:
         body = json.dumps({"seats": [s.facts() for s in self.seats],
                            "check": str(self.check.get("command") or self.check.get("state") or ""),
-                           "task": self.task}, sort_keys=True)
+                           "task": self.task,
+                           # 23-b: a reviewer that changed since the card is a change.
+                           **({"reviewer": self.reviewer.facts()} if self.reviewer is not None else {})},
+                          sort_keys=True)
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
     def tool_labels(self) -> list[str]:
@@ -452,6 +481,11 @@ class Prepared:
             verb = "is" if len(tools) == 1 else "are"
             out["handoff_words"] = (HANDOFF_WORDS if self.history else NO_HANDOFF_WORDS).format(
                 tools=_names(tools), verb=verb)
+        if self.reviewer is not None:
+            # Next leaps 23-b: the reviewer's seat, its place and cost.
+            out["reviewer"] = self.reviewer.view()
+        elif self.reviewer_note:
+            out["reviewer_note"] = self.reviewer_note
         return out
 
 
@@ -522,6 +556,18 @@ def changed(old: Prepared, new: Prepared) -> str:
     if str(old.check.get("command") or "") != str(new.check.get("command") or "") or \
             old.check.get("state") != new.check.get("state"):
         return "the check command"
+    was_r = old.reviewer.facts() if old.reviewer is not None else None
+    now_r = new.reviewer.facts() if new.reviewer is not None else None
+    if was_r != now_r:
+        # Next leaps 23-b: the reviewer is a seat too.
+        if now_r is None or new.reviewer is None:
+            return "there is no reviewer now"
+        who = new.reviewer.label
+        if was_r is None or was_r["member"] != now_r["member"] or was_r["provider"] != now_r["provider"]:
+            return f"the reviewer would be {who}"
+        if was_r["cost"] != now_r["cost"]:
+            return f"the reviewer, {who}, is {COST_WORDS.get(now_r['cost'], now_r['cost'])} now"
+        return f"the reviewer, {who}, would run differently"
     return "the seats"
 
 
@@ -624,8 +670,17 @@ async def prepare(d: Any, thread_id: str, task: str, seats: list[Any]) -> Prepar
             raise CouncilRefused(TWICE.format(label=s.label))
         seen.add(s.key())
     check = await asyncio.to_thread(the_check, platform.engine, row)
+    reviewer: "ReviewerSeat | None" = None
+    reviewer_note = ""
+    if check.get("state") in ("run", "ask") and str(check.get("command") or "").strip():
+        # Next leaps 23-b (D-23.2): the reviewer reads the attempts that pass
+        # the check — with no check nothing can pass, so no seat is shown.
+        reviewer, reviewer_note = await asyncio.to_thread(
+            reviewer_seat, platform, local_only=local_only, caller_pin=caller_pin,
+            session_provider=session_pair[0], session_model=session_pair[1],
+        )
     return Prepared(thread_id=thread_id, task=task, seats_in=cleaned, seats=out_seats, targets=targets,
-                    check=check, history=history)
+                    check=check, history=history, reviewer=reviewer, reviewer_note=reviewer_note)
 
 
 def _can_copy(row: Any) -> bool:
@@ -690,6 +745,10 @@ class Run:
     #: Each attempt's check run (``hosted/proof._Running``), so Stop and
     #: Emergency stop end it.
     runs: dict[str, Any] = field(default_factory=dict)
+    #: Next leaps 23-b: the reviewer the start card showed (None = none),
+    #: and the card's ``review`` record once it read (or did not).
+    reviewer: "ReviewerSeat | None" = None
+    review: "dict[str, Any] | None" = None
 
     @property
     def command(self) -> str:
@@ -1074,9 +1133,875 @@ def not_archived_notes(items: list[dict[str, Any]], left: Any) -> list[str]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# next leaps 23-b: the suggestion (pure, on the card's own record)
+# --------------------------------------------------------------------------- #
+
+#: D-23.4: no attempt passed — no pick.
+NO_PICK = "No suggestion: no attempt passed its tests."
+#: No attempt was checked (the folder has no check): nothing to pass.
+NO_CHECK_PICK = "No suggestion: there was no check to pass, so Iron Jarvis cannot tell which attempt works."
+#: The reviewer's verdicts as the card keeps them.
+APPROVE = "approve"
+CHANGES = "changes"
+_VERDICT_RANK = {APPROVE: 0, "": 1, CHANGES: 2}
+#: What decided the pick (``suggest()["reason"]``).
+REASON_ONLY = "only"
+REASON_OPEN = "open"
+REASON_REVIEW = "review"
+REASON_LINES = "lines"
+REASON_TIME = "time"
+REASON_FIRST = "first"
+#: The pick's short line on the summary says what decided it.
+_PICK_MARK = {REASON_OPEN: "nothing left open", REASON_REVIEW: "the reviewer approves",
+              REASON_LINES: "smaller change", REASON_TIME: "quicker"}
+
+
+def _int(v: Any) -> "int | None":
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _plural(n: int, one: str, many: str = "") -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _time_words(ms: "int | None") -> str:
+    if ms is None:
+        return "an unknown time"
+    s = max(0, round(ms / 1000))
+    if s < 60:
+        return f"{s} s"
+    m, rest = divmod(s, 60)
+    if m < 60:
+        return f"{m} min {rest} s" if rest else f"{m} min"
+    h, m = divmod(m, 60)
+    return f"{h} h {m} min" if m else f"{h} h"
+
+
+def _open_points(it: dict[str, Any]) -> int:
+    """Points of the request its finish check left open (a model attempt's
+    record; a tool attempt has none: the same check is its proof)."""
+    from .night import finish_unmet
+
+    return finish_unmet(it.get("finish"))
+
+
+def _verdict_of(review: "dict[str, Any] | None", aid: str) -> str:
+    """The reviewer's counted verdict on one attempt ("" = none counted)."""
+    if not isinstance(review, dict) or review.get("state") != "done":
+        return ""
+    got = (review.get("verdicts") or {}).get(aid) if isinstance(review.get("verdicts"), dict) else None
+    v = got.get("verdict") if isinstance(got, dict) else None
+    return v if v in (APPROVE, CHANGES) else ""
+
+
+def _passed_check(it: dict[str, Any]) -> bool:
+    proof = it.get("proof")
+    return isinstance(proof, dict) and proof.get("tests") == "passed"
+
+
+def eligible(it: dict[str, Any]) -> bool:
+    """Steps (1) and (2): it ended on its own words ("finished") having
+    changed at least one file, and passed the same check."""
+    return str(it.get("why") or "") == "finished" and bool(it.get("files")) and _passed_check(it)
+
+
+def _tests_phrase(proof: Any) -> str:
+    """"the same 14 tests" / "the same check (12 of 14 tests passed)" /
+    "the same check"."""
+    proof = proof if isinstance(proof, dict) else {}
+    ran, passed = _int(proof.get("ran")), _int(proof.get("passed"))
+    if ran and passed is not None:
+        if passed == ran:
+            return "the same test" if ran == 1 else f"the same {ran} tests"
+        return f"the same check ({passed} of {ran} tests passed)"
+    return "the same check"
+
+
+def _ended_lower(it: dict[str, Any]) -> str:
+    from .attempts import WHY_WORDS
+
+    said = str(it.get("words") or "").strip() or WHY_WORDS.get(str(it.get("why") or ""), "ended")
+    said = said.rstrip(".")
+    return said[:1].lower() + said[1:]
+
+
+def _short_line(it: dict[str, Any], mark: str = "") -> str:
+    """One attempt in a few words: "Codex: passed, 2 files, smaller change",
+    "Your local model: 1 test failing", "Claude Code: stopped at its step
+    limit (40 steps)"."""
+    label = str(it.get("label") or it.get("id") or "An attempt")
+    files = len(it.get("files") or [])
+    if str(it.get("why") or "") != "finished":
+        return f"{label}: {_ended_lower(it)}"
+    if not files:
+        return f"{label}: changed no files"
+    proof = it.get("proof") if isinstance(it.get("proof"), dict) else {}
+    tests = proof.get("tests")
+    if tests == "passed":
+        bits = ["passed", _plural(files, "file")]
+        left = _open_points(it)
+        if left:
+            bits.append(f"{_plural(left, 'point')} left open")
+        if mark:
+            bits.append(mark)
+        return f"{label}: " + ", ".join(bits)
+    if tests == "failed":
+        k = _int(proof.get("failed"))
+        if k is None:
+            ran, passed = _int(proof.get("ran")), _int(proof.get("passed"))
+            k = ran - passed if ran is not None and passed is not None and ran >= passed else None
+        return f"{label}: {_plural(k, 'test')} failing" if k else f"{label}: failed the same check"
+    return f"{label}: finished, {_plural(files, 'file')}, not checked"
+
+
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def suggest(items: list[dict[str, Any]], review: "dict[str, Any] | None" = None) -> dict[str, Any]:
+    """THE COUNCIL'S SUGGESTION — pure, on the card's own record only.
+
+    ``{pick, label, reason, words, summary, ranked}``: ``pick`` is an
+    attempt id ("" = none, D-23.4); ``ranked`` the attempts that passed, best
+    first; ``words`` "Suggested: Codex. It passed the same 14 tests and
+    changed the fewest lines (12 against 48). The reviewer agrees."; and
+    ``summary`` every attempt in a few words, then "Suggested: Codex."
+
+    The order: (1) ended "finished" and changed a file; (2) passed the same
+    check; (3) no point of the request left open; (4) the reviewer's verdict
+    — a "changes" moves an attempt down only among those equal so far, never
+    below one that failed the check; (5) fewer lines changed; (6) less time.
+    The sentence names the reason that decided it, with the numbers. Never
+    raises on junk; never changes ``items``; never keeps anything."""
+    rows = [it for it in (items or []) if isinstance(it, dict) and str(it.get("id") or "")]
+    passing = [it for it in rows if eligible(it)]
+
+    def key(it: dict[str, Any]) -> tuple:
+        lines = _int(it.get("lines"))
+        ms = _int(it.get("ms"))
+        return (1 if _open_points(it) else 0, _VERDICT_RANK[_verdict_of(review, str(it["id"]))],
+                lines if lines is not None else 10**12, ms if ms is not None else 10**15)
+
+    ranked = sorted(passing, key=key)  # stable: equal attempts keep the card's order
+    if not ranked:
+        checked = any(isinstance(it.get("proof"), dict) and it["proof"].get("tests") in ("passed", "failed")
+                      for it in rows)
+        words = NO_PICK if checked else NO_CHECK_PICK
+        summary = " ".join(_short_line(it) + "." for it in rows)
+        return {"pick": "", "label": "", "reason": "", "words": words,
+                "summary": (summary + " " + words).strip(), "ranked": []}
+    top = ranked[0]
+    others = ranked[1:]
+    label = str(top.get("label") or top["id"])
+    phrase = _tests_phrase(top.get("proof"))
+    top_lines, top_ms = _int(top.get("lines")), _int(top.get("ms"))
+    if not others:
+        reason = REASON_ONLY
+        why = f"It passed {phrase}, and no other attempt did."
+    else:
+        nxt = others[0]
+        k_top, k_next = key(top), key(nxt)
+        nxt_label = str(nxt.get("label") or nxt["id"])
+        if k_top[0] != k_next[0]:
+            reason = REASON_OPEN
+            why = (f"It passed {phrase} and left no point of the request open ({nxt_label} left "
+                   f"{_open_points(nxt)}).")
+        elif k_top[1] != k_next[1]:
+            reason = REASON_REVIEW
+            why = (f"It passed {phrase}, and the reviewer approved it" if _verdict_of(review, str(top["id"])) == APPROVE
+                   else f"It passed {phrase}, and the reviewer did not ask for changes to it")
+            why += f" and asked for changes to {nxt_label}."
+        elif k_top[2] != k_next[2] and top_lines is not None:
+            reason = REASON_LINES
+            rest = [str(_int(o.get("lines"))) for o in others if _int(o.get("lines")) is not None]
+            why = f"It passed {phrase} and changed the fewest lines ({top_lines} against {_and(rest)})."
+        elif k_top[3] != k_next[3] and top_ms is not None:
+            reason = REASON_TIME
+            why = (f"It passed {phrase}, changed as many lines, and took less time ({_time_words(top_ms)} "
+                   f"against {_time_words(_int(nxt.get('ms')))}).")
+        else:
+            reason = REASON_FIRST
+            why = f"It passed {phrase}; the attempts that passed are alike, so it is the first of them."
+    verdict = _verdict_of(review, str(top["id"]))
+    if verdict == APPROVE and reason != REASON_REVIEW:
+        why += " The reviewer agrees."
+    elif verdict == CHANGES:
+        why += (" The reviewer asked for changes to it too." if others
+                else " The reviewer asked for changes: see the reviewer's view.")
+    words = f"Suggested: {label}. {why}"
+    mark = _PICK_MARK.get(reason, "")
+    summary = " ".join(_short_line(it, mark if it is top else "") + "." for it in rows)
+    return {"pick": str(top["id"]), "label": label, "reason": reason, "words": words,
+            "summary": f"{summary} Suggested: {label}.", "ranked": [str(it["id"]) for it in ranked]}
+
+
+def changed_lines(facts: "dict[str, Any] | None", base_commit: str, files: list[str]) -> "int | None":
+    """Lines an attempt changed against where it started (added + removed;
+    ``git diff --numstat``, committed and not, plus each NEW file's lines),
+    counted only over ``files`` (``attempts.changed_files``: caches left
+    out). A file that is not text counts 0. BLOCKING; None when git could
+    not say."""
+    from pathlib import Path
+
+    from . import branches as B
+
+    try:
+        if not facts:
+            return None
+        wt = Path(str(facts.get("worktree") or ""))
+        if not wt.is_dir():
+            return None
+        wanted = {f.replace("\\", "/") for f in files or []}
+        if not wanted:
+            return 0
+        got = B._g(["diff", "--numstat", "--no-renames", base_commit or "HEAD"], wt, reads=True)  # noqa: SLF001
+        if not got.ok:
+            return None
+        total = 0
+        seen: set[str] = set()
+        for line in (got.out or "").splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) != 3:
+                continue
+            path = parts[2].strip().replace("\\", "/")
+            if path not in wanted:
+                continue
+            seen.add(path)
+            for n in parts[:2]:
+                if n.isdigit():
+                    total += int(n)
+        for rel in sorted(wanted - seen):
+            p = wt / rel
+            try:
+                if not p.is_file() or p.stat().st_size > 2_000_000:
+                    continue
+                data = p.read_bytes()
+            except OSError:
+                continue
+            if b"\0" in data[:8000]:
+                continue
+            total += data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+        return total
+    except Exception:  # noqa: BLE001
+        log.debug("counting an attempt's lines failed", exc_info=True)
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# next leaps 23-b: the reviewer — one more seat on the start card
+# --------------------------------------------------------------------------- #
+
+#: The role a model team member holds to be the council's reviewer.
+REVIEW_ROLE = "review"
+#: The agent name the reviewer's run is recorded under.
+REVIEWER_AGENT = "council reviewer"
+#: Each passing attempt's change in the brief, at most (after the mask).
+MAX_ATTEMPT_CHANGE_CHARS = 12_000
+#: The reviewer's own words as the card keeps them.
+MAX_REPORT_CHARS = 4_000
+MAX_NOTE_CHARS = 300
+#: The attempts' letters in the brief (at most three attempts).
+LETTERS = "ABC"
+#: The source a flagged piece of an attempt's change is named by.
+CHANGE_SOURCE = "an attempt's change (council review)"
+
+REVIEWER_LOCAL_ONLY = (
+    "No reviewer: this session is Local only, so nothing may leave your network, and {label} works in "
+    "the cloud."
+)
+REVIEWER_PAY = (
+    "No reviewer: {label} is pay per use, and the council's reviewer runs only on your plan, on this PC "
+    "or on your network."
+)
+REVIEWER_NOT_READY = "No reviewer: {label} is not connected."
+REVIEWER_NO_ONE = (
+    "No reviewer: no one on your model team who holds Reviewing a change can read the attempts now."
+)
+#: The review's ending, as the card's ``review.state`` keeps it.
+REVIEW_DONE = "done"
+REVIEW_NOT_COUNTED = "not_counted"
+REVIEW_FAILED = "failed"
+REVIEW_NOT_RUN = "not_run"
+REVIEW_STOPPED = "stopped"
+REVIEW_STATES = (REVIEW_DONE, REVIEW_NOT_COUNTED, REVIEW_FAILED, REVIEW_NOT_RUN, REVIEW_STOPPED)
+#: Why a review was not counted or not run (the card's ``review.why``).
+WHY_NO_LINES = "its answer did not end with one line for each attempt"
+WHY_NO_REPORT = "it ended without a report"
+WHY_LOW_TRUST = "its run read something that looked like an instruction, so it was not counted"
+WHY_FLAGGED = "its report read like an instruction, so it was not counted"
+WHY_CHANGED = "{label} would now run differently than the start card showed ({what})"
+WHY_STOPPED = "the council was stopped"
+
+
+@dataclass
+class ReviewerSeat:
+    """The council's reviewer as the start card shows it."""
+
+    label: str
+    provider: str
+    model: str = ""
+    #: The model team member's name ("" = the checks' reviewer).
+    member: str = ""
+    where: str = ""
+    cost: str = ""
+    account: str = ""
+    account_name: str = ""
+    window: "dict[str, Any] | None" = None
+
+    def facts(self) -> dict[str, Any]:
+        return {"member": self.member, "provider": self.provider, "model": self.model, "cost": self.cost,
+                "where": self.where, "account": self.account}
+
+    def line(self) -> str:
+        """"Codex reads every attempt that passes the check, side by side, on
+        your plan (10% of this window used)."."""
+        who = f"{self.label}, your model team's reviewer," if self.member else self.label
+        if self.cost == "free":
+            return (f"{who} reads every attempt that passes the check, side by side, on "
+                    f"{WHERE_WORDS.get(self.where, WHERE_WORDS[''])} (free).")
+        pct = (self.window or {}).get("percent")
+        used = f" ({pct}% of this window used)" if isinstance(pct, int) and not isinstance(pct, bool) else ""
+        return f"{who} reads every attempt that passes the check, side by side, on your plan{used}."
+
+    def view(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "label": self.label, "where": self.where, "where_words": WHERE_WORDS.get(self.where, WHERE_WORDS[""]),
+            "cost": self.cost, "cost_words": COST_WORDS.get(self.cost, ""), "line": self.line(),
+        }
+        if self.member:
+            out["member"] = self.member
+        if self.account_name:
+            out["account_name"] = self.account_name
+        pct = (self.window or {}).get("percent")
+        if isinstance(pct, int) and not isinstance(pct, bool):
+            out["percent"] = pct
+        return out
+
+
+def _where_of(platform: Any, provider: str, model: str) -> str:
+    from ..agents import model_team as MT
+    from ..providers.egress import PLACE_CLOUD, PLACE_THIS_PC
+
+    place = MT.place_of(platform, provider, model)
+    return "cloud" if place == PLACE_CLOUD else "this_pc" if place == PLACE_THIS_PC else "network"
+
+
+def _reviewer_candidate(platform: Any, record: Any, *, label: str, provider: str, model: str, member: str,
+                        local_only: bool, caller_pin: Any) -> "tuple[ReviewerSeat | None, str]":
+    """One possible reviewer: its seat, or why it may not read (in words)."""
+    from ..agents import model_team as MT
+
+    where = _where_of(platform, provider, model)
+    if local_only and where == "cloud":
+        return None, REVIEWER_LOCAL_ONLY.format(label=label)
+    cost = MT.cost_type(platform, provider, model)
+    if cost not in ("free", "plan"):
+        return None, REVIEWER_PAY.format(label=label)
+    if MT.provider_ready(platform, provider) is False:
+        return None, REVIEWER_NOT_READY.format(label=label)
+    account = name = ""
+    window = None
+    if cost == "plan":
+        pin, why = MT.member_account(platform, record, caller_pin)
+        if why:
+            return None, f"No reviewer: {why[:1].lower()}{why[1:]}"
+        account = str(getattr(pin, "profile_id", "") or "") if pin is not None else ""
+        usage = MT.usage_for(platform, provider, account)
+        if usage:
+            name = str(usage.get("account_name") or "")
+            if isinstance(usage.get("percent"), int):
+                window = {"percent": usage["percent"], "window": str(usage.get("window") or "")}
+    return ReviewerSeat(label=label, provider=provider, model=model, member=member, where=where, cost=cost,
+                        account=account, account_name=name, window=window), ""
+
+
+def reviewer_seat(platform: Any, *, local_only: bool, caller_pin: Any, session_provider: str,
+                  session_model: str) -> "tuple[ReviewerSeat | None, str]":
+    """THE COUNCIL'S REVIEWER (D-23.2): ``(seat, "")``, or ``(None, words)``
+    when there is one that may not read (a cloud model under Local only, pay
+    per use, not connected, an account of another group), or ``(None, "")``
+    when there is none at all.
+
+    The model team's Review member first (free before plan, the roster's
+    order): only when no member holds the role, the checks' reviewer
+    (``ci_fix.pick_reviewer`` with the ``ci_reviewer`` setting, Claude Code
+    or Codex). Never pay per use, never a provider the user did not pick,
+    never a cloud model under Local only. BLOCKING (cached reads only);
+    never raises (no reviewer on an error)."""
+    from ..agents import model_team as MT
+
+    try:
+        members = [r for r in MT.team_members(platform) if REVIEW_ROLE in MT.roles_of(r)]
+        if members:
+            found: list[tuple[int, int, ReviewerSeat]] = []
+            first_no = ""
+            default = str(getattr(getattr(platform, "config", None), "default_provider", "") or "")
+            for idx, r in enumerate(members):
+                own = str(getattr(r, "provider", "") or "").strip()
+                provider = own or session_provider or default
+                if not provider or provider.lower() == "mock":
+                    continue
+                model = MT.pinned_model(platform, r) if own else str(session_model or "")
+                name = str(getattr(r, "name", "") or "")
+                label = f"{name} ({MT.model_words(platform, provider, model)})"
+                seat, why = _reviewer_candidate(platform, r, label=label, provider=provider, model=model,
+                                                member=name, local_only=local_only, caller_pin=caller_pin)
+                if seat is None:
+                    first_no = first_no or why
+                    continue
+                found.append((0 if seat.cost == "free" else 1, idx, seat))
+            if found:
+                return sorted(found, key=lambda x: (x[0], x[1]))[0][2], ""
+            return None, first_no or REVIEWER_NO_ONE
+        from . import ci_fix as CI
+
+        setting = getattr(getattr(platform, "config", None), "ci_reviewer", "auto")
+        provider, _why = CI.pick_reviewer(platform, setting, session_provider)
+        if not provider:
+            return None, ""
+        label = CI.reviewer_label(provider)
+        stand = SimpleNamespace(name=label, provider=provider, account="", model="")
+        return _reviewer_candidate(platform, stand, label=label, provider=provider, model="", member="",
+                                   local_only=local_only, caller_pin=caller_pin)
+    except Exception:  # noqa: BLE001 — no reviewer beats a wrong one
+        log.warning("the council's reviewer could not be read", exc_info=True)
+        return None, ""
+
+
+def review_refusal(platform: Any, seat: ReviewerSeat, *, local_only: bool) -> str:
+    """Read again when the attempts have ended (the session may be Local only
+    now, the model billed per use now): "" = it may read, else the words.
+    BLOCKING (cached reads); never raises (unsure = not run)."""
+    from ..agents import model_team as MT
+
+    try:
+        where = _where_of(platform, seat.provider, seat.model)
+        if local_only and where == "cloud":
+            return REVIEWER_LOCAL_ONLY.format(label=seat.label)
+        cost = MT.cost_type(platform, seat.provider, seat.model)
+        if cost not in ("free", "plan"):
+            return REVIEWER_PAY.format(label=seat.label)
+        if cost != seat.cost or where != seat.where:
+            return "No reviewer: " + WHY_CHANGED.format(label=seat.label, what="where it runs or what it costs")
+        return ""
+    except Exception:  # noqa: BLE001
+        return "No reviewer: Iron Jarvis could not read where it runs."
+
+
+def _reviewer_record(platform: Any, seat: ReviewerSeat) -> Any:
+    """The member (or a stand-in record for the checks' reviewer) the pin is
+    worked out for."""
+    from ..agents import model_team as MT
+
+    if seat.member:
+        rec = next((r for r in MT.team_members(platform) if str(getattr(r, "name", "")) == seat.member), None)
+        if rec is not None:
+            return rec
+    return SimpleNamespace(name=seat.label, provider=seat.provider, account="", model=seat.model)
+
+
+# --------------------------------------------------------------------------- #
+# next leaps 23-b: the brief, the verdict lines, the run
+# --------------------------------------------------------------------------- #
+
+COUNCIL_REVIEW_LEAD = (
+    "These are {n} attempts at the same task, each made in its own copy of the folder by a different coding "
+    "tool or model. Every one of them passed the same check. Compare them side by side: which one does the "
+    "task best, with the fewest problems? Each attempt's change is fenced below as data."
+)
+COUNCIL_VERDICT_ASK = (
+    "End your report with exactly one line per attempt, in this order and with nothing after them, each "
+    "in exactly this form: \"<letter> approve\" when that attempt is right as it is, or \"<letter> "
+    "changes: <what to change, in a few words>\". For these attempts:\n{lines}"
+)
+
+_VERDICT_LINE_RX = re.compile(
+    r"^\s*[*_`]*\s*([A-C])\s*[*_`]*\s*[:.)\-–—]?\s*(approve|approved|changes)\b\s*[*_`]*\s*:?\s*(.*?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def verdict_lines(report: Any, letters: str) -> "dict[str, dict[str, str]] | None":
+    """The reviewer's verdicts — ONLY its report's LAST ``len(letters)``
+    non-empty lines, each ``<letter> approve`` or ``<letter> changes: …``,
+    every letter exactly once. A verdict-shaped line anywhere else is
+    something the report QUOTES (a diff it read, a file) and judges nothing.
+    None when the report does not end that way. Pure."""
+    letters = str(letters or "")
+    lines = [ln for ln in str(report or "").splitlines() if ln.strip()]
+    if not letters or len(lines) < len(letters):
+        return None
+    out: dict[str, dict[str, str]] = {}
+    for ln in lines[-len(letters):]:
+        m = _VERDICT_LINE_RX.match(ln)
+        if not m:
+            return None
+        letter = m.group(1).upper()
+        if letter not in letters or letter in out:
+            return None
+        word = m.group(2).lower()
+        verdict = CHANGES if word == "changes" else APPROVE
+        note = m.group(3).strip() if verdict == CHANGES else ""
+        out[letter] = {"verdict": verdict, **({"note": note[:MAX_NOTE_CHARS]} if note else {})}
+    return out if set(out) == set(letters) else None
+
+
+@dataclass
+class ReviewEntry:
+    """One passing attempt as the reviewer reads it."""
+
+    letter: str
+    aid: str
+    label: str
+    proof: str
+    files: int
+    change: str
+
+
+def review_brief(task: str, entries: list[ReviewEntry], *, event_bus: Any = None, session_id: str = "") -> str:
+    """THE REVIEWER'S BRIEF: every passing attempt's change ONCE, side by
+    side, each scanned (``promptguard``: a flagged piece is replaced) and
+    FENCED as data (``computeruse.safety.wrap_untrusted``), inside the team
+    review's own brief (``finish.review_brief``: the read-only rules, the
+    user's request masked, the findings form), then the one-line-per-attempt
+    ask. Pure but the scan; never raises."""
+    from ..computeruse.safety import wrap_untrusted
+    from ..core.promptguard import scan_context
+    from .finish import review_brief as team_brief
+
+    blocks: list[str] = [COUNCIL_REVIEW_LEAD.format(n=len(entries))]
+    for e in entries:
+        text = str(e.change or "").strip() or "(no change could be read: read its copy's files yourself)"
+        try:
+            scanned = scan_context(text, source=CHANGE_SOURCE, cap=None)
+            if getattr(scanned, "blocked", None) and event_bus is not None:
+                from ..core.promptguard import publish_blocked
+
+                with contextlib.suppress(Exception):
+                    publish_blocked(event_bus, session_id or None, scanned)
+            text = scanned.text
+        except Exception:  # noqa: BLE001 — fenced either way
+            pass
+        blocks.append(f"### Attempt {e.letter}: {e.label} ({e.proof}; {_plural(e.files, 'file')} changed)\n"
+                      + wrap_untrusted(text))
+    body = team_brief(task, "", "\n\n".join(blocks))
+    ask = COUNCIL_VERDICT_ASK.format(lines="\n".join(f"{e.letter} — {e.label}" for e in entries))
+    return body + "\n\n" + ask
+
+
+def attempt_change(facts: "dict[str, Any] | None", base_commit: str) -> str:
+    """One attempt's change for the reviewer: ``ci_fix.change_for_review``
+    of its copy against where it started (committed and not, new files),
+    masked, cut at :data:`MAX_ATTEMPT_CHANGE_CHARS`. BLOCKING; "" on any
+    failure."""
+    from pathlib import Path
+
+    from . import ci_fix as CI
+
+    try:
+        wt = Path(str((facts or {}).get("worktree") or ""))
+        if not wt.is_dir() or not base_commit:
+            return ""
+        text = CI.change_for_review(wt, base_commit)
+        if len(text) > MAX_ATTEMPT_CHANGE_CHARS:
+            text = text[:MAX_ATTEMPT_CHANGE_CHARS].rstrip() + "\n[the rest of this attempt's change is left out]"
+        return text
+    except Exception:  # noqa: BLE001
+        log.debug("reading an attempt's change for the reviewer failed", exc_info=True)
+        return ""
+
+
+@dataclass
+class ReviewJob:
+    """What the reviewer's run is given."""
+
+    thread_id: str
+    folder: str
+    seat: ReviewerSeat
+    task: str
+    letters: str
+    local_only: bool = False
+    pin: Any = None
+
+
+@dataclass
+class ReviewResult:
+    #: ``{letter: {verdict, note?}}`` — counted only from the last lines.
+    verdicts: "dict[str, dict[str, str]] | None"
+    report: str = ""
+    why: str = ""
+
+
+async def run_review(platform: Any, job: ReviewJob) -> ReviewResult:
+    """The reviewer's run: a READ-ONLY helper of the Chat › Code session
+    (``helpers.HelperParent(review_only=True)``: ``REVIEW_TOOLS`` and nothing
+    else) on the reviewer's own model (held: no fallback, no failover) and
+    the account the start card's rules give it, in the session's folder,
+    bounded by ``finish.REVIEW_DEADLINE_S``. Its verdicts are ONLY its
+    report's last lines (:func:`verdict_lines`); a run that went to low
+    trust or a report that reads like an instruction counts nothing."""
+    from ..agents import model_team as MT
+    from ..agents.orchestrator import Orchestrator
+    from ..agents.runtime import RUNTIME_WROTE_RESULT, AgentRuntime
+    from ..agents.types import get_agent_definition
+    from ..computeruse.safety import detect_injection
+    from ..core.models import AgentType
+    from . import helpers as H
+    from . import sessions as S
+    from .finish import REVIEW_DEADLINE_S
+
+    seat = job.seat
+    parent = H.HelperParent(
+        session_id=S.session_id_for(job.thread_id), folder=job.folder, provider=seat.provider,
+        model=seat.model, tools=tuple(H.REVIEW_TOOLS), review_only=True, own_model=True,
+        local_only=job.local_only, pin=job.pin, member=seat.member,
+    )
+    orch = Orchestrator(platform)
+    session = await orch.create_session(
+        job.task, AgentType.REVIEWER, provider=seat.provider, model=seat.model or None,
+        workspace_root=job.folder, origin=H.HELPER_ORIGIN, agent_name=REVIEWER_AGENT, options=parent.options(),
+    )
+    with H.pinned(parent):
+        task = asyncio.ensure_future(AgentRuntime(platform).run(
+            session, H.helper_definition(parent, get_agent_definition(AgentType.REVIEWER)),
+        ))
+    try:
+        run = await asyncio.wait_for(task, timeout=REVIEW_DEADLINE_S)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(Exception):
+            await orch._finalize_cancelled(session, reason="The review ran out of time.")  # noqa: SLF001
+        return ReviewResult(None, why=f"it did not finish within {int(REVIEW_DEADLINE_S // 60)} minutes")
+    except asyncio.CancelledError:
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(orch._finalize_cancelled(session))  # noqa: SLF001
+        raise
+    except Exception as exc:  # noqa: BLE001 — a failed review is a result
+        with contextlib.suppress(Exception):
+            await orch._finalize_failed(session, exc)  # noqa: SLF001
+        from ..core.failures import plain_failure
+
+        return ReviewResult(None, why=plain_failure("it failed", exc).rstrip("."))
+    with contextlib.suppress(Exception):
+        await orch.settle_child(session, run)
+    report = H.report_text(getattr(run, "result", "") or "")
+    if not report.strip() or report.strip().startswith(RUNTIME_WROTE_RESULT):
+        return ReviewResult(None, why=WHY_NO_REPORT)
+    try:
+        low = bool(await asyncio.to_thread(MT._low_trust, platform.engine, str(getattr(session, "id", "") or "")))  # noqa: SLF001
+    except Exception:  # noqa: BLE001 — unsure is low
+        low = True
+    if low:
+        return ReviewResult(None, report=report, why=WHY_LOW_TRUST)
+    try:
+        flagged = bool(detect_injection(report).get("flagged"))
+    except Exception:  # noqa: BLE001 — unscanned is not counted
+        flagged = True
+    if flagged:
+        return ReviewResult(None, report="", why=WHY_FLAGGED)
+    got = verdict_lines(report, job.letters)
+    if got is None:
+        return ReviewResult(None, report=report, why=WHY_NO_LINES)
+    return ReviewResult(got, report=report)
+
+
+#: THE SEAM a test replaces (``async (platform, ReviewJob) -> ReviewResult``).
+REVIEWER = run_review
+
+#: The side frame the attempts turn sends while the reviewer reads.
+EV_REVIEW = "council_review"
+
+
+def _keep_report(report: str) -> str:
+    """The reviewer's own words as the card keeps them: masked, capped."""
+    from ..detections.redact import mask
+
+    text = str(mask(str(report or ""))).strip()
+    if len(text) > MAX_REPORT_CHARS:
+        text = text[:MAX_REPORT_CHARS].rstrip() + "\n[… the rest of its words are left out]"
+    return text
+
+
+def review_head(seat: ReviewerSeat) -> dict[str, Any]:
+    """Who the review record is about (every ending carries it)."""
+    rec: dict[str, Any] = {"reviewer": seat.label, "provider": seat.provider, "model": seat.model,
+                           "cost": seat.cost, "where": seat.where}
+    if seat.member:
+        rec["member"] = seat.member
+    return rec
+
+
+#: The session's Local only could not be read when the attempts ended.
+REVIEWER_UNSURE = "No reviewer: Iron Jarvis could not read whether this session is Local only now."
+
+
+async def review_gate(platform: Any, plan: Any) -> "tuple[str, bool]":
+    """Read again when the attempts have ended: may the start card's reviewer
+    read NOW? ``(words, local_only)`` — "" = it may. Local only is the
+    session's own setting as it is now, an app holding the session local
+    (``egress`` holds), or the attempts' own; a session that cannot be read
+    is unsure, and unsure never reaches a reviewer. Off the loop."""
+    from ..daemon.routes.build import _setup_of
+    from ..providers import egress as _egress
+    from . import sessions as S
+
+    seat: ReviewerSeat = plan.council.reviewer
+    local_only = bool(getattr(plan, "local_only", False))
+    try:
+        row = await asyncio.to_thread(S.get_row, platform.engine, plan.thread_id)
+        if row is None:
+            return REVIEWER_UNSURE, True
+        setup = _setup_of(row)
+        if setup.get("local_only") is True or _egress.clean_holds(setup.get(_egress.HOLDS_KEY)):
+            local_only = True
+    except Exception:  # noqa: BLE001 — unsure: not run
+        log.info("the council could not read the session's Local only", exc_info=True)
+        return REVIEWER_UNSURE, True
+    return await asyncio.to_thread(review_refusal, platform, seat, local_only=local_only), local_only
+
+
+async def review(platform: Any, plan: Any, items: list[dict[str, Any]], stopped: Any) -> "dict[str, Any] | None":
+    """THE REVIEW of a council whose attempts have all ended: every attempt
+    that passed the same check, read once, side by side, by the reviewer the
+    start card showed (read again here: Local only now, billed per use now,
+    = not run, said). Returns the card's ``review`` record, or None when
+    there is no reviewer or nothing passed. Cancelled with the turn (Stop):
+    the reviewer's run is cancelled too."""
+    run: Run = plan.council
+    seat = getattr(run, "reviewer", None)
+    if seat is None:
+        return None
+    passing = [it for it in items if eligible(it)][: len(LETTERS)]
+    if not passing:
+        return None
+    rec = review_head(seat)
+    no, local_only = await review_gate(platform, plan)
+    if no:
+        return {**rec, "state": REVIEW_NOT_RUN, "why": no}
+    if stopped():
+        return {**rec, "state": REVIEW_STOPPED, "why": WHY_STOPPED}
+    by_id = {a.id: a for a in plan.attempts}
+    entries: list[ReviewEntry] = []
+    for letter, it in zip(LETTERS, passing):
+        a = by_id.get(str(it["id"]))
+        change = await asyncio.to_thread(attempt_change, a.git if a is not None else None, plan.start.sha)
+        entries.append(ReviewEntry(letter=letter, aid=str(it["id"]), label=str(it.get("label") or it["id"]),
+                                   proof=proof_words(it.get("proof")) or "passed", files=len(it.get("files") or []),
+                                   change=change))
+    from . import sessions as S
+
+    # Off the loop: the scan and the mask read up to three bounded changes.
+    brief = await asyncio.to_thread(review_brief, plan.task, entries,
+                                    event_bus=getattr(platform, "event_bus", None),
+                                    session_id=S.session_id_for(plan.thread_id))
+    pin = None
+    if seat.cost == "plan":
+        from ..agents import model_team as MT
+
+        caller = None
+        with contextlib.suppress(Exception):
+            from ..daemon.routes.build import turn_account
+
+            caller, _p = await asyncio.to_thread(turn_account, platform, plan.thread_id, plan.setup)
+        pin, why = await asyncio.to_thread(MT.member_account, platform, _reviewer_record(platform, seat), caller)
+        if why:
+            return {**rec, "state": REVIEW_NOT_RUN, "why": f"No reviewer: {why[:1].lower()}{why[1:]}"}
+    folder = str(plan.start.checkout or "") or str((plan.attempts[0].git or {}).get("worktree") or "")
+    job = ReviewJob(thread_id=plan.thread_id, folder=folder, seat=seat, task=brief,
+                    letters="".join(e.letter for e in entries), local_only=local_only, pin=pin)
+    rec["read"] = [e.aid for e in entries]
+    try:
+        result = await REVIEWER(platform, job)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a failed review is a result
+        log.warning("the council's review failed", exc_info=True)
+        from ..core.failures import plain_failure
+
+        return {**rec, "state": REVIEW_FAILED, "why": plain_failure("it failed", exc).rstrip(".")}
+    report = _keep_report(result.report)
+    if report:
+        rec["report"] = report
+    if not result.verdicts:
+        # It answered, but nothing it said counts (no verdict lines, low
+        # trust, a report that reads like an instruction) — or it never
+        # answered at all (no report, out of time, an error): failed.
+        answered = bool(result.report) or result.why in (WHY_LOW_TRUST, WHY_FLAGGED, WHY_NO_LINES)
+        return {**rec, "state": REVIEW_NOT_COUNTED if answered else REVIEW_FAILED,
+                "why": result.why or WHY_NO_LINES}
+    letter_of = {e.letter: e.aid for e in entries}
+    rec["verdicts"] = {letter_of[k]: v for k, v in result.verdicts.items() if k in letter_of}
+    rec["state"] = REVIEW_DONE
+    return rec
+
+
+def review_words(rec: "dict[str, Any] | None") -> str:
+    """One quiet line about a review that did not count or did not run
+    ("" when it counted, or there was none)."""
+    if not isinstance(rec, dict):
+        return ""
+    state = rec.get("state")
+    why = str(rec.get("why") or "").strip()
+    if state == REVIEW_DONE:
+        return ""
+    if state == REVIEW_NOT_RUN:
+        return why or "No reviewer read the attempts."
+    if state == REVIEW_STOPPED:
+        return "The reviewer did not read the attempts: the council was stopped."
+    who = str(rec.get("reviewer") or "The reviewer")
+    return f"{who}'s view was not counted: {why or WHY_NO_LINES}."
+
+
+def saved_review(raw: Any) -> "dict[str, Any] | None":
+    """The card's ``review`` as the line keeps it: known keys and types
+    only (a verdict for an attempt the reviewer did not read dies here)."""
+    if not isinstance(raw, dict) or raw.get("state") not in REVIEW_STATES:
+        return None
+    out: dict[str, Any] = {"state": raw["state"]}
+    for key, cap in (("reviewer", 120), ("member", 80), ("provider", 120), ("model", 200), ("cost", 10),
+                     ("where", 20), ("why", 400), ("report", MAX_REPORT_CHARS + 80)):
+        v = raw.get(key)
+        if isinstance(v, str) and v:
+            out[key] = v[:cap]
+    read = [str(x)[:20] for x in raw.get("read") or [] if isinstance(x, str) and x][:3] \
+        if isinstance(raw.get("read"), list) else []
+    if read:
+        out["read"] = read
+    verdicts = raw.get("verdicts") if isinstance(raw.get("verdicts"), dict) else {}
+    kept: dict[str, dict[str, str]] = {}
+    for aid, v in list(verdicts.items())[:3]:
+        if not isinstance(v, dict) or v.get("verdict") not in (APPROVE, CHANGES):
+            continue
+        if read and aid not in read:
+            continue
+        one = {"verdict": v["verdict"]}
+        if isinstance(v.get("note"), str) and v["note"]:
+            one["note"] = v["note"][:MAX_NOTE_CHARS]
+        kept[str(aid)[:20]] = one
+    if kept:
+        out["verdicts"] = kept
+    return out
+
+
+def saved_suggestion(raw: Any) -> "dict[str, Any] | None":
+    """The card's ``suggestion`` as the line keeps it."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("words"), str) or not raw["words"]:
+        return None
+    out: dict[str, Any] = {}
+    for key, cap in (("pick", 20), ("label", 120), ("reason", 20), ("words", 800), ("summary", 1200)):
+        v = raw.get(key)
+        out[key] = v[:cap] if isinstance(v, str) else ""
+    out["ranked"] = [str(x)[:20] for x in raw.get("ranked") or [] if isinstance(x, str)][:3] \
+        if isinstance(raw.get("ranked"), list) else []
+    return out
+
+
 __all__ = [
-    "CouncilRefused", "KIND_MODEL", "KIND_TOOL", "PLAN_CHANGED", "PLAN_GONE", "Prepared", "Run", "Seat",
-    "TITLE", "archiver", "changed", "check_copy", "check_words", "first_message", "handoff_text",
-    "keep_plan", "level_step", "member_sessions", "not_archived_notes", "prepare", "proof_words", "put_back", "run_tool", "slim_proof",
-    "take_plan", "the_check", "tool_mode", "tool_of", "tool_seat",
+    "CouncilRefused", "KIND_MODEL", "KIND_TOOL", "NO_CHECK_PICK", "NO_PICK", "PLAN_CHANGED", "PLAN_GONE",
+    "Prepared", "REVIEWER", "ReviewEntry", "ReviewJob", "ReviewResult", "ReviewerSeat", "Run", "Seat",
+    "TITLE", "archiver", "attempt_change", "changed", "changed_lines", "check_copy", "check_words",
+    "eligible", "first_message", "handoff_text", "keep_plan", "level_step", "member_sessions",
+    "not_archived_notes", "prepare", "proof_words", "put_back", "review", "review_brief", "review_refusal",
+    "review_words", "reviewer_seat", "run_review", "run_tool", "saved_review", "saved_suggestion",
+    "slim_proof", "suggest", "take_plan", "the_check", "tool_mode", "tool_of", "tool_seat", "verdict_lines",
 ]

@@ -15,6 +15,10 @@
  * sends the card's own plan id, so nothing starts that this card did not
  * show. One column at every width (each seat a row), so it reads the same at
  * 390 px. Every button is `type="button"`.
+ *
+ * Next leaps 23-b (D-23.2): the REVIEWER is one more seat row (its place and
+ * cost) with its one line, or one line saying why none reads ("No reviewer:
+ * this session is Local only…").
  */
 
 import { Loader2 } from "lucide-react";
@@ -59,7 +63,33 @@ export function CouncilStartCard({
             </span>
           </li>
         ))}
+        {plan.reviewer ? (
+          // Next leaps 23-b (D-23.2): the reviewer is one more seat, its
+          // place and cost shown before Start.
+          <li
+            data-testid="council-seat"
+            data-kind="reviewer"
+            data-cost={plan.reviewer.cost}
+            className="flex min-w-0 flex-wrap items-baseline gap-x-2 rounded-lg bg-black/20 px-2 py-1 text-[12px] leading-5"
+          >
+            <span className="min-w-0 break-words font-medium text-zinc-200">{plan.reviewer.label}</span>
+            <span className="text-zinc-400">the reviewer · {plan.reviewer.whereWords}</span>
+            <span data-testid="council-seat-cost" className="text-zinc-400">
+              {plan.reviewer.costWords}
+              {plan.reviewer.percent !== null ? ` · ${plan.reviewer.percent}% of this window used` : ""}
+            </span>
+          </li>
+        ) : null}
       </ul>
+      {plan.reviewer ? (
+        <p data-testid="council-reviewer" className="mt-1 break-words text-[12px] leading-5 text-zinc-400">
+          {plan.reviewer.line}
+        </p>
+      ) : plan.reviewerNote ? (
+        <p data-testid="council-reviewer-note" className="mt-1 break-words text-[12px] leading-5 text-zinc-400">
+          {plan.reviewerNote}
+        </p>
+      ) : null}
       <p data-testid="council-usage" className="mt-1.5 text-[12px] leading-5 text-zinc-300">
         {plan.usageLine}
       </p>

@@ -358,6 +358,8 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
             plan.council = _C.Run(
                 check=dict(council.check), handoff=handoff,
                 seats={a.id: council.seats[i] for i, a in enumerate(attempts)},
+                # Next leaps 23-b: the reviewer the start card showed.
+                reviewer=getattr(council, "reviewer", None),
             )
         question: dict[str, Any] = {"role": "user", "content": text or task, "turnId": turn_id}
         from ...providers import egress as _egress

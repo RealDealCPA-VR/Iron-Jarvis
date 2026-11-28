@@ -42,6 +42,18 @@ export interface CouncilSeat {
   percent: number | null;
 }
 
+/** Next leaps 23-b (D-23.2): the reviewer, one more seat on the card — it
+ *  reads every attempt that passes the check, side by side. */
+export interface CouncilReviewer {
+  label: string;
+  /** "Codex reads every attempt that passes the check, side by side, on your plan." */
+  line: string;
+  whereWords: string;
+  cost: SeatCost;
+  costWords: string;
+  percent: number | null;
+}
+
 /** The start card. */
 export interface CouncilPlan {
   planId: string;
@@ -53,6 +65,10 @@ export interface CouncilPlan {
   checkWords: string;
   checkCommand: string;
   handoffWords: string;
+  /** Next leaps 23-b: the reviewer's seat (null = none), and why one may
+   *  not read when it may not ("No reviewer: this session is Local only…"). */
+  reviewer: CouncilReviewer | null;
+  reviewerNote: string;
 }
 
 const rec = (v: unknown): Record<string, unknown> | null =>
@@ -85,6 +101,20 @@ export function decodeCouncilPlan(raw: unknown): CouncilPlan | null {
   }
   if (!seats.length) return null;
   const check = rec(r.check);
+  const rv = rec(r.reviewer);
+  const rvLabel = str(rv?.label, 120);
+  const rvPct = rv?.percent;
+  const reviewer: CouncilReviewer | null =
+    rv && rvLabel
+      ? {
+          label: rvLabel,
+          line: str(rv.line, 400) || rvLabel,
+          whereWords: str(rv.where_words, 60),
+          cost: typeof rv.cost === "string" && COSTS.has(rv.cost) ? (rv.cost as SeatCost) : "",
+          costWords: str(rv.cost_words, 60),
+          percent: typeof rvPct === "number" && Number.isFinite(rvPct) && rvPct >= 0 ? Math.round(rvPct) : null,
+        }
+      : null;
   return {
     planId,
     title: str(r.title, 80) || "The council",
@@ -95,6 +125,8 @@ export function decodeCouncilPlan(raw: unknown): CouncilPlan | null {
     checkWords: str(check?.words, 600),
     checkCommand: str(check?.command, 500),
     handoffWords: str(r.handoff_words, 400),
+    reviewer,
+    reviewerNote: reviewer ? "" : str(r.reviewer_note, 400),
   };
 }
 
@@ -151,4 +183,27 @@ export async function councilTools(): Promise<CouncilTool[]> {
 /** One coding tool as a pick of the chip. */
 export function toolPick(t: CouncilTool): TryOnPick {
   return { provider: "", model: "", label: t.label, tool: t.id };
+}
+
+/** Next leaps 23-b: the frame the council's turn sends while its reviewer
+ *  reads the attempts that passed (state "reading"), and when it has read. */
+export const COUNCIL_REVIEW_FRAME = "council_review";
+
+export interface CouncilReading {
+  reviewer: string;
+  count: number;
+}
+
+/** The frame's data while the reviewer reads; null once it has read. */
+export function decodeCouncilReading(raw: unknown): CouncilReading | null {
+  const r = rec(raw);
+  if (!r || r.state !== "reading") return null;
+  const n = typeof r.count === "number" && Number.isFinite(r.count) ? Math.max(1, Math.min(3, Math.round(r.count))) : 1;
+  return { reviewer: str(r.reviewer, 120) || "The reviewer", count: n };
+}
+
+/** "Codex, the reviewer, is reading the 2 attempts that passed, side by side." */
+export function councilReadingWords(r: CouncilReading): string {
+  const what = r.count === 1 ? "the attempt that passed" : `the ${r.count} attempts that passed, side by side`;
+  return r.reviewer === "The reviewer" ? `The reviewer is reading ${what}.` : `${r.reviewer}, the reviewer, is reading ${what}.`;
 }

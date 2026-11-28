@@ -40,10 +40,12 @@ export const FEATURE_ROWS: readonly FeatureRow[] = [
     title: "The council",
     section: "The council: one task, several coding tools",
     href: helpGuideHref("handbook", "The council: one task, several coding tools"),
-    desc: "In a coding session, the Council… chip gives one task to up to three of your coding tools and models, each in its own copy of the folder, and you keep the one you like.",
+    desc: "In a coding session, the Council… chip gives one task to up to three of your coding tools and models, each in its own copy of the folder; Iron Jarvis suggests one from the same check, a reviewer reads the ones that passed, and you keep the one you like.",
     aliases: [
       "try on", "try on several models", "compare models", "several models", "which model is best", "attempts",
       "council", "race", "race the tools", "claude code and codex at once",
+      // Next leaps 23-b: the suggestion and the reviewer.
+      "which attempt is best", "council suggestion", "council reviewer",
     ],
   },
   {

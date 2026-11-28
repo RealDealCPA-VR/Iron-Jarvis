@@ -21,6 +21,13 @@
  * ("Same check passed (14 of 14)") in place of each model's own finish check.
  * At 390 px the attempts stack in one column (the grid's one track).
  *
+ * Next leaps 23-b: under a council's card, Iron Jarvis's SUGGESTION in one
+ * line ("Suggested: Codex. It passed the same 14 tests and changed the
+ * fewest lines (12 against 48). The reviewer agrees."), worked out from the
+ * card's own record — it never presses Keep; each column says the reviewer's
+ * one-line verdict, and the reviewer's own words fold under "The reviewer's
+ * view", marked as the reviewer's.
+ *
  * The card reads the reply line's `attempts` (the daemon writes it before the
  * turn's last frame), so a reload, a return and a restart all show the same
  * card. Every button is `type="button"` (a component a form may contain).
@@ -45,9 +52,11 @@ import {
   keepOffered,
   liveWords,
   proofWords,
+  reviewNote,
   testsWords,
   timeWords,
   usageWords,
+  verdictWords,
   type AttemptView,
   type AttemptsCard,
 } from "@/lib/buildAttempts";
@@ -232,6 +241,34 @@ export function AttemptsCardView({
           ) : null}
         </div>
       ) : null}
+      {card.council && card.suggestion ? (
+        <p
+          data-testid="council-suggestion"
+          data-pick={card.suggestion.pick || undefined}
+          className="mt-2 break-words text-[12px] leading-5 text-zinc-300"
+        >
+          {card.suggestion.words}
+        </p>
+      ) : null}
+      {card.council && reviewNote(card.review) ? (
+        <p data-testid="council-review-note" className="mt-1 break-words text-[12px] leading-5 text-zinc-500">
+          {reviewNote(card.review)}
+        </p>
+      ) : null}
+      {card.council && card.review && card.review.report ? (
+        <details data-testid="council-reviewer-view" className="mt-1 min-w-0 text-[12px] leading-5">
+          <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">The reviewer&apos;s view</summary>
+          <p className="mt-1 text-zinc-500">
+            In {card.review.reviewer || "the reviewer"}&apos;s own words, not Iron Jarvis&apos;s:
+          </p>
+          <div
+            data-testid="council-reviewer-words"
+            className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-white/10 pl-2 text-zinc-400"
+          >
+            {card.review.report}
+          </div>
+        </details>
+      ) : null}
       {leftOut ? (
         <p data-testid="attempts-left-out" className="mt-1 break-words text-[12px] leading-5 text-tone-warn">
           {leftOut}
@@ -272,16 +309,26 @@ function AttemptColumn({
 }) {
   const kept = card.kept === a.id;
   const after = afterKeepWords(card, a);
+  // Next leaps 23-b: the council's pick (a mark only: Keep stays the person's)
+  // and the reviewer's one-line verdict.
+  const suggested = card.council && !!card.suggestion?.pick && card.suggestion.pick === a.id;
+  const verdict = card.council && card.review?.state === "done" ? verdictWords(card.review.verdicts[a.id]) : "";
   return (
     <article
       data-testid="attempt-column"
       data-attempt={a.id}
       data-why={a.why}
       data-kept={kept ? "true" : "false"}
+      data-suggested={suggested ? "true" : undefined}
       className={`min-w-0 rounded-xl px-3 py-2 ${kept ? "bg-accent/[0.08] ring-1 ring-accent/30" : "bg-white/[0.04]"}`}
     >
       <h3 className="break-words text-[13px] font-medium text-zinc-200" title={[a.provider, a.model].filter(Boolean).join(" · ")}>
         {attemptName(a)}
+        {suggested ? (
+          <span data-testid="attempt-suggested" className="ml-2 text-[11px] font-normal text-accent">
+            Suggested
+          </span>
+        ) : null}
       </h3>
       <dl className="mt-1 grid gap-0.5 text-[12px] leading-5">
         <Fact label="Ended" testid="attempt-why" tone={a.why === "finished" ? "" : "warn"}>
@@ -303,6 +350,11 @@ function AttemptColumn({
         <Fact label="Use" testid="attempt-usage">
           {usageWords(a)}
         </Fact>
+        {verdict ? (
+          <Fact label="Review" testid="attempt-review" tone={verdict.startsWith("Asks") ? "warn" : ""}>
+            {verdict}
+          </Fact>
+        ) : null}
       </dl>
       {a.branch ? (
         <p className="mt-1 break-all text-[11px] text-zinc-500" title="This attempt's own branch">

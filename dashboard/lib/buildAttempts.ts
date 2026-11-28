@@ -87,6 +87,8 @@ export interface AttemptView {
   session: string;
   /** The council's ONE check of this attempt's copy, run by Iron Jarvis. */
   proof: AttemptProof | null;
+  /** Next leaps 23-b: the lines it changed (a council's attempts only). */
+  lines: number | null;
 }
 
 /** Next leaps 23-a: the same check, run by Iron Jarvis in every copy. */
@@ -121,6 +123,31 @@ export interface AttemptsCard {
   /** Next leaps 23-a: a council's card, and the ONE check it ran. */
   council: boolean;
   check: string;
+  /** Next leaps 23-b: Iron Jarvis's suggestion (from the card's own record;
+   *  it never presses Keep) and the reviewer's view. */
+  suggestion: CouncilSuggestion | null;
+  review: CouncilReview | null;
+}
+
+/** Next leaps 23-b: "Suggested: Codex. It passed the same 14 tests and
+ *  changed the fewest lines (12 against 48). The reviewer agrees." — or "No
+ *  suggestion: no attempt passed its tests." (`pick` ""). */
+export interface CouncilSuggestion {
+  pick: string;
+  words: string;
+}
+
+export type ReviewVerdict = "approve" | "changes";
+
+/** Next leaps 23-b: the reviewer's view of the attempts that passed. Its
+ *  verdicts come ONLY from its report's last lines; its own words are kept
+ *  as the reviewer's (`report`), never as Iron Jarvis's. */
+export interface CouncilReview {
+  state: "done" | "not_counted" | "failed" | "not_run" | "stopped";
+  reviewer: string;
+  why: string;
+  report: string;
+  verdicts: Record<string, { verdict: ReviewVerdict; note: string }>;
 }
 
 const rec = (v: unknown): Record<string, unknown> | null =>
@@ -184,6 +211,7 @@ function blank(id: string): AttemptView {
     tool: "",
     session: "",
     proof: null,
+    lines: null,
   };
 }
 
@@ -235,7 +263,38 @@ function fold(base: AttemptView, r: Record<string, unknown>): AttemptView {
   if (r.kind === "tool") take("tool", r.tool, 40);
   take("session", r.session, 80);
   if ("proof" in r) a.proof = decodeProof(r.proof);
+  const lines = int(r.lines);
+  if (lines !== null) a.lines = lines;
   return a;
+}
+
+const REVIEW_STATES: ReadonlySet<string> = new Set(["done", "not_counted", "failed", "not_run", "stopped"]);
+
+function decodeSuggestion(raw: unknown): CouncilSuggestion | null {
+  const r = rec(raw);
+  const words = str(r?.words, 800);
+  if (!r || !words) return null;
+  return { pick: str(r.pick, 20), words };
+}
+
+function decodeReview(raw: unknown): CouncilReview | null {
+  const r = rec(raw);
+  if (!r || typeof r.state !== "string" || !REVIEW_STATES.has(r.state)) return null;
+  const verdicts: CouncilReview["verdicts"] = {};
+  const v = rec(r.verdicts);
+  for (const [id, one] of Object.entries(v ?? {}).slice(0, 3)) {
+    const o = rec(one);
+    if (o && (o.verdict === "approve" || o.verdict === "changes")) {
+      verdicts[id.slice(0, 20)] = { verdict: o.verdict, note: str(o.note, 300) };
+    }
+  }
+  return {
+    state: r.state as CouncilReview["state"],
+    reviewer: str(r.reviewer, 120),
+    why: str(r.why, 400),
+    report: str(r.report, 4200),
+    verdicts,
+  };
 }
 
 /** Fold one live `attempt` frame into the turn's rows (their order kept). */
@@ -282,6 +341,8 @@ export function decodeAttemptsCard(raw: unknown): AttemptsCard | null {
     discardedAt: str(r.discarded_at, 40),
     council: r.council === true,
     check: str(r.check, 500),
+    suggestion: r.council === true ? decodeSuggestion(r.suggestion) : null,
+    review: r.council === true ? decodeReview(r.review) : null,
   };
 }
 
@@ -337,6 +398,23 @@ export function proofWords(p: AttemptProof | null): string | null {
     default:
       return "Not checked";
   }
+}
+
+/** Next leaps 23-b: one quiet line about a review that did not count or did
+ *  not run ("" when it counted, or there was none) — the daemon's
+ *  council.review_words. */
+export function reviewNote(r: CouncilReview | null): string {
+  if (!r || r.state === "done") return "";
+  if (r.state === "not_run") return r.why || "No reviewer read the attempts.";
+  if (r.state === "stopped") return "The reviewer did not read the attempts: the council was stopped.";
+  return `${r.reviewer || "The reviewer"}'s view was not counted: ${r.why || "its answer did not end with one line for each attempt"}.`;
+}
+
+/** Next leaps 23-b: the reviewer's one-line verdict on an attempt, in words. */
+export function verdictWords(v: { verdict: ReviewVerdict; note: string } | undefined): string {
+  if (!v) return "";
+  if (v.verdict === "approve") return "Approves it";
+  return v.note ? `Asks for changes: ${v.note}` : "Asks for changes";
 }
 
 /** The finish check's tests, in words. */

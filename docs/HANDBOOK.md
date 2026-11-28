@@ -129,6 +129,59 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The council suggests one, and a reviewer reads the ones that passed (v1.609.0)
+
+When the council's attempts have all ended, its card now says which one Iron
+Jarvis suggests and why, and a reviewer reads the ones that passed before it
+does.
+
+The card ends with one line, for example (the council itself is described in
+*The council: one task, several coding tools* below):
+
+*Suggested: Codex. It passed the same 14 tests and changed the fewest lines
+(12 against 48). The reviewer agrees.*
+
+There is nothing to set up. Iron Jarvis works it out from its own record, in
+this order: the attempt finished and changed something; it passed the same
+check Iron Jarvis ran in every copy; it left no point of your request open;
+what the reviewer said; it changed fewer lines; it took less time. The line
+names the reason that decided it, with the numbers. The suggested attempt's
+column says **Suggested**. It is only a suggestion: nothing is kept until
+you press **Keep**.
+
+When no attempt passed the check, there is no pick: *No suggestion: no
+attempt passed its tests.* The card still shows what each one did.
+
+**The reviewer.** The start card now shows one more seat: the reviewer, with
+where it runs and what it costs, before you press Start. It is the member of
+your model team that holds *Reviewing a change*; if no member holds it, it is
+Claude Code or Codex, the same reviewer that checks a fix to a pull request.
+When the attempts end, it reads every attempt that passed, side by side
+(the card says *Codex, the reviewer, is reading the 2 attempts that passed*
+while it does). It can only read: it changes no file and runs nothing. Each
+column then says what it thought (**Approves it** or **Asks for changes: …**),
+and its own words fold under **The reviewer's view**, marked as its words,
+not Iron Jarvis's.
+
+**What keeps it in bounds.**
+
+- The reviewer runs only on your plan, on this PC or on your network, never
+  pay per use. A reviewer that is billed per use is not used, and the card
+  says so.
+- In a Local only session a reviewer that works in the cloud is refused, in
+  words, on the card (*No reviewer: this session is Local only…*).
+- Start runs exactly the reviewer the card showed. If it would now be
+  another one, Start stops and asks you to look at the card again.
+- Only the last lines of its answer count: one line per attempt. Anything it
+  quotes from the changes is never read as what it decided, and an answer that
+  reads like an instruction is not counted. The card then says why.
+- **Stop** stops the reviewer too.
+
+A council of models only (no coding tool) starts at once, without a start
+card, as before, and has no reviewer or suggestion.
+
+---
+
 ## The team lead reads a worker's report when its last check failed (v1.608.0)
 
 A coding session's team now catches the most common slip of a worker on a

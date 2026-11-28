@@ -1349,6 +1349,9 @@ class Attempt:
     session: str = ""
     tool_status: str = ""
     proof: "dict[str, Any] | None" = None
+    #: Next leaps 23-b: the lines it changed (``council.changed_lines``), read
+    #: for a council's attempts only when they have all ended (None = not read).
+    lines: "int | None" = None
 
     def metered_usd(self) -> float:
         """The METERED dollars this attempt spent (a subscription's list-price
@@ -1415,6 +1418,9 @@ class Attempt:
                 out["session"] = self.session
         if self.proof is not None:
             out["proof"] = dict(self.proof)
+        if self.lines is not None:
+            # Next leaps 23-b: only a council's attempts carry it.
+            out["lines"] = self.lines
         return out
 
     # -- what the attempt's own frames say ------------------------------- #
@@ -2088,6 +2094,17 @@ def summary_words(card: dict[str, Any]) -> str:
     left = left_out_line(card)
     if left:
         lines.append(left)
+    if council:
+        # Next leaps 23-b: the suggestion (Iron Jarvis's own words from the
+        # record) and a review that did not count — never the reviewer's words.
+        from .council import review_words
+
+        sug = card.get("suggestion")
+        if isinstance(sug, dict) and isinstance(sug.get("words"), str) and sug["words"]:
+            lines.append(sug["words"])
+        said = review_words(card.get("review"))
+        if said:
+            lines.append(said)
     if any(str(it.get("why")) == "finished" for it in items):
         lines.append(
             "Press Keep on the one you want: only its work joins this session's branch, and the other "
@@ -2161,7 +2178,77 @@ def left_out_line(card: dict[str, Any]) -> str:
 
 def card_of(plan: Plan) -> dict[str, Any]:
     """The card as the done frame and the reply line carry it."""
-    return {**card_head(plan), "items": [_saved_item(a.frame()) for a in plan.attempts]}
+    out = {**card_head(plan), "items": [_saved_item(a.frame()) for a in plan.attempts]}
+    council = getattr(plan, "council", None)
+    if council is not None:
+        # Next leaps 23-b: the reviewer's view (when one read, or why not)
+        # and the suggestion, worked out from the card's own record.
+        from .council import suggest
+
+        if council.review is not None:
+            out["review"] = council.review
+        out["suggestion"] = suggest([i for i in out["items"] if i], council.review)
+    return out
+
+
+async def _council_review(platform: Any, plan: Plan, handle: Any, stopped: Any) -> AsyncIterator[str]:
+    """Next leaps 23-b: when every attempt of a council has ended — the lines
+    each changed (``council.changed_lines``), then THE REVIEWER the start
+    card showed reads the attempts that passed the same check
+    (``council.review``), raced against Stop: a Stop cancels its run. While
+    it reads, one ``council_review`` frame says so ("reading"), and one says
+    it ended. The record lands on ``plan.council.review``; the card's
+    suggestion is worked out from it (:func:`card_of`)."""
+    from . import council as _council
+
+    council = plan.council
+    for a in plan.attempts:
+        if a.lines is None:
+            a.lines = (await asyncio.to_thread(_council.changed_lines, a.git, plan.start.sha, a.files)
+                       if a.files else 0)
+    seat = getattr(council, "reviewer", None)
+    if seat is None or handle.stopped:
+        return
+    items = [i for i in (_saved_item(a.frame()) for a in plan.attempts) if i]
+    count = min(len([i for i in items if _council.eligible(i)]), len(_council.LETTERS))
+    if not count:
+        return
+    # Read again before anything is said: Local only now (or billed per use
+    # now) never reaches the reviewer, and the card says why.
+    no, _local = await _council.review_gate(platform, plan)
+    if no:
+        council.review = {**_council.review_head(seat), "state": _council.REVIEW_NOT_RUN, "why": no}
+        return
+    yield _sse(_council.EV_REVIEW, {"state": "reading", "reviewer": seat.label, "count": count})
+    task = asyncio.ensure_future(_council.review(platform, plan, items, stopped))
+    stop_wait = asyncio.ensure_future(handle.wait_stopped())
+    try:
+        done, _pending = await asyncio.wait({task, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            try:
+                council.review = task.result()
+            except Exception as exc:  # noqa: BLE001 — a failed review is a result
+                log.warning("the council's review broke", exc_info=True)
+                council.review = {**_council.review_head(seat), "state": _council.REVIEW_FAILED,
+                                  "why": _failure_words(exc)}
+        else:
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(asyncio.shield(task), timeout=STOP_WAIT_S)
+            council.review = {**_council.review_head(seat), "state": _council.REVIEW_STOPPED,
+                              "why": _council.WHY_STOPPED}
+    finally:
+        stop_wait.cancel()
+        if not task.done():
+            # Cut off (a shutdown closes this turn): the reviewer's run ends too.
+            task.cancel()
+    yield _sse(_council.EV_REVIEW, {"state": "done", "reviewer": seat.label})
+
+
+def _failure_words(exc: BaseException) -> str:
+    from ..core.failures import plain_failure
+
+    return plain_failure("it failed", exc).rstrip(".")
 
 
 async def run_attempts(platform: Any, personas: dict, plan: Plan) -> AsyncIterator[str]:
@@ -2280,6 +2367,11 @@ async def run_attempts(platform: Any, personas: dict, plan: Plan) -> AsyncIterat
         for a in plan.attempts:
             if not a.files:
                 a.files = await asyncio.to_thread(changed_files, a.git, plan.start.sha)
+        if getattr(plan, "council", None) is not None:
+            # Next leaps 23-b: the lines each changed, then the reviewer reads
+            # the attempts that passed (one more seat on the start card).
+            async for frame in _council_review(platform, plan, handle, stopped):
+                yield frame
         # Review: what each attempt spent counts toward the pay-per-use limit.
         await _keep_spend(platform, plan)
         card = card_of(plan)
@@ -2340,7 +2432,8 @@ def _saved_item(raw: Any) -> "dict[str, Any] | None":
         v = raw.get(key)
         if isinstance(v, str) and v:
             out[key] = v[:cap]
-    for key in ("steps", "since", "ended", "ms"):
+    # Next leaps 23-b: "lines" (a council's attempts only).
+    for key in ("steps", "since", "ended", "ms", "lines"):
         v = raw.get(key)
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
             out[key] = v
@@ -2414,6 +2507,16 @@ def saved_card(raw: Any, *, cut_off: bool = False) -> "dict[str, Any] | None":
             out[key] = True
     if isinstance(raw.get("check"), str) and raw["check"]:
         out["check"] = raw["check"][:500]
+    if out.get("council"):
+        # Next leaps 23-b: the council's suggestion and its reviewer's view.
+        from .council import saved_review, saved_suggestion
+
+        review = saved_review(raw.get("review"))
+        if review is not None:
+            out["review"] = review
+        suggestion = saved_suggestion(raw.get("suggestion"))
+        if suggestion is not None:
+            out["suggestion"] = suggestion
     left = _saved_left_out(raw.get("left_out"))
     if left:
         out["left_out"] = left

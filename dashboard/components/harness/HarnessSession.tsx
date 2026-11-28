@@ -171,11 +171,15 @@ import { LiveAttemptRows } from "@/components/harness/HarnessAttempts";
 import { TryOnControl } from "@/components/harness/HarnessTryOn";
 import { CouncilStartCard } from "@/components/council/CouncilStartCard";
 import {
+  COUNCIL_REVIEW_FRAME,
+  councilReadingWords,
   councilStartPath,
   councilTools,
+  decodeCouncilReading,
   needsStartCard,
   planCouncil,
   type CouncilPlan,
+  type CouncilReading,
   type CouncilTool,
 } from "@/lib/council";
 import { TeamControl } from "@/components/harness/HarnessTeam";
@@ -997,6 +1001,9 @@ export function HarnessSession({
   // v1.422.0 (B1): a round waiting out a passing provider error (the
   // daemon's `provider_wait` frame), until its next try.
   const [providerWait, setProviderWait] = useState<ProviderWait | null>(null);
+  // Next leaps 23-b: the council's reviewer reading the attempts that passed
+  // (the daemon's `council_review` frame), until it ends.
+  const [councilReview, setCouncilReview] = useState<CouncilReading | null>(null);
   const [stallStopping, setStallStopping] = useState(false);
   const [stallNote, setStallNote] = useState<string | null>(null);
   const [liveSummarized, setLiveSummarized] = useState<Summarized | null>(null);
@@ -1367,6 +1374,10 @@ export function HarnessSession({
     } else if (event === "attempt") {
       // v1.397.0: an attempt's row (its state, steps, an approval card).
       pageRef.current = { ...page, attempts: applyAttemptFrame(page.attempts, data) };
+    } else if (event === COUNCIL_REVIEW_FRAME) {
+      // Next leaps 23-b: the council's reviewer reads (then has read).
+      setCouncilReview(decodeCouncilReading(data));
+      return;
     } else if (event === PROVIDER_WAIT_FRAME) {
       // v1.422.0 (B1): the model's service failed for a moment; the daemon
       // asks it again after a wait — said on the live line until then.
@@ -1462,6 +1473,7 @@ export function HarnessSession({
         setStallNote(null);
         setLiveSummarized(null);
         setProviderWait(null);
+        setCouncilReview(null);
       }
       setTurnsEnded((n) => n + 1);
       onChanged();
@@ -1581,6 +1593,7 @@ export function HarnessSession({
       }
       // v1.422.0 (B1): a wait line belongs to the turn that sent it.
       setProviderWait(null);
+      setCouncilReview(null);
       setStallNote(null);
       // v1.390.0: and its own Timeline (a rejoin's replay folds it again).
       if (!resume) timeline.reset(id);
@@ -4131,6 +4144,11 @@ export function HarnessSession({
               />
               {/* v1.397.0: each attempt is ONE row while it runs. */}
               <LiveAttemptRows attempts={attempts} />
+              {councilReview ? (
+                <p data-testid="council-reviewing" role="status" className="text-[12px] text-zinc-400">
+                  {councilReadingWords(councilReview)}
+                </p>
+              ) : null}
               {/* v1.418.0 (C2.3): the words and the steps IN ORDER (each
                   earlier run folded to one line; the run it is in shows its
                   rows) — not every step above all of the text. */}
