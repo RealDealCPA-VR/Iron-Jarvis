@@ -5993,6 +5993,29 @@ class AgentRuntime:
                 # changed nothing — under the closing offer's own conditions
                 # (the flat lane, tools offered, never a child, a reviewer or
                 # low trust). An answer still unfinished then says so.
+                # THE TEAM LEAD READS THE REPORT FIRST (v1.608.0, harness/coach):
+                # a WORKER of a coding session's team whose last check failed,
+                # and has not passed since, does not hand its report in
+                # unread: the lead's own model reads it and either lets it
+                # through or sends it back, twice a piece at most. "" for
+                # every other run (one attribute read). Before the check-again
+                # loop, which never runs for a helper.
+                from ..harness import coach as _coach
+
+                _coach_note = await _coach.before_done(
+                    self.p, session, resp.text, sink,
+                    steps_left=max_steps - (run.steps - _offer_from),
+                )
+                if _coach_note:
+                    messages.append(LLMMessage(
+                        role="assistant", content=resp.text,
+                        raw_blocks=list(getattr(resp, "raw_blocks", None) or []),
+                    ))
+                    messages.append(LLMMessage(role="user", content=_coach_note))
+                    if sink:
+                        sink.reset("check_again")
+                    await asyncio.to_thread(self._save, run)
+                    continue
                 _ud = self._until_done_for(session, run, transcript=transcript, tool_specs=tool_specs)
                 if _ud is not None and _ud.side_draft:
                     # v1.498.0: the side question was answered with words, not
@@ -6423,7 +6446,7 @@ class AgentRuntime:
                 # (harness/team_talk; a no-op for every other run).
                 from ..harness import team_talk as _team_talk
 
-                _team_talk.saw_step(session, tc.name, call_ok, content)
+                _team_talk.saw_step(session, tc.name, call_ok, content, tc.arguments)
                 if call_ok:
                     fail_streaks.pop(signature, None)
                     broken_calls.pop(signature, None)

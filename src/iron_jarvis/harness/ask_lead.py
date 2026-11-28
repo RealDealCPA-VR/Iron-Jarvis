@@ -161,7 +161,12 @@ def with_talk(result: Any, call: Any) -> Any:
         # said when it stepped in, and the notes the worker left for the team.
         stepped = [s for s in (getattr(call, "stepped", None) or []) if isinstance(s, dict)]
         told = [str(t) for t in (getattr(call, "told", None) or []) if str(t).strip()]
-        if result is None or not (talk or stepped or told):
+        # v1.608.0 (release 3, ``harness/coach``): what the lead's model said
+        # when it sent the report back, and a check the record shows open.
+        from .coach import read_back
+
+        coach = read_back(call)
+        if result is None or not (talk or stepped or told or coach):
             return result
         lines: list[str] = []
         if talk:
@@ -177,6 +182,7 @@ def with_talk(result: Any, call: Any) -> Any:
         if told:
             lines.append(TOLD_HEADER)
             lines.extend(f"- {_clip(t, TALK_QUESTION_CHARS)}" for t in told)
+        lines.extend(coach)
         note = "\n".join(lines)
         if getattr(result, "ok", False):
             result.output = (str(result.output or "").rstrip() + "\n\n" + note).strip()
@@ -291,7 +297,8 @@ def _fit(platform: Any, history: list, ask: Any, system: str, provider: str,
     return messages, system
 
 
-async def lead_reply(platform: Any, call: Any, *, rules: str, compose: Any) -> tuple[str, str]:
+async def lead_reply(platform: Any, call: Any, *, rules: str, compose: Any,
+                     label: str = "") -> tuple[str, str]:
     """ONE answer from the team lead's own model to the worker of ``call``:
     ``(text, "")``, or ``("", why)`` in plain words. ``rules`` close the
     lead's system prompt; ``compose(said, have_reply)`` writes the one user
@@ -353,7 +360,7 @@ async def lead_reply(platform: Any, call: Any, *, rules: str, compose: Any) -> t
     thread = _helpers.build_thread_of(str(getattr(lead, "session_id", "") or ""))
     if thread:
         # (A database write: off the event loop.)
-        await asyncio.to_thread(_bill, platform, route, thread)
+        await asyncio.to_thread(_bill, platform, route, thread, label or ASK_USAGE_LABEL)
     answer = _clip(getattr(getattr(route, "response", None), "text", ""), MAX_ANSWER_CHARS)
     return (answer, "") if answer else ("", EMPTY_ANSWER)
 
@@ -399,7 +406,7 @@ def _failure_words(exc: BaseException, provider: str, lead_label: str) -> str:
 ASK_USAGE_LABEL = "The team lead's answer to a worker's question"
 
 
-def _bill(platform: Any, route: Any, thread_id: str) -> None:
+def _bill(platform: Any, route: Any, thread_id: str, label: str = "") -> None:
     """The answer's usage on the coding session's own total. BLOCKING."""
     try:
         from types import SimpleNamespace
@@ -417,7 +424,7 @@ def _bill(platform: Any, route: Any, thread_id: str) -> None:
             SimpleNamespace(platform=platform), provider=provider, model=model,
             state=AgentState.COMPLETED, completions=1, usage_in=tally.input_tokens,
             usage_out=tally.output_tokens, cost_usd=tally.cost_usd, thread_id=thread_id,
-            cost_source=tally.cost_source, label=ASK_USAGE_LABEL,
+            cost_source=tally.cost_source, label=label or ASK_USAGE_LABEL,
         )
     except Exception:  # noqa: BLE001 - accounting never fails an answer
         log.debug("ask_lead: usage not recorded", exc_info=True)

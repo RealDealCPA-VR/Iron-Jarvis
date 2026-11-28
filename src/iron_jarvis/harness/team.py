@@ -470,6 +470,9 @@ WORKER_RULES = (
     "- When you change or find something the rest of the team relies on (a name you renamed, "
     "how the tests must be run), leave a short note with `tell_team`. Notes from your team "
     "reach you between your steps: read them before you go on.\n"
+    "- When the last check you ran failed, the piece is not done: fix it and run the check "
+    "again. If it still fails when you stop, say so plainly in your report. The team lead reads "
+    "your report before it is handed in when your last check failed, and may send it back.\n"
     "- End with a report: the files you changed, the tests you ran with their results, and "
     "anything you left undone."
 )

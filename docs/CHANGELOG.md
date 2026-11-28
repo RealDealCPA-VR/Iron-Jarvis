@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.608.0
+
+**The team lead reads a worker's report when its last check failed.** A coding session's team now catches the most common slip of a worker on a small model: it runs the tests, they fail, it changes something, and it says it is done without running them again.
+
 ## v1.607.0
 
 **The council: one task, several coding tools.** In a coding session (Chat › Code), and in the box that starts a new one, the chip in the message box now reads **Council…** (it was **Try on…**).
@@ -77,7 +81,3 @@
 ## v1.590.0
 
 **Every finished job says what was checked.** When a reply or a task makes or changes a file, Iron Jarvis now looks at the file itself before it calls the job done, and tells you what it found.
-
-## v1.589.0
-
-**Long files and long results are read to the end.** Some of what Iron Jarvis reads for you is long: a long Word, PDF or text document, a long list of files, a web page, a long answer from one of your extensions.

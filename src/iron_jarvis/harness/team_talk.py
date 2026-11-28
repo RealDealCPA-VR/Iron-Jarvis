@@ -151,7 +151,7 @@ class TellTeamTool(Tool):
         )
 
 
-def saw_step(session: Any, name: str, ok: bool, content: Any) -> None:
+def saw_step(session: Any, name: str, ok: bool, content: Any, args: Any = None) -> None:
     """A tool result of a run: a worker's failed steps in a row are counted on
     its live call (one success clears them). A no-op for every other run.
     In memory; never raises."""
@@ -163,11 +163,19 @@ def saw_step(session: Any, name: str, ok: bool, content: Any) -> None:
         call = live_call_of(getattr(session, "id", ""))
         if call is None or _team_of(call)[0] is None:
             return
+        if name in (TELL_TEAM, "ask_lead"):
+            # (The team's own tools are not steps of the piece: they neither
+            # clear a run of failures nor count as one.)
+            if ok:
+                call.failed_run = []
+            return
+        # v1.608.0 (harness/coach): the piece's steps in short, and the
+        # command that failed and has not passed since.
+        from .coach import note_step
+
+        note_step(call, name, ok, content, args)
         if ok:
             call.failed_run = []
-            return
-        if name in (TELL_TEAM, "ask_lead"):
-            # (The team's own tools refusing is not the piece going wrong.)
             return
         call.failed_run.append({"name": str(name or ""), "error": _clip(content, STEP_ERROR_CHARS)})
         del call.failed_run[:-STEPS_SHOWN * 2]

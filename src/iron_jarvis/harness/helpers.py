@@ -831,6 +831,18 @@ class HelperCall:
     failed_run: list = field(default_factory=list)
     stepped: list = field(default_factory=list)
     step_in_tries: int = 0
+    #: v1.608.0 (the team talks, release 3: ``harness/coach``). ``steps_log``:
+    #: this piece's newest steps in short (name, what, ok). ``open_check``: the
+    #: newest command that FAILED and that no check has passed since ({} when
+    #: none). ``sent_back``: what the team lead said each time it read the
+    #: report and sent it back. ``kept``: how often it read the report and let
+    #: it through. ``coach_tries``: how often it was asked to read one
+    #: (answered or not).
+    steps_log: list = field(default_factory=list)
+    open_check: dict = field(default_factory=dict)
+    sent_back: list = field(default_factory=list)
+    kept: int = 0
+    coach_tries: int = 0
     #: v1.604.0: the piece as it was handed over, whole (``task`` is the
     #: row's short form), bounded by :data:`PIECE_CHARS`.
     piece: str = ""

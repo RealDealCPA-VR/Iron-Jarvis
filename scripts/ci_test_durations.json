@@ -1705,6 +1705,7 @@
  "tests/test_team_review_finish_v1401.py": 9.77,
  "tests/test_team_router_review_v1395.py": 16.89,
  "tests/test_team_router_v1395.py": 9.28,
+ "tests/test_team_coach_v1608.py": 12.0,
  "tests/test_team_talk_v1606.py": 9.5,
  "tests/test_team_words_v1395.py": 0.0,
  "tests/test_templates_v1128.py": 17.13,

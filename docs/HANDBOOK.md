@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.607.1 (2026-11-19).*
+holds itself to. Current as of v1.608.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,50 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## The team lead reads a worker's report when its last check failed (v1.608.0)
+
+A coding session's team now catches the most common slip of a worker on a
+small model: it runs the tests, they fail, it changes something, and it says
+it is done without running them again. There is nothing to set up: a session
+with a team has this, a session without a team is unchanged.
+
+**What happens.** When a worker is about to hand in its report and the last
+check it ran failed, with no check passing since, the team lead's own model
+reads the report first. It sees the report, the command that failed and the
+worker's last steps. It then does one of two things:
+
+- it lets the report through, when the report says plainly that the check
+  still fails, or the failed command does not matter to the piece;
+- or it tells the worker what is still wrong. The worker reads that, carries
+  on, and writes its report again.
+
+While that happens the worker's row says *the team lead is reading the
+report*.
+
+**What counts as a check.** A command the worker ran that failed. It stays
+open until a test, build or lint command passes, or the same command passes.
+Reading a file or listing a folder does not close it.
+
+**What keeps it in bounds.**
+
+- The lead reads a report at most **twice a piece**.
+- The lead only gives advice. It cannot change files or run anything, and it
+  uses the model and account you chose for the session. If that model cannot
+  answer, the report goes through as it is; no other model answers in its
+  place.
+- The team lead is always told, from the record of the worker's steps and not
+  from the worker's words, when a worker's last check failed and none passed
+  after it. That holds even when the two reads are used up.
+- Each read is counted in the session's usage, as *The team lead's read of a
+  worker's report*.
+
+**Good to know.** A worker that never ran a check is not read this way; the
+finish check and the reviewer still cover that at the end of the reply. What
+the lead said is in the worker's own run (open the worker's row, then **Open
+run**) and in the lead's reply.
 
 ---
 
