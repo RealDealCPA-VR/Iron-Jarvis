@@ -160,9 +160,9 @@ session's card. Attempts sit under their session's card.
 To get there, press **Open the Board** in a coding session's **⋯** menu (in
 either Code view), press **Ctrl K** and type *board* (*session board* still
 finds it), or open **Agent runs › Board** and choose **Coding**. On a phone
-the board shows one lane at a time: pick the lane at the top. The board is
-read only while it is on screen, and again when a coding session's reply
-ends. Chat can tell you what is on it: ask *what is working on my code right
+the board shows one lane at a time: pick the lane at the top. The board
+checks for changes only while it is on screen, and again when a coding
+session's reply ends. Chat can tell you what is on it: ask *what is working on my code right
 now?* The board only shows; moving a card does nothing yet.
 
 ## Small models get shorter instructions (v1.602.0)
