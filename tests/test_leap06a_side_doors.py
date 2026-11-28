@@ -453,9 +453,12 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "rehearsal goes through _rehearse_scheduled to _dispatch_scheduled and never _fire "
            "(SIDE_DOORS schedule_delivery lists the line instead)"),
     ("platform.py", "handed_off"): (
-        1, "the pre-run script handed to a worker (_knobs.run_pre_run_script): "
+        2, "the pre-run script handed to a worker (_knobs.run_pre_run_script): "
            "_dispatch_scheduled reaches it only outside a rehearsal (SIDE_DOORS pre_run_script, "
-           "the branch just above it)"),
+           "the branch just above it); and scheduling/fixed_steps.run_problem at a fixed-steps "
+           "schedule's fire (the intelligence plan, release 11): the run door's own check of the "
+           "inputs, which reads the workflow's steps and the values and returns a sentence. It "
+           "sends nothing and starts nothing, in a rehearsal or out of one"),
     ("platform.py", "http_client"): (
         7, "client wiring at start-up, called only by its owner: the phone channels' transports "
            "imported for build_notifier and handed to it (reached through Notifier.notify, "
