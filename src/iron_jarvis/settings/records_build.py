@@ -56,6 +56,14 @@ last reply?"):
   replies, in words, read from Iron Jarvis's OWN record in the session's log
   (``hosted/proof``), never from the coding tool's words (read only).
 
+24-a (R3.6): the board's Coding view from chat ("what is working on my code
+right now?"):
+
+* ``coding_board`` — every piece of coding work by lane (Queued, Working,
+  Needs you, Ready to review, Merged) with counts and why, read from Iron
+  Jarvis's own records (``harness/board``), for one folder or all (read
+  only).
+
 Every change asks first (ask tier, the ordinary card; ``night_task_add`` its
 own every time) and has an Undo that puts back what THAT change did and
 nothing else, refusing in one sentence over anything changed since — never
@@ -106,8 +114,11 @@ CHECK_TOOLS: tuple[str, ...] = ("build_checks_set", "coding_reply_check")
 PHONE_TOOLS: tuple[str, ...] = ("code_start",)
 #: 26-a (R2.16): the review comments on a coding session's pull request.
 PR_TOOLS: tuple[str, ...] = ("pr_comments_list", "pr_comments_quiet")
+#: 24-a (R3.6): the board's Coding view (read only).
+BOARD_TOOLS: tuple[str, ...] = ("coding_board",)
 #: The ones that only READ: a question still arms them.
-READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list"})
+READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
+                     "coding_board"})
 #: Each tool's default permission (``core/config.py`` holds the same rows).
 TIERS: dict[str, str] = {
     # 12-a: allow — it starts nothing; the sender's own Start on its card does.
@@ -125,6 +136,7 @@ TIERS: dict[str, str] = {
     "coding_reply_check": "allow",
     "pr_comments_list": "allow",
     "pr_comments_quiet": "ask",
+    "coding_board": "allow",
 }
 #: The record kinds this module's Undo serves (``records.restore``).
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
@@ -2051,8 +2063,55 @@ class PrCommentsQuietTool(_BuildTool):
         )
 
 
+class CodingBoardTool(Tool):
+    """24-a (R3.6): the board's Coding view in words (read only)."""
+
+    name = "coding_board"
+    description = (
+        "Say what is on the board's Coding view: every piece of coding work (Chat › Code and Build › Code "
+        "sessions, night tasks, their pull requests) by lane: Queued, Working, Needs you, Ready to review, "
+        "Merged, with counts and why each is where it is. Read from Iron Jarvis's own records, never a "
+        "coding tool's words. `folder` (a full path) keeps one folder's work; leave it out for all of it. "
+        "The board itself is the Board page (Agent runs › Board › Coding)."
+    )
+    input_schema = {"type": "object", "properties": {"folder": {"type": "string"}}}
+    reversibility = Reversibility.READONLY
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        raw = str(args.get("folder") or "").strip().strip("\"'")
+        folder = ""
+        if raw:
+            if _network(raw):
+                return ToolResult(ok=False, error=NETWORK_FOLDER)
+            if not _absolute(raw):
+                return ToolResult(ok=False, error=FULL_PATH)
+            from ..harness.sessions import resolved_folder
+
+            folder = resolved_folder(raw)
+        view = await asyncio.to_thread(coding_board_view, self.platform, folder)
+        from ..harness import board as BD
+
+        return ToolResult(ok=True, output=BD.words(view, folder=folder),
+                          data={"counts": view.get("counts"), "folder": folder,
+                                "cards": [{k: c.get(k) for k in ("id", "lane", "title", "folder", "why", "check")}
+                                          for c in view.get("cards") or []
+                                          if c.get("id") not in (view.get("parents") or {})][:50]})
+
+
+def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
+    """BLOCKING: the board's Coding view, as ``GET /board/coding`` reads it."""
+    from ..core.turns import TURNS
+    from ..harness import board as BD
+
+    return BD.cards(_engine(platform), getattr(platform, "hosted", None), folder=folder,
+                    states=TURNS.thread_states())
+
+
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The fourteen tools, for ``records.record_tools``."""
+    """The fifteen tools, for ``records.record_tools``."""
     return [
         CodeStartTool(platform),
         NightTaskAddTool(platform),
@@ -2068,6 +2127,7 @@ def build_record_tools(platform: Any) -> list[Tool]:
         CodingReplyCheckTool(platform),
         PrCommentsListTool(platform),
         PrCommentsQuietTool(platform),
+        CodingBoardTool(platform),
     ]
 
 
@@ -2397,6 +2457,21 @@ _CHECK_ASK = re.compile(
 )
 
 
+# --- 24-a (R3.6): the board's Coding view. "what is working on my code right
+# now?", "which coding sessions need me?", "what's on the coding board",
+# "anything ready to review in my repo?". A board of directors, a whiteboard
+# or "my code is working" (no question word) arms nothing. Bounded repeats.
+_BOARD_ASK = re.compile(
+    r"\b(?:coding|code)\s+(?:board|kanban)\b|\bboard['’]?s?\s+coding\b|\bkanban\b"
+    r"|\b(?:what|which|anything|any|show|list)\b[^\n]{0,40}?"
+    r"\b(?:working|running|waiting|ready\s+to\s+review|merged|needs?\s+(?:me|you)|stuck)\b"
+    r"[^\n]{0,40}?\b(?:code|coding|repo|sessions?|branch(?:es)?)\b"
+    r"|\b(?:what|which|anything|any|show|list)\b[^\n]{0,30}?\b(?:code|coding|repo|coding\s+sessions?)\b"
+    r"[^\n]{0,40}?\b(?:working|running|waiting|stuck|ready\s+to\s+review|merged|needs?\s+(?:me|you))\b",
+    re.IGNORECASE,
+)
+
+
 # --- 26-a (R2.16): the review comments on a coding session's pull request
 #: "what did the reviewers say on my pull request?", "any review comments on
 #: my PR?", "answer the review comments" — a pull request or a review, and a
@@ -2516,6 +2591,9 @@ def build_tools_for(text: str) -> list[str]:
         ) or _POSIX_PATH.search(t) is not None or _BRANCH_DEFAULT.search(t) is not None
         # 26-a (R2.16): a pull request's review comments.
         prish = "comment" in low or "review" in low or "pull request" in low or _PR_WORDS.search(t) is not None
+        # 24-a (R3.6): the board's Coding view (a reader: a question arms it).
+        if _BOARD_ASK.search(t) is not None:
+            out.append("coding_board")
         if not (nightish or folderish or checkish or prish):
             return out
         # "Have it…" / "Have my coding sessions…" (v1.448.0) at the head of a
@@ -2563,7 +2641,7 @@ def build_tools_for(text: str) -> list[str]:
 
 
 __all__ = [
-    "CHECK_TOOLS", "FOLDER_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS", "READERS", "SNAP", "TIERS",
+    "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS", "READERS", "SNAP", "TIERS",
     "build_record_tools",
     "build_tools_for", "resolve_folder", "restore_kind",
 ]

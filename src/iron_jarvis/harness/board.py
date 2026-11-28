@@ -1,0 +1,813 @@
+"""THE BOARD'S CODING VIEW (24-a; R3.6 of ``docs/BUILD-OUT-PLAN-2026-11-20.md``,
+idea 24 of ``docs/next-leaps/06-coding-proof-council-board-landing.md``,
+choices D-24.1 and D-24.2 as the master plan settled them).
+
+The board you already have (the Board view of Agent runs) gets a second
+view, Coding: every piece of coding work is ONE card in one of five lanes,
+worked out here from Iron Jarvis's OWN records, never a tool's words:
+
+* **Queued** — a night task waiting on Tonight's list.
+* **Working** — a reply running (Chat › Code or Build › Code), a night task
+  running, Iron Jarvis running a folder's tests after a reply, or fixing a
+  pull request's checks.
+* **Needs you** — a question or card open, an account limit card, a night
+  task that ended failed or needing you, and work whose newest check failed
+  or whose newest reply did not finish (failed, stopped at its limit, points
+  of the request still open), checks that still fail after the fix loop, and
+  attempts of which none finished.
+* **Ready to review** — changes not merged yet whose newest check passed or
+  that had no check (the card says which), an open pull request whose checks
+  pass, attempts waiting for the user to keep one.
+* **Merged** — merged into its branch (``merged_at``, never one an Undo
+  reversed), committed in the folder by the user, an attempt kept and
+  merged, or its pull request merged on GitHub; shown
+  :data:`MERGED_SHOWN_DAYS` days.
+
+A session that changed nothing and is not working is not on the board (it
+stays in its own list). Night task, session, pull request and attempts are
+ONE card per piece of work: a started night task is its session's card, a
+pull request is a chip on its session's card (its own card only while its
+session is archived), and attempts (and Build › Code helpers) nest under
+their session through the ``parents`` map the board's team layout reads.
+
+The records read: the coding sessions (Chat › Code's ``ChatThreadRecord``
+rows, columns only; a candidate's transcript is read once per change, cached
+by its ``updated_at``), Build › Code's rows and live state, Tonight's list,
+the folder's coding record (``harness/scoreboard`` — which replies changed
+files, Iron Jarvis's check of each, and whether the user kept or threw them
+away) and the pull-request watch. Each kind is bounded at
+:data:`MAX_PER_KIND`. :func:`lane_of` is the ONE pure rule; :func:`cards` is
+BLOCKING (the route and the chat tool run it off the event loop).
+
+Words name no engine part: "Merged", never landed or green; "Ready to
+review"; a check's words are its own record's.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable
+
+from sqlmodel import col, select
+
+from ..core.db import session_scope
+
+log = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------- #
+# lanes, words and bounds
+# --------------------------------------------------------------------------- #
+
+QUEUED = "queued"
+WORKING = "working"
+NEEDS_YOU = "needs_you"
+READY = "ready"
+MERGED = "merged"
+#: The lanes, left to right.
+LANES: tuple[str, ...] = (QUEUED, WORKING, NEEDS_YOU, READY, MERGED)
+#: The lanes' names (VOCABULARY.md: Board, Ready to review, Merged; the rest
+#: are the one status table's words).
+LANE_WORDS: dict[str, str] = {
+    QUEUED: "Queued", WORKING: "Working", NEEDS_YOU: "Needs you", READY: "Ready to review", MERGED: "Merged",
+}
+
+KIND_CODE = "code"  # a Chat › Code session
+KIND_TOOL = "tool"  # a Build › Code session
+KIND_NIGHT = "night"  # a night task with no session of its own (queued, or its session is gone)
+KIND_PR = "pr"  # a pull request whose session is archived
+KIND_ATTEMPT = "attempt"  # one attempt of several, nested under its session
+
+#: Each kind of record is read at most this many rows (newest first).
+MAX_PER_KIND = 200
+#: How long a merged card stays in Merged.
+MERGED_SHOWN_DAYS = 14
+#: Transcripts kept read (thread id -> (updated_at, facts)).
+_CACHE_MAX = 400
+
+PR_PASSING = "passing"
+PR_FAILING = "failing"
+PR_WAITING = "waiting"
+PR_FIXING = "fixing"
+
+TOOL_JARVIS = "jarvis"
+
+# The words a card says about why it is where it is.
+W_ASKING = "Waiting for your answer."
+W_RUNNING = "Working on a reply."
+W_NIGHT_RUNNING = "Running as a night task."
+W_CHECKING = "Iron Jarvis is running the folder's tests."
+W_FIXING = "Iron Jarvis is fixing its pull request's checks."
+W_QUEUED = "Queued for tonight."
+W_QUEUED_NOW = "Starts as soon as there is room."
+W_LIMIT = "Its account reached a limit."
+W_NIGHT_FAILED = "The night task failed."
+W_NIGHT_NEEDS = "The night task needs you."
+W_REPLY_FAILED = "Its last reply failed."
+W_AT_LIMIT = "Its last reply stopped at its limit."
+W_TESTS_FAILED = "Its tests failed."
+W_PR_FAILING = "Its pull request's checks still fail."
+W_NO_ATTEMPT = "None of its attempts finished."
+W_CHOOSE = "Its attempts are ready: keep the one you want."
+W_PASSED = "Its tests passed. Not merged yet."
+W_UNCHECKED = "Not merged yet. No tests ran for it."
+W_PR_PASSING = "Its pull request's checks pass."
+W_PR_OPEN = "Its pull request is open."
+W_MERGED_INTO = "Merged into {into}."
+W_COMMITTED = "Committed in your folder."
+W_PR_MERGED = "Its pull request was merged."
+W_ATTEMPT_MERGED = "An attempt was kept and merged."
+
+CHECK_PASSED_WORDS = "Its tests passed."
+CHECK_FAILED_WORDS = "Its tests failed."
+
+
+def _plural(n: int, one: str, many: str = "") -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def count_words(ran: Any, passed: Any) -> str:
+    """"14 of 14 passed" from a check's own counts; "" when it has none (a
+    count is never guessed). Pure."""
+    if not isinstance(ran, int) or isinstance(ran, bool) or ran <= 0:
+        return ""
+    if not isinstance(passed, int) or isinstance(passed, bool) or passed < 0:
+        return ""
+    return f"{min(passed, ran)} of {ran} passed"
+
+
+# --------------------------------------------------------------------------- #
+# the ONE rule
+# --------------------------------------------------------------------------- #
+
+
+def _aware(moment: Any) -> "datetime | None":
+    if isinstance(moment, str) and moment.strip():
+        try:
+            moment = datetime.fromisoformat(moment.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(moment, datetime):
+        return None
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+
+
+def _iso(moment: Any) -> str:
+    m = _aware(moment)
+    return m.isoformat().replace("+00:00", "Z") if m is not None else ""
+
+
+def lane_of(f: dict[str, Any], now: "datetime | None" = None) -> str:
+    """The lane of one piece of work from its facts, "" when it is not on the
+    board. Pure; a missing fact reads as no.
+
+    ``f``: ``asking`` (a question or card open), ``running``, ``checking``
+    (the folder's tests run after a reply), ``fixing`` (a pull request's
+    checks being fixed), ``queued``, ``limit`` (an account limit card),
+    ``night_needs`` (a night task ended failed or needing you, not settled
+    since), ``not_done`` (the newest reply says the work is not done: its
+    words), ``check`` ("passed" | "failed" | ""), ``attempts`` ({finished,
+    total} of an undecided attempts card, or None), ``unsettled`` (changes
+    not merged and not thrown away), ``pr_open``, ``pr_checks`` and
+    ``merged_at`` (an ISO time, "" when not merged)."""
+    if f.get("asking"):
+        return NEEDS_YOU
+    if f.get("running") or f.get("checking") or f.get("fixing"):
+        return WORKING
+    if f.get("queued"):
+        return QUEUED
+    if f.get("limit") or f.get("night_needs"):
+        return NEEDS_YOU
+    attempts = f.get("attempts") if isinstance(f.get("attempts"), dict) else None
+    if f.get("unsettled") or f.get("pr_open") or attempts is not None:
+        if f.get("not_done") or f.get("check") == "failed" or f.get("pr_checks") == PR_FAILING:
+            return NEEDS_YOU
+        if attempts is not None and not attempts.get("finished"):
+            return NEEDS_YOU
+        return READY
+    merged = _aware(f.get("merged_at"))
+    if merged is not None:
+        moment = _aware(now) or datetime.now(timezone.utc)
+        if moment - merged <= timedelta(days=MERGED_SHOWN_DAYS):
+            return MERGED
+    return ""
+
+
+def why_of(f: dict[str, Any], lane: str) -> str:
+    """Why a card is in its lane, in words (the first that holds, in the
+    order :func:`lane_of` decides). Pure."""
+    if lane == NEEDS_YOU:
+        if f.get("asking"):
+            return W_ASKING
+        if f.get("limit"):
+            return W_LIMIT
+        if f.get("night_needs"):
+            return str(f["night_needs"])
+        if f.get("not_done"):
+            return str(f["not_done"])
+        if f.get("check") == "failed":
+            return W_TESTS_FAILED
+        if f.get("pr_checks") == PR_FAILING:
+            return W_PR_FAILING
+        return W_NO_ATTEMPT
+    if lane == WORKING:
+        if f.get("running"):
+            return W_NIGHT_RUNNING if f.get("night") else W_RUNNING
+        return W_CHECKING if f.get("checking") else W_FIXING
+    if lane == QUEUED:
+        return W_QUEUED_NOW if f.get("start_now") else W_QUEUED
+    if lane == READY:
+        if isinstance(f.get("attempts"), dict):
+            return W_CHOOSE
+        if f.get("unsettled"):
+            return W_PASSED if f.get("check") == "passed" else W_UNCHECKED
+        return W_PR_PASSING if f.get("pr_checks") == PR_PASSING else W_PR_OPEN
+    if lane == MERGED:
+        return str(f.get("merged_words") or W_MERGED_INTO.format(into="its branch"))
+    return ""
+
+
+# --------------------------------------------------------------------------- #
+# the newest reply of a Chat › Code session (read once per change)
+# --------------------------------------------------------------------------- #
+
+_CACHE: "OrderedDict[str, tuple[str, dict[str, Any]]]" = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+
+
+def line_facts(messages: Iterable[Any]) -> dict[str, Any]:
+    """What a Chat › Code transcript's newest replies say for the board: the
+    newest reply's ending (``not_done`` words), the newest reply
+    WITH a finish record's check (``check``, the same reading as the night
+    shift's: ``night.finish_tests`` / ``finish_needs_you``), and an undecided
+    attempts card (``attempts``: {finished, total, items}). Pure."""
+    from .attempts import LINE_KEY, card_reading, saved_card
+    from .finish import saved_record
+    from .night import (
+        NOT_FINISHED_WORDS, finish_loop_unfinished, finish_tests, finish_unmet, unmet_words,
+    )
+
+    lines = [m for m in messages if isinstance(m, dict) and m.get("role") == "assistant"]
+    out: dict[str, Any] = {"not_done": "", "check": "", "attempts": None, "merged": None}
+    if not lines:
+        return out
+    newest = lines[-1]
+    if str(newest.get("error") or "").strip():
+        out["not_done"] = W_REPLY_FAILED
+    elif isinstance(newest.get("stepLimit"), dict) or newest.get("capMet"):
+        out["not_done"] = W_AT_LIMIT
+    work = next((m for m in reversed(lines)
+                 if isinstance(m.get(LINE_KEY), dict) or saved_record(m.get("finish")) is not None), None)
+    if work is None:
+        return out
+    card = saved_card(work.get(LINE_KEY)) if isinstance(work.get(LINE_KEY), dict) else None
+    if card is not None:
+        reading = card_reading(card) or {}
+        if card.get("kept") and (card.get("merge_commit") or card.get("merged_into")):
+            out["merged"] = {"at": str(card.get("kept_at") or ""), "into": str(card.get("merged_into") or "")}
+        elif not card.get("kept") and not card.get("discarded_at"):
+            items = [i for i in reading.get("items") or [] if isinstance(i, dict)]
+            out["attempts"] = {
+                "finished": sum(1 for i in items if i.get("finished")), "total": len(items),
+                "items": [{"id": str(i.get("id") or ""), "label": str(i.get("label") or ""),
+                           "finished": bool(i.get("finished")), "ended": str(i.get("ended") or "")}
+                          for i in items if i.get("id")],
+            }
+        return out
+    fin = saved_record(work.get("finish")) or {}
+    tests = finish_tests(fin)
+    out["check"] = tests
+    if not out["not_done"]:
+        unmet = finish_unmet(fin)
+        if tests == "failed":
+            out["not_done"] = W_TESTS_FAILED
+        elif unmet:
+            out["not_done"] = unmet_words(unmet)
+        elif finish_loop_unfinished(fin):
+            out["not_done"] = NOT_FINISHED_WORDS
+    return out
+
+
+def _chat_line_facts(engine: Any, wanted: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """:func:`line_facts` of each thread in ``wanted`` ({id: updated_at}),
+    read from its transcript only when it changed since the last read.
+    BLOCKING."""
+    from ..core.models import ChatThreadRecord
+
+    out: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    with _CACHE_LOCK:
+        for tid, stamp in wanted.items():
+            hit = _CACHE.get(tid)
+            if hit is not None and hit[0] == stamp:
+                _CACHE.move_to_end(tid)
+                out[tid] = hit[1]
+            else:
+                missing.append(tid)
+    if not missing:
+        return out
+    from .sessions import _messages
+
+    T = ChatThreadRecord
+    read: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(missing), 50):
+        chunk = missing[start:start + 50]
+        with session_scope(engine) as db:
+            for tid, raw in db.exec(select(T.id, T.messages_json).where(col(T.id).in_(chunk))):
+                try:
+                    read[str(tid)] = line_facts(_messages(type("Row", (), {"messages_json": raw})()))
+                except Exception:  # noqa: BLE001 — one odd transcript never empties the board
+                    log.debug("the board could not read session %s", tid, exc_info=True)
+                    read[str(tid)] = line_facts([])
+    with _CACHE_LOCK:
+        for tid, facts in read.items():
+            _CACHE[tid] = (wanted.get(tid, ""), facts)
+            _CACHE.move_to_end(tid)
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.popitem(last=False)
+    out.update(read)
+    return out
+
+
+def forget_cache() -> None:
+    """Tests: read every transcript again."""
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
+# --------------------------------------------------------------------------- #
+# a Build › Code check's counts (this process only; the record keeps the verdict)
+# --------------------------------------------------------------------------- #
+
+_COUNTS: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_COUNTS_LOCK = threading.Lock()
+_LISTENING = False
+
+
+def _remember_check(sid: str, turn_id: str, record: dict[str, Any], folder: str) -> None:
+    """``hosted/proof.after_reply``'s listener: the counts of a session's
+    newest finished check, for the card's "14 of 14 passed". Memory only."""
+    rec = record if isinstance(record, dict) else {}
+    with _COUNTS_LOCK:
+        _COUNTS[str(sid)] = {"turn": str(turn_id), "tests": rec.get("tests"), "ran": rec.get("ran"),
+                             "passed": rec.get("passed")}
+        _COUNTS.move_to_end(str(sid))
+        while len(_COUNTS) > _CACHE_MAX:
+            _COUNTS.popitem(last=False)
+
+
+def install() -> None:
+    """Listen to Build › Code's checks (once per process)."""
+    global _LISTENING
+    if _LISTENING:
+        return
+    from ..hosted import proof as PROOF
+
+    _LISTENING = True
+    PROOF.after_reply(_remember_check)
+
+
+def _counts_of(sid: str, turn_id: str) -> str:
+    with _COUNTS_LOCK:
+        got = _COUNTS.get(str(sid))
+    if not got or got.get("turn") != str(turn_id):
+        return ""
+    return count_words(got.get("ran"), got.get("passed"))
+
+
+# --------------------------------------------------------------------------- #
+# reading the records (BLOCKING)
+# --------------------------------------------------------------------------- #
+
+
+def _outcomes(engine: Any, session_ids: list[str]) -> dict[str, list[Any]]:
+    """The coding record's rows of each session (never the nightly test's),
+    oldest first."""
+    from .scoreboard import SOURCE_REPLAY, CodingOutcome
+
+    out: dict[str, list[Any]] = {}
+    if not session_ids:
+        return out
+    C = CodingOutcome
+    for start in range(0, len(session_ids), 200):
+        chunk = session_ids[start:start + 200]
+        try:
+            with session_scope(engine) as db:
+                rows = db.exec(
+                    select(C.session_id, C.ref, C.unit, C.checked, C.verdict, C.how, C.decided_at, C.created_at)
+                    .where(col(C.session_id).in_(chunk), C.source != SOURCE_REPLAY)
+                    .order_by(C.created_at)  # type: ignore[arg-type]
+                ).all()
+        except Exception:  # noqa: BLE001 — no record table yet: nothing on record
+            log.debug("the board could not read the coding record", exc_info=True)
+            return out
+        for r in rows:
+            out.setdefault(str(r[0]), []).append(r)
+    return out
+
+
+def _record_facts(rows: list[Any], *, branch: bool) -> dict[str, Any]:
+    """What a session's coding-record rows say: ``undecided`` replies, the
+    newest reply's ``check`` and turn, and when the user's own commit kept
+    its work in the folder (``committed_at``, a session with no branch of its
+    own: the work is then in the user's branch)."""
+    from .scoreboard import HOW_COMMITTED, HOW_MERGED, HOW_PULL_REQUEST, KEPT, UNIT_ATTEMPT
+
+    replies = [r for r in rows if r[2] != UNIT_ATTEMPT]
+    undecided = sum(1 for r in replies if not r[4])
+    newest = replies[-1] if replies else None
+    out: dict[str, Any] = {
+        "changed": bool(replies), "undecided": undecided,
+        "check": str(newest[3] or "") if newest is not None else "",
+        "turn": str(newest[1]).split(":", 1)[1] if newest is not None and ":" in str(newest[1]) else "",
+        "committed_at": "", "branch_kept": False,
+    }
+    kept = [r for r in replies if r[4] == KEPT]
+    if branch:
+        # Commit / Open a pull request on a session's OWN branch keep the work
+        # on that branch: it is not merged until its branch is.
+        out["branch_kept"] = any(r[5] in (HOW_COMMITTED, HOW_PULL_REQUEST) for r in kept)
+    else:
+        done = [r for r in kept if r[5] in (HOW_COMMITTED, HOW_MERGED)]
+        if done:
+            out["committed_at"] = _iso(max((r[6] for r in done if r[6] is not None), default=None))
+    return out
+
+
+def _ci_rows(engine: Any) -> dict[str, Any]:
+    from .ci_fix import CiWatchRecord
+
+    try:
+        with session_scope(engine) as db:
+            rows = db.exec(select(CiWatchRecord).order_by(CiWatchRecord.updated_at.desc())  # type: ignore[union-attr]
+                           .limit(MAX_PER_KIND)).all()
+            for r in rows:
+                db.expunge(r)
+    except Exception:  # noqa: BLE001 — no watch table yet: no pull requests watched
+        return {}
+    return {str(r.thread_id): r for r in rows}
+
+
+def _ci_facts(rec: Any) -> dict[str, Any]:
+    """A watched pull request: open or not, its checks in one word, and
+    whether GitHub merged it."""
+    from . import ci_fix as CI
+
+    state = str(getattr(rec, "state", "") or "")
+    url = str(getattr(rec, "pr_url", "") or "")
+    if state == CI.CLOSED:
+        merged = str(getattr(rec, "comments_done", "") or "") == "merged"
+        return {"url": url, "open": False, "checks": "", "merged_at": _iso(rec.updated_at) if merged else ""}
+    checks = {
+        CI.WATCHING: PR_WAITING, CI.FIX_DUE: PR_FIXING, CI.FIXING: PR_FIXING, CI.REVIEWING: PR_FIXING,
+        CI.PASSING: PR_PASSING, CI.GAVE_UP: PR_FAILING, CI.ASKING: PR_FAILING,
+    }.get(state, "")
+    return {"url": url, "number": str(getattr(rec, "pr_number", "") or ""), "open": bool(url),
+            "checks": checks, "merged_at": ""}
+
+
+def _first_line(text: str, cap: int = 120) -> str:
+    from .night_morning import masked
+
+    line = next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
+    return masked(line[:cap])
+
+
+def _merged_words(into: str) -> str:
+    return W_MERGED_INTO.format(into=into or "its branch")
+
+
+def _pr_chip(url: str, number: str, checks: str) -> "dict[str, Any] | None":
+    if not url:
+        return None
+    return {"url": url, "number": str(number or ""), "checks": checks}
+
+
+def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "",
+          states: "dict[str, dict[str, bool]] | None" = None, now: "datetime | None" = None) -> dict[str, Any]:
+    """The Coding view: ``{cards, parents, counts, truncated}``. Each card:
+    ``{id, kind, lane, title, tool, folder, folder_name, branch, pr, check,
+    why, at, thread_id | session_id | task_id}``; ``parents`` maps a nested
+    card (an attempt, a Build › Code helper) to its session's card.
+    ``folder`` / ``project_id`` keep only that folder's (or project's)
+    cards. ``states``: the turn registry's ``thread_states()`` (the route
+    passes it); ``svc``: the running Build › Code service, for its live
+    state. BLOCKING."""
+    from ..core.models import BUILD_SURFACE, ChatThreadRecord
+    from . import branches as B
+    from . import night as N
+    from .landing import merge_reversed
+    from .sessions import NEW_SESSION_TITLE, _setup, checkout_of, folder_key, folder_names, is_folderless
+
+    moment = _aware(now) or datetime.now(timezone.utc)
+    states = states or {}
+    truncated = False
+    pieces: list[dict[str, Any]] = []
+    parents: dict[str, str] = {}
+
+    # ---- Chat › Code sessions (columns only) and Tonight's list ----------
+    T = ChatThreadRecord
+    with session_scope(engine) as db:
+        stmt = (select(T.id, T.title, T.updated_at, T.archived_at, T.setup_json)
+                .where(T.surface == BUILD_SURFACE)
+                .order_by(T.updated_at.desc())  # type: ignore[attr-defined]
+                .limit(MAX_PER_KIND + 1))
+        chat_rows = list(db.exec(stmt))
+    if len(chat_rows) > MAX_PER_KIND:
+        truncated, chat_rows = True, chat_rows[:MAX_PER_KIND]
+    try:
+        tasks = N.list_tasks(engine, now=moment)
+    except Exception:  # noqa: BLE001 — no night table yet: nothing queued
+        tasks = []
+    if len(tasks) > MAX_PER_KIND:
+        truncated, tasks = True, tasks[:MAX_PER_KIND]
+    night_by_thread: dict[str, dict[str, Any]] = {}
+    for t in tasks:
+        tid = str(t.get("thread_id") or "")
+        if tid and tid not in night_by_thread:  # newest-shown first: running, queued, newest ended
+            night_by_thread[tid] = t
+    ci = _ci_rows(engine)
+
+    # ---- Build › Code sessions -------------------------------------------
+    hosted_rows: list[Any] = []
+    try:
+        from ..hosted import store as HSTORE
+
+        hosted_rows = HSTORE.list_rows(engine)
+    except Exception:  # noqa: BLE001 — no Build › Code table yet
+        log.debug("the board could not read Build › Code's sessions", exc_info=True)
+    if len(hosted_rows) > MAX_PER_KIND:
+        truncated, hosted_rows = True, hosted_rows[:MAX_PER_KIND]
+
+    record = _outcomes(engine, [str(r[0]) for r in chat_rows] + [str(r.id) for r in hosted_rows])
+
+    # A Chat › Code session's transcript is read only when it could be on
+    # the board: it changed files, it has a pull request, or it is a night
+    # task's session.
+    wanted: dict[str, str] = {}
+    for tid, _title, updated, _archived, setup_raw in chat_rows:
+        tid = str(tid)
+        if tid in record or tid in night_by_thread or tid in ci or '"pr_url"' in str(setup_raw or ""):
+            wanted[tid] = _iso(updated)
+    lines = _chat_line_facts(engine, wanted) if wanted else {}
+
+    seen_threads: set[str] = set()
+    for tid, title, updated, archived, setup_raw in chat_rows:
+        tid = str(tid)
+        row = type("Row", (), {"id": tid, "setup_json": setup_raw})()
+        setup = _setup(row)
+        git = B.facts_of(setup)
+        task = night_by_thread.get(tid)
+        watch = ci.get(tid)
+        if archived is not None:
+            # An archived session is off the board; its open pull request is
+            # its own card (below).
+            continue
+        seen_threads.add(tid)
+        st = states.get(tid) or {}
+        rec = _record_facts(record.get(tid, []), branch=bool(git))
+        lf = lines.get(tid) or {}
+        pr = _ci_facts(watch) if watch is not None else None
+        if pr is None and git and git.get("pr_url"):
+            pr = {"url": git.get("pr_url", ""), "number": git.get("pr_number", ""), "open": True, "checks": "",
+                  "merged_at": ""}
+        merged_at, merged_words = "", ""
+        reversed_ = bool(git) and merge_reversed(git)
+        if git and git.get("merged_at") and not reversed_:
+            merged_at, merged_words = git["merged_at"], _merged_words(git.get("merged_into", ""))
+        elif isinstance(lf.get("merged"), dict) and lf["merged"].get("at"):
+            merged_at, merged_words = lf["merged"]["at"], W_ATTEMPT_MERGED
+        elif pr is not None and pr.get("merged_at"):
+            merged_at, merged_words = pr["merged_at"], W_PR_MERGED
+        elif rec["committed_at"]:
+            merged_at, merged_words = rec["committed_at"], W_COMMITTED
+        thrown = bool(git) and bool(git.get("removed_at"))
+        unsettled = not thrown and not merged_at and (rec["undecided"] > 0 or rec["branch_kept"])
+        if merged_at and rec["undecided"] > 0 and not thrown:
+            # New work after the merge: it is the card's work now.
+            unsettled, merged_at = True, ""
+        night_state = str((task or {}).get("state") or "")
+        night_needs = ""
+        if night_state in (N.FAILED, N.NEEDS_YOU) and not merged_at and not thrown:
+            from .night_morning import summary_row
+
+            needs = summary_row(task or {}).get("needs") or []
+            night_needs = str(needs[0]) if needs else (W_NIGHT_FAILED if night_state == N.FAILED else W_NIGHT_NEEDS)
+        facts = {
+            "asking": bool(st.get("waiting")),
+            "running": bool(st.get("running")) or night_state == N.RUNNING,
+            "night": bool(task),
+            "fixing": bool(pr and pr.get("open") and pr.get("checks") == PR_FIXING),
+            "queued": night_state == N.QUEUED,
+            "start_now": bool((task or {}).get("start_now")),
+            # The limit card stays on the session until an account serves its
+            # next turn (``routes/build``): while it is there, the user is next.
+            "limit": isinstance(setup.get("account_limit"), dict) or isinstance(setup.get("account_wait"), dict),
+            "night_needs": night_needs,
+            "not_done": str(lf.get("not_done") or "") if unsettled else "",
+            "check": str(lf.get("check") or rec["check"] or ""),
+            "attempts": lf.get("attempts") if isinstance(lf.get("attempts"), dict) else None,
+            "unsettled": unsettled,
+            "pr_open": bool(pr and pr.get("open") and not merged_at),
+            "pr_checks": str((pr or {}).get("checks") or ""),
+            "merged_at": merged_at,
+            "merged_words": merged_words,
+        }
+        lane = lane_of(facts, moment)
+        if not lane:
+            continue
+        shown = "" if is_folderless(row) else checkout_of(row)
+        card = {
+            "id": f"{KIND_CODE}:{tid}", "kind": KIND_CODE, "lane": lane,
+            "title": _first_line(title or "") or NEW_SESSION_TITLE,
+            "tool": TOOL_JARVIS, "folder": shown, "branch": (git or {}).get("branch", ""),
+            "pr": _pr_chip(str((pr or {}).get("url") or ""), str((pr or {}).get("number") or ""),
+                           facts["pr_checks"]) if facts["pr_open"] else None,
+            "check": CHECK_PASSED_WORDS if facts["check"] == "passed"
+            else CHECK_FAILED_WORDS if facts["check"] == "failed" else "",
+            "why": why_of(facts, lane), "at": _iso(updated), "thread_id": tid,
+            "night": bool(task),
+        }
+        if task:
+            card["task_id"] = str(task.get("id") or "")
+        pieces.append(card)
+        att = facts["attempts"]
+        if att is not None:
+            for item in att.get("items") or []:
+                child = {
+                    "id": f"{KIND_ATTEMPT}:{tid}:{item['id']}", "kind": KIND_ATTEMPT, "lane": lane,
+                    "title": f"Attempt: {item.get('label') or 'a model'}", "tool": TOOL_JARVIS,
+                    "folder": shown, "branch": "", "pr": None, "check": "",
+                    "why": "It finished." if item.get("finished") else (item.get("ended") or "It did not finish."),
+                    "at": _iso(updated), "thread_id": tid,
+                }
+                pieces.append(child)
+                parents[child["id"]] = card["id"]
+
+    # ---- night tasks with no session card --------------------------------
+    archived_ids = {str(r[0]) for r in chat_rows if r[3] is not None}
+    for t in tasks:
+        tid = str(t.get("thread_id") or "")
+        if tid and tid in seen_threads:
+            continue  # ONE card per piece of work: the session's
+        if tid and tid in archived_ids:
+            continue  # its session was archived: off the board with it
+        state = str(t.get("state") or "")
+        facts = {
+            "queued": state == N.QUEUED, "start_now": bool(t.get("start_now")),
+            "running": state == N.RUNNING, "night": True,
+            "night_needs": (W_NIGHT_FAILED if state == N.FAILED else W_NIGHT_NEEDS)
+            if state in (N.FAILED, N.NEEDS_YOU) else "",
+        }
+        lane = lane_of(facts, moment)
+        if not lane:
+            continue
+        if facts["night_needs"]:
+            from .night_morning import summary_row
+
+            needs = summary_row(t).get("needs") or []
+            if needs:
+                facts["night_needs"] = str(needs[0])
+        pieces.append({
+            "id": f"{KIND_NIGHT}:{t.get('id')}", "kind": KIND_NIGHT, "lane": lane,
+            "title": _first_line(t.get("words") or "") or "Night task", "tool": TOOL_JARVIS,
+            "folder": str(t.get("folder") or ""), "branch": str(t.get("branch") or ""), "pr": None, "check": "",
+            "why": why_of(facts, lane), "at": str(t.get("updated_at") or t.get("created_at") or ""),
+            "task_id": str(t.get("id") or ""), "thread_id": tid, "night": True,
+        })
+
+    # ---- a pull request whose session is archived ------------------------
+    for tid, watch in ci.items():
+        if tid not in archived_ids:
+            continue
+        pr = _ci_facts(watch)
+        if not pr.get("open"):
+            continue
+        facts = {"pr_open": True, "pr_checks": pr.get("checks", ""),
+                 "fixing": pr.get("checks") == PR_FIXING}
+        lane = lane_of(facts, moment)
+        if not lane:
+            continue
+        title = next((r[1] for r in chat_rows if str(r[0]) == tid), "") or ""
+        pieces.append({
+            "id": f"{KIND_PR}:{tid}", "kind": KIND_PR, "lane": lane,
+            "title": _first_line(title) or f"Pull request {pr.get('number') or ''}".strip(),
+            "tool": TOOL_JARVIS, "folder": "", "branch": str(getattr(watch, "branch", "") or ""),
+            "pr": _pr_chip(pr.get("url", ""), pr.get("number", ""), pr.get("checks", "")),
+            "check": "", "why": why_of(facts, lane), "at": _iso(watch.updated_at), "thread_id": tid,
+        })
+
+    # ---- Build › Code sessions -------------------------------------------
+    from ..hosted import session_git as SG
+
+    from ..hosted import proof as PROOF
+
+    live_map = getattr(svc, "live", None) or {}
+    for r in hosted_rows:
+        sid = str(r.id)
+        live = live_map.get(sid) if hasattr(live_map, "get") else None
+        running = bool(live is not None and getattr(live, "turn", None) is not None
+                       and getattr(live.turn, "running", False))
+        asking = bool(live is not None and getattr(live, "asks", None))
+        checking = False
+        if svc is not None:
+            try:
+                checking = bool(PROOF.checking(svc, sid))
+            except Exception:  # noqa: BLE001
+                checking = False
+        git = SG.facts_of(r)
+        direct = SG.direct_pr(r)
+        rec = _record_facts(record.get(sid, []), branch=bool(git))
+        merged_at, merged_words = "", ""
+        if git and git.get("merged_at") and not merge_reversed(git):
+            merged_at, merged_words = git["merged_at"], _merged_words(git.get("merged_into", ""))
+        elif rec["committed_at"]:
+            merged_at, merged_words = rec["committed_at"], W_COMMITTED
+        thrown = bool(git) and bool(git.get("removed_at"))
+        unsettled = not thrown and (rec["undecided"] > 0 or (not merged_at and rec["branch_kept"]))
+        if unsettled:
+            merged_at = ""
+        pr_url = (git or {}).get("pr_url", "") or (direct or {}).get("url", "")
+        pr_number = (git or {}).get("pr_number", "") or str((direct or {}).get("number") or "")
+        facts = {
+            "asking": asking, "running": running, "checking": checking,
+            "check": rec["check"], "unsettled": unsettled,
+            "pr_open": bool(pr_url) and not merged_at, "pr_checks": "",
+            "merged_at": merged_at, "merged_words": merged_words,
+        }
+        lane = lane_of(facts, moment)
+        if not lane:
+            continue
+        counts = _counts_of(sid, rec["turn"]) if rec["check"] else ""
+        card = {
+            "id": f"{KIND_TOOL}:{sid}", "kind": KIND_TOOL, "lane": lane,
+            "title": _first_line(getattr(r, "title", "") or "") or NEW_SESSION_TITLE,
+            "tool": str(getattr(r, "harness", "") or ""), "folder": SG.checkout_of(r),
+            "branch": (git or {}).get("branch", "") or str((direct or {}).get("branch") or ""),
+            "pr": _pr_chip(pr_url, pr_number, "") if facts["pr_open"] else None,
+            "check": counts or (CHECK_PASSED_WORDS if rec["check"] == "passed"
+                                else CHECK_FAILED_WORDS if rec["check"] == "failed" else ""),
+            "why": why_of(facts, lane), "at": _iso(getattr(r, "updated_at", None)), "session_id": sid,
+        }
+        pieces.append(card)
+        lead = str(getattr(r, "handed_from", "") or "")
+        if lead:
+            parents[card["id"]] = f"{KIND_TOOL}:{lead}"
+
+    # ---- the folder and project they belong to ---------------------------
+    keys = {folder_key(p["folder"]): p["folder"] for p in pieces if p.get("folder")}
+    names = folder_names(engine, list(keys.values())) if keys else {}
+    for p in pieces:
+        info = names.get(folder_key(p.get("folder") or "")) or {}
+        p["folder_name"] = str(info.get("name") or os.path.basename(os.path.normpath(p["folder"])) if p.get("folder")
+                               else "")
+        p["project_id"] = info.get("project_id")
+    if folder:
+        want = folder_key(folder)
+        pieces = [p for p in pieces if folder_key(p.get("folder") or "") == want]
+    if project_id:
+        pieces = [p for p in pieces if p.get("project_id") == project_id]
+    kept_ids = {p["id"] for p in pieces}
+    parents = {c: pa for c, pa in parents.items() if c in kept_ids and pa in kept_ids}
+    order = {lane: i for i, lane in enumerate(LANES)}
+    # Newest first inside a lane (a stable sort: the lane order wins).
+    pieces.sort(key=lambda p: str(p.get("at") or ""), reverse=True)
+    pieces.sort(key=lambda p: order.get(p["lane"], 9))
+    counts = {lane: 0 for lane in LANES}
+    for p in pieces:
+        if p["id"] not in parents:
+            counts[p["lane"]] = counts.get(p["lane"], 0) + 1
+    return {"cards": pieces, "parents": parents, "counts": counts, "truncated": truncated}
+
+
+def words(view: dict[str, Any], *, folder: str = "") -> str:
+    """The board in a few sentences, by lane with counts (chat's
+    ``coding_board``). Pure."""
+    counts = view.get("counts") or {}
+    total = sum(int(counts.get(lane) or 0) for lane in LANES)
+    where = f" in {folder}" if folder else ""
+    if not total:
+        return (f"Nothing is on the board's Coding view{where}: no coding work is queued, working, waiting "
+                "for you, ready to review or merged in the last two weeks.")
+    head = ", ".join(f"{LANE_WORDS[lane]} {counts.get(lane) or 0}" for lane in LANES)
+    said = [f"The board's Coding view{where}: {head}."]
+    parents = view.get("parents") or {}
+    for lane in (NEEDS_YOU, WORKING, READY, QUEUED, MERGED):
+        rows = [c for c in view.get("cards") or [] if c.get("lane") == lane and c.get("id") not in parents]
+        if not rows:
+            continue
+        shown = "; ".join(
+            f"\"{c.get('title')}\" ({c.get('folder_name') or 'no folder'}): {c.get('why')}" for c in rows[:5])
+        more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
+        said.append(f"{LANE_WORDS[lane]}: {shown}{more}.")
+    return " ".join(said)
+
+
+__all__ = [
+    "LANES", "LANE_WORDS", "MAX_PER_KIND", "MERGED_SHOWN_DAYS", "cards", "count_words", "install", "lane_of",
+    "line_facts", "why_of", "words",
+]

@@ -45,8 +45,10 @@ APP_WORDS = "needs your OK, which can only be given in the Iron Jarvis window"
 
 #: (file, a piece of the sentence, why it may say "lane").
 ALLOW: list[tuple[str, str, str]] = [
-    ("src/iron_jarvis/daemon/pages.py", "card in its lane",
-     "the Session board's columns are lanes on screen: a lane of a board, not a chat path"),
+    # 24-a (moved on purpose): the page is "Board" and its sentence reads
+    # "Work as cards in lanes"; still a lane of a board.
+    ("src/iron_jarvis/daemon/pages.py", "Work as cards in lanes",
+     "the Board's columns are lanes on screen: a lane of a board, not a chat path"),
     ("src/iron_jarvis/harness_bench/bench.py", "--path lane",
      "a developer command's option value (`--path lane`), typed as written"),
     ("src/iron_jarvis/harness_bench/runners.py", "--path lane",

@@ -409,13 +409,15 @@ describe("Session board page: named for what it is, lanes in plain words", () =>
     w3.responses["/sessions/teams"] = { parents: {} };
   }
 
-  it("the page heading is 'Session board', not the developer word 'Kanban'", () => {
+  // 24-a (R3.6, D-24.2, moved on purpose): "Board", since it holds coding
+  // work too; the Agent runs view is the one it opens on.
+  it("the page heading is 'Board', not the developer word 'Kanban'", () => {
     seed();
     render(<KanbanPage />);
-    expect(screen.getByRole("heading", { level: 1, name: "Session board" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Board" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { level: 1, name: /Kanban/ })).toBeNull();
     // and the source agrees (the crumb rule in ux-wave1-shell reads PageHeader's title)
-    expect(src("components", "sessions", "SessionBoard.tsx")).toMatch(/<PageHeader\s+title="Session board"/);
+    expect(src("components", "sessions", "SessionBoard.tsx")).toMatch(/<PageHeader\s+title="Board"/);
   });
 
   it("the Completed lane says 'Finished', never git's 'Merged & done'", () => {

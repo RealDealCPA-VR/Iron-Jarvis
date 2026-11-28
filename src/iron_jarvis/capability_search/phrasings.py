@@ -1116,6 +1116,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'see if you have a script for that',
         'look through your old code for a match',
     ),
+    'coding_board': (
+        'what is working on my code right now',
+        'which coding sessions need me',
+        'show my coding work in columns',
+        'what is ready to review in my repo',
+        'what got merged this week',
+        'is any coding work stuck waiting on me',
+        "what's queued for my code tonight",
+        'give me an overview of all my coding jobs',
+    ),
     'coding_record': (
         'which AI model does best here',
         'how often do I keep its code',
@@ -3110,9 +3120,9 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'see what is running and what failed',
         'the board of running and finished work',
         'drag a task to approve it',
-        'what is waiting for my review',
+        'see my coding work in lanes',
         'kanban view of agent jobs',
-        'lanes of running and finished tasks',
+        'which coding work is ready to review',
         'see all jobs at a glance by status',
     ),
     'page_settings': (

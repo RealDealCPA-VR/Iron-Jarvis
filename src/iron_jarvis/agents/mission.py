@@ -746,6 +746,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # 26-a (R2.16): a pull request's review comments. Twin: lib/runWords.ts.
     "pr_comments_list": ("read the review comments on a pull request", "review comments lookup"),
     "pr_comments_quiet": ("switched telling you about a pull request's review comments", "review comments switch"),
+    # 24-a (R3.6): the board's Coding view. Twin: lib/runWords.ts.
+    "coding_board": ("looked at the board's coding work", "board lookup"),
 }
 
 #: browser/tools.py's 15 built-in browser tools, by EXACT name (the

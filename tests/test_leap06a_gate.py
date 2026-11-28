@@ -265,6 +265,10 @@ LETS_RUN: dict[str, str] = {
         "reads Iron Jarvis's own coding record of a folder, through the client wall (28-a); in a "
         "rehearsal it marks nothing kept from the user's own commits and changes nothing"
     ),
+    "coding_board": (
+        "reads Iron Jarvis's own records of the coding work into the board's lanes (24-a); acts "
+        "on no card and writes nothing"
+    ),
     "coding_reply_check": (
         "reads Iron Jarvis's own record of a Build › Code reply's test check and the folder's "
         "check setting (22-a); runs no test and writes nothing"

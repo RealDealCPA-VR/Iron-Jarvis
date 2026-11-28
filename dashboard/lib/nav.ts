@@ -631,20 +631,26 @@ export const NAV_ENTRIES: NavEntry[] = NAV.flatMap((s) => s.items);
  * people to Projects alone (that Projects alias stays — nav.test pins it).
  */
 export const NON_RAIL_ENTRIES: NavEntry[] = [
+  // 24-a (R3.6, D-24.2): "Board", since it holds coding work too (its
+  // Coding view, beside Agent runs); the old name still finds it.
   {
     href: "/kanban",
-    label: "Session board",
+    label: "Board",
     icon: SquareKanban,
     aliases: [
+      "session board",
       "kanban",
       "board of runs",
       "session lanes",
       "approve sessions",
       "review board",
       "drag to approve",
+      "coding board",
+      "coding lanes",
+      "ready to review",
+      "merged branches",
     ],
-    blurb:
-      "Every session as a card in its lane — running, waiting for your review, finished or failed. Drag from Waiting for you to approve or reject.",
+    blurb: "Coding work and agent runs as cards in lanes: queued, working, needs you, ready to review, merged.",
   },
   // v1.495.0 (vision plan leap 5, Phase 1): one page for every suggestion
   // that waits for an answer. Not a rail row: Everything and Ctrl K reach it.
@@ -732,7 +738,7 @@ export function labelForPath(pathname: string | null | undefined): string | null
  * /integrations is a server redirect to /connections and needs no entry.
  */
 const CRUMB_LABELS: Readonly<Record<string, string>> = {
-  // v1.315.0: /kanban moved to NON_RAIL_ENTRIES ("Session board") — it is
+  // v1.315.0: /kanban moved to NON_RAIL_ENTRIES ("Board" since 24-a) — it is
   // findable in search now, so it carries a label, aliases and a blurb.
   "/marketplace": "Directory",
   "/ltm": "Memory",

@@ -22,7 +22,9 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import Link from "next/link";
 import { ownsKeys } from "@/lib/codeSplit";
+import { CODING_BOARD_HREF, OPEN_BOARD_LABEL, OPEN_BOARD_TITLE } from "@/lib/codingBoard";
 import {
   ArrowUp,
   Check,
@@ -3826,6 +3828,17 @@ export function HarnessSession({
                     {sessionLocalOnlyHeldWords(view.setup.localOnlyHolds)}
                   </p>
                 ) : null}
+                {/* 24-a (R3.6): the Board's Coding view, through this menu
+                    (never a new header button). */}
+                <Link
+                  href={CODING_BOARD_HREF}
+                  data-testid="harness-open-board"
+                  title={OPEN_BOARD_TITLE}
+                  onClick={() => setMenuOpen(false)}
+                  className="block w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] text-zinc-300 hover:bg-white/[0.06]"
+                >
+                  {OPEN_BOARD_LABEL}
+                </Link>
                 <button
                   type="button"
                   data-testid="harness-archive"

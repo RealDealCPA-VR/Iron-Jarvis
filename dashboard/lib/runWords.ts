@@ -320,6 +320,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // 26-a (R2.16): a pull request's review comments.
   pr_comments_list: { did: "Read the review comments on a pull request", noun: "review comments lookup" },
   pr_comments_quiet: { did: "Switched telling you about a pull request's review comments", noun: "review comments switch" },
+  // 24-a (R3.6): the board's Coding view.
+  coding_board: { did: "Looked at the board's coding work", noun: "board lookup" },
 };
 
 /** One failed call of a KNOWN step kind (lib/stepWords), as a noun. A kind

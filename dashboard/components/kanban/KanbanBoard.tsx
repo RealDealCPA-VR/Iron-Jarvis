@@ -95,14 +95,21 @@ function asLaneId(lane: BoardLaneId): LaneId {
 
 const LANE_ORDER: BoardLaneId[] = ["queued", "active", "review", "completed", "failed", "stopped"];
 
-export interface TeamRow {
-  session: SessionView;
+/** A card the team layout can nest: an agent run, or (24-a) a coding card
+ *  of the Board's Coding view, whose attempts and helpers nest the same way. */
+export interface TeamCard {
+  id: string;
+  created_at?: string;
+}
+
+export interface TeamRow<T extends TeamCard = SessionView> {
+  session: T;
   /** 0 = root; >0 = nested this many levels under the preceding parent. */
   depth: number;
 }
 
-export interface TeamLayout {
-  rows: Record<BoardLaneId, TeamRow[]>;
+export interface TeamLayout<L extends string = BoardLaneId, T extends TeamCard = SessionView> {
+  rows: Record<L, TeamRow<T>[]>;
   /** session id -> descendants ON THE BOARD under it (the "Team of N" count). */
   counts: Map<string, number>;
 }
@@ -118,17 +125,19 @@ const MAX_TEAM_DEPTH = 3;
  * (a→b→a — both "children", so neither would ever be emitted) falls through
  * to the second pass, which renders survivors flat in their own lane.
  */
-export function layoutTeams(
-  lanes: Record<BoardLaneId, SessionView[]>,
+export function layoutTeams<L extends string = BoardLaneId, T extends TeamCard = SessionView>(
+  lanes: Record<L, T[]>,
   parents: Record<string, string>,
   collapsed: ReadonlySet<string>,
-): TeamLayout {
-  const present = new Map<string, SessionView>();
-  for (const laneId of LANE_ORDER) {
-    for (const s of lanes[laneId]) present.set(s.id, s);
+  // 24-a: the Coding view passes its own five lanes; agent runs keep theirs.
+  order: readonly L[] = LANE_ORDER as readonly string[] as readonly L[],
+): TeamLayout<L, T> {
+  const present = new Map<string, T>();
+  for (const laneId of order) {
+    for (const s of lanes[laneId] ?? []) present.set(s.id, s);
   }
 
-  const childrenOf = new Map<string, SessionView[]>();
+  const childrenOf = new Map<string, T[]>();
   const isChild = new Set<string>();
   for (const [cid, pid] of Object.entries(parents)) {
     if (cid === pid) continue; // self-link: corrupt, ignore
@@ -142,7 +151,7 @@ export function layoutTeams(
   for (const arr of childrenOf.values()) {
     arr.sort(
       (a, b) =>
-        new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+        new Date(a.created_at ?? 0).getTime() - new Date(b.created_at ?? 0).getTime(),
     );
   }
 
@@ -160,16 +169,10 @@ export function layoutTeams(
     counts.set(pid, countUnder(pid, new Set([pid])));
   }
 
-  const rows: Record<BoardLaneId, TeamRow[]> = {
-    queued: [],
-    active: [],
-    review: [],
-    completed: [],
-    failed: [],
-    stopped: [],
-  };
+  const rows = {} as Record<L, TeamRow<T>[]>;
+  for (const laneId of order) rows[laneId] = [];
   const emitted = new Set<string>();
-  function emit(laneId: BoardLaneId, s: SessionView, depth: number) {
+  function emit(laneId: L, s: T, depth: number) {
     if (emitted.has(s.id)) return; // cycle guard — a card renders exactly once
     emitted.add(s.id);
     rows[laneId].push({ session: s, depth });
@@ -178,15 +181,15 @@ export function layoutTeams(
       emit(laneId, c, Math.min(depth + 1, MAX_TEAM_DEPTH));
     }
   }
-  for (const laneId of LANE_ORDER) {
-    for (const s of lanes[laneId]) {
+  for (const laneId of order) {
+    for (const s of lanes[laneId] ?? []) {
       if (!isChild.has(s.id)) emit(laneId, s, 0);
     }
   }
   // Second pass: anything still unplaced (parent cycles) renders flat in its
   // OWN lane — unless a collapsed ancestor legitimately hides it.
-  for (const laneId of LANE_ORDER) {
-    for (const s of lanes[laneId]) {
+  for (const laneId of order) {
+    for (const s of lanes[laneId] ?? []) {
       if (emitted.has(s.id)) continue;
       if (hiddenByCollapse(s.id, parents, present, collapsed)) continue;
       emit(laneId, s, 0);
@@ -199,7 +202,7 @@ export function layoutTeams(
 function hiddenByCollapse(
   id: string,
   parents: Record<string, string>,
-  present: ReadonlyMap<string, SessionView>,
+  present: ReadonlyMap<string, TeamCard>,
   collapsed: ReadonlySet<string>,
 ): boolean {
   const seen = new Set<string>([id]);

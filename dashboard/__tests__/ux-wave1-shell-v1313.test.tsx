@@ -681,8 +681,9 @@ describe("the crumb names the page the way the page names itself", () => {
   });
 
   it("the deep-link routes resolve to the page they render", () => {
-    // v1.315.0 (UX wave 3): the board is the "Session board" (its h1 too).
-    expect(labelForPath("/kanban")).toBe("Session board");
+    // v1.315.0 (UX wave 3): the board is named (its h1 too); 24-a (D-24.2,
+    // moved on purpose): "Board", since it holds coding work too.
+    expect(labelForPath("/kanban")).toBe("Board");
     expect(labelForPath("/marketplace")).toBe("Directory");
     // /ltm and /lessons render MemorySurface, whose h1 is "Memory".
     expect(readSrc("components", "memory", "MemorySurface.tsx")).toMatch(/title="Memory"/);

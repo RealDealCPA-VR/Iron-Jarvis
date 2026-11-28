@@ -298,6 +298,9 @@ _OFF_ROSTER_BY_DESIGN = {
     # where the user is present); chat arms them (records_build.build_tools_for);
     # pinned by tests/test_records_pr_comments.py.
     "pr_comments_list", "pr_comments_quiet",
+    # 24-a (R3.6): the board's Coding view in words (read only); chat arms it
+    # (records_build.build_tools_for); pinned by tests/test_board_coding_tool_v1.py.
+    "coding_board",
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections):
     # a model server, its default model, an Iron-Proxy account and a memory
     # base from chat — a card + Undo where the user is present; pinned by

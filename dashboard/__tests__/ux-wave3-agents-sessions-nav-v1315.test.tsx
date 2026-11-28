@@ -60,8 +60,10 @@ async function type(value: string) {
 const optionTexts = () => screen.queryAllByRole("option").map((o) => o.textContent ?? "");
 
 describe("the Session board has a name the shell can say", () => {
-  it("the crumb for /kanban is 'Session board'", () => {
-    expect(labelForPath("/kanban")).toBe("Session board");
+  // 24-a (R3.6, D-24.2, moved on purpose): the board holds coding work too,
+  // so it is "Board"; "session board" still finds it.
+  it("the crumb for /kanban is 'Board'", () => {
+    expect(labelForPath("/kanban")).toBe("Board");
   });
 
   it("CONTROL: it is NOT a rail row — the sidebar catalogue is untouched", () => {
@@ -78,7 +80,7 @@ describe("the search box finds the Session board", () => {
     await open();
     await type("session board");
     const first = optionTexts()[0] ?? "";
-    expect(first).toContain("Session board");
+    expect(first).toContain("Board");
     await act(async () => {
       fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     });
@@ -90,7 +92,7 @@ describe("the search box finds the Session board", () => {
     await open();
     await type("kanban");
     const texts = optionTexts();
-    expect(texts.some((t) => t.includes("Session board"))).toBe(true);
+    expect(texts.some((t) => t.includes("Board"))).toBe(true);
     expect(texts.some((t) => t.includes("Projects"))).toBe(true);
   });
 });

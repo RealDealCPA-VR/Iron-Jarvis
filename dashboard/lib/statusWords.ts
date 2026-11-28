@@ -99,6 +99,11 @@ const STATUS: Readonly<Record<string, StatusWords>> = {
   pending: w("Pending", "amber"),
   // The Session board's review lane: a review to approve, or a paused ask.
   review: WAITING_FOR_YOU,
+  // 24-a (R3.6): the Board's Coding view lanes (lib/codingBoard): Queued,
+  // Working and Needs you are the shared words; "Ready to review" and
+  // "Merged" are VOCABULARY.md's (never Landed or green).
+  ready_to_review: w("Ready to review", "violet"),
+  merged: w("Merged", "green"),
   // Spellings other code has used for the same states.
   canceled: STOPPED,
   stopped: STOPPED,

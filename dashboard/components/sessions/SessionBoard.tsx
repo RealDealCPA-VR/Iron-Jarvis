@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState, type ReactNode } from "react";
 import { SquareKanban, Info, ArrowLeft } from "lucide-react";
 import { usePolledApi } from "@/lib/useApi";
 import { useReviews } from "@/lib/useReviews";
@@ -9,9 +10,118 @@ import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { KanbanBoard } from "@/components/kanban/KanbanBoard";
+import { CodingBoard } from "@/components/kanban/CodingBoard";
 import { LANES } from "@/lib/kanban";
+import { workOfSearch } from "@/lib/codingBoard";
 
-export default function KanbanPage() {
+/** The Board's two views (24-a, D-24.1): Coding and Agent runs. */
+export type BoardWork = "coding" | "runs";
+
+const RUNS_SUBTITLE =
+  "Live session lifecycle — drag a card from Waiting for you onto Done to approve, or onto Failed to reject.";
+const CODING_SUBTITLE =
+  "Every coding session from every tool, night task and pull request, in the lane for where it stands. Press a card to open it.";
+
+/**
+ * The Board (24-a, D-24.2: "Board", since it no longer holds only sessions;
+ * "Session board" still finds it). Two views: Agent runs (as before, and the
+ * one it opens on) and Coding (`?work=coding`, the Code views' menu link).
+ * Only the view on screen reads its records.
+ */
+export default function BoardPage() {
+  // null until the address is read: neither view reads its records before it
+  // is the one on screen (the server's render knows no address).
+  const [work, setWork] = useState<BoardWork | null>(null);
+  useEffect(() => {
+    let next: BoardWork = "runs";
+    try {
+      if (workOfSearch(window.location.search) === "coding") next = "coding";
+    } catch {
+      /* no location (tests) */
+    }
+    setWork(next);
+  }, []);
+  function choose(next: BoardWork) {
+    setWork(next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === "coding") url.searchParams.set("work", "coding");
+      else url.searchParams.delete("work");
+      window.history.replaceState(window.history.state, "", url.toString());
+    } catch {
+      /* no history (tests) */
+    }
+  }
+  if (work === null) {
+    return (
+      <PageShell>
+        <PageHeader title="Board" />
+      </PageShell>
+    );
+  }
+  return work === "coding" ? (
+    <PageShell>
+      <Reveal>
+        <PageHeader title="Board" subtitle={CODING_SUBTITLE} actions={<AllRunsLink />} />
+      </Reveal>
+      <WorkSwitch work={work} onChoose={choose} />
+      <Reveal>
+        <CodingBoard />
+      </Reveal>
+    </PageShell>
+  ) : (
+    <RunsBoard switcher={<WorkSwitch work={work} onChoose={choose} />} />
+  );
+}
+
+/** Coding | Agent runs: which view of the Board is in front. */
+function WorkSwitch({ work, onChoose }: { work: BoardWork; onChoose: (w: BoardWork) => void }) {
+  return (
+    <div role="tablist" aria-label="Board view" className="mb-3 flex gap-1" data-testid="board-work">
+      {(
+        [
+          ["coding", "Coding"],
+          ["runs", "Agent runs"],
+        ] as const
+      ).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          role="tab"
+          aria-selected={work === key}
+          data-testid={`board-work-${key}`}
+          onClick={() => onChoose(key)}
+          className={`rounded-lg px-3 py-1.5 text-[13px] ${
+            work === key ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* This board has no SIDEBAR row — it is reached from the notification bell,
+   Self-development and (v1.315.0) the search box, so without a door out a
+   collapsed sidebar strands the user here. Sessions is the natural parent
+   (this is a view of the same records) and is always reachable, unlike
+   guessing which entry point was used. */
+function AllRunsLink() {
+  return (
+    <Link
+      href="/sessions"
+      className="inline-flex items-center gap-1.5 rounded-md border border-white/10 px-3 py-1.5 text-[13px] text-zinc-400 transition-colors hover:border-white/20 hover:text-zinc-200"
+      title="Back to all sessions"
+    >
+      <ArrowLeft size={14} /> All agent runs
+    </Link>
+  );
+}
+
+/** The Agent runs view: every run as a card in its lane (polls /sessions only
+ *  while it is the view on screen). */
+function RunsBoard({ switcher }: { switcher: ReactNode }) {
   const { data, error, loading, reload } = usePolledApi<{ sessions: SessionView[] }>(
     "/sessions",
     4000,
@@ -30,35 +140,25 @@ export default function KanbanPage() {
   return (
     <PageShell>
       <Reveal>
-        {/* v1.315.0 (UX wave 3): "Session board", not the developer word
-            "Kanban" — the same name the title-bar crumb and the search box
-            use (lib/nav NON_RAIL_ENTRIES; still not a sidebar row). */}
+        {/* v1.315.0 (UX wave 3): not the developer word "Kanban"; 24-a
+            (D-24.2): "Board", the same name the title-bar crumb and the
+            search box use (lib/nav NON_RAIL_ENTRIES; still not a sidebar
+            row). */}
         <PageHeader
-          title="Session board"
-          subtitle="Live session lifecycle — drag a card from Waiting for you onto Done to approve, or onto Failed to reject."
+          title="Board"
+          subtitle={RUNS_SUBTITLE}
           actions={
             <span className="flex items-center gap-2">
               <span className="hidden items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-zinc-400 sm:flex">
                 <Info size={13} className="text-accent-soft/70" />
                 {list.length} session{list.length === 1 ? "" : "s"}
               </span>
-              {/* This board has no SIDEBAR row — it is reached from the
-                  notification bell, Self-development and (v1.315.0) the
-                  search box, so without a door out a collapsed sidebar
-                  strands the user here. Sessions is the
-                  natural parent (this is a view of the same records) and is
-                  always reachable, unlike guessing which entry point was used. */}
-              <Link
-                href="/sessions"
-                className="inline-flex items-center gap-1.5 rounded-md border border-white/10 px-3 py-1.5 text-[13px] text-zinc-400 transition-colors hover:border-white/20 hover:text-zinc-200"
-                title="Back to all sessions"
-              >
-                <ArrowLeft size={14} /> All agent runs
-              </Link>
+              <AllRunsLink />
             </span>
           }
         />
       </Reveal>
+      {switcher}
 
       {offline && (
         <Reveal>

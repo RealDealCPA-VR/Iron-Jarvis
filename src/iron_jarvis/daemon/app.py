@@ -4843,6 +4843,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import build_library as _build_library_routes
 
     _build_library_routes.register(app, d)
+    # 24-a (R3.6): the board's Coding view — every piece of coding work as a
+    # card in its lane (GET /board/coding, read only).
+    from .routes import board as _board_routes
+
+    _board_routes.register(app, d)
     # v1.426.0 (Wave 6, E1): SEE the instructions Iron Jarvis gives a coding
     # session's model — the component tree, put together as a turn does it,
     # read-only and never stored.

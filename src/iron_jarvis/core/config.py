@@ -555,6 +555,8 @@ def default_permissions() -> dict[str, str]:
         # here" asks (with an Undo).
         "pr_comments_list": "allow",
         "pr_comments_quiet": "ask",
+        # 24-a (R3.6): the board's Coding view in words (read only).
+        "coding_board": "allow",
         "recall_lessons": "allow",
         # Motivation Layer: recording a standing goal is local + reversible and
         # never acts on its own (acting is gated by the autonomy dial + budget +

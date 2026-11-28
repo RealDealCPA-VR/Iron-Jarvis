@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Every piece of coding work on one board (v1.603.0)
+
+The board you already had (**Agent runs › Board**) is now called **Board**,
+and it has two views: **Coding** and **Agent runs**. Agent runs is the board
+as it was. **Coding** shows every coding session from every tool (Chat ›
+Code and Build › Code), every night task and every open pull request as a
+card, in five lanes:
+
+- **Queued**: a night task waiting on Tonight's list.
+- **Working**: a reply running, a night task running, Iron Jarvis running
+  the folder's tests after a reply, or fixing a pull request's checks.
+- **Needs you**: a question or card waiting for your answer, an account
+  limit, a night task that failed or needs you, tests that failed, a reply
+  that stopped before it finished, a pull request whose checks still fail.
+- **Ready to review**: changes that are not merged yet. The card says whether
+  their tests passed or no tests ran. An open pull request whose checks pass,
+  and attempts waiting for you to keep one, sit here too.
+- **Merged**: merged into its branch, committed in your folder, or its pull
+  request merged, in the last two weeks.
+
+Each card names its tool (*Coding session (Codex)*), its folder, its branch,
+its pull request and checks, the newest check (*14 of 14 passed*, from Iron
+Jarvis's own record) and why it is in its lane (*Waiting for your answer.*).
+Press a card to open it where it lives. A session that changed nothing and is
+not working is not on the board; it stays in its own list. A night task and
+the session it started are one card, and a pull request is a line on its
+session's card. Attempts sit under their session's card.
+
+To get there, press **Open the Board** in a coding session's **⋯** menu (in
+either Code view), press **Ctrl K** and type *board* (*session board* still
+finds it), or open **Agent runs › Board** and choose **Coding**. On a phone
+the board shows one lane at a time: pick the lane at the top. The board is
+read only while it is on screen, and again when a coding session's reply
+ends. Chat can tell you what is on it: ask *what is working on my code right
+now?* The board only shows; moving a card does nothing yet.
+
 ## Small models get shorter instructions (v1.602.0)
 
 You will not see anything change. When one of your own models has been

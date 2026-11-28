@@ -82,9 +82,14 @@ PAGES: tuple[Page, ...] = (
     Page("page_agent_runs", "Agent runs", "/sessions",
          "Every task an agent ran, step by step, with its result.",
          routes=("sessions",)),
-    Page("page_session_board", "Session board", "/kanban",
-         "Every agent run as a card in its lane (running, waiting for your review, finished, failed); drag "
-         "one out of Waiting for you to approve or reject it.",
+    # 24-a (R3.6, D-24.2): the board holds coding work too, so it is "Board"
+    # (the old name still finds it). Its id stays: the lookup is keyed on it.
+    Page("page_session_board", "Board", "/kanban",
+         "Work as cards in lanes, in two views. Coding: every coding session from every tool, night task "
+         "and pull request, in Queued, Working, Needs you, Ready to review and Merged; a card opens where "
+         "it lives. Agent runs: each run in its lane (running, waiting for your review, finished, failed); "
+         "drag one out of Waiting for you to approve or reject it. Chat can say what is on the Coding "
+         "view; it moves no card.",
          routes=("kanban",)),
     Page("page_activity", "Activity", "/activity",
          "Every action, tool and decision, newest first, with Undo for a change that can be undone.",

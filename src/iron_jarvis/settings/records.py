@@ -149,6 +149,8 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # telling me about comments here" (with an Undo).
     "pr_comments_list": "allow",
     "pr_comments_quiet": "ask",
+    # 24-a (R3.6): the board's Coding view in words (read only).
+    "coding_board": "allow",
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections):
     # model servers, Iron-Proxy accounts and memory bases — each asks, each
     # has an Undo.
