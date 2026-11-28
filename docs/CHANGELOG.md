@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.605.0
+
+**A job you repeat can run by itself, with no model.** When you do the same job in chat three times, on a rhythm (every Monday, or around the same day each month), and Iron Jarvis did it in exactly the same steps each time, Improvements shows one offer under "Tasks Iron Jarvis could run on a schedule":
+
 ## v1.604.0
 
 **A worker can ask the team lead a question.** When a coding session has a team, the team lead hands each piece of the work to a worker.
@@ -77,7 +81,3 @@
 ## v1.588.0
 
 **Which model does best on your code, in the model menu.** The model menu of a coding session now says, under each model, what became of its work in the folder you are in.
-
-## v1.587.0
-
-**What you asked for that Iron Jarvis can't do yet.** When you ask for something Iron Jarvis has no feature for, it now keeps a note of it.

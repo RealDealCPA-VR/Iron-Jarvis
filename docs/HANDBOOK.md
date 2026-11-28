@@ -1,8 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.604.0 (2026-11-19).*
-holds itself to. Current as of v1.604.0 (2026-11-19).*
+holds itself to. Current as of v1.605.0 (2026-11-19).*
 
 ---
 
@@ -129,6 +128,68 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## A job you repeat can run by itself, with no model (v1.605.0)
+
+When you do the same job in chat three times, on a rhythm (every Monday, or
+around the same day each month), and Iron Jarvis did it in exactly the same
+steps each time, Improvements shows one offer under "Tasks Iron Jarvis could
+run on a schedule":
+
+> **You do this every Monday. Run it by itself?**
+> It runs the same way each time, uses no model, and works offline.
+
+Under it: the days you did it, the tools it used, and one question in plain
+words, for the one thing that changed each time:
+
+> Which file? Each time: the newest .csv file in “exports” in its folder.
+
+"What it does each time" lists the steps.
+
+1. Press **Rehearse**. Iron Jarvis runs the steps once, changing nothing, and
+   lists what they would do ("This would write 1 file. Nothing was changed.").
+2. Press **Accept** once. Accept can be pressed only after a rehearsal in
+   which no step would ask you or be refused. If the rehearsal stopped where
+   a step reads what an earlier step writes, the card says so ("the steps
+   from there were not tried") and Accept is still allowed.
+
+The steps are saved as a workflow (on Workflows) and a schedule runs it on the
+rhythm, even when the Iron Jarvis window is closed. Each time it picks the
+newest file of that kind in that folder by itself. No model is asked and no
+account is used, so it costs nothing and works without the internet when the
+folder is on this PC ("works offline" is said only then).
+
+Things to know:
+
+- **Decline** is final: you are not asked again for that job. A job you said
+  yes to is not offered again either.
+- If the steps were not the same each time, you get the earlier offer instead
+  (a schedule that asks a model to do the job again each time).
+- A job done in a client's folders, or whose steps hold a client's name, an
+  email address, a phone number or anything that looks like a password, is
+  never saved as fixed steps.
+- A step that asks you before it runs (its permission is Ask) cannot run by
+  itself, so such a job is not offered as fixed steps.
+- Workflows now keep their earlier versions. On the Workflows page, a saved
+  workflow that has some shows **Earlier versions · 2** under its name. Open it
+  to see each one by its date and what it held ("1 step: Read"), and press
+  **Put back** to use it again. You see: "Put back the version from 27
+  November 2026, 14:05. What it replaced is kept as an earlier version, so you
+  can put that back too." If those steps could not work any more, you are told
+  why and nothing changes.
+- In chat: "what did my Monday workflow look like before?" lists its earlier
+  versions; "put my Monday summary workflow back the way it was" puts the
+  newest one back, after you approve it on the card (with Undo).
+- The file it reads must be a plain-text kind (such as .csv or .txt): a
+  schedule or a Run that names a PDF or a picture for it is refused, so the
+  steps never send a scan to a model.
+- Putting back a version that is the same as the workflow now changes
+  nothing, and Iron Jarvis says so.
+- A run that came from a schedule says in its record which file it used and
+  when that file last changed, and says plainly when it is the same file as
+  last time. A file changed less than a minute ago is left for next time.
+- In chat: "Do this by itself from now on." finds the offer, rehearses it and
+  asks you on a card.
 
 ## A worker can ask the team lead a question (v1.604.0)
 

@@ -120,6 +120,10 @@ PR that ships it.
 | The line on a paused goal's rehearsal (06-b review) | **This goal is paused, so it will not run until you resume it.** | inactive, disabled |
 | The line on any rehearsal where a step read after a change that was held (leap 06-b) | **Steps after the first change were worked out without it, so the real run may differ.** | guessed, simulated, approximate |
 | The chat's activity line for the `rehearse` tool (was "Rehearsed a rule or a schedule") | **Ran a rehearsal** / **Running a rehearsal** | dry-ran, simulated |
+| A repeated job saved as tool steps that need no model | **Runs the same way each time, uses no model** | deterministic, tool steps, fixed steps, model-free |
+| The value that changes each time the job runs | **Which file?** (the question, in the user's words) | input, parameter, variable |
+| A workflow's earlier saved steps | **Earlier versions** (the press on the Workflows page), **earlier version**, **Put back** | revision, rollback, restore, version history, snapshot |
+| Works with no internet connection | **works offline** | air-gapped, no egress |
 
 Two-way is a per-destination *upgrade*, not a new noun (decided in the
 messaging plan, shipped v1.136.0): the toggle that creates one reads
