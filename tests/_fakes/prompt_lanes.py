@@ -131,13 +131,14 @@ def _skill(world: World) -> None:
         "---\nname: planted\ndescription: a planted skill\n---\nStep one: read the request. "
         "Step two: answer in three bullet points. $ARGUMENTS\n",
         encoding="utf-8",
+        newline="\n",
     )
     world.platform.skills.repopulate(world.platform.config.home)
 
 
 def _project_rules(world: World) -> None:
-    (world.ws / "AGENTS.md").write_text("Use tabs. Never touch vendor/.\n", encoding="utf-8")
-    (world.ws / "CLAUDE.md").write_text("Run the tests before you finish.\n", encoding="utf-8")
+    (world.ws / "AGENTS.md").write_text("Use tabs. Never touch vendor/.\n", encoding="utf-8", newline="\n")
+    (world.ws / "CLAUDE.md").write_text("Run the tests before you finish.\n", encoding="utf-8", newline="\n")
 
 
 def _project(world: World) -> None:
@@ -174,7 +175,7 @@ def _lookup_on(world: World) -> None:
 def _attach(world: World) -> None:
     uploads = world.home / "uploads"
     uploads.mkdir(parents=True, exist_ok=True)
-    (uploads / "ledger.txt").write_text("ZQXFILEMARK first line\nsecond line of the ledger\n" * 5, encoding="utf-8")
+    (uploads / "ledger.txt").write_text("ZQXFILEMARK first line\nsecond line of the ledger\n" * 5, encoding="utf-8", newline="\n")
 
 
 def _profile(world: World) -> None:
@@ -331,10 +332,10 @@ def _world(tmp: Path, monkeypatch: Any) -> World:
     ws = tmp / "ws"
     ws.mkdir(exist_ok=True)
     (ws / ".git").mkdir(exist_ok=True)
-    (ws / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "a.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
     h = ws / ".ironjarvis" / "harness"
     h.mkdir(parents=True, exist_ok=True)
-    (h / "finish.toml").write_text("enabled = false\n", encoding="utf-8")
+    (h / "finish.toml").write_text("enabled = false\n", encoding="utf-8", newline="\n")
     world = World(platform=platform, home=Path(platform.config.home), ws=ws, tmp=tmp)
     _profile(world)
     return world
