@@ -60,6 +60,7 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       "schedule_delete",
       "workflow_create",
       "workflow_update",
+      "workflow_put_back",
       "workflow_delete",
       "workflow_schedule",
       "workflow_run",

@@ -56,6 +56,8 @@ const WORDS: Record<string, string> = {
   schedule_update: "change a schedule",
   schedule_delete: "remove a schedule",
   workflow_update: "change a saved workflow",
+  workflow_put_back: "put an earlier version of a workflow back",
+  workflow_versions: "list a workflow's earlier versions",
   workflow_delete: "remove a saved workflow",
   workflow_schedule: "put a saved workflow on a schedule",
   channel_toggle: "turn a channel's two-way messages on or off",

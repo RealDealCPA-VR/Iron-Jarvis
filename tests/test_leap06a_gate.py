@@ -393,6 +393,8 @@ LETS_RUN: dict[str, str] = {
     "work_history": _MEMORY,
     "work_search": _MEMORY,
     "workflow_list": _RECORDS,
+    # The intelligence plan, release 11: a workflow's earlier versions, read only.
+    "workflow_versions": _RECORDS,
     "worklist_add": _OWN_LIST,
     "worklist_done": _OWN_LIST,
     "worklist_next": _OWN_LIST,

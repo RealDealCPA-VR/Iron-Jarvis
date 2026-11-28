@@ -77,6 +77,10 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     "workflow_update": "ask",
     "workflow_delete": "ask",
     "workflow_schedule": "ask",
+    # The intelligence plan, release 11: a workflow's earlier versions, read
+    # (allow) and put back (asks on the card, with an Undo).
+    "workflow_versions": "allow",
+    "workflow_put_back": "ask",
     "channel_toggle": "ask",
     "channel_connect": "ask",
     "app_connect": "ask",
@@ -295,6 +299,17 @@ def _schedule_noun_hit(t: str) -> bool:
 
 _RECURRING_WORDS = re.compile(r"\b(?:" + _RECURRING + r")\b", re.IGNORECASE)
 _WORKFLOW_WORDS = re.compile(r"\bworkflows?\b", re.IGNORECASE)
+#: Release 11: a workflow as it was before ("put … back the way it was",
+#: "back to its earlier version", "what did it look like before", "undo my
+#: change to …" is the Undo's, never this).
+_EARLIER_WORDS = re.compile(
+    r"\bput\b[^.?!\n]{0,60}\bback\b"
+    r"|\b(?:earlier|previous|older|last)\s+versions?\b"
+    r"|\bthe\s+way\s+it\s+was\b"
+    r"|\blook(?:ed|s)?\s+like\s+before\b"
+    r"|\bwhat\s+(?:did|was)\b[^.?!\n]{0,60}\bbefore\b",
+    re.IGNORECASE,
+)
 #: A notification channel — never the UPDATE channel ("switch updates to the
 #: stable channel" armed the channel tools, v1.434.0 B1.1), a TV channel or
 #: "cut me some slack".
@@ -600,7 +615,7 @@ _POLITE_REQUEST = re.compile(
 )
 #: The record tools a question may still arm: they only READ (leap 06-a: a
 #: rehearsal changes nothing — "what would my morning schedule do?").
-_RECORD_READERS = frozenset({"goal_list", "schedule_list", "rehearse", "start_list"})
+_RECORD_READERS = frozenset({"goal_list", "schedule_list", "rehearse", "start_list", "workflow_versions"})
 
 
 #: v1.448.0 (Wave A, A1 review): "Have my coding sessions run with a
@@ -768,6 +783,10 @@ def _record_tools_named(t: str, *, workflow_names: "list[str] | tuple[str, ...]"
             out.append("schedule_create")
     if _WORKFLOW_WORDS.search(t):
         out += ["workflow_update", "workflow_delete", "workflow_schedule"]
+        # Release 11: "put my … workflow back the way it was", "what did it
+        # look like before?": its earlier versions (a question keeps the reader).
+        if _EARLIER_WORDS.search(t):
+            out += ["workflow_versions", "workflow_put_back"]
     # B1.4: running a saved workflow — never inside a rule ("when a webhook
     # fires, run the triage workflow" is the rule's action).
     if (_RUN_WORKFLOW.search(t) or _runs_a_named_workflow(t, workflow_names)) and not re.search(
@@ -2558,6 +2577,113 @@ class WorkflowDeleteTool(_RecordTool):
             ok=True,
             output=f"Removed the workflow '{name}'.",
             data={"record_change": self._card("Workflow removed", f"Workflow “{name}”", _describe_workflow(before), None, f"workflow.{name}")},
+        )
+
+
+class WorkflowVersionsTool(Tool):
+    """The intelligence plan, release 11: a saved workflow's EARLIER VERSIONS
+    (each kept when a save changed it), newest first, in plain words. It only
+    reads; ``workflow_put_back`` puts one back."""
+
+    name = "workflow_versions"
+    description = (
+        "List the earlier versions of one of the user's saved workflows (each one kept when the "
+        "workflow was changed), newest first: when it was replaced and what it held. Use it when "
+        "the user asks what a workflow looked like before, or before putting one back with "
+        "workflow_put_back. It only reads."
+    )
+    permission_key = "workflow_versions"
+    reversibility = Reversibility.READONLY
+    input_schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        name = str(args.get("name") or "").strip()
+        got = await asyncio.to_thread(_wf_store(self.platform).versions, name)
+        if got is None:
+            return ToolResult(ok=False, error=f"There is no workflow called {name!r}.")
+        if not got:
+            return ToolResult(ok=True, output=f"The workflow “{name}” has no earlier version.",
+                              data={"workflow": name, "versions": []})
+        from ..workflows.store import version_words
+
+        lines = [f"{n}. {version_when(v.replaced_at)}: {version_words(v.steps_json)} (id {v.id})"
+                 for n, v in enumerate(got, 1)]
+        head = f"The workflow “{name}” has {len(got)} earlier version{'s' if len(got) != 1 else ''}, newest first:"
+        return ToolResult(ok=True, output="\n".join([head, *lines]),
+                          data={"workflow": name, "versions": [v.id for v in got]})
+
+
+def version_when(at: Any) -> str:
+    """When a version was replaced, in local words ("27 November 2026,
+    14:05"). "" when it cannot be read."""
+    from ..scheduling.fixed_steps import _epoch, _when_words
+
+    epoch = _epoch(at)
+    return _when_words(epoch) if epoch is not None else ""
+
+
+class WorkflowPutBackTool(_RecordTool):
+    """Release 11: put an earlier version of a saved workflow back: the
+    newest one, or the one ``version`` names. Through the one save check
+    (``workflows/checks.step_problem``, refused in its words); what it
+    replaces is kept as an earlier version, and the card has an Undo."""
+
+    name = "workflow_put_back"
+    RECORD = "workflow"
+    description = (
+        "Put an earlier version of a saved workflow back (its steps as they were before a change). "
+        "Without `version` it puts back the newest earlier version; `version` is an id "
+        "workflow_versions lists. What it replaces is kept as an earlier version. The user approves "
+        "on a card; the change has an Undo."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "version": {"type": "string"}},
+        "required": ["name"],
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        name = self._target(args)
+        store = _wf_store(self.platform)
+        before = await asyncio.to_thread(snap_workflow, self.platform, name)
+        if before is None:
+            return ToolResult(ok=False, error=f"There is no workflow called {name!r}.")
+        got = await asyncio.to_thread(store.versions, name) or []
+        wanted = str(args.get("version") or "").strip()
+        pick = next((v for v in got if v.id == wanted), None) if wanted else (got[0] if got else None)
+        if pick is None:
+            if wanted:
+                return ToolResult(ok=False, error=f"The workflow “{name}” has no earlier version {wanted!r}. "
+                                                  "workflow_versions lists the ones it has.")
+            return ToolResult(ok=False, error=f"The workflow “{name}” has no earlier version to put back.")
+        try:
+            steps = json.loads(pick.steps_json or "[]")
+        except ValueError:
+            steps = None
+        if not isinstance(steps, list):
+            return ToolResult(ok=False, error="That version's steps could not be read.")
+        # The SAME check every door that saves a workflow makes, in its words.
+        from ..workflows.checks import step_problem
+
+        problem = await asyncio.to_thread(step_problem, steps, self.platform)
+        if problem:
+            return ToolResult(ok=False, error=problem, data={"refused": "step_check", "saved": False})
+        if await asyncio.to_thread(store.is_current, name, pick.id):
+            # Final check: nothing would change; no card, no new version.
+            return ToolResult(ok=True, output="That version is the same as the workflow now, so nothing changed.",
+                              data={"workflow": name, "unchanged": True})
+        await asyncio.to_thread(store.restore, name, pick.id)
+        after = await asyncio.to_thread(snap_workflow, self.platform, name)
+        when = version_when(pick.replaced_at)
+        return ToolResult(
+            ok=True,
+            output=(f"Put back the version of the workflow '{name}' from {when}. What it replaced is kept "
+                    "as an earlier version, so it can be put back too."),
+            data={"record_change": self._card("Workflow put back", f"Workflow “{name}”", _describe_workflow(before),
+                                              _describe_workflow(after), f"workflow.{name}")},
         )
 
 
@@ -4499,6 +4625,8 @@ def record_tools(platform: Any) -> list[Tool]:
         ScheduleUpdateTool(platform),
         ScheduleDeleteTool(platform),
         WorkflowUpdateTool(platform),
+        WorkflowVersionsTool(platform),
+        WorkflowPutBackTool(platform),
         WorkflowDeleteTool(platform),
         WorkflowScheduleTool(platform),
         ChannelToggleTool(platform),

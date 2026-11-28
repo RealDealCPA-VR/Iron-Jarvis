@@ -164,6 +164,15 @@ def register(app: FastAPI, d) -> None:
         # Create the record synchronously (validating steps), then run it in the
         # BACKGROUND: the HTTP request no longer blocks for the multi-minute run
         # (which was aborting clients into a false "couldn't reach the daemon").
+        # The intelligence plan, release 11: a workflow saved from fixed steps
+        # reads plain text only; a Run with an input of another kind is
+        # refused in the schedule door's own sentence (off the loop: a read).
+        if body.inputs:
+            from ...scheduling.fixed_steps import run_problem
+
+            problem = await asyncio.to_thread(run_problem, d.platform, wf, dict(body.inputs))
+            if problem:
+                raise HTTPException(status_code=422, detail=problem)
         engine = WorkflowEngine(d.platform, d.orchestrator)
         # v1.170.0 inputs (contract 5): forwarded ONLY when the caller sent
         # them, so the legacy call stays byte-identical to the engine.
@@ -455,10 +464,40 @@ def register(app: FastAPI, d) -> None:
                     held.setdefault(g.scope_id, []).append(store.as_dict(g))
             except Exception:  # noqa: BLE001
                 held = {}
+        # Release 11 re-check: "uses no model" reads the inputs rules of the
+        # schedules that run each workflow (one read of the schedules).
+        fills: dict[str, list[Any]] = {}
+        sched = getattr(d.platform, "scheduler", None)
+        try:
+            for task in (sched.list() if sched is not None else []):
+                if str(getattr(task, "kind", "") or "") != "workflow":
+                    continue
+                payload = json.loads(task.payload_json or "{}")
+                ref = payload.get("workflow") or payload.get("name") if isinstance(payload, dict) else None
+                if isinstance(ref, str) and isinstance(payload.get("inputs"), dict):
+                    fills.setdefault(ref, []).append(payload["inputs"])
+        except Exception:  # noqa: BLE001 - unreadable: nothing fills it, so it is not said
+            fills = {}
         out = []
-        for w in WorkflowStore(d.platform.engine).list():
+        wf_store = WorkflowStore(d.platform.engine)
+        try:
+            # Release 11: "Earlier versions" shows where there are some.
+            counts = wf_store.version_counts()
+        except Exception:  # noqa: BLE001 - unreadable: none shown
+            counts = {}
+        for w in wf_store.list():
             row = w.model_dump()
             row["standing_grants"] = held.get(workflow_grant_scope_id(w.name), [])
+            row["versions"] = int(counts.get(w.id, 0))
+            # Release 11 review: "uses no model" is worked out from the
+            # steps as they are NOW, never stored with the workflow.
+            try:
+                from ...scheduling.fixed_steps import SAME_WAY_WORDS, uses_no_model
+
+                row["same_way"] = SAME_WAY_WORDS if uses_no_model(
+                    json.loads(w.steps_json or "[]"), fills.get(w.name, [])) else ""
+            except (TypeError, ValueError):
+                row["same_way"] = ""
             out.append(row)
         return {"workflows": out}
 
@@ -539,6 +578,68 @@ def register(app: FastAPI, d) -> None:
         if WorkflowStore(d.platform.engine).get(name) is None:
             raise HTTPException(status_code=404, detail="no such workflow")
         return {"name": name, "references": _workflow_references(d, name)}
+
+    #: Release 11 (final check): a version the same as the workflow now.
+    SAME_AS_NOW = "That version is the same as the workflow now, so nothing changed."
+
+    @app.get("/workflows/{name}/versions")
+    def workflow_versions(name: str) -> dict[str, Any]:
+        """The intelligence plan, release 11: the earlier versions of a saved
+        workflow, newest first (each kept when a save changed it). 404 when
+        the workflow does not exist."""
+        from ...workflows.store import WorkflowStore
+
+        got = WorkflowStore(d.platform.engine).versions(name)
+        if got is None:
+            raise HTTPException(status_code=404, detail="no such workflow")
+        from ...workflows.store import step_names, version_words
+
+        out = []
+        for v in got:
+            try:
+                steps = json.loads(v.steps_json or "[]")
+            except (TypeError, ValueError):
+                steps = []
+            out.append({
+                "id": v.id, "replaced_at": v.replaced_at, "description": v.description,
+                "folder": v.folder, "steps": len(steps) if isinstance(steps, list) else 0,
+                # Release 11: what it held, in plain words, for the page.
+                "names": step_names(v.steps_json), "words": version_words(v.steps_json),
+            })
+        return {"name": name, "versions": out}
+
+    @app.post("/workflows/{name}/versions/{version_id}/restore")
+    def restore_workflow_version(name: str, version_id: str) -> dict[str, Any]:
+        """Release 11: put an earlier version back. Its steps pass the ONE
+        save check every door applies (``workflows/checks.step_problem``,
+        422 in its words); what it replaces is kept as a version in turn.
+        404 for a workflow or a version that is not there."""
+        from ...workflows.store import WorkflowStore
+
+        store = WorkflowStore(d.platform.engine)
+        v = store.version(name, version_id)
+        if v is None:
+            raise HTTPException(status_code=404, detail="no such version of that workflow")
+        try:
+            steps = json.loads(v.steps_json or "[]")
+        except (TypeError, ValueError):
+            steps = None
+        if not isinstance(steps, list):
+            raise HTTPException(status_code=422, detail="That version's steps could not be read.")
+        _validate_step_shapes(steps)
+        if store.is_current(name, version_id):
+            # Final check: nothing would change and no version would be kept,
+            # so it is said instead of "kept as an earlier version".
+            cur = store.get(name)
+            out = cur.model_dump() if cur is not None else {"name": name}
+            out.update(unchanged=True, note=SAME_AS_NOW)
+            return out
+        rec = store.restore(name, version_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="no such version of that workflow")
+        out = rec.model_dump()
+        out["project_id"] = store.get_project_id(rec.name)
+        return out
 
     @app.delete("/workflows/{name}")
     def delete_workflow(name: str) -> dict[str, Any]:

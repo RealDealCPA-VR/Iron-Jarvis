@@ -220,6 +220,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   workflow_run: { did: "Started a workflow", noun: "workflow start" },
   workflow_schedule: { did: "Scheduled a workflow", noun: "workflow schedule" },
   workflow_update: { did: "Changed a workflow", noun: "workflow change" },
+  workflow_put_back: { did: "Put an earlier version of a workflow back", noun: "workflow put back" },
+  workflow_versions: { did: "Listed a workflow's earlier versions", noun: "workflow versions listing" },
   app_connect: { did: "Connected an app", noun: "app connection" },
   // v1.435.0 (chat-first plan Wave 3 group H; twin: agents/mission.py).
   app_switch: { did: "Switched an app on or off", noun: "app switch", nouns: "app switches" },

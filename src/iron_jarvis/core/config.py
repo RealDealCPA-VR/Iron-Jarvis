@@ -415,6 +415,9 @@ def default_permissions() -> dict[str, str]:
         "schedule_update": "ask",
         "schedule_delete": "ask",
         "workflow_update": "ask",
+        # The intelligence plan, release 11: a workflow's earlier versions.
+        "workflow_versions": "allow",
+        "workflow_put_back": "ask",
         "workflow_delete": "ask",
         "workflow_schedule": "ask",
         "channel_toggle": "ask",

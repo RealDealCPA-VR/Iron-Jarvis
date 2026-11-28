@@ -94,6 +94,8 @@ OWN_PLACE = frozenset({
     "config_secret", "calculate", "rename_file", "changes_list", "change_undo",
     "preference_list", "skill_create", "skill_update", "skill_load", "skill_search",
     "goal_list", "workflow_list", "schedule_list",
+    # Release 11: armed by the record words ("what did it look like before?").
+    "workflow_versions",
     # Leap 05-b: armed by the record words ("what runs on its own here?", a
     # task that fails said as a standing request).
     "start_list",
@@ -590,6 +592,8 @@ READER_FOR = {
     "goal_update": "goal_list",
     "goal_delete": "goal_list",
     "workflow_update": "workflow_list",
+    # Release 11: putting an earlier version back brings the list of them.
+    "workflow_put_back": "workflow_versions",
     "workflow_delete": "workflow_list",
     "workflow_run": "workflow_list",
     "preference_edit": "preference_list",

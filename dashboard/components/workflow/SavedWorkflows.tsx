@@ -27,6 +27,7 @@ import { IconButton } from "@/components/IconButton";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { CalmSection, WF_DANGER_SM, WF_GHOST_SM } from "./calm";
 import { HeldOks } from "./HeldOks";
+import { EarlierVersions } from "./EarlierVersions";
 
 /** One row of GET /workflows (project_id is omitted by the list route). */
 export interface SavedWorkflowDef {
@@ -39,6 +40,11 @@ export interface SavedWorkflowDef {
   standing_grants?: unknown;
   /** Leap 06-b: when Keep it was pressed on a rehearsal of it (null = never). */
   rehearsed_at?: string | null;
+  /** Release 11: "It runs the same way each time and uses no model.", worked
+   *  out by the daemon from the steps as they are now ("" when not true). */
+  same_way?: string;
+  /** Release 11: how many earlier versions it keeps (0 on an older daemon). */
+  versions?: number;
 }
 
 /** "Rehearsed 27 Nov" for a row whose rehearsal was kept, else "". */
@@ -278,6 +284,9 @@ export function SavedWorkflows() {
                     <div className="truncate text-[11px] text-zinc-500">
                       {n} step{n === 1 ? "" : "s"}
                       {d.description ? ` · ${d.description}` : ""}
+                      {typeof d.same_way === "string" && d.same_way ? (
+                        <span data-testid={`workflow-same-way-${d.name}`}>{` · ${d.same_way}`}</span>
+                      ) : null}
                       {rehearsedWords(d.rehearsed_at) ? (
                         <span data-testid={`workflow-rehearsed-${d.name}`}>
                           {` · ${rehearsedWords(d.rehearsed_at)}`}
@@ -291,6 +300,15 @@ export function SavedWorkflows() {
                       place="workflow"
                       name={d.name}
                       onRemoved={reload}
+                    />
+                    {/* Release 11: its earlier versions, each with Put back. */}
+                    <EarlierVersions
+                      name={d.name}
+                      count={typeof d.versions === "number" ? d.versions : 0}
+                      onPutBack={() => {
+                        reload();
+                        announceWorkflowsChanged({ saved: d.name });
+                      }}
                     />
                   </div>
                   <button

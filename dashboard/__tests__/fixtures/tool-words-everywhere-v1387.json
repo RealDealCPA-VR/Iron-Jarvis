@@ -260,9 +260,11 @@
     "workflow_create",
     "workflow_delete",
     "workflow_list",
+    "workflow_put_back",
     "workflow_run",
     "workflow_schedule",
     "workflow_update",
+    "workflow_versions",
     "worklist_add",
     "worklist_done",
     "worklist_next",
@@ -530,9 +532,11 @@
     "workflow_create": "save a workflow",
     "workflow_delete": "remove a saved workflow",
     "workflow_list": "list your workflows",
+    "workflow_put_back": "put an earlier version of a workflow back",
     "workflow_run": "start a workflow",
     "workflow_schedule": "put a saved workflow on a schedule",
     "workflow_update": "change a saved workflow",
+    "workflow_versions": "list a workflow's earlier versions",
     "worklist_add": "list the items to work through",
     "worklist_done": "finish an item on its list",
     "worklist_next": "pick the next item to work on",
@@ -1365,6 +1369,10 @@
       "Listed your workflows",
       "Listing your workflows"
     ],
+    "workflow_put_back": [
+      "Put an earlier version of a workflow back",
+      "Putting an earlier version of a workflow back"
+    ],
     "workflow_run": [
       "Started a workflow",
       "Starting a workflow"
@@ -1376,6 +1384,10 @@
     "workflow_update": [
       "Changed a workflow",
       "Changing a workflow"
+    ],
+    "workflow_versions": [
+      "Listed a workflow's earlier versions",
+      "Listing a workflow's earlier versions"
     ],
     "worklist_add": [
       "Listed the items to work through",
@@ -1654,9 +1666,11 @@
     "workflow_create": "",
     "workflow_delete": "",
     "workflow_list": "",
+    "workflow_put_back": "",
     "workflow_run": "",
     "workflow_schedule": "",
     "workflow_update": "",
+    "workflow_versions": "",
     "worklist_add": "",
     "worklist_done": "",
     "worklist_next": "",

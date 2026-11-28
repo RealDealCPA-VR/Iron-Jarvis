@@ -42,7 +42,9 @@ FAMILIES: dict[str, frozenset[str]] = {
     "settings": frozenset({"config_set", "config_change", "config_change_protected", "config_secret"}),
     "schedule": frozenset({"schedule_create", "schedule_update", "schedule_delete", "workflow_schedule"}),
     "workflow": frozenset(
-        {"workflow_create", "workflow_update", "workflow_delete", "workflow_schedule", "workflow_run"}
+        {"workflow_create", "workflow_update", "workflow_delete", "workflow_schedule", "workflow_run",
+         # The intelligence plan, release 11: its earlier versions.
+         "workflow_versions", "workflow_put_back"}
     ),
     # v1.435.0 (Wave 3 group H, moved on purpose): a destination's removal
     # and alerts, an app's switch / disconnect / import.
@@ -191,6 +193,9 @@ RECORD_ROWS: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("stop the morning digest from running", (), (SC,)),
     ("rename my nightly-brief workflow to evening-brief", ("workflow_update",), (WF, SC)),
     ("delete the triage workflow", ("workflow_delete",), (WF,)),
+    # The intelligence plan, release 11: a workflow as it was before.
+    ("put my Monday summary workflow back the way it was", ("workflow_versions", "workflow_put_back"), (WF,)),
+    ("what did the triage workflow look like before?", ("workflow_versions",), (WF,)),
     ("run the triage workflow now", ("workflow_run",), (WF,)),
     ("set up Telegram so I get alerts on my phone", ("channel_connect",), (CH, S)),
     ("stop sending me notifications on Slack", ("channel_toggle",), (CH, S, AP)),

@@ -149,7 +149,8 @@ _UNDO_TOOLS = frozenset({"config_undo", "change_undo"})
 #: The successful tools that answer a claim about each kind of record.
 _RECORD_TOOLS: dict[str, frozenset[str]] = {
     "schedule": frozenset({"schedule_create", "schedule_update", "schedule_delete", "workflow_schedule"}),
-    "workflow": frozenset({"workflow_create", "workflow_update", "workflow_delete", "workflow_schedule"}),
+    "workflow": frozenset({"workflow_create", "workflow_update", "workflow_put_back", "workflow_delete",
+                           "workflow_schedule"}),
     "destination": frozenset({"channel_connect", "channel_toggle", "channel_remove", "channel_alerts"}),
     "webhook": frozenset({"webhook_add", "webhook_update", "webhook_delete"}),
     "watcher": frozenset({"sentinel_add", "sentinel_update", "sentinel_delete"}),

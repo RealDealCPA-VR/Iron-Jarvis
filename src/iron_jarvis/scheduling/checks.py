@@ -28,6 +28,27 @@ class ScheduleRefused(Exception):
         self.detail = str(detail)
 
 
+def _workflow_steps(platform: Any, payload: dict) -> Any:
+    """The steps of the saved workflow a workflow schedule names (or its
+    inline steps), so its inputs are checked against what reads them
+    (release 11). None when it names none or it cannot be read. BLOCKING."""
+    steps = payload.get("steps")
+    if isinstance(steps, list):
+        return steps
+    ref = payload.get("workflow") or payload.get("name")
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    try:
+        import json
+
+        from ..workflows.store import WorkflowStore
+
+        rec = WorkflowStore(platform.engine).get(ref.strip())
+        return json.loads(rec.steps_json or "[]") if rec is not None else None
+    except Exception:  # noqa: BLE001 - unreadable: the other rules still apply
+        return None
+
+
 def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_user: bool = True) -> None:
     """The add-time rules, shared by POST and PATCH (v1.299.0) so an edit
     can never land a payload the add would have refused. Fail NOW, not at
@@ -97,6 +118,17 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
             why = _choice.agent_conflict(platform, raw_account, _rec, who="schedule")
         if why:
             raise ScheduleRefused(status_code=409, detail=why)
+    # The intelligence plan, release 11: a workflow schedule's inputs, each
+    # a plain value or a rule code fills at the fire (the newest file of a
+    # kind in the workflow's folder). Refused NOW in words, never at 3am.
+    if "inputs" in payload:
+        from .fixed_steps import check_inputs
+
+        problem = check_inputs(payload.get("inputs"), _workflow_steps(platform, payload)) if kind == "workflow" else (
+            "inputs apply to workflow schedules only"
+        )
+        if problem:
+            raise ScheduleRefused(status_code=422, detail=problem)
     wanted = payload.get("notify_channels")
     if wanted:
         known = set(platform.notifier.channels())

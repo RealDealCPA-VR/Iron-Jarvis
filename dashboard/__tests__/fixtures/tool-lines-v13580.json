@@ -920,6 +920,10 @@
       "ok": "listed your workflows",
       "failed": "tried a workflow listing and it failed"
     },
+    "workflow_put_back": {
+      "ok": "put an earlier version of a workflow back",
+      "failed": "tried a workflow put back and it failed"
+    },
     "workflow_run": {
       "ok": "started a workflow",
       "failed": "tried a workflow start and it failed"
@@ -931,6 +935,10 @@
     "workflow_update": {
       "ok": "changed a workflow",
       "failed": "tried a workflow change and it failed"
+    },
+    "workflow_versions": {
+      "ok": "listed a workflow's earlier versions",
+      "failed": "tried a workflow versions listing and it failed"
     },
     "worklist_next": {
       "ok": "picked the next item to work on",

@@ -23,6 +23,9 @@ const api = vi.hoisted(() => {
   return {
     calls: [] as string[],
     dels: [] as string[],
+    posts: [] as string[],
+    postFail: {} as Record<string, unknown>,
+    postReply: {} as Record<string, unknown>,
     responses: {} as Record<string, unknown>,
     delResponses: {} as Record<string, unknown>,
     FakeApiError,
@@ -42,7 +45,11 @@ vi.mock("@/lib/api", () => ({
     if (r instanceof api.FakeApiError) return Promise.reject(r);
     return Promise.resolve(r);
   },
-  post: () => Promise.resolve({}),
+  post: (path: string) => {
+    api.posts.push(path);
+    const f = api.postFail[path];
+    return f ? Promise.reject(f) : Promise.resolve(api.postReply[path] ?? {});
+  },
   put: () => Promise.resolve({}),
   del: (path: string) => {
     api.dels.push(path);
@@ -80,6 +87,9 @@ afterEach(() => {
   cleanup();
   api.calls = [];
   api.dels = [];
+  api.posts = [];
+  api.postFail = {};
+  api.postReply = {};
   api.responses = {};
   api.delResponses = {};
 });
@@ -201,5 +211,93 @@ describe("SavedWorkflows", () => {
       await screen.findByText("Saved workflows couldn't load. Iron Jarvis isn't responding."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Nothing saved yet/)).not.toBeInTheDocument();
+  });
+});
+
+describe("release 11: the claim is the daemon's, worked out now", () => {
+  it("shows 'uses no model' only when the row says it", async () => {
+    api.responses["/workflows"] = {
+      workflows: [
+        { id: "wf_1", name: "weekly-bank", description: "Saved from a job you did the same way each time.",
+          steps_json: "[]", same_way: "It runs the same way each time and uses no model." },
+        { id: "wf_2", name: "with-agent", steps_json: "[]", same_way: "" },
+      ],
+    };
+    render(<SavedWorkflows />);
+    expect((await screen.findByTestId("workflow-same-way-weekly-bank")).textContent).toBe(
+      " · It runs the same way each time and uses no model.",
+    );
+    expect(screen.queryByTestId("workflow-same-way-with-agent")).toBeNull();
+  });
+});
+
+describe("release 11: earlier versions, put back from the page", () => {
+  const VERSIONS = {
+    name: "weekly-bank",
+    versions: [{ id: "wfver_1", replaced_at: "2026-11-27T13:05:00", words: "1 step: Read", steps: 1 }],
+  };
+
+  it("shows Earlier versions only where there are some, lists them in words, and puts one back", async () => {
+    api.responses["/workflows"] = {
+      workflows: [
+        { id: "wf_1", name: "weekly-bank", steps_json: "[]", versions: 1 },
+        { id: "wf_2", name: "no-history", steps_json: "[]", versions: 0 },
+      ],
+    };
+    api.responses["/workflows/weekly-bank/versions"] = VERSIONS;
+    render(<SavedWorkflows />);
+    const toggle = await screen.findByTestId("workflow-versions-toggle-weekly-bank");
+    expect(toggle.textContent).toContain("Earlier versions · 1");
+    expect(screen.queryByTestId("workflow-versions-toggle-no-history")).toBeNull();
+    fireEvent.click(toggle);
+    const row = await screen.findByTestId("workflow-version-wfver_1");
+    expect(row.textContent).toContain("1 step: Read");
+    expect(row.textContent).toContain("2026");
+    fireEvent.click(screen.getByTestId("workflow-version-put-back-wfver_1"));
+    await waitFor(() =>
+      expect(api.posts).toContain("/workflows/weekly-bank/versions/wfver_1/restore"),
+    );
+    const said = await screen.findByTestId("workflow-version-said-weekly-bank");
+    expect(said.textContent).toMatch(
+      /^Put back the version from .+\. What it replaced is kept as an earlier version, so you can put that back too\.$/,
+    );
+  });
+
+  it("says the daemon's refusal in its own words, and nothing else", async () => {
+    api.responses["/workflows"] = {
+      workflows: [{ id: "wf_1", name: "weekly-bank", steps_json: "[]", versions: 1 }],
+    };
+    api.responses["/workflows/weekly-bank/versions"] = VERSIONS;
+    api.postFail["/workflows/weekly-bank/versions/wfver_1/restore"] = new api.FakeApiError(
+      "steps[0] (Odd): unknown step kind 'tools'",
+      422,
+    );
+    render(<SavedWorkflows />);
+    fireEvent.click(await screen.findByTestId("workflow-versions-toggle-weekly-bank"));
+    fireEvent.click(await screen.findByTestId("workflow-version-put-back-wfver_1"));
+    const refused = await screen.findByTestId("workflow-version-refused-weekly-bank");
+    expect(refused.textContent).toBe("steps[0] (Odd): unknown step kind 'tools'");
+    expect(screen.queryByTestId("workflow-version-said-weekly-bank")).toBeNull();
+  });
+});
+
+describe("release 11 final check: a version the same as now", () => {
+  it("says nothing changed, never 'kept as an earlier version'", async () => {
+    api.responses["/workflows"] = {
+      workflows: [{ id: "wf_1", name: "weekly-bank", steps_json: "[]", versions: 1 }],
+    };
+    api.responses["/workflows/weekly-bank/versions"] = {
+      name: "weekly-bank",
+      versions: [{ id: "wfver_1", replaced_at: "2026-11-27T13:05:00", words: "1 step: Read", steps: 1 }],
+    };
+    api.postReply["/workflows/weekly-bank/versions/wfver_1/restore"] = {
+      unchanged: true,
+      note: "That version is the same as the workflow now, so nothing changed.",
+    };
+    render(<SavedWorkflows />);
+    fireEvent.click(await screen.findByTestId("workflow-versions-toggle-weekly-bank"));
+    fireEvent.click(await screen.findByTestId("workflow-version-put-back-wfver_1"));
+    const said = await screen.findByTestId("workflow-version-said-weekly-bank");
+    expect(said.textContent).toBe("That version is the same as the workflow now, so nothing changed.");
   });
 });

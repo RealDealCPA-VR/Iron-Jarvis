@@ -104,6 +104,18 @@
       "desktop": "change a saved workflow"
     },
     {
+      "tool": "workflow_put_back",
+      "kind": "table",
+      "card": "put an earlier version of a workflow back",
+      "desktop": "put an earlier version of a workflow back"
+    },
+    {
+      "tool": "workflow_versions",
+      "kind": "table",
+      "card": "list a workflow's earlier versions",
+      "desktop": "list a workflow's earlier versions"
+    },
+    {
       "tool": "workflow_delete",
       "kind": "table",
       "card": "remove a saved workflow",

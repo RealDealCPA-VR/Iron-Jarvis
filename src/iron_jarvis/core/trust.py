@@ -55,6 +55,7 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         "schedule_update",
         "schedule_delete",
         "workflow_update",
+        "workflow_put_back",
         "workflow_delete",
         "workflow_schedule",
         "channel_toggle",

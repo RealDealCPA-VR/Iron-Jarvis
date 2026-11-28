@@ -397,6 +397,14 @@ class WorkflowRunTool(Tool):
                 str(k): (v if isinstance(v, str) else _json.dumps(v))
                 for k, v in raw.items()
             }
+        if inputs:
+            # The intelligence plan, release 11: a workflow saved from fixed
+            # steps reads plain text only (the run route's own check).
+            from ..scheduling.fixed_steps import run_problem
+
+            problem = await asyncio.to_thread(run_problem, self.platform, wf, inputs)
+            if problem:
+                return ToolResult(ok=False, error=problem)
         # Pass `inputs` ONLY when the caller provided some: with the kwarg
         # absent this is byte-identical to the pre-v1.170.0 engine calls, so
         # input-less runs cannot regress (contract 5 owns the seeding).

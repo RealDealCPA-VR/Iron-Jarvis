@@ -347,6 +347,8 @@ ASK_WORDS: dict[str, str] = {
     "schedule_update": "change a schedule",
     "schedule_delete": "remove a schedule",
     "workflow_update": "change a saved workflow",
+    "workflow_put_back": "put an earlier version of a workflow back",
+    "workflow_versions": "list a workflow's earlier versions",
     "workflow_delete": "remove a saved workflow",
     "workflow_schedule": "put a saved workflow on a schedule",
     "channel_toggle": "turn a channel's two-way messages on or off",
@@ -639,6 +641,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "workflow_run": ("started a workflow", "workflow start"),
     "workflow_schedule": ("scheduled a workflow", "workflow schedule"),
     "workflow_update": ("changed a workflow", "workflow change"),
+    "workflow_put_back": ("put an earlier version of a workflow back", "workflow put back"),
+    "workflow_versions": ("listed a workflow's earlier versions", "workflow versions listing"),
     "app_connect": ("connected an app", "app connection"),
     # v1.435.0 (Wave 3 group H): twin lib/runWords.ts AGENT_TOOLS.
     "app_switch": ("switched an app on or off", "app switch"),
@@ -934,6 +938,8 @@ _PRESENT: dict[str, str] = {
     "suggested": "suggest", "updated": "update", "used": "use",
     # v1.506.0: "answered a suggestion", "backed up Iron Jarvis".
     "answered": "answer", "backed": "back",
+    # The intelligence plan, release 11: "put an earlier version … back".
+    "put": "put",
     # v1.359.0 integrate: the verbs of the built-ins worded above.
     "acted": "act",
     "captured": "capture",
@@ -1065,6 +1071,8 @@ _ING: dict[str, str] = {
     "read": "reading", "saved": "saving", "searched": "searching", "started": "starting",
     "suggested": "suggesting", "updated": "updating", "used": "using",
     "answered": "answering", "backed": "backing",
+    # The intelligence plan, release 11.
+    "put": "putting",
     "acted": "acting", "captured": "capturing", "connected": "connecting",
     "created": "creating", "dropped": "dropping", "published": "publishing",
     "queued": "queuing", "removed": "removing", "restarted": "restarting",
