@@ -96,6 +96,13 @@ TALK_HEADER = (
 )
 
 
+STEPPED_HEADER = (
+    "This worker's steps kept failing, so your model stepped in while it worked. Check the "
+    "report against what you told it."
+)
+TOLD_HEADER = "This worker left these notes for the team (the other workers have read them):"
+
+
 def _clip(text: Any, limit: int) -> str:
     """Bounded text that SAYS it was cut."""
     flat = str(text or "").strip()
@@ -150,12 +157,26 @@ def with_talk(result: Any, call: Any) -> Any:
     is not a result with words. Never raises."""
     try:
         talk = [t for t in (getattr(call, "talk", None) or []) if isinstance(t, dict)]
-        if not talk or result is None:
+        # v1.606.0 (release 2, ``harness/team_talk``): what the lead's model
+        # said when it stepped in, and the notes the worker left for the team.
+        stepped = [s for s in (getattr(call, "stepped", None) or []) if isinstance(s, dict)]
+        told = [str(t) for t in (getattr(call, "told", None) or []) if str(t).strip()]
+        if result is None or not (talk or stepped or told):
             return result
-        lines = [TALK_HEADER]
-        for n, item in enumerate(talk, 1):
-            lines.append(f"{n}. Asked: {_clip(item.get('question'), TALK_QUESTION_CHARS)}")
-            lines.append(f"   You answered: {_clip(item.get('answer'), TALK_ANSWER_CHARS)}")
+        lines: list[str] = []
+        if talk:
+            lines.append(TALK_HEADER)
+            for n, item in enumerate(talk, 1):
+                lines.append(f"{n}. Asked: {_clip(item.get('question'), TALK_QUESTION_CHARS)}")
+                lines.append(f"   You answered: {_clip(item.get('answer'), TALK_ANSWER_CHARS)}")
+        if stepped:
+            lines.append(STEPPED_HEADER)
+            for item in stepped:
+                lines.append(f"- After {item.get('after')} failed steps in a row you said: "
+                             f"{_clip(item.get('said'), TALK_ANSWER_CHARS)}")
+        if told:
+            lines.append(TOLD_HEADER)
+            lines.extend(f"- {_clip(t, TALK_QUESTION_CHARS)}" for t in told)
         note = "\n".join(lines)
         if getattr(result, "ok", False):
             result.output = (str(result.output or "").rstrip() + "\n\n" + note).strip()
@@ -218,59 +239,18 @@ class AskLeadTool(Tool):
         lead_label = str(getattr(team_turn, "lead_label", "") or "") or model or provider
         worker_label = _worker_label(team_turn, worker)
 
-        system, history, said = "", [], ""
-        view = getattr(lead, "lead_view", None)
-        if callable(view):
-            try:
-                system, messages = view()
-                history, said = before_the_handoff(messages)
-            except Exception:  # noqa: BLE001 - no view: the person's words and the piece
-                log.debug("ask_lead: the lead's reply could not be read", exc_info=True)
-                system, history, said = "", [], ""
-        system = (str(system or "").rstrip() + "\n\n" + LEAD_ANSWER_RULES).strip()
-        from ..providers.adapters.base import LLMMessage
-
-        ask = LLMMessage(role="user", content=question_message(
-            worker=worker_label,
-            piece=str(getattr(call, "piece", "") or getattr(call, "task", "") or ""), said=said,
-            earlier=list(call.talk), question=question, context=context,
-            request=str(getattr(lead, "request", "") or ""), have_reply=bool(history),
-        ))
-        messages, system = self._fit(history, ask, system, provider, model)
-
-        from ..iron_proxy.pin import reset_pin, set_pin
-        from ..providers import egress as _egress
-        from ..providers.hold import reset_hold, set_hold
-
-        # The LEAD's account, hold and Local only, armed explicitly: this
-        # code runs inside the WORKER's run, whose own are another model's.
         call.asked = int(getattr(call, "asked", 0) or 0) + 1
-        pin_token = set_pin(getattr(lead, "pin", None))
-        hold_token = set_hold(provider, model)
-        route = None
-        try:
-            with _egress.local_only_scope(bool(getattr(lead, "local_only", False))):
-                async with asyncio.timeout(ANSWER_TIMEOUT_S):
-                    route = await self.platform.router.complete(
-                        provider=provider, model=model or None, system=system,
-                        messages=messages, tools=[], session_id=None, pin=True,
-                    )
-        except TimeoutError:
-            return ToolResult(ok=False, error=NO_ANSWER, data={"state": "timed_out"})
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the lead model's failure, in words, by name
-            return ToolResult(ok=False, error=_failure_words(exc, provider, lead_label))
-        finally:
-            reset_hold(hold_token)
-            reset_pin(pin_token)
-        thread = _helpers.build_thread_of(str(getattr(lead, "session_id", "") or ""))
-        if thread:
-            # (A database write: off the event loop.)
-            await asyncio.to_thread(_bill, self.platform, route, thread)
-        answer = _clip(getattr(getattr(route, "response", None), "text", ""), MAX_ANSWER_CHARS)
-        if not answer:
-            return ToolResult(ok=False, error=EMPTY_ANSWER)
+        answer, error = await lead_reply(
+            self.platform, call, rules=LEAD_ANSWER_RULES,
+            compose=lambda said, have_reply: question_message(
+                worker=worker_label,
+                piece=str(getattr(call, "piece", "") or getattr(call, "task", "") or ""), said=said,
+                earlier=list(call.talk), question=question, context=context,
+                request=str(getattr(lead, "request", "") or ""), have_reply=have_reply,
+            ),
+        )
+        if error:
+            return ToolResult(ok=False, error=error)
         call.talk.append({"question": question, "answer": answer})
         left = MAX_QUESTIONS - call.asked
         tail = (
@@ -284,30 +264,98 @@ class AskLeadTool(Tool):
                   "answer": answer, "asked": call.asked, "limit": MAX_QUESTIONS},
         )
 
-    def _fit(self, history: list, ask: Any, system: str, provider: str,
-             model: str) -> tuple[list, str]:
-        """The lead's reply so far plus the question, fitted by the agent
-        transcript planner (budgeted, never sliced; a tool pair is never
-        split). What had to go is recapped in the system prompt."""
-        from ..context.agent_window import plan_agent_transcript
 
-        window = ASK_WINDOW
+def _fit(platform: Any, history: list, ask: Any, system: str, provider: str,
+         model: str) -> tuple[list, str]:
+    """The lead's reply so far plus the question, fitted by the agent
+    transcript planner (budgeted, never sliced; a tool pair is never split).
+    What had to go is recapped in the system prompt."""
+    from ..context.agent_window import plan_agent_transcript
+
+    window = ASK_WINDOW
+    try:
+        known = platform.providers.measured_context_window(provider, model)
+        if known:
+            window = min(window, int(known))
+    except Exception:  # noqa: BLE001 - unknown window: the cap
+        pass
+    if not history:
+        return [ask], system
+    plan = plan_agent_transcript([*history, ask], window=window, system_text=system)
+    messages = list(plan.messages or [])
+    if not messages or messages[-1] is not ask or plan.clipped_task:
+        # The question must be sent whole: without the history.
+        return [ask], system
+    if plan.recap:
+        system = f"{system}\n\n{plan.recap}"
+    return messages, system
+
+
+async def lead_reply(platform: Any, call: Any, *, rules: str, compose: Any) -> tuple[str, str]:
+    """ONE answer from the team lead's own model to the worker of ``call``:
+    ``(text, "")``, or ``("", why)`` in plain words. ``rules`` close the
+    lead's system prompt; ``compose(said, have_reply)`` writes the one user
+    message (``said``: the words of the round that handed the pieces out;
+    ``have_reply``: the lead's reply so far is sent with it).
+
+    The LEAD's account, hold and Local only are armed explicitly: this runs
+    inside the WORKER's run, whose own are another model's. No tools; a lead
+    that cannot answer is said BY NAME and nothing else answers. Billed to
+    the coding session. Shared by a worker's question (:class:`AskLeadTool`)
+    and the lead's own step-in (``harness/team_talk``)."""
+    from . import helpers as _helpers
+
+    lead = getattr(call, "parent", None)
+    team_turn = getattr(lead, "team", None)
+    provider = str(getattr(lead, "provider", "") or "")
+    model = str(getattr(lead, "model", "") or "")
+    if not provider or provider.strip().lower() == "mock":
+        return "", DEMO_LEAD
+    lead_label = str(getattr(team_turn, "lead_label", "") or "") or model or provider
+    system, history, said = "", [], ""
+    view = getattr(lead, "lead_view", None)
+    if callable(view):
         try:
-            known = self.platform.providers.measured_context_window(provider, model)
-            if known:
-                window = min(window, int(known))
-        except Exception:  # noqa: BLE001 - unknown window: the cap
-            pass
-        if not history:
-            return [ask], system
-        plan = plan_agent_transcript([*history, ask], window=window, system_text=system)
-        messages = list(plan.messages or [])
-        if not messages or messages[-1] is not ask or plan.clipped_task:
-            # The question must be sent whole: without the history.
-            return [ask], system
-        if plan.recap:
-            system = f"{system}\n\n{plan.recap}"
-        return messages, system
+            system, messages = view()
+            history, said = before_the_handoff(messages)
+        except Exception:  # noqa: BLE001 - no view: the person's words and the piece
+            log.debug("ask_lead: the lead's reply could not be read", exc_info=True)
+            system, history, said = "", [], ""
+    system = (str(system or "").rstrip() + "\n\n" + rules).strip()
+    from ..providers.adapters.base import LLMMessage
+
+    ask = LLMMessage(role="user", content=compose(said, bool(history)))
+    messages, system = _fit(platform, history, ask, system, provider, model)
+
+    from ..iron_proxy.pin import reset_pin, set_pin
+    from ..providers import egress as _egress
+    from ..providers.hold import reset_hold, set_hold
+
+    pin_token = set_pin(getattr(lead, "pin", None))
+    hold_token = set_hold(provider, model)
+    route = None
+    try:
+        with _egress.local_only_scope(bool(getattr(lead, "local_only", False))):
+            async with asyncio.timeout(ANSWER_TIMEOUT_S):
+                route = await platform.router.complete(
+                    provider=provider, model=model or None, system=system,
+                    messages=messages, tools=[], session_id=None, pin=True,
+                )
+    except TimeoutError:
+        return "", NO_ANSWER
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the lead model's failure, in words, by name
+        return "", _failure_words(exc, provider, lead_label)
+    finally:
+        reset_hold(hold_token)
+        reset_pin(pin_token)
+    thread = _helpers.build_thread_of(str(getattr(lead, "session_id", "") or ""))
+    if thread:
+        # (A database write: off the event loop.)
+        await asyncio.to_thread(_bill, platform, route, thread)
+    answer = _clip(getattr(getattr(route, "response", None), "text", ""), MAX_ANSWER_CHARS)
+    return (answer, "") if answer else ("", EMPTY_ANSWER)
 
 
 def _worker_name(team: Any, call: Any) -> str:

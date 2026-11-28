@@ -236,6 +236,10 @@ LETS_RUN: dict[str, str] = {
         "one question to the team lead's own model, answered in words with no tools; armed only "
         "for a worker on a coding session's team (tests/test_ask_lead_v1604.py); changes nothing"
     ),
+    "tell_team": (
+        "a worker's short note for the rest of its coding session's team, kept in memory for "
+        "the reply; calls no model and changes nothing (tests/test_team_talk_v1606.py)"
+    ),
     "ask_user": "asks in a coding session and waits (refused anywhere else: no one to ask); changes nothing",
     "brain_read": _APP_READS,
     "brain_search": _APP_READS,

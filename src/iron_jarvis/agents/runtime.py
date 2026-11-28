@@ -5574,6 +5574,16 @@ class AgentRuntime:
                 # next model call.
                 messages.append(LLMMessage(role="user", content=_cut_pending))
                 _cut_pending = ""
+            # THE TEAM TALKS (v1.606.0, harness/team_talk): a WORKER of a
+            # coding session's team reads its team's notes here, and the team
+            # lead's words when its steps kept failing. After the last step's
+            # tool results, before the next model call; "" for every other
+            # run (one attribute read).
+            from ..harness import team_talk as _team_talk
+
+            _team_note = await _team_talk.due(self.p, session, sink)
+            if _team_note:
+                messages.append(LLMMessage(role="user", content=_team_note))
             # CONTEXT BUDGET (v1.152.0). The transcript grows by an assistant
             # turn plus every tool result on every step, and until now nothing
             # counted the tokens: the only guards were a 16k-char cap per tool
@@ -6409,6 +6419,11 @@ class AgentRuntime:
                 from ..harness.failure_kind import target_of as _target_of
 
                 _target = _target_of(tc.name, tc.arguments)
+                # v1.606.0: a team worker's failed steps in a row are counted
+                # (harness/team_talk; a no-op for every other run).
+                from ..harness import team_talk as _team_talk
+
+                _team_talk.saw_step(session, tc.name, call_ok, content)
                 if call_ok:
                     fail_streaks.pop(signature, None)
                     broken_calls.pop(signature, None)

@@ -996,6 +996,7 @@
     "rename_file",
     "rest_call",
     "shell",
+    "tell_team",
     "view_image",
     "web_extract",
     "web_fetch",

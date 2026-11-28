@@ -467,6 +467,9 @@ WORKER_RULES = (
     "- When the piece is unclear, or you must choose between ways that change what the rest of "
     "the work relies on, ask the team lead with `ask_lead` instead of guessing: one clear "
     "question with the facts you found. Small choices are yours; you have 3 questions a piece.\n"
+    "- When you change or find something the rest of the team relies on (a name you renamed, "
+    "how the tests must be run), leave a short note with `tell_team`. Notes from your team "
+    "reach you between your steps: read them before you go on.\n"
     "- End with a report: the files you changed, the tests you ran with their results, and "
     "anything you left undone."
 )
@@ -595,6 +598,10 @@ class TeamTurn:
     lead_did: list = field(default_factory=list)
     unlocked: bool = False
     _unlock_pending: bool = False
+    #: v1.606.0 (the team talks, release 2): the notes this reply's workers
+    #: left for the team (``harness/team_talk``: ``{"from", "child",
+    #: "text"}``, capped there). In memory, for the reply.
+    notes: list = field(default_factory=list)
 
     # -- the doors ----------------------------------------------------------- #
 

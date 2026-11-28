@@ -264,6 +264,9 @@ def default_permissions() -> dict[str, str]:
         # answered in words by the lead's own model with no tools; armed only
         # for a worker on a coding session's team (harness/ask_lead).
         "ask_lead": "allow",
+        # v1.606.0: a worker's short note for the rest of its team; kept in
+        # memory for the reply, calls no model (harness/team_talk).
+        "tell_team": "allow",
         # Agents authoring their own reusable tools. Listing is read-only; creating
         # or deleting a tool (it runs commands) asks for approval like create_agent.
         # Each created tool runs under "custom:<name>", which defaults to ASK.

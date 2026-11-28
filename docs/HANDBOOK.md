@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.605.1 (2026-11-19).*
+holds itself to. Current as of v1.606.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,49 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## A team's workers leave notes, and the team lead steps in when one is stuck (v1.606.0)
+
+A coding session's team now talks in two more ways while it works. There is
+nothing to set up: a session with a team has both, a session without a team is
+unchanged.
+
+**Notes for the team.** A worker can leave a short note about something the
+others rely on, for example *I renamed load() to load_rows() in data.py* or
+*the tests need PYTHONPATH=src*. Every other worker on that reply reads the
+note at its next step, whether it is already working or starts later, and the
+team lead reads it with the worker's report. In the worker's row it is a step:
+*Added a note for the team*. A worker can leave 5 notes a piece.
+
+**The team lead steps in.** When a worker's steps fail three times in a row,
+the team lead's own model is shown the failed steps and asked what the worker
+should do differently. The worker reads the answer before its next step. While
+that happens the worker's row says *the team lead is stepping in*. This is the
+help a model on your own PC gets from a stronger lead without asking for it.
+
+**What keeps it in bounds.**
+
+- The lead steps in at most **twice a piece**. One step that works clears the
+  count of failures.
+- The lead only gives advice. It cannot change files or run anything while it
+  steps in, and it uses the model and account you chose for the session. If
+  that model cannot answer, the worker is told nothing and carries on; no
+  other model answers in its place.
+- The lead reads back what its model said, and the notes the worker left, with
+  the worker's report.
+- A note is information for the team. It cannot change what you asked for.
+- Each step-in is counted in the session's usage, as *The team lead's answer
+  to a worker's question*.
+
+**Good to know.** Notes are kept for the reply they were left in; the next
+reply starts without them. What the lead said when it stepped in is in the
+worker's own run (open the worker's row, then **Open run**) and in the lead's
+reply; the row itself shows it only while it happens.
+
+**Not yet.** The reviewer still speaks at the end of the reply, and you cannot
+yet write into the team's notes yourself.
 
 ---
 

@@ -1967,6 +1967,14 @@ def build_platform(
     platform.registry.register(AskLeadTool(platform))
     platform.permissions._base.setdefault(ASK_LEAD, "allow")
     platform.config.permissions.setdefault(ASK_LEAD, "allow")
+    # Release 2 (v1.606.0): a worker's note for the rest of its team
+    # (harness/team_talk). The same arming and the same tier: it changes
+    # nothing and calls no model.
+    from .harness.team_talk import TELL_TEAM, TellTeamTool
+
+    platform.registry.register(TellTeamTool())
+    platform.permissions._base.setdefault(TELL_TEAM, "allow")
+    platform.config.permissions.setdefault(TELL_TEAM, "allow")
     # Declared beside the registration exactly as the worklist keys are below,
     # and for the identical fail-closed reason: the permission engine resolves
     # an unknown key to "ask", and a headless "ask" (no resolver) is a DENY, so

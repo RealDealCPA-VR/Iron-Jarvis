@@ -4747,6 +4747,7 @@ const TOOL_WORDS_BUILTIN = {
   start_list: "list what runs on its own",
   suggestion_answer: "answer a suggestion on the Improvements page",
   suggestion_list: "list the waiting suggestions",
+  tell_team: "add a note for the team",
   tool_create: "make a new tool",
   tool_delete: "remove a custom tool",
   tool_list: "list the custom tools",

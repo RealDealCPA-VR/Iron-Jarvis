@@ -559,6 +559,11 @@ def helper_definition(parent: "HelperParent | None", definition: Any, *, custom:
         # never the lead's own set (``worker_tools``), never a solo helper's.
         if ASK_LEAD not in tools:
             tools = [*tools, ASK_LEAD]
+        # v1.606.0 (release 2): and leave a note for the rest of the team.
+        from .team_talk import TELL_TEAM
+
+        if TELL_TEAM not in tools:
+            tools = [*tools, TELL_TEAM]
     return replace(definition, tools=tools, permission_overrides=overrides, system_prompt=prompt)
 
 
@@ -815,6 +820,17 @@ class HelperCall:
     #: (answered or not): what the limit counts, so a lead that keeps
     #: failing is not asked without end.
     asked: int = 0
+    #: v1.606.0 (the team talks, release 2: ``harness/team_talk``). ``told``:
+    #: the notes this worker left for the team on this piece. ``notes_read``:
+    #: how many of the reply's team notes it has read. ``failed_run``: its
+    #: failed steps in a row (cleared by one success). ``stepped``: what the
+    #: team lead said when it stepped in. ``step_in_tries``: how often the
+    #: lead was asked to (answered or not).
+    told: list = field(default_factory=list)
+    notes_read: int = 0
+    failed_run: list = field(default_factory=list)
+    stepped: list = field(default_factory=list)
+    step_in_tries: int = 0
     #: v1.604.0: the piece as it was handed over, whole (``task`` is the
     #: row's short form), bounded by :data:`PIECE_CHARS`.
     piece: str = ""

@@ -239,6 +239,7 @@
     "start_list",
     "suggestion_answer",
     "suggestion_list",
+    "tell_team",
     "tool_create",
     "tool_delete",
     "tool_list",
@@ -511,6 +512,7 @@
     "start_list": "list what runs on its own",
     "suggestion_answer": "answer a suggestion on the Improvements page",
     "suggestion_list": "list the waiting suggestions",
+    "tell_team": "add a note for the team",
     "tool_create": "make a new tool",
     "tool_delete": "remove a custom tool",
     "tool_list": "list the custom tools",
@@ -1297,6 +1299,10 @@
       "Listed the waiting suggestions",
       "Listing the waiting suggestions"
     ],
+    "tell_team": [
+      "Added a note for the team",
+      "Adding a note for the team"
+    ],
     "tool_create": [
       "Made a new tool",
       "Making a new tool"
@@ -1645,6 +1651,7 @@
     "start_list": "",
     "suggestion_answer": "",
     "suggestion_list": "",
+    "tell_team": "",
     "tool_create": "",
     "tool_delete": "",
     "tool_list": "",
