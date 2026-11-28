@@ -1485,7 +1485,11 @@ class RenameFileTool(Tool):
         "required": ["path", "new_path"],
     }
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
+    preflight_state_tests = ()
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
         """Leap 06-b review: in a rehearsal, the refusal :meth:`_targets` would
         give (both names inside the work folder), in its own words."""
         try:

@@ -512,12 +512,32 @@ class ApplyPatchTool(Tool):
                 return args[key]
         return ""
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        """Leap 06-b review: the refusal ``execute`` would give, from the same
-        plan (every file the patch names inside the folder, every hunk
-        applying); nothing is written. BLOCKING."""
+    preflight_state_tests = ("every hunk applies to the file as it is now",)
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b review: the refusal ``execute`` would give: every file
+        the patch names inside the folder (always), every hunk applying to
+        the file as it is (only before this rehearsal held a change: after
+        one, the file is not what the real run would patch). Nothing is
+        written. BLOCKING."""
         try:
-            _plan_patch(ctx.workspace, parse_patch(self._patch_text(args)))
+            hunks = parse_patch(self._patch_text(args))
+            for hunk in hunks:
+                for raw in (hunk.path, hunk.move_to):
+                    if not raw:
+                        continue
+                    try:
+                        safe_path(ctx.workspace, raw)
+                    except PermissionError:
+                        raise PatchError(
+                            f"hunk {hunk.index} ({hunk.header()}): '{raw}' is outside the session's "
+                            "folder — a patch may only change files inside it"
+                        ) from None
+            if after_held:
+                return ""
+            _plan_patch(ctx.workspace, hunks)
         except PatchError as exc:
             return f"apply_patch verification failed — nothing was changed. {exc}"
         except PermissionError as exc:
@@ -1021,7 +1041,11 @@ class NotebookEditTool(Tool):
     def _path_arg(args: dict[str, Any]) -> str:
         return str(args.get("path") or args.get("notebook_path") or "")
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
+    preflight_state_tests = ()
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
         """Leap 06-b review: ``execute``'s own path check (inside the folder)."""
         label = self._path_arg(args)
         if not label:

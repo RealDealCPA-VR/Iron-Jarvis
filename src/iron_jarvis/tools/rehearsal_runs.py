@@ -894,6 +894,12 @@ def report(platform: Any, rehearsal_id: str) -> dict[str, Any]:
             args = {}
         effect = R.effect_of(row.tool, args, platform.registry.get(row.tool) if row.tool else None)
         if (row.would or "run") != "refuse":
+            held_tool = platform.registry.get(row.tool) if row.tool else None
+            if getattr(held_tool, "preflight_state_tests", None):
+                # Leap 06-b final check: its own test of the disk was skipped
+                # after an earlier held change (``held_before``): it read
+                # the disk as the real run would not see it, like a read.
+                order.append(("read", False))
             order.append((row.tool if row.tool in R.AFTER_THE_RUN else effect.kind, True))
         if row.tool in ("workflow_ask", "workflow_held") and stopped_at is None:
             after = args.get("after") if isinstance(args.get("after"), list) else []

@@ -364,9 +364,27 @@ class DownloadManageTool(Tool):
         descriptor["pre_inline"] = _json.dumps(meta)
         return descriptor
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        """Leap 06-b review: the refusal ``execute``'s own plan gives (a file
-        the browser did not download, a place it cannot go). BLOCKING."""
+    preflight_state_tests = (
+        "the browser downloaded the file and it is still there",
+        "the place it goes exists and is free",
+    )
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b review: the refusal ``execute``'s own plan gives. Before
+        a held change, the whole plan (a file the browser did not download, a
+        place it cannot go); after one, only what does not depend on the disk
+        (the action, a network or device path). BLOCKING."""
+        if after_held:
+            action = str(args.get("action") or "").strip().lower()
+            ref = str(args.get("download") or "").strip()
+            to = str(args.get("to") or "").strip().strip('"')
+            if action not in ("rename", "move", "copy"):
+                return "action must be rename, move or copy"
+            if _network_or_device(ref) or (to and _network_or_device(to)):
+                return "Iron Jarvis does not work with files on a network share or device path here"
+            return ""
         plan = self._plan(args, ctx)
         return str(plan.get("error") or "")
 

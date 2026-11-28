@@ -598,7 +598,7 @@ def _session_of(ctx: ToolContext) -> str:
 
 
 
-def _resolve_cwd(ctx: Any, raw_cwd: Any) -> Path:
+def _resolve_cwd(ctx: Any, raw_cwd: Any, *, exists: bool = True) -> Path:
     """The folder a program starts in: the work folder, or ``cwd`` inside
     it. Raises ``ValueError`` in words. BLOCKING (it resolves the path)."""
     if raw_cwd is None or str(raw_cwd).strip() in ("", "."):
@@ -607,7 +607,7 @@ def _resolve_cwd(ctx: Any, raw_cwd: Any) -> Path:
         folder = safe_path(ctx.workspace, str(raw_cwd))
     except PermissionError:
         raise ValueError(f"`cwd` '{raw_cwd}' is outside the session's folder") from None
-    if not folder.is_dir():
+    if exists and not folder.is_dir():
         raise ValueError(f"`cwd` '{raw_cwd}' is not a folder in the workspace")
     return folder
 
@@ -658,10 +658,15 @@ class ProcessStartTool(Tool):
         # v1.516.0: the git guard's file checks run off the event loop.
         return await spend_check_off_loop(tool_check, args.get("command") if isinstance(args, dict) else "")
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        """Leap 06-b review: ``_start``'s own folder check (``cwd``)."""
+    preflight_state_tests = ("the folder `cwd` names exists",)
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b review: ``_start``'s own folder check (``cwd``): inside
+        the folder always; that it exists only before a held change."""
         try:
-            _resolve_cwd(ctx, args.get("cwd") if isinstance(args, dict) else None)
+            _resolve_cwd(ctx, args.get("cwd") if isinstance(args, dict) else None, exists=not after_held)
         except ValueError as exc:
             return str(exc)
         return ""

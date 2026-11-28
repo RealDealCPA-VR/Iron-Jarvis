@@ -484,11 +484,20 @@ class PixioUploadTool(_PixioTool):
         super().__init__(key_resolver, http, artifact_sink)
         self._http_upload = http_upload or _default_http_upload
 
-    def _local_problem(self, p: "Any") -> str:
-        """Why the local file ``p`` cannot be published, or "". BLOCKING."""
+    def _local_problem(self, p: "Any", *, state: bool = True) -> str:
+        """Why the local file ``p`` cannot be published, or "". ``state``:
+        also test that it is there and its size. BLOCKING."""
         from ..core.fs_policy import fs_read_ok
         from ..creative.service import media_kind
 
+        if not state:
+            if media_kind(p.name) is None:
+                return (
+                    f"'{p.suffix}' is not a media file — only image/video/audio "
+                    "may be published to the public CDN"
+                )
+            ok, reason = fs_read_ok(str(p))
+            return "" if ok else f"blocked: {reason}"
         if not p.is_file():
             return f"no such file: {p}"
         if media_kind(p.name) is None:
@@ -503,8 +512,13 @@ class PixioUploadTool(_PixioTool):
             return "file too large to publish (200MB max)"
         return ""
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        """Leap 06-b review: ``_run``'s own checks of a local file."""
+    preflight_state_tests = ("the file is there", "its size")
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b review: ``_run``'s own checks of a local file (that it is
+        there and its size only before a held change)."""
         from pathlib import Path
 
         raw_path = str(args.get("path") or "").strip() if isinstance(args, dict) else ""
@@ -513,7 +527,7 @@ class PixioUploadTool(_PixioTool):
         p = Path(raw_path)
         if not p.is_absolute():
             p = ctx.workspace / raw_path
-        return self._local_problem(p)
+        return self._local_problem(p, state=not after_held)
 
     async def _run(self, key: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         raw_path = str(args.get("path") or "").strip()

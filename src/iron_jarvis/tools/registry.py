@@ -1470,13 +1470,21 @@ class ToolRegistry:
             # make (a write outside the work folder) is asked here, off the
             # loop, so the report never says "would write" what the real run
             # would refuse. A refusal is the real run's, in the tool's words.
+            # Leap 06-b final check: a test of the DISK'S STATE is made only
+            # while this rehearsal has held no change yet (``held_before``,
+            # read from the rehearsal's own ledger: an agent's runs and a
+            # workflow's run alike); WHERE a path points is always tested.
             refusal = ""
             preflight = getattr(tool, "rehearsal_preflight", None)
             if callable(preflight):
                 try:
-                    refusal = str(await asyncio.to_thread(
-                        preflight, run_args if isinstance(run_args, dict) else {}, ctx
-                    ) or "")
+                    def _check() -> str:
+                        after = _rehearsal.held_before(ctx.engine, rehearsing)
+                        return str(preflight(
+                            run_args if isinstance(run_args, dict) else {}, ctx, after_held=after,
+                        ) or "")
+
+                    refusal = await asyncio.to_thread(_check)
                 except Exception:  # noqa: BLE001 — a check that cannot run says nothing
                     refusal = ""
             if refusal:

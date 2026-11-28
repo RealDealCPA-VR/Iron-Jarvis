@@ -224,11 +224,21 @@ class StackApplyTool(Tool):
         self._pending[id(args)] = desc
         return desc
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
+    preflight_state_tests = (
+        "the plan is there, belongs to this folder and is not written yet",
+        "each document's folder (read from the plan)",
+    )
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
         """Leap 06-b review: the refusals ``execute`` and ``S.write_plan``
         would give before writing: a plan that is gone, another folder's,
-        already written, or a document whose folder is outside this one.
-        BLOCKING. Nothing is written."""
+        already written, or a document whose folder is outside this one. All
+        read from the plan on disk, so only before a held change. BLOCKING.
+        Nothing is written."""
+        if after_held:
+            return ""
         try:
             plan = S.load_plan(ctx.config.home, str(args.get("plan_id") or "").strip())
             ws = Path(ctx.workspace).resolve()

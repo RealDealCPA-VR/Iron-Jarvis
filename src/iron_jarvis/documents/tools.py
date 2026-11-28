@@ -1382,27 +1382,32 @@ class BatchDocumentsTool(Tool):
         self._router_resolver = router_resolver
 
     @staticmethod
-    def _folder_problem(folder: Path, args: dict[str, Any]) -> str:
-        """Why ``execute`` would refuse this folder or output, or "". BLOCKING."""
+    def _folder_problem(folder: Path, args: dict[str, Any], *, state: bool = True) -> str:
+        """Why ``execute`` would refuse this folder or output, or "".
+        ``state``: also test that the folder is there. BLOCKING."""
         ok, reason = fs_read_ok(str(folder))
         if not ok:
             return f"read denied: {reason}"
-        if not folder.is_dir():
+        if state and not folder.is_dir():
             return f"not a folder: {folder}"
         output = str(args.get("output") or "both").strip().lower()
         if output not in ("xlsx", "docx", "both"):
             return f"unknown output {output!r} — use xlsx, docx, or both"
         return ""
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        """Leap 06-b review: ``execute``'s own checks: the folder it reads,
-        the output it makes, and the folder it writes (inside the work
-        folder). BLOCKING."""
+    preflight_state_tests = ("the folder it reads is there",)
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b review: ``execute``'s own checks: the folder it reads
+        (that it is there only before a held change), the output it makes,
+        and the folder it writes (inside the work folder). BLOCKING."""
         from . import batch as _batch
 
         try:
             folder = _resolve_read_path(str(args.get("folder", "")), ctx)
-            problem = self._folder_problem(folder, args)
+            problem = self._folder_problem(folder, args, state=not after_held)
             if problem:
                 return problem
             safe_path(ctx.workspace, f"batch/{_batch.slug_for(folder)}")

@@ -421,15 +421,16 @@ class TranscribeRecordingTool(Tool):
         return desc
 
     @staticmethod
-    def _gate(raw: str, ctx: ToolContext) -> "tuple[Path | None, str]":
-        """``(the recording, "")`` or ``(None, why not)`` in words. BLOCKING."""
+    def _gate(raw: str, ctx: ToolContext, *, state: bool = True) -> "tuple[Path | None, str]":
+        """``(the recording, "")`` or ``(None, why not)`` in words. ``state``:
+        also test that the file is there. BLOCKING."""
         if not raw:
             return None, "Say which recording to turn into text."
         p = _resolve_read_path(raw, ctx)
         allowed, reason = fs_read_ok(p)
         if not allowed:
             return None, reason
-        if not p.is_file():
+        if state and not p.is_file():
             return None, f"There is no file at {p}."
         if not R.is_recording(p):
             return None, (
@@ -437,9 +438,15 @@ class TranscribeRecordingTool(Tool):
                 "of a video (.mp4, .mov, ...) into text.")
         return p, ""
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        """Leap 06-b review: ``execute``'s own checks of the recording."""
-        return self._gate(str(args.get("path") or "").strip() if isinstance(args, dict) else "", ctx)[1]
+    preflight_state_tests = ("the recording is there",)
+
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
+    ) -> str:
+        """Leap 06-b review: ``execute``'s own checks of the recording (that it
+        is there only before a held change)."""
+        raw = str(args.get("path") or "").strip() if isinstance(args, dict) else ""
+        return self._gate(raw, ctx, state=not after_held)[1]
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         desc = self._pending.pop(id(args), None)

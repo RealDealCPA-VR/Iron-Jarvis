@@ -430,14 +430,29 @@ class Tool(ABC):
     #: each checked by :meth:`rehearsal_preflight` the way ``execute`` checks
     #: it (``safe_path``: inside the work folder). Empty = no check.
     workspace_paths: tuple[str, ...] = ()
+    #: Leap 06-b final check: the tests of a tool's OWN preflight that read
+    #: the DISK'S STATE (a file, folder or download is there, a hunk applies,
+    #: a plan is unwritten), in words; ``()`` = its tests only read WHERE a
+    #: path points. A tool that overrides :meth:`rehearsal_preflight` declares
+    #: this on its own class (``tests/test_leap06b_preflight_walk.py``).
+    preflight_state_tests: "tuple[str, ...] | None" = None
 
-    def rehearsal_preflight(self, args: dict[str, Any], ctx: "ToolContext") -> str:
+    def rehearsal_preflight(
+        self, args: dict[str, Any], ctx: "ToolContext", *, after_held: bool = False
+    ) -> str:
         """Leap 06-b review: in a REHEARSAL, where a held call never reaches
         ``execute``, the refusal its own check would give, in its own words;
         "" when it would pass (or the tool has no such check). The default
         checks :data:`workspace_paths` through ``safe_path``; a tool whose
         target is worked out another way overrides it. BLOCKING (it resolves
-        paths): the registry calls it off the loop. Never raises."""
+        paths): the registry calls it off the loop. Never raises.
+
+        Two kinds of test (leap 06-b final check): WHERE a path points
+        (``safe_path``, Git's and Iron Jarvis's own files, a static rule) is
+        always tested; a test of the DISK'S STATE (:data:`preflight_state_tests`)
+        only while ``after_held`` is False: once this rehearsal has held a
+        change, the disk is not what the real run would see, so the call is
+        held as it would run, and the report says the run may differ."""
         for key in self.workspace_paths:
             raw = args.get(key) if isinstance(args, dict) else None
             if not isinstance(raw, str) or not raw.strip():

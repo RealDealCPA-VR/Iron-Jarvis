@@ -72,6 +72,30 @@ def test_every_held_tool_that_checks_a_path_has_a_preflight(registry):
         assert name in checked, (name, checked)
 
 
+def test_every_own_preflight_says_which_of_its_tests_read_the_disks_state(registry):
+    """Leap 06-b final check: a preflight's tests of WHERE a path points run
+    always; its tests of the DISK'S STATE only before the rehearsal held a
+    change. Every tool with its own preflight declares the second kind on
+    its OWN class (``()`` when it has none), so the registry can tell them
+    apart and a new one cannot forget."""
+    undeclared = []
+    own = []
+    for name in sorted(registry.names()):
+        tool = registry.get(name)
+        if tool is None or type(tool).rehearsal_preflight is Tool.rehearsal_preflight:
+            continue
+        own.append(name)
+        declared = next((c.__dict__["preflight_state_tests"] for c in type(tool).__mro__
+                         if "preflight_state_tests" in c.__dict__ and c is not Tool), None)
+        if declared is None:
+            undeclared.append(name)
+        params = inspect.signature(type(tool).rehearsal_preflight).parameters
+        assert "after_held" in params and params["after_held"].kind is inspect.Parameter.KEYWORD_ONLY, name
+    assert undeclared == [], f"preflights that do not say which tests read the disk: {undeclared}"
+    for name in ("apply_patch", "process_start", "batch_documents", "download_manage", "stack_apply"):
+        assert name in own and registry.get(name).preflight_state_tests, name
+
+
 def test_the_walk_sees_a_new_tool_without_one():
     from iron_jarvis.tools.base import safe_path  # noqa: F401  (named in the source below)
 

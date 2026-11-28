@@ -174,6 +174,51 @@ def session_is_rehearsal(engine: Any, session_id: str) -> bool:
         return False
 
 
+#: Held rows that change nothing a later call could find on the disk: a
+#: question, a stop, and what acts only after the run (leap 06-b).
+_NO_CHANGE_ROWS = ("workflow_ask", "workflow_held")
+
+
+def held_before(engine: Any, rehearsal_id: str) -> bool:
+    """Leap 06-b final check: has the rehearsal ``rehearsal_id`` HELD a
+    change already (a rehearsed row that is not a refusal, a question, a
+    stop or what acts only after the run), in any of its runs: the sessions
+    that carry it, a workflow run that carries it, and its own side-door
+    rows? Then the disk is not what the real run would see from here on.
+    BLOCKING (two or three indexed reads). Never raises: unreadable counts
+    as held (a state test is then skipped, never trusted)."""
+    rid = str(rehearsal_id or "").strip()
+    if engine is None or not rid:
+        return False
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import Session, ToolInvocation
+        from ..workflows.models import WorkflowRunRecord
+
+        needle = f'"{REHEARSAL_OPTION}": "{rid}"'
+        with session_scope(engine) as db:
+            sids = [rid]
+            sids += [s if isinstance(s, str) else s[0] for s in db.exec(
+                select(Session.id).where(Session.options_json.contains(needle, autoescape=True))  # type: ignore[union-attr]
+            ).all()]
+            sids += [s if isinstance(s, str) else s[0] for s in db.exec(
+                select(WorkflowRunRecord.id).where(WorkflowRunRecord.rehearsal_id == rid)
+            ).all()]
+            row = db.exec(
+                select(ToolInvocation.id).where(
+                    ToolInvocation.session_id.in_(sids),  # type: ignore[union-attr]
+                    ToolInvocation.rehearsed == True,  # noqa: E712
+                    ToolInvocation.would != "refuse",
+                    ToolInvocation.tool.not_in([*AFTER_THE_RUN, *_NO_CHANGE_ROWS]),  # type: ignore[union-attr]
+                )
+            ).first()
+        return row is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def holds(tool: Any) -> bool:
     """Is a call to ``tool`` HELD in a rehearsal? True unless it only reads
     (READONLY, or named in :data:`REHEARSAL_READS`), is the run's own list
