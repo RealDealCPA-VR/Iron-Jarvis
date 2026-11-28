@@ -81,6 +81,7 @@ import { AttemptsCardView } from "@/components/harness/HarnessAttempts";
 import { CouncilStartCard } from "@/components/council/CouncilStartCard";
 import { decodeCouncilPlan, needsStartCard } from "@/lib/council";
 import { tryOnBody, tryOnChipWords } from "@/lib/buildAttempts";
+import { keepView, resetTurnCache } from "@/lib/turnCache";
 
 const terminal: SessionTerminalApi = {
   find: () => null,
@@ -170,6 +171,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetTurnCache();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -324,6 +326,39 @@ describe("a council with a tool starts from its start card", () => {
     await send("fix add in calc.py");
     await screen.findByText(/Codex is not signed in on this PC/);
     expect(screen.queryByTestId("council-start-card")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("Cancel on a card from the new-session box puts its words and picks in the session's box", async () => {
+    // The new-session box hands its first message over and closes: the card
+    // holds the only copy of the words and the picks. (It opens the session
+    // on the create's own answer, kept for the window: IjHarnessView.)
+    api.postAnswers["POST /build/sessions/s1/council/plan"] = PLAN;
+    keepView("s1", view());
+    render(
+      <HarnessSession
+        threadId="s1"
+        terminal={terminal}
+        listRunning={false}
+        onChanged={() => {}}
+        onGone={() => {}}
+        freshView={view() as never}
+        firstMessage={{
+          text: "fix add in calc.py",
+          files: [],
+          tryOn: [
+            { provider: "", model: "", label: "Claude Code", tool: "claude-code" },
+            { provider: "ollama", model: "glm-local", label: "glm-local" },
+          ],
+        }}
+      />,
+    );
+    await screen.findByTestId("council-start-card");
+    expect(box().value).toBe("");
+    fireEvent.click(screen.getByTestId("council-cancel"));
+    expect(screen.queryByTestId("council-start-card")).toBeNull();
+    await waitFor(() => expect(box().value).toBe("fix add in calc.py"));
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 2");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

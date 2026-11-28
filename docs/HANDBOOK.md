@@ -170,8 +170,9 @@ Each coding tool works in a **Build › Code session of its own**, titled
 its row shows it; its questions and approval cards are answered there (the
 bell lists them too) — the council never answers them for you. **Stop** stops
 every attempt, the tools included. A stricter permission level you set on
-your session while they work reaches each tool too (it asks first from then
-on); switching on Plan stops the tools, as it stops a model's attempt from
+your session while they work reaches each tool too: it asks first from then
+on, and a tool that can only take it from its next message is stopped, and
+its row says so. Switching on Plan stops the tools, as it stops a model's attempt from
 changing anything more.
 
 When they finish, one card shows each attempt side by side: how it ended,

@@ -904,7 +904,11 @@ export function HarnessSession({
   // list first opens), and the start card waiting for Start or Cancel.
   const [councilToolRows, setCouncilToolRows] = useState<CouncilTool[]>([]);
   const councilToolsRead = useRef(false);
-  const [councilCard, setCouncilCard] = useState<{ plan: CouncilPlan; text: string; picks: TryOnPick[] } | null>(null);
+  // (fromBox: the words and picks are still in this session's box; a card
+  // from the new-session box or a waiting message holds the only copy.)
+  const [councilCard, setCouncilCard] = useState<
+    { plan: CouncilPlan; text: string; picks: TryOnPick[]; fromBox: boolean } | null
+  >(null);
   const [councilBusy, setCouncilBusy] = useState(false);
   const [atFiles, setAtFiles] = useState<AtFile[]>([]);
   const atFilesRef = useRef<AtFile[]>([]);
@@ -2106,7 +2110,7 @@ export function HarnessSession({
         if (!fromBox && text) setInput((cur) => withMessageRestored(cur, text));
         return;
       }
-      setCouncilCard({ plan: got.plan, text, picks: trying });
+      setCouncilCard({ plan: got.plan, text, picks: trying, fromBox });
       return;
     }
     const paths = files.map((f) => f.path);
@@ -2158,10 +2162,12 @@ export function HarnessSession({
     const card = councilCard;
     if (!card || busy || councilBusy) return;
     setCouncilCard(null);
-    setInput("");
-    clearDraft(draftKeyOf(threadId));
-    setCaret(0);
-    setTryOn([]);
+    if (card.fromBox) {
+      setInput("");
+      clearDraft(draftKeyOf(threadId));
+      setCaret(0);
+      setTryOn([]);
+    }
     setUsageNote(null);
     atBottomRef.current = true;
     setPending({ role: "user", content: card.plan.task || card.text, at: new Date().toISOString() });
@@ -2172,6 +2178,17 @@ export function HarnessSession({
       council: planId,
       tryOn: card.picks,
     });
+  }
+
+  /** Cancel on the start card: nothing starts, and the words and picks are
+   *  in the box. A card from the new-session box or a waiting message held
+   *  the only copy of them, so they are put back (as a refusal does). */
+  function cancelCouncil() {
+    const card = councilCard;
+    setCouncilCard(null);
+    if (!card || card.fromBox) return;
+    if (card.picks.length) setTryOn(card.picks);
+    if (card.text) setInput((cur) => withMessageRestored(cur, card.text));
   }
 
   function loadCouncilTools() {
@@ -4336,7 +4353,7 @@ export function HarnessSession({
               plan={councilCard.plan}
               busy={busy}
               onStart={(planId) => void startCouncil(planId)}
-              onCancel={() => setCouncilCard(null)}
+              onCancel={cancelCouncil}
             />
           ) : null}
           <div

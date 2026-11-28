@@ -102,7 +102,7 @@ class StandInTools:
 
     def harnesses(self) -> list[dict[str, Any]]:
         out = []
-        for h, label in (("claude-code", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")):
+        for h, label in (("claude-code", "Claude Code"), ("codex", "Codex"), ("pi", "Pi"), ("grok", "Grok")):
             out.append({"id": h, "label": label, "installed": True,
                         "signed_in": False if h in self.signed_out else (None if h == "pi" else True),
                         "own_sign_in": h == "pi"})
@@ -147,8 +147,13 @@ class StandInTools:
 
     async def patch(self, sid: str, body: dict[str, Any], *, say_change: bool = True) -> dict[str, Any]:
         self.patched.append((sid, str(body.get("mode") or "")))
+        row = await asyncio.to_thread(store.get, self.engine, sid)
         await asyncio.to_thread(store.update, self.engine, sid, mode=body["mode"])
-        return {"id": sid}
+        # As the real tools answer while a reply is open: Claude Code and Pi
+        # take a mode now; Codex, OpenCode, Grok and Antigravity from the
+        # next message (``hosted/service.patch``'s ``applied``).
+        when = "now" if row.harness in ("claude-code", "pi") else "next"
+        return {"session": {"id": sid}, "applied": {"mode": when}}
 
     async def archive(self, sid: str, archived: bool = True) -> dict[str, Any]:
         from iron_jarvis.core.ids import utcnow
@@ -550,6 +555,42 @@ def test_a_tool_with_no_mode_that_strict_is_stopped_never_left_looser():
     assert C.level_step(watch, ("approve_for_me", True), "approve_for_me", "edits", "claude-code")[2] == \
         C.STATUS_PLAN_ON
     assert A._TOOL_ENDINGS[C.STATUS_LEVEL_STOP][2] == A.LEVEL_STOP_WORDS  # noqa: SLF001
+
+
+async def test_a_tool_that_takes_a_stricter_mode_only_next_message_is_stopped_never_left_looser(
+    app, fake, repo, monkeypatch,
+):
+    """Grok (like Codex, OpenCode and Antigravity) takes a mode change only
+    from its next message while a reply is open (``applied["mode"] ==
+    "next"``). A council tool attempt is ONE reply, so a stricter level
+    would never reach it: it is stopped, and its row says why."""
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    monkeypatch.setattr(C, "LOOK_S", 0.05)
+    svc = tools(app, SCRIPTS, hang=("grok",))
+    view = await new_session(app, repo, approval_mode="yolo")
+    sid = view["id"]
+    status, card = await plan_card(app, sid, seats=[{"tool": "grok"}])
+    assert status == 200, card
+    seen: dict[str, Any] = {}
+
+    async def change_the_level():
+        assert await until(lambda: len(svc.turns) == 1), "the tool never started"
+        seen["tool_sid"] = next(iter(svc.turns.values())).sid
+        assert svc.created[0]["mode"] == "auto"
+        st, _ = await asgi(app, "PATCH", f"/build/sessions/{sid}", {"approval_mode": "always_ask"})
+        assert st == 200
+
+    changer = asyncio.create_task(change_the_level())
+    status, raw = await post_stream(app, f"/build/sessions/{sid}/council/start",
+                                    {"plan_id": card["plan_id"], "turn_id": "cn-9"}, timeout=60.0)
+    await changer
+    frames = frames_of(raw)
+    assert status == 200 and frames and frames[-1][0] == "done", frames[-3:]
+    assert svc.patched == [(seen["tool_sid"], "ask")]
+    assert svc.interrupted == [seen["tool_sid"]]
+    item = dict(frames)["done"][A.LINE_KEY]["items"][0]
+    assert item["state"] == "stopped" and item["words"] == A.LEVEL_STOP_WORDS, item
 
 
 async def test_stop_stops_every_tool_in_its_own_session(app, fake, repo, monkeypatch):

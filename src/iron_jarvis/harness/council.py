@@ -863,8 +863,17 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
                 level, want, stop = level_step(watch, await asyncio.to_thread(watch.read), level, mode, tool)
                 if want != mode and not stop:
                     try:
-                        await asyncio.wait_for(svc.patch(sid, {"mode": want}), timeout=STOP_WAIT_S)
-                        mode = want
+                        out = await asyncio.wait_for(svc.patch(sid, {"mode": want}), timeout=STOP_WAIT_S)
+                        # A tool that takes a mode only from its NEXT message
+                        # (OpenCode, Grok, Antigravity, Codex while a reply is
+                        # open: ``applied["mode"] == "next"``) would keep its
+                        # looser mode for this reply, which is the whole
+                        # attempt: it is stopped, never left looser.
+                        applied = (out.get("applied") or {}) if isinstance(out, dict) else {}
+                        if applied.get("mode") == "now":
+                            mode = want
+                        else:
+                            stop = STATUS_LEVEL_STOP
                     except Exception:  # noqa: BLE001 — a tool that cannot take it stops
                         log.info("a council tool (%s) could not take a stricter mode", a.id, exc_info=True)
                         stop = STATUS_LEVEL_STOP
