@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.601.0 (2026-11-19).*
+holds itself to. Current as of v1.602.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,27 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## Small models get shorter instructions (v1.602.0)
+
+You will not see anything change. When one of your own models has been
+measured as holding little (on **Model servers** it says "Holds about N pages
+at once" with N at five or fewer), Iron Jarvis now words three of its
+optional instructions shorter for that model: how to lay out an email you
+will send, how to draw a chart, and how to look up what Iron Jarvis can do.
+That leaves the model more room for your conversation.
+
+Everything that keeps you safe is sent exactly as before: who it works for,
+where the model runs, Local only, what needs your approval, and the marks that
+say which text came from the app and which is only information.
+
+Cloud models, subscription models, the demo model and any model that was never
+measured get exactly the instructions they got before. If a model is measured
+again and holds more, it gets the full instructions from its next reply.
+
+Behind the scenes, the chat window and the phone (and every other way a chat
+reaches Iron Jarvis) now build their instructions in one place, so a fix to
+one is a fix to all of them.
 
 ## Rehearse a workflow or a goal before it runs for real (v1.601.0)
 

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.602.0
+
+**Small models get shorter instructions.** You will not see anything change.
+
 ## v1.601.0
 
 **Rehearse a workflow or a goal before it runs for real.** A saved workflow and a goal can now run once as a **rehearsal**, the way a rule or a schedule already could.
@@ -77,7 +81,3 @@
 ## v1.585.0
 
 **"When another task fails", and everything that runs by itself in one place.** Say it once in chat, such as "if the nightly report fails, tell me why and try once more", and Iron Jarvis makes **one rule** that starts when that task falls short.
-
-## v1.584.0
-
-**Phone chats, coding sessions and round-tables keep every message too.** Phone chats, coding sessions and round-tables no longer lose their oldest messages, and you can scroll back to them.
