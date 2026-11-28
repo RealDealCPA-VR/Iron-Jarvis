@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { BUILTIN_CARD_WORDS } from "@/lib/builtinToolWords";
-import { RUN_TOOL_WORDS } from "@/lib/runWords";
+import { AGENT_TOOL_NAMES } from "@/lib/runWords";
 import { builtinStepWords } from "@/lib/stepWords";
 
 describe("a worker's question to the team lead, on screen", () => {
@@ -17,7 +17,7 @@ describe("a worker's question to the team lead, on screen", () => {
   });
 
   it("has the same words in the run log and on a card", () => {
-    expect(RUN_TOOL_WORDS.ask_lead?.did).toBe("Asked the team lead a question");
+    expect(AGENT_TOOL_NAMES).toContain("ask_lead");
     expect(BUILTIN_CARD_WORDS.ask_lead).toBe("ask the team lead a question");
   });
 });

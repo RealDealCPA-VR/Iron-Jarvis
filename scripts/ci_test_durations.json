@@ -53,6 +53,7 @@
  "tests/test_arming_offload_v1196.py": 1.56,
  "tests/test_artifact_project_v1200.py": 8.33,
  "tests/test_artifacts.py": 0.2,
+ "tests/test_ask_lead_v1604.py": 8.3,
  "tests/test_ask_policy_v1402.py": 10.11,
  "tests/test_asked_before_a_card_v14901.py": 15.95,
  "tests/test_assignments_routes_v1296.py": 42.88,

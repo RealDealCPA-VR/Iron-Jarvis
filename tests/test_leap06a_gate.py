@@ -232,6 +232,10 @@ LETS_RUN: dict[str, str] = {
     "app_search": _LOOKUP,
     "app_status": _SELF,
     "app_tools_find": "reads the names and descriptions of the tools already loaded for the extensions in the reply; calls none of them (v1.577.0)",
+    "ask_lead": (
+        "one question to the team lead's own model, answered in words with no tools; armed only "
+        "for a worker on a coding session's team (tests/test_ask_lead_v1604.py); changes nothing"
+    ),
     "ask_user": "asks in a coding session and waits (refused anywhere else: no one to ask); changes nothing",
     "brain_read": _APP_READS,
     "brain_search": _APP_READS,
