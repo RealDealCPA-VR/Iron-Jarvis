@@ -151,14 +151,16 @@ Ask "what may my intake rule do on its own?" in chat for the same answer.
 else, nothing is written, the run stops at once, it ends **Needs you**, and
 the rule's row says "**Needs you:** It would have written … outside the
 folders it may write in (…)" with a link to the run. The next start takes
-that line away. To widen the limits, rehearse it again and press **Keep it**:
-the new limits replace the old ones.
+that line away. To change the limits, rehearse it again and press **Keep it**:
+the new limits and OKs replace the old ones.
 
 **Good to know.**
 
 - The folders are read from Iron Jarvis's own record of the rehearsal,
-  never from what the model said: the folder the rule works in, plus the
-  folder of each file it wrote outside it. A rule with no folder of its own
+  never from what the model said: the folder the rule works in. A file it
+  would write outside that folder is refused there, as in a real run, so the
+  rehearsal lists it under **Would be refused** and Keep it does not approve
+  it. A rule with no folder of its own
   keeps the folder Iron Jarvis made for its rehearsal, and its **Where it
   works** line names it. Clearing finished runs leaves that folder where it
   is, because the rule's next runs work there.
