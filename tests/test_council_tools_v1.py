@@ -95,6 +95,10 @@ class StandInTools:
         self.sent: dict[str, str] = {}
         self.interrupted: list[str] = []
         self.archived: list[str] = []
+        #: (session, mode) for every mode change (the service's own PATCH).
+        self.patched: list[tuple[str, str]] = []
+        #: Sessions whose archive is refused (their tool works in the background).
+        self.busy: tuple[str, ...] = ()
 
     def harnesses(self) -> list[dict[str, Any]]:
         out = []
@@ -141,9 +145,19 @@ class StandInTools:
                 t.end("interrupted")
         return {"ok": True}
 
+    async def patch(self, sid: str, body: dict[str, Any], *, say_change: bool = True) -> dict[str, Any]:
+        self.patched.append((sid, str(body.get("mode") or "")))
+        await asyncio.to_thread(store.update, self.engine, sid, mode=body["mode"])
+        return {"id": sid}
+
     async def archive(self, sid: str, archived: bool = True) -> dict[str, Any]:
         from iron_jarvis.core.ids import utcnow
+        from iron_jarvis.hosted import words as W
+        from iron_jarvis.hosted.service import Refused
 
+        row = await asyncio.to_thread(store.get, self.engine, sid)
+        if row is not None and row.harness in self.busy:
+            raise Refused(W.ARCHIVE_BACKGROUND.format(label=W.label(row.harness)), 409)
         self.archived.append(sid)
         await asyncio.to_thread(store.update, self.engine, sid, archived_at=utcnow())
         return {"id": sid}
@@ -419,6 +433,123 @@ async def test_discard_all_trashes_every_copy_keeps_every_branch_and_hands_over_
     assert sorted(svc.archived) == sorted(i["session"] for i in result["items"])
     line = next(m for m in messages_of(app, sid) if m.get("turnId") == "cn-5" and m.get("role") == "assistant")
     assert line[A.LINE_KEY]["discarded_at"]
+
+
+async def test_a_tool_session_discard_all_could_not_close_is_said_on_the_answer(app, fake, repo, monkeypatch):
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    svc = tools(app, SCRIPTS)
+    svc.busy = ("codex",)
+    view = await new_session(app, repo)
+    sid = view["id"]
+    status, card = await plan_card(app, sid, seats=[{"tool": "claude-code"}, {"tool": "codex"}])
+    assert status == 200, card
+    frames = await run_council(app, sid, card["plan_id"], "cn-9")
+    items = {i["tool"]: i for i in dict(frames)["done"][A.LINE_KEY]["items"]}
+    status, out = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/discard", {"turn_id": "cn-9"})
+    assert status == 200, out
+    assert svc.archived == [items["claude-code"]["session"]]
+    assert "The session of the attempt on Codex stayed open in Chat › Code: Codex is still working in the " \
+        "background" in out["note"], out
+
+
+# --------------------------------------------------------------------------- #
+# Fourth review CS4 (decision D4 A) for a TOOL: a stricter level or Plan the
+# user sets while the council runs reaches each tool attempt
+# --------------------------------------------------------------------------- #
+
+
+async def until(cond, seconds: float = 30.0):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + seconds
+    while loop.time() < end:
+        got = cond()
+        if got:
+            return got
+        await asyncio.sleep(0.02)
+    return cond()
+
+
+async def test_a_stricter_level_set_while_a_tool_works_reaches_its_session_and_plan_stops_it(
+    app, fake, repo, monkeypatch,
+):
+    await enable(app)
+    wire_models(app, monkeypatch, World({}))
+    monkeypatch.setattr(C, "LOOK_S", 0.05)
+    svc = tools(app, SCRIPTS, hang=("claude-code",))
+    view = await new_session(app, repo, approval_mode="approve_for_me")
+    sid = view["id"]
+    status, card = await plan_card(app, sid, seats=[{"tool": "claude-code"}])
+    assert status == 200, card
+    seen: dict[str, Any] = {}
+    from iron_jarvis.daemon.routes.build import LevelWatch
+
+    reads = {"n": 0}
+    real_read = LevelWatch.read
+
+    def counted(self):
+        got = real_read(self)
+        reads["n"] += 1
+        return got
+
+    monkeypatch.setattr(LevelWatch, "read", counted)
+
+    async def change_the_level():
+        assert await until(lambda: len(svc.turns) == 1), "the tool never started"
+        tool_sid = next(iter(svc.turns.values())).sid
+        # Claude Code starts on "Accept edits" under "Ask before commands".
+        assert svc.created[0]["mode"] == "edits"
+        # A LOOSER level waits for the next message: nothing reaches the tool.
+        st, _ = await asgi(app, "PATCH", f"/build/sessions/{sid}", {"approval_mode": "yolo"})
+        assert st == 200
+        # (The tool's attempt reads the level twice more after it.)
+        n = reads["n"]
+        assert await until(lambda: reads["n"] >= n + 2), "the level was never read again"
+        seen["after_looser"] = list(svc.patched)
+        # A STRICTER one reaches it from its next look: it asks first now.
+        st, _ = await asgi(app, "PATCH", f"/build/sessions/{sid}", {"approval_mode": "always_ask"})
+        assert st == 200
+        seen["stricter"] = await until(lambda: list(svc.patched))
+        # Plan switched on stops it (it changes nothing more).
+        st, _ = await asgi(app, "PATCH", f"/build/sessions/{sid}", {"mode": "plan"})
+        assert st == 200
+        seen["tool_sid"] = tool_sid
+
+    changer = asyncio.create_task(change_the_level())
+    status, raw = await post_stream(app, f"/build/sessions/{sid}/council/start",
+                                    {"plan_id": card["plan_id"], "turn_id": "cn-8"}, timeout=60.0)
+    await changer  # (its own failure first: the council then never ends)
+    frames = frames_of(raw)
+    assert status == 200 and frames and frames[-1][0] == "done", frames[-3:]
+    assert seen["after_looser"] == []
+    assert seen["stricter"] == [(seen["tool_sid"], "ask")]
+    assert svc.interrupted == [seen["tool_sid"]]
+    item = dict(frames)["done"][A.LINE_KEY]["items"][0]
+    assert item["state"] == "stopped" and item["words"] == A.PLAN_NOW_WORDS, item
+
+
+def test_a_tool_with_no_mode_that_strict_is_stopped_never_left_looser():
+    from iron_jarvis.daemon.routes.build import LevelWatch
+
+    watch = LevelWatch(engine=None, thread_id="t", level="approve_for_me", plan=False)
+    # Same level: nothing changes.
+    assert C.level_step(watch, ("approve_for_me", False), "approve_for_me", "edits", "claude-code") == \
+        ("approve_for_me", "edits", "")
+    # Stricter: the tool's mode for that level.
+    assert C.level_step(watch, ("always_ask", False), "approve_for_me", "edits", "claude-code") == \
+        ("always_ask", "ask", "")
+    # Looser: never.
+    assert C.level_step(watch, ("yolo", False), "approve_for_me", "edits", "claude-code") == \
+        ("approve_for_me", "edits", "")
+    # Unreadable: as it was.
+    assert C.level_step(watch, None, "approve_for_me", "edits", "claude-code")[2] == ""
+    # Antigravity cannot ask before it changes files: stopped.
+    assert C.level_step(watch, ("always_ask", False), "approve_for_me", "own", "antigravity")[2] == \
+        C.STATUS_LEVEL_STOP
+    # Plan: stopped.
+    assert C.level_step(watch, ("approve_for_me", True), "approve_for_me", "edits", "claude-code")[2] == \
+        C.STATUS_PLAN_ON
+    assert A._TOOL_ENDINGS[C.STATUS_LEVEL_STOP][2] == A.LEVEL_STOP_WORDS  # noqa: SLF001
 
 
 async def test_stop_stops_every_tool_in_its_own_session(app, fake, repo, monkeypatch):

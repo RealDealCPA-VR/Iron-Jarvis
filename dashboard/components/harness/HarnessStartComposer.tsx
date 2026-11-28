@@ -75,6 +75,7 @@ import { HARNESS_FIT_ORDER, fitStepOn, useToolbarFit, type FitStep } from "@/lib
 import { cliVendorOf, companyMenu } from "@/lib/harnessModelMenu";
 import { fetchAccounts, type AccountsView, type BuildAccount } from "@/lib/buildAccounts";
 import { sameRow, type TryOnPick } from "@/lib/buildAttempts";
+import { councilTools, type CouncilTool } from "@/lib/council";
 import type { TeamNames } from "@/lib/sessionTeam";
 import { useFolderDefaults } from "@/components/folders/FolderDefaultsPanel";
 import {
@@ -312,6 +313,16 @@ export function HarnessStartComposer({
   // v1.437.0 review: the model each member the box put on the team runs on.
   const [teamMembers, setTeamMembers] = useState<KnownMembers>(seeded?.teamMembers ?? {});
   const [tryOn, setTryOn] = useState<TryOnPick[]>(seeded?.tryOn ?? []);
+  // Next leaps 23-a: the council chip lists the coding tools here too (read
+  // when its list first opens); a pick with one rides the first message, and
+  // the new session shows the council's start card before anything starts.
+  const [councilToolRows, setCouncilToolRows] = useState<CouncilTool[]>([]);
+  const councilToolsRead = useRef(false);
+  const loadCouncilTools = useCallback(() => {
+    if (councilToolsRead.current) return;
+    councilToolsRead.current = true;
+    void councilTools().then(setCouncilToolRows);
+  }, []);
   const [localOnly, setLocalOnly] = useState(!!seeded?.local_only);
   const [localNote, setLocalNote] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -553,7 +564,9 @@ export function HarnessStartComposer({
       const row = catalog.models.find((r) => sameRow(r, p));
       return !!row && !staysOnThisNetwork(row);
     };
-    const kept = tryOn.filter((p) => !leavesThisPc(p));
+    // Next leaps 23-a: a coding tool picked for the council works in the
+    // cloud (the daemon refuses it under Local only): taken back too.
+    const kept = tryOn.filter((p) => !p.tool && !leavesThisPc(p));
     if (kept.length !== tryOn.length) {
       left.push(...tryOn.filter((p) => !kept.includes(p)).map((p) => p.label || friendlyModelName(p.model)));
       setTryOn(kept);
@@ -733,6 +746,8 @@ export function HarnessStartComposer({
             iconOnly={fitOn("tryon")}
             teamSet={teamSet}
             unavailable={tryOnState.why}
+            tools={councilToolRows}
+            onOpen={loadCouncilTools}
             // v1.455.0 (0j.4 item 33): a folder not set up for copies yet
             // gets the press that sets it up, right where the reason is said.
             fix={

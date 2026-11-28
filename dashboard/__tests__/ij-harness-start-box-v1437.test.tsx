@@ -473,6 +473,46 @@ describe("Try on in a new session", () => {
     expect("try_on" in body || "tryOn" in body).toBe(false);
   });
 
+  it("the council chip lists your coding tools here too, and a tool pick rides the first message", async () => {
+    // Next leaps 23-a review: the new-session box offered models only.
+    api.gets["/build/app/harnesses"] = {
+      harnesses: [
+        { id: "claude-code", label: "Claude Code", installed: true, signed_in: true, models: [] },
+        { id: "pi", label: "Pi", installed: true, signed_in: false, models: [] },
+      ],
+    };
+    const got = renderBox({ initialFolder: REPO });
+    const chip = screen.getByTestId("harness-try-on");
+    await waitFor(() => expect(chip).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(chip);
+    const tools = await screen.findByTestId("council-tools");
+    expect(within(tools).getAllByTestId("council-tool").map((t) => t.getAttribute("data-tool"))).toEqual([
+      "claude-code",
+    ]);
+    fireEvent.click(within(tools).getByRole("checkbox"));
+    tickTryOn(["ollama", "glm-local"]);
+    fireEvent.click(screen.getByTestId("harness-try-on-done"));
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 2");
+    send();
+    await waitFor(() => expect(got).toHaveLength(1));
+    // The new session shows the council's start card for it (HarnessSession).
+    expect(got[0].tryOn?.map((p) => p.tool || `${p.provider}::${p.model}`)).toEqual(["claude-code", "ollama::glm-local"]);
+    // Local only takes a coding tool back, in words.
+    cleanup();
+    const got2 = renderBox({ initialFolder: REPO });
+    const chip2 = screen.getByTestId("harness-try-on");
+    await waitFor(() => expect(chip2).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(chip2);
+    fireEvent.click(within(await screen.findByTestId("council-tools")).getByRole("checkbox"));
+    tickTryOn(["ollama", "glm-local"]);
+    fireEvent.click(screen.getByTestId("harness-try-on-done"));
+    fireEvent.click(screen.getByTestId("harness-new-local-only"));
+    expect(screen.getByTestId("harness-new-local-note")).toHaveTextContent("Claude Code");
+    send();
+    await waitFor(() => expect(got2).toHaveLength(1));
+    expect(got2[0].tryOn?.map((p) => p.tool || p.provider)).toEqual(["ollama"]);
+  });
+
   it("with no folder it says why (never a chip that silently does nothing)", async () => {
     renderBox();
     const chip = screen.getByTestId("harness-try-on");

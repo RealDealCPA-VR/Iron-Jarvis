@@ -142,7 +142,13 @@ NO_COPIES = (
     "The council gives each attempt its own copy of the folder, and this folder is not set up for copies yet. "
     "Nothing started."
 )
-GONE_WORDS = "Its session was removed before it finished."
+#: An attempt's tool session that Keep or Discard all could not close
+#: (its tool still works in the background, ...): it stays in Chat › Code.
+NOT_ARCHIVED = "The session of the attempt on {label} stayed open in Chat › Code: {why}"
+#: How a tool attempt's reply ended when the session's level stopped it
+#: (its words: ``attempts.PLAN_NOW_WORDS`` / ``attempts.LEVEL_STOP_WORDS``).
+STATUS_PLAN_ON = "plan_on"
+STATUS_LEVEL_STOP = "level_stop"
 
 #: Where a seat runs and what it costs, in the app's words (VOCABULARY.md).
 WHERE_WORDS = {"this_pc": "this PC", "network": "your network", "cloud": "cloud", "": "its own settings"}
@@ -776,6 +782,34 @@ def _turn_usage(events: list[dict[str, Any]], turn_id: str, cost: str) -> dict[s
     return usage
 
 
+def level_step(watch: Any, now: "tuple[str, bool] | None", running: str, mode: str,
+               tool: str) -> "tuple[str, str, str]":
+    """Fourth review CS4 (decision D4 A, G14) for a TOOL attempt: what the
+    session's level and Plan, read ``now``, mean for a tool that runs with
+    the level ``running`` in ``mode`` — ``(level, mode, stop)``. A stricter
+    level the user set since the council started gives the tool the mode
+    :func:`tool_mode` gives that level, when it is stricter than its own;
+    a level its tool has no mode for stops it (:data:`STATUS_LEVEL_STOP`);
+    Plan switched on stops it (:data:`STATUS_PLAN_ON`: a model attempt
+    changes nothing more from its next step, and a tool's own plan mode is
+    not the same on every tool). A looser level changes nothing (it waits
+    for the next message). Pure."""
+    from ..hosted.handoff import strictness
+
+    level, plan_on = watch.tighten(running, False, now)
+    if plan_on:
+        return level, mode, STATUS_PLAN_ON
+    if level == running:
+        return running, mode, ""
+    try:
+        want = tool_mode(level, tool)
+    except CouncilRefused:
+        return level, mode, STATUS_LEVEL_STOP
+    if strictness(tool, want) < strictness(tool, mode):
+        return level, want, ""
+    return level, mode, ""
+
+
 async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> None:
     """ONE tool attempt: its Build › Code session in the attempt's copy, its
     first message, then a wait for that reply's end (bounded). Its rows go
@@ -813,11 +847,37 @@ async def run_tool(platform: Any, plan: Any, a: Any, queue: "asyncio.Queue") -> 
         a.t0 = time.monotonic()
         deadline = a.t0 + _time_limit(plan)
         said = ("", -1)
+        # Fourth review CS4 (decision D4 A): the tool follows the session's
+        # level like a model attempt — the watch the attempts turn armed.
+        watch = getattr(plan, "level_watch", None)
+        from ..daemon.chat_turn import normalize_approval_mode
+
+        level = normalize_approval_mode(getattr(watch, "level", "")) if watch is not None else ""
+        mode = str(seat.mode if seat else "")
         while not turn.finished.is_set():
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(turn.finished.wait(), timeout=LOOK_S)
             if turn.finished.is_set():
                 break
+            if watch is not None:
+                level, want, stop = level_step(watch, await asyncio.to_thread(watch.read), level, mode, tool)
+                if want != mode and not stop:
+                    try:
+                        await asyncio.wait_for(svc.patch(sid, {"mode": want}), timeout=STOP_WAIT_S)
+                        mode = want
+                    except Exception:  # noqa: BLE001 — a tool that cannot take it stops
+                        log.info("a council tool (%s) could not take a stricter mode", a.id, exc_info=True)
+                        stop = STATUS_LEVEL_STOP
+                if stop:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(svc.interrupt(sid), timeout=STOP_WAIT_S)
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(turn.finished.wait(), timeout=STOP_WAIT_S)
+                    events = list(turn.events)
+                    queue.put_nowait(("frame", a.id, EV_DONE, json.dumps({
+                        "status": stop, "usage": _turn_usage(events, turn.id, a.cost),
+                        "steps": summarize(events, turn.id).get("steps", 0)})))
+                    return
             live = svc.live.get(sid)
             waiting = bool(live is not None and getattr(live, "asks", None))
             steps = sum(1 for e in list(turn.events) if e.get("type") == "tool" and e.get("status") == "done"
@@ -966,25 +1026,48 @@ def archiver(platform: Any, loop: asyncio.AbstractEventLoop) -> Any:
     """A BLOCKING callable for ``attempts.keep`` / ``attempts.discard``:
     archive these member sessions (their tool's process stops first, so
     their copies can move to the trash). Runs the archive on the daemon's
-    loop and waits, bounded. Never raises."""
+    loop and waits, bounded. Returns ``{session: why}`` for each one that
+    could not be archived (it stays open; the answer says so). Never
+    raises."""
 
-    def archive(sids: list[str]) -> None:
+    def archive(sids: list[str]) -> dict[str, str]:
         svc = getattr(platform, "hosted", None)
+        left: dict[str, str] = {}
         if svc is None or not sids:
-            return
+            return left
+        from ..core.failures import plain_failure
+        from ..hosted.service import Refused
+
         for sid in sids:
             try:
                 fut = asyncio.run_coroutine_threadsafe(svc.archive(sid), loop)
                 fut.result(timeout=STOP_WAIT_S * 2)
-            except Exception:  # noqa: BLE001 — a session that cannot be archived stays; its folder is said
+            except Refused as exc:  # its own words (it still works in the background, ...)
+                log.info("a council session could not be archived: %s", exc)
+                left[sid] = str(exc)
+            except Exception as exc:  # noqa: BLE001 — it stays; said on the answer
                 log.info("a council session could not be archived", exc_info=True)
+                left[sid] = plain_failure("It could not be closed.", exc)
+        return left
 
     return archive
+
+
+def not_archived_notes(items: list[dict[str, Any]], left: Any) -> list[str]:
+    """One note per attempt whose tool session :func:`archiver` left open."""
+    if not isinstance(left, dict) or not left:
+        return []
+    out = []
+    for it in items:
+        why = left.get(str(it.get("session") or ""))
+        if why:
+            out.append(NOT_ARCHIVED.format(label=it.get("label") or it.get("id"), why=str(why).strip()))
+    return out
 
 
 __all__ = [
     "CouncilRefused", "KIND_MODEL", "KIND_TOOL", "PLAN_CHANGED", "PLAN_GONE", "Prepared", "Run", "Seat",
     "TITLE", "archiver", "changed", "check_copy", "check_words", "first_message", "handoff_text",
-    "keep_plan", "member_sessions", "prepare", "proof_words", "put_back", "run_tool", "slim_proof",
+    "keep_plan", "level_step", "member_sessions", "not_archived_notes", "prepare", "proof_words", "put_back", "run_tool", "slim_proof",
     "take_plan", "the_check", "tool_mode", "tool_of", "tool_seat",
 ]

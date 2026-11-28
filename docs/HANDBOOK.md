@@ -131,8 +131,9 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ## The council: one task, several coding tools (v1.607.0)
 
-In a coding session (Chat › Code), the chip in the message box now reads
-**Council…** (it was **Try on…**). Open it and you can pick up to three:
+In a coding session (Chat › Code), and in the box that starts a new one, the
+chip in the message box now reads **Council…** (it was **Try on…**). Open it
+and you can pick up to three:
 your own **coding tools** first (Claude Code, Codex and any other tool that
 is installed and signed in), then **models** as before. Each one does your
 next message in **its own copy of the folder**, and you keep the one you
@@ -168,14 +169,18 @@ Each coding tool works in a **Build › Code session of its own**, titled
 *Council: …*, in its attempt's copy of the folder. **Open its session** on
 its row shows it; its questions and approval cards are answered there (the
 bell lists them too) — the council never answers them for you. **Stop** stops
-every attempt, the tools included.
+every attempt, the tools included. A stricter permission level you set on
+your session while they work reaches each tool too (it asks first from then
+on); switching on Plan stops the tools, as it stops a model's attempt from
+changing anything more.
 
 When they finish, one card shows each attempt side by side: how it ended,
 the same check's result (*Same check passed (14 of 14)*), the files it
 changed, its time and its usage (what the tool itself reported). **Keep** on
 one brings only its work into the session; **Discard all** moves every copy
 to the trash. Either way the branches stay, and the council's tool sessions
-are archived. At phone width the attempts stack in one column. On the
+are archived (one that cannot be closed yet, because its tool still works in
+the background, stays open and the card says so). At phone width the attempts stack in one column. On the
 **Board**, the attempts sit under their session's card.
 
 A council of models only starts at once, as before. Ctrl K finds it by

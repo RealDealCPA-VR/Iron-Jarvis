@@ -113,6 +113,9 @@ STEP_LIMIT_WORDS = "Stopped at its step limit"
 #: Fourth review CS4 (decision D4 A): the user switched the session to Plan
 #: while the attempt ran — from its next step it changed nothing more.
 PLAN_NOW_WORDS = "Stopped making changes when you switched on Plan"
+#: Next leaps 23-a (CS4 for a coding tool): the user set a stricter level
+#: while the tool worked, and its tool has no mode that strict.
+LEVEL_STOP_WORDS = "Stopped when you set a stricter permission level than its tool can keep to"
 #: Third plan NA7: an attempt that waited its turn (at night, at most "Night
 #: tasks at once" run at a time) and was stopped before it began.
 STOPPED_BEFORE_START = "Stopped before it started"
@@ -1626,6 +1629,10 @@ _TOOL_ENDINGS = {
     "interrupted": ("stopped", "stopped", "Stopped in its own session"),
     "max_turns": ("stopped", "stopped", STEP_LIMIT_WORDS),
     "time_limit": ("stopped", "stopped", "Stopped at the session's time limit"),
+    # Fourth review CS4 (decision D4 A) for a tool: the level the user set
+    # while it worked (``council.level_step``).
+    "plan_on": ("stopped", "stopped", PLAN_NOW_WORDS),
+    "level_stop": ("stopped", "stopped", LEVEL_STOP_WORDS),
 }
 
 
@@ -2644,9 +2651,12 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
     if before_trash is not None:
         # Next leaps 23-a: a council's tool sessions in those folders are
         # archived first (their tool's process stops, so the folder can move).
+        from .council import not_archived_notes
+
         with contextlib.suppress(Exception):
-            before_trash([str(it.get("session")) for it in card["items"] if it.get("session")
-                          and not (it.get("id") == attempt_id and adopt)])
+            left = before_trash([str(it.get("session")) for it in card["items"] if it.get("session")
+                                 and not (it.get("id") == attempt_id and adopt)])
+            notes.extend(not_archived_notes(card["items"], left))
     for it in card["items"]:
         if it.get("id") == attempt_id and adopt:
             continue
@@ -2835,12 +2845,17 @@ def discard(platform: Any, thread_id: str, turn_id: str, *, before_trash: Any = 
     if not items:
         raise AttemptsRefused(DISCARD_KEPT if card.get("kept") else DISCARD_NONE, 409)
     home = getattr(getattr(platform, "config", None), "home", None)
+    open_notes: list[str] = []
     if before_trash is not None:
         # Next leaps 23-a: Discard all also archives a council's tool
         # sessions (first: their tool's process stops, so the folder moves).
+        # One that could not be closed stays open, said on the answer.
+        from .council import not_archived_notes
+
         with contextlib.suppress(Exception):
-            before_trash([str(it.get("session")) for it in items if it.get("session")])
-    notes = _trash_items(home, items)
+            left = before_trash([str(it.get("session")) for it in items if it.get("session")])
+            open_notes = not_archived_notes(items, left)
+    notes = open_notes + _trash_items(home, items)
     from ..core.ids import utcnow
 
     moved = [it for it in items if it.get("trashed")]
