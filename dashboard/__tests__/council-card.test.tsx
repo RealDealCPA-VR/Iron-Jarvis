@@ -82,6 +82,9 @@ import { CouncilStartCard } from "@/components/council/CouncilStartCard";
 import { decodeCouncilPlan, needsStartCard } from "@/lib/council";
 import { tryOnBody, tryOnChipWords } from "@/lib/buildAttempts";
 import { keepView, resetTurnCache } from "@/lib/turnCache";
+import { clearComments, getComments, restoreComments } from "@/lib/codeComments";
+import { COUNCIL_WORDS_ONLY } from "@/components/harness/HarnessSession";
+import { decodeQueuedItem, queuedItemBody } from "@/lib/buildComposer";
 
 const terminal: SessionTerminalApi = {
   find: () => null,
@@ -151,7 +154,15 @@ function controlledStream() {
       ctl = c;
     },
   });
-  return { response: new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } }), end: () => ctl.close() };
+  const enc = new TextEncoder();
+  return {
+    response: new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    push: (event: string, data: unknown) => ctl.enqueue(enc.encode(`event: ${event}
+data: ${JSON.stringify(data)}
+
+`)),
+    end: () => ctl.close(),
+  };
 }
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -378,6 +389,82 @@ describe("a council with a tool starts from its start card", () => {
     expect(JSON.parse(String(init.body)).try_on).toEqual([{ provider: "ollama", model: "glm-local" }]);
     expect(api.calls.some((c) => c.path.endsWith("/council/plan"))).toBe(false);
     s.end();
+  });
+});
+
+describe("a waiting council message never loses what rides it (23-a review)", () => {
+  afterEach(() => clearComments("s1"));
+  const COMMENT = { path: "calc.py", side: "new" as const, start: 3, end: 3, quote: "+  return a - b", words: "add, not subtract" };
+
+  it("Ctrl+Enter with a coding tool and a comment waiting says so at once, and the box keeps everything", async () => {
+    api.gets["/build/sessions/s1"] = view({ takes_comments: true });
+    const s = controlledStream();
+    fetchMock.mockImplementation(async () => s.response);
+    renderSession();
+    await screen.findByTestId("harness-empty");
+    await send("look at calc.py first");
+    await screen.findByTestId("harness-stop");
+    // While the reply runs: a comment waits above the box, a coding tool is picked.
+    act(() => restoreComments("s1", [COMMENT]));
+    await pickToolAndModel();
+    fireEvent.change(box(), { target: { value: "fix add in calc.py" } });
+    fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
+    await screen.findByText(COUNCIL_WORDS_ONLY);
+    expect(screen.queryByTestId("harness-queued")).toBeNull();
+    expect(box().value).toBe("fix add in calc.py");
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council of 2");
+    expect(getComments("s1")).toHaveLength(1);
+    expect(api.calls.some((c) => c.method === "PUT" && c.path.endsWith("/queue"))).toBe(false);
+    await act(async () => {
+      s.push("done", { reply: "done" });
+      s.end();
+    });
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(box().value).toBe("fix add in calc.py");
+  });
+
+  it("a waiting council kept from before (a tool and a file) comes back in the box when it comes out of the queue", async () => {
+    api.gets["/build/sessions/s1"] = view({
+      queued: [
+        {
+          text: "fix add in calc.py",
+          files: [{ path: "C:\work\calc\calc.py", rel: "calc.py", name: "calc.py" }],
+          try_on: [{ provider: "", model: "", label: "Claude Code", tool: "claude-code" }],
+        },
+      ],
+    });
+    fetchMock.mockImplementation(async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(`event: done
+data: ${JSON.stringify({ reply: "done" })}
+
+`));
+            c.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      ),
+    );
+    renderSession();
+    await screen.findByTestId("harness-queued");
+    await send("hello");
+    await screen.findByText(COUNCIL_WORDS_ONLY);
+    // Nothing else went out: the waiting council was never sent as a plain message.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(api.calls.some((c) => c.path.endsWith("/council/plan"))).toBe(false);
+    await waitFor(() => expect(box().value).toBe("fix add in calc.py"));
+    expect(screen.getAllByTestId("harness-at-chip").map((c) => c.textContent)).toEqual(["calc.py"]);
+    expect(screen.getByTestId("harness-try-on")).toHaveTextContent("Council: Claude Code");
+    expect(screen.queryByTestId("harness-queued")).toBeNull();
+  });
+
+  it("a waiting council keeps its coding tool across a reload", () => {
+    const item = { text: "fix add", tryOn: [{ provider: "", model: "", label: "Codex", tool: "codex" }] };
+    const back = decodeQueuedItem(JSON.parse(JSON.stringify(queuedItemBody(item))));
+    expect(back?.tryOn).toEqual([{ provider: "", model: "", label: "Codex", tool: "codex" }]);
   });
 });
 

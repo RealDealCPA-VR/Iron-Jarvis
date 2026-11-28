@@ -2098,6 +2098,19 @@ export function HarnessSession({
       // check). The box keeps the words and the picks until Start.
       if (files.length || picks.length || picked || command || boxComments || ownComments.length) {
         setError(COUNCIL_WORDS_ONLY);
+        // 23-a review: a WAITING message held the only copy of all of it —
+        // its words, files, skill, council picks and comments go back in
+        // the box (the box's own send never left it).
+        if (!fromBox) {
+          restoreToBox(text, {
+            attachments: files,
+            files: picks,
+            skill: picked,
+            ...(command ? { command, typed: typedLine } : {}),
+            tryOn: trying,
+            comments: ownComments,
+          });
+        }
         return;
       }
       setError(null);
@@ -2318,6 +2331,13 @@ export function HarnessSession({
     }
     if (queued.length >= MAX_QUEUED) {
       setError(`Up to ${MAX_QUEUED} messages can wait. Send or remove one first.`);
+      return;
+    }
+    // 23-a review: a council with a coding tool takes words only (its start
+    // card is the one check). Said NOW, while everything is still in the box,
+    // never when the message comes out of the queue.
+    if (needsStartCard(trying) && (files.length || picks.length || skillRef.current || has)) {
+      setError(COUNCIL_WORDS_ONLY);
       return;
     }
     const item: QueuedItem = {

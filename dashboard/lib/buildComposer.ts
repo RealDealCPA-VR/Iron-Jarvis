@@ -499,7 +499,7 @@ export interface QueuedItem {
   /** v1.397.0 review: the "Try on…" control's models for THIS message — a
    *  message queued while a reply works keeps them (they rode the next
    *  message typed instead, and this one ran as a plain turn). */
-  tryOn?: { provider: string; model: string; label: string }[];
+  tryOn?: { provider: string; model: string; label: string; tool?: string }[];
   /** v1.449.0: "Send to <model> once" on a Local only session's refusal — the
    *  ONE cloud provider this message may go to (`allow_cloud_once` on the
    *  turn; the daemon honours it for that turn only). Never saved. */
@@ -543,9 +543,17 @@ export function decodeQueuedItem(raw: unknown): QueuedItem | null {
     ups.push({ name, path, bytes, label: str(o?.label, 400) || name });
   }
   if (ups.length) item.attachments = ups;
-  const tries: { provider: string; model: string; label: string }[] = [];
+  const tries: { provider: string; model: string; label: string; tool?: string }[] = [];
   for (const t of Array.isArray(r.try_on) ? r.try_on.slice(0, 3) : []) {
     const o = t && typeof t === "object" ? (t as Record<string, unknown>) : null;
+    // 23-a: a council seat may be a coding tool (by id, no provider). Kept
+    // across a reload, so a waiting council never comes back as a plain
+    // message to the session's own model.
+    const tool = str(o?.tool, 80).trim();
+    if (tool) {
+      tries.push({ provider: "", model: "", label: str(o?.label, 200) || tool, tool });
+      continue;
+    }
     const provider = str(o?.provider, 120);
     if (!provider) continue;
     const model = str(o?.model, 300);
@@ -568,7 +576,14 @@ export function queuedItemBody(item: QueuedItem): Record<string, unknown> {
       ? { attachments: item.attachments.map((a) => ({ name: a.name, path: a.path, bytes: a.bytes, label: a.label })) }
       : {}),
     ...(item.tryOn?.length
-      ? { try_on: item.tryOn.map((t) => ({ provider: t.provider, model: t.model, label: t.label })) }
+      ? {
+          try_on: item.tryOn.map((t) => ({
+            provider: t.provider,
+            model: t.model,
+            label: t.label,
+            ...(t.tool ? { tool: t.tool } : {}),
+          })),
+        }
       : {}),
     ...(item.comments?.length ? { comments: commentsBody(item.comments) } : {}),
   };
