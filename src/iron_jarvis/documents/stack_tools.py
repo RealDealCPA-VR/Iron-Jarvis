@@ -226,7 +226,6 @@ class StackApplyTool(Tool):
 
     preflight_state_tests = (
         "the plan is there, belongs to this folder and is not written yet",
-        "each document's folder (read from the plan)",
     )
 
     def rehearsal_preflight(
@@ -234,11 +233,17 @@ class StackApplyTool(Tool):
     ) -> str:
         """Leap 06-b review: the refusals ``execute`` and ``S.write_plan``
         would give before writing: a plan that is gone, another folder's,
-        already written, or a document whose folder is outside this one. All
-        read from the plan on disk, so only before a held change. BLOCKING.
-        Nothing is written."""
+        already written, or a document whose folder is outside this one.
+        "Gone", "another folder's" and "already written" read the plan's
+        STATE, so only before a held change; each document's folder inside
+        this one is WHERE it writes, so it is tested whenever the plan can be
+        read. BLOCKING. Nothing is written."""
         if after_held:
-            return ""
+            try:
+                plan = S.load_plan(ctx.config.home, str(args.get("plan_id") or "").strip())
+                return self._folders_problem(plan, args, Path(ctx.workspace).resolve())
+            except Exception:  # noqa: BLE001 — no plan to read: nothing to test
+                return ""
         try:
             plan = S.load_plan(ctx.config.home, str(args.get("plan_id") or "").strip())
             ws = Path(ctx.workspace).resolve()
@@ -246,17 +251,32 @@ class StackApplyTool(Tool):
                 return f"This plan belongs to another folder ({plan.get('workspace')}). Nothing was written."
             if plan.get("applied"):
                 return "This plan was already written. Undo on its card takes those documents back first."
-            for doc in S.edited_documents(plan, args.get("documents")):
-                folder_rel = doc.get("folder") or ""
-                try:
-                    safe_path(ws, folder_rel or ".")
-                except Exception:  # noqa: BLE001 — write_plan's own words
-                    return (f"The folder {folder_rel!r} is outside this chat's folder ({ws}). "
-                            "Pick a folder inside it.")
+            problem = self._folders_problem(plan, args, ws)
+            if problem:
+                return problem
         except S.StackError as exc:
             return str(exc)
         except Exception:  # noqa: BLE001 — a check that cannot run says nothing
             return ""
+        return ""
+
+    @staticmethod
+    def _folders_problem(plan: "dict[str, Any]", args: dict[str, Any], ws: Path) -> str:
+        """The refusal of a document whose folder is outside this one (WHERE
+        it writes), in the words of ``S.edited_documents`` (a folder the user
+        asked for: ``S.folder_problem``) or ``S.write_plan``; "" when every
+        one is inside. BLOCKING."""
+        try:
+            docs = S.edited_documents(plan, args.get("documents"))
+        except S.StackError as exc:
+            return str(exc)
+        for doc in docs:
+            folder_rel = doc.get("folder") or ""
+            try:
+                safe_path(ws, folder_rel or ".")
+            except Exception:  # noqa: BLE001 — write_plan's own words
+                return (f"The folder {folder_rel!r} is outside this chat's folder ({ws}). "
+                        "Pick a folder inside it.")
         return ""
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:

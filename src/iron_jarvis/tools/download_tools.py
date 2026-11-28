@@ -339,6 +339,42 @@ class DownloadManageTool(Tool):
         return {"entry": entry, "src": src, "dst": dst, "action": action,
                 "numbered": dst.name != src.name}
 
+    @staticmethod
+    def _where_problem(args: dict[str, Any], ctx: ToolContext) -> str:
+        """Leap 06-b final check: :meth:`_plan`'s tests of WHERE the file
+        goes, in its own words, with none that reads the disk's state (the
+        download's entry, whether source or destination exist): the action,
+        a network or device path, a rename that is a name and a good one,
+        and a destination folder outside the work folder that this app may
+        write in. BLOCKING. Never raises."""
+        from ..core.fs_policy import root_problem
+
+        action = str(args.get("action") or "").strip().lower()
+        ref = str(args.get("download") or "").strip()
+        to = str(args.get("to") or "").strip().strip('"')
+        if action not in ("rename", "move", "copy"):
+            return "action must be rename, move or copy"
+        if _network_or_device(ref) or (to and _network_or_device(to)):
+            return "Iron Jarvis does not work with files on a network share or device path here"
+        if action == "rename":
+            if not to:
+                return "give the new file name in `to`"
+            if os.path.dirname(to):
+                return "for rename give the new NAME only; to change the folder use move"
+            return name_problem(to) or ""
+        if not to:
+            return "" if action == "copy" else "give the folder to move it to in `to`"
+        folder = Path(to)
+        if not folder.is_absolute():
+            folder = Path(ctx.workspace) / folder
+        in_work = same_path(str(folder), str(ctx.workspace)) or _within(folder, Path(ctx.workspace))
+        if not in_work:
+            try:
+                return root_problem(folder) or ""
+            except Exception:  # noqa: BLE001 — a check that cannot run says nothing
+                return ""
+        return ""
+
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         plan = await asyncio.to_thread(self._plan, args, ctx)
         if "error" in plan:
@@ -366,7 +402,7 @@ class DownloadManageTool(Tool):
 
     preflight_state_tests = (
         "the browser downloaded the file and it is still there",
-        "the place it goes exists and is free",
+        "the destination folder exists, and the new name is free",
     )
 
     def rehearsal_preflight(
@@ -377,14 +413,7 @@ class DownloadManageTool(Tool):
         place it cannot go); after one, only what does not depend on the disk
         (the action, a network or device path). BLOCKING."""
         if after_held:
-            action = str(args.get("action") or "").strip().lower()
-            ref = str(args.get("download") or "").strip()
-            to = str(args.get("to") or "").strip().strip('"')
-            if action not in ("rename", "move", "copy"):
-                return "action must be rename, move or copy"
-            if _network_or_device(ref) or (to and _network_or_device(to)):
-                return "Iron Jarvis does not work with files on a network share or device path here"
-            return ""
+            return self._where_problem(args, ctx)
         plan = self._plan(args, ctx)
         return str(plan.get("error") or "")
 

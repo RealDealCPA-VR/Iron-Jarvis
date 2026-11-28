@@ -210,12 +210,16 @@ async def test_keep_it_on_a_rules_rehearsal_makes_an_ok_for_the_patch_step(tmp_p
 
     p.router.stream = scripted
     started = await RR.start(p, "rule", "Patch it")
+    # Await the rule's run itself (no sleeps): its session is the record's.
+    rec = await asyncio.to_thread(RR.RehearsalStore(p.engine).get, started["id"])
+    (sid,) = RR.RehearsalStore.sessions(rec)
+    running = p.orchestrator._running.get(sid)
+    if running is not None and not running.done():
+        try:
+            await asyncio.shield(running)
+        except Exception:  # noqa: BLE001 — the report says how it ended
+            pass
     view = await asyncio.to_thread(RR.report, p, started["id"])
-    for _ in range(600):  # the rule's run settles the report (polled on the loop)
-        if view["status"] != "running":
-            break
-        await asyncio.sleep(0.05)
-        view = await asyncio.to_thread(RR.report, p, started["id"])
     assert view["status"] == "ready", view
     assert view["refused"] == [], [(r["words"], r.get("why")) for r in view["refused"]]
     # The patch is held as the real run would meet it: it asks first.
@@ -224,3 +228,76 @@ async def test_keep_it_on_a_rules_rehearsal_makes_an_ok_for_the_patch_step(tmp_p
     kept = L.decoded(p.reflex.get(rule.id))
     assert any(p.grants.get(g).tool == "apply_patch" for g in kept["grants"]), kept
     assert not (intake / "new.txt").exists()
+
+
+# --------------------------------------------------------------------------- #
+# Where a download goes, and where a plan writes: tested after a hold too
+# --------------------------------------------------------------------------- #
+
+WHERE = {
+    "a move into a folder this app may not write in": (
+        {"download": "dl_9", "action": "move", "to": "C:/Windows/System32"}, "not"),
+    "a rename that names a folder": (
+        {"download": "dl_9", "action": "rename", "to": "sub/new.txt"}, "give the new NAME only"),
+    "a rename to a name Windows keeps": (
+        {"download": "dl_9", "action": "rename", "to": "con"}, ""),
+}
+
+
+@pytest.mark.parametrize("case", sorted(WHERE))
+async def test_where_a_download_goes_is_refused_before_and_after_a_hold(daemon, case):
+    p, folder, pid = daemon
+    args, words = WHERE[case]
+    tool = p.registry.get("download_manage")
+    ctx = _ctx(p, folder, "reh_dl_where")
+    before = tool.rehearsal_preflight(args, ctx, after_held=False)
+    after = tool.rehearsal_preflight(args, ctx, after_held=True)
+    assert after, f"{case}: refused before a hold ({before!r}) but not after"
+    assert words in after, after
+    # Through the registry, after a held write: refused, not held.
+    assert await _call(p, ctx, "write_file", {"path": "a.txt", "content": "x"}) == "run"
+    assert await _call(p, ctx, "download_manage", args) == "refuse"
+
+
+async def test_a_good_move_of_an_unseen_download_is_held_after_a_hold(daemon):
+    p, folder, pid = daemon
+    tool = p.registry.get("download_manage")
+    ctx = _ctx(p, folder, "reh_dl_ok")
+    args = {"download": "dl_9", "action": "move", "to": "Sorted"}
+    assert tool.rehearsal_preflight(args, ctx, after_held=False)  # unseen: refused (true)
+    assert tool.rehearsal_preflight(args, ctx, after_held=True) == ""
+
+
+def _plan(p, folder, *, applied: bool, doc_folder: str) -> str:
+    from iron_jarvis.documents import stack as S
+
+    plan_id = S.new_plan_id()
+    S.save_plan(p.config.home, {
+        "id": plan_id, "workspace": str(folder), "page_count": 1, "source": "", "sha256": "",
+        "documents": [{"pages": [1], "name": "Statement", "folder": doc_folder, "blank": [], "unsure": False}],
+        **({"applied": {"files": []}} if applied else {}),
+    })
+    return plan_id
+
+
+async def test_a_plans_folder_outside_is_refused_before_and_after_a_hold(daemon):
+    """The user's edit puts a document in a folder outside the chat's: WHERE
+    it writes, so refused after a hold too (and the plan, already written,
+    is a state test, skipped then)."""
+    p, folder, pid = daemon
+    tool = p.registry.get("stack_apply")
+    ctx = _ctx(p, folder, "reh_stack")
+    plan_id = _plan(p, folder, applied=False, doc_folder="Bank")
+    args = {"plan_id": plan_id, "documents": [{"pages": [1], "name": "Statement", "folder": "../outside"}]}
+    for after_held in (False, True):
+        said = tool.rehearsal_preflight(args, ctx, after_held=after_held)
+        assert "is outside this chat's folder" in said, (after_held, said)
+
+
+async def test_a_written_plan_is_refused_only_before_a_hold(daemon):
+    p, folder, pid = daemon
+    tool = p.registry.get("stack_apply")
+    ctx = _ctx(p, folder, "reh_stack_state")
+    plan_id = _plan(p, folder, applied=True, doc_folder="Bank")
+    assert "already written" in tool.rehearsal_preflight({"plan_id": plan_id}, ctx, after_held=False)
+    assert tool.rehearsal_preflight({"plan_id": plan_id}, ctx, after_held=True) == ""
