@@ -720,6 +720,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
 
     live_map = getattr(svc, "live", None) or {}
     home = getattr(svc, "home", None)
+    helpers: dict[str, str] = {}
     for r in hosted_rows:
         sid = str(r.id)
         live = live_map.get(sid) if hasattr(live_map, "get") else None
@@ -784,7 +785,14 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         pieces.append(card)
         lead = str(getattr(r, "handed_from", "") or "")
         if lead:
-            parents[card["id"]] = f"{KIND_TOOL}:{lead}"
+            helpers[card["id"]] = f"{KIND_TOOL}:{lead}"
+    # A helper nests under its lead only in the lead's own lane: one waiting
+    # for the user's answer under a running lead is its own Needs you card,
+    # counted and named (the screen draws a nested card in its parent's lane).
+    lane_at = {p["id"]: p["lane"] for p in pieces}
+    for child, lead_id in helpers.items():
+        if lead_id in lane_at and lane_at[lead_id] == lane_at.get(child):
+            parents[child] = lead_id
 
     # ---- the folder and project they belong to ---------------------------
     keys = {folder_key(p["folder"]): p["folder"] for p in pieces if p.get("folder")}
@@ -829,7 +837,8 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
         if not rows:
             continue
         shown = "; ".join(
-            f"\"{c.get('title')}\" ({c.get('folder_name') or 'no folder'}): {c.get('why')}" for c in rows[:5])
+            f"\"{c.get('title')}\" ({c.get('folder_name') or 'no folder'}): {str(c.get('why') or '').rstrip('.')}"
+            for c in rows[:5])
         more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
         said.append(f"{LANE_WORDS[lane]}: {shown}{more}.")
     return " ".join(said)

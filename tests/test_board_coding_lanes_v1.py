@@ -394,3 +394,35 @@ def test_the_done_when_two_working_one_waiting_three_passed(engine, folder):
     assert view["counts"] == {"queued": 0, "working": 2, "needs_you": 1, "ready": 3, "merged": 0}
     said = BD.words(view)
     assert "Working 2" in said and "Needs you 1" in said and "Ready to review 3" in said
+
+
+def test_a_helper_in_another_lane_than_its_lead_is_its_own_card(engine, folder):
+    """A Build › Code helper nests under its lead only when both sit in the
+    same lane. A helper waiting for the user's answer under a running lead
+    is its own Needs you card: counted, and named in chat's words."""
+    from iron_jarvis.hosted import store as HSTORE
+    from iron_jarvis.hosted.models import HostedSessionRecord
+
+    HSTORE.ensure_table(engine)
+    with session_scope(engine) as db:
+        db.add(HostedSessionRecord(id="app_lead", harness="claude-code", folder=folder, title="Lead"))
+        db.add(HostedSessionRecord(id="app_help", harness="claude-code", folder=folder, title="Helper",
+                                   handed_from="app_lead"))
+        db.add(HostedSessionRecord(id="app_twin", harness="claude-code", folder=folder, title="Twin",
+                                   handed_from="app_lead"))
+        db.commit()
+    live = {
+        "app_lead": SimpleNamespace(turn=SimpleNamespace(running=True), asks={}),
+        "app_help": SimpleNamespace(turn=SimpleNamespace(running=True), asks={"a1": object()}),
+        "app_twin": SimpleNamespace(turn=SimpleNamespace(running=True), asks={}),
+    }
+    view = BD.cards(engine, SimpleNamespace(live=live), now=NOW)
+    lanes = lane_by_id(view)
+    assert lanes["tool:app_lead"] == BD.WORKING and lanes["tool:app_help"] == BD.NEEDS_YOU
+    assert "tool:app_help" not in view["parents"]
+    # A helper in its lead's own lane still nests under it.
+    assert view["parents"].get("tool:app_twin") == "tool:app_lead"
+    assert view["counts"][BD.NEEDS_YOU] == 1 and view["counts"][BD.WORKING] == 1
+    said = BD.words(view)
+    assert "Needs you 1" in said and "\"Helper\"" in said
+    assert ".." not in said  # each why already ends in its own period
