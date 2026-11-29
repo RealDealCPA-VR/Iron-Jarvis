@@ -1,0 +1,99 @@
+# Problem reports, Phase 2d: check every "from-jarvis" issue.
+#
+# A report passes when it is exactly the form Iron Jarvis fills in, its
+# fingerprint matches its fields, its problem is one Iron Jarvis has shipped
+# and its version is a published release (scripts/check_report.py). Passed:
+# label "checked". Failed: label "not-from-jarvis", one fixed sentence, closed.
+#
+# SAFETY: the issue's title and body are untrusted. They reach the checker
+# ONLY as environment variables and are never written into a shell line; the
+# checker prints a fixed code, and every comment below is a fixed sentence.
+# The token can only touch issues; no code from the issue runs.
+#
+# workflow_dispatch is a DRY RUN: it checks the title and body given and
+# labels, comments and closes nothing.
+name: Report check
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  workflow_dispatch:
+    inputs:
+      title:
+        description: "Issue title to check (dry run: nothing is changed)"
+        required: true
+      body:
+        description: "Issue body to check"
+        required: true
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: report-check-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.issue.labels.*.name, 'from-jarvis')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Published versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/released.txt"
+
+      - name: Check the report
+        id: check
+        env:
+          ISSUE_TITLE: ${{ github.event_name == 'workflow_dispatch' && inputs.title || github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event_name == 'workflow_dispatch' && inputs.body || github.event.issue.body }}
+        run: |
+          python3 scripts/check_report.py --released "$RUNNER_TEMP/released.txt" > "$RUNNER_TEMP/verdict.json"
+          python3 - "$RUNNER_TEMP/verdict.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          v = json.load(open(sys.argv[1], encoding="utf-8"))
+          codes = {"not_the_form", "field", "unknown_problem", "fingerprint", "title", "version"}
+          ok = v.get("ok") is True
+          reason = v.get("reason") if v.get("reason") in codes else ("" if ok else "not_the_form")
+          print(f"ok={'true' if ok else 'false'}")
+          print(f"reason={reason}")
+          PY
+          cat "$RUNNER_TEMP/verdict.json"
+
+      - name: Passed
+        if: github.event_name == 'issues' && steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label checked --remove-label not-from-jarvis || \
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label checked
+
+      - name: Failed
+        if: github.event_name == 'issues' && steps.check.outputs.ok != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          REASON: ${{ steps.check.outputs.reason }}
+        run: |
+          case "$REASON" in
+            field) WHY="one of its fields is not in the shape Iron Jarvis writes" ;;
+            unknown_problem) WHY="its problem is not one Iron Jarvis knows" ;;
+            fingerprint) WHY="its fingerprint does not match its fields" ;;
+            title) WHY="its title is not the one Iron Jarvis writes for these fields" ;;
+            version) WHY="its version is not a published Iron Jarvis release" ;;
+            *) WHY="it is not exactly the form Iron Jarvis fills in (text was added, or a field is missing)" ;;
+          esac
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label not-from-jarvis --remove-label checked || \
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label not-from-jarvis
+          gh issue close "$NUMBER" --repo "$GITHUB_REPOSITORY" --comment "Thank you. This issue was closed by the report check because ${WHY}. Reports from Iron Jarvis are filled in by the app itself: press Send to the Iron Jarvis team on Improvements. To report something else, open an ordinary issue without the from-jarvis label." || true
