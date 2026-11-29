@@ -103,6 +103,26 @@ def test_the_order(items, review, pick, reason):
     assert got["summary"].endswith(f"Suggested: {label}.")
 
 
+def test_too_is_said_only_when_the_reviewer_asked_for_changes_to_every_other_attempt():
+    """The words come from the record: "too" claims the reviewer asked for
+    changes to the others as well, so it is said only when it did."""
+    approved_other = [item("try1", "Your local model", lines=5, unmet=1), item("try2", "Codex", lines=40)]
+    got = C.suggest(approved_other, verdicts(try1="approve", try2="changes"))
+    assert got["pick"] == "try2" and got["reason"] == "open"
+    assert "too" not in got["words"], got["words"]
+    assert got["words"].endswith("The reviewer asked for changes to it: see the reviewer's view."), got["words"]
+    # No verdict on the other: still not "too".
+    got = C.suggest(approved_other, verdicts(try2="changes"))
+    assert "too" not in got["words"], got["words"]
+    # Changes asked of every attempt: "too" is true, and said.
+    got = C.suggest(approved_other, verdicts(try1="changes", try2="changes"))
+    assert got["words"].endswith("The reviewer asked for changes to it too."), got["words"]
+    # Three attempts, one other approved: not "too".
+    three = approved_other + [item("try3", "Claude Code", lines=60, unmet=2)]
+    got = C.suggest(three, verdicts(try1="changes", try2="changes", try3="approve"))
+    assert got["pick"] == "try2" and "too" not in got["words"], got["words"]
+
+
 def test_no_passing_attempt_gives_no_pick_d23_4():
     items = [item("try1", "Claude Code", tests="failed", failed=2), item("try2", "Codex", why="failed",
                                                                          words="Failed: it broke")]

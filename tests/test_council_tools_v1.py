@@ -294,7 +294,10 @@ async def test_two_tools_and_a_model_three_copies_one_card_the_same_check_and_ke
     assert [s["kind"] for s in card["seats"]] == ["tool", "tool", "model"]
     assert card["lead"].startswith("The council will do this task 3 times: Claude Code on your plan")
     assert "Jarvis on glm-local (Ollama), free" in card["lead"]
-    assert card["usage_line"] == "About three times the usage of one reply."
+    # 23-b: the card shows a reviewer seat here, so the usage line counts it.
+    assert card["usage_line"] == ("About three times the usage of one reply."
+                                  if "reviewer" not in card else
+                                  "About three times the usage of one reply, plus the reviewer's read.")
     assert card["check"]["state"] == "run" and card["check"]["command"] == TEST_CMD
     assert TEST_CMD in card["check"]["words"]
     assert "given your words only" in card["handoff_words"]

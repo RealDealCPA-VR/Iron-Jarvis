@@ -193,6 +193,8 @@ NO_HANDOFF_WORDS = "{tools} {verb} given your words only: this session has no ea
 _TIMES = {1: "once", 2: "twice", 3: "3 times"}
 _USAGE = {1: "About the usage of one reply.", 2: "About twice the usage of one reply.",
           3: "About three times the usage of one reply."}
+#: 23-b: added to the usage line when the card shows a reviewer seat.
+REVIEWER_USAGE = ", plus the reviewer's read."
 
 
 class CouncilRefused(Exception):
@@ -482,8 +484,10 @@ class Prepared:
             out["handoff_words"] = (HANDOFF_WORDS if self.history else NO_HANDOFF_WORDS).format(
                 tools=_names(tools), verb=verb)
         if self.reviewer is not None:
-            # Next leaps 23-b: the reviewer's seat, its place and cost.
+            # Next leaps 23-b: the reviewer's seat, its place and cost — and
+            # the usage line counts its read too.
             out["reviewer"] = self.reviewer.view()
+            out["usage_line"] = out["usage_line"].rstrip(".") + REVIEWER_USAGE
         elif self.reviewer_note:
             out["reviewer_note"] = self.reviewer_note
         return out
@@ -1327,8 +1331,14 @@ def suggest(items: list[dict[str, Any]], review: "dict[str, Any] | None" = None)
     if verdict == APPROVE and reason != REASON_REVIEW:
         why += " The reviewer agrees."
     elif verdict == CHANGES:
-        why += (" The reviewer asked for changes to it too." if others
-                else " The reviewer asked for changes: see the reviewer's view.")
+        # "too" is a claim about EVERY other attempt: said only when the
+        # record holds a CHANGES verdict on each of them.
+        if others and all(_verdict_of(review, str(o["id"])) == CHANGES for o in others):
+            why += " The reviewer asked for changes to it too."
+        elif others:
+            why += " The reviewer asked for changes to it: see the reviewer's view."
+        else:
+            why += " The reviewer asked for changes: see the reviewer's view."
     words = f"Suggested: {label}. {why}"
     mark = _PICK_MARK.get(reason, "")
     summary = " ".join(_short_line(it, mark if it is top else "") + "." for it in rows)
@@ -1616,10 +1626,19 @@ COUNCIL_VERDICT_ASK = (
     "changes: <what to change, in a few words>\". For these attempts:\n{lines}"
 )
 
+#: LINEAR by construction (model text; agents.md: a pathological-input pin in
+#: a child process): no two quantified pieces can match the same character —
+#: one ``[\s*_`]*`` run between fixed pieces, the separator group opening on
+#: a character that run cannot take, and the note a greedy ``.*`` that never
+#: has to give anything back. Each line is also cut at
+#: :data:`MAX_VERDICT_LINE_CHARS` before it is matched.
 _VERDICT_LINE_RX = re.compile(
-    r"^\s*[*_`]*\s*([A-C])\s*[*_`]*\s*[:.)\-–—]?\s*(approve|approved|changes)\b\s*[*_`]*\s*:?\s*(.*?)\s*$",
+    r"[\s*_`]*([A-C])[\s*_`]*(?:[:.)\-–—][\s*_`]*)?(approve|approved|changes)\b[\s*_`]*(?::\s*)?(.*)",
     re.IGNORECASE,
 )
+#: A verdict line is a letter, a word and a few words of note: anything past
+#: this is cut before matching (the note is kept to ``MAX_NOTE_CHARS`` anyway).
+MAX_VERDICT_LINE_CHARS = 400
 
 
 def verdict_lines(report: Any, letters: str) -> "dict[str, dict[str, str]] | None":
@@ -1634,7 +1653,7 @@ def verdict_lines(report: Any, letters: str) -> "dict[str, dict[str, str]] | Non
         return None
     out: dict[str, dict[str, str]] = {}
     for ln in lines[-len(letters):]:
-        m = _VERDICT_LINE_RX.match(ln)
+        m = _VERDICT_LINE_RX.match(ln[:MAX_VERDICT_LINE_CHARS])
         if not m:
             return None
         letter = m.group(1).upper()
@@ -1672,7 +1691,8 @@ def review_brief(task: str, entries: list[ReviewEntry], *, event_bus: Any = None
 
     blocks: list[str] = [COUNCIL_REVIEW_LEAD.format(n=len(entries))]
     for e in entries:
-        text = str(e.change or "").strip() or "(no change could be read: read its copy's files yourself)"
+        # (``review`` leaves an attempt whose change could not be read out.)
+        text = str(e.change or "").strip() or "(no change could be read)"
         try:
             scanned = scan_context(text, source=CHANGE_SOURCE, cap=None)
             if getattr(scanned, "blocked", None) and event_bus is not None:
@@ -1793,13 +1813,14 @@ async def run_review(platform: Any, job: ReviewJob) -> ReviewResult:
         low = True
     if low:
         return ReviewResult(None, report=report, why=WHY_LOW_TRUST)
+    # Both read model text: off the event loop (CLAUDE.md, the daemon rules).
     try:
-        flagged = bool(detect_injection(report).get("flagged"))
+        flagged = bool((await asyncio.to_thread(detect_injection, report)).get("flagged"))
     except Exception:  # noqa: BLE001 — unscanned is not counted
         flagged = True
     if flagged:
         return ReviewResult(None, report="", why=WHY_FLAGGED)
-    got = verdict_lines(report, job.letters)
+    got = await asyncio.to_thread(verdict_lines, report, job.letters)
     if got is None:
         return ReviewResult(None, report=report, why=WHY_NO_LINES)
     return ReviewResult(got, report=report)
@@ -1833,6 +1854,7 @@ def review_head(seat: ReviewerSeat) -> dict[str, Any]:
 
 #: The session's Local only could not be read when the attempts ended.
 REVIEWER_UNSURE = "No reviewer: Iron Jarvis could not read whether this session is Local only now."
+REVIEWER_NO_CHANGE = "No reviewer: Iron Jarvis could not read the change of any attempt that passed."
 
 
 async def review_gate(platform: Any, plan: Any) -> "tuple[str, bool]":
@@ -1882,12 +1904,20 @@ async def review(platform: Any, plan: Any, items: list[dict[str, Any]], stopped:
         return {**rec, "state": REVIEW_STOPPED, "why": WHY_STOPPED}
     by_id = {a.id: a for a in plan.attempts}
     entries: list[ReviewEntry] = []
-    for letter, it in zip(LETTERS, passing):
+    for it in passing:
         a = by_id.get(str(it["id"]))
         change = await asyncio.to_thread(attempt_change, a.git if a is not None else None, plan.start.sha)
-        entries.append(ReviewEntry(letter=letter, aid=str(it["id"]), label=str(it.get("label") or it["id"]),
+        if not change.strip():
+            # The reviewer reads the session's folder, not the copies: a
+            # change it cannot be shown is a change it never judged, so that
+            # attempt is left out of the review (no verdict of it counts).
+            continue
+        entries.append(ReviewEntry(letter=LETTERS[len(entries)], aid=str(it["id"]),
+                                   label=str(it.get("label") or it["id"]),
                                    proof=proof_words(it.get("proof")) or "passed", files=len(it.get("files") or []),
                                    change=change))
+    if not entries:
+        return {**rec, "state": REVIEW_NOT_RUN, "why": REVIEWER_NO_CHANGE}
     from . import sessions as S
 
     # Off the loop: the scan and the mask read up to three bounded changes.

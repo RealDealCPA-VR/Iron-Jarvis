@@ -153,7 +153,8 @@ When no attempt passed the check, there is no pick: *No suggestion: no
 attempt passed its tests.* The card still shows what each one did.
 
 **The reviewer.** The start card now shows one more seat: the reviewer, with
-where it runs and what it costs, before you press Start. It is the member of
+where it runs and what it costs, before you press Start (the usage line then
+ends *plus the reviewer's read*). It is the member of
 your model team that holds *Reviewing a change*; if no member holds it, it is
 Claude Code or Codex, the same reviewer that checks a fix to a pull request.
 When the attempts end, it reads every attempt that passed, side by side

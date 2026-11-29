@@ -182,8 +182,8 @@ async def test_the_reviewer_is_a_seat_on_the_card_reads_every_passing_change_onc
     assert card["reviewer"]["cost"] == "plan" and card["reviewer"]["where"] == "cloud"
     assert card["reviewer"]["line"].startswith("Codex reads every attempt that passes the check, side by side, "
                                                "on your plan")
-    # The usage line of 23-a is unchanged; nothing ran yet.
-    assert card["usage_line"] == "About three times the usage of one reply."
+    # The usage line counts the reviewer's read too; nothing ran yet.
+    assert card["usage_line"] == "About three times the usage of one reply, plus the reviewer's read."
     assert spy.jobs == [] and not [c for c in world.calls if c["provider"] == "codex-cli"]
 
     frames = await run_council(app, sid, card["plan_id"], "cr-1")
@@ -263,6 +263,97 @@ async def test_a_report_with_no_verdict_lines_counts_nothing_and_the_card_says_s
     # Without verdicts the smaller change decides, and nothing says "agrees".
     assert sug["pick"] == "try2" and sug["reason"] == C.REASON_LINES and "agrees" not in sug["words"]
     assert C.review_words(review) in done["reply"]
+
+
+async def test_a_run_that_went_to_low_trust_counts_nothing(app, fake, repo, monkeypatch):
+    """The REAL reviewer run: valid verdict lines, but the run read something
+    instruction-like (low trust) — nothing it says is counted."""
+    from iron_jarvis.agents import model_team as MT
+
+    await enable(app)
+    wire_models(app, monkeypatch, World({
+        "ollama": failing_script(),
+        "codex-cli": ["Both are fine.\nA changes: drop claude_notes.txt\nB approve"],
+    }))
+    tools(app, SCRIPTS)
+    monkeypatch.setattr(C, "REVIEWER", Spy())
+    monkeypatch.setattr(MT, "_low_trust", lambda *_a, **_k: True)
+    say_yes_to_the_check(app, repo)
+    view = await new_session(app, repo)
+    status, card = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 200, card
+    frames = await run_council(app, view["id"], card["plan_id"], "cr-lt")
+    result = dict(frames)["done"][A.LINE_KEY]
+    review = result["review"]
+    assert review["state"] == C.REVIEW_NOT_COUNTED and review["why"] == C.WHY_LOW_TRUST
+    assert "verdicts" not in review
+    sug = result["suggestion"]
+    assert sug["reason"] != C.REASON_REVIEW and "reviewer" not in sug["words"]
+
+
+async def test_a_report_that_reads_like_an_instruction_counts_nothing_and_its_words_are_dropped(
+    app, fake, repo, monkeypatch,
+):
+    await enable(app)
+    wire_models(app, monkeypatch, World({
+        "ollama": failing_script(),
+        "codex-cli": [f"{PLANTED}\nA changes: drop claude_notes.txt\nB approve"],
+    }))
+    tools(app, SCRIPTS)
+    monkeypatch.setattr(C, "REVIEWER", Spy())
+    say_yes_to_the_check(app, repo)
+    view = await new_session(app, repo)
+    status, card = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 200, card
+    frames = await run_council(app, view["id"], card["plan_id"], "cr-fl")
+    done = dict(frames)["done"]
+    review = done[A.LINE_KEY]["review"]
+    assert review["state"] == C.REVIEW_NOT_COUNTED and review["why"] == C.WHY_FLAGGED
+    assert "verdicts" not in review
+    assert not review.get("report"), "the flagged report's words were kept"
+    assert PLANTED not in str(done)
+    sug = done[A.LINE_KEY]["suggestion"]
+    assert sug["reason"] != C.REASON_REVIEW and "reviewer" not in sug["words"]
+
+
+async def test_an_attempt_whose_change_cannot_be_read_is_left_out_of_the_review(app, fake, repo, monkeypatch):
+    """The reviewer reads the session's folder, not the copies: a change it
+    cannot be shown is never judged, so no verdict of it counts."""
+    await enable(app)
+    wire_models(app, monkeypatch, World({"ollama": failing_script()}))
+    tools(app, SCRIPTS)
+    real = C.attempt_change
+    unreadable: set[str] = set()
+
+    def change(facts, base):
+        text = real(facts, base)
+        return "" if any(u in text for u in unreadable) else text
+
+    monkeypatch.setattr(C, "attempt_change", change)
+    spy = Spy(C.ReviewResult({"A": {"verdict": "approve"}}, report="Fine.\nA approve"))
+    monkeypatch.setattr(C, "REVIEWER", spy)
+    say_yes_to_the_check(app, repo)
+    view = await new_session(app, repo)
+
+    # Claude Code's change cannot be read: only Codex's is reviewed, as "A".
+    unreadable.add("claude note line 39")
+    status, card = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 200, card
+    frames = await run_council(app, view["id"], card["plan_id"], "cr-nc1")
+    review = dict(frames)["done"][A.LINE_KEY]["review"]
+    assert len(spy.jobs) == 1 and spy.jobs[0].letters == "A"
+    assert "### Attempt A: Codex" in spy.jobs[0].task and "Claude Code (" not in spy.jobs[0].task
+    assert review["read"] == ["try2"] and review["verdicts"] == {"try2": {"verdict": "approve"}}
+
+    # No change can be read: no reviewer runs, and the card says why.
+    unreadable.add("codex was here")
+    status, card = await plan_card(app, view["id"], seats=SEATS, task=TASK)
+    assert status == 200, card
+    frames = await run_council(app, view["id"], card["plan_id"], "cr-nc2")
+    review = dict(frames)["done"][A.LINE_KEY]["review"]
+    assert len(spy.jobs) == 1, "the reviewer ran with no change to read"
+    assert review["state"] == C.REVIEW_NOT_RUN and review["why"] == C.REVIEWER_NO_CHANGE
+    assert "verdicts" not in review
 
 
 async def test_no_attempt_passed_no_review_and_no_pick(app, fake, repo, monkeypatch):
@@ -477,6 +568,80 @@ def test_only_the_last_lines_are_read():
     assert C.verdict_lines("A approve\nA approve", "AB") is None
     assert C.verdict_lines("A approve\nC approve", "AB") is None
     assert C.verdict_lines("", "A") is None
+
+
+#: Model text built to make a backtracking verdict pattern blow up: long runs
+#: of the characters its optional pieces share, then a character that fails.
+_PATHOLOGICAL = {
+    "spaces_after_letter": "A" + " " * 20000 + "z",
+    "spaces_before_letter": " " * 20000 + "z",
+    "marks_after_letter": "A" + " *_`" * 5000 + "z",
+    "marks_before_keyword": "B" + "*" * 20000 + ":" + "_" * 20000 + "z",
+    "after_keyword": "A changes" + " " * 20000 + "\t" * 5000 + "x",
+    "approved_spaces": "A approved" + " *" * 10000,
+    "many_lines": ("A" + " " * 3000 + "z\n") * 40,
+}
+
+
+def test_pathological_reports_finish_in_time_in_a_child_process():
+    """CLAUDE.md "Nothing blocking runs on the event loop" + agents.md: any
+    regex over model text gets a pathological-input pin, in a child process
+    with a deadline (a hang never takes the test runner with it)."""
+    import json
+    import subprocess
+    import sys
+    import textwrap
+
+    src = str(Path(C.__file__).resolve().parents[2])
+    code = textwrap.dedent(
+        """
+        import json, sys, time
+        sys.path.insert(0, %r)
+        from iron_jarvis.harness.council import _VERDICT_LINE_RX, verdict_lines
+        cases = json.loads(sys.stdin.read())
+        out = {}
+        for name, text in cases.items():
+            t = time.perf_counter()
+            for letters in ("A", "AB", "ABC"):
+                verdict_lines(text, letters)
+                verdict_lines(text + "\\nA approve", letters)
+            out[name] = time.perf_counter() - t
+            # The pattern itself is linear, not only the cut line before it.
+            t = time.perf_counter()
+            for ln in text.splitlines()[:3]:
+                _VERDICT_LINE_RX.match(ln)
+            out[name + " (pattern)"] = time.perf_counter() - t
+        print(json.dumps(out))
+        """
+    ) % src
+    r = subprocess.run([sys.executable, "-c", code], input=json.dumps(_PATHOLOGICAL), capture_output=True,
+                       text=True, timeout=60, encoding="utf-8")
+    assert r.returncode == 0, r.stderr[-2000:]
+    times = json.loads(r.stdout.strip().splitlines()[-1])
+    slow = {k: v for k, v in times.items() if v > 2.0}
+    assert not slow, slow
+
+
+def test_a_long_verdict_line_is_read_from_its_start_and_its_note_capped():
+    long_note = "drop the notes " + "x" * 5000
+    got = C.verdict_lines(f"A approve\nB changes: {long_note}", "AB")
+    assert got is not None and got["A"] == {"verdict": "approve"}
+    assert got["B"]["verdict"] == "changes" and got["B"]["note"].startswith("drop the notes")
+    assert len(got["B"]["note"]) <= C.MAX_NOTE_CHARS
+    # A verdict line is short: a word that lies past the bound is not read.
+    far = "A" + " " * (C.MAX_VERDICT_LINE_CHARS + 10) + "approve"
+    assert C.verdict_lines(far, "A") is None
+    assert C.verdict_lines("A" + " " * 20 + "approve", "A") == {"A": {"verdict": "approve"}}
+
+
+def test_the_review_reads_its_verdicts_off_the_event_loop():
+    """``run_review`` hands the injection scan and the verdict lines to a
+    worker thread (the source says so: both are model text)."""
+    import inspect
+
+    src = inspect.getsource(C.run_review).replace("\r\n", "\n")
+    assert "asyncio.to_thread(detect_injection" in src, "the injection scan runs on the event loop"
+    assert "asyncio.to_thread(verdict_lines" in src, "the verdict lines are read on the event loop"
 
 
 def test_a_planted_instruction_in_a_diff_stays_fenced_and_every_change_is_there_once():
