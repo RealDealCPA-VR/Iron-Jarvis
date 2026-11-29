@@ -90,6 +90,10 @@ export interface ImprovementsInbox {
   total: number;
   /** Kinds whose store could not be read: never shown as "nothing waiting". */
   unreadable: { kind: string; label: string }[];
+  /** Problem reports, Phase 1: suggestions left out on purpose (a "fix Iron
+   *  Jarvis's own code" task where Self-development cannot run), each with
+   *  the daemon's one line. Never counted in `total`. */
+  hidden: { kind: string; count: number; words: string }[];
   /** 18-a: the results of changes already accepted (they wait for nothing). */
   results: ChangeResult[];
 }
@@ -398,7 +402,15 @@ export function decodeInbox(raw: unknown): ImprovementsInbox {
       return o && kind ? { kind, label: text(o.label, 80) || kind } : null;
     })
     .filter((u): u is { kind: string; label: string } => u !== null);
-  return { items, groups, total: count(r.total), unreadable, results: decodeResults(r.results) };
+  const hidden = (Array.isArray(r.hidden) ? r.hidden : [])
+    .map((h) => {
+      const o = record(h);
+      const kind = o ? text(o.kind, 40) : "";
+      const words = o ? text(o.words, 240) : "";
+      return o && kind && words ? { kind, count: count(o.count), words } : null;
+    })
+    .filter((h): h is { kind: string; count: number; words: string } => h !== null && h.count > 0);
+  return { items, groups, total: count(r.total), unreadable, hidden, results: decodeResults(r.results) };
 }
 
 // --------------------------------------------------------------------------- //

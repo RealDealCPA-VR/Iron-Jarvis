@@ -47,7 +47,7 @@ G = importlib.import_module("iron_jarvis.daemon.routes.goals")
 
 #: 18-a: the answer also carries the results of accepted changes (they wait
 #: for nothing, so they are in no count; rows are made by a refresh only).
-NOTHING = {"items": [], "groups": [], "total": 0, "unreadable": [], "results": []}
+NOTHING = {"items": [], "groups": [], "total": 0, "unreadable": [], "hidden": [], "results": []}
 
 
 @pytest.fixture()
@@ -591,8 +591,14 @@ def test_something_it_wants_to_do_cannot_be_started_under_emergency_stop(desk):
 def test_a_change_to_iron_jarvis_itself_needs_self_development_on(desk):
     seed_wants(desk, agent_type="maintainer", title="Fix a bug in Iron Jarvis")
     desk.platform.config.self_dev_enabled = False
-    assert _only(desk, "wants")["accept"]["blocked"] == C.SELF_DEV_BLOCK
-    desk.platform.config.self_dev_enabled = True
+    # Problem reports, Phase 1: it cannot run here, so it is left out of the
+    # list behind one line (not declined), instead of shown as blocked.
+    got = _inbox(desk)
+    assert [i for i in got["items"] if i["kind"] == "wants"] == []
+    assert got["hidden"] == [{"kind": "wants", "count": 1, "words": C.self_dev_hidden_words(1)}]
+    # The builder still words a blocked accept, for a caller that lists it.
+    assert C.SELF_DEV_BLOCK
+    desk.platform.config.self_dev_enabled = True  # running from source: a checkout is found
     assert _only(desk, "wants")["accept"]["blocked"] == ""
 
 

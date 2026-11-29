@@ -55,6 +55,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
+from ..core.self_dev import self_dev_available
+
 log = logging.getLogger(__name__)
 
 #: Items listed for one kind (the group's count is still the real total).
@@ -127,6 +129,19 @@ STOPPED_BLOCK = (
 SELF_DEV_BLOCK = (
     "This one changes Iron Jarvis's own code, and Self-development is turned off in Settings."
 )
+#: Problem reports, Phase 1: how a maintainer task is told apart in the
+#: stored action (``motivation/engine._create_proposal`` writes it with
+#: ``json.dumps``'s default separators).
+MAINTAINER_ACTION = '%"agent_type": "maintainer"%'
+
+
+def self_dev_hidden_words(n: int) -> str:
+    """The one line for the "fix Iron Jarvis's own code" suggestions left out
+    because they cannot run here (problem reports, Phase 1)."""
+    return (
+        f"{_plural(n, 'older suggestion')} to change Iron Jarvis's own code "
+        f"{'is' if n == 1 else 'are'} hidden because Self-development is off."
+    )
 HABIT_OFF_NOTE = (
     "Accepting saves this habit. Team notes are turned off, so no model is shown it until "
     "you turn them on."
@@ -967,6 +982,9 @@ class Read(dict):
     read in part (they are listed, and named as possibly incomplete)."""
 
     partial: tuple[str, ...] = ()
+    #: Problem reports, Phase 1: ``{kind: n}`` suggestions waiting that are
+    #: left out of the list on purpose (named in ``hidden``, never counted).
+    hidden: dict[str, int] = {}
 
 
 Source = Callable[[Any], Read]
@@ -1113,9 +1131,23 @@ def _wants(d: Any) -> Read:
     stopped = bool(getattr(config, "autonomy_kill_switch", False))
     self_dev = bool(getattr(config, "self_dev_enabled", False))
     # 03-a: a suggestion from the record is its own kind (``_noticed``).
-    rows, total = _pending(d.platform.engine, R, R.status == "pending", R.source != "notice")
+    where = [R.status == "pending", R.source != "notice"]
+    hidden = 0
+    if not self_dev_available(config):
+        # Problem reports, Phase 1: a "fix Iron Jarvis's own code" task can
+        # never run here (Self-development off, or no checkout: every
+        # installed app). It is not declined for the owner: it is left out
+        # of the list, counted, and named in one line (``hidden``); turning
+        # Self-development on shows it again.
+        maintainer = R.action_json.like(MAINTAINER_ACTION)  # type: ignore[union-attr]
+        _rows, hidden = _pending(d.platform.engine, R, *where, maintainer)
+        where.append(~maintainer)
+    rows, total = _pending(d.platform.engine, R, *where)
     build = lambda r: wants_item(r, stopped=stopped, self_dev_on=self_dev)  # noqa: E731
-    return Read({KIND_WANTS: (_built(rows, build, "wants"), total)})
+    read = Read({KIND_WANTS: (_built(rows, build, "wants"), total)})
+    if hidden:
+        read.hidden = {KIND_WANTS: int(hidden)}
+    return read
 
 
 def _noticed(d: Any) -> Read:
@@ -1257,14 +1289,20 @@ def collect(d: Any) -> dict[str, Any]:
     [{kind, label}], results: [...]}``. ``count`` is how many are really
     waiting for that kind; ``shown`` how many of them are in ``items``.
     ``unreadable`` names every kind that could not be read, or only in part.
+    ``hidden`` (problem reports, Phase 1): ``[{kind, count, words}]``, the
+    suggestions waiting that are left out on purpose and not counted (a "fix
+    Iron Jarvis's own code" task where Self-development cannot run).
     ``results`` (18-a, :func:`change_results`): the results of changes the
     owner already accepted; they wait for nothing, so no count holds them."""
     got: dict[str, tuple[list[dict[str, Any]], int]] = {}
     unreadable: list[dict[str, str]] = []
+    hidden: list[dict[str, Any]] = []
     for kinds, source in SOURCES:
         try:
             read = source(d)
             got.update(read)
+            for k, n in (getattr(read, "hidden", None) or {}).items():
+                hidden.append({"kind": k, "count": int(n), "words": self_dev_hidden_words(int(n))})
             unreadable += [{"kind": k, "label": LABELS[k]} for k in getattr(read, "partial", ())]
         except Exception:  # noqa: BLE001 — one store never hides the others
             log.warning("improvements inbox: %s could not be read", "/".join(kinds), exc_info=True)
@@ -1283,6 +1321,7 @@ def collect(d: Any) -> dict[str, Any]:
         "groups": groups,
         "total": sum(g["count"] for g in groups),
         "unreadable": unreadable,
+        "hidden": hidden,
         "results": change_results(d, unreadable),
     }
 

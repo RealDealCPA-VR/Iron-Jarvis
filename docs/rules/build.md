@@ -7093,7 +7093,7 @@ How to use this file: read the contents list, then read only the entries your ch
   tell a user who asked for an off-team model. The agent loop notes every 3rd
   failure in a row of one tool on one target with different arguments
   (`runtime.target_streak_note`). `harness/failure_kind` classifies a failed
-  call (harness / model / environment / probe / policy / unclassified);
+  call (harness / model / environment / probe / policy / command / missing / unclassified; `command` = a command tool's command ran and said no, checked BEFORE the traceback test so the owner's own test run is never an app fault; `missing` = "is not supported" / "unsupported … type", problem reports Phase 1);
   "Copy as a fix request" leaves out probes and model mistakes a later call
   on the same target put right (counted), and lists the rest as
   `model_mistake` / `environment_mismatch`, never as app defects; the daily

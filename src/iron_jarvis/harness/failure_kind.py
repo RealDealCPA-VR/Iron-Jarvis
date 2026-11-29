@@ -21,6 +21,14 @@ apart, from the call's own words — pure, deterministic, never raises:
   or an edit that replaces text with one character to see whether it exists.
 * :data:`POLICY` — a person's or a rule's decision (declined, not armed, low
   trust). Never a defect.
+* :data:`COMMAND` — a command tool ran the command and the COMMAND said no
+  (``exit 1``, the command's own time ran out). The tool worked; whatever
+  the command printed (a failing test, a traceback from the program it ran,
+  even one from Iron Jarvis's own code when the user works on it) is that
+  program's answer, never a fault of the tool (problem reports, Phase 1).
+* :data:`MISSING` — the tool does not support what was asked ("is not
+  supported", "unsupported … type"): a missing ability, worth knowing about,
+  but neither a crash nor the model's mistake (problem reports, Phase 1).
 * :data:`UNKNOWN` — none of the above: the report keeps treating it as a
   likely defect (fail closed — a fault is never hidden by a guess).
 """
@@ -36,8 +44,15 @@ MODEL = "model"
 ENVIRONMENT = "environment"
 PROBE = "probe"
 POLICY = "policy"
+COMMAND = "command"
+MISSING = "missing"
 UNKNOWN = "unclassified"
-KINDS = (HARNESS, MODEL, ENVIRONMENT, PROBE, POLICY, UNKNOWN)
+KINDS = (HARNESS, MODEL, ENVIRONMENT, PROBE, POLICY, COMMAND, MISSING, UNKNOWN)
+#: The kinds a "Find out why X keeps failing" count holds (problem reports,
+#: Phase 1): a real fault, a missing ability, and a model's mistake nobody put
+#: right (the caller checks that last part). Never an unclassified failure:
+#: a guess is shown as a number, never made into a suggestion.
+COUNTED = frozenset({HARNESS, MISSING, MODEL})
 
 #: The tools that edit a file by quoting its text.
 EDIT_TOOLS = frozenset({"edit_file", "multi_edit", "apply_patch", "notebook_edit"})
@@ -54,7 +69,8 @@ _PROBE_WORDS = re.compile(
 _POLICY = re.compile(
     r"permission denied by|denied by policy|rejected by user|you declined|declined this call"
     r"|\bnot armed\b|low trust|needs your ok|stopped by (?:you|the user)|emergency stop is on"
-    r"|the approval request timed out",
+    r"|the approval request timed out|suspected embedded imperative"
+    r"|the run was cancelled while the tool was running",
     re.IGNORECASE,
 )
 _ENVIRONMENT = re.compile(
@@ -62,7 +78,8 @@ _ENVIRONMENT = re.compile(
     r"|device or resource busy|being used by another process|resource temporarily unavailable"
     r"|is not recognized as an internal or external command|command not found"
     r"|no space left on device|docker (?:is )?unavailable|network is unreachable"
-    r"|could not resolve host|connection refused",
+    r"|could not resolve host|connection refused"
+    r"|ReadTimeout|ConnectTimeout|the read operation timed out|the connection to your own endpoint drop",
     re.IGNORECASE,
 )
 _MODEL = re.compile(
@@ -71,7 +88,10 @@ _MODEL = re.compile(
     r"|This shell is Git for Windows' bash|escapes the session workspace|is outside the"
     r"|is required|missing required|unexpected keyword|not a valid|invalid (?:argument|value|json)"
     r"|has already failed \d+ times|repeated-failure breaker|^`\w+` (?:is|must be) "
-    r"|SyntaxError|no such file or directory|does not exist",
+    r"|SyntaxError|no such file or directory|does not exist"
+    r"|\bno such file: |is a DIRECTORY, not a file|^not a folder: |is not a folder in the session's workspace"
+    r"|^apply_patch verification failed|This shell is Windows cmd\.exe|^STALE_SNAPSHOT:"
+    r"|exactly one step must be in_progress|\bno such file or folder: |^no such directory|^bad regex: ",
     re.IGNORECASE | re.MULTILINE,
 )
 #: A Python traceback FROM IRON JARVIS (a frame in its own package). A
@@ -79,6 +99,17 @@ _MODEL = re.compile(
 #: model's code failing.
 _APP_TRACE = re.compile(r'File "[^"\n]*iron_jarvis[\\/][^"\n]*", line \d+', re.IGNORECASE)
 _REPL_FRAME = re.compile(r'File "<repl>', re.IGNORECASE)
+#: A command tool's own result line: the command RAN and ended with a
+#: non-zero code, or its own time ran out (``sandbox`` / ``tools/shell``).
+_COMMAND_RESULT = re.compile(
+    r"\Aexit -?[1-9]\d*\b|\Acommand timed out\b|\Ashell did not finish within \d+",
+    re.IGNORECASE,
+)
+_MISSING = re.compile(
+    r"\bis not supported\b|\bnot supported (?:by|here)\b"
+    r"|\bunsupported (?:binary file |image |target )?(?:type|format)\b",
+    re.IGNORECASE,
+)
 _INTERNAL = re.compile(r"internal error|unexpected error in iron jarvis|this is a bug", re.IGNORECASE)
 
 
@@ -137,12 +168,19 @@ def classify(tool: str, args: Any, error: Any, data: Any = None) -> str:
             return PROBE
         if d.get("not_a_repo"):
             return ENVIRONMENT
+        # Before the traceback test: a command's output is that program's
+        # answer, even a traceback from Iron Jarvis's own code (the owner
+        # running its tests is the command saying no, never the tool).
+        if tool in COMMAND_TOOLS and _COMMAND_RESULT.search(text.lstrip()):
+            return COMMAND
         if _APP_TRACE.search(text) and not _REPL_FRAME.search(text):
             return HARNESS
         if _INTERNAL.search(text):
             return HARNESS
         if _ENVIRONMENT.search(text):
             return ENVIRONMENT
+        if _MISSING.search(text):
+            return MISSING
         if d.get("gated") or _MODEL.search(text) or _REPL_FRAME.search(text):
             return MODEL
     except Exception:  # noqa: BLE001
@@ -199,6 +237,6 @@ def recovery(calls: Iterable[tuple[str, Any, bool, Any]]) -> dict[str, Any]:
 
 
 __all__ = [
-    "ENVIRONMENT", "HARNESS", "KINDS", "MODEL", "POLICY", "PROBE", "UNKNOWN", "classify", "is_probe",
-    "recovery", "target_of",
+    "COMMAND", "COUNTED", "ENVIRONMENT", "HARNESS", "KINDS", "MISSING", "MODEL", "POLICY", "PROBE", "UNKNOWN",
+    "classify", "is_probe", "recovery", "target_of",
 ]

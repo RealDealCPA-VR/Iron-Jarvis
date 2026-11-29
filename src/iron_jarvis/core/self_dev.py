@@ -68,3 +68,14 @@ def self_dev_status(config: object) -> dict:
             )
         ),
     }
+
+
+def self_dev_available(config: object) -> bool:
+    """True only when a "fix Iron Jarvis's own code" task could really run
+    here: Self-development is on AND a checkout of Iron Jarvis is found
+    (problem reports, Phase 1). An installed app has no source, so this is
+    False there even with the setting on. Never raises."""
+    try:
+        return bool(getattr(config, "self_dev_enabled", False)) and iron_jarvis_repo_root(config) is not None
+    except Exception:  # noqa: BLE001 - a status read never breaks its caller
+        return False

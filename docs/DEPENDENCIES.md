@@ -194,7 +194,7 @@ function runs.
 | `artifacts` | agents | 3 | **3**: creative, daemon, platform | core | none |
 | `capability` | memory | 5 | **3**: daemon, inbox, platform | core, tools | none |
 | `creative` | documents | 2 | **3**: daemon, media, tools | core | artifacts |
-| `inbox` | memory | 3 | **3**: daemon, platform, settings | tools | capability, capability_search, coach, core, daemon, goals, harness, improve, learning, memory, motivation, providers, scheduling, settings, skills, workmap |
+| `inbox` | memory | 3 | **3**: daemon, platform, settings | core, tools | capability, capability_search, coach, daemon, goals, harness, improve, learning, memory, motivation, providers, scheduling, settings, skills, workmap |
 | `integrations` | connections | 7 | **3**: daemon, platform, settings | core, tools | detections, webhooks |
 | `media` | documents | 10 | **3**: daemon, platform, tools | core, detections, providers | creative, daemon |
 | `peers` | messaging | 7 | **3**: agents, daemon, settings | core, daemon | agents, comm, detections |

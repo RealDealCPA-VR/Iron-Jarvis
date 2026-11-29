@@ -129,6 +129,30 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Only suggestions you can act on (v1.613.0)
+
+When a tool kept failing, Iron Jarvis used to suggest "Find out why it keeps
+failing", a task that changes Iron Jarvis's own code. On the installed app
+there is no code to change, so that suggestion could never be done. Now:
+
+- **It tells a real problem from everything else.** A command that ran and
+  ended with an error (a test that failed, a `git` that said no) is the
+  command's answer, not a broken tool. A model's mistake, such as a file it
+  guessed wrong, is counted but is not a problem in Iron Jarvis. Something a
+  tool does not support yet is noted as a missing ability.
+- **No "change Iron Jarvis's own code" suggestion where it cannot run.** Only
+  a PC with **Self-development** on and a copy of Iron Jarvis's source gets
+  one, and only for a real fault or a missing ability.
+- **Suggestions already waiting are not thrown away.** Improvements leaves
+  them out of the list and says so in one line: *7 older suggestions to change
+  Iron Jarvis's own code are hidden because Self-development is off.* Turning
+  Self-development on shows them again.
+
+Nothing to do: you will just see fewer suggestions, and every one can be acted
+on. Sending a problem to the Iron Jarvis team comes in a later version.
+
+---
+
 ## Your reviewer reads the plan before the work goes on (v1.612.0)
 
 When you have a reviewer on your model team, it now helps at the start of a
@@ -176,6 +200,8 @@ without that read. The reply's token count includes the read.
 **What it does not do yet.** It reads the plan, not the code. The check of the
 finished change at the end of the reply is unchanged. How much this lifts a
 local model's results has not been measured on real models yet.
+
+---
 
 ## Night tasks in a sealed room (v1.611.0)
 

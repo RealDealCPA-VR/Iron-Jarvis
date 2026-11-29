@@ -185,12 +185,29 @@ async def test_reflect_no_low_scorers_yields_no_suggestions(platform):
 # -- 4 + 5. tool-failure clustering -> suggest-only proposal, never spawns ----
 
 
+#: Problem reports, Phase 1: only a real fault (a traceback from Iron Jarvis's
+#: own code), a missing ability or an unfixed model mistake is counted; a
+#: vague "boom" is unclassified and never a suggestion.
+APP_FAULT = (
+    "Traceback (most recent call last):\n"
+    '  File "C:/app/iron_jarvis/tools/web.py", line 12, in run\n'
+    "KeyError: 'url'"
+)
+
+
+@pytest.fixture(autouse=True)
+def _self_dev_can_run(monkeypatch):
+    """The owner's PC: Self-development on and a checkout found (an installed
+    app never gets a "fix Iron Jarvis's own code" suggestion)."""
+    monkeypatch.setattr("iron_jarvis.improvement.engine.self_dev_available", lambda _c: True)
+
+
 def _seed_tool_failures(platform, tool: str, n: int) -> None:
     with session_scope(platform.engine) as db:
         for i in range(n):
             db.add(
                 ToolInvocation(
-                    session_id="sx", agent_run_id="rx", tool=tool, ok=False
+                    session_id="sx", agent_run_id="rx", tool=tool, ok=False, output=APP_FAULT
                 )
             )
         db.commit()

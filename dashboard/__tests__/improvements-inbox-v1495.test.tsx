@@ -811,7 +811,7 @@ describe("what comes off the wire is checked", () => {
     expect(out.total).toBe(0);
     expect(out.unreadable).toEqual([{ kind: "tool", label: "tool" }]);
     // 18-a: the answer also carries the results of accepted changes.
-    expect(decodeInbox(null)).toEqual({ items: [], groups: [], total: 0, unreadable: [], results: [] });
+    expect(decodeInbox(null)).toEqual({ items: [], groups: [], total: 0, unreadable: [], hidden: [], results: [] });
   });
 
   it("the groups keep the order they came in and count what is still waiting", () => {

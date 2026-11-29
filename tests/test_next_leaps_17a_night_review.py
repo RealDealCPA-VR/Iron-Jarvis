@@ -892,6 +892,23 @@ def test_three_suggestions_are_one_row_in_the_bell_words():
 # --------------------------------------------------------------------------- #
 
 
+#: Problem reports, Phase 1: only a real fault (a traceback from Iron Jarvis's
+#: own code), a missing ability or an unfixed model mistake is counted; a
+#: vague "boom" is unclassified and never a suggestion.
+APP_FAULT = (
+    "Traceback (most recent call last):\n"
+    '  File "C:/app/iron_jarvis/tools/web.py", line 12, in run\n'
+    "KeyError: 'url'"
+)
+
+
+@pytest.fixture(autouse=True)
+def _self_dev_can_run(monkeypatch):
+    """The owner's PC: Self-development on and a checkout found (an installed
+    app never gets a "fix Iron Jarvis's own code" suggestion)."""
+    monkeypatch.setattr("iron_jarvis.improvement.engine.self_dev_available", lambda _c: True)
+
+
 def _web_fetch_failed(desk, n: int = 3) -> None:
     """``n`` failed web fetches this week. The scan reads the week before the
     REAL clock (its own rule)."""
@@ -901,7 +918,7 @@ def _web_fetch_failed(desk, n: int = 3) -> None:
     with session_scope(desk.engine) as db:
         for i in range(n):
             db.add(ToolInvocation(session_id="chat", agent_run_id="r", tool="web_fetch", ok=False,
-                                  output="boom", created_at=real - timedelta(hours=3, minutes=i)))
+                                  output=APP_FAULT, created_at=real - timedelta(hours=3, minutes=i)))
         db.commit()
 
 

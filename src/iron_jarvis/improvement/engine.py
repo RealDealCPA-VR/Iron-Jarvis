@@ -45,6 +45,7 @@ from ..core.db import session_scope
 from ..core.ids import utcnow
 from ..core.logging import get_logger
 from ..core.models import Session, ToolInvocation
+from ..core.self_dev import self_dev_available
 from ..harness import failure_kind as FK
 from ..learning.engine import STATED_SOURCES
 from ..learning.models import LessonRecord
@@ -146,6 +147,9 @@ class ImprovementEngine:
         import threading
 
         self._stats_lock = threading.Lock()
+        #: Problem reports, Phase 1: the last failure scan's UNCLASSIFIED
+        #: failures by tool (a number, never a suggestion).
+        self.last_unclassified: dict[str, int] = {}
 
     # -- 1 + 2: per-session outcome attribution + lesson weighting ----------
 
@@ -908,6 +912,9 @@ class ImprovementEngine:
                 for sid, t, args_json, at in ok_rows:
                     worked.setdefault(str(sid), []).append((at, str(t), FK.target_of(str(t), args_json)))
         failed: dict[str, list[ToolInvocation]] = {}
+        unclassified: dict[str, int] = {}
+        #: per tool: the real faults and missing abilities (never a model's mistake).
+        faults: dict[str, int] = {}
         for r in rows:
             if not r.tool or r.id in refused or r.verdict == PermissionMode.DENY:
                 continue
@@ -916,26 +923,54 @@ class ImprovementEngine:
             # the call are not the app's to fix; nor is a model's mistake it
             # put right itself. A mistake never put right still counts.
             kind = FK.classify(r.tool, r.args_json, r.output)
-            if kind in (FK.POLICY, FK.PROBE, FK.ENVIRONMENT):
+            # Problem reports, Phase 1: only a real fault, a missing ability
+            # and a model's mistake nobody put right are counted. A command
+            # that ran and said no (FK.COMMAND) is the tool working; an
+            # UNCLASSIFIED failure is a guess, kept as a number
+            # (``last_unclassified``), never made into a suggestion.
+            if kind == FK.UNKNOWN:
+                unclassified[r.tool] = unclassified.get(r.tool, 0) + 1
+                continue
+            if kind not in FK.COUNTED:
                 continue
             if kind == FK.MODEL:
                 target = FK.target_of(r.tool, r.args_json)
                 if any(at > r.created_at and t == r.tool and tg == target
                        for at, t, tg in worked.get(str(r.session_id), ())):
                     continue
+            else:
+                faults[r.tool] = faults.get(r.tool, 0) + 1
             failed.setdefault(r.tool, []).append(r)
+        self.last_unclassified = dict(sorted(unclassified.items(), key=lambda kv: (-kv[1], kv[0])))
+        if unclassified:
+            log.info("tool failures: %d unclassified this week (not suggested): %s",
+                     sum(unclassified.values()), self.last_unclassified)
         self_dev = bool(getattr(self.p.config, "self_dev_enabled", False))
+        # Problem reports, Phase 1: a "fix Iron Jarvis's own code" suggestion
+        # only where it can run — Self-development on AND a checkout of Iron
+        # Jarvis found (``core/self_dev``). An installed app has no source, so
+        # it is never offered one it could never act on.
+        can_fix = self_dev_available(self.p.config)
         out: list[dict] = []
         for tool, fails in sorted(failed.items(), key=lambda kv: (-len(kv[1]), kv[0])):
             if len(fails) < threshold:
                 continue
-            proposal_id = self._mint_failure_proposal(tool, fails, self_dev, since=since)
+            # A model's unfixed mistakes are counted (the cluster), but only
+            # a real fault or a missing ability at the threshold is something
+            # Iron Jarvis's own code can fix (problem reports, Phase 1; the
+            # repeated mistakes wait for Phase 2's weekly report).
+            fixable = faults.get(tool, 0) >= threshold
+            proposal_id = (
+                self._mint_failure_proposal(tool, fails, self_dev, since=since) if can_fix and fixable else None
+            )
             out.append(
                 {
                     "tool": tool,
                     "failures": len(fails),
+                    "faults": faults.get(tool, 0),
                     "proposal_id": proposal_id,
                     "self_dev_enabled": self_dev,
+                    "self_dev_available": can_fix,
                 }
             )
         return out

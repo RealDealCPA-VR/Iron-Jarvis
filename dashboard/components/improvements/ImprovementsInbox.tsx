@@ -566,6 +566,12 @@ export function ImprovementsInbox() {
         </p>
       ) : null}
 
+      {(inbox?.hidden ?? []).map((h) => (
+        <p key={h.kind} data-testid={`improvements-hidden-${h.kind}`} className="text-[12px] text-zinc-500">
+          {h.words}
+        </p>
+      ))}
+
       {inbox && waiting > 0 ? (
         <p data-testid="improvements-count" className="text-[13px] text-zinc-400">
           {waitingWords(waiting)}
