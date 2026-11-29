@@ -82,18 +82,39 @@ _ENVIRONMENT = re.compile(
     r"|ReadTimeout|ConnectTimeout|the read operation timed out|the connection to your own endpoint drop",
     re.IGNORECASE,
 )
-_MODEL = re.compile(
-    r"`old` text was not found|`old` text occurs \d+ times|`old` is empty|`old` and `new` are the same"
-    r"|^NOT RUN: the last \d+ edits|is not on this session's team|^unknown agent"
-    r"|This shell is Git for Windows' bash|escapes the session workspace|is outside the"
-    r"|is required|missing required|unexpected keyword|not a valid|invalid (?:argument|value|json)"
-    r"|has already failed \d+ times|repeated-failure breaker|^`\w+` (?:is|must be) "
-    r"|SyntaxError|no such file or directory|does not exist"
-    r"|\bno such file: |is a DIRECTORY, not a file|^not a folder: |is not a folder in the session's workspace"
-    r"|^apply_patch verification failed|This shell is Windows cmd\.exe|^STALE_SNAPSHOT:"
-    r"|exactly one step must be in_progress|\bno such file or folder: |^no such directory|^bad regex: ",
-    re.IGNORECASE | re.MULTILINE,
+#: A model's mistakes, ONE ROW PER SHAPE: ``(shape id, pattern)``. The id is
+#: what a problem report carries (problem reports, Phase 2b): a name written
+#: here, never the error's own text, so nothing a user, a page or an
+#: extension wrote can reach a report. An id is never renamed without an
+#: alias (``docs/report-aliases.json``; ``tests/fixtures/shape_ids.json``
+#: holds the shipped ids). Order matters only for which id a text gets.
+MODEL_SHAPES: tuple[tuple[str, str], ...] = (
+    ("old_not_found", r"`old` text was not found"),
+    ("old_ambiguous", r"`old` text occurs \d+ times"),
+    ("old_empty", r"`old` is empty"),
+    ("old_same_as_new", r"`old` and `new` are the same"),
+    ("edits_not_run", r"^NOT RUN: the last \d+ edits"),
+    ("helper_off_team", r"is not on this session's team"),
+    ("unknown_agent", r"^unknown agent"),
+    ("wrong_shell_bash", r"This shell is Git for Windows' bash"),
+    ("wrong_shell_cmd", r"This shell is Windows cmd\.exe"),
+    ("outside_workspace", r"escapes the session workspace|is outside the"),
+    ("cwd_not_in_workspace", r"is not a folder in the session's workspace"),
+    ("argument_missing", r"is required|missing required"),
+    ("argument_unexpected", r"unexpected keyword"),
+    ("argument_invalid", r"not a valid|invalid (?:argument|value|json)|^`\w+` (?:is|must be) "),
+    ("repeated_failure", r"has already failed \d+ times|repeated-failure breaker"),
+    ("syntax_error", r"SyntaxError"),
+    ("no_such_file", r"no such file or directory|does not exist|\bno such file: |\bno such file or folder: "),
+    ("no_such_folder", r"^not a folder: |^no such directory"),
+    ("folder_not_file", r"is a DIRECTORY, not a file"),
+    ("patch_did_not_apply", r"^apply_patch verification failed"),
+    ("stale_snapshot", r"^STALE_SNAPSHOT:"),
+    ("plan_step_state", r"exactly one step must be in_progress"),
+    ("bad_regex", r"^bad regex: "),
 )
+_MODEL = re.compile("|".join(p for _i, p in MODEL_SHAPES), re.IGNORECASE | re.MULTILINE)
+_MODEL_EACH = tuple((i, re.compile(p, re.IGNORECASE | re.MULTILINE)) for i, p in MODEL_SHAPES)
 #: A Python traceback FROM IRON JARVIS (a frame in its own package). A
 #: traceback whose frames are the model's own script (``<repl>``) is the
 #: model's code failing.
@@ -105,11 +126,18 @@ _COMMAND_RESULT = re.compile(
     r"\Aexit -?[1-9]\d*\b|\Acommand timed out\b|\Ashell did not finish within \d+",
     re.IGNORECASE,
 )
-_MISSING = re.compile(
-    r"\bis not supported\b|\bnot supported (?:by|here)\b"
-    r"|\bunsupported (?:binary file |image |target )?(?:type|format)\b",
-    re.IGNORECASE,
+#: Missing abilities, one row per shape, as :data:`MODEL_SHAPES`.
+MISSING_SHAPES: tuple[tuple[str, str], ...] = (
+    ("excel_function", r"\bfunction \w+ is not supported by the checker\b"),
+    ("file_type", r"\bunsupported (?:binary file |image |target )?(?:type|format)\b"),
+    ("option", r"\bis not supported\b|\bnot supported (?:by|here)\b"),
 )
+_MISSING = re.compile("|".join(p for _i, p in MISSING_SHAPES), re.IGNORECASE)
+_MISSING_EACH = tuple((i, re.compile(p, re.IGNORECASE)) for i, p in MISSING_SHAPES)
+#: The innermost Iron Jarvis frame of a traceback, and its last line's error
+#: type (a class name: written in code, never the message after it).
+_APP_FRAME = re.compile(r'File "[^"\n]*iron_jarvis[\\/]([^"\n]+?)\.py", line \d+', re.IGNORECASE)
+_ERROR_TYPE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Exit|Interrupt|Warning))\b", re.MULTILINE)
 _INTERNAL = re.compile(r"internal error|unexpected error in iron jarvis|this is a bug", re.IGNORECASE)
 
 
@@ -188,6 +216,45 @@ def classify(tool: str, args: Any, error: Any, data: Any = None) -> str:
     return UNKNOWN
 
 
+def shape_id(tool: str, args: Any, error: Any) -> str:
+    """WHICH problem a failed call is, in words written in this file only
+    (problem reports, Phase 2b), or "" when it is no reportable kind.
+
+    * ``model.<id>`` / ``missing.<id>`` — the row of :data:`MODEL_SHAPES` /
+      :data:`MISSING_SHAPES` that matched;
+    * ``harness.<ErrorType>@<module>`` — a traceback's error CLASS and the
+      innermost Iron Jarvis module it was raised in (``tools.web``); never
+      the function, a line number or the message, which change or carry
+      data; ``harness.internal`` for a named internal error with no trace.
+
+    Pure, never raises. Nothing of the error's own text is returned."""
+    try:
+        kind = classify(tool, args, error)
+        text = str(error or "")
+        if kind == MODEL:
+            for sid, rx in _MODEL_EACH:
+                if rx.search(text):
+                    return f"model.{sid}"
+            return "model.other"  # matched only through ``gated`` or a <repl> frame
+        if kind == MISSING:
+            for sid, rx in _MISSING_EACH:
+                if rx.search(text):
+                    return f"missing.{sid}"
+            return "missing.other"
+        if kind == HARNESS:
+            frames = _APP_FRAME.findall(text)
+            types = _ERROR_TYPE.findall(text)
+            if frames:
+                module = re.sub(r"[\\/]+", ".", frames[-1]).strip(".")
+                module = re.sub(r"[^A-Za-z0-9_.]", "", module)[:80] or "unknown"
+                etype = types[-1][:60] if types else "Error"
+                return f"harness.{etype}@{module}"
+            return "harness.internal"
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
 def target_of(tool: str, args: Any) -> str:
     """What a call acts ON, for "the same thing again": the file for a file
     tool, the program for a command, the helper for a hand-off, "git" for
@@ -237,6 +304,7 @@ def recovery(calls: Iterable[tuple[str, Any, bool, Any]]) -> dict[str, Any]:
 
 
 __all__ = [
-    "COMMAND", "COUNTED", "ENVIRONMENT", "HARNESS", "KINDS", "MISSING", "MODEL", "POLICY", "PROBE", "UNKNOWN",
+    "COMMAND", "COUNTED", "ENVIRONMENT", "HARNESS", "KINDS", "MISSING", "MISSING_SHAPES", "MODEL", "MODEL_SHAPES",
+    "POLICY", "PROBE", "UNKNOWN", "shape_id",
     "classify", "is_probe", "recovery", "target_of",
 ]

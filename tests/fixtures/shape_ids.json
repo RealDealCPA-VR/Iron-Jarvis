@@ -1,0 +1,31 @@
+{
+  "about": "Problem reports, Phase 2b: every shape id ever shipped. A rename or removal needs a row in improve/problem_report.PROBLEM_ALIASES, and a new id is added here in the same change (tests/test_problem_reports_p2b.py).",
+  "ids": [
+    "missing.excel_function",
+    "missing.file_type",
+    "missing.option",
+    "model.argument_invalid",
+    "model.argument_missing",
+    "model.argument_unexpected",
+    "model.bad_regex",
+    "model.cwd_not_in_workspace",
+    "model.edits_not_run",
+    "model.folder_not_file",
+    "model.helper_off_team",
+    "model.no_such_file",
+    "model.no_such_folder",
+    "model.old_ambiguous",
+    "model.old_empty",
+    "model.old_not_found",
+    "model.old_same_as_new",
+    "model.outside_workspace",
+    "model.patch_did_not_apply",
+    "model.plan_step_state",
+    "model.repeated_failure",
+    "model.stale_snapshot",
+    "model.syntax_error",
+    "model.unknown_agent",
+    "model.wrong_shell_bash",
+    "model.wrong_shell_cmd"
+  ]
+}
