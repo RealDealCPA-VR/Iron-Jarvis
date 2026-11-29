@@ -64,6 +64,20 @@ def local_endpoint() -> str:
     return f"http://127.0.0.1:{_LOCAL_SERVER.port}"
 
 
+def local_server_report() -> str:
+    """What the stand-in model server saw, for a failure's words. A team
+    check once said the stand-in "did not answer within 5 seconds" on a
+    runner (Tests 46157643141) and passed on its retry; the words did not say
+    whether the request ever reached it. This says so next time."""
+    if _LOCAL_SERVER is None:
+        return "the stand-in model server was never started"
+    seen = [path for path, _had in list(_LOCAL_SERVER.seen)]
+    alive = bool(_LOCAL_SERVER.thread.is_alive())
+    return (f"the stand-in model server on port {_LOCAL_SERVER.port}: its thread is "
+            f"{'running' if alive else 'NOT running'}; {len(seen)} request(s) reached it in this process, "
+            f"the last ones {seen[-4:]}")
+
+
 def solution(task_id: str, rel: str) -> str:
     return (SOLUTIONS / task_id / (rel + ".sol")).read_text(encoding="utf-8")
 

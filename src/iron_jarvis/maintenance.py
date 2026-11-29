@@ -66,6 +66,30 @@ WORKSPACE_BACKUP_MAX_BYTES = 100 * 1024 * 1024
 WORKSPACE_BACKUP_MAX_FILE = 25 * 1024 * 1024
 
 
+#: A file that is being REPLACED cannot be opened for that instant on Windows
+#: ("Permission denied"), and the terminal list is replaced whenever a
+#: terminal opens, closes or changed (measured here: of a read and a replace
+#: of one file at once, about one read in twenty failed). A read that met a
+#: replace is tried again this many times in all, this far apart.
+BUSY_READS = 5
+BUSY_WAIT_S = 0.05
+#: The wait between two reads (a test's stand-in).
+_SLEEP = time.sleep
+
+
+def _read_steady(path: Path) -> str:
+    """*path*'s text, read again while it is being replaced. BLOCKING. Raises
+    what the last read raised."""
+    for left in range(BUSY_READS - 1, -1, -1):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if not left:
+                raise
+            _SLEEP(BUSY_WAIT_S)
+    raise AssertionError("unreachable")
+
+
 def _add_terminal_list(tar: "tarfile.TarFile", path: Path, arcname: str) -> bool:
     """Third plan TM6: ``terminals.json`` into a backup WITHOUT any terminal's
     output (each entry's ``scrollback_b64`` dropped), so a restore reopens the
@@ -76,7 +100,9 @@ def _add_terminal_list(tar: "tarfile.TarFile", path: Path, arcname: str) -> bool
     import json
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # Read again while the terminals' own write replaces it: one failed
+        # read used to leave the whole list out of the backup, silently.
+        data = json.loads(_read_steady(path))
     except (OSError, ValueError):
         return False
     entries = data.get("terminals") if isinstance(data, dict) else data

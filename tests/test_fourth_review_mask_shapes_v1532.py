@@ -230,24 +230,76 @@ def test_the_failure_words_say_what_they_said_before_about_text_without_a_new_sh
 # ---------------------------------------------------------------------- cost
 
 
-def _best(fn, text: str, repeat: int) -> float:
+#: Between linear (~4) and quadratic (~16) for 2,000 against 8,000 characters.
+LINEAR_UNDER = 9
+#: One sample is at least this much work (a single call is a few millionths
+#: of a second: too short to time on its own).
+SAMPLE_S = 0.001
+#: Samples of each size in one measurement, taken turn about.
+ROUNDS = 7
+#: A measurement that reads "not linear" is taken again, this many in all.
+MEASUREMENTS = 3
+
+
+def _best(fn, text: str, repeat: int, clock=time.perf_counter) -> float:
     best = float("inf")
     for _ in range(repeat):
-        t0 = time.perf_counter()
+        t0 = clock()
         fn(text)
-        best = min(best, time.perf_counter() - t0)
+        best = min(best, clock() - t0)
     return best
 
 
-def _ratio(fn, unit: str) -> tuple[float, float, float]:
-    """(ratio, small, big) for 2,000 vs 8,000 characters of *unit*: linear is
-    ~4, quadratic ~16."""
+def _in_one_go(fn, unit: str, clock=time.perf_counter) -> tuple[float, float, float]:
+    """The measurement this file used until v1.609.1: nine single calls on the
+    small text, THEN five on the big one, about a tenth of a millisecond in
+    all. Kept to show what one slow stretch does to it (below)."""
     small = unit * max(1, 2_000 // len(unit))
     big = unit * max(4, 8_000 // len(unit))
     fn(small)  # warm
-    t_small = _best(fn, small, 9)
-    t_big = _best(fn, big, 5)
+    t_small = _best(fn, small, 9, clock)
+    t_big = _best(fn, big, 5, clock)
     return t_big / max(t_small, 1e-7), t_small, t_big
+
+
+def _ratio(fn, unit: str, clock=time.perf_counter) -> tuple[float, float, float]:
+    """(ratio, small, big) for 2,000 vs 8,000 characters of *unit*: linear is
+    ~4, quadratic ~16.
+
+    A rule's growth is a fact about the rule; a reading of it is taken on a
+    machine that is doing other things. On a busy runner one reading of a
+    linear rule was 9.4 (Tests 45826001342: 3.6 and 33.9 millionths of a
+    second, the big text slow in all five of its calls), and the test passed
+    only on its retry. So: each sample is many calls (:data:`SAMPLE_S`), the
+    two sizes are sampled turn about (a slow stretch falls on both), the best
+    of each is kept, and a reading that still says "not linear" is taken
+    again. A rule that IS quadratic reads ~16 every time
+    (``test_a_rule_that_looks_again_from_every_start_still_reads_as_one``)."""
+    small = unit * max(1, 2_000 // len(unit))
+    big = unit * max(4, 8_000 // len(unit))
+    fn(small)  # warm
+    fn(big)
+    loops = max(1, min(2_000, int(SAMPLE_S / max(_best(fn, small, 3, clock), 1e-7))))
+
+    def sample(text: str) -> float:
+        t0 = clock()
+        for _ in range(loops):
+            fn(text)
+        return (clock() - t0) / loops
+
+    best: "tuple[float, float, float] | None" = None
+    for _ in range(MEASUREMENTS):
+        t_small = t_big = float("inf")
+        for _ in range(ROUNDS):
+            t_small = min(t_small, sample(small))
+            t_big = min(t_big, sample(big))
+        got = (t_big / max(t_small, 1e-9), t_small, t_big)
+        if best is None or got[0] < best[0]:
+            best = got
+        if best[0] < LINEAR_UNDER:
+            break
+    assert best is not None
+    return best
 
 
 def _rule(marker: str) -> tuple[re.Pattern[str], str]:
@@ -273,10 +325,58 @@ def test_each_new_rule_costs_what_its_text_does(marker, units):
     rx, repl = _rule(marker)
     for unit in units:
         ratio, small, big = _ratio(lambda s: rx.sub(repl, s), unit)
-        assert ratio < 9, (marker, unit, ratio, small, big)
+        assert ratio < LINEAR_UNDER, (marker, unit, ratio, small, big)
 
 
 def test_mask_as_a_whole_costs_what_its_text_does_on_the_new_shapes():
     for unit in ("eyJa-", "-----BEGIN PRIVATE KEY-----", "aaa8Q~", "npm_a", "a.", "a-"):
         ratio, small, big = _ratio(mask, unit)
-        assert ratio < 9, (unit, ratio, small, big)
+        assert ratio < LINEAR_UNDER, (unit, ratio, small, big)
+
+
+def test_a_rule_that_looks_again_from_every_start_still_reads_as_one():
+    """The measurement can still tell: a pattern that scans to the end of the
+    text from every place it starts costs the square of its text, and reads
+    well over the line (about 16)."""
+    again = re.compile(r"[-A-Z ]*X")
+    ratio, small, big = _ratio(lambda s: again.sub("", s), "-----BEGIN AAAA")
+    assert ratio > LINEAR_UNDER, (ratio, small, big)
+
+
+class _Machine:
+    """A clock for a made-up machine: a call costs ``per_char`` a character
+    (times the text's length again when ``squared``), and everything costs
+    ``slow`` times as much between ``slow_from`` and ``slow_to``."""
+
+    def __init__(self, *, squared: bool = False, slow: float = 1.0, slow_from: float = 0.0,
+                 slow_to: float = 0.0) -> None:
+        self.now = 0.0
+        self.squared, self.slow, self.slow_from, self.slow_to = squared, slow, slow_from, slow_to
+
+    def clock(self) -> float:
+        return self.now
+
+    def work(self, text: str) -> None:
+        cost = len(text) * 1e-9 * (len(text) / 2_000 if self.squared else 1.0)
+        self.now += cost * (self.slow if self.slow_from <= self.now < self.slow_to else 1.0)
+
+
+def test_one_slow_stretch_is_not_read_as_a_slow_rule():
+    """The runner's reading, on a made-up machine with an injected clock: a
+    linear rule, and a stretch 2.5 times slower that begins just as the old
+    measurement turned to the big text. The old measurement read 10; the one
+    used now reads 4, wherever the stretch falls. A quadratic rule reads 16 on
+    both, slow stretch or none."""
+    unit = "x" * 10
+    for start in (0.0, 5e-6, 19e-6, 100e-6, 1e-3, 5e-3):
+        m = _Machine(slow=2.5, slow_from=start, slow_to=start + 80e-6)
+        ratio, _small, _big = _ratio(m.work, unit, m.clock)
+        assert ratio == pytest.approx(4.0, rel=0.01), (start, ratio)
+        m = _Machine(slow=2.5, slow_from=start, slow_to=start + 30e-3)   # a stretch longer than one measurement
+        assert _ratio(m.work, unit, m.clock)[0] == pytest.approx(4.0, rel=0.01), start
+    # What the runner saw: the stretch covers the big text's five calls and none of the small text's.
+    m = _Machine(slow=2.5, slow_from=19e-6, slow_to=200e-6)
+    assert _in_one_go(m.work, unit, m.clock)[0] == pytest.approx(10.0, rel=0.01)
+    for slow in (1.0, 2.5):
+        m = _Machine(squared=True, slow=slow, slow_from=20e-6, slow_to=100e-6)
+        assert _ratio(m.work, unit, m.clock)[0] > LINEAR_UNDER

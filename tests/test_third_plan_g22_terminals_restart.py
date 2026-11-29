@@ -480,6 +480,46 @@ def test_tm6_a_backup_keeps_the_list_of_terminals_but_not_their_output(tmp_path)
     assert any(n.endswith("config.toml") for n in names)
 
 
+@pytest.mark.parametrize("busy_reads,kept", [(2, True), (99, False)], ids=["replaced-for-a-moment", "never-readable"])
+def test_tm6_a_backup_reads_the_list_of_terminals_again_while_it_is_being_replaced(tmp_path, monkeypatch,
+                                                                                   busy_reads, kept):
+    """On Windows a file that is being replaced cannot be opened for that
+    instant, and the terminals replace their list whenever one opens, closes
+    or changed. One failed read left the whole list out of the backup (the
+    terminals did not reopen after a restore from it), and nothing said so.
+    The read is tried again; a list that can never be read is still left out
+    without failing the backup."""
+    from iron_jarvis import maintenance as M
+
+    home = tmp_path / ".ironjarvis"
+    home.mkdir()
+    listed = home / "terminals.json"
+    listed.write_text(json.dumps({"terminals": [{"id": "term_a", "cwd": "/w", "shell": "sh"}]}), encoding="utf-8")
+    (home / "config.toml").write_text("x = 1\n", encoding="utf-8")
+    real = Path.read_text
+    left = [busy_reads]
+    waits: list[float] = []
+
+    def read_text(self, *a, **kw):
+        if self.name == "terminals.json" and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(M, "_SLEEP", waits.append)
+    out, _n = M.create_backup(home, tmp_path / "b.tar.gz")
+    with tarfile.open(out) as tar:
+        names = tar.getnames()
+        got = [json.loads(tar.extractfile(n).read().decode("utf-8")) for n in names if n.endswith("terminals.json")]
+    assert any(n.endswith("config.toml") for n in names), "the backup itself failed"
+    if kept:
+        assert [[e["id"] for e in g["terminals"]] for g in got] == [["term_a"]]
+        assert waits == [M.BUSY_WAIT_S] * 2
+    else:
+        assert got == [] and waits == [M.BUSY_WAIT_S] * (M.BUSY_READS - 1)
+
+
 def test_tm6_closing_a_terminal_deletes_its_kept_output(tmp_path):
     m = TerminalManager(state_path=tmp_path / "terminals.json")
     s = m.create(cwd=str(tmp_path), backend=FakeBackend())

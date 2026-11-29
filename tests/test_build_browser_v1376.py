@@ -935,10 +935,88 @@ class _Site:
         self.srv.server_close()
 
 
-def _alive(pids: list[int]) -> list[int]:
+#: A process number, and when the process FIRST SEEN under it started.
+_BORN: dict[int, float] = {}
+
+
+def still_running(pid: int) -> bool:
+    """Is the process first seen under this number still running?
+
+    A number alone does not name a process: once its process has ended,
+    Windows may give the number to another. A test here read "the browser's
+    process 6364 is still alive" 15 s after the browser was closed, on a
+    runner where no Edge and no driver was running one second later (Tests
+    45916075330), and passed only on its retry. WHAT 6364 was then is not
+    known: the report did not name it. (On this PC a freed number did not
+    come back within 60 new processes, 30 tries, so another program under the
+    number is possible, not shown.) So: a number is kept with its process's
+    start time from the first look (taken while the browser is open), another
+    program under the same number is not the browser's, and a process that IS
+    left is named in the failure (:func:`who`)."""
     import psutil
 
-    return [p for p in pids if psutil.pid_exists(p)]
+    try:
+        born = psutil.Process(pid).create_time()
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.Error:
+        # It exists and may not be read. The browser's own processes are this
+        # user's, so one that WAS read before is another program now.
+        return pid not in _BORN
+    return abs(born - _BORN.setdefault(pid, born)) < 0.001
+
+
+def _alive(pids: list[int]) -> list[int]:
+    return [p for p in pids if still_running(p)]
+
+
+def who(pids: list[int]) -> str:
+    """What the processes still under these numbers are, for a failure's words."""
+    import psutil
+
+    out = []
+    for pid in pids:
+        try:
+            p = psutil.Process(pid)
+            with p.oneshot():
+                first = _BORN.get(pid)
+                out.append(f"{pid}: {p.name()} ({p.status()}), started {p.create_time():.1f}"
+                           f"{'' if first is None else f' (first seen as started {first:.1f})'}, "
+                           f"parent {p.ppid()}, {' '.join(p.cmdline()[1:4])[:120]!r}")
+        except Exception as exc:  # noqa: BLE001 — gone or unreadable: say that
+            out.append(f"{pid}: {type(exc).__name__}")
+    return "still there: " + "; ".join(out)
+
+
+def test_a_process_number_handed_to_another_program_is_not_the_browser_still_running(monkeypatch):
+    import psutil
+
+    born: dict[int, object] = {4242: 100.0}
+
+    class Stand:
+        def __init__(self, pid):
+            if pid not in born:
+                raise psutil.NoSuchProcess(pid)
+            self.pid = pid
+
+        def create_time(self):
+            if isinstance(born[self.pid], Exception):
+                raise born[self.pid]
+            return born[self.pid]
+
+    monkeypatch.setattr(psutil, "Process", Stand)
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid in born)  # what the old check asked
+    monkeypatch.setitem(globals(), "_BORN", {})
+    assert _alive([4242, 4343]) == [4242]           # first seen: the browser's
+    assert _alive([4242]) == [4242]                 # the same process, later
+    born[4242] = 250.0                              # it ended; another program got its number
+    assert psutil.pid_exists(4242) and _alive([4242]) == []
+    born[4242] = psutil.AccessDenied(4242)          # ...or a program this user may not read
+    assert _alive([4242]) == []
+    del born[4242]
+    assert _alive([4242]) == []
+    born[4343] = psutil.AccessDenied(4343)          # never read before: it may be the browser's, so it counts
+    assert _alive([4343]) == [4343]
 
 
 def _name(pid: int) -> str:
@@ -1028,7 +1106,8 @@ async def test_real_edge_reads_the_console_and_failed_requests_and_leaves_nothin
         assert Path(os.environ.get("TEMP", "")).resolve() in work.resolve().parents or work.exists()
         closed = await browsers.close(key, "test")
         assert closed  # (a renderer may have ended on its own already)
-        assert await _wait_dead(pids) == []  # the driver, Edge, every helper process
+        left = await _wait_dead(pids)
+        assert left == [], who(left)  # the driver, Edge, every helper process
         assert not work.exists()
     finally:
         browsers.shutdown()
@@ -1074,7 +1153,8 @@ async def test_real_edge_dies_with_a_daemon_that_is_killed(tmp_path):
         assert len(_alive(pids)) >= 3, pids  # the driver, Edge and its helpers
         psutil.Process(child.pid).kill()  # TerminateProcess: nothing runs on the way out
         child.wait(10)
-        assert await _wait_dead(pids, 20) == []
+        left = await _wait_dead(pids, 20)
+        assert left == [], who(left)
         # A killed daemon cannot clean up after itself: its throwaway folder
         # stays (unlocked now) until the next start's sweep of old ones.
         assert work.exists() and scratch in work.parents

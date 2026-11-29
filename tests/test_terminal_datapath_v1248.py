@@ -616,21 +616,40 @@ def test_real_conpty_reports_exit_code_and_tolerates_late_calls(tmp_path):
 @real_conpty_each_host
 def test_real_conpty_resize_reaches_the_child(tmp_path):
     child = tmp_path / "size.py"
+    said = tmp_path / "size.said"
+    # The program says in a FILE what it read and how it ended. On a runner it
+    # once ended after its first line with nothing on the screen to say why
+    # (Tests 46179979082, the bundled host; not seen again in 210 runs here,
+    # 150 of them with every processor busy), and the screen was all there
+    # was to read. What is checked is unchanged.
     child.write_text(
-        "import os, sys\n"
-        "for _ in range(2):\n"
-        "    sys.stdin.readline()\n"
-        "    c = os.get_terminal_size()\n"
-        "    print(f'SIZE {c.columns}x{c.lines}', flush=True)\n",
+        "import os, sys, traceback\n"
+        f"said = open({str(said)!r}, 'a', encoding='utf-8')\n"
+        "try:\n"
+        "    for _ in range(2):\n"
+        "        line = sys.stdin.readline()\n"
+        "        c = os.get_terminal_size()\n"
+        "        print(f'read {line!r}; size {c.columns}x{c.lines}', file=said, flush=True)\n"
+        "        print(f'SIZE {c.columns}x{c.lines}', flush=True)\n"
+        "except BaseException:\n"
+        "    traceback.print_exc(file=said)\n"
+        "    said.flush()\n"
+        "    raise\n",
         encoding="utf-8",
     )
     b, sink = _raw([sys.executable, str(child)], cols=100, rows=30)
+
+    def seen() -> str:
+        own = said.read_text(encoding="utf-8", errors="replace") if said.exists() else "(nothing)"
+        return (f"the screen's last text: {sink.text()[-400:]!r}; the program's own account: {own!r}; "
+                f"exit code {b.exit_code}, output ended: {sink.eof.is_set()}")
+
     try:
         b.write("\r")
-        assert _wait(lambda: "SIZE 100x30" in sink.text(), 20), sink.text()[-400:]
+        assert _wait(lambda: "SIZE 100x30" in sink.text(), 20), seen()
         b.resize(132, 40)
         b.write("\r")
-        assert _wait(lambda: "SIZE 132x40" in sink.text(), 20), sink.text()[-400:]
+        assert _wait(lambda: "SIZE 132x40" in sink.text(), 20), seen()
     finally:
         b.kill()
 

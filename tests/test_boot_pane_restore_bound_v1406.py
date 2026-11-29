@@ -77,8 +77,42 @@ def _manager(tmp_path: Path, monkeypatch, gate: _Gate, shells: list[str]) -> tup
     return m, entries
 
 
+#: How long a read of the saved list is tried again while the manager replaces
+#: the file (reached only by a file that never becomes readable: a broken run).
+_READABLE_S = 10.0
+
+
 def _saved_ids(path: Path) -> list[str]:
-    return [e["id"] for e in json.loads(path.read_text(encoding="utf-8"))["terminals"]]
+    """The saved list's ids. The manager REPLACES this file from its own
+    threads (a late pane registers, the snapshot loop), and on Windows a file
+    being replaced cannot be opened for that instant: one read here met a
+    replace on a runner ("Permission denied", Tests 45836967812) and the test
+    passed only on its retry. A read that meets a replace is read again."""
+    end = time.monotonic() + _READABLE_S
+    while True:
+        try:
+            text = path.read_text(encoding="utf-8")
+            break
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.01)
+    return [e["id"] for e in json.loads(text)["terminals"]]
+
+
+def test_a_read_of_the_saved_list_that_meets_a_replace_is_read_again(tmp_path, monkeypatch):
+    path = tmp_path / "terminals.json"
+    path.write_text(json.dumps({"terminals": [{"id": "term_a"}]}), encoding="utf-8")
+    real = Path.read_text
+    busy = [PermissionError(13, "Permission denied"), PermissionError(13, "Permission denied")]
+
+    def read_text(self, *a, **kw):
+        if self == path and busy:
+            raise busy.pop()
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _saved_ids(path) == ["term_a"] and busy == []
 
 
 def _until(cond, timeout: float = 10.0) -> bool:

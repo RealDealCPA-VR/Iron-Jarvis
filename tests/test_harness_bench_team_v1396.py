@@ -393,7 +393,7 @@ def test_the_command_line_runs_a_team_from_its_file(tmp_path, monkeypatch):
     root = tmp_path / "bench-root"
     base = ["run", "--runner", "jarvis-team", "--root", str(root), "--tier", "frontier", "--tasks", W.TASK_A]
     out = CliRunner().invoke(bench_app, [*base, "--team", str(team), "--repeats", "3", "--dry-run"])
-    assert out.exit_code == 0, out.output
+    assert out.exit_code == 0, (out.output, W.local_server_report())
     assert "Team: planner claude-cli / claude-opus-4-8; 2 member(s):" in out.output
     assert f"{W.TASK_A} [frontier, bugfix] repeat 3: would run" in out.output
     assert "jarvis-team-claude-cli-claude-opus-4-8-" in out.output
