@@ -1023,6 +1023,26 @@ describe("a search lands on the old message (48-c)", () => {
     expect(threadReads()).toHaveLength(1);
     expect(olderReads()).toEqual(["/chat/threads/t7/older?before=36&limit=36"]);
   });
+
+  it("a link that only changes the address lands too (the memory line's Open, the sidebar)", async () => {
+    await openLongChat();
+    expect(olderReads()).toHaveLength(0);
+    // A Next <Link> pressed inside Chat: no announcement, only the address.
+    act(() => {
+      window.history.pushState({}, "", "/chat?thread=t7&at=10");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-older-seq="10"]');
+      expect(el?.getAttribute("data-landed")).toBe("true");
+      return el as Element;
+    });
+    await waitFor(() => expect(scrolledInto(row)).toBe(true));
+    expect(threadReads()).toHaveLength(1);
+    expect(olderReads()).toEqual(["/chat/threads/t7/older?before=36&limit=36"]);
+    // The address is cleaned as the mount read does.
+    expect(window.location.search).toBe("");
+  });
 });
 
 describe("lib/olderMessages: a landing (48-c)", () => {
