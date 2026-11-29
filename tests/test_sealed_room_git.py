@@ -211,9 +211,172 @@ async def test_a_sealed_night_task_that_plants_a_hook_is_committed_and_the_hook_
         assert done["state"] in N.ENDED, done
         wt = Path(setup_of(app, done["thread_id"])["git"]["worktree"])
         assert (wt / ".husky" / "pre-commit").exists()
+        assert R.sealed_copy(wt), "the room's start marks its copy: every later git of it is guarded"
         assert done.get("commit_sha"), done  # Iron Jarvis committed the night's work
         assert not marker.exists(), "the planted hook ran on the PC at the night's commit"
         runs = [n["text"] for n in done["notes"] if n["kind"] == "runs_itself"]
         assert runs and ".husky/pre-commit" in runs[0]
     finally:
         R.reset_for_tests()
+
+
+# --------------------------------------------------------------------------- #
+# review of 29-a (blocking): a repository the room made INSIDE the copy
+# --------------------------------------------------------------------------- #
+
+
+def _sh(marker: Path, word: str) -> str:
+    target = str(marker).replace("\\", "/")
+    return f"sh -c 'echo {word} >> \"{target}\"; cat'"
+
+
+def _plant_repo(where: Path, marker: Path) -> None:
+    """What a command in the room can write anywhere under ``/workspace``: a
+    repository whose own config names programs (a clean filter, a file system
+    monitor), so any git that goes into it runs them."""
+    where.mkdir(parents=True, exist_ok=True)
+    _git("init", "-q", cwd=where)
+    _git("config", "user.email", "room@example.com", cwd=where)
+    _git("config", "user.name", "Room", cwd=where)
+    (where / ".gitattributes").write_text("*.txt filter=x\n", encoding="utf-8", newline="\n")
+    (where / "a.txt").write_text("a\n", encoding="utf-8", newline="\n")
+    _git("-c", "filter.x.clean=cat", "add", "-A", cwd=where)
+    _git("-c", "filter.x.clean=cat", "commit", "-q", "-m", "inner", cwd=where)
+    _git("config", "filter.x.clean", _sh(marker, "filter"), cwd=where)
+    _git("config", "core.fsmonitor", _sh(marker, "fsmonitor"), cwd=where)
+
+
+def _stale(where: Path) -> None:
+    """A new mtime only: the inner repository's index no longer trusts it."""
+    import os
+    import time
+
+    later = time.time() + 120
+    os.utime(where / "a.txt", (later, later))
+
+
+def _with_a_submodule_entry(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """A folder that already HAS a submodule entry ``N``: its copy holds an
+    empty ``N`` folder, which the room can fill."""
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    _git("config", "user.email", "dev@example.com", cwd=repo)
+    _git("config", "user.name", "Dev", cwd=repo)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _git("add", "-A", cwd=repo)
+    _git("update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,N", cwd=repo)
+    _git("commit", "-q", "-m", "first", cwd=repo)
+    wt = tmp_path / "proj-worktrees" / "t"
+    _git("worktree", "add", "-q", "-b", "ij/t", str(wt), cwd=repo)
+    facts = {"repo": str(repo), "worktree": str(wt), "branch": "ij/t", "base": "main", "checkout": str(repo),
+             "base_commit": _git("rev-parse", "HEAD", cwd=repo).strip()}
+    return repo, wt, facts
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sealed", "not-sealed-control"])
+def test_a_repository_the_room_fills_into_a_submodule_folder_never_runs_on_the_pc(tmp_path, sealed):
+    """Review (29-a, blocking), path (a): the folder has a submodule entry,
+    the room fills its empty folder with a repository of its own. Every git
+    of Iron Jarvis's in a sealed copy (the morning row's, the Build page's
+    changes and status, a person's commit, the room's own history copy) runs
+    nothing of it; the control shows the very same Build read runs its
+    programs."""
+    from iron_jarvis.harness import night_room as NR
+
+    _repo, wt, facts = _with_a_submodule_entry(tmp_path)
+    marker = tmp_path / "ran.txt"
+    if sealed:
+        R.mark_sealed(wt)
+    assert R.sealed_copy(wt) is sealed
+    _plant_repo(wt / "N", marker)
+    (wt / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _stale(wt / "N")
+    if sealed:
+        runs = NR.self_running(str(wt), facts["base_commit"])
+        assert "N/.git" in runs, runs
+        B.branch_changes(facts)
+        B.status(facts)
+        room = R.Room("t", home=tmp_path / "home", worktree=str(wt), branch="ij/t", image="alpine:3.20", deps=[])
+        room._clone()
+        done = B.commit(facts, "a person's commit")  # no hooks_off: the mark guards it
+        assert done["committed"] is True
+        assert _git("ls-files", "-s", "N", cwd=wt).startswith("160000 1111111")  # the entry left as it was
+        assert not marker.exists(), f"git went into the room's repository: {marker.read_text()}"
+    else:
+        B.branch_changes(facts)
+        assert marker.exists(), "the control: the Build page's plain git runs the inner repository's programs"
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sealed", "not-sealed-control"])
+def test_a_repository_the_room_makes_is_never_committed_and_a_second_commit_runs_nothing(tmp_path, sealed):
+    """Review (29-a, blocking), path (b): the night commit's ``add -A``
+    recorded a new repository as a submodule entry (the screen let 160000
+    through), and every later git went into it. Sealed: the night's commit
+    leaves it out, the morning row names its ``.git``, and a second commit
+    in the same copy runs nothing of it. The control shows what the old
+    commit did."""
+    from iron_jarvis.harness import night_commit as NC
+    from iron_jarvis.harness import night_room as NR
+
+    _repo, wt, facts = _session_copy(tmp_path)
+    base = _git("rev-parse", "HEAD", cwd=wt).strip()
+    marker = tmp_path / "ran.txt"
+    if sealed:
+        R.mark_sealed(wt)
+    _plant_repo(wt / "lib" / "N", marker)
+    (wt / "app.py").write_text("x = 2\n", encoding="utf-8")
+    if sealed:
+        done = B.commit(facts, "night work", screen=NC.screen, recheck=NC.check_commit, hooks_off=True)
+        assert done["committed"] is True
+        assert _git("ls-files", "-s", "lib/N", cwd=wt) == ""  # never an entry of the index
+        assert NR.self_running(str(wt), base) == ["lib/N/.git"]
+        _stale(wt / "lib" / "N")
+        (wt / "app.py").write_text("x = 3\n", encoding="utf-8")
+        B.commit(facts, "night work 2", screen=NC.screen, recheck=NC.check_commit, hooks_off=True)
+        B.branch_changes(facts)
+        assert not marker.exists(), f"git went into the room's repository: {marker.read_text()}"
+    else:
+        B.commit(facts, "night work", screen=NC.screen, recheck=NC.check_commit)
+        assert _git("ls-files", "-s", "lib/N", cwd=wt).startswith("160000 ")
+        _stale(wt / "lib" / "N")
+        B.branch_changes(facts)
+        assert marker.exists(), "the control: once in the index, the Build page's git runs its programs"
+
+
+def test_the_screen_leaves_out_a_new_repository_entry_of_a_sealed_copy(tmp_path):
+    """A repository made AFTER the walk is only recorded by ``add`` (its HEAD
+    read, nothing run): the night's screen still leaves it out, by name."""
+    from iron_jarvis.harness import night_commit as NC
+
+    _repo, wt, _facts = _session_copy(tmp_path)
+    R.mark_sealed(wt)
+    _plant_repo(wt / "N", tmp_path / "ran.txt")
+    _git("add", "N", cwd=wt)  # what a plain ``add -A`` would have done
+    left = NC.screen(wt)
+    assert left == [{"path": "N", "why": NC.REPOSITORY}]
+    assert _git("ls-files", "-s", "N", cwd=wt) == ""
+    assert NC.why_words(NC.REPOSITORY) == "a git repository made inside the folder"
+
+
+def test_nested_git_finds_every_inner_git_entry_and_never_follows_a_link(tmp_path):
+    _repo, wt, _facts = _session_copy(tmp_path)
+    assert R.nested_git(wt) == []
+    (wt / "a" / ".git").mkdir(parents=True)
+    (wt / "b").mkdir()
+    (wt / "b" / ".GIT").write_text("gitdir: ../x\n", encoding="utf-8")  # Windows opens it as .git
+    (wt / "c" / "d" / ".git").mkdir(parents=True)
+    assert R.nested_git(wt) == ["a/.git", "b/.GIT", "c/d/.git"]
+    assert R.nested_git(wt, cap=1) == []  # the walk stops at its cap
+
+
+def test_the_sealed_mark_lives_outside_the_copy_and_needs_gits_own_link(tmp_path):
+    _repo, wt, _facts = _session_copy(tmp_path)
+    assert R.sealed_copy(wt) is False
+    R.mark_sealed(wt)
+    assert R.sealed_copy(wt) is True
+    assert not any(p.name == R.SEALED_MARK for p in wt.rglob("*"))  # never inside the copy
+    assert R.sealed_copy(tmp_path / "proj") is False  # the main checkout is not a copy
+    _set_link(wt, "gitdir: .cache/g\n")
+    with pytest.raises(R.RoomRefused):
+        R.mark_sealed(wt)

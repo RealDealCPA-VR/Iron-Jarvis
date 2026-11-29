@@ -526,11 +526,132 @@ def _run_git(args: list[str], cwd: Path, timeout: float = CLONE_TIMEOUT_S) -> An
                    timeout=timeout, env=git_env(), identity=False, encoding="utf-8")
 
 
+#: Git never goes INTO a repository inside the copy (review of 29-a: a
+#: repository the room made at ``N/.git``, once ``N`` was a submodule entry,
+#: had the PC's ``git status`` / ``diff`` run git inside it, with ITS config:
+#: a ``filter.<x>.clean`` or a ``core.fsmonitor`` ran on the PC). Measured on
+#: real git: these stop ``diff`` and ``status``; ``add`` still goes in, so
+#: :func:`add_all_args` leaves every such path out of it.
+_NOT_INTO_REPOS = [
+    "-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
+    "-c", "diff.submodule=short", "-c", "push.recurseSubmodules=no", "-c", "fetch.recurseSubmodules=false",
+]
+
+
 def host_git_args() -> list[str]:
     """What Iron Jarvis's OWN git puts first in a sealed session's folder:
-    hooks pointed at an empty folder (:func:`no_hooks_dir`) and no file
-    system monitor (``core.fsmonitor`` names a command git runs)."""
-    return ["-c", f"core.hooksPath={no_hooks_dir()}", "-c", "core.fsmonitor=false"]
+    hooks pointed at an empty folder (:func:`no_hooks_dir`), no file system
+    monitor (``core.fsmonitor`` names a command git runs), and never into a
+    repository inside the copy (:data:`_NOT_INTO_REPOS`)."""
+    return ["-c", f"core.hooksPath={no_hooks_dir()}", "-c", "core.fsmonitor=false", *_NOT_INTO_REPOS]
+
+
+#: The mark, in a sealed copy's own folder of git's records (``<repo>/.git/
+#: worktrees/<name>/``: outside the copy, where the room cannot write), that
+#: makes EVERY git of Iron Jarvis's in the copy a guarded one
+#: (``harness/branches._g``), the Build page's included.
+SEALED_MARK = "ironjarvis-sealed"
+#: How many entries :func:`nested_git` looks at before it stops.
+NESTED_WALK_CAP = 200_000
+
+
+def _records_of(worktree: Any) -> "Path | None":
+    """The copy's folder of git's records, read from its ``.git`` link —
+    only while that link is git's own (:func:`git_link_problem`)."""
+    if git_link_problem(worktree):
+        return None
+    try:
+        text = (Path(str(worktree)) / ".git").read_text(encoding="utf-8", errors="replace").strip()
+        target = Path(text[len("gitdir:"):].strip())
+        if not target.is_absolute():
+            target = Path(str(worktree)) / target
+        return target
+    except OSError:
+        return None
+
+
+def mark_sealed(worktree: Any) -> None:
+    """Mark ``worktree`` as a sealed copy (:data:`SEALED_MARK`). Raises
+    :class:`RoomRefused` in words when it cannot be: an unmarked copy would
+    get the Build page's plain git."""
+    records = _records_of(worktree)
+    if records is None:
+        raise RoomRefused(LINK_CHANGED)
+    try:
+        mark = records / SEALED_MARK
+        if not mark.is_file():
+            mark.write_text("This copy of the folder is a sealed room's.\n", encoding="utf-8")
+    except OSError:
+        raise RoomRefused("Iron Jarvis could not mark its copy of the folder as sealed") from None
+
+
+def sealed_copy(cwd: Any) -> bool:
+    """Is ``cwd`` a sealed copy (:func:`mark_sealed`)? Reads two small files;
+    never raises."""
+    try:
+        if not (Path(str(cwd)) / ".git").is_file():
+            return False
+        records = _records_of(cwd)
+        return records is not None and (records / SEALED_MARK).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def nested_git(worktree: Any, cap: int = NESTED_WALK_CAP) -> "list[str]":
+    """Every entry named ``.git`` (any case: Windows opens ``.GIT`` as
+    ``.git``) BELOW the copy — a folder, a file or a link — other than the
+    copy's own link, "/" separated and relative to the copy: a repository
+    something wrote inside it. Never through a link or a junction. BLOCKING;
+    never raises; stops after ``cap`` entries."""
+    root = str(worktree)
+    out: list[str] = []
+    seen = 0
+    stack: list[tuple[str, str]] = [("", root)]
+    while stack and seen < cap:
+        rel_dir, path = stack.pop()
+        try:
+            with os.scandir(path) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            seen += 1
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            if entry.name.lower() == ".git":
+                if rel_dir:
+                    out.append(rel)
+                continue
+            try:
+                junction = bool(getattr(entry, "is_junction", lambda: False)())
+                if entry.is_dir(follow_symlinks=False) and not entry.is_symlink() and not junction:
+                    stack.append((rel, entry.path))
+            except OSError:
+                continue
+    return sorted(out)
+
+
+def add_all_args(worktree: Any) -> "list[str]":
+    """``git add`` of everything in a sealed copy EXCEPT a repository inside
+    it: ``add`` goes into one whatever the config says (measured: a
+    ``filter.<x>.clean`` in the inner repository's config ran), so every
+    submodule entry of the copy's index and every folder holding a ``.git``
+    (:func:`nested_git`) is left out by name. The index lives in the copy's
+    records, where the room cannot write; a repository the room makes after
+    the walk is only RECORDED by ``add`` (its HEAD is read, nothing in it
+    runs; the night's screen then leaves it out). BLOCKING."""
+    wt = Path(str(worktree))
+    skip: set[str] = set()
+    got = _run_git(["ls-files", "-s", "-z"], wt, 120.0)
+    if got.ok:
+        for item in str(got.out or "").split("\0"):
+            meta, _tab, rel = item.partition("\t")
+            if rel and meta.startswith("160000 "):
+                skip.add(rel)
+    for rel in nested_git(wt):
+        parent = rel.rsplit("/", 1)[0]
+        if parent:
+            skip.add(parent)
+    return ["add", "-A", "--", ".", *[f":(exclude,literal){p}" for p in sorted(skip)]]
 
 
 #: Said when a sealed folder's link to its history is not git's own.
@@ -687,6 +808,9 @@ class Room:
             if not image_present(self.image):
                 raise RoomRefused(f"its image {self.image} is not on this PC")
             guard_host_git(self.worktree)
+            # Before the room writes a line: every git of Iron Jarvis's in
+            # this copy from now on is a guarded one (``branches._g``).
+            mark_sealed(self.worktree)
             self._clone()
             for _vol, dep in self.deps:
                 try:  # the mount point, made by the user (never by the engine as root)
@@ -1070,9 +1194,10 @@ def reset_for_tests() -> None:
 
 __all__ = [
     "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
-    "SETUP_KEY", "Status", "WRAPPER", "check_dep_paths", "check_image", "check_workspace", "clean_spec",
+    "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "check_dep_paths", "check_image",
+    "check_workspace", "clean_spec",
     "end_room", "git_link_problem", "guard_host_git", "home_tag", "host_git_args", "image_present",
-    "image_source", "prepare_argv", "prepare_name", "pull",
+    "image_source", "mark_sealed", "nested_git", "prepare_argv", "prepare_name", "pull", "sealed_copy",
     "remove_container", "remove_volumes", "room_argv", "room_for", "room_name", "run_sealed", "seal",
     "sealed_spec", "status", "sweep", "volume_name",
 ]

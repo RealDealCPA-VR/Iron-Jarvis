@@ -175,7 +175,14 @@ does not use the room yet). The row also lists changed files that run by
 themselves once you take the work, such as a git hook folder, an install script
 or a CI file: look at them before you merge. When Iron Jarvis commits a sealed
 task's work, git's hooks are switched off for that commit, so a hook the room
-wrote never runs on your PC.
+wrote never runs on your PC. A git repository the room made inside the copy is
+never committed and Iron Jarvis's own git never goes into it; the row names its
+`.git` folder, so look at it before you open the copy in another tool.
+
+If you once chose **Sandbox runtime: Docker** under the advanced sandbox
+options, Docker now really runs those commands in the installed app too, with
+an image that must already be on the PC: a command whose image is missing
+says so and does not run.
 
 **Where to find it.** Settings › Agents & automation › More options › Night
 shift says **Sealed room: ready (Docker)** or **Sealed room: not available on

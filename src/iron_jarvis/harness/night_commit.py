@@ -52,6 +52,8 @@ WORDS_CHARS = 380
 SECRET = "secret"
 LARGE = "large"
 DEPENDENCY = "dependency"
+#: 29-a: a git repository the sealed room made inside its copy.
+REPOSITORY = "repository"
 
 # A secret's own file name (the basename, case-insensitive).
 _SECRET_NAME_RX = re.compile(
@@ -143,7 +145,11 @@ def _staged(wt: Path) -> "list[tuple[str, str, str]]":
     """``(status, new mode, path)`` of every staged change (no renames)."""
     from .branches import GitRefused, _g
 
-    got = _g(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"], wt, reads=True)
+    # ``--ignore-submodules=dirty``: a submodule entry's change is listed
+    # (a sealed copy's git otherwise hides it, ``sandbox/room.host_git_args``)
+    # and no git goes into its folder (index and trees only; measured).
+    got = _g(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=dirty"], wt,
+             reads=True)
     if not got.ok:
         raise GitRefused("Git could not list what it was about to commit.", 409)
     return parse_diff_raw(got.out)
@@ -153,7 +159,8 @@ def _committed(wt: Path) -> "list[tuple[str, str, str]]":
     """``(status, new mode, path)`` of every change the newest commit made."""
     from .branches import GitRefused, _g
 
-    got = _g(["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD~1", "HEAD"], wt, reads=True)
+    got = _g(["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=dirty", "HEAD~1", "HEAD"],
+             wt, reads=True)
     if not got.ok:
         raise GitRefused("Git could not list what it committed.", 409)
     return parse_diff_raw(got.out)
@@ -212,6 +219,12 @@ def _old_blobs(wt: Path, paths: list[str], rev: str = "HEAD") -> dict[str, bytes
             out[p] = data[pos:pos + size]
             pos += size + 1  # the blob, then its newline
     return out
+
+
+def _sealed(wt: Path) -> bool:
+    from ..sandbox.room import sealed_copy
+
+    return sealed_copy(wt)
 
 
 def _text(data: bytes) -> "str | None":
@@ -275,6 +288,13 @@ def judge_changes(wt: Path, entries: "list[tuple[str, str, str]]", old_rev: str)
         if status == "A" and _heavy(rel, wt):
             left[rel] = DEPENDENCY
             continue
+        if mode == "160000" and status == "A" and _sealed(wt):
+            # 29-a review: a repository the room made inside a SEALED copy
+            # (``add`` records it as a submodule entry). Never committed: in
+            # the index, every later git of the copy would go into it. The
+            # morning row names its ``.git`` (``night_room.self_running``).
+            left[rel] = REPOSITORY
+            continue
         if mode in ("120000", "160000"):
             continue  # a link (its target's name) or a submodule's commit
         try:
@@ -321,6 +341,8 @@ def why_words(why: str) -> str:
         return f"larger than {size // (1024 * 1024)} MB" if size >= 1024 * 1024 else f"larger than {size // 1024} KB"
     if why == DEPENDENCY:
         return "in a dependency or cache folder"
+    if why == REPOSITORY:
+        return "a git repository made inside the folder"
     return "left out"
 
 
@@ -356,6 +378,6 @@ def left_out_words(left: list[dict[str, Any]], total: "int | None" = None, *,
 
 
 __all__ = [
-    "DEPENDENCY", "LARGE", "MAX_COMMIT_FILE_BYTES", "MAX_LEFT_OUT_KEPT", "SECRET", "left_out_words",
+    "DEPENDENCY", "LARGE", "MAX_COMMIT_FILE_BYTES", "MAX_LEFT_OUT_KEPT", "REPOSITORY", "SECRET", "left_out_words",
     "check_commit", "judge_changes", "parse_diff_raw", "screen", "secret_name", "secrets_in", "why_words",
 ]

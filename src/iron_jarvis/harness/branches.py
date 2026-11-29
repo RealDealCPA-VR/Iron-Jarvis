@@ -175,10 +175,18 @@ def _g(args: list[str], cwd: Any, *, timeout: float = QUICK_S, reads: bool = Fal
     """One git call of a Build session: :func:`git_env` (no terminal prompt;
     ``GIT_OPTIONAL_LOCKS=0`` for a read, so a status never takes the index
     lock of a checkout the user works in), UTF-8 output, the user's own
-    identity unless ``identity``."""
+    identity unless ``identity``. In a SEALED copy (29-a,
+    ``sandbox/room.sealed_copy``) every call is a guarded one: hooks off, no
+    file system monitor, never into a repository the room made inside it."""
     env = git_env({"GIT_OPTIONAL_LOCKS": "0"} if reads else None)
-    return run_git(["-c", "core.quotepath=off", *args], Path(cwd), timeout=timeout, env=env,
+    return run_git(["-c", "core.quotepath=off", *_sealed_args(cwd), *args], Path(cwd), timeout=timeout, env=env,
                    identity=identity, input=input, encoding="utf-8")
+
+
+def _sealed_args(cwd: Any) -> list[str]:
+    from ..sandbox.room import host_git_args, sealed_copy
+
+    return host_git_args() if sealed_copy(cwd) else []
 
 
 def _timed_out_words(what: str, seconds: float) -> str:
@@ -1335,17 +1343,26 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
     # point this git at a history of its making); then git runs with hooks
     # pointed at an empty folder and no file system monitor
     # (``sandbox/room.host_git_args``).
+    # A person's Commit press in a sealed copy gets the same guard. A
+    # repository the room made inside the copy is never gone into, and never
+    # staged (``sandbox/room.add_all_args``: ``add`` goes into one whatever
+    # the config says).
     safe: list[str] = []
-    if hooks_off:
-        from ..sandbox.room import RoomRefused, guard_host_git, host_git_args
+    add_args = ["add", "-A"]
+    from ..sandbox.room import sealed_copy
+
+    if hooks_off or sealed_copy(wt):
+        hooks_off = True
+        from ..sandbox.room import RoomRefused, add_all_args, guard_host_git, host_git_args
 
         try:
             guard_host_git(wt)
         except RoomRefused as exc:
             raise GitRefused(f"Iron Jarvis committed nothing: {exc}.", 409) from None
         safe = host_git_args()
+        add_args = add_all_args(wt)
     _require_on_branch(facts, wt)
-    added = _g([*safe, "add", "-A"], wt)
+    added = _g([*safe, *add_args], wt)
     if not added.ok:
         raise GitRefused("Git could not stage the changes.", 409, _masked(added.err or added.out))
     left_out: list[dict[str, str]] = []
@@ -1355,12 +1372,12 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
         except GitRefused:
             raise
         except Exception as exc:  # noqa: BLE001 — unscreened is never committed
-            _g(["reset", "-q"], wt)
+            _g([*safe, "reset", "-q"], wt)
             raise GitRefused(
                 "Iron Jarvis could not check what it was about to commit, so it committed nothing.", 409,
                 _masked(f"{type(exc).__name__}: {exc}"),
             ) from exc
-    if _g(["diff", "--cached", "--quiet"], wt).code == 0:
+    if _g([*safe, "diff", "--cached", "--quiet"], wt).code == 0:
         refused = GitRefused(NOTHING_TO_COMMIT, 409)
         refused.left_out = left_out  # type: ignore[attr-defined]
         raise refused
@@ -1396,9 +1413,9 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
             if _ref_sha(wt, "HEAD") == sha:
                 with contextlib.suppress(GitRefused):
                     _require_on_branch(facts, wt)
-                    undone = _g(["reset", "-q", "--soft", "HEAD~1"], wt).ok
+                    undone = _g([*safe, "reset", "-q", "--soft", "HEAD~1"], wt).ok
             if undone:
-                _g(["reset", "-q"], wt)
+                _g([*safe, "reset", "-q"], wt)
                 refused = GitRefused(
                     "A git hook of the repository put back files Iron Jarvis had left out ("
                     + ", ".join(str(b.get("path")) for b in bad[:5])
