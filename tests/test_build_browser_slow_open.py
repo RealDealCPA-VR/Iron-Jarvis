@@ -913,7 +913,10 @@ def test_a_real_edge_test_that_passes_on_its_retry_prints_what_its_failed_attemp
     once = "test_sample.py::test_real_edge_fails_once_then_passes"
     assert f"{once} (attempt 1, call)" in block, block
     # The failed attempt's own words, its machine section, the product's line.
-    assert "BrowserProblem: Opening 127.0.0.1:5173/shop did not finish within 45 s." in block, block
+    # v1.610.0 (moved on purpose): an open that ran out of time before Edge
+    # asked for the page is the more exact kind, `OpenNeverStarted` (still a
+    # BrowserProblem); its words are the same.
+    assert "OpenNeverStarted: Opening 127.0.0.1:5173/shop did not finish within 45 s." in block, block
     assert "Captured machine call" in block and "busiest programs" in block, block
     # pytest's own item and call: the hook kept the attempt's setup start.
     assert "; of them, started before this test: msedge.exe " in block, block

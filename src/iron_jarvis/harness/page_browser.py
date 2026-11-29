@@ -243,6 +243,31 @@ class BrowserProblem(Exception):
     target that matched nothing, a time limit)."""
 
 
+class OpenNeverStarted(BrowserProblem):
+    """An open that ran out of its time before Edge asked for the page at all:
+    no request was started, so nothing was asked of the page or its server.
+    ``fresh``: it was this browser's FIRST open, so the browser holds nothing
+    yet (no page, no sign-in) and closing it loses nothing."""
+
+    def __init__(self, words: str, *, fresh: bool = False) -> None:
+        super().__init__(words)
+        self.fresh = bool(fresh)
+
+
+#: A browser's FIRST open that never started is tried once more in a fresh
+#: browser (:meth:`AgentBrowsers._act`). Seen twice on GitHub's runners: Edge
+#: was up in a few seconds, the PC was nearly idle, and Edge never asked for
+#: the page in 45 s; a fresh Edge opened the same page at once. What the
+#: result says when that second try opened the page...
+SECOND_TRY_OPENED = ("(on the second try: the first browser never began to open the page, "
+                     "so a fresh one was started)")
+#: ...and what a failure of the second try says after its own words.
+SECOND_TRY_FAILED = ("This was the second try: the first browser never began to open the page, "
+                     "so it was closed and a fresh one was started.")
+#: ...and after those, when the second browser never began either.
+SECOND_TRY_CLOSED = "That one did not begin either and was closed too; call page_open to start again."
+
+
 # --------------------------------------------------------------------------- #
 # the address rules (pure)
 # --------------------------------------------------------------------------- #
@@ -1043,6 +1068,9 @@ class EdgeBackend:
         #: FU-1: how long Edge took to start, and when it was ready (monotonic).
         self._start_s = 0.0
         self._ready_at = 0.0
+        #: How many opens this browser has begun (the first is the only one
+        #: that may be tried again in a fresh browser: ``OpenNeverStarted``).
+        self._opens = 0
 
     # -- life ----------------------------------------------------------------
     async def start(self) -> None:
@@ -1490,6 +1518,8 @@ class EdgeBackend:
             cpu = await asyncio.to_thread(_cpu_now)
         trace = _OpenTrace(limit_s=timeout_s, opened=opened, cpu=cpu)
         self._trace = trace
+        first = self._opens == 0
+        self._opens += 1
         try:
             page = self._page
             if page is None or page.is_closed():
@@ -1502,6 +1532,10 @@ class EdgeBackend:
             problem = playwright_words(exc, what=f"Opening {where(url)}", limit_s=timeout_s)
             if _ran_out_of_time(exc):
                 await self._log_slow_open(problem, trace)
+                if not trace.steps and not trace.error:
+                    # Edge never asked for the page: nothing reached the page
+                    # or its server, so a second try repeats nothing.
+                    raise OpenNeverStarted(problem, fresh=first) from None
             raise BrowserProblem(problem) from None
         finally:
             if self._trace is trace:
@@ -2317,6 +2351,43 @@ class AgentBrowsers:
 
     async def _act(self, key: str, op: str, *, preview: str = "", background: bool = False,
                    local_only: bool = False, **kw: Any) -> ActResult:
+        """One action. A browser's FIRST open that ran out of its time before
+        Edge asked for the page at all (:class:`OpenNeverStarted`, ``fresh``)
+        is tried ONCE more in a fresh browser: nothing was asked of the page,
+        and the browser held nothing to lose. Never a third try, never for a
+        browser that has opened anything, never for any other failure. The
+        result (or the second failure) says it was the second try."""
+        try:
+            return await self._act_once(key, op, preview=preview, background=background,
+                                        local_only=local_only, **kw)
+        except OpenNeverStarted as first:
+            if op != "open" or not first.fresh:
+                raise
+            words = str(first)
+        log.warning("agent browser: %s Edge had only just started and never asked for the page, so that "
+                    "browser was closed and a fresh one opens the page once more.", words)
+        await self._close(key, "restarted")
+        try:
+            out = await self._act_once(key, op, preview=preview, background=background,
+                                       local_only=local_only, **kw)
+        except BrowserProblem as second:
+            # The second try's own words, then that it was the second (the
+            # same error, so whoever reads its kind still can; `fresh` off:
+            # it is never taken for a first try).
+            never = isinstance(second, OpenNeverStarted)
+            said = [str(second), SECOND_TRY_FAILED] + ([SECOND_TRY_CLOSED] if never else [])
+            second.args = (" ".join(said),)
+            if never:
+                # A second browser that never began holds nothing either, and
+                # the next page_open must not be handed it: it is closed too.
+                second.fresh = False
+                await self._close(key, "restarted")
+            raise
+        out.did = f"{out.did} {SECOND_TRY_OPENED}".strip()
+        return out
+
+    async def _act_once(self, key: str, op: str, *, preview: str = "", background: bool = False,
+                        local_only: bool = False, **kw: Any) -> ActResult:
         if op == "open" and judge(str(kw.get("url") or ""), set(), "").kind == "refuse":
             raise BrowserProblem(NOT_LOCAL)  # before a browser is started for nothing
         sess = await self._session(key, create=(op == "open"), background=background,
@@ -2689,7 +2760,8 @@ def close_for_stop(session_id: str) -> list[int]:
 
 __all__ = [
     "ACTION_TIMEOUT_S", "AgentBrowsers", "BROWSERS", "BrowserProblem", "EdgeBackend", "IDLE_CLOSE_S",
-    "IDLE_ENV", "NOT_LOCAL", "NO_EDGE", "NO_PAGE", "NO_PLAYWRIGHT", "OPEN_TIMEOUT_S", "STOPPED",
+    "IDLE_ENV", "NOT_LOCAL", "NO_EDGE", "NO_PAGE", "NO_PLAYWRIGHT", "OPEN_TIMEOUT_S", "OpenNeverStarted",
+    "SECOND_TRY_CLOSED", "SECOND_TRY_FAILED", "SECOND_TRY_OPENED", "STOPPED",
     "SUBMIT_NOT_ASKED", "Verdict", "blocked_words", "browser_key", "close_for_stop", "edge_executable",
     "idle_close_s", "judge", "normalize", "playwright_problem", "risky_click_word",
     "submit_needs_asking", "typing_refusal", "where",

@@ -129,6 +129,36 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A page that never began to open gets one more try (v1.610.0)
+
+When a coding session opens a page in its own browser and that browser never
+even asks for the page, Iron Jarvis now closes it, starts a fresh one and
+opens the page once more.
+
+Before, the step ended with "did not finish within 45 s" and the session had
+to work out what to do next. It was rare, and it happened right after the
+browser had started.
+
+There is nothing to set up. The second try happens only when all of this is
+true:
+
+- **It is the browser's first page.** A browser that has opened anything
+  holds your page (a sign-in, a filled form), so it is never closed for this.
+- **The browser never asked for the page.** Nothing reached your page or its
+  server, so nothing is asked of them twice.
+- **The open ran out of its time.** Any other failure is said as it is.
+
+The step says what happened: *Opened localhost:5173 (on the second try: the
+first browser never began to open the page, so a fresh one was started)*. If
+the fresh browser cannot open the page either, the error says it was the
+second try and that browser is closed too, so the next open starts clean.
+There is never a third try.
+
+In this one case, a page that really cannot be opened is reported after about
+twice the wait.
+
+---
+
 ## The council suggests one, and a reviewer reads the ones that passed (v1.609.0)
 
 When the council's attempts have all ended, its card now says which one Iron
