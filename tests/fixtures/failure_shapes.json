@@ -1,0 +1,46 @@
+{
+  "about": "Problem reports, Phase 2a: one row per real failure shape and the kind harness/failure_kind must give it. Written by hand from the shapes seen on the owner's PC (wording only; every path, name and quoted text is made up). A new shape found anywhere becomes a new row in the same change that classifies it. tests/test_failure_shapes_ratchet.py holds every row.",
+  "rows": [
+    {"tool": "shell", "args": {"command": "npm test"}, "error": "exit 1\n[output]\n2 tests failed", "kind": "command"},
+    {"tool": "shell", "args": {"command": "pytest"}, "error": "exit 2\n[output]\nTraceback (most recent call last):\n  File \"C:/work/iron_jarvis/tools/x.py\", line 3, in run\nKeyError: 'a'", "kind": "command"},
+    {"tool": "shell", "args": {"command": "npm run build"}, "error": "command timed out\n[output]\n...", "kind": "command"},
+    {"tool": "shell", "args": {"command": "sleep 999"}, "error": "shell did not finish within 120 s — it was stopped", "kind": "command"},
+    {"tool": "process_start", "args": {"command": "make"}, "error": "exit 127\n[output]\nmake: no rule to make target", "kind": "command"},
+    {"tool": "shell", "args": {"command": "a ; b"}, "error": "This shell is Windows cmd.exe: ';' does not separate commands here.", "kind": "model"},
+    {"tool": "shell", "args": {"command": "rg x"}, "error": "'rg' is not recognized as an internal or external command", "kind": "environment"},
+    {"tool": "shell", "args": {"cwd": "D:/elsewhere"}, "error": "`cwd` 'D:/elsewhere' is not a folder in the session's workspace", "kind": "model"},
+
+    {"tool": "read_file", "args": {"path": "C:/work/app/src/missing.ts"}, "error": "no such file: C:/work/app/src/missing.ts", "kind": "model"},
+    {"tool": "read_file", "args": {"path": "C:/work/app/src"}, "error": "'C:/work/app/src' is a DIRECTORY, not a file — this tool reads one file at a time.", "kind": "model"},
+    {"tool": "read_document", "args": {"path": "C:/work/a.pdf"}, "error": "FileNotFoundError: no such file: C:/work/a.pdf", "kind": "model"},
+    {"tool": "list_folder", "args": {"path": "C:/work/notes.txt"}, "error": "not a folder: C:/work/notes.txt", "kind": "model"},
+    {"tool": "list_files", "args": {"path": "C:/nowhere"}, "error": "no such directory", "kind": "model"},
+    {"tool": "grep", "args": {"path": "C:/work/gone.ts", "pattern": "x"}, "error": "no such file or folder: C:/work/gone.ts", "kind": "model"},
+    {"tool": "grep", "args": {"pattern": "(a"}, "error": "bad regex: unbalanced parenthesis at position 2", "kind": "model"},
+
+    {"tool": "edit_file", "args": {"path": "a.js", "old": "foo()", "new": "bar()"}, "error": "`old` text was not found in C:/work/a.js", "kind": "model"},
+    {"tool": "edit_file", "args": {"path": "a.js", "old": "x", "new": "x"}, "error": "`old` and `new` are the same — there is nothing to change", "kind": "model"},
+    {"tool": "multi_edit", "args": {"path": "a.js", "edits": [{"old": "y", "new": "y"}]}, "error": "edit 1 of 1: `old` and `new` are the same — there is nothing to change", "kind": "model"},
+    {"tool": "multi_edit", "args": {"path": "a.js", "edits": "not a list"}, "error": "`edits` must be a list", "kind": "model"},
+    {"tool": "edit_file", "args": {"path": "a.js", "old": "z", "new": "w"}, "error": "NOT RUN: the last 3 edits of C:/work/a.js were refused; read the file first", "kind": "model"},
+    {"tool": "apply_patch", "args": {"patch": "*** Begin Patch"}, "error": "apply_patch verification failed — nothing was changed. hunk 1 (*** Update File: a.js) did not match", "kind": "model"},
+    {"tool": "edit_file", "args": {"path": "a.js", "old": "PLACEHOLDER_TO_TRIGGER_ERROR", "new": "q"}, "error": "`old` text was not found in C:/work/a.js", "kind": "probe"},
+    {"tool": "write_file", "args": {"path": "C:/Users/someone/AppData/Local/Temp/x.js"}, "error": "PermissionError: path 'C:/Users/someone/AppData/Local/Temp/x.js' escapes the session workspace", "kind": "model"},
+
+    {"tool": "browser_click", "args": {}, "error": "STALE_SNAPSHOT: No current snapshot for this tab. Call browser_read_page and retry.", "kind": "model"},
+    {"tool": "plan_update", "args": {}, "error": "exactly one step must be in_progress while the plan is not finished (this one has 2)", "kind": "model"},
+    {"tool": "web_fetch", "args": {"url": "https://example.com"}, "error": "ReadTimeout: The read operation timed out", "kind": "environment"},
+    {"tool": "web_fetch", "args": {"url": "https://example.com"}, "error": "stopped: suspected embedded imperative: 'You are now'", "kind": "policy"},
+    {"tool": "delegate", "args": {"agent_type": "builder"}, "error": "the run was cancelled while the tool was running — its effect may have landed", "kind": "policy"},
+    {"tool": "delegate", "args": {"agent_type": "builder"}, "error": "delegated agent 'builder' could not finish: The connection to your own endpoint dropped", "kind": "environment"},
+    {"tool": "git_read", "args": {"command": "status"}, "error": "This folder is not in a git repository.", "kind": "environment"},
+    {"tool": "shell", "args": {"command": "rm x"}, "error": "rejected by user", "kind": "policy"},
+
+    {"tool": "excel_live_edit", "args": {}, "error": "function XLOOKUP is not supported by the checker", "kind": "missing"},
+    {"tool": "read_document", "args": {"path": "C:/work/a.exe"}, "error": "unsupported binary file type: '.exe'", "kind": "missing"},
+    {"tool": "generate_image", "args": {}, "error": "unsupported image type '.heic' — use png or jpg", "kind": "missing"},
+
+    {"tool": "web_fetch", "args": {}, "error": "Traceback (most recent call last):\n  File \"C:/app/iron_jarvis/tools/web.py\", line 12, in run\nKeyError: 'url'", "kind": "harness"},
+    {"tool": "read_file", "args": {}, "error": "internal error: the reader returned nothing", "kind": "harness"}
+  ]
+}

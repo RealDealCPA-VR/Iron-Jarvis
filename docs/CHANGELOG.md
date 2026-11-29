@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.614.0
+
+**The fix request says why each call failed.** **Copy as a fix request** (the report you paste to whoever works on Iron Jarvis) now names each failed call by its cause:
+
 ## v1.613.1
 
 **Your own model server's reuse is recorded.** Some model servers keep what they have already read, and say how much of a request they took from that saved copy.
@@ -77,7 +81,3 @@
 ## v1.596.0
 
 **A skill suggestion says what was checked.** When you ask for the same kind of task on three different days within five weeks, in chat or as a task you start yourself, the night review writes one skill draft from that work and it waits in Improvements.
-
-## v1.595.0
-
-**"If" and "For each" in a workflow.** A workflow can now decide and repeat.

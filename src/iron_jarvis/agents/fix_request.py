@@ -284,6 +284,24 @@ KIND_TABLE: dict[str, dict[str, Any]] = {
             "src/iron_jarvis/tools/registry.py",
         ),
     },
+    # Problem reports, Phase 2a (``harness/failure_kind``): a failed call is
+    # named by its cause. A traceback from Iron Jarvis's own code is a fault;
+    # "is not supported" is a missing ability; "A tool call that failed" is
+    # left for what the classifier could NOT tell (counted in the header as
+    # "Could not classify", so a gap in the classifier is seen here).
+    "app_fault": {
+        "title": "A fault in Iron Jarvis's own code",
+        "expected": "A tool never fails with an error raised inside Iron Jarvis; a fault is fixed where it was raised.",
+        "owners": ("src/iron_jarvis/tools/registry.py", "src/iron_jarvis/harness/failure_kind.py"),
+    },
+    "missing_ability": {
+        "title": "Something a tool does not support yet",
+        "expected": (
+            "A tool supports what its own description offers, and a model is told which options exist "
+            "before it asks for one that does not."
+        ),
+        "owners": ("src/iron_jarvis/tools/registry.py",),
+    },
     "tool_failed": {
         "title": "A tool call that failed",
         "expected": (
@@ -1281,6 +1299,9 @@ class Gathered:
     model_mistakes: int = 0
     recovered_left_out: int = 0
     probes_left_out: int = 0
+    #: Problem reports, Phase 2a: failed calls the classifier could not
+    #: place (listed as "A tool call that failed", named in the header).
+    unclassified: int = 0
     #: R0.2: Local only work left out — the coding sessions (whole), the
     #: helper or teammate runs outside them, and those whose Local only
     #: setting could not be read (fail closed). ``scope_local_only`` is
@@ -2007,6 +2028,12 @@ def gather(engine: Any, *, days: Any = DEFAULT_DAYS, session: Any = "", now: "da
                     kind = "model_mistake"
                 elif fk == _fk.ENVIRONMENT:
                     kind = "environment_mismatch"
+                elif fk == _fk.HARNESS:
+                    kind = "app_fault"
+                elif fk == _fk.MISSING:
+                    kind = "missing_ability"
+                else:
+                    out.unclassified += 1
             # A command that could not run is shown by the lines that SHOW it,
             # never by the rest of its output (the user's own data).
             words = command_failure_words(output) if tool in COMMAND_TOOLS else failure_example(output)
@@ -2469,7 +2496,8 @@ def _evidence_items(kind: str, items: "list[Occurrence]") -> "list[Occurrence]":
     rest = [o for o in items if id(o) not in taken]
     return (first + rest)[:REPEAT_EXAMPLES]
 #: Kinds whose heading names the tool ("A tool call that failed: edit_file").
-_TITLED_BY_TOOL = frozenset({"tool_failed", "tool_not_given", "repeated_call", "ask_not_carried"})
+_TITLED_BY_TOOL = frozenset({"tool_failed", "tool_not_given", "repeated_call", "ask_not_carried",
+                             "app_fault", "missing_ability"})
 _REPLY_KINDS = frozenset({"reply_failed", "patience_gave_up", "cut_off"})
 
 
@@ -2760,6 +2788,11 @@ def render_listed(g: Gathered, *, max_problems: int = MAX_PROBLEMS,
         facts.append(
             f"- Left out: {_plural(g.probes_left_out, 'intentional negative test')} (a call meant "
             "to fail, such as a placeholder text)"
+        )
+    if g.unclassified:
+        facts.append(
+            f"- Could not classify: {_plural(g.unclassified, 'failed call')} (listed as \"A tool call "
+            "that failed\"; each one is a shape `harness/failure_kind` should learn)"
         )
     if g.unreadable:
         facts.append(f"- Could not read: {', '.join(g.unreadable)}")

@@ -129,6 +129,23 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The fix request says why each call failed (v1.614.0)
+
+**Copy as a fix request** (the report you paste to whoever works on Iron
+Jarvis) now names each failed call by its cause:
+
+- **A fault in Iron Jarvis's own code**: the tool failed with an error raised
+  inside Iron Jarvis. These are the ones to fix first.
+- **Something a tool does not support yet**: a model asked for an option the
+  tool does not have.
+- **A tool call that failed**: Iron Jarvis could not tell why. The report's
+  top lines count them ("Could not classify: 3 failed calls"), so you can
+  see when Iron Jarvis needs to learn a new kind of failure.
+
+Nothing to do: the next report you copy is sorted this way.
+
+---
+
 ## Your own model server's reuse is recorded (v1.613.1)
 
 Some model servers keep what they have already read, and say how much of a
@@ -143,6 +160,8 @@ else changes, and there is nothing to set up.
 What it does not do: it does not make a server reuse more, and it changes no
 cost figure. For a model that has a price, the record is left as it was.
 A server that does not send the number still reads "not reported".
+
+---
 
 ## Only suggestions you can act on (v1.613.0)
 
