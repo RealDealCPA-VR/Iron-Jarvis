@@ -197,6 +197,8 @@ const DECISION_PATHS: RegExp[] = [
   new RegExp(`^/capability/misses/${ID}/(note|decline)$`),
   // Next leaps 19-b: an offer to run a repeated task by itself.
   new RegExp(`^/schedules/offers/${ID}/(accept|decline)$`),
+  // Problem reports 2c: send a problem to the Iron Jarvis team, or Not now.
+  /^\/problem-reports\/[0-9a-f]{12}\/(send|dismiss)$/,
 ];
 
 /** 19-b: the one address Rehearse may post to (not a decision: it changes
@@ -232,6 +234,30 @@ export function offerRehearsalId(item: ImprovementItem): string {
  * folder URL-quoted). Only that one shape is ever opened ("" otherwise).
  */
 const NOTICE_DOOR = /^\/chat\?new=1&folder=[A-Za-z0-9%._~-]{1,1200}$/;
+
+/**
+ * Problem reports 2c: a card's report, word for word (everything that would
+ * be sent), and the same text with the link for someone with no GitHub
+ * account. "" for any other kind.
+ */
+export function reportPreview(item: ImprovementItem): string {
+  return item.kind === "report" ? text(item.extra.preview, 4000) : "";
+}
+
+export function reportCopy(item: ImprovementItem): string {
+  return item.kind === "report" ? text(item.extra.copy, 8000) : "";
+}
+
+/** The only pages Send may open: this repository's issues, on GitHub. */
+export const REPORT_PAGE = /^https:\/\/github\.com\/RealDealCPA-VR\/Iron-Jarvis\/issues(?:\/\d+|\/new\?[^\s]*)$/;
+
+/** The page Send's answer says to open, or "" (any other address is never
+ *  opened). */
+export function reportOpenUrl(answer: unknown): string {
+  const r = record(answer);
+  const url = r && typeof r.open_url === "string" ? r.open_url : "";
+  return REPORT_PAGE.test(url) ? url : "";
+}
 
 export function noticeDoor(answer: unknown): string {
   const r = record(answer);

@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Send a problem to the Iron Jarvis team (v1.615.0)
+
+When something keeps going wrong inside Iron Jarvis, **Improvements** now
+offers a card: *Something is broken inside “read document”*, with how often
+it happened. You can send it to the Iron Jarvis team so it gets fixed for
+everyone who uses the app.
+
+**What would be sent is on the card, word for word.** A report is a handful
+of fixed facts: the tool, the kind of problem, a short name for it written by
+Iron Jarvis itself, how often, the Iron Jarvis version, your operating system
+and a short code that is the same on every computer for the same problem. It
+never holds your text, file names, folder names or paths.
+
+- **Send to the Iron Jarvis team** opens a ready-made report on GitHub in
+  your browser. You read it and press **Submit new issue** there with your own
+  GitHub account; nothing is sent until you do. If someone already sent the
+  same problem, their report opens instead: a thumbs-up there helps it get
+  fixed sooner.
+- **Copy report** copies the same text with its link, for when you have no
+  GitHub account: a colleague with one can file it for you.
+- **Not now** puts it away. It comes back only if the problem keeps happening
+  (twice as often, or still there after an update).
+
+Problems from Local only work are never offered. Chat can tell you about a
+card and put it away, but sending it is done on Improvements, because it opens
+a page for you to check.
+
+Nothing to do: you only see a card when there is a real problem worth sending.
+
+---
+
 ## The fix request says why each call failed (v1.614.0)
 
 **Copy as a fix request** (the report you paste to whoever works on Iron

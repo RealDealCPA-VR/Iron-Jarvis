@@ -1,0 +1,64 @@
+name: Problem report from Iron Jarvis
+description: Filled in by Iron Jarvis when you press "Send to the Iron Jarvis team". Please do not edit the fields.
+title: "Problem report from Iron Jarvis"
+labels: ["from-jarvis"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Iron Jarvis filled this in from its own records. It holds no text, file names or paths
+        from the computer it came from: only the fields below. Press **Submit new issue** to send it.
+  - type: input
+    id: tool
+    attributes:
+      label: tool
+    validations:
+      required: true
+  - type: input
+    id: kind
+    attributes:
+      label: kind
+    validations:
+      required: true
+  - type: input
+    id: problem
+    attributes:
+      label: problem
+    validations:
+      required: true
+  - type: input
+    id: count
+    attributes:
+      label: count
+    validations:
+      required: true
+  - type: input
+    id: days
+    attributes:
+      label: days
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: version
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: os
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: build
+    validations:
+      required: true
+  - type: input
+    id: fingerprint
+    attributes:
+      label: fingerprint
+    validations:
+      required: true

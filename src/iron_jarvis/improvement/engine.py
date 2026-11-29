@@ -857,10 +857,19 @@ class ImprovementEngine:
         and is made once per week of failures (:meth:`_mint_failure_proposal`).
         """
         try:
-            return self._scan_tool_failures(threshold=threshold, window=window, days=days, now=now)
+            found = self._scan_tool_failures(threshold=threshold, window=window, days=days, now=now)
         except Exception:  # noqa: BLE001
             log.exception("scan_tool_failures failed")
-            return []
+            found = []
+        # Problem reports, Phase 2c: the same daily read makes the cards that
+        # offer to send a real problem to the Iron Jarvis team. Never raises.
+        try:
+            from ..improve import problem_cards
+
+            problem_cards.refresh(self.engine, now=now)
+        except Exception:  # noqa: BLE001
+            log.warning("problem cards: refresh failed", exc_info=True)
+        return found
 
     def _scan_tool_failures(
         self, *, threshold: int, window: int, days: int, now: datetime | None

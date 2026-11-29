@@ -23,6 +23,7 @@ from sqlmodel import select
 from iron_jarvis.capability.models import CapabilityProposalRecord
 from iron_jarvis.capability.store import CapabilityProposalStore
 from iron_jarvis.capability_search.miss_models import CapabilityMiss, MissGroup
+from iron_jarvis.improve.report_models import ProblemReportRecord
 from iron_jarvis.scheduling.offers import ScheduleOfferRecord
 from iron_jarvis.coach.models import CoachProposalRecord
 from iron_jarvis.core.db import session_scope
@@ -273,6 +274,20 @@ def seed_missing(desk) -> str:
     return gid
 
 
+def seed_report(desk) -> str:
+    """Problem reports 2c: one problem Iron Jarvis could send to its team
+    (written as the daily count writes it)."""
+    from iron_jarvis.improve import problem_report as PR
+    from iron_jarvis.improve.report_models import ProblemReportRecord
+
+    fp = PR.fingerprint("read_document", "harness", "harness.ValueError@documents.readers")
+    with session_scope(desk.engine) as db:
+        db.add(ProblemReportRecord(id=fp, tool="read_document", kind="harness",
+                                   problem="harness.ValueError@documents.readers", count=3, days=7))
+        db.commit()
+    return fp
+
+
 def seed_schedule_offer(desk) -> str:
     """Next leaps 19-b: an offer to run a repeated task by itself."""
     from iron_jarvis.scheduling.offers import ScheduleOfferRecord
@@ -297,6 +312,7 @@ def seed_everything(desk):
         "coach": seed_coach(desk),
         "habit": seed_habit(desk), "lesson": seed_lesson(desk), "session_edit": seed_session_edit(desk),
         "memory": seed_memory(desk), "tool": seed_tool(desk), "missing": seed_missing(desk),
+        "report": seed_report(desk),
         "noticed": seed_noticed(desk),
         "wants": seed_wants(desk),
         "unasked": seed_goal_with_approved_asks(desk),
@@ -495,6 +511,8 @@ def test_every_home_link_is_the_screen_the_suggestion_lives_on(desk):
         "tool": "/tools",
         # 20-a: a thing you asked for lives on Improvements itself.
         "missing": None,
+        # Problem reports 2c: a problem to send lives on Improvements itself.
+        "report": None,
         # 03-a: the piece of work the suggestion is about.
         "noticed": "/chat?thread=t1",
         "wants": "/autonomy",
@@ -695,6 +713,7 @@ TABLES = [
     (CapabilityProposalRecord, ["tool"]),
     (CapabilityMiss, ["missing"]),
     (MissGroup, ["missing"]),
+    (ProblemReportRecord, ["report"]),
     (ProposalRecord, ["noticed", "wants"]),
     (GoalContractRecord, ["unasked"]),
     (EventRecord, ["unasked"]),
@@ -755,7 +774,7 @@ def test_reading_the_inbox_changes_nothing(desk):
     seed_everything(desk)
     tables = (LessonRecord, SkillProposalRecord, CoachProposalRecord, HarnessLibraryRecord,
               MemoryProposalRecord, CapabilityProposalRecord, ProposalRecord, EventRecord, GoalContractRecord,
-              WorkClient, WorkClientFolder, CapabilityMiss, MissGroup, ScheduleOfferRecord)
+              WorkClient, WorkClientFolder, CapabilityMiss, MissGroup, ScheduleOfferRecord, ProblemReportRecord)
 
     def snapshot():
         with session_scope(desk.engine) as db:

@@ -4828,6 +4828,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import capability_misses as _capability_misses_routes
 
     _capability_misses_routes.register(app, d)
+    # Problem reports 2c: Send and Not now on a problem Iron Jarvis could
+    # send to its team (its item on Improvements names them).
+    from .routes import problem_reports as _problem_reports_routes
+
+    _problem_reports_routes.register(app, d)
     # Next leaps 19-b: Accept, Decline and Rehearse on an offer to run a
     # repeated task by itself (its item on Improvements names them).
     from .routes import schedule_offers as _schedule_offers_routes

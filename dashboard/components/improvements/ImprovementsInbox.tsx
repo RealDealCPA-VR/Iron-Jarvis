@@ -64,6 +64,9 @@ import {
   decodeInbox,
   doorNav,
   noticeDoor,
+  reportCopy,
+  reportOpenUrl,
+  reportPreview,
   decodeNightReview,
   groupsToShow,
   nightOfferWords,
@@ -198,6 +201,31 @@ function PressButton({
   );
 }
 
+/** Problem reports 2c: the report and its link, to pass on without a
+ *  GitHub account. Copies only; nothing is sent. */
+function CopyReportButton({ text, busy }: { text: string; busy: boolean }) {
+  const [copied, setCopied] = useState<"" | "yes" | "no">("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied("yes");
+    } catch {
+      setCopied("no");
+    }
+  }
+  return (
+    <button
+      type="button"
+      data-testid="improvement-report-copy"
+      disabled={busy}
+      onClick={() => void copy()}
+      className={DECLINE_CLASS}
+    >
+      {copied === "yes" ? "Copied" : copied === "no" ? "Could not copy" : "Copy report"}
+    </button>
+  );
+}
+
 function ImprovementCard({
   item,
   onDecided,
@@ -220,6 +248,10 @@ function ImprovementCard({
       // 03-a: a Yes that starts nothing opens a new chat in that folder.
       const door = accepted ? noticeDoor(answer) : "";
       if (door) doorNav.go(door);
+      // Problem reports 2c: Send opens the GitHub page for the user to read
+      // and submit (this repository's issues only).
+      const page = accepted ? reportOpenUrl(answer) : "";
+      if (page) window.open(page, "_blank", "noopener,noreferrer");
     } catch (e) {
       // The suggestion's own route refused: its sentence, as it said it.
       const words = e instanceof Error && e.message ? e.message : DID_NOT_WORK;
@@ -269,6 +301,8 @@ function ImprovementCard({
       : item.accept;
 
   const night = nightWhy(item);
+  const preview = reportPreview(item);
+  const copyText = reportCopy(item);
   return (
     <li
       data-testid={`improvement-${item.id}`}
@@ -292,6 +326,14 @@ function ImprovementCard({
         </ul>
       ) : null}
       {item.detail ? <Detail detail={item.detail} /> : null}
+      {preview ? (
+        <pre
+          data-testid="improvement-report-preview"
+          className="max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-black/30 px-3 py-2 font-mono text-[11px] text-zinc-300 [overflow-wrap:anywhere]"
+        >
+          {preview}
+        </pre>
+      ) : null}
       {accept?.blocked ? (
         <p data-testid="improvement-blocked" className="text-[12px] text-tone-warn">
           {accept.blocked}
@@ -347,6 +389,7 @@ function ImprovementCard({
             {rehearse.label}
           </button>
         ) : null}
+        {copyText ? <CopyReportButton text={copyText} busy={busy} /> : null}
         {item.home ? (
           <Link
             href={item.home.href}

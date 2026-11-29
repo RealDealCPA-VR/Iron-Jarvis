@@ -367,6 +367,17 @@ class SuggestionAnswerTool(Tool):
         if press.get("blocked"):
             return ToolResult(ok=False, error=f"It cannot be {answer}ed right now: {press['blocked']}",
                               data={"door": HREF})
+        extra_in = it.get("extra") if isinstance(it.get("extra"), dict) else {}
+        if answer == "accept" and extra_in.get("page_only_accept"):
+            # Problem reports 2c: Send opens a page in the browser for the
+            # user to read and submit; chat cannot open it, so it says so
+            # and opens Improvements (never "sent" over nothing sent).
+            return ToolResult(
+                ok=False,
+                error="Sending this to the Iron Jarvis team is done on the Improvements page: it opens a "
+                      "ready-made report in the browser for the user to read and submit. Nothing was sent.",
+                data={"door": HREF},
+            )
         method = str(press.get("method") or "POST").upper()
         path = str(press.get("path") or "")
         if not _OWN_ROUTE.fullmatch(path):

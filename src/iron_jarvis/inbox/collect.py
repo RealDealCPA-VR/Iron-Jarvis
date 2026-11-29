@@ -100,6 +100,8 @@ KIND_MISSING = "missing"
 #: Next leaps 19-b: an offer to run a repeated task by itself on its rhythm
 #: (``scheduling/offers``), beside its skill draft.
 KIND_SCHEDULE_OFFER = "schedule_offer"
+#: Problem reports 2c: a problem Iron Jarvis could send to its team.
+KIND_REPORT = "report"
 
 #: The groups, in the order the page shows them: ``(kind, heading)``.
 KINDS: tuple[tuple[str, str], ...] = (
@@ -115,6 +117,7 @@ KINDS: tuple[tuple[str, str], ...] = (
     (KIND_MEMORY, "Memory tidy-up"),
     (KIND_TOOL, "Requests for a tool"),
     (KIND_MISSING, "Things you asked for that Iron Jarvis can't do yet"),
+    (KIND_REPORT, "Problems you can send to the Iron Jarvis team"),
     (KIND_NOTICED, "Things Iron Jarvis noticed in your work"),
     (KIND_WANTS, "Things Iron Jarvis wants to do"),
     (KIND_UNASKED, "Offers to stop asking"),
@@ -1209,6 +1212,59 @@ def _goals_with_asks(engine: Any) -> tuple[list[Any], bool]:
     return goals, len(origins) > GOALS_MAX
 
 
+REPORT_SEND = "Send to the Iron Jarvis team"
+REPORT_SEND_NOTE = (
+    "Opens a ready-made report on GitHub in your browser. You read it and press Submit there, with "
+    "your own GitHub account; nothing is sent until you do. No account? Copy report gives you the same "
+    "text to pass on."
+)
+REPORT_DISMISS = "Not now"
+REPORT_DISMISS_NOTE = "Iron Jarvis won't show this again unless it keeps happening."
+#: The card's title by kind (the tool by its own name).
+REPORT_TITLES = {
+    "harness": "Something is broken inside {name}",
+    "missing": "{Name} was asked for something it does not support yet",
+    "model": "Models keep calling {name} the wrong way",
+}
+
+
+def report_item(row: Any) -> dict[str, Any]:
+    """Problem reports 2c: ONE problem Iron Jarvis could send to its team
+    (``improve/problem_cards``). ``extra.preview`` is the report word for word
+    (everything that would be sent) and ``extra.copy`` the same text with the
+    link, for someone with no GitHub account. Send opens the GitHub page for
+    the user to submit; Not now hides it until it keeps happening."""
+    from ..improve import problem_cards as C
+    from ..improve import problem_report as PR
+    from ..improvement.engine import _tool_name
+
+    report = C.report_of(row)
+    name = _tool_name(report.tool)
+    title = REPORT_TITLES[report.kind].format(name=f"“{name}”", Name=f"“{name}”")
+    why = (
+        f"Seen {_plural(report.count, 'time')} in the last {_plural(report.days, 'day')}. You can send it to the "
+        "Iron Jarvis team so it gets fixed for everyone. The report below is everything that would be sent: "
+        "no text, file names or paths from this PC."
+    )
+    fp = report.fingerprint
+    return item(
+        KIND_REPORT, fp, title=title, why=why, created_at=getattr(row, "created_at", None),
+        accept=action(REPORT_SEND, f"/problem-reports/{_seg(fp)}/send", note=REPORT_SEND_NOTE),
+        decline=action(REPORT_DISMISS, f"/problem-reports/{_seg(fp)}/dismiss", note=REPORT_DISMISS_NOTE),
+        extra={"preview": report.text(), "copy": PR.copy_text(report), "fingerprint": fp,
+               "page_only_accept": True},
+    )
+
+
+def _reports(d: Any) -> Read:
+    """Problem reports 2c: the problems waiting to be sent or set aside
+    (``problem_cards.waiting``, which RAISES when its table cannot be read)."""
+    from ..improve import problem_cards as C
+
+    rows, total = C.waiting(d.platform.engine)
+    return Read({KIND_REPORT: (_built(rows, report_item, "report"), total)})
+
+
 def _missing(d: Any) -> Read:
     """20-a: the things the owner asked for that Iron Jarvis has no feature
     for, asked twice or more in 30 days (``misses.waiting``, which RAISES
@@ -1258,6 +1314,7 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_MEMORY,), _memory),
     ((KIND_TOOL,), _tools),
     ((KIND_MISSING,), _missing),
+    ((KIND_REPORT,), _reports),
     ((KIND_NOTICED,), _noticed),
     ((KIND_WANTS,), _wants),
     ((KIND_UNASKED,), _unasked),

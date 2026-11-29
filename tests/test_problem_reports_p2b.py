@@ -145,3 +145,17 @@ def test_the_same_problem_has_the_same_fingerprint_on_every_pc():
     a = _report(os="Windows 11", count=3, version="1.614.0")
     b = _report(os="Linux 6.8", count=40, version="1.620.2", build="from source")
     assert a.fingerprint == b.fingerprint
+
+
+def test_the_issue_form_has_exactly_the_report_fields_and_no_free_text():
+    """The new-issue link fills the form by field id: the form must have one
+    input per report field, in order, and nothing a person types freely."""
+    import yaml
+
+    form = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github" / "ISSUE_TEMPLATE"
+                           / PR.ISSUE_TEMPLATE).read_text(encoding="utf-8"))
+    assert form["labels"] == [PR.LABEL]
+    inputs = [b for b in form["body"] if b["type"] != "markdown"]
+    assert [b["id"] for b in inputs] == list(PR.FIELDS)
+    assert all(b["type"] == "input" and b["validations"]["required"] is True for b in inputs)
+    assert not [b for b in form["body"] if b["type"] == "textarea"]

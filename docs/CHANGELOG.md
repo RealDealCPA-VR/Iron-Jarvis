@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.615.0
+
+**Send a problem to the Iron Jarvis team.** When something keeps going wrong inside Iron Jarvis, **Improvements** now offers a card: *Something is broken inside “read document”*, with how often it happened.
+
 ## v1.614.0
 
 **The fix request says why each call failed.** **Copy as a fix request** (the report you paste to whoever works on Iron Jarvis) now names each failed call by its cause:
