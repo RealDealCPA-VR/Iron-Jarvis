@@ -340,10 +340,17 @@ async def test_an_attempt_whose_change_cannot_be_read_is_left_out_of_the_review(
     status, card = await plan_card(app, view["id"], seats=SEATS, task=TASK)
     assert status == 200, card
     frames = await run_council(app, view["id"], card["plan_id"], "cr-nc1")
-    review = dict(frames)["done"][A.LINE_KEY]["review"]
+    result = dict(frames)["done"][A.LINE_KEY]
+    review = result["review"]
     assert len(spy.jobs) == 1 and spy.jobs[0].letters == "A"
     assert "### Attempt A: Codex" in spy.jobs[0].task and "Claude Code (" not in spy.jobs[0].task
     assert review["read"] == ["try2"] and review["verdicts"] == {"try2": {"verdict": "approve"}}
+    # The suggestion never ranks or judges the attempt the reviewer never read.
+    sug = result["suggestion"]
+    assert sug["reason"] != C.REASON_REVIEW, sug
+    assert "asked for changes" not in sug["words"], sug["words"]
+    assert "Claude Code: passed, 2 files, the reviewer" not in sug["summary"], sug["summary"]
+    assert "The reviewer could not read Claude Code's change." in sug["words"], sug["words"]
 
     # No change can be read: no reviewer runs, and the card says why.
     unreadable.add("codex was here")

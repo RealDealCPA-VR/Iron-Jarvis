@@ -1159,6 +1159,9 @@ REASON_FIRST = "first"
 #: The pick's short line on the summary says what decided it.
 _PICK_MARK = {REASON_OPEN: "nothing left open", REASON_REVIEW: "the reviewer approves",
               REASON_LINES: "smaller change", REASON_TIME: "quicker"}
+#: The mark when the reviewer's verdicts decided but it did not approve the
+#: pick (it asked for changes to the next one and said nothing of this one).
+_PICK_MARK_NO_CHANGES = "the reviewer asked for no changes"
 
 
 def _int(v: Any) -> "int | None":
@@ -1190,13 +1193,38 @@ def _open_points(it: dict[str, Any]) -> int:
     return finish_unmet(it.get("finish"))
 
 
+def _said_read(review: "dict[str, Any] | None") -> "list[str] | None":
+    """The attempts a counted review says it read (its ``read`` list), or
+    None when the record does not say."""
+    if not isinstance(review, dict) or review.get("state") != "done" or not isinstance(review.get("read"), list):
+        return None
+    return [str(x) for x in review["read"] if isinstance(x, str) and x]
+
+
 def _verdict_of(review: "dict[str, Any] | None", aid: str) -> str:
-    """The reviewer's counted verdict on one attempt ("" = none counted)."""
+    """The reviewer's counted verdict on one attempt ("" = none counted; a
+    verdict on an attempt the review says it did not read never counts)."""
     if not isinstance(review, dict) or review.get("state") != "done":
+        return ""
+    read = _said_read(review)
+    if read is not None and aid not in read:
         return ""
     got = (review.get("verdicts") or {}).get(aid) if isinstance(review.get("verdicts"), dict) else None
     v = got.get("verdict") if isinstance(got, dict) else None
     return v if v in (APPROVE, CHANGES) else ""
+
+
+def _judged_all(review: "dict[str, Any] | None", ids: list[str]) -> bool:
+    """Did the reviewer read EVERY one of these attempts? Its verdicts order
+    attempts only then: an attempt whose change it could not read is never
+    ranked by what it said of the others. A record with no ``read`` list
+    counts an attempt as read only when it holds a verdict on it."""
+    if not isinstance(review, dict) or review.get("state") != "done":
+        return False
+    read = _said_read(review)
+    if read is None:
+        return all(_verdict_of(review, aid) for aid in ids)
+    return all(aid in read for aid in ids)
 
 
 def _passed_check(it: dict[str, Any]) -> bool:
@@ -1274,17 +1302,22 @@ def suggest(items: list[dict[str, Any]], review: "dict[str, Any] | None" = None)
 
     The order: (1) ended "finished" and changed a file; (2) passed the same
     check; (3) no point of the request left open; (4) the reviewer's verdict
-    — a "changes" moves an attempt down only among those equal so far, never
-    below one that failed the check; (5) fewer lines changed; (6) less time.
+    — counted only when it read every attempt that passed; a "changes" moves
+    an attempt down only among those equal so far, never below one that
+    failed the check; (5) fewer lines changed; (6) less time.
     The sentence names the reason that decided it, with the numbers. Never
     raises on junk; never changes ``items``; never keeps anything."""
     rows = [it for it in (items or []) if isinstance(it, dict) and str(it.get("id") or "")]
     passing = [it for it in rows if eligible(it)]
+    # Step (4) counts only when the reviewer read every attempt that passed:
+    # otherwise one it never saw would be ranked by what it said of another.
+    judged = _judged_all(review, [str(it["id"]) for it in passing])
 
     def key(it: dict[str, Any]) -> tuple:
         lines = _int(it.get("lines"))
         ms = _int(it.get("ms"))
-        return (1 if _open_points(it) else 0, _VERDICT_RANK[_verdict_of(review, str(it["id"]))],
+        return (1 if _open_points(it) else 0,
+                _VERDICT_RANK[_verdict_of(review, str(it["id"]))] if judged else _VERDICT_RANK[""],
                 lines if lines is not None else 10**12, ms if ms is not None else 10**15)
 
     ranked = sorted(passing, key=key)  # stable: equal attempts keep the card's order
@@ -1313,9 +1346,12 @@ def suggest(items: list[dict[str, Any]], review: "dict[str, Any] | None" = None)
                    f"{_open_points(nxt)}).")
         elif k_top[1] != k_next[1]:
             reason = REASON_REVIEW
+            # Reached only when the reviewer read every attempt that passed;
+            # each half says what its own verdict line said, nothing more.
             why = (f"It passed {phrase}, and the reviewer approved it" if _verdict_of(review, str(top["id"])) == APPROVE
                    else f"It passed {phrase}, and the reviewer did not ask for changes to it")
-            why += f" and asked for changes to {nxt_label}."
+            why += (f" and asked for changes to {nxt_label}." if _verdict_of(review, str(nxt["id"])) == CHANGES
+                    else f" but gave no verdict on {nxt_label}.")
         elif k_top[2] != k_next[2] and top_lines is not None:
             reason = REASON_LINES
             rest = [str(_int(o.get("lines"))) for o in others if _int(o.get("lines")) is not None]
@@ -1339,8 +1375,17 @@ def suggest(items: list[dict[str, Any]], review: "dict[str, Any] | None" = None)
             why += " The reviewer asked for changes to it: see the reviewer's view."
         else:
             why += " The reviewer asked for changes: see the reviewer's view."
+    said_read = _said_read(review)
+    if said_read is not None:
+        unread = [str(it.get("label") or it["id"]) for it in ranked if str(it["id"]) not in said_read]
+        if len(unread) == 1:
+            why += f" The reviewer could not read {unread[0]}'s change."
+        elif unread:
+            why += f" The reviewer could not read the changes of {_and(unread)}."
     words = f"Suggested: {label}. {why}"
     mark = _PICK_MARK.get(reason, "")
+    if reason == REASON_REVIEW and verdict != APPROVE:
+        mark = _PICK_MARK_NO_CHANGES
     summary = " ".join(_short_line(it, mark if it is top else "") + "." for it in rows)
     return {"pick": str(top["id"]), "label": label, "reason": reason, "words": words,
             "summary": f"{summary} Suggested: {label}.", "ranked": [str(it["id"]) for it in ranked]}

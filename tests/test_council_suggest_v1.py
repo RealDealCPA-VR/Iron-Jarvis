@@ -191,3 +191,57 @@ def test_saved_card_keeps_the_suggestion_and_the_review_and_drops_junk():
     raw.pop("council")
     plain = A.saved_card(raw)
     assert "suggestion" not in plain and "review" not in plain
+
+
+# --------------------------------------------------------------------------- #
+# an attempt the reviewer never read: its verdicts never rank it, the words
+# never claim what it said of it (round 2 of the 23-b review)
+# --------------------------------------------------------------------------- #
+
+
+def read_review(read: list, **by_id: str) -> dict:
+    return {**verdicts(**by_id), "read": read}
+
+
+@pytest.mark.parametrize("review", [
+    read_review(["a2"], a2="approve"),
+    read_review(["a2"], a2="changes"),
+    # A stray verdict on the unread attempt never counts either.
+    read_review(["a2"], a1="changes", a2="approve"),
+])
+def test_an_unread_attempt_is_ranked_on_lines_and_never_judged(review):
+    """Claude Code's change could not be read, so the reviewer never saw it:
+    the smaller change wins on its lines, and the words say only what the
+    record holds."""
+    items = [item("a1", "Claude Code", lines=10), item("a2", "Codex", lines=50)]
+    got = C.suggest(items, review)
+    assert got["pick"] == "a1" and got["reason"] == "lines", got
+    assert got["words"] == ("Suggested: Claude Code. It passed the same 14 tests and changed the fewest lines "
+                            "(10 against 50). The reviewer could not read Claude Code's change."), got["words"]
+    assert got["summary"].startswith("Claude Code: passed, 2 files, smaller change. Codex: passed, 2 files."), got
+    assert "approves" not in got["summary"] and "asked" not in got["words"]
+
+
+def test_an_unread_attempt_does_not_take_the_reviewers_approval_from_a_read_one():
+    items = [item("a1", "Claude Code", lines=50), item("a2", "Codex", lines=10)]
+    got = C.suggest(items, read_review(["a2"], a2="approve"))
+    assert got["pick"] == "a2" and got["reason"] == "lines", got
+    assert got["words"] == ("Suggested: Codex. It passed the same 14 tests and changed the fewest lines (10 against "
+                            "50). The reviewer agrees. The reviewer could not read Claude Code's change."), got["words"]
+
+
+def test_a_read_attempt_with_no_verdict_line_is_never_said_to_have_changes_asked():
+    """Both read; the reviewer gave a line on one only. Each half of the
+    sentence says what its own line said."""
+    items = [item("a1", "Claude Code", lines=50), item("a2", "Codex", lines=10)]
+    got = C.suggest(items, read_review(["a1", "a2"], a1="approve"))
+    assert got["pick"] == "a1" and got["reason"] == "review", got
+    assert got["words"] == ("Suggested: Claude Code. It passed the same 14 tests, and the reviewer approved it but "
+                            "gave no verdict on Codex."), got["words"]
+    assert "Claude Code: passed, 2 files, the reviewer approves." in got["summary"]
+    got = C.suggest(items, read_review(["a1", "a2"], a2="changes"))
+    assert got["pick"] == "a1" and got["reason"] == "review", got
+    assert got["words"] == ("Suggested: Claude Code. It passed the same 14 tests, and the reviewer did not ask for "
+                            "changes to it and asked for changes to Codex."), got["words"]
+    assert "approves" not in got["summary"], got["summary"]
+    assert "Claude Code: passed, 2 files, the reviewer asked for no changes." in got["summary"]
