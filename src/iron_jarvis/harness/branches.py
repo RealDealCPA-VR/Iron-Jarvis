@@ -1364,8 +1364,25 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
         safe = host_git_args()
         add_args, repos = add_all_plan(wt)
     _require_on_branch(facts, wt)
-    added = _g([*safe, *add_args], wt)
-    if not added.ok:
+    if hooks_off:
+        from ..sandbox.room import ADD_QUIET, only_ignored_exclusions
+
+        added = _g([*safe, *ADD_QUIET, *add_args], wt)
+        # 29-a review: an exclusion that names an ignored path (a submodule
+        # entry under an ignored folder) makes ``add`` exit 1 after staging
+        # everything else; that is git's note about OUR exclusion, not a
+        # failure. The ``diff --cached`` check below still decides.
+        ok = added.ok or only_ignored_exclusions(add_args, added.code, str(added.err or ""))
+    else:
+        added = _g(add_args, wt)
+        ok = added.ok
+    if not ok:
+        if hooks_off or screen is not None:
+            # 29-a review: ``add`` may have staged part of the change before it
+            # failed; Iron Jarvis's own (night or sealed) attempt leaves nothing
+            # staged behind, as a failed screen does. A person's own Commit
+            # press keeps the index they made.
+            _g([*safe, "reset", "-q"], wt)
         raise GitRefused("Git could not stage the changes.", 409, _masked(added.err or added.out))
     left_out: list[dict[str, str]] = []
     if screen is not None:

@@ -675,6 +675,32 @@ def add_all_plan(worktree: Any) -> "tuple[list[str], list[str]]":
     return ["add", "-A", "--", ".", *[f":(exclude,literal){p}" for p in skip]], repos
 
 
+#: Turns off ``add``'s hint lines when an exclusion names an ignored path.
+ADD_QUIET = ["-c", "advice.addIgnoredFile=false"]
+
+
+def only_ignored_exclusions(add_args: "list[str]", code: int, err: str) -> bool:
+    """Did the sealed ``add`` of :func:`add_all_plan` exit only because an
+    exclusion names a path ``.gitignore`` covers? ``add`` then prints "The
+    following paths are ignored…", one path a line (the exclusion, or the
+    ignored folder above it), and exits 1 AFTER staging everything else
+    (measured, git 2.50: a submodule entry under an ignored folder, and an
+    ignored folder that holds tracked files). ``.`` alone never draws it, so
+    every path named must be one of the exclusions or a folder above one;
+    anything else (an ``error:``/``fatal:`` line, a path not excluded, another
+    exit code) is a real failure; a ``warning:`` line (line endings) is not. Never raises (29-a review)."""
+    if code != 1:
+        return False
+    skip = [a[len(":(exclude,literal)"):] for a in add_args if a.startswith(":(exclude,literal)")]
+    lines = [ln.strip() for ln in str(err or "").replace("\r\n", "\n").split("\n") if ln.strip()]
+    if any(ln.lower().startswith(("fatal:", "error:")) for ln in lines):
+        return False
+    # a warning (line endings, …) never fails an add; hints are advice
+    rest = [ln for ln in lines if not ln.lower().startswith(("warning:", "hint:"))]
+    named = [ln.rstrip("/") for ln in rest[1:]]  # rest[0]: "The following paths are ignored…"
+    return bool(skip) and bool(named) and all(any(s == p or s.startswith(p + "/") for s in skip) for p in named)
+
+
 def add_all_args(worktree: Any) -> "list[str]":
     """The ``git add`` arguments of :func:`add_all_plan`. BLOCKING."""
     return add_all_plan(worktree)[0]
@@ -1220,7 +1246,8 @@ def reset_for_tests() -> None:
 
 __all__ = [
     "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
-    "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "add_all_plan", "check_dep_paths", "check_image",
+    "ADD_QUIET", "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "add_all_plan", "check_dep_paths",
+    "check_image", "only_ignored_exclusions",
     "check_workspace", "clean_spec",
     "end_room", "git_link_problem", "guard_host_git", "home_tag", "host_git_args", "image_present",
     "image_source", "mark_sealed", "nested_git", "prepare_argv", "prepare_name", "pull", "sealed_copy",

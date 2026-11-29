@@ -459,3 +459,117 @@ def test_the_sealed_mark_lives_outside_the_copy_and_needs_gits_own_link(tmp_path
     _set_link(wt, "gitdir: .cache/g\n")
     with pytest.raises(R.RoomRefused):
         R.mark_sealed(wt)
+
+
+def _ignored_submodule_entry(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """A folder whose ``.gitignore`` names ``vendor/`` and whose index holds
+    a submodule entry ``vendor/lib`` UNDER it: ``git add`` refuses an
+    exclusion that names an ignored path."""
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    _git("config", "user.email", "dev@example.com", cwd=repo)
+    _git("config", "user.name", "Dev", cwd=repo)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("vendor/\n", encoding="utf-8")
+    _git("add", "-A", cwd=repo)
+    _git("update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,vendor/lib",
+         cwd=repo)
+    _git("commit", "-q", "-m", "first", cwd=repo)
+    wt = tmp_path / "proj-worktrees" / "t"
+    _git("worktree", "add", "-q", "-b", "ij/t", str(wt), cwd=repo)
+    facts = {"repo": str(repo), "worktree": str(wt), "branch": "ij/t", "base": "main", "checkout": str(repo)}
+    return repo, wt, facts
+
+
+def _tracked_ignored_folder(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """``lib/keep.py`` is tracked, then ``.gitignore`` names ``lib/``:
+    ``check-ignore`` calls the folder not ignored (it holds tracked files),
+    yet ``git add`` refuses an exclusion that names it."""
+    _repo, wt, facts = _session_copy(tmp_path)
+    (wt / "lib").mkdir()
+    (wt / "lib" / "keep.py").write_text("k = 1\n", encoding="utf-8")
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-q", "-m", "lib", cwd=wt)
+    (wt / ".gitignore").write_text("lib/\n", encoding="utf-8")
+    _git("add", ".gitignore", cwd=wt)
+    _git("commit", "-q", "-m", "ignore lib", cwd=wt)
+    return _repo, wt, facts
+
+
+@pytest.mark.parametrize("kind", ["submodule-under-ignored", "tracked-ignored-folder"])
+def test_an_exclusion_under_an_ignored_path_still_commits_the_nights_work(tmp_path, kind):
+    """Review (29-a, should): ``git add`` exits 1 ("paths are ignored") when
+    an exclusion of the sealed add names a path ``.gitignore`` covers — a
+    submodule entry under an ignored folder, or an ignored folder that holds
+    tracked files and a repository the room made. That refusal is git's
+    note about OUR exclusion, not a failure: everything else is staged, the
+    night's change is committed, and the planted repository's programs never
+    run. The tracked folder is said as left out."""
+    from iron_jarvis.harness import night_commit as NC
+
+    if kind == "submodule-under-ignored":
+        _repo, wt, facts = _ignored_submodule_entry(tmp_path)
+        inner = wt / "vendor" / "lib"
+    else:
+        _repo, wt, facts = _tracked_ignored_folder(tmp_path)
+        inner = wt / "lib"
+    marker = tmp_path / "ran.txt"
+    R.mark_sealed(wt)
+    _plant_repo(inner, marker)
+    _stale(inner)
+    (wt / "app.py").write_text("x = 2\n", encoding="utf-8")
+    done = B.commit(facts, "night work", screen=NC.screen, recheck=NC.check_commit, hooks_off=True)
+    assert done["committed"] is True
+    files = _git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD", cwd=wt).split()
+    assert files == ["app.py"]
+    assert not marker.exists(), f"git went into the room's repository: {marker.read_text()}"
+    if kind == "tracked-ignored-folder":
+        assert done.get("left_out") == [{"path": "lib", "why": NC.REPOSITORY}]
+    else:
+        assert _git("ls-files", "-s", "vendor/lib", cwd=wt).startswith("160000 1111111")
+
+
+def test_a_failed_stage_leaves_nothing_staged_behind(tmp_path, monkeypatch):
+    """Review note (29-a): ``git add`` can stage part of the change and then
+    exit non-zero. The night's commit (or a sealed copy's) that refuses for
+    it unstages what that attempt staged, as a failed screen does, so a later
+    Commit press does not pick up half of a failed attempt."""
+    _repo, wt, facts = _session_copy(tmp_path)
+    R.mark_sealed(wt)
+    (wt / "app.py").write_text("x = 2\n", encoding="utf-8")
+    real = B._g
+
+    def failing_add(args, cwd, **kw):
+        got = real(args, cwd, **kw)
+        if "add" in args and "-A" in args:
+            from types import SimpleNamespace
+
+            return SimpleNamespace(ok=False, code=128, out="", err="error: something else went wrong",
+                                   timed_out=False)
+        return got
+
+    monkeypatch.setattr(B, "_g", failing_add)
+    with pytest.raises(B.GitRefused):
+        B.commit(facts, "night work", hooks_off=True)
+    monkeypatch.setattr(B, "_g", real)
+    assert subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(wt)).returncode == 0, \
+        _git("status", "--short", cwd=wt)
+
+
+def test_only_an_ignored_exclusion_is_forgiven_never_another_failure():
+    """Review (29-a, should): the sealed add forgives exit 1 ONLY when every
+    path git names as ignored is one of its exclusions or a folder above one.
+    A path it never excluded, an ``error:``/``fatal:`` line, or another exit
+    code stays a failure; a line-endings ``warning:`` does not make one."""
+    args = ["add", "-A", "--", ".", ":(exclude,literal)vendor/lib", ":(exclude,literal)lib"]
+    head = "The following paths are ignored by one of your .gitignore files:\n"
+    warn = "warning: in the working copy of 'app.py', CRLF will be replaced by LF\n"
+    assert R.only_ignored_exclusions(args, 1, head + "vendor\n")
+    assert R.only_ignored_exclusions(args, 1, warn + head + "vendor/lib\nlib\nhint: Use -f\n")
+    assert not R.only_ignored_exclusions(args, 1, head + "secrets.env\n")
+    assert not R.only_ignored_exclusions(args, 1, head + "vendor\nlibrary\n")
+    assert not R.only_ignored_exclusions(args, 1, head + "vendor\nerror: unable to index file 'app.py'\n")
+    assert not R.only_ignored_exclusions(args, 128, head + "vendor\n")
+    assert not R.only_ignored_exclusions(args, 1, head)
+    assert not R.only_ignored_exclusions(["add", "-A", "--", "."], 1, head + "vendor\n")
