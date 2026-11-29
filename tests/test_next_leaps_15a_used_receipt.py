@@ -296,8 +296,32 @@ def test_the_chat_the_turn_is_in_is_never_listed_as_an_earlier_chat(scene, monke
     fresh = _turn(scene.client, lane, {"messages": follow, "auto_tools": False})
     chats = _by_kind(fresh["used"], "chat")
     assert [(c["id"], c["label"]) for c in chats] == [(tid, "Oak shelves supplier")], f"{lane}: {fresh['used']}"
-    assert chats[0]["href"] == f"/chat?thread={tid}"
+    # 48-c: the link opens the chat AT the message memory found (one of the
+    # two, whichever matched best), never at the bottom.
+    assert chats[0]["href"] in (f"/chat?thread={tid}&at=0", f"/chat?thread={tid}&at=1"), chats[0]["href"]
     assert chats[0]["shaped"] is False, f"{lane}: words the conversation already had made it shaped"
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_an_earlier_chat_found_far_back_opens_at_that_message(scene, monkeypatch, lane):
+    """48-c (build-out plan R3.36): every place a search result opens a chat
+    lands on the message. The memory line under a reply is one: memory found
+    message 3 of a 900-message chat (position 2, among the 700 older
+    messages kept out of the live 200), so its Open link names position 2
+    instead of opening the chat at its newest message."""
+    messages = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"filler line {i}"}
+        for i in range(900)
+    ]
+    messages[2] = {"role": "user", "content": "Larsen quoted the walnut cabinet hinges at forty each."}
+    r = scene.client.put("/chat/threads/new", json={"title": "Workshop log", "messages": messages})
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+    _scripted(scene.platform, monkeypatch, "Noted.")
+    done = _turn(scene.client, lane, _body("what did Larsen quote for the walnut cabinet hinges?"))
+    chats = _by_kind(done["used"], "chat")
+    assert [c["id"] for c in chats] == [tid], f"{lane}: {done['used']}"
+    assert chats[0]["href"] == f"/chat?thread={tid}&at=2", f"{lane}: {chats[0]['href']}"
 
 
 @pytest.mark.parametrize("lane", LANES)

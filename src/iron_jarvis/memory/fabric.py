@@ -1111,7 +1111,33 @@ class MemoryFabric:
             )
             if len(out) >= k:
                 break
+        self._place_chat_hits(out)
         return out
+
+    def _place_chat_hits(self, hits: list[FabricHit]) -> None:
+        """48-c: give each conversation hit a ``position`` in ``extra``: where
+        its message sits in the WHOLE conversation (0 = the first), so the
+        memory line's Open link lands on it (``/chat?thread=<id>&at=<n>``)
+        instead of opening the chat at its newest message. One grouped count
+        for the page (``context.older_messages.with_positions``). BLOCKING
+        (the fabric's jobs run off the loop). Never raises: a hit without a
+        position still opens its chat."""
+        if not hits or self.engine is None:
+            return
+        try:
+            from ..context.older_messages import with_positions
+
+            rows = [
+                {"thread_id": h.ref, "kind": (h.extra or {}).get("kind"),
+                 "seq": (h.extra or {}).get("seq")}
+                for h in hits
+            ]
+            with_positions(self.engine, rows)
+            for h, row in zip(hits, rows):
+                if "position" in row and h.extra is not None:
+                    h.extra["position"] = row["position"]
+        except Exception:  # noqa: BLE001 — the place is extra; the hit is not
+            log.debug("memory fabric: conversation hits could not be placed", exc_info=True)
 
     # -- helpers ------------------------------------------------------------
     @staticmethod
@@ -1218,6 +1244,10 @@ def _note_hits(told: "list[tuple[FabricHit, str]]") -> None:
                 # round-table is listed only.
                 if str(extra.get("kind") or "chat") == "chat":
                     href = f"/chat?thread={quote(str(h.ref), safe='')}"
+                    # 48-c: opened AT the message memory found.
+                    at = extra.get("position")
+                    if isinstance(at, int) and not isinstance(at, bool) and at >= 0:
+                        href += f"&at={at}"
                 when = extra.get("at") or None
             elif kind == "preference":
                 label = told_words
