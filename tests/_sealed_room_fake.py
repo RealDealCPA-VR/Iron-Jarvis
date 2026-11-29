@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 FAKE = r'''
-import json, os, signal, subprocess, sys, time
+import json, os, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 STATE = Path(__STATE__)
@@ -58,6 +58,41 @@ def kill_tree(pid):
             os.killpg(pid, signal.SIGKILL)
         except OSError:
             pass
+
+
+def spawn(command, cwd):
+    """Start a box's command ON THIS PC. Elsewhere than Windows it runs in a
+    session of its own (what a container is to the engine's client) and its
+    output is RELAYED through this client, never inherited: a real client
+    holds the only ends of its pipes, so killing the client ends the caller's
+    read at once while the box's command goes on until the box is removed or
+    killed inside. An inherited pipe would keep the caller reading until the
+    command ended by itself (29-a, the Linux release of v1.611.0)."""
+    if os.name == "nt":
+        return subprocess.Popen(command, shell=True, cwd=cwd), []
+    child = subprocess.Popen(command, shell=True, cwd=cwd, start_new_session=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def relay(src, dst):
+        try:
+            for chunk in iter(lambda: src.read1(65536), b""):
+                dst.write(chunk)
+                dst.flush()
+        except (OSError, ValueError):
+            pass
+
+    threads = [threading.Thread(target=relay, args=(child.stdout, sys.stdout.buffer), daemon=True),
+               threading.Thread(target=relay, args=(child.stderr, sys.stderr.buffer), daemon=True)]
+    for th in threads:
+        th.start()
+    return child, threads
+
+
+def finish(child, threads):
+    code = child.wait()
+    for th in threads:
+        th.join(5)
+    return code
 
 
 def main(argv):
@@ -115,12 +150,11 @@ def main(argv):
                 return 125
             name = argv[argv.index("--name") + 1]
             host = binds[0].split("src=", 1)[1].rsplit(",dst=", 1)[0]
-            kw = {"start_new_session": True} if os.name != "nt" else {}
-            child = subprocess.Popen(argv[-1], shell=True, cwd=host, **kw)
+            child, relays = spawn(argv[-1], host)
             r = rooms()
             r[name] = {"workspace": host, "pid": child.pid}
             save_rooms(r)
-            code = child.wait()
+            code = finish(child, relays)
             r = rooms()
             r.pop(name, None)
             save_rooms(r)
@@ -162,10 +196,9 @@ def main(argv):
             return 0
         command = rest[5]
         host = room["workspace"] + workdir[len("/workspace"):]
-        kw = {"start_new_session": True} if os.name != "nt" else {}
-        child = subprocess.Popen(command, shell=True, cwd=host, **kw)
+        child, relays = spawn(command, host)
         (STATE / ("pid-" + token)).write_text(str(child.pid))
-        code = child.wait()
+        code = finish(child, relays)
         try:
             (STATE / ("pid-" + token)).unlink()
         except OSError:
