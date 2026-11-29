@@ -1000,5 +1000,11 @@
     "promoted_at": "2026-11-29T15:26:51.375447Z",
     "published_at": "2026-11-28T15:16:53Z",
     "why": "v1.601.0 has been out for 24 h and its Tests passed."
+  },
+  {
+    "version": "1.602.0",
+    "promoted_at": "2026-11-29T16:27:38.498475Z",
+    "published_at": "2026-11-28T15:51:33Z",
+    "why": "v1.602.0 has been out for 24 h and its Tests passed."
   }
 ]
