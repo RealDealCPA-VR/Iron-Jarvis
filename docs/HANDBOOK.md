@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.613.0 (2026-11-19).*
+holds itself to. Current as of v1.613.1 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,21 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## Your own model server's reuse is recorded (v1.613.1)
+
+Some model servers keep what they have already read, and say how much of a
+request they took from that saved copy. Iron Jarvis now records that number
+for a model on a server of your own. Before this, it recorded "not reported"
+for every such reply, even when the server sent the number.
+
+What you may notice: a reply's details can now say "cached" with a percent
+for one of your own models, most often on a reply that used a tool. Nothing
+else changes, and there is nothing to set up.
+
+What it does not do: it does not make a server reuse more, and it changes no
+cost figure. For a model that has a price, the record is left as it was.
+A server that does not send the number still reads "not reported".
 
 ## Only suggestions you can act on (v1.613.0)
 
