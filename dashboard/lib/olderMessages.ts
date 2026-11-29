@@ -20,6 +20,14 @@
  * gap opens between the held rows and the live ones), or, when that read
  * failed, until Try again on the line that marks the gap fetches them.
  *
+ * 48-c (search lands on the old message): a search result far back in a
+ * chat opens it AT that message. The page reads only the rows around it
+ * (`landingSpan`), so the held rows end before the live ones on purpose
+ * (`later`): a "Later messages" line sits between them and loads the next
+ * page down as the reader reaches it, until the two meet. Nothing else is
+ * read: not the rows in between, and nothing older until the reader
+ * scrolls up.
+ *
  * Pure, so the rules are tested on their own.
  */
 
@@ -43,7 +51,15 @@ export const OLDER_WORDS = {
   /** ... and on an old round-table's page, which names itself a conversation. */
   roomStart: "Start of this conversation",
   notKept: "Earlier messages were not kept before this version",
+  /** 48-c: the line under rows a search landed on, above the live ones. */
+  later: "Later messages",
+  /** 48-c: a search result whose message (or chat) is not there any more. */
+  gone: "That message is no longer here.",
 } as const;
+
+/** 48-c: how many messages a search landing shows before and after the one
+ *  it lands on. */
+export const LAND_AROUND = 25;
 
 export interface OlderRow<M> {
   /** The message's position in the chat (0 = its first message). */
@@ -73,6 +89,14 @@ export interface OlderState<M> {
   /** Position 0 is the chat's VERY first message (the daemon's
    *  `start_kept`, from the last page read). False until a page says so. */
   startKept: boolean;
+  /** 48-c: the held rows end before the live ones ON PURPOSE (a search
+   *  landed far back): the rows between load a page at a time as the reader
+   *  reaches the "Later messages" line, never by themselves. */
+  later: boolean;
+  /** 48-c: a page of later rows is on its way. */
+  laterLoading: boolean;
+  /** 48-c: the last page of later rows could not be read (Try again). */
+  laterFailed: boolean;
 }
 
 /** A count from the daemon, or null when it is not one (an older daemon
@@ -94,6 +118,9 @@ export function olderStart<M>(threadId: string, total: unknown): OlderState<M> {
     failed: false,
     gapFailed: false,
     startKept: false,
+    later: false,
+    laterLoading: false,
+    laterFailed: false,
   };
 }
 
@@ -235,13 +262,18 @@ export function keepBefore<M>(s: OlderState<M>, total: unknown): OlderState<M> {
     loading: false,
     failed: false,
     gapFailed: false,
+    later: s.later && rows.length > 0 && Math.min(s.heldTo, n) < n,
+    laterLoading: false,
+    laterFailed: false,
   };
 }
 
 /** The rows still to fetch between the held rows and the live ones, or
  *  null when there is no gap. */
 export function gapToFill<M>(s: OlderState<M>): { from: number; to: number } | null {
-  if (!s.threadId || s.heldTo >= s.total) return null;
+  // 48-c: rows a search landed on end before the live ones on purpose; the
+  // rows between are read only as the reader reaches them (`laterSpan`).
+  if (!s.threadId || s.later || s.heldTo >= s.total) return null;
   return { from: s.heldTo, to: s.total };
 }
 
@@ -297,4 +329,112 @@ export function dayKey(at: unknown): string {
   if (!Number.isFinite(t)) return "";
   const d = new Date(t);
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+// --------------------------------------------------------------------------
+// 48-c: a search result lands on its message
+// --------------------------------------------------------------------------
+
+/** A link's `at` (a message's position in its chat, 0 = the first) as a
+ *  number, or null when it is not one. */
+export function landAt(raw: unknown): number | null {
+  const n = typeof raw === "string" && /^\d{1,9}$/.test(raw.trim()) ? Number(raw.trim()) : raw;
+  return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+/** Where position `at` is, for a chat whose live messages start at `total`
+ *  and number `liveLength`: among the earlier messages, the live row at
+ *  `index`, or nowhere (past the chat's last message: it was taken back by
+ *  an edit or a Retry since the search found it). */
+export type Landing =
+  | { kind: "older"; at: number }
+  | { kind: "live"; index: number }
+  | { kind: "gone" };
+
+export function landingFor(at: number, total: number, liveLength: number): Landing {
+  if (!Number.isInteger(at) || at < 0) return { kind: "gone" };
+  if (at < total) return { kind: "older", at };
+  const index = at - total;
+  return index < liveLength ? { kind: "live", index } : { kind: "gone" };
+}
+
+/** The rows a page holds include position `at`. */
+export function holdsAt<M>(s: OlderState<M>, at: number): boolean {
+  return s.rows.some((r) => r.seq === at);
+}
+
+/** The one read a landing makes: the messages around `at` (up to
+ *  `LAND_AROUND` on each side), never past where the live ones start. */
+export function landingSpan(at: number, total: number): { from: number; to: number } {
+  const to = Math.max(0, Math.min(total, at + LAND_AROUND + 1));
+  return { from: Math.max(0, Math.min(at, to) - LAND_AROUND), to };
+}
+
+/**
+ * The rows around `at` arrived (asked for `span`): they become the whole
+ * held block, `later` when it ends before the live ones. Null when the page
+ * does not hold `at` (the daemon answered from elsewhere, or with fewer
+ * rows): the page then says the message is not there, never shows a
+ * different one. The rows held before are let go (they were somewhere else
+ * in the chat; scrolling back reads them again).
+ */
+export function withLanding<M>(
+  s: OlderState<M>,
+  threadId: string,
+  span: { from: number; to: number },
+  page: OlderPage<M> | null,
+  at: number,
+): OlderState<M> | null {
+  if (!page || !threadId || s.threadId !== threadId) return null;
+  const rows = rowsOf(page);
+  if (page.firstSeq !== span.from || !rows.some((r) => r.seq === at)) return null;
+  const heldTo = page.firstSeq + rows.length;
+  if (heldTo > s.total) return null;
+  return {
+    ...s,
+    rows,
+    loadedFrom: page.firstSeq,
+    heldTo,
+    loading: false,
+    failed: false,
+    gapFailed: false,
+    startKept: page.startKept,
+    later: heldTo < s.total,
+    laterLoading: false,
+    laterFailed: false,
+  };
+}
+
+/** The next page of later rows to read (the 50 just under the rows held,
+ *  never past the live ones), or null when there is none to read. */
+export function laterSpan<M>(s: OlderState<M>): { from: number; to: number } | null {
+  if (!s.threadId || !s.later || s.heldTo >= s.total) return null;
+  return { from: s.heldTo, to: Math.min(s.total, s.heldTo + OLDER_PAGE_SIZE) };
+}
+
+/** A page of later rows is on its way (or asked again after a failure). */
+export function laterLoading<M>(s: OlderState<M>): OlderState<M> {
+  return { ...s, laterLoading: true, laterFailed: false };
+}
+
+/**
+ * A page of later rows arrived, asked `from` a position (null: it could not
+ * be read, and the line offers Try again). It goes under the rows held when
+ * it starts where they end; a page for a state that moved on is dropped.
+ * Once the held rows reach the live ones, the block is one run again.
+ */
+export function withLaterPage<M>(s: OlderState<M>, from: number, page: OlderPage<M> | null): OlderState<M> {
+  if (!s.later || s.heldTo !== from) return { ...s, laterLoading: false };
+  if (!page) return { ...s, laterLoading: false, laterFailed: true };
+  const fresh = rowsOf(page).filter((r) => r.seq < s.total);
+  if (page.firstSeq !== from || fresh.length === 0) return { ...s, laterLoading: false, laterFailed: true };
+  const heldTo = from + fresh.length;
+  return {
+    ...s,
+    rows: [...s.rows, ...fresh],
+    heldTo,
+    later: heldTo < s.total,
+    laterLoading: false,
+    laterFailed: false,
+  };
 }

@@ -448,6 +448,9 @@ export interface ChatSearchRow extends ChatListThread {
   match?: "title" | "text";
   /** The matched words (masked by the daemon), `[marked]`. */
   snippet?: string;
+  /** 48-c: a text match's message, by its place in the chat (0 = the
+   *  first), so the result opens the chat AT it. */
+  position?: number;
 }
 
 export function chatSearchPath(q: string, archived = false): string {

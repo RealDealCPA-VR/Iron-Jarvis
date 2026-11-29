@@ -52,6 +52,7 @@ import {
   type ChatSearchRow,
 } from "@/lib/chatList";
 import { readLastViewed, threadStatuses } from "@/lib/threadStatus";
+import { chatThreadHref } from "@/lib/chatThreadLink";
 
 /** The quiet foot row that opens the chat page's Archived view. */
 export const ARCHIVED_CHATS_HREF = "/chat?archived=1";
@@ -169,7 +170,9 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
           limit={q ? Infinity : GROUP_LIMIT}
           onOpen={(id) => {
             onNavigate?.();
-            router.push(`/chat?thread=${encodeURIComponent(id)}`);
+            // 48-c: a match on the words said in a chat opens it AT that message.
+            const hit = search.results?.find((t) => t.id === id);
+            router.push(chatThreadHref(id, hit && hit.match === "text" ? hit.position : null));
           }}
           rowBadge={(t) =>
             // A messaging chat names where it comes from, as on the chat page.

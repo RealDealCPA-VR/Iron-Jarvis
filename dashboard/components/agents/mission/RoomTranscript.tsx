@@ -14,9 +14,14 @@
 // (components/chat/OlderMessages); pressing it loads the 50 before, back to
 // the room's first message. This page opens at its top, so the line is in
 // view at once: it loads only when pressed, and opening reads nothing older.
+//
+// 48-c: a history hit on a room (`?thread=<id>&at=<position>`) opens it AT
+// that message: the rows around it are read (one read), it is scrolled to
+// and marked, and a "Later messages" line under them loads the next page
+// down; a message the room no longer holds says so.
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
 import AgentFace from "@/components/agents/AgentFace";
@@ -27,11 +32,17 @@ import {
   OLDER_WORDS,
   decodeOlderPage,
   hasEarlier,
+  landingFor,
+  landingSpan,
+  laterLoading,
+  laterSpan,
   olderFailed,
   olderLoading,
   olderStart,
   roomOlderPagePath,
   withEarlierPage,
+  withLanding,
+  withLaterPage,
   type OlderState,
 } from "@/lib/olderMessages";
 import { MissionRail, type RailTarget } from "./MissionRail";
@@ -70,12 +81,29 @@ function isEntry(m: object): boolean {
  *  reads nothing; only a press loads. */
 const NO_REACH = () => {};
 
-function EntryRow({ m, names }: { m: Entry; names: Map<string, string> }) {
+function EntryRow({
+  m,
+  names,
+  index,
+  landed = false,
+}: {
+  m: Entry;
+  names: Map<string, string>;
+  /** 48-c: a live row's index (a search landing finds it by it). */
+  index?: number;
+  /** 48-c: the row a search result landed on. */
+  landed?: boolean;
+}) {
   const who = m.who || "user";
   const isUser = who === "user";
   const label = isUser ? "You" : names.get(who) || who.split(":").pop() || who;
   return (
-    <article data-testid="room-entry" className="flex gap-3">
+    <article
+      data-testid="room-entry"
+      data-room-index={index}
+      data-landed={landed ? "true" : undefined}
+      className={`flex gap-3 ${landed ? "rounded-xl bg-accent/[0.06] ring-1 ring-accent/50" : ""}`}
+    >
       {isUser ? (
         <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent/20 text-[11px] font-semibold text-accent">
           You
@@ -103,9 +131,23 @@ function EntryRow({ m, names }: { m: Entry; names: Map<string, string> }) {
   );
 }
 
-export function RoomTranscript({ thread, onRail }: { thread: string; onRail: (target: RailTarget) => void }) {
+export function RoomTranscript({
+  thread,
+  onRail,
+  at,
+}: {
+  thread: string;
+  onRail: (target: RailTarget) => void;
+  /** 48-c: open AT this message (its place in the room, 0 = the first). */
+  at?: number;
+}) {
   const [room, setRoom] = useState<Room | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 48-c: the message a history hit landed on, and whether it is gone.
+  const [mark, setMark] = useState<number | null>(null);
+  const [gone, setGone] = useState<string | null>(null);
+  const scrollToRef = useRef<number | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const [older, setOlderState] = useState<OlderState<Entry>>(() => olderStart<Entry>("", 0));
   const olderRef = useRef(older);
   const setOlder = useCallback((next: OlderState<Entry>) => {
@@ -115,11 +157,42 @@ export function RoomTranscript({ thread, onRail }: { thread: string; onRail: (ta
   useEffect(() => {
     let alive = true;
     setOlder(olderStart<Entry>("", 0));
+    setMark(null);
+    setGone(null);
+    scrollToRef.current = null;
     get<Room>(`/agents/threads/${encodeURIComponent(thread)}`)
       .then((r) => {
         if (!alive) return;
         setRoom(r);
-        setOlder(olderStart<Entry>(thread, r?.older));
+        const start = olderStart<Entry>(thread, r?.older);
+        setOlder(start);
+        if (typeof at !== "number") return;
+        // 48-c: open AT the message the history hit found.
+        const where = landingFor(at, start.total, (r?.messages ?? []).length);
+        if (where.kind === "gone") {
+          setGone(OLDER_WORDS.gone);
+          return;
+        }
+        if (where.kind === "live") {
+          scrollToRef.current = at;
+          setMark(at);
+          return;
+        }
+        const span = landingSpan(at, start.total);
+        get<unknown>(roomOlderPagePath(thread, span.to, span.to - span.from))
+          .then((raw) => decodeOlderPage<Entry>(raw, isEntry))
+          .catch(() => null)
+          .then((page) => {
+            if (!alive) return;
+            const next = withLanding(olderRef.current, thread, span, page, at);
+            if (!next) {
+              setGone(page ? OLDER_WORDS.gone : OLDER_WORDS.failed);
+              return;
+            }
+            setOlder(next);
+            scrollToRef.current = at;
+            setMark(at);
+          });
       })
       .catch((e) => {
         if (!alive) return;
@@ -132,6 +205,38 @@ export function RoomTranscript({ thread, onRail }: { thread: string; onRail: (ta
     return () => {
       alive = false;
     };
+  }, [thread, at, setOlder]);
+
+  // 48-c: once the landed row is drawn, bring it to the middle of the view.
+  useLayoutEffect(() => {
+    const want = scrollToRef.current;
+    const box = boxRef.current;
+    if (want === null || !box) return;
+    const total = olderRef.current.total;
+    const el = box.querySelector(
+      want < total ? `[data-older-seq="${want}"]` : `[data-room-index="${want - total}"]`,
+    );
+    if (!el) return;
+    scrollToRef.current = null;
+    if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "center" });
+  }, [older, room, mark]);
+
+  // 48-c: the "Later messages" line under rows a history hit landed on:
+  // the next page down (a page for a room this page no longer shows lands
+  // nowhere).
+  const loadLater = useCallback(() => {
+    const s = olderRef.current;
+    const span = laterSpan(s);
+    if (s.threadId !== thread || !span || s.laterLoading) return;
+    setOlder(laterLoading(s));
+    get<unknown>(roomOlderPagePath(thread, span.to, span.to - span.from))
+      .then((raw) => decodeOlderPage<Entry>(raw, isEntry))
+      .catch(() => null)
+      .then((page) => {
+        const cur = olderRef.current;
+        if (cur.threadId !== thread) return;
+        setOlder(withLaterPage(cur, span.from, page));
+      });
   }, [thread, setOlder]);
 
   // 48-b: the 50 just above the messages held. A read for a room this page
@@ -187,7 +292,12 @@ export function RoomTranscript({ thread, onRail }: { thread: string; onRail: (ta
         </header>
         {/* A column of rows with a gap: the earlier rows (drawn inside a
             `display: contents` block) take the same gap as the live ones. */}
-        <div className="flex flex-col gap-4 px-5 py-4">
+        <div ref={boxRef} className="flex flex-col gap-4 px-5 py-4">
+          {gone ? (
+            <p data-testid="room-gone" role="status" className="text-[12px] text-tone-warn">
+              {gone}
+            </p>
+          ) : null}
           {error ? (
             <p className="text-[13px] text-zinc-400">{error}</p>
           ) : !room ? (
@@ -204,9 +314,17 @@ export function RoomTranscript({ thread, onRail }: { thread: string; onRail: (ta
                 renderRow={renderOlder}
                 startText={OLDER_WORDS.roomStart}
                 column="w-full min-w-0"
+                onLater={loadLater}
+                mark={mark}
               />
               {live.map((m, i) => (
-                <EntryRow key={`${m.at ?? ""}-${i}`} m={m} names={names} />
+                <EntryRow
+                  key={`${m.at ?? ""}-${i}`}
+                  m={m}
+                  names={names}
+                  index={i}
+                  landed={mark !== null && older.total + i === mark}
+                />
               ))}
             </>
           )}

@@ -875,3 +875,98 @@ def test_a_fabric_built_from_a_platform_shares_the_seams_index(client):
     tid = _put(client, [{"role": "user", "content": "depreciation on the new server rack"}])
     hits = fabric._index().search("depreciation server rack")
     assert [h.thread_id for h in hits] == [tid]
+
+
+# --------------------------------------------------------------------------- #
+# (9) 48-c: a search hit lands on its message, even far back in a long chat
+# --------------------------------------------------------------------------- #
+def _rebuild_docs_of(index, thread_id: str, *, force: bool = False) -> int:
+    """Lose a thread's docs, then let the backfill rebuild them from its row,
+    as the hourly re-check does for a thread the index does not hold."""
+    if not force:
+        index.drop_thread(thread_id)
+    cursor, indexed = None, 0
+    for _ in range(100):
+        out = index.backfill(batch=50, cursor=cursor, force=force)
+        indexed += out["indexed"]
+        if out["done"]:
+            return indexed
+        cursor = out["cursor"]
+    raise AssertionError("the backfill never finished")
+
+
+def _long_chat(client, n: int = 900) -> str:
+    return _put(
+        client,
+        [{"role": "user" if i % 2 == 0 else "assistant", "content": f"line {i} kwx{i}q"}
+         for i in range(n)],
+    )
+
+
+def test_a_rebuilt_index_still_finds_message_3_of_900(client):
+    p = client.app.state.platform
+    index = search_index(p.engine)
+    tid = _long_chat(client)
+    # Message 3 of 900 sits at position 2, far back among the 700 older ones.
+    assert [h.seq for h in index.search("kwx2q")] == [-3]
+    _rebuild_docs_of(index, tid)
+    hits = index.search("kwx2q")
+    assert [(h.thread_id, h.seq) for h in hits] == [(tid, -3)]
+    # Every message is findable once, older and live alike: nothing doubled.
+    docs = _docs(p.engine, thread_id=tid)
+    assert sorted(d.seq for d in docs) == sorted([-(i + 1) for i in range(700)] + list(range(200)))
+    # A forced repair (and a second pass) replaces them, never doubles them.
+    _rebuild_docs_of(index, tid, force=True)
+    _rebuild_docs_of(index, tid, force=True)
+    assert len(_docs(p.engine, thread_id=tid)) == 900
+
+
+def test_a_rebuilt_index_re_adds_a_phone_chats_and_a_rooms_older_messages(client):
+    p = client.app.state.platform
+    index = search_index(p.engine)
+    store = CommThreadStore(p.engine)
+    thread = store.resolve("telegram", "48", "Val")
+    for i in range(230):
+        store.append(thread.id, "user", f"phone {i} pkw{i}z")
+    threads = AgentThreads(p.engine)
+    room = threads.create("Plans", [{"key": "builtin:critic", "source": "builtin", "name": "critic", "role": "critic"}])
+    for i in range(410):
+        threads._append(room.id, [{"who": "user", "content": f"room {i} rkw{i}z"}])
+    _rebuild_docs_of(index, thread.id)
+    _rebuild_docs_of(index, room.id)
+    phone = index.search("pkw4z")
+    assert [(h.kind, h.thread_id, h.seq) for h in phone] == [("comm", thread.id, -5)]
+    said = index.search("rkw7z")
+    assert [(h.kind, h.thread_id, h.seq) for h in said] == [("round", room.id, -8)]
+
+
+def test_the_search_index_reads_the_older_messages_table_by_its_real_name():
+    from iron_jarvis.context.older_messages import ChatOlderMessage
+    from iron_jarvis.search.index import OLDER_TABLE
+
+    assert OLDER_TABLE == ChatOlderMessage.__tablename__
+
+
+def test_a_history_hit_says_where_its_message_sits_in_its_chat(client):
+    tid = _long_chat(client)
+    # Far back (an older message) and live: the position counts from the
+    # chat's very first message, so the link opens the chat AT it.
+    far = client.get("/search/history?q=kwx2q").json()["hits"]
+    assert [(h["thread_id"], h["seq"], h["position"]) for h in far] == [(tid, -3, 2)]
+    near = client.get("/search/history?q=kwx850q").json()["hits"]
+    assert [(h["seq"], h["position"]) for h in near] == [(150, 850)]
+    # A run (no messages) carries no position.
+    engine = client.app.state.platform.engine
+    search_index(engine).sync_session(_mk_session(engine, "kwx2q quarterly run"))
+    runs = [h for h in client.get("/search/history?q=kwx2q").json()["hits"] if h["kind"] == "session"]
+    assert runs and all("position" not in h for h in runs)
+
+
+def test_a_chat_search_text_match_says_where_its_message_sits(client):
+    tid = _long_chat(client)
+    rows = client.get("/chat/threads/search?q=kwx2q").json()["threads"]
+    assert [(r["id"], r["match"], r["position"]) for r in rows] == [(tid, "text", 2)]
+    # A title match opens the chat as before: no position.
+    _put(client, [{"role": "user", "content": "hello"}], title="kwx2q plans")
+    titled = [r for r in client.get("/chat/threads/search?q=kwx2q").json()["threads"] if r["match"] == "title"]
+    assert titled and all("position" not in r for r in titled)

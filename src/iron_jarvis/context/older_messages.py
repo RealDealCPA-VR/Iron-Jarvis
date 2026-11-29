@@ -166,6 +166,74 @@ def older_count_in(db: Any, thread_id: str) -> int:
         return 0
 
 
+def older_counts(engine: Any, thread_ids: Any) -> dict[str, int]:
+    """How many older messages each of ``thread_ids`` keeps, in ONE grouped
+    read (48-c: a page of search hits, each told where its message sits).
+    BLOCKING. A conversation with none is absent; ``{}`` on any fault."""
+    ids = sorted({str(t) for t in (thread_ids or []) if str(t or "").strip()})
+    if not ids:
+        return {}
+    try:
+        from sqlalchemy import func
+        from sqlmodel import select
+
+        if not ensure_older_table(engine):
+            return {}
+        out: dict[str, int] = {}
+        with session_scope(engine) as db:
+            for i in range(0, len(ids), 500):
+                rows = db.exec(
+                    select(ChatOlderMessage.thread_id, func.count())
+                    .where(ChatOlderMessage.thread_id.in_(ids[i : i + 500]))  # type: ignore[attr-defined]
+                    .group_by(ChatOlderMessage.thread_id)
+                ).all()
+                out.update({str(t): int(n or 0) for t, n in rows})
+        return out
+    except Exception:  # noqa: BLE001 — a hit without its place still opens its chat
+        log.warning("could not count older messages for search hits", exc_info=True)
+        return {}
+
+
+def message_position(seq: Any, older: int) -> "int | None":
+    """Where a history-search doc's message sits in its WHOLE conversation
+    (48-c; 0 = the very first message), from the doc's ``seq``: an older
+    message's doc carries ``-(position + 1)`` (``SearchIndex.add_older``), a
+    live one its index in the live messages, which start at ``older``.
+    None when ``seq`` is not a number."""
+    try:
+        n = int(seq)
+    except (TypeError, ValueError):
+        return None
+    return -n - 1 if n < 0 else max(0, int(older or 0)) + n
+
+
+def with_positions(engine: Any, rows: list, *, thread_key: str = "thread_id",
+                   kinds: "tuple[str, ...] | None" = ("chat", "comm", "round")) -> list:
+    """Give each search-hit dict in ``rows`` a ``position`` (48-c): where its
+    message sits in its conversation, for a link that opens the chat AT it
+    (``/chat?thread=<id>&at=<position>``). Counts are read once for the whole
+    page; a row whose kind has no messages (a run) or no thread gets none.
+    The live part of a position is the index the doc was saved with, read in
+    the same moment as the count, so it names the message even after newer
+    ones move later. BLOCKING. Never raises: a fault leaves rows as they were."""
+    try:
+        wanted = [
+            r for r in rows
+            if isinstance(r, dict) and str(r.get(thread_key) or "").strip()
+            and (kinds is None or str(r.get("kind") or "") in kinds)
+        ]
+        if not wanted:
+            return rows
+        counts = older_counts(engine, [r[thread_key] for r in wanted])
+        for r in wanted:
+            pos = message_position(r.get("seq"), counts.get(str(r[thread_key]), 0))
+            if pos is not None:
+                r["position"] = pos
+    except Exception:  # noqa: BLE001
+        log.warning("could not place search hits in their conversations", exc_info=True)
+    return rows
+
+
 #: Older messages read per page by :func:`older_by_who`.
 _COUNT_PAGE = 500
 

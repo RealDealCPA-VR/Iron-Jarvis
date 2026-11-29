@@ -184,6 +184,11 @@ log = get_logger("search.index")
 #: the model can never drift apart).
 DOC_TABLE = SearchDocRecord.__tablename__  # "searchdocrecord"
 
+#: Where a conversation's OLDER messages are kept (48-c): the table of
+#: ``context.older_messages.ChatOlderMessage``, read by name so this package
+#: never imports that one (pinned equal by ``tests/test_search_sync.py``).
+OLDER_TABLE = "chatoldermessage"
+
 #: Score normalization constants — see DECISION 2 in the module docstring.
 SCORE_FLOOR = 0.35
 SCORE_CEIL = 0.95
@@ -660,6 +665,81 @@ class SearchIndex:
         except Exception:  # noqa: BLE001 — never break the caller's write
             log.exception("search add_older failed for %s", thread_id)
             return 0
+
+    def readd_older(
+        self,
+        thread_id: str,
+        kind: str,
+        title: str,
+        project_id: str,
+    ) -> int:
+        """Index a conversation's OLDER messages again from where they are
+        kept (48-c): when a chat's docs are rebuilt from its row (the
+        backfill), :meth:`sync_thread` gives back only its live messages, and
+        the rest would be gone from search for good. Read straight from the
+        older-messages table (``context/older_messages``, by its name
+        :data:`OLDER_TABLE`, so this package does not import that one), a page
+        of :data:`~.models.MAX_ENTRIES` at a time, each page REPLACING the docs
+        of exactly the positions it read (``seq = -(position + 1)``, as
+        :meth:`add_older` writes them) in its own short transaction: running
+        it twice, or beside a save that moves newer messages (whose own docs
+        go in with its rows), never doubles a doc. A conversation with none,
+        or no such table yet, adds nothing. Returns the docs written; what was
+        written so far and a logged exception on a fault."""
+        written = 0
+        try:
+            thread_id = str(thread_id or "").strip()
+            if not thread_id or not self._has_table(OLDER_TABLE):
+                return 0
+            after = -1
+            while True:
+                with self._scope(None) as (session, _owns):
+                    page = session.execute(
+                        sa_text(
+                            f"SELECT seq, message_json FROM {OLDER_TABLE} "
+                            "WHERE thread_id = :tid AND seq > :after "
+                            "ORDER BY seq, id LIMIT :n"
+                        ),
+                        {"tid": thread_id, "after": after, "n": MAX_ENTRIES},
+                    ).all()
+                    if not page:
+                        return written
+                    entries: list[dict[str, Any]] = []
+                    for pos, raw in page:
+                        try:
+                            m = json.loads(raw or "null")
+                        except (TypeError, ValueError):
+                            continue
+                        if isinstance(m, dict):
+                            entries.append({**m, "seq": -(int(pos) + 1)})
+                    lo, hi = int(page[0][0]), int(page[-1][0])
+                    rows = self._docs_for_thread(
+                        thread_id, kind, title, project_id, entries, None,
+                    )
+                    self._replace(
+                        session,
+                        "thread_id = :tid AND seq < 0 AND seq >= :lo AND seq <= :hi",
+                        {"tid": thread_id, "lo": -(hi + 1), "hi": -(lo + 1)},
+                        rows,
+                    )
+                    session.commit()
+                written += len(rows)
+                if len(page) < MAX_ENTRIES:
+                    return written
+                after = hi
+        except Exception:  # noqa: BLE001 — a repair never breaks the backfill
+            log.exception("search readd_older failed for %s", thread_id)
+            return written
+
+    def _has_table(self, name: str) -> bool:
+        try:
+            with self.engine.connect() as conn:
+                return conn.execute(
+                    sa_text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :n"),
+                    {"n": name},
+                ).first() is not None
+        except Exception:  # noqa: BLE001
+            return False
 
     def sync_session(self, session_row: Any, *, db: DBSession | None = None) -> int:
         """Upsert the ONE doc describing an agent session (task + summary +
@@ -1510,6 +1590,8 @@ class SearchIndex:
             indexed += self.sync_thread(
                 rec.id, kind, rec.title or "", rec.project_id or "", msgs
             )
+            # 48-c: and its OLDER messages, which the row no longer holds.
+            indexed += self.readd_older(rec.id, kind, rec.title or "", rec.project_id or "")
         return indexed, len(keys), self._tail_cursor(keys[-1])
 
     def _backfill_round(
@@ -1545,6 +1627,8 @@ class SearchIndex:
             # NULL (a row older than the column) reads as general.
             room_project = str(getattr(rec, "project_id", "") or "").strip()
             indexed += self.sync_thread(rec.id, "round", rec.title or "", room_project, msgs)
+            # 48-c: a room's older messages, filed under its project too.
+            indexed += self.readd_older(rec.id, "round", rec.title or "", room_project)
         return indexed, len(keys), self._tail_cursor(keys[-1])
 
     def _backfill_sessions(

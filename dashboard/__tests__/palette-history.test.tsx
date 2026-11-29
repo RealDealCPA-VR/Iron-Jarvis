@@ -594,6 +594,48 @@ describe("Enter opens the conversation the row is about", () => {
     });
   }
 
+  // 48-c: a conversation hit names its message (`position`, its place in the
+  // conversation), so the conversation opens AT it, however far back.
+  const landing: [string, string, string][] = [
+    ["chat", "t-scorp", "/chat?thread=t-scorp&at=2"],
+    ["comm", "c-9", "/chat?thread=c-9&at=2"],
+    ["round", "r-9", "/agents?thread=r-9&at=2"],
+    ["session", "s-9", "/sessions/s-9"],
+  ];
+  for (const [kind, ref, href] of landing) {
+    it(`a ${kind} hit with its message's place opens ${href}`, async () => {
+      apiState.history.hits = [hit({ kind, ref, thread_id: ref, title: "Zed conversation", seq: -3, position: 2 })];
+      render(<CommandPalette />);
+      await open();
+      await type("election");
+      await settle();
+      const row = options().find((o) => o.textContent?.includes("Zed conversation"))!;
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      expect(routerMock.push).toHaveBeenCalledWith(href);
+    });
+  }
+
+  it("a hit with its message's place is still one row per conversation, and not offered twice", async () => {
+    apiState.data["/chat/threads"] = {
+      threads: [{ id: "t-scorp", title: "S-corp election timing", updated_at: null }],
+    };
+    apiState.history.hits = [hit({ position: 2 }), hit({ ref: "t-2", thread_id: "t-2", title: "Other", position: 5 }), hit({ ref: "t-2", thread_id: "t-2", title: "Other", position: 9 })];
+    render(<CommandPalette />);
+    await open();
+    await type("election");
+    await settle();
+    expect(labels().filter((l) => l.includes("S-corp election timing"))).toHaveLength(1);
+    expect(labels().filter((l) => l.includes("Other"))).toHaveLength(1);
+    const row = options().find((o) => o.textContent?.includes("Other"))!;
+    await act(async () => {
+      fireEvent.click(row);
+    });
+    // The best hit's message (the first the index ranked).
+    expect(routerMock.push).toHaveBeenCalledWith("/chat?thread=t-2&at=5");
+  });
+
   it("clicking does the same thing as Enter", async () => {
     render(<CommandPalette />);
     await open();

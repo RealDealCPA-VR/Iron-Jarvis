@@ -193,7 +193,7 @@ function AgentsRouter() {
       ) : route.kind === "team" ? (
         <TeamScreen key={route.agent || "team"} onRail={onRail} agent={route.agent} />
       ) : route.kind === "room" ? (
-        <RoomTranscript thread={route.thread} onRail={onRail} />
+        <RoomTranscript thread={route.thread} at={route.at} onRail={onRail} />
       ) : (
         <GuideHandoff ask={route.ask} />
       )}

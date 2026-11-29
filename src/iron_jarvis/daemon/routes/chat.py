@@ -1806,6 +1806,8 @@ def search_chat_threads(
     # Text: the best hit per chat, in the index's rank.
     snippets: dict[str, str] = {}
     ranked: list[str] = []
+    # 48-c: the best hit's place in its chat, so a text match opens AT it.
+    placed: list[dict[str, Any]] = []
     if index is not None:
         try:
             hits = index.search(needle, kinds=list(_CHAT_SEARCH_KINDS),
@@ -1818,6 +1820,15 @@ def search_chat_threads(
                 continue
             snippets[tid] = _search_snippet(getattr(h, "snippet", "") or "")
             ranked.append(tid)
+            placed.append({"thread_id": tid, "seq": getattr(h, "seq", None),
+                           "kind": str(getattr(h, "kind", "") or "")})
+    positions: dict[str, int] = {}
+    if placed:
+        from ...context.older_messages import with_positions
+
+        for p in with_positions(engine, placed):
+            if isinstance(p.get("position"), int):
+                positions[p["thread_id"]] = p["position"]
 
     seen = {row[0] for row in title_rows}
     # Every ranked chat is looked up (≤ _CHAT_SEARCH_HITS ids) and the cut is
@@ -1845,6 +1856,9 @@ def search_chat_threads(
         row = _chat_list_row(tuple(values), live)
         row["match"] = "text"
         row["snippet"] = snippets.get(row["id"], "")
+        if row["id"] in positions:
+            # 48-c: where the matched message sits (0 = the chat's first).
+            row["position"] = positions[row["id"]]
         out.append(row)
     return {"threads": out[:limit], "text": index is not None, "query": needle}
 

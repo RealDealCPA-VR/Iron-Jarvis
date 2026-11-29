@@ -60,6 +60,7 @@ vi.mock("@/components/Markdown", () => ({ Markdown: ({ content }: { content: str
 vi.mock("@/components/agents/AgentFace", () => ({ default: ({ name }: { name: string }) => <span>{name}</span> }));
 
 import { RoomTranscript } from "@/components/agents/mission/RoomTranscript";
+import { agentsPath, parseAgentsRoute } from "@/lib/mission";
 
 type Entry = Record<string, unknown>;
 
@@ -214,5 +215,83 @@ describe("scroll back in an old round-table (48-b)", () => {
     await waitFor(() => expect(said()).toHaveLength(LIVE));
     expect(screen.queryByTestId("older-messages")).toBeNull();
     expect(screen.queryByTestId("older-more")).toBeNull();
+  });
+});
+
+describe("a history hit on an old round-table lands on its message (48-c)", () => {
+  // `/agents?thread=<id>&at=<position>`: the palette's round-table row names
+  // the message it found. The room opens AT it.
+  let scrolled: Element[] = [];
+  class QuietIO {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  beforeEach(() => {
+    scrolled = [];
+    vi.stubGlobal("IntersectionObserver", QuietIO);
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    } as unknown as Element["scrollIntoView"];
+  });
+
+  function openRoomAt(older: number, at: number) {
+    openRoom(older);
+    cleanup();
+    return render(<RoomTranscript thread="r1" at={at} onRail={() => {}} />);
+  }
+
+  it("an earlier message: one read of the rows around it, scrolled to and marked; Later messages loads on", async () => {
+    openRoomAt(120, 5);
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-older-seq="5"]');
+      expect(el?.getAttribute("data-landed")).toBe("true");
+      return el as HTMLElement;
+    });
+    expect(within(row).getByText("answered 5")).toBeTruthy();
+    expect(scrolled).toContain(row);
+    expect(olderReads()).toEqual(["/agents/threads/r1/older?before=31&limit=31"]);
+    expect(screen.getByTestId("older-start")).toHaveTextContent("Start of this conversation");
+    fireEvent.click(screen.getByTestId("older-later-more"));
+    await screen.findByText("asked 80");
+    expect(olderReads()).toEqual([
+      "/agents/threads/r1/older?before=31&limit=31",
+      "/agents/threads/r1/older?before=81&limit=50",
+    ]);
+    fireEvent.click(screen.getByTestId("older-later-more"));
+    await screen.findByText("answered 119");
+    await waitFor(() => expect(screen.queryByTestId("older-later")).toBeNull());
+    // One run, once each, then the live messages.
+    expect(screen.getAllByText("answered 119")).toHaveLength(1);
+    expect(screen.getAllByText("asked 120")).toHaveLength(1);
+  });
+
+  it("a live message is scrolled to and nothing older is read", async () => {
+    openRoomAt(120, 125);
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-room-index="5"]');
+      expect(el?.getAttribute("data-landed")).toBe("true");
+      return el as HTMLElement;
+    });
+    expect(row.textContent).toContain("answered 125");
+    expect(scrolled).toContain(row);
+    expect(olderReads()).toEqual([]);
+  });
+
+  it("a message the room no longer holds says so", async () => {
+    openRoomAt(120, 400);
+    expect(await screen.findByTestId("room-gone")).toHaveTextContent("That message is no longer here.");
+    expect(document.querySelectorAll('[data-landed="true"]')).toHaveLength(0);
+    expect(olderReads()).toEqual([]);
+  });
+
+  it("the room's address carries the message, and only a whole number", () => {
+    expect(parseAgentsRoute("?thread=t1&at=4")).toEqual({ kind: "room", thread: "t1", at: 4 });
+    expect(parseAgentsRoute("?thread=t1&at=x")).toEqual({ kind: "room", thread: "t1" });
+    expect(agentsPath({ kind: "room", thread: "t 1", at: 4 })).toBe("/agents?thread=t%201&at=4");
+    expect(agentsPath({ kind: "room", thread: "t1" })).toBe("/agents?thread=t1");
   });
 });

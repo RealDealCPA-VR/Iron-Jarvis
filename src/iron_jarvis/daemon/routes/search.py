@@ -83,8 +83,15 @@ def register(app: FastAPI, d) -> None:
                 before=(before or "").strip() or None,
                 limit=limit,
             )
+        # 48-c: each conversation hit says where its message sits in its
+        # chat (``position``; 0 = the first message), so the result opens
+        # the chat AT it. One grouped count for the page; a sync route, so
+        # the read is in the thread pool, off the loop.
+        from ...context.older_messages import with_positions
+
+        rows = with_positions(d.platform.engine, [h.as_dict() for h in hits]) if hits else []
         return {
-            "hits": [h.as_dict() for h in hits],
+            "hits": rows,
             "mode": index.mode,
             "count": len(hits),
         }

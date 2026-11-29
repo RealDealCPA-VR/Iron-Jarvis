@@ -189,7 +189,12 @@ beforeEach(() => {
     "/undo?session_id=chat": { actions: [] },
     "/chat/approvals/pending": { approvals: [] },
     [searchPath("zanzibar")]: {
-      threads: [{ ...OLD_A, match: "text", snippet: "use the [zanzibar] method here" }],
+      // 48-c: a text match says where its message sits in the chat.
+      threads: [{ ...OLD_A, match: "text", snippet: "use the [zanzibar] method here", position: 12 }],
+      text: true,
+    },
+    [searchPath("lease review")]: {
+      threads: [{ ...OLD_B, match: "title", snippet: "", position: 3 }],
       text: true,
     },
   };
@@ -370,5 +375,53 @@ describe("the chat page's rail", () => {
     expect(
       (await within(rail).findByTestId("thread-search-fallback", undefined, { timeout: 3000 })).textContent,
     ).toBe(CHAT_SEARCH_FALLBACK_WORDS);
+  });
+});
+
+/* ======================================== 48-c: a match lands on its message */
+
+describe("a search result found by its words opens the chat AT that message (48-c)", () => {
+  it("the sidebar's search opens a text match at its message, and a title match as before", async () => {
+    render(<SidebarChats />);
+    const box = (await screen.findByLabelText("Search chats")) as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "zanzibar" } });
+    fireEvent.click(await screen.findByTitle("Van depreciation", undefined, { timeout: 3000 }));
+    expect(H.pushes).toEqual(["/chat?thread=old1&at=12"]);
+    fireEvent.change(box, { target: { value: "lease review" } });
+    fireEvent.click(await screen.findByTitle("Lease review 2023", undefined, { timeout: 3000 }));
+    expect(H.pushes).toEqual(["/chat?thread=old1&at=12", "/chat?thread=old2"]);
+  });
+
+  it("the chat page's Search chats opens a text match at its message, read with the rows around it", async () => {
+    H.responses["/chat/threads/old1"] = {
+      id: "old1",
+      title: "Van depreciation",
+      messages: Array.from({ length: 200 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `live ${i}` })),
+      updated_at: at(10),
+      older: 40,
+    };
+    H.responses["/chat/threads/old1/older?before=38&limit=38"] = {
+      id: "old1",
+      total: 40,
+      offset: 0,
+      first_seq: 0,
+      start_kept: true,
+      messages: Array.from({ length: 38 }, (_, i) => ({ role: "user", content: `earlier ${i}` })),
+    };
+    render(<ChatPage />);
+    const rail = await screen.findByTestId("chat-thread-rail");
+    const box = await within(rail).findByLabelText("Search chats", {}, { timeout: 5000 });
+    fireEvent.change(box, { target: { value: "zanzibar" } });
+    fireEvent.click(await within(rail).findByTitle("Van depreciation", undefined, { timeout: 3000 }));
+    const row = await waitFor(
+      () => {
+        const el = document.querySelector('[data-older-seq="12"]');
+        expect(el?.getAttribute("data-landed")).toBe("true");
+        return el as HTMLElement;
+      },
+      { timeout: 5000 },
+    );
+    expect(within(row).getByText("earlier 12")).toBeTruthy();
+    expect(H.gets.filter((g) => g.includes("/older"))).toEqual(["/chat/threads/old1/older?before=38&limit=38"]);
   });
 });

@@ -464,16 +464,25 @@ import { adoptDaemonLines, daemonLineFor, panelWorkingLabel, threadIsNewer } fro
 // 48-a: scroll back in a chat — its earlier messages, never part of `messages`.
 import { OlderMessages } from "@/components/chat/OlderMessages";
 import {
+  OLDER_WORDS,
   decodeOlderPage,
   gapRetry,
   gapToFill,
   hasEarlier,
+  holdsAt,
+  landAt,
+  landingFor,
+  landingSpan,
+  laterLoading,
+  laterSpan,
   olderCount,
   olderFailed,
   olderLoading,
   olderPagePath,
   olderStart,
   withEarlierPage,
+  withLanding,
+  withLaterPage,
   withRowsBetween,
   withTotal,
   type OlderPage,
@@ -487,7 +496,7 @@ import {
   type ComposerStore,
 } from "@/lib/composerStore";
 import { clearDraft, readDraft, writeDraft } from "@/lib/chatDrafts";
-import { CHAT_THREAD_EVENT, threadOfEvent } from "@/lib/chatThreadLink";
+import { CHAT_THREAD_EVENT, atOfEvent, threadOfEvent } from "@/lib/chatThreadLink";
 import { CONTINUE_PROMPT, mergeContinuation } from "@/lib/continueReply";
 import { canRetryWithDefault, providerTrouble } from "@/lib/providerFallback";
 import {
@@ -1044,6 +1053,8 @@ interface QueuedMessage {
 const MAX_QUEUED = 3;
 /** Third plan CS1: an opened chat's reply is still being written while this
  *  page follows another one; it is followed here as soon as the page is free. */
+/** 48-c: how long the message a search result landed on stays marked. */
+const LAND_MARK_MS = 4000;
 const STILL_ANSWERING_WORDS =
   "Jarvis is still answering in this chat. The reply will show here in a moment.";
 /** Third plan CS3 (decision G8): nothing came back for a minute, but Iron
@@ -5235,6 +5246,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // Whether the "Earlier messages" line is in view, as its observer last
   // said (see onThreadScroll).
   const olderInViewRef = useRef(false);
+  // 48-c: the message a search result opened the chat AT (its position in
+  // the chat), marked for a moment; and the scroll to it, made once its row
+  // is drawn (the layout effect beside the place hold).
+  const [landed, setLanded] = useState<{ threadId: string; at: number } | null>(null);
+  const landScrollRef = useRef<{ threadId: string; at: number } | null>(null);
+  const landTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // Synchronous send guard: `busy` is React state and lags a frame, so two
@@ -5735,6 +5752,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       const ask = (params.get("ask") || "").trim();
       const skill = (params.get("skill") || "").trim();
       const thread = (params.get("thread") || "").trim();
+      // 48-c: a search result's link names the message too (its position).
+      const landing = landAt(params.get("at"));
       const wantPersona = (params.get("persona") || "").trim();
       // Redesign S7: the sidebar's "New chat" from another page lands here —
       // a fresh conversation, so the last one is not reopened.
@@ -5790,7 +5809,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       if (thread) {
         // 36-a review: a file pressed in Quick Ask's window came with this
         // chat (lib/quickAnswer.takeMainWindowFile): open it once the chat is.
-        void openThread(thread).then(() => {
+        void openThread(thread, landing === null ? {} : { at: landing }).then(() => {
           const file = takeMainWindowFile(thread);
           if (file) openPlaceRef.current(file);
         });
@@ -5809,6 +5828,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         url.searchParams.delete("ask");
         url.searchParams.delete("skill");
         url.searchParams.delete("thread");
+        url.searchParams.delete("at");
         url.searchParams.delete("persona");
         url.searchParams.delete("new");
         url.searchParams.delete("model");
@@ -5834,27 +5854,32 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   useEffect(() => {
     // One press can arrive twice (the bell's announcement, then the address
     // change of the same link): the second is the same chat, moments later.
+    // 48-c: a search result's link names the message as well (`at`): two
+    // results in one chat are two different presses.
     let last = { id: "", at: 0 };
-    const open = (id: string) => {
+    const open = (id: string, landing: number | null = null) => {
       if (!id) return;
       const now = Date.now();
-      if (last.id === id && now - last.at < 3000) return;
-      last = { id, at: now };
-      void openThreadRef.current(id);
+      const key = `${id}|${landing ?? ""}`;
+      if (last.id === key && now - last.at < 3000) return;
+      last = { id: key, at: now };
+      void openThreadRef.current(id, landing === null ? {} : { at: landing });
     };
     const fromAddress = () => {
       try {
         const url = new URL(window.location.href);
         const thread = (url.searchParams.get("thread") || "").trim();
         if (!thread) return;
+        const landing = landAt(url.searchParams.get("at"));
         url.searchParams.delete("thread");
+        url.searchParams.delete("at");
         window.history.replaceState(window.history.state, "", url.toString());
-        open(thread);
+        open(thread, landing);
       } catch {
         /* a malformed URL must never break the page */
       }
     };
-    const fromEvent = (e: Event) => open(threadOfEvent(e));
+    const fromEvent = (e: Event) => open(threadOfEvent(e), atOfEvent(e));
     window.addEventListener(CHAT_THREAD_EVENT, fromEvent);
     window.addEventListener("popstate", fromAddress);
     const nav = (window as unknown as { navigation?: EventTarget }).navigation;
@@ -6505,6 +6530,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     olderFillingRef.current = false;
     olderPlaceRef.current = null;
     setOlder(olderStart<ChatMessage>(threadId, total));
+    // 48-c: a landing belongs to the rows it was made in.
+    landScrollRef.current = null;
+    setLanded(null);
   }
 
   /** 48-a: the page just took a live list from the daemon whose `older`
@@ -6604,6 +6632,85 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   function onOlderRetryGap() {
     setOlder(gapRetry(olderRef.current));
     fillOlderGap();
+  }
+
+  /** 48-c: open the chat AT the message at position `at` (where a search
+   *  result found it; 0 = the chat's first message), in a chat whose live
+   *  messages number `liveLength`. A live row is scrolled to; an earlier one
+   *  is read with the rows around it (ONE read: nothing else older is read
+   *  until the reader scrolls), then scrolled to and marked. A position the
+   *  chat no longer holds says so in words, never a silent open at the
+   *  bottom; a read that fails says that. */
+  async function landOn(threadId: string, at: number, liveLength: number) {
+    const s = olderRef.current;
+    if (!threadId || s.threadId !== threadId) return;
+    const where = landingFor(at, s.total, liveLength);
+    if (where.kind === "gone") {
+      setNotice(OLDER_WORDS.gone);
+      return;
+    }
+    // The reader is reading back: nothing pulls them to the newest message.
+    pinnedRef.current = false;
+    if (where.kind === "live" || holdsAt(s, at)) {
+      showLanded(threadId, at);
+      return;
+    }
+    const gen = olderGenRef.current;
+    const span = landingSpan(at, s.total);
+    let page: OlderPage<ChatMessage> | null = null;
+    try {
+      page = decodeOlderPage<ChatMessage>(
+        await get<unknown>(olderPagePath(threadId, span.to, span.to - span.from)),
+      );
+    } catch {
+      page = null;
+    }
+    if (olderGenRef.current !== gen) return; // the chat was left (or started over) meanwhile
+    const next = withLanding(olderRef.current, threadId, span, page, at);
+    if (!next) {
+      setNotice(page ? OLDER_WORDS.gone : OLDER_WORDS.failed);
+      return;
+    }
+    // A read still on its way was for the rows this replaces.
+    olderGenRef.current += 1;
+    olderFillingRef.current = false;
+    olderPlaceRef.current = null;
+    setOlder(next);
+    showLanded(threadId, at);
+  }
+
+  /** 48-c: scroll to the landed message once its row is drawn, and mark it
+   *  for a moment. */
+  function showLanded(threadId: string, at: number) {
+    landScrollRef.current = { threadId, at };
+    setLanded({ threadId, at });
+    setShowJump(true);
+    if (landTimerRef.current) clearTimeout(landTimerRef.current);
+    landTimerRef.current = setTimeout(() => {
+      landTimerRef.current = null;
+      setLanded((cur) => (cur && cur.threadId === threadId && cur.at === at ? null : cur));
+    }, LAND_MARK_MS);
+  }
+
+  /** 48-c: the "Later messages" line under rows a search landed on came
+   *  into view, or was pressed (Try again too): read the next page down. */
+  async function onOlderLater() {
+    const s = olderRef.current;
+    const span = laterSpan(s);
+    if (!span || s.laterLoading) return;
+    const gen = olderGenRef.current;
+    const id = s.threadId;
+    setOlder(laterLoading(s));
+    let page: OlderPage<ChatMessage> | null = null;
+    try {
+      page = decodeOlderPage<ChatMessage>(
+        await get<unknown>(olderPagePath(id, span.to, span.to - span.from)),
+      );
+    } catch {
+      page = null;
+    }
+    if (olderGenRef.current !== gen) return; // the chat was left meanwhile
+    setOlder(withLaterPage(olderRef.current, span.from, page));
   }
 
   /** 48-a: note where the reader's row is on screen before a page goes in
@@ -7282,9 +7389,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     });
   }
 
-  async function openThread(id: string, opts: { restore?: boolean } = {}) {
+  async function openThread(id: string, opts: { restore?: boolean; at?: number | null } = {}) {
+    // 48-c: `at` (a search result's message, by its place in the chat)
+    // opens the chat AT that message instead of at its newest one.
+    const landing = typeof opts.at === "number" ? opts.at : null;
     if (id === threadId) {
       closeChatSlot(); // the phone drawer, when it holds the list
+      if (landing !== null) void landOn(id, landing, messagesRef.current.length);
       return;
     }
     leaveConversation();
@@ -7542,6 +7653,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       applyThreadSetup(t, seeded && Boolean(cached?.setup));
       closeChatSlot(); // the phone drawer, when it holds the list
       inputRef.current?.focus();
+      // 48-c: a search result's message, now that the chat is open.
+      if (landing !== null) void landOn(t.id, landing, msgs.length);
     } catch (e) {
       const offlineNow = e instanceof ApiError && e.status === 0;
       if (e instanceof ApiError && e.status === 404) cacheDrop(path);
@@ -7574,6 +7687,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         return;
       }
       if (offlineNow) setOffline(true);
+      // 48-c: a search result whose chat is gone says so in plain words.
+      else if (landing !== null && e instanceof ApiError && e.status === 404) setNotice(OLDER_WORDS.gone);
       else setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       // 04-a: this open is over (opened, gone, or failed in words); a newer
@@ -8710,6 +8825,29 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         : box.scrollHeight - place.height;
     if (moved) box.scrollTop += moved;
   }, [older.loadedFrom]);
+
+  // 48-c: a search result opened the chat AT a message: once its row is
+  // drawn (an earlier one by its position, a live one by its index), bring
+  // it to the middle of the view. The reader stays unpinned.
+  useLayoutEffect(() => {
+    const want = landScrollRef.current;
+    const box = scrollRef.current;
+    if (!want || !box) return;
+    const s = olderRef.current;
+    if (want.threadId !== s.threadId) {
+      landScrollRef.current = null;
+      return;
+    }
+    const anchor = box.querySelector(
+      want.at < s.total ? `[data-older-seq="${want.at}"]` : `[data-msg-index="${want.at - s.total}"]`,
+    );
+    if (!anchor) return; // not drawn yet: the next render tries again
+    landScrollRef.current = null;
+    pinnedRef.current = false;
+    // A row drawn as `contents` has no box of its own: its first child does.
+    const el = anchor.getClientRects().length > 0 ? anchor : (anchor.firstElementChild ?? anchor);
+    if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "center" });
+  }, [landed, older, messages]);
 
   function jumpToLatest() {
     pinnedRef.current = true;
@@ -13295,11 +13433,22 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   }, []);
   // 48-a: stable props for the memoized OlderMessages, so a page render
   // that changes nothing there does not walk every row held.
-  const olderImplRef = useRef({ reach: onOlderReach, press: onOlderPress, retryGap: onOlderRetryGap });
-  olderImplRef.current = { reach: onOlderReach, press: onOlderPress, retryGap: onOlderRetryGap };
+  const olderImplRef = useRef({
+    reach: onOlderReach,
+    press: onOlderPress,
+    retryGap: onOlderRetryGap,
+    later: onOlderLater,
+  });
+  olderImplRef.current = {
+    reach: onOlderReach,
+    press: onOlderPress,
+    retryGap: onOlderRetryGap,
+    later: onOlderLater,
+  };
   const olderReach = useCallback(() => olderImplRef.current.reach(), []);
   const olderPress = useCallback(() => olderImplRef.current.press(), []);
   const olderRetryGap = useCallback(() => olderImplRef.current.retryGap(), []);
+  const olderLater = useCallback(() => void olderImplRef.current.later(), []);
   const olderInView = useCallback((inView: boolean) => {
     olderInViewRef.current = inView;
   }, []);
@@ -13325,6 +13474,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   // The ⋯ beside every row, in the chat list AND (v1.328.0) the Archived
   // view; its menu knows which list it was opened from.
+  // 48-c: a search result found by the words said in a chat opens it AT
+  // that message (a title match opens it as before).
+  const searchLandAt = (id: string): number | null => {
+    const row = searchRows?.find((t) => t.id === id);
+    return row && row.match === "text" ? landAt(row.position) : null;
+  };
   // v1.446.0: a search result's matched words, under its title.
   const threadRowDetail = (t: ThreadSummary) => {
     const snippet = searchRows ? (t as ChatSearchRow).snippet : "";
@@ -13584,7 +13739,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     threads={railLead ? [...visibleThreads, ...visibleOthers] : visibleThreads}
                     projects={projects}
                     activeId={threadId}
-                    onOpen={(id) => void openThread(id)}
+                    onOpen={(id) => void openThread(id, { at: searchLandAt(id) })}
                     statuses={threadStatusMap}
                     pinnedIds={pinnedIds}
                     lead={railLead}
@@ -14481,6 +14636,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       onLoad={olderPress}
                       onRetryGap={olderRetryGap}
                       renderRow={renderOlderRow}
+                      onLater={olderLater}
+                      mark={landed && landed.threadId === older.threadId ? landed.at : null}
                     />
                     {messages.map((m, i) => {
                       // No regenerate on MESSAGING threads: the daemon owns the
@@ -14511,10 +14668,19 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         <div
                           key={i}
                           data-msg-index={i}
+                          data-landed={
+                            landed && landed.threadId === older.threadId && older.total + i === landed.at
+                              ? "true"
+                              : undefined
+                          }
                           className={
                             m.continuation
                               ? "contents"
-                              : "mx-auto w-full max-w-[760px] has-[[data-handoff-hidden]]:hidden"
+                              : `mx-auto w-full max-w-[760px] has-[[data-handoff-hidden]]:hidden ${
+                                  landed && landed.threadId === older.threadId && older.total + i === landed.at
+                                    ? "rounded-xl bg-accent/[0.06] ring-1 ring-accent/50"
+                                    : ""
+                                }`
                           }
                         >
                         {m.reportFrom && m.role === "assistant" ? (

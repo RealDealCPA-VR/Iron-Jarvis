@@ -26,10 +26,15 @@
  * line is in view. (The page does read, at once, the few rows that leave
  * its live list when it takes a newer copy whose count grew, so what the
  * reader was looking at stays on screen.)
+ *
+ * 48-c: a search result far back in a chat opens it AT that message: the
+ * page reads the rows around it, marks the one it landed on, and a "Later
+ * messages" line under them (above the live rows) loads the next page down
+ * as the reader reaches it (or presses it), until they meet the live ones.
  */
 
 import { Fragment, memo, useEffect, useRef, type ReactNode, type RefObject } from "react";
-import { ChevronUp, Loader2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2 } from "lucide-react";
 import { chatDay } from "@/lib/atMenuRows";
 import {
   OLDER_WORDS,
@@ -37,6 +42,7 @@ import {
   dayKey,
   gapToFill,
   hasEarlier,
+  laterSpan,
   startWords,
   type OlderState,
 } from "@/lib/olderMessages";
@@ -44,6 +50,8 @@ import {
 /** How far above the scroller's top the line counts as reached, so the next
  *  page is on its way a moment before the reader gets there. */
 const REACH_MARGIN = "400px 0px 0px 0px";
+/** 48-c: the same, under the scroller's bottom, for the "Later messages" line. */
+const LATER_MARGIN = "0px 0px 400px 0px";
 
 const COLUMN = "mx-auto w-full max-w-[760px]";
 
@@ -91,6 +99,11 @@ export interface OlderMessagesProps<M extends { at?: string }> {
   /** 48-b: the column each line sits in (a chat's reading column; a page
    *  whose rows fill their card passes its own). */
   column?: string;
+  /** 48-c: the "Later messages" line came into view or was pressed (rows a
+   *  search landed on end before the live ones). Without it no line shows. */
+  onLater?: () => void;
+  /** 48-c: the position of the row a search landed on (it is marked). */
+  mark?: number | null;
 }
 
 function OlderMessagesImpl<M extends { at?: string }>({
@@ -104,8 +117,14 @@ function OlderMessagesImpl<M extends { at?: string }>({
   renderRow,
   startText = OLDER_WORDS.start,
   column = COLUMN,
+  onLater,
+  mark = null,
 }: OlderMessagesProps<M>) {
   const topRef = useRef<HTMLDivElement>(null);
+  const laterRef = useRef<HTMLDivElement>(null);
+  const onLaterRef = useRef(onLater);
+  onLaterRef.current = onLater;
+  const later = Boolean(onLater) && laterSpan(state) !== null;
   const reachRef = useRef(onReach);
   reachRef.current = onReach;
   const inViewRef = useRef(onInView);
@@ -133,10 +152,28 @@ function OlderMessagesImpl<M extends { at?: string }>({
     };
   }, [more, state.loadedFrom, state.threadId, rootRef]);
 
+  // 48-c: the same for the "Later messages" line: a fresh observer each time
+  // the held rows grow downward, so a short page is followed by the next.
+  // A failed page waits for Try again (no report asks again by itself).
+  const laterFailed = state.laterFailed;
+  useEffect(() => {
+    const el = laterRef.current;
+    if (!later || laterFailed || !el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) onLaterRef.current?.();
+      },
+      { root: rootRef?.current ?? null, rootMargin: LATER_MARGIN },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [later, laterFailed, state.heldTo, state.threadId, rootRef]);
+
   if (!state.threadId || state.total <= 0) return null;
   const rows = state.rows;
   const lastAt = rows.length ? rows[rows.length - 1].message.at : undefined;
-  const joinDay = rows.length > 0 && dayKey(firstLiveAt) !== "" && dayKey(lastAt) !== dayKey(firstLiveAt);
+  const joinDay =
+    !later && rows.length > 0 && dayKey(firstLiveAt) !== "" && dayKey(lastAt) !== dayKey(firstLiveAt);
   // The rows between the held ones and the live ones could not be read: a
   // line where they go says so, and Try again reads them.
   const gapFailed = state.gapFailed && rows.length > 0 && gapToFill(state) !== null;
@@ -190,13 +227,56 @@ function OlderMessagesImpl<M extends { at?: string }>({
             {newDay && <DayLine at={r.message.at} column={column} />}
             {/* A row that draws nothing (a hidden Continue turn) keeps no box,
                 like the live rows. */}
-            <div data-older-seq={r.seq} className={`${column} empty:hidden has-[[data-handoff-hidden]]:hidden`}>
+            <div
+              data-older-seq={r.seq}
+              data-landed={mark === r.seq ? "true" : undefined}
+              className={`${column} empty:hidden has-[[data-handoff-hidden]]:hidden ${
+                mark === r.seq ? "rounded-xl bg-accent/[0.06] ring-1 ring-accent/50" : ""
+              }`}
+            >
               {renderRow(r.message, r.seq)}
             </div>
           </Fragment>
         );
       })}
-      {gapFailed ? (
+      {later ? (
+        // 48-c: the rows a search landed on end before the live ones; the
+        // next page down loads as the reader reaches this line.
+        <div ref={laterRef} data-testid="older-later" className={`${column} flex justify-center`}>
+          {state.laterFailed ? (
+            <div
+              data-testid="older-later-failed"
+              role="status"
+              className="flex flex-wrap items-center justify-center gap-x-2 text-center text-[12px] text-tone-warn"
+            >
+              <span>{OLDER_WORDS.failed}</span>
+              <button
+                type="button"
+                onClick={onLater}
+                className="inline-flex h-7 items-center rounded-lg px-2 text-[12px] text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+              >
+                {OLDER_WORDS.retry}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="older-later-more"
+              onClick={onLater}
+              disabled={state.laterLoading}
+              aria-busy={state.laterLoading}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-300 disabled:cursor-default disabled:hover:bg-transparent"
+            >
+              {state.laterLoading ? (
+                <Loader2 size={12} aria-hidden className="animate-spin" />
+              ) : (
+                <ChevronDown size={12} aria-hidden />
+              )}
+              {OLDER_WORDS.later}
+            </button>
+          )}
+        </div>
+      ) : gapFailed ? (
         <div
           data-testid="older-gap-failed"
           role="status"

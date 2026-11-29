@@ -12,6 +12,7 @@
 
 import { doneNotCheckedWords, outcomeWords, statusWords, uncheckedWords, type StatusWords } from "@/lib/statusWords";
 import { secondsText } from "@/lib/durationWords";
+import { landAt } from "@/lib/olderMessages";
 
 export type MemberStatus =
   | "queued"
@@ -314,7 +315,7 @@ export function decodeMissions(raw: unknown): MissionRow[] {
 export type AgentsRoute =
   | { kind: "mission"; id: string; project: string }
   | { kind: "team"; agent?: string }
-  | { kind: "room"; thread: string }
+  | { kind: "room"; thread: string; at?: number }
   | { kind: "guide"; ask: string };
 
 export function parseAgentsRoute(search: string): AgentsRoute {
@@ -325,7 +326,12 @@ export function parseAgentsRoute(search: string): AgentsRoute {
     return { kind: "mission", id: "", project: "" };
   }
   const v = (k: string) => (params.get(k) || "").trim();
-  if (v("thread")) return { kind: "room", thread: v("thread") };
+  if (v("thread")) {
+    // 48-c: a history hit names the message too (`at`, its place in the
+    // room); the key is ABSENT without one, as the bare room route was.
+    const at = landAt(v("at"));
+    return at === null ? { kind: "room", thread: v("thread") } : { kind: "room", thread: v("thread"), at };
+  }
   if (v("talk") || v("ask")) return { kind: "guide", ask: v("ask") };
   if (v("view") === "team" || v("world") === "general") {
     // The key is ABSENT for a bare team link (never `agent: ""`): the bare
@@ -340,7 +346,9 @@ export function agentsPath(route: AgentsRoute): string {
     case "team":
       return route.agent ? `/agents?view=team&agent=${encodeURIComponent(route.agent)}` : "/agents?view=team";
     case "room":
-      return `/agents?thread=${encodeURIComponent(route.thread)}`;
+      return `/agents?thread=${encodeURIComponent(route.thread)}${
+        typeof route.at === "number" ? `&at=${route.at}` : ""
+      }`;
     case "guide":
       return route.ask ? `/agents?talk=guide&ask=${encodeURIComponent(route.ask)}` : "/agents?talk=guide";
     case "mission": {

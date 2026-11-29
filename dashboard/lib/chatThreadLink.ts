@@ -8,11 +8,37 @@
  * rows) changed the address and nothing else. The page now listens for this
  * event, for `popstate` and for the browser's own "address changed" signal
  * (the v1.445.0 Settings pattern, lib/settingsOpen).
+ *
+ * 48-c: a search result's link also names the message: `&at=<position>`
+ * (its place in the chat, 0 = the first message), and the chat opens AT it.
  */
 
 import { isChatPagePath } from "@/lib/chatSurface";
+import { landAt } from "@/lib/olderMessages";
 
 export const CHAT_THREAD_EVENT = "ij:chat-open-thread";
+
+/** 48-c: the link to a saved chat, opened AT the message at `at` (its
+ *  position in the chat, 0 = the first) when one is given. */
+export function chatThreadHref(thread: string, at?: number | null): string {
+  const base = `/chat?thread=${encodeURIComponent(thread)}`;
+  return typeof at === "number" && Number.isInteger(at) && at >= 0 ? `${base}&at=${at}` : base;
+}
+
+/** 48-c: the message position a `/chat?thread=<id>&at=<n>` address names,
+ *  else null. */
+export function atOfHref(href: string | null | undefined): number | null {
+  if (!href) return null;
+  try {
+    const url = new URL(href, "http://x");
+    if (!isChatPagePath(url.pathname)) return null;
+    return positionOf(url.searchParams.get("at"));
+  } catch {
+    return null;
+  }
+}
+
+const positionOf = landAt;
 
 /** The saved chat a `/chat?thread=<id>` (or `/?thread=<id>`) address names,
  *  else "". */
@@ -35,7 +61,12 @@ export function announceChatThreadLink(href: string | null | undefined): boolean
   if (!isChatPagePath(window.location.pathname)) return false;
   const thread = threadOfHref(href);
   if (!thread) return false;
-  window.dispatchEvent(new CustomEvent<{ thread: string }>(CHAT_THREAD_EVENT, { detail: { thread } }));
+  const at = atOfHref(href);
+  window.dispatchEvent(
+    new CustomEvent<{ thread: string; at?: number }>(CHAT_THREAD_EVENT, {
+      detail: at === null ? { thread } : { thread, at },
+    }),
+  );
   return true;
 }
 
@@ -43,4 +74,10 @@ export function announceChatThreadLink(href: string | null | undefined): boolean
 export function threadOfEvent(e: Event): string {
   const d = (e as CustomEvent<{ thread?: unknown }>).detail;
   return d && typeof d.thread === "string" ? d.thread.trim() : "";
+}
+
+/** 48-c: the message position a CHAT_THREAD_EVENT carries, else null. */
+export function atOfEvent(e: Event): number | null {
+  const d = (e as CustomEvent<{ at?: unknown }>).detail;
+  return d ? positionOf(d.at) : null;
 }

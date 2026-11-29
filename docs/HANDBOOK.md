@@ -129,6 +129,43 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A search result opens the chat at the message it found (v1.616.0)
+
+When a search finds words said far back in a long chat, opening the result
+now takes you to that message, with the messages around it, instead of to
+the bottom of the chat. Until now the chat opened at its newest message and
+you had to scroll back to find what the search had found.
+
+**How it works.** Nothing to set up. Search as you do today: **Ctrl K**, the
+**Search chats** box above your chats, or the chat list in the sidebar.
+Open a result found by the words in a chat, and the chat opens with that
+message in the middle of the screen, marked for a moment. The messages just
+before and after it are there to read. Scroll up and **Earlier messages**
+loads the ones before, as in any long chat. Under the messages around it,
+a quiet **Later messages** line loads the next ones as you scroll down to it
+(or press it), until they meet the newest messages. **Jump to latest** takes
+you to the bottom at once.
+
+This works the same for a phone chat, and for an old round-table's page,
+which a search result on a round-table opens.
+
+**Good to know.**
+
+- Only what is needed is read: the messages around the one you open. Nothing
+  else earlier is read until you scroll to it.
+- A result found by a chat's title opens the chat as before, at its newest
+  message.
+- If that message is no longer there (it was edited away or the chat was
+  deleted), the chat says "That message is no longer here." instead of
+  opening somewhere else without a word.
+- If the messages cannot be read, it says "Could not load earlier messages."
+- History search also finds a chat's earlier messages again after its search
+  index is rebuilt, which could lose them before.
+- The model answering is sent what it was before: the newest messages that
+  fit. Opening an old message changes nothing it is sent.
+
+---
+
 ## Send a problem to the Iron Jarvis team (v1.615.0)
 
 When something keeps going wrong inside Iron Jarvis, **Improvements** now
@@ -5614,7 +5651,8 @@ line instead.
   undoes what it changed.
 - If they cannot be read, the line says "Could not load earlier messages."
   with **Try again**. What you already scrolled back to stays on screen.
-- History search already finds earlier messages.
+- History search already finds earlier messages. Since v1.616.0, opening a
+  search result takes you to the message it found.
 - Phone chats and coding sessions kept only their newest messages until
   v1.584.0, which keeps them too.
 

@@ -142,13 +142,21 @@ import {
   gapRetry,
   gapToFill,
   hasEarlier,
+  holdsAt,
+  landAt,
+  landingFor,
+  landingSpan,
+  laterSpan,
   olderPagePath,
   olderStart,
   startWords,
   withEarlierPage,
+  withLanding,
+  withLaterPage,
   withRowsBetween,
   withTotal,
 } from "@/lib/olderMessages";
+import { announceChatThreadLink, atOfHref, chatThreadHref } from "@/lib/chatThreadLink";
 
 type Msg = Record<string, unknown>;
 
@@ -846,5 +854,233 @@ describe("lib/olderMessages: the held rows are always one run that ends at the l
     expect(dayKey("2026-10-05T12:00:00+00:00")).not.toBe(dayKey("2026-10-06T12:00:00+00:00"));
     expect(dayKey(undefined)).toBe("");
     expect(dayKey("not a time")).toBe("");
+  });
+});
+
+describe("a search lands on the old message (48-c)", () => {
+  // A search result (Ctrl K, Search chats, the sidebar's search) opens the
+  // chat AT the message it found: `/chat?thread=<id>&at=<position>`, where
+  // the position counts from the chat's very first message.
+  let scrolled: Element[] = [];
+  beforeEach(() => {
+    scrolled = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    } as unknown as Element["scrollIntoView"];
+  });
+
+  async function openAt(at: number, older = 5000, make: (i: number) => Msg = olderMsg) {
+    storeThread(older);
+    serveOlder(older, make);
+    window.history.replaceState({}, "", `/chat?thread=t7&at=${at}`);
+    const view = render(<ChatPage />);
+    await screen.findByText("live 199");
+    return view;
+  }
+  const landed = () => Array.from(document.querySelectorAll('[data-landed="true"]'));
+  const scrolledInto = (row: Element) => scrolled.some((el) => row === el || row.contains(el));
+  /** The observers watching the "Later messages" line now on screen. */
+  function laterWatchers(): { o: FakeIO; el: Element }[] {
+    const out: { o: FakeIO; el: Element }[] = [];
+    for (const o of observers) {
+      for (const el of o.targets) {
+        if (el.isConnected && el.closest('[data-testid="older-later"]')) out.push({ o, el });
+      }
+    }
+    return out;
+  }
+  async function reachLater() {
+    await waitFor(() => expect(laterWatchers().length).toBeGreaterThan(0), { timeout: 10_000 });
+    act(() => {
+      for (const { o, el } of laterWatchers()) {
+        o.cb([{ target: el, isIntersecting: true } as unknown as IntersectionObserverEntry], o as unknown as IntersectionObserver);
+      }
+    });
+  }
+
+  it("a search hit on a three month old message opens the chat showing it, with the messages around it", async () => {
+    const make = (i: number): Msg =>
+      i === 2 ? { role: "user", content: "the old question", at: "2026-08-20T09:00:00+00:00" } : olderMsg(i);
+    await openAt(2, 5000, make);
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-older-seq="2"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(within(row).getByText("the old question")).toBeInTheDocument();
+    expect(row.getAttribute("data-landed")).toBe("true");
+    expect(landed()).toEqual([row]);
+    await waitFor(() => expect(scrolledInto(row)).toBe(true));
+    // ONE thread read and ONE older read: the rows around it, nothing else.
+    expect(threadReads()).toHaveLength(1);
+    expect(olderReads()).toEqual(["/chat/threads/t7/older?before=28&limit=28"]);
+    expect(document.querySelectorAll("[data-older-seq]")).toHaveLength(28);
+    // It is near the top: the chat's start is said; under the rows, the line
+    // that loads the ones between them and the live messages.
+    expect(screen.getByTestId("older-start")).toHaveTextContent("Start of this chat");
+    expect(screen.getByTestId("older-later-more")).toHaveTextContent("Later messages");
+    // The address no longer carries the landing (a reload opens as usual).
+    expect(window.location.search).not.toContain("at=");
+    expect(screen.queryByTestId("chat-notice")).toBeNull();
+  });
+
+  it("the Later messages line loads the next page down until it meets the live rows; a save sends only the live ones", async () => {
+    await openAt(4940);
+    await screen.findByText("older 4940");
+    expect(olderReads()).toEqual(["/chat/threads/t7/older?before=4966&limit=51"]);
+    // Nothing between the landed rows and the live ones is read by itself.
+    await act(async () => {});
+    expect(olderReads()).toHaveLength(1);
+    await reachLater();
+    expect(await screen.findByText("older 4999")).toBeInTheDocument();
+    expect(olderReads()).toEqual([
+      "/chat/threads/t7/older?before=4966&limit=51",
+      "/chat/threads/t7/older?before=5000&limit=34",
+    ]);
+    await waitFor(() => expect(screen.queryByTestId("older-later")).toBeNull());
+    // One run, once each: 4915..4999, then the live rows.
+    const seqs = Array.from(document.querySelectorAll("[data-older-seq]")).map((r) =>
+      Number(r.getAttribute("data-older-seq")),
+    );
+    expect(seqs).toEqual(Array.from({ length: 85 }, (_, i) => 4915 + i));
+    expect(screen.getAllByText("older 4966")).toHaveLength(1);
+    // Still more above, read only when the reader scrolls up to it.
+    expect(screen.getByTestId("older-more")).toBeInTheDocument();
+    const box = await screen.findByPlaceholderText(/Message Iron Jarvis/);
+    fireEvent.change(box, { target: { value: "a new question" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        H.api.puts.some((p) => (p.body.messages as Msg[]).some((m) => m.content === "streamed reply")),
+      ).toBe(true),
+    );
+    for (const p of H.api.puts) {
+      const sent = p.body.messages as Msg[];
+      expect(sent.filter((m) => String(m.content).startsWith("older "))).toEqual([]);
+      expect(sent[0].content).toBe("live 0");
+    }
+  });
+
+  it("a hit on a live message scrolls to it and reads nothing older", async () => {
+    await openAt(5150);
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-msg-index="150"]');
+      expect(el?.getAttribute("data-landed")).toBe("true");
+      return el as Element;
+    });
+    await waitFor(() => expect(scrolledInto(row)).toBe(true));
+    expect(landed()).toEqual([row]);
+    await act(async () => {});
+    expect(olderReads()).toHaveLength(0);
+  });
+
+  it("a hit whose message is no longer in the chat says so, never a silent open at the bottom", async () => {
+    await openAt(5250);
+    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("That message is no longer here.");
+    expect(landed()).toEqual([]);
+    expect(olderReads()).toHaveLength(0);
+  });
+
+  it("a page that does not hold the message is never shown as it", async () => {
+    // The daemon holds fewer earlier messages than the hit said.
+    storeThread(5000);
+    serveOlder(10);
+    window.history.replaceState({}, "", "/chat?thread=t7&at=100");
+    render(<ChatPage />);
+    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("That message is no longer here.");
+    expect(document.querySelectorAll("[data-older-seq]")).toHaveLength(0);
+    expect(landed()).toEqual([]);
+  });
+
+  it("a hit whose chat is gone says so in plain words", async () => {
+    window.history.replaceState({}, "", "/chat?thread=t7&at=3");
+    render(<ChatPage />);
+    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("That message is no longer here.");
+    expect(screen.queryByText(/unmocked GET/)).toBeNull();
+  });
+
+  it("a read that fails says so", async () => {
+    storeThread(5000);
+    H.api.older = () => new H.FakeApiError("down", 503);
+    window.history.replaceState({}, "", "/chat?thread=t7&at=7");
+    render(<ChatPage />);
+    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("Could not load earlier messages.");
+    expect(landed()).toEqual([]);
+  });
+
+  it("a hit pressed while the chat is already open lands there too (Ctrl K, the bell)", async () => {
+    await openLongChat();
+    expect(olderReads()).toHaveLength(0);
+    act(() => {
+      expect(announceChatThreadLink(chatThreadHref("t7", 10))).toBe(true);
+    });
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-older-seq="10"]');
+      expect(el?.getAttribute("data-landed")).toBe("true");
+      return el as Element;
+    });
+    await waitFor(() => expect(scrolledInto(row)).toBe(true));
+    expect(threadReads()).toHaveLength(1);
+    expect(olderReads()).toEqual(["/chat/threads/t7/older?before=36&limit=36"]);
+  });
+});
+
+describe("lib/olderMessages: a landing (48-c)", () => {
+  const page = (firstSeq: number, n: number, total = 100) => ({
+    firstSeq,
+    total,
+    startKept: true,
+    messages: Array.from({ length: n }, (_, i) => ({ role: "user", content: `m${firstSeq + i}` })),
+  });
+
+  it("reads a link's position, and only a whole number", () => {
+    expect(landAt("12")).toBe(12);
+    expect(landAt(0)).toBe(0);
+    for (const bad of ["-1", "1.5", "x", "", null, undefined, -3, 2.5, "9999999999"]) expect(landAt(bad)).toBeNull();
+    expect(chatThreadHref("a b", 4)).toBe("/chat?thread=a%20b&at=4");
+    expect(chatThreadHref("a", null)).toBe("/chat?thread=a");
+    expect(atOfHref("/chat?thread=a&at=4")).toBe(4);
+    expect(atOfHref("/settings?thread=a&at=4")).toBeNull();
+  });
+
+  it("knows where a position is: earlier, live, or gone", () => {
+    expect(landingFor(2, 5000, 200)).toEqual({ kind: "older", at: 2 });
+    expect(landingFor(5000, 5000, 200)).toEqual({ kind: "live", index: 0 });
+    expect(landingFor(5199, 5000, 200)).toEqual({ kind: "live", index: 199 });
+    expect(landingFor(5200, 5000, 200)).toEqual({ kind: "gone" });
+  });
+
+  it("reads the rows around it, never past the live ones", () => {
+    expect(landingSpan(2, 5000)).toEqual({ from: 0, to: 28 });
+    expect(landingSpan(100, 5000)).toEqual({ from: 75, to: 126 });
+    expect(landingSpan(4990, 5000)).toEqual({ from: 4965, to: 5000 });
+  });
+
+  it("the landed rows end before the live ones on purpose; the gap is never filled by itself", () => {
+    const s = olderStart("t", 100);
+    const landed = withLanding(s, "t", { from: 20, to: 51 }, page(20, 31), 30)!;
+    expect(landed.loadedFrom).toBe(20);
+    expect(landed.heldTo).toBe(51);
+    expect(landed.later).toBe(true);
+    expect(holdsAt(landed, 30)).toBe(true);
+    expect(gapToFill(landed)).toBeNull();
+    expect(laterSpan(landed)).toEqual({ from: 51, to: 100 });
+    // A page from elsewhere, one without the message, or another chat's: none.
+    expect(withLanding(s, "t", { from: 20, to: 51 }, page(0, 31), 30)).toBeNull();
+    expect(withLanding(s, "t", { from: 20, to: 51 }, page(20, 5), 30)).toBeNull();
+    expect(withLanding(s, "u", { from: 20, to: 51 }, page(20, 31), 30)).toBeNull();
+    expect(withLanding(s, "t", { from: 20, to: 51 }, null, 30)).toBeNull();
+    // The next page down joins them; once it reaches the live ones it is one run.
+    const more = withLaterPage(landed, 51, page(51, 49));
+    expect(more.heldTo).toBe(100);
+    expect(more.later).toBe(false);
+    expect(more.rows.map((r) => r.seq)).toEqual(Array.from({ length: 80 }, (_, i) => 20 + i));
+    // A failed page offers Try again; a page for a place no longer held is dropped.
+    expect(withLaterPage(landed, 51, null).laterFailed).toBe(true);
+    expect(withLaterPage(landed, 60, page(60, 10)).rows).toEqual(landed.rows);
+    // A grown count keeps the gap for the reader to reach; a smaller one starts over.
+    expect(withTotal(landed, "t", 103).later).toBe(true);
+    expect(gapToFill(withTotal(landed, "t", 103))).toBeNull();
+    expect(withTotal(landed, "t", 40)).toEqual(olderStart("t", 40));
   });
 });

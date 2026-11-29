@@ -41,7 +41,8 @@ import { EVERYTHING_TAB_EVENT, SURFACES } from "@/lib/surfaces";
 import { announceChatViewLink } from "@/lib/chatSurface";
 import { announceHelpLink } from "@/lib/helpLinks";
 import { announceSettingsLink } from "@/lib/settingsOpen";
-import { announceChatThreadLink } from "@/lib/chatThreadLink";
+import { announceChatThreadLink, chatThreadHref } from "@/lib/chatThreadLink";
+import { landAt } from "@/lib/olderMessages";
 import { scorePalette, type PaletteItem } from "@/lib/palette";
 import { get } from "@/lib/api";
 import { normalizeIso } from "@/lib/format";
@@ -542,6 +543,8 @@ interface HistoryHit {
   project_id?: string;
   score?: number;
   seq?: number;
+  /** 48-c: where the message sits in its chat (0 = the first message). */
+  position?: number;
 }
 interface HistoryResponse {
   hits?: HistoryHit[];
@@ -574,11 +577,19 @@ const HISTORY_KINDS: Record<string, { badge: string; icon: LucideIcon }> = {
  *  opens a different conversation than the one you clicked, and says nothing
  *  about it. app/agents/page.tsx now honours the param, so every kind here
  *  opens the conversation the row is actually about. */
-function historyHref(kind: string, ref: string): string {
+/** 48-c: a conversation's link without the message it opens at. */
+function withoutAt(href: string | undefined): string {
+  return (href || "").replace(/&at=\d+$/, "");
+}
+
+function historyHref(kind: string, ref: string, position?: number | null): string {
   const id = encodeURIComponent(ref);
   if (kind === "session") return `/sessions/${id}`;
-  if (kind === "round") return `/agents?thread=${id}`;
-  return `/chat?thread=${id}`;
+  // 48-c: a conversation opens AT the message the search found (`at`, its
+  // place in the conversation), however far back it sits.
+  const at = landAt(position);
+  if (kind === "round") return `/agents?thread=${id}${at === null ? "" : `&at=${at}`}`;
+  return chatThreadHref(ref, at);
 }
 
 /**
@@ -697,11 +708,13 @@ function historyRows(hits: HistoryHit[] | undefined): PaletteRow[] {
     const meta = HISTORY_KINDS[kind];
     const ref = String(hit?.ref || hit?.thread_id || "").trim();
     if (!meta || !ref) continue;
-    const href = historyHref(kind, ref);
-    if (seen.has(href)) continue;
-    seen.add(href);
+    // One row per conversation: its best hit, which names the message.
+    const where = historyHref(kind, ref);
+    if (seen.has(where)) continue;
+    seen.add(where);
+    const href = historyHref(kind, ref, hit?.position);
     rows.push({
-      id: `history:${href}`,
+      id: `history:${where}`,
       kind: "history",
       label: String(hit?.title || "").trim() || "(untitled)",
       href,
@@ -1217,7 +1230,9 @@ export function CommandPalette() {
       }
     }
     const above = seen;
-    const lane = historyItems.filter((r) => !above.has(r.href));
+    // 48-c: a conversation row names its message (`&at=`); it is the same
+    // conversation as a title match all the same.
+    const lane = historyItems.filter((r) => !above.has(r.href) && !above.has(withoutAt(r.href)));
     // Files & memory sit below the conversations: a thing you can open beats a
     // phrase in a months-old message only when you named it outright, which the
     // title matches above already cover.
@@ -1265,7 +1280,8 @@ export function CommandPalette() {
     // toward "most used" too — counting only the rail would rank the grid by
     // half the story (v1.151.0).
     if (row.href) {
-      recordOpen(row.href);
+      // 48-c: counted per conversation, not per message a search landed on.
+      recordOpen(withoutAt(row.href));
       router.push(row.href);
       // Redesign S8: a hash-only move on /everything changes no route, so
       // the page is told which tab to show too.
