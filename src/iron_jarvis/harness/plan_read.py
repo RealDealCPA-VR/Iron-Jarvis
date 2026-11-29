@@ -402,40 +402,14 @@ class PlanRead:
         return {"model": model, "label": f"{name}, {model}" if model and model != name else name}
 
     async def _ask(self, picked: dict, message: str, local_only: bool) -> tuple[str, str]:
-        """ONE call of the reviewer's own model: ``(text, "")`` or ``("",
-        why)`` in plain words and by name. Its provider, model and account
-        are held and pinned for the call; Local only stays as the session has
-        it; no tools. Billed to the coding session."""
-        from ..iron_proxy.pin import reset_pin, set_pin
-        from ..providers import egress as _egress
-        from ..providers.adapters.base import LLMMessage
-        from ..providers.hold import reset_hold, set_hold
-        platform = self.check.platform
-        provider, model = picked["provider"], picked["model"]
-        pin_token = set_pin(picked.get("pin"))
-        hold_token = set_hold(provider, model)
-        try:
-            with _egress.local_only_scope(local_only):
-                async with asyncio.timeout(ANSWER_TIMEOUT_S):
-                    route = await platform.router.complete(
-                        provider=provider, model=model or None, system=PLAN_READ_RULES,
-                        messages=[LLMMessage(role="user", content=message)], tools=[],
-                        session_id=None, pin=True,
-                    )
-        except TimeoutError:
-            return "", f"the reviewer ({picked['name']}) did not answer in time"
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the reviewer's failure, in words, by name
-            return "", _failure_words(exc, provider, picked["name"])
-        finally:
-            reset_hold(hold_token)
-            reset_pin(pin_token)
-        self._receipt = (
-            str(getattr(route, "provider", "") or provider), str(getattr(route, "model", "") or model),
-            dict(getattr(getattr(route, "response", None), "usage", None) or {}),
+        """The plan read's one call (:func:`ask_reviewer`); its receipt is
+        kept for :meth:`bill`."""
+        text, error, receipt = await ask_reviewer(
+            self.check.platform, picked, system=PLAN_READ_RULES, message=message, local_only=local_only,
         )
-        return str(getattr(getattr(route, "response", None), "text", "") or "").strip(), ""
+        if receipt is not None:
+            self._receipt = receipt
+        return text, error
 
     def bill(self, tally: Any) -> tuple[int, int, int]:
         """Add the read's one call to the turn's tally ONCE (priced as the
@@ -475,6 +449,46 @@ class PlanRead:
         return dict(self.result) if self.result else None
 
 
+async def ask_reviewer(platform: Any, picked: dict, *, system: str, message: str, local_only: bool,
+                       timeout_s: float = ANSWER_TIMEOUT_S) -> "tuple[str, str, tuple[str, str, dict] | None]":
+    """ONE fresh, no-tools call of a reviewer's own model: ``(text, "",
+    receipt)``, or ``("", why, None)`` in plain words and by name. Its
+    provider, model and account are held and pinned for the call; Local only
+    stays as the session has it. ``receipt``: ``(provider, model, usage)`` for
+    the reply's own tally. Shared by the read of the plan and the read of the
+    finished change (``harness/change_read``). A cancel passes through."""
+    from ..iron_proxy.pin import reset_pin, set_pin
+    from ..providers import egress as _egress
+    from ..providers.adapters.base import LLMMessage
+    from ..providers.hold import reset_hold, set_hold
+
+    provider, model = picked["provider"], picked["model"]
+    pin_token = set_pin(picked.get("pin"))
+    hold_token = set_hold(provider, model)
+    try:
+        with _egress.local_only_scope(local_only):
+            async with asyncio.timeout(timeout_s):
+                route = await platform.router.complete(
+                    provider=provider, model=model or None, system=system,
+                    messages=[LLMMessage(role="user", content=message)], tools=[],
+                    session_id=None, pin=True,
+                )
+    except TimeoutError:
+        return "", f"the reviewer ({picked['name']}) did not answer in time", None
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the reviewer's failure, in words, by name
+        return "", _failure_words(exc, provider, picked["name"]), None
+    finally:
+        reset_hold(hold_token)
+        reset_pin(pin_token)
+    receipt = (
+        str(getattr(route, "provider", "") or provider), str(getattr(route, "model", "") or model),
+        dict(getattr(getattr(route, "response", None), "usage", None) or {}),
+    )
+    return str(getattr(getattr(route, "response", None), "text", "") or "").strip(), "", receipt
+
+
 def _failure_words(exc: BaseException, provider: str, name: str) -> str:
     said = ""
     try:
@@ -492,6 +506,7 @@ __all__ = [
     "NOTE_HEADER",
     "PLAN_READ_RULES",
     "PlanRead",
+    "ask_reviewer",
     "note_lines",
     "read_message",
     "says_keep",

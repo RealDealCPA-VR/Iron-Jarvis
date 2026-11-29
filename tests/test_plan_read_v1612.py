@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from iron_jarvis.harness import finish as F
+from iron_jarvis.harness import change_read as CR
 from iron_jarvis.harness import plan_read as PR
 from iron_jarvis.platform import build_platform
 from iron_jarvis.providers.adapters.base import LLMAdapter, LLMResponse, ToolCall
@@ -52,12 +53,15 @@ class Scripted(LLMAdapter):
         w = self.world
         main = "# IJ harness" in (system or "")
         plan = (system or "") == PR.PLAN_READ_RULES
-        rec = {"provider": self.provider, "model": self.model, "main": main, "plan": plan,
+        change = (system or "") == CR.CHANGE_READ_RULES  # v1.618.0: the one-call review
+        rec = {"provider": self.provider, "model": self.model, "main": main, "plan": plan, "change": change,
                "tools": [t["name"] for t in tools or []], "system": system or "",
                "messages": list(messages or []), "task": T._first_user(messages)}
         w.calls.append(rec)
         if plan:
             move: Any = w.plan.pop(0) if w.plan else PR.KEEP
+        elif change:
+            move = w.change.pop(0) if w.change else "No problems found.\nVERDICT: approved"
         elif main:
             move = w.main.pop(0) if (w.main and tools) else "Done."
         else:
@@ -84,6 +88,7 @@ def world(tmp_path, monkeypatch):
     (ws / "app.py").write_bytes(b"X = 1\n")
     w = T.wire(p, monkeypatch, ws)
     w.plan = []
+    w.change = []
     for name in T.PROVIDERS:
         p.providers.register(name, lambda model=None, n=name: Scripted(n, model, w))
     return w

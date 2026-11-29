@@ -372,6 +372,7 @@
  "tests/test_carried_defects_v1185.py": 10.83,
  "tests/test_case_rename_offload_v1192.py": 1.64,
  "tests/test_catalog_speed_v1332.py": 24.73,
+ "tests/test_change_read_v1618.py": 16.0,
  "tests/test_change_claims_review_v14360.py": 13.37,
  "tests/test_change_claims_self_review_v14380.py": 0.0,
  "tests/test_change_claims_self_v14380.py": 0.0,

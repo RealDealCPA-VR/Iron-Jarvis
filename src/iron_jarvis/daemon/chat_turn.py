@@ -15411,6 +15411,12 @@ async def run_chat_turn(
                         msgs.append(LLMMessage(role="user", content=await _finish.note(
                             finish_fence(d, _trust_state, overrides, _finish.carrier),
                         )))
+                        # v1.618.0: the one-call review made with the note is
+                        # on this reply's receipt (lock-step: the stream lane).
+                        _pr_in, _pr_out, _pr_n = _finish.plan_bill(_tally)
+                        usage_in += _pr_in
+                        usage_out += _pr_out
+                        completions += _pr_n
                         continue
                     calls = _fin_calls
                     _finish_round = True
@@ -16284,6 +16290,12 @@ async def run_chat_turn(
                 msgs.append(LLMMessage(role="user", content=await _finish.note(
                     finish_fence(d, _trust_state, overrides, _finish.carrier),
                 )))
+                # v1.618.0: the one-call review made with the note is on this
+                # reply's receipt (lock-step: the stream lane).
+                _pr_in, _pr_out, _pr_n = _finish.plan_bill(_tally)
+                usage_in += _pr_in
+                usage_out += _pr_out
+                completions += _pr_n
     except Exception as exc:  # noqa: BLE001 — honest, human error
         # The rounds that DID complete were still billed — persist their
         # usage before surfacing the failure, or a round-2 error silently

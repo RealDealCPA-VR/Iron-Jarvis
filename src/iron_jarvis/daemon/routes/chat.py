@@ -6596,6 +6596,13 @@ async def chat_stream(
                             msgs.append(LLMMessage(role="user", content=await _finish.note(
                                 _chat_turn.finish_fence(d, _trust_state, overrides, _finish.carrier),
                             )))
+                            # v1.618.0: the one-call review made with the
+                            # note is on this reply's receipt (lock-step:
+                            # chat_turn.run_chat_turn).
+                            _pr_in, _pr_out, _pr_n = _finish.plan_bill(_tally)
+                            usage_in += _pr_in
+                            usage_out += _pr_out
+                            completions += _pr_n
                             if reply_text.strip():
                                 yield _ev("token", {"text": _FINISH_SEPARATOR})
                             continue
@@ -8738,6 +8745,12 @@ async def chat_stream(
                     msgs.append(LLMMessage(role="user", content=await _finish.note(
                         _chat_turn.finish_fence(d, _trust_state, overrides, _finish.carrier),
                     )))
+                    # v1.618.0: the one-call review made with the note is on
+                    # this reply's receipt (lock-step: chat_turn).
+                    _pr_in, _pr_out, _pr_n = _finish.plan_bill(_tally)
+                    usage_in += _pr_in
+                    usage_out += _pr_out
+                    completions += _pr_n
                     if reply_text.strip():
                         yield _ev("token", {"text": _FINISH_SEPARATOR})
         except Exception as exc:  # noqa: BLE001 — honest error, never fabricate

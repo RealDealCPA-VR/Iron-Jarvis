@@ -3018,6 +3018,14 @@ class FinishCheck:
         from .plan_read import PlanRead
 
         self.plan_read = PlanRead(self)
+        #: v1.618.0: the review of the finished change as ONE fresh call
+        #: (``harness/change_read``), when a model on this network did the
+        #: work and the reviewer is not on it. The session's own model is
+        #: noted by :meth:`plan_note` as its rounds run.
+        from .change_read import ChangeRead
+
+        self.change_read = ChangeRead(self)
+        self._lane_model: tuple[str, str] = ("", "")
 
     # -- what the lane tells it -------------------------------------------- #
 
@@ -3538,7 +3546,10 @@ class FinishCheck:
         # once per reply, over every file it changed — after the tests, before
         # the review (a round runs its calls in order).
         calls = [*calls, *(await self._checker_calls(low_trust=low_trust))]
-        review = self._review_call()
+        # v1.618.0 (``harness/change_read``): the review is ONE fresh call
+        # made as the note is written (after the tests settled), not a helper
+        # of this round, when that read applies to this reply.
+        review = None if await self.change_read.takes_the_review() else self._review_call()
         if review is not None:
             # AFTER the test calls: a round runs them in order, so the tests
             # are done (and a failing one said) before the reviewer starts.
@@ -3841,13 +3852,18 @@ class FinishCheck:
         session's own, as the round ran. MIRROR NOTE (lock-step): BOTH lanes
         call it after a round's tool results and append what it returns as a
         user message. Never raises (a cancel passes through)."""
+        # v1.618.0: the session's own model, as its rounds run (the read of
+        # the finished change decides by it: ``harness/change_read``).
+        self._lane_model = (str(provider or ""), str(model or ""))
         return await self.plan_read.note(provider=provider, model=model, low_trust=low_trust, phase=phase)
 
     def plan_bill(self, tally: Any) -> tuple[int, int, int]:
         """v1.612.0: the plan read's one call on the turn's tally, once:
         ``(input tokens, output tokens, completions)`` for the lane to add.
         MIRROR NOTE (lock-step): both lanes, right after :meth:`plan_note`."""
-        return self.plan_read.bill(tally)
+        a = self.plan_read.bill(tally)
+        b = self.change_read.bill(tally)  # v1.618.0: the read of the finished change
+        return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 
     def plan_was_read(self) -> bool:
         """v1.612.0: did the reviewer's plan read leave a line to show?"""
@@ -4510,7 +4526,7 @@ class FinishCheck:
         except Exception:  # noqa: BLE001
             return model or provider
 
-    async def _take_review(self, result: Any, content: str, *, refused: bool) -> None:
+    async def _take_review(self, result: Any, content: str, *, refused: bool, fresh: bool = False) -> None:
         """The review call settled. ``done`` only for a run that FINISHED; its
         verdict is read from the report's LAST line (``team_record.
         verdict_of``) and never from a report the runtime wrote for a reviewer
@@ -4582,7 +4598,11 @@ class FinishCheck:
             from ..agents import model_team as MT
             from ..agents import team_record as TR
 
-            low = (not child) or bool(await asyncio.to_thread(MT._low_trust, self.engine, child))
+            # v1.618.0: a FRESH read (``harness/change_read``) has no run of
+            # its own: it held no tool and read only the brief this check
+            # scanned, and it never runs for a low-trust reply.
+            low = False if fresh else (
+                (not child) or bool(await asyncio.to_thread(MT._low_trust, self.engine, child)))
             silent = MT._runtime_wrote(report)
             # The scan the note withholds a report by (``_review_text``):
             # a flagged report's verdict never counts, note written or not.
@@ -4668,6 +4688,9 @@ class FinishCheck:
         if self._second_note_due:
             return await self._second_note(fence)
         self._settle_tests()
+        # v1.618.0: the one-call review of the finished change, with the
+        # tests' verdict in hand (``harness/change_read``; "" nearly always).
+        await self.change_read.read()
         self._note_sent = True
         # v1.493.0 (the check-again loop): what is known as the note goes out.
         self._latest = self.tests if self.tests in (TESTS_PASSED, TESTS_FAILED) else ""
@@ -5249,6 +5272,11 @@ def saved_review(raw: Any) -> "dict[str, Any] | None":
     why = raw.get("why")
     if state != REVIEW_DONE and isinstance(why, str) and why.strip():
         out["why"] = _clip(why, MAX_REVIEW_WHY_CHARS)
+    for key in ("calls", "tokens_in", "tokens_out"):
+        # v1.618.0: a review made as ONE fresh call (``harness/change_read``).
+        v = raw.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            out[key] = v
     rounds = raw.get("rounds")
     if isinstance(rounds, int) and not isinstance(rounds, bool) and 1 <= rounds <= MAX_REVIEW_ROUNDS:
         # v1.403.0: how many reviews a team turn's reply handed out (1 or 2).

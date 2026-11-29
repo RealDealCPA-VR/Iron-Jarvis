@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.617.0 (2026-11-19).*
+holds itself to. Current as of v1.618.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,46 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## A cloud reviewer checks a local model's work in one short call (v1.618.0)
+
+When a model on your own PC or network does a coding job and your reviewer is
+a model in the cloud, the review of the finished change is now one short call
+instead of a long run with tools. You get the same review section under the
+reply, with the reviewer's verdict and its numbered findings, for a small
+part of the usage.
+
+**Why.** A reviewer that works through the folder with tools sends its
+instructions and tool list again on every step. That is fine between two
+models you run locally. With a cloud reviewer it used more of that account
+than letting the cloud model do the whole job. One read of the change was
+measured at about a tenth of that.
+
+**What the reviewer is sent.** Your request, the written description your
+request points to (when there is one), whether the tests passed, and the
+change itself. It has no tools: it cannot open other files, change anything
+or run anything.
+
+**When it happens.** Only for this pairing: the session's own model stays on
+your network, and the reviewer the team picks does not. Everything else is
+as it was:
+
+- a cloud model reviewed by a cloud model keeps the full review with tools;
+- a reviewer that runs on your network keeps the full review with tools;
+- a coding session's team (lead, workers, reviewer) is unchanged.
+
+Whether a review happens at all is also unchanged: **Hand work to my team
+first** is on, a member holds the **Reviewing a change** role, the reply is
+not in low trust, and the folder did not turn reviews off.
+
+**What you see.** The same line as before under the reply (*reviewed by
+Sonnet: changes needed*). If the reviewer cannot answer, the line says the
+review failed, by name, and the reply ends without it. Nothing else answers
+in its place.
+
+**What it does not do.** The reviewer sees only the change, so it cannot
+notice a problem in a file the change did not touch unless your request or
+the description points to it. Not yet measured on real models.
 
 ## A search result opens the chat at the message it found (v1.616.0)
 
