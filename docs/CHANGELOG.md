@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.616.0
+
+**A search result opens the chat at the message it found.** When a search finds words said far back in a long chat, opening the result now takes you to that message, with the messages around it, instead of to the bottom of the chat.
+
 ## v1.615.0
 
 **Send a problem to the Iron Jarvis team.** When something keeps going wrong inside Iron Jarvis, **Improvements** now offers a card: *Something is broken inside “read document”*, with how often it happened.
@@ -77,7 +81,3 @@
 ## v1.598.0
 
 **Merge all that passed, in the morning.** The night shift leaves each task's work on its own branch.
-
-## v1.597.0
-
-**A second model can double-check finished work.** If you have more than one model account on the Several accounts card (Settings › Connections), Iron Jarvis asks you once, under a reply that made or changed a file:

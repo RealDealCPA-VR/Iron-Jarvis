@@ -82,7 +82,7 @@ How to use this file: read the contents list, then read only the entries your ch
 - L3011: **A coding reply's finish-check write is never cancelled at the reply's wait: the reply stops waiting after `checks/turn.RECORD_WAIT_S`, and the write finishes on its own** (v1.597.1)
 - L3012: **A chat reply's checks are never cancelled at the reply's cap either: the reply goes out with no line, and the rows are still written; past the cap the work only WRITES** (v1.608.1)
 - L3013: **Both chat lanes build a reply's prompt with ONE builder, `daemon/chat_prompt.ChatPrompt`, part by part in the order `chat_prompt.PARTS` names, and a test drives both real lanes and compares what the model is sent; a model release 9 MEASURED as holding little gets three optional parts worded shorter, and every other model gets today's bytes** (v1.602.0)
-- L3023: **A search result opens the chat AT the message it found: `at=<position>` on the link, ONE read of the rows around it, and a position the chat no longer holds says so** (v1.614.0)
+- L3023: **A search result opens the chat AT the message it found: `at=<position>` on the link, ONE read of the rows around it, and a position the chat no longer holds says so** (v1.616.0)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
