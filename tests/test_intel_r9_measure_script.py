@@ -7,8 +7,12 @@ arithmetic are checked offline.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
+
+from tests import test_intel_06_agent_run_used as R6
+from tests.test_intel_06_agent_run_used import clock  # noqa: F401 - a fixture (the injected clock)
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "measure_guided_rounds.py"
 
@@ -59,6 +63,49 @@ def test_calls_are_counted_per_finished_task_only():
         {"id": "c", "finished": False, "model_calls": 30},
     ]
     s = M.summarize(rows)
-    assert s == {"tasks": 3, "finished": 2, "calls_per_finished_task": 3.0, "unfinished": ["c"]}
+    assert s == {"tasks": 3, "finished": 2, "calls_per_finished_task": 3.0, "calls_not_recorded": [],
+                 "unfinished": ["c"]}
     text = M.compare({"rows": rows}, {"rows": rows[:2]})
     assert "2/3 finished, 3.0" in text and "2/2 finished, 3.0" in text
+
+
+async def test_the_count_is_read_from_a_real_session_s_own_record(platform, orchestrator, clock):
+    """The first real run (2026-11-29) printed "0.0 model calls": the script
+    read ``transcript`` as a list of messages; it is ``{runs, tools, ...}``.
+    Pinned against the REAL body: what ``GET /sessions/{id}`` returns for a
+    session that made two model calls."""
+    row, _steps, inner, session = await R6._run(
+        platform, orchestrator, clock, [R6._write(R6.PLAIN), "Wrote hello.txt."], usage=R6.PLAIN)
+    body = json.loads(json.dumps({"session": {}, "transcript": orchestrator.transcript(session.id)}, default=str))
+    assert isinstance(body["transcript"], dict) and len(body["transcript"]["runs"]) == 1
+    assert M.calls_of(body) == len(inner.calls) == row.model_calls == 2
+
+
+def test_a_session_with_no_count_has_no_count_never_zero():
+    run = {"id": "r1", "model_calls": 3}
+    assert M.calls_of({"session": {}, "transcript": {"runs": [run, {"id": "r2", "model_calls": 4}]}}) == 7
+    for body in (
+        None, {}, {"transcript": None}, {"transcript": []}, {"transcript": {"runs": []}},
+        {"transcript": [{"role": "assistant"}]},
+        {"transcript": {"runs": [run, {"id": "r2", "model_calls": None}]}},
+        {"transcript": {"runs": [run, {"id": "r2"}]}},
+        {"transcript": {"runs": [{"model_calls": True}]}},
+        {"transcript": {"runs": [{"model_calls": -1}]}},
+        {"transcript": {"runs": ["r1"]}},
+    ):
+        assert M.calls_of(body) is None, body
+
+
+def test_a_finished_task_with_no_count_is_left_out_of_the_average_and_said():
+    rows = [
+        {"id": "a", "finished": True, "model_calls": 4},
+        {"id": "b", "finished": True, "model_calls": None},
+        {"id": "c", "finished": True, "model_calls": 0},
+    ]
+    s = M.summarize(rows)
+    assert s["calls_per_finished_task"] == 2.0 and s["calls_not_recorded"] == ["b"]
+    assert "(1 finished with no count, left out)" in M.compare({"rows": rows}, {"rows": rows})
+    none = [{"id": "a", "finished": True, "model_calls": None}]
+    assert M.summarize(none)["calls_per_finished_task"] is None
+    said = M.compare({"rows": none}, {"rows": none})
+    assert "model calls not recorded" in said and "0.0" not in said and "None" not in said

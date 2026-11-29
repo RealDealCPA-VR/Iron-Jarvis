@@ -1,6 +1,6 @@
 """The intelligence plan, release 9: does guiding a small model make it finish
-file tasks in fewer model calls? (NOT RUN BY ANYONE YET: it needs the owner's
-yes, because it uses their own model server for an hour or so.)
+file tasks in fewer model calls? (It uses the owner's own model server for an
+hour or so, so it needs their yes. First run: 2026-11-29.)
 
 The question the plan asks: on a FRESH set of about 40 file tasks, for a small
 model of the user's own, the model calls per FINISHED task with release 9
@@ -22,10 +22,14 @@ the owner's); the set is drawn fresh from a seed and must never be tuned to
 without ``--owner-said-yes``.
 
 What is counted, from the app's own records (``GET /sessions/{id}`` returns
-``{session, transcript}``): a task is FINISHED when its own checker passes on
-the folder afterwards (never the model's words); model calls are the
-assistant turns in the transcript. Only finished tasks count toward "calls per
-finished task"; unfinished ones are reported beside it.
+``{session, transcript}``, and ``transcript`` is ``{runs, tools, ...}``): a
+task is FINISHED when its own checker passes on the folder afterwards (never
+the model's words); model calls are the session's runs' own ``model_calls``
+(what each run recorded it used, since the plan's release 6), summed. A
+session with no run, or with a run that did not record the count, has NO
+count: it is listed under ``calls_not_recorded`` and left out of the average,
+never read as 0. Only finished tasks count toward "calls per finished task";
+unfinished ones are reported beside it.
 """
 
 from __future__ import annotations
@@ -138,13 +142,37 @@ def solve(task: Task, folder: Path) -> None:
         path.write_text("\n".join(e["lines"]) + "\n", encoding="utf-8")
 
 
+def calls_of(got: Any) -> int | None:
+    """The model calls one session made, from ``GET /sessions/{id}``'s body:
+    its runs' own ``model_calls``, summed. None when the body holds no run, or
+    a run that did not record the count (never a made-up 0)."""
+    transcript = got.get("transcript") if isinstance(got, dict) else None
+    runs = transcript.get("runs") if isinstance(transcript, dict) else None
+    if not isinstance(runs, list) or not runs:
+        return None
+    total = 0
+    for one in runs:
+        n = one.get("model_calls") if isinstance(one, dict) else None
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            return None
+        total += n
+    return total
+
+
+def _counted(row: dict) -> bool:
+    n = row.get("model_calls")
+    return isinstance(n, int) and not isinstance(n, bool)
+
+
 def summarize(rows: list[dict]) -> dict[str, Any]:
     finished = [r for r in rows if r.get("finished")]
-    calls = sum(int(r.get("model_calls") or 0) for r in finished)
+    counted = [r for r in finished if _counted(r)]
+    calls = sum(r["model_calls"] for r in counted)
     return {
         "tasks": len(rows),
         "finished": len(finished),
-        "calls_per_finished_task": round(calls / len(finished), 2) if finished else None,
+        "calls_per_finished_task": round(calls / len(counted), 2) if counted else None,
+        "calls_not_recorded": [r["id"] for r in finished if not _counted(r)],
         "unfinished": [r["id"] for r in rows if not r.get("finished")],
     }
 
@@ -195,11 +223,9 @@ def run(args: argparse.Namespace) -> int:
         })
         sid = str((sess or {}).get("id") or "")
         got = _http("GET", f"{args.daemon}/sessions/{sid}", token) if sid else {}
-        transcript = (got or {}).get("transcript") or []
-        calls = sum(1 for m in transcript if isinstance(m, dict) and m.get("role") == "assistant")
         rows.append({
             "id": task.id, "kind": task.kind, "session": sid, "finished": check(task, folder),
-            "model_calls": calls, "seconds": round(time.monotonic() - started, 1),
+            "model_calls": calls_of(got), "seconds": round(time.monotonic() - started, 1),
         })
         print(json.dumps(rows[-1]))
     Path(args.out).write_text(json.dumps({"rows": rows, "summary": summarize(rows)}, indent=1), encoding="utf-8")
@@ -208,11 +234,14 @@ def run(args: argparse.Namespace) -> int:
 
 
 def compare(a: dict, b: dict) -> str:
-    sa, sb = summarize(a["rows"]), summarize(b["rows"])
-    return (
-        f"before: {sa['finished']}/{sa['tasks']} finished, {sa['calls_per_finished_task']} model calls per finished task\n"
-        f"after:  {sb['finished']}/{sb['tasks']} finished, {sb['calls_per_finished_task']} model calls per finished task"
-    )
+    def line(name: str, s: dict) -> str:
+        calls = s["calls_per_finished_task"]
+        said = "model calls not recorded" if calls is None else f"{calls} model calls per finished task"
+        missing = len(s.get("calls_not_recorded") or [])
+        left_out = f" ({missing} finished with no count, left out)" if missing and calls is not None else ""
+        return f"{name} {s['finished']}/{s['tasks']} finished, {said}{left_out}"
+
+    return line("before:", summarize(a["rows"])) + "\n" + line("after: ", summarize(b["rows"]))
 
 
 def main(argv: list[str] | None = None) -> int:
