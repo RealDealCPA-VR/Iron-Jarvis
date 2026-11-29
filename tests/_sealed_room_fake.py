@@ -253,6 +253,13 @@ def install(tmp_path: Path, monkeypatch, *, images: tuple[str, ...] = ("alpine:3
         script.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    # The fake is THIS test's only engine: a real ``podman`` further on PATH
+    # (GitHub's Linux runner has one) is never asked, so its answer never
+    # replaces the fake's (v1.611.0's Linux release: "Podman is installed but
+    # is not running" where the fake said Windows containers).
+    from iron_jarvis.sandbox import room as R
+
+    monkeypatch.setattr(R, "ENGINES", ("docker",))
     _isolate(monkeypatch)
     eng = FakeEngine(state)
     for image in images:
