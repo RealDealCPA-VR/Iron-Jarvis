@@ -518,12 +518,12 @@ def rooms_dir(home: Any) -> Path:
     return Path(str(home)) / "rooms"
 
 
-def _run_git(args: list[str], cwd: Path, timeout: float = CLONE_TIMEOUT_S) -> Any:
+def _run_git(args: list[str], cwd: Path, timeout: float = CLONE_TIMEOUT_S, input: "bytes | None" = None) -> Any:
     from ..git.integration import run_git
     from ..harness.branches import git_env
 
     return run_git([*host_git_args(), "-c", "core.quotepath=off", *args], cwd,
-                   timeout=timeout, env=git_env(), identity=False, encoding="utf-8")
+                   timeout=timeout, env=git_env(), identity=False, encoding="utf-8", input=input)
 
 
 #: Git never goes INTO a repository inside the copy (review of 29-a: a
@@ -630,28 +630,54 @@ def nested_git(worktree: Any, cap: int = NESTED_WALK_CAP) -> "list[str]":
     return sorted(out)
 
 
-def add_all_args(worktree: Any) -> "list[str]":
+def _ignored(wt: Path, paths: "list[str]") -> "set[str]":
+    """Which of ``paths`` git ignores (``check-ignore``: reads the copy's
+    ignore files, goes into no repository). Empty when git cannot say."""
+    got = _run_git(["check-ignore", "-z", "--stdin"], wt, 60.0,
+                   input="".join(f"{p}\0" for p in paths).encode("utf-8"))
+    if got.code != 0:  # 1: none ignored; 128: git could not say
+        return set()
+    return {p for p in str(got.out or "").split("\0") if p}
+
+
+def add_all_plan(worktree: Any) -> "tuple[list[str], list[str]]":
     """``git add`` of everything in a sealed copy EXCEPT a repository inside
-    it: ``add`` goes into one whatever the config says (measured: a
-    ``filter.<x>.clean`` in the inner repository's config ran), so every
-    submodule entry of the copy's index and every folder holding a ``.git``
-    (:func:`nested_git`) is left out by name. The index lives in the copy's
-    records, where the room cannot write; a repository the room makes after
-    the walk is only RECORDED by ``add`` (its HEAD is read, nothing in it
-    runs; the night's screen then leaves it out). BLOCKING."""
+    it, and the folders it leaves out for that. ``add`` goes into a
+    repository whatever the config says (measured: a ``filter.<x>.clean`` in
+    the inner repository's config ran), so every submodule entry of the
+    copy's index and every folder holding a ``.git`` (:func:`nested_git`) is
+    left out by name. The second list is the walk's folders (outermost only,
+    never one already a submodule entry, never one git ignores: ``add`` would
+    not take it, and naming an ignored path makes ``add`` fail): the night's
+    commit says each one as left out (29-a review), never drops it silently.
+    The index lives in the copy's records, where the room cannot write; a
+    repository the room makes after the walk is only RECORDED by ``add`` (its
+    HEAD is read, nothing in it runs; the night's screen then leaves it out).
+    BLOCKING."""
     wt = Path(str(worktree))
-    skip: set[str] = set()
+    entries: set[str] = set()
     got = _run_git(["ls-files", "-s", "-z"], wt, 120.0)
     if got.ok:
         for item in str(got.out or "").split("\0"):
             meta, _tab, rel = item.partition("\t")
             if rel and meta.startswith("160000 "):
-                skip.add(rel)
-    for rel in nested_git(wt):
-        parent = rel.rsplit("/", 1)[0]
-        if parent:
-            skip.add(parent)
-    return ["add", "-A", "--", ".", *[f":(exclude,literal){p}" for p in sorted(skip)]]
+                entries.add(rel)
+    repos: list[str] = []
+    # sorted: a folder comes before every folder inside it
+    for folder in sorted({rel.rsplit("/", 1)[0] for rel in nested_git(wt) if "/" in rel}):
+        if any(folder == p or folder.startswith(p + "/") for p in (*entries, *repos)):
+            continue
+        repos.append(folder)
+    if repos:
+        ignored = _ignored(wt, repos)
+        repos = [r for r in repos if r not in ignored]
+    skip = sorted({*entries, *repos})
+    return ["add", "-A", "--", ".", *[f":(exclude,literal){p}" for p in skip]], repos
+
+
+def add_all_args(worktree: Any) -> "list[str]":
+    """The ``git add`` arguments of :func:`add_all_plan`. BLOCKING."""
+    return add_all_plan(worktree)[0]
 
 
 #: Said when a sealed folder's link to its history is not git's own.
@@ -1194,7 +1220,7 @@ def reset_for_tests() -> None:
 
 __all__ = [
     "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
-    "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "check_dep_paths", "check_image",
+    "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "add_all_plan", "check_dep_paths", "check_image",
     "check_workspace", "clean_spec",
     "end_room", "git_link_problem", "guard_host_git", "home_tag", "host_git_args", "image_present",
     "image_source", "mark_sealed", "nested_git", "prepare_argv", "prepare_name", "pull", "sealed_copy",

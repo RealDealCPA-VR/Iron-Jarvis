@@ -1345,22 +1345,24 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
     # (``sandbox/room.host_git_args``).
     # A person's Commit press in a sealed copy gets the same guard. A
     # repository the room made inside the copy is never gone into, and never
-    # staged (``sandbox/room.add_all_args``: ``add`` goes into one whatever
-    # the config says).
+    # staged (``sandbox/room.add_all_plan``: ``add`` goes into one whatever
+    # the config says) — and each such folder is SAID as left out, never
+    # dropped from the commit silently (29-a review).
     safe: list[str] = []
     add_args = ["add", "-A"]
+    repos: list[str] = []
     from ..sandbox.room import sealed_copy
 
     if hooks_off or sealed_copy(wt):
         hooks_off = True
-        from ..sandbox.room import RoomRefused, add_all_args, guard_host_git, host_git_args
+        from ..sandbox.room import RoomRefused, add_all_plan, guard_host_git, host_git_args
 
         try:
             guard_host_git(wt)
         except RoomRefused as exc:
             raise GitRefused(f"Iron Jarvis committed nothing: {exc}.", 409) from None
         safe = host_git_args()
-        add_args = add_all_args(wt)
+        add_args, repos = add_all_plan(wt)
     _require_on_branch(facts, wt)
     added = _g([*safe, *add_args], wt)
     if not added.ok:
@@ -1377,6 +1379,11 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
                 "Iron Jarvis could not check what it was about to commit, so it committed nothing.", 409,
                 _masked(f"{type(exc).__name__}: {exc}"),
             ) from exc
+    if repos:
+        from .night_commit import REPOSITORY
+
+        named = {str(x.get("path")) for x in left_out if isinstance(x, dict)}
+        left_out += [{"path": r, "why": REPOSITORY} for r in repos if r not in named]
     if _g([*safe, "diff", "--cached", "--quiet"], wt).code == 0:
         refused = GitRefused(NOTHING_TO_COMMIT, 409)
         refused.left_out = left_out  # type: ignore[attr-defined]

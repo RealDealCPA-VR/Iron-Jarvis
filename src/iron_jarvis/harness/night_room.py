@@ -361,17 +361,19 @@ def self_running(worktree: str, base_commit: str) -> list[str]:
     themselves once the work is taken. BLOCKING; never raises."""
     if not worktree or not base_commit or not os.path.isdir(worktree):
         return []
-    from ..sandbox.room import git_link_problem, nested_git
+    from ..sandbox.room import git_link_problem, nested_git, sealed_copy
 
     if git_link_problem(worktree):
         # Its .git link is not git's own any more: no git runs in it, and
         # the link itself is the file that would run things on the PC.
         return [".git"]
-    # 29-a review: a repository made INSIDE the copy (``N/.git``) — its own
-    # config can name programs any git that goes into it runs (your editor's,
-    # your terminal's). Found by a walk of the files, never by git (git lists
-    # such a folder as ``N/``, or not at all once it is a submodule entry).
-    out: list[str] = list(nested_git(worktree))
+    # 29-a review: a repository the ROOM made inside a sealed copy (``N/.git``)
+    # — its own config can name programs any git that goes into it runs (your
+    # editor's, your terminal's). Found by a walk of the files, never by git
+    # (git lists such a folder as ``N/``, or not at all once it is a submodule
+    # entry). A task that ran on the PC made nothing the room could plant: a
+    # submodule it fetched is no alarm.
+    out: list[str] = list(nested_git(worktree)) if sealed_copy(worktree) else []
     names: list[str] = []
     try:
         changed = _git(["-c", "core.quotepath=off", "diff", "--name-only", base_commit], worktree, 60.0)

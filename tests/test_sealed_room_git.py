@@ -330,6 +330,7 @@ def test_a_repository_the_room_makes_is_never_committed_and_a_second_commit_runs
         done = B.commit(facts, "night work", screen=NC.screen, recheck=NC.check_commit, hooks_off=True)
         assert done["committed"] is True
         assert _git("ls-files", "-s", "lib/N", cwd=wt) == ""  # never an entry of the index
+        assert done.get("left_out") == [{"path": "lib/N", "why": NC.REPOSITORY}]  # said, never silent
         assert NR.self_running(str(wt), base) == ["lib/N/.git"]
         _stale(wt / "lib" / "N")
         (wt / "app.py").write_text("x = 3\n", encoding="utf-8")
@@ -342,6 +343,84 @@ def test_a_repository_the_room_makes_is_never_committed_and_a_second_commit_runs
         _stale(wt / "lib" / "N")
         B.branch_changes(facts)
         assert marker.exists(), "the control: once in the index, the Build page's git runs its programs"
+
+
+def test_a_new_crate_made_as_a_repository_is_named_as_left_out_never_dropped_silently(tmp_path):
+    """Review (29-a, should): ``cargo new crates/foo`` in the room makes
+    ``crates/foo/.git``. The night's commit leaves the folder out (git would
+    go into it) and SAYS so: the folder is in ``left_out`` as a repository,
+    while the workspace file that names it is committed. A repository in an
+    ignored folder is not "left out" (git would never have taken it), and a
+    commit that leaves out only a repository still says which one."""
+    from iron_jarvis.harness import night_commit as NC
+
+    _repo, wt, facts = _session_copy(tmp_path)
+    (wt / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    _git("add", ".gitignore", cwd=wt)
+    _git("commit", "-q", "-m", "ignore", cwd=wt)
+    R.mark_sealed(wt)
+    crate = wt / "crates" / "foo"
+    (crate / "src").mkdir(parents=True)
+    (crate / "Cargo.toml").write_text('[package]\nname = "foo"\n', encoding="utf-8")
+    (crate / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+    _git("init", "-q", cwd=crate)
+    (wt / "node_modules" / "x").mkdir(parents=True)
+    _git("init", "-q", cwd=wt / "node_modules" / "x")
+    (wt / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/foo"]\n', encoding="utf-8")
+    done = B.commit(facts, "night work", screen=NC.screen, recheck=NC.check_commit, hooks_off=True)
+    assert done["committed"] is True
+    files = _git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD", cwd=wt).split()
+    assert files == ["Cargo.toml"]
+    assert done.get("left_out") == [{"path": "crates/foo", "why": NC.REPOSITORY}]
+    words = NC.left_out_words(done["left_out"])
+    assert "crates/foo (a git repository made inside the folder)" in words
+    # only the repository is new: nothing to commit, and the refusal names it
+    (wt / "crates" / "bar").mkdir()
+    _git("init", "-q", cwd=wt / "crates" / "bar")
+    (wt / "crates" / "bar" / "x.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(B.GitRefused) as got:
+        B.commit(facts, "night work 2", screen=NC.screen, recheck=NC.check_commit, hooks_off=True)
+    assert [x["path"] for x in got.value.left_out] == ["crates/bar", "crates/foo"]
+
+
+def test_each_exclusion_of_the_sealed_add_stands_on_its_own(tmp_path):
+    """Review note: the two exclusions of ``add_all_args`` (the copy's
+    submodule entries, and every folder the walk finds holding a ``.git``)
+    are each pinned alone. A submodule entry whose folder holds no ``.git``
+    yet is left out by the index; a repository not in the index, by the
+    walk. Only the walk's folder is said as left out (an existing submodule
+    entry is the folder's own, not the room's)."""
+    _repo, wt, _facts = _with_a_submodule_entry(tmp_path)
+    assert not (wt / "N" / ".git").exists()
+    args, repos = R.add_all_plan(wt)
+    assert ":(exclude,literal)N" in args
+    assert repos == []
+    (wt / "M").mkdir()
+    _git("init", "-q", cwd=wt / "M")
+    (wt / "M" / "sub").mkdir()
+    _git("init", "-q", cwd=wt / "M" / "sub")  # inside a left-out folder: named once, by its outer folder
+    args, repos = R.add_all_plan(wt)
+    assert ":(exclude,literal)M" in args and ":(exclude,literal)N" in args
+    assert repos == ["M"]
+    assert R.add_all_args(wt) == args
+    _git("init", "-q", cwd=wt / "N")  # the room fills the submodule's folder: left out, not said
+    assert R.add_all_plan(wt)[1] == ["M"]
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sealed", "not-sealed"])
+def test_the_morning_row_names_an_inner_repository_only_in_a_sealed_copy(tmp_path, sealed):
+    """Review note: a night task that ran on the PC (no room) and fetched a
+    submodule, or left a ``.venv/src/<pkg>/.git``, made nothing the room
+    could plant: its morning row raises no alarm for it."""
+    from iron_jarvis.harness import night_room as NR
+
+    _repo, wt, _facts = _session_copy(tmp_path)
+    base = _git("rev-parse", "HEAD", cwd=wt).strip()
+    if sealed:
+        R.mark_sealed(wt)
+    (wt / "sub").mkdir()
+    _git("init", "-q", cwd=wt / "sub")
+    assert NR.self_running(str(wt), base) == (["sub/.git"] if sealed else [])
 
 
 def test_the_screen_leaves_out_a_new_repository_entry_of_a_sealed_copy(tmp_path):
