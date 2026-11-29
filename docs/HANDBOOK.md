@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.611.1 (2026-11-19).*
+holds itself to. Current as of v1.612.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,54 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## Your reviewer reads the plan before the work goes on (v1.612.0)
+
+When you have a reviewer on your model team, it now helps at the start of a
+coding job as well as at the end. As the session's model writes its plan or
+makes its first change, the reviewer reads the plan once against what you
+asked for, and tells the model what the plan misses. Then the model carries
+on.
+
+**Why.** A trial on real models showed that the jobs a local model got wrong
+were lost on one detail of a written description: a column order, a rule
+about spaces, a line dropped from a changelog. A second model reading the
+plan against the description catches that kind of slip before the code is
+written. The read is short on purpose: it is sent only your request, the
+description your request points to, and the plan, so it costs a small part of
+what a full reply costs.
+
+**When it happens.** In a coding session, when all of this is true:
+
+- **Hand work to my team first** is on (it is with the model settings; you
+  can also ask for it in chat), or the session has a team with a reviewer;
+- a member of your model team holds the **Reviewing a change** role;
+- that member runs on a different model from the one doing the work.
+
+If any of these is not true, nothing is read and nothing changes.
+
+**What you see.** One line under the reply, for example *Sonnet read the plan
+as the work started and sent 3 lines of notes*, or *had nothing to add*. If
+the reviewer could not answer, the line says so by name and the work goes on
+without that read. The reply's token count includes the read.
+
+**What keeps it in bounds.**
+
+- It happens **once a reply**, in **one call**. The reviewer has no tools: it
+  cannot change files or run anything.
+- It uses the model and account your reviewer already has. No other model
+  answers for it.
+- **Local only** is kept: a plan is never sent to a reviewer outside your
+  network while Local only is on.
+- A reply in low trust hands its plan to no one.
+- A folder that turned reviews off (`review = false` in
+  `.ironjarvis/harness/finish.toml`) gets no plan read either.
+- The reviewer's notes are advice. The model is told to check each one
+  against your request and the files before acting on it.
+
+**What it does not do yet.** It reads the plan, not the code. The check of the
+finished change at the end of the reply is unchanged. How much this lifts a
+local model's results has not been measured on real models yet.
 
 ## Night tasks in a sealed room (v1.611.0)
 

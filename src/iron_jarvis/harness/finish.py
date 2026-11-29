@@ -3013,6 +3013,11 @@ class FinishCheck:
         #: (``_off_changed``), so its record SAYS the reply was not checked.
         self.off = ""
         self._off_changed = False
+        #: v1.612.0: the reviewer's ONE read of the plan as the work starts
+        #: (``harness/plan_read``) — the twin of the team's review at the end.
+        from .plan_read import PlanRead
+
+        self.plan_read = PlanRead(self)
 
     # -- what the lane tells it -------------------------------------------- #
 
@@ -3126,6 +3131,14 @@ class FinishCheck:
             # A call the HARNESS made (a project's checker, part 3 Phase 3):
             # neither a command the model ran nor the reply's own work.
             return
+        if not self.off and not self.plan_read.done:
+            # v1.612.0: the model's plan, or its first change (the plan read).
+            from .plan_read import PLAN_TOOL
+
+            self.plan_read.saw(
+                name, getattr(call, "arguments", None),
+                changed=name != PLAN_TOOL and self._may_change_files(name, call, result),
+            )
         if self.off:
             # Second review S3 (v1.513.0): the folder turned the check off —
             # only whether this reply changed a file (or ran something that
@@ -3378,6 +3391,7 @@ class FinishCheck:
         characters) — the lead answers the findings over several rounds (it
         hands the fixes out, then writes its closing lines), and
         :meth:`record` reads the R answers from all of them."""
+        self.plan_read.heard(text)  # v1.612.0: the model's words, for the plan read
         if self._answer_windows:
             window = self._answer_windows[-1]
             said = str(text or "")
@@ -3818,7 +3832,40 @@ class FinishCheck:
             lines.append(head + (f" Its output:\n{out}" if out else ""))
         return "\n".join(lines)
 
+    async def plan_note(self, *, provider: str, model: str, low_trust: bool, phase: Any = None) -> str:
+        """v1.612.0 (``harness/plan_read``): the note the model reads before
+        its next step when the session's reviewer read its plan and had
+        something to say; "" otherwise (nothing owed yet, the read does not
+        apply, the plan was kept, the reviewer could not answer). The ONE read
+        of a reply happens inside this call. ``provider`` / ``model``: the
+        session's own, as the round ran. MIRROR NOTE (lock-step): BOTH lanes
+        call it after a round's tool results and append what it returns as a
+        user message. Never raises (a cancel passes through)."""
+        return await self.plan_read.note(provider=provider, model=model, low_trust=low_trust, phase=phase)
+
+    def plan_bill(self, tally: Any) -> tuple[int, int, int]:
+        """v1.612.0: the plan read's one call on the turn's tally, once:
+        ``(input tokens, output tokens, completions)`` for the lane to add.
+        MIRROR NOTE (lock-step): both lanes, right after :meth:`plan_note`."""
+        return self.plan_read.bill(tally)
+
+    def plan_was_read(self) -> bool:
+        """v1.612.0: did the reviewer's plan read leave a line to show?"""
+        return bool(self.plan_read.line())
+
     async def verdict_note(self) -> str:
+        """Iron Jarvis's OWN lines under a reply: who read the plan as the
+        work started (v1.612.0, ``harness/plan_read``; from the record), then
+        the verdict (:meth:`_verdict_words`). MIRROR NOTE (lock-step): both
+        lanes append it where they append their other notes. Never raises."""
+        try:
+            line = self.plan_read.line()
+        except Exception:  # noqa: BLE001 - a note never breaks a reply
+            line = ""
+        head = f"\n\n_{line}_" if line else ""
+        return head + await self._verdict_words()
+
+    async def _verdict_words(self) -> str:
         """Iron Jarvis's OWN line under a reply its check found not finished
         (v1.493.0, the owner: "dont lie about being done if you are not") —
         from the check's own record, never from the model's words: the tests'
@@ -5132,6 +5179,10 @@ class FinishCheck:
         if self._review_pending:
             # Handed out and never settled (nothing ran it): said, not guessed.
             self._settle_review(REVIEW_NOT_RUN, why="the review did not run")
+        plan = self.plan_read.record()
+        if plan is not None:
+            # v1.612.0: the reviewer's read of the plan — only when it applied.
+            out["plan_read"] = plan
         if self.review is not None:
             # v1.401.0: the team's review — only when it applied (LAST).
             out["review"] = dict(self.review)
@@ -5147,6 +5198,34 @@ RECORD_KEYS = (
 MAX_RECORD_CHECKERS = 8
 _CHECKER_NAME_CHARS = 40
 _CHECKER_WHY_CHARS = 200
+
+
+def saved_plan_read(raw: Any) -> "dict[str, Any] | None":
+    """A record's ``plan_read`` as a reply line keeps it (v1.612.0): a known
+    state, the member's and the model's words capped, how many lines of
+    notes, ``why`` for a read that did not finish; else None (dropped)."""
+    from . import plan_read as PR
+
+    if not isinstance(raw, dict):
+        return None
+    state = raw.get("state")
+    if state not in (PR.STATE_KEPT, PR.STATE_NOTES, PR.STATE_NOT_RUN, PR.STATE_FAILED):
+        return None
+    member, model, notes = raw.get("member"), raw.get("model"), raw.get("notes")
+    out: dict[str, Any] = {
+        "state": state,
+        "member": _clip(member, MAX_REVIEW_MEMBER_CHARS) if isinstance(member, str) else "",
+        "model": _clip(model, MAX_REVIEW_MODEL_CHARS) if isinstance(model, str) else "",
+        "notes": int(notes) if isinstance(notes, int) and not isinstance(notes, bool) and notes >= 0 else 0,
+    }
+    for key in ("tokens_in", "tokens_out"):
+        v = raw.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            out[key] = v
+    why = raw.get("why")
+    if state in (PR.STATE_NOT_RUN, PR.STATE_FAILED) and isinstance(why, str) and why.strip():
+        out["why"] = _clip(why, MAX_REVIEW_WHY_CHARS)
+    return out
 
 
 def saved_review(raw: Any) -> "dict[str, Any] | None":
@@ -5249,6 +5328,9 @@ def saved_record(raw: Any) -> "dict[str, Any] | None":
     checkers = saved_checkers(raw.get("checkers"))
     if checkers is not None:
         out["checkers"] = checkers  # v1.420.0 (C3.3)
+    plan = saved_plan_read(raw.get("plan_read"))
+    if plan is not None:
+        out["plan_read"] = plan  # v1.612.0
     review = saved_review(raw.get("review"))
     if review is not None:
         out["review"] = review

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.612.0
+
+**Your reviewer reads the plan before the work goes on.** When you have a reviewer on your model team, it now helps at the start of a coding job as well as at the end.
+
 ## v1.611.0
 
 **Night tasks in a sealed room.** On a PC with Docker or Podman, a night task can now run its commands in a **sealed room**: a small machine that holds only that task's own copy of the folder.
@@ -77,7 +81,3 @@
 ## v1.593.0
 
 **Your own models set themselves up.** Each model on this PC or your network now says, on **Model servers**, what it is good at, in up to three plain lines:
-
-## v1.592.1
-
-**A weekly schedule runs on the day it names.** A schedule set for a day of the week now runs on that day.

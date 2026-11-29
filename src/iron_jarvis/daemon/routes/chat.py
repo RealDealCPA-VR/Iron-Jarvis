@@ -8628,6 +8628,25 @@ async def chat_stream(
                     tool_specs=tool_specs, overrides=overrides, armed_grant=armed_grant,
                     tool_ceiling=tool_ceiling, ceiling=_arm_ceiling, harness=_harness,
                 )
+                # THE REVIEWER READS THE PLAN (v1.612.0,
+                # ``harness/plan_read``): once a reply, when the model wrote
+                # its plan or made its first change, the session's reviewer
+                # reads the plan in ONE short call and its notes reach the
+                # model before the next round. "" (nearly always): nothing is
+                # added. Never on the finish check's own round. MIRROR NOTE
+                # (lock-step): chat_turn.run_chat_turn.
+                if _finish is not None and not _finish_round:
+                    _plan_note = await _finish.plan_note(
+                        provider=route_provider or provider_choice,
+                        model=route_model or model_choice,
+                        low_trust=_chat_turn.finish_low_trust(_trust_state),
+                    )
+                    _pr_in, _pr_out, _pr_n = _finish.plan_bill(_tally)
+                    usage_in += _pr_in
+                    usage_out += _pr_out
+                    completions += _pr_n
+                    if _plan_note:
+                        msgs.append(LLMMessage(role="user", content=_plan_note))
                 # THE SCRIPT TOOL, OFFERED BY WHAT THE MODEL IS DOING
                 # (v1.473.0): after the fourth successful call of one reading
                 # tool it joins the turn for the next round. Plain chat only
@@ -9104,7 +9123,9 @@ async def chat_stream(
         # under the reply, in Iron Jarvis's words (the tests still fail, a
         # point is not done, how the check-again loop ended) — whatever the
         # model wrote. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-        if _finish is not None and _finish.ran:
+        # v1.612.0: and who read the plan as the work started, when a
+        # reviewer did (lock-step: chat_turn).
+        if _finish is not None and (_finish.ran or _finish.plan_was_read()):
             reply += await _finish.verdict_note()
         # v1.330.0: a TEXT-ONLY turn cannot hand anything off, so a reply that
         # says it did gets the plain note. MIRROR NOTE (lock-step): chat_turn.

@@ -58,6 +58,7 @@ from iron_jarvis.daemon.routes.chat import _approvals
 from iron_jarvis.daemon.schemas import ChatBody, ChatMessageBody
 from iron_jarvis.harness import finish as F
 from iron_jarvis.harness import helpers as H
+from iron_jarvis.harness.plan_read import PLAN_READ_RULES
 from iron_jarvis.personas.builtins import BUILTIN_PERSONAS
 from iron_jarvis.platform import build_platform
 from iron_jarvis.providers import router as router_mod
@@ -111,6 +112,15 @@ class Scripted(LLMAdapter):
         rec = {"provider": self.provider, "model": self.model, "main": main,
                "tools": [t["name"] for t in tools or []], "system": system or "",
                "messages": list(messages or []), "task": _first_user(messages)}
+        if (system or "") == PLAN_READ_RULES:
+            # v1.612.0: the reviewer's read of the PLAN as the work starts
+            # (``harness/plan_read``; pinned in ``test_plan_read_v1612``) is
+            # neither the session's turn nor the review's helper: it keeps the
+            # plan, and is counted apart.
+            w.plan_calls.append(rec)
+            yield {"type": "text", "text": "KEEP"}
+            yield {"type": "final", "response": LLMResponse(text="KEEP", usage={"input_tokens": 5, "output_tokens": 1})}
+            return
         w.calls.append(rec)
         if main:
             move: Any = w.main.pop(0) if (w.main and tools) else "Done."
@@ -129,7 +139,7 @@ class Scripted(LLMAdapter):
 
 
 def wire(p: Any, monkeypatch: Any, ws: Path) -> SimpleNamespace:
-    w = SimpleNamespace(p=p, calls=[], main=[], reviewer=[], ws=ws, notes=[])
+    w = SimpleNamespace(p=p, calls=[], main=[], reviewer=[], ws=ws, notes=[], plan_calls=[])
     p.config.ollama_base_url = "http://127.0.0.1:11434"
     p.providers.configure_local(ollama_base_url="http://127.0.0.1:11434", ollama_model=LOCAL[1],
                                 custom_base_url="", custom_model="")

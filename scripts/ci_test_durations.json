@@ -1359,6 +1359,7 @@
  "tests/test_plan_checklist_v1350.py": 42.13,
  "tests/test_plan_contract_v1350.py": 2.03,
  "tests/test_plan_integration_v1350.py": 7.68,
+ "tests/test_plan_read_v1612.py": 16.0,
  "tests/test_plan_runs_review_v1402.py": 6.58,
  "tests/test_plan_runs_v1402.py": 21.66,
  "tests/test_planner_delegate_v1166.py": 4.64,
