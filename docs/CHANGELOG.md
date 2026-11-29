@@ -81,7 +81,3 @@
 ## v1.597.0
 
 **A second model can double-check finished work.** If you have more than one model account on the Several accounts card (Settings › Connections), Iron Jarvis asks you once, under a reply that made or changed a file:
-
-## v1.596.0
-
-**A skill suggestion says what was checked.** When you ask for the same kind of task on three different days within five weeks, in chat or as a task you start yourself, the night review writes one skill draft from that work and it waits in Improvements.
