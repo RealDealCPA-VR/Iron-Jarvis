@@ -56,6 +56,20 @@ last reply?"):
   replies, in words, read from Iron Jarvis's OWN record in the session's log
   (``hosted/proof``), never from the coding tool's words (read only).
 
+29-a (R3.9): a folder's sealed room for night tasks from chat ("set up the
+sealed room for D:\\code\\shop", "run this folder's night tasks without the
+sealed room", "ask me again about the sealed room here"):
+
+* ``night_room_set`` — the Tonight card's own answer for a folder: ``yes``
+  keeps EXACTLY the first guess the card shows (``harness/night_room.guess``:
+  the image, the install step and its package folders; never an image or a
+  command a model wrote), and its approval card names the image, where it is
+  downloaded from and the install step with the internet on, and the risk
+  that step carries (D-29.2, D-29.3); ``no`` = its night tasks run as before
+  ("not sealed"); ``forget`` = the card asks again (its package folders are
+  removed). Undo puts back what the folder had, only while it is still what
+  this change left. ``build_folder_show`` says the folder's answer.
+
 24-a (R3.6): the board's Coding view from chat ("what is working on my code
 right now?"):
 
@@ -116,6 +130,8 @@ PHONE_TOOLS: tuple[str, ...] = ("code_start",)
 PR_TOOLS: tuple[str, ...] = ("pr_comments_list", "pr_comments_quiet")
 #: 24-a (R3.6): the board's Coding view (read only).
 BOARD_TOOLS: tuple[str, ...] = ("coding_board",)
+#: 29-a (R3.9): a folder's sealed room for night tasks (the Tonight card's answer).
+ROOM_TOOLS: tuple[str, ...] = ("night_room_set",)
 #: The ones that only READ: a question still arms them.
 READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
                      "coding_board"})
@@ -137,10 +153,11 @@ TIERS: dict[str, str] = {
     "pr_comments_list": "allow",
     "pr_comments_quiet": "ask",
     "coding_board": "allow",
+    "night_room_set": "ask",
 }
 #: The record kinds this module's Undo serves (``records.restore``).
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
-                          "pr_comments_quiet")
+                          "pr_comments_quiet", "night_room")
 
 #: A tool needs the running app (the route bodies take its deps object).
 NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
@@ -633,6 +650,54 @@ def restore_pr_quiet(platform: Any, thread_id: str, prior: Any, desc: dict[str, 
     return f"undo: new review comments on that pull request are {_quiet_words(before)} again"
 
 
+def snap_night_room(platform: Any, folder: str) -> "dict[str, Any] | None":
+    """29-a: the folder's sealed-room answer (None = not asked yet)."""
+    from ..harness import folder_defaults as FD
+
+    return FD.read_room(_engine(platform), folder)
+
+
+def room_answer_words(kept: "dict[str, Any] | None") -> str:
+    if not kept:
+        return "not answered yet (the Tonight list asks once)"
+    if kept.get("answer") != "yes":
+        return "no: its night tasks run without the sealed room"
+    step = f", install step `{kept.get('prepare')}`" if kept.get("prepare") else ""
+    return f"yes: {kept.get('image')}{step}"
+
+
+def room_card_words(folder: str, guess: dict[str, Any]) -> str:
+    """The approval card's sentence for a ``yes`` from chat: the same facts
+    the Tonight card shows (the image, where it comes from, the install step
+    with the internet on) and the risk it names."""
+    step = (f" Then it runs the install step `{guess['prepare']}` once before each night task, with the internet "
+            "on, before any model has written a line. That step runs the project's own install scripts and holds "
+            "a copy of the folder's code, so a harmful package could send that code out."
+            if guess.get("prepare") else "")
+    return (f"Set up the sealed room for night tasks in {folder}: it downloads {guess['image']} from "
+            f"{guess['source']} when it is not on this PC.{step} The night task itself has no network.")
+
+
+def restore_night_room(platform: Any, folder: str, prior: Any, desc: dict[str, Any]) -> str:
+    """``POST /undo`` for a folder's sealed-room answer changed from chat: what
+    the folder had comes back only while it is still what the change left.
+    Package folders a ``forget`` removed are filled again by the next night's
+    setup step. Blocking."""
+    from ..harness import folder_defaults as FD
+
+    prior = prior if isinstance(prior, dict) else None
+    after = desc.get("after") if isinstance(desc.get("after"), dict) else None
+    current = snap_night_room(platform, folder)
+    if current == prior:
+        return f"undo: the sealed room's answer for {folder} was already back as it was"
+    if current != after:
+        raise R.RecordError(
+            f"The sealed room's answer for {folder} was changed again after this change, so Undo leaves it."
+        )
+    FD.save_room(_engine(platform), folder, prior)
+    return f"undo: put back the sealed room's answer for {folder} ({room_answer_words(prior)})"
+
+
 SNAP = {
     "night_task": snap_night_task,
     "night_order": snap_night_order,
@@ -640,6 +705,7 @@ SNAP = {
     "build_team": snap_build_team,
     "build_checks": snap_build_checks,
     "pr_comments_quiet": snap_pr_quiet,
+    "night_room": snap_night_room,
 }
 _RESTORE = {
     "night_task": restore_night_task,
@@ -648,6 +714,7 @@ _RESTORE = {
     "build_team": restore_build_team,
     "build_checks": restore_build_checks,
     "pr_comments_quiet": restore_pr_quiet,
+    "night_room": restore_night_room,
 }
 
 
@@ -1128,7 +1195,11 @@ class BuildFolderShowTool(Tool):
             # 22-b: only once the folder answered "Work on a new branch here?"
             # (said exactly as kept; nothing is said for a folder not asked).
             lines.insert(3, f"- Build › Code sessions work: {_view_words(FD_BRANCH, defaults.get(FD_BRANCH))}")
-        return ToolResult(ok=True, output="\n".join(lines), data={"folder": folder, "defaults": defaults, "team": team})
+        # 29-a: the folder's sealed room for night tasks (the card's answer).
+        room = await asyncio.to_thread(snap_night_room, self.platform, folder)
+        lines.append(f"- Sealed room for night tasks: {room_answer_words(room)}")
+        return ToolResult(ok=True, output="\n".join(lines),
+                          data={"folder": folder, "defaults": defaults, "team": team, "room": room})
 
 
 class _FolderTool(_BuildTool):
@@ -1635,6 +1706,98 @@ class BuildChecksSetTool(_FolderTool):
         )
 
 
+class NightRoomSetTool(_FolderTool):
+    """29-a (R3.9): a folder's sealed room for night tasks — the Tonight
+    card's own answer, from chat."""
+
+    name = "night_room_set"
+    RECORD = "night_room"
+    description = (
+        "Answer, for a folder, whether its night tasks run their commands in a sealed room (a box on this PC "
+        "that holds only the task's own copy of the folder, with no network and none of the user's other files; "
+        "it needs Docker or Podman). `answer` \"yes\" = set it up: Iron Jarvis keeps its own first guess from "
+        "the folder's files (the image it downloads and the install step that fetches the project's packages "
+        "once before each task, with the internet on); the user's approval card shows both, so never name an "
+        "image or a command yourself. \"no\" = this folder's night tasks run as before, not sealed. \"forget\" "
+        "= ask again on the Tonight list. `folder` is a full location; leave it out for the folder of the "
+        "project this chat is in — if there is none, ASK which folder, never guess. Turning the sealed room "
+        "on or off for ALL night tasks is the setting night_sealed. Undo puts back what the folder had."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "folder": {"type": "string"},
+            "answer": {"type": "string", "enum": ["yes", "no", "forget"]},
+        },
+        "required": ["answer"],
+    }
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        """A ``yes`` is the consent to download the image and to run the
+        install step with the internet on (D-29.2, D-29.3): its card names
+        both and the risk, in every posture but "Don't ask"."""
+        try:
+            if str(args.get("answer") or "").strip().lower() != "yes":
+                return None
+            folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
+            if problem:
+                return None  # execute refuses in words
+            from ..harness import night_room as NR
+
+            guess = await asyncio.to_thread(NR.card, folder, "")
+        except Exception:  # noqa: BLE001 — no opinion: the ordinary card
+            return None
+        return SpendCheck(ask=True, words=room_card_words(folder, guess), dont_ask_skips=True)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..core.ids import utcnow
+        from ..harness import folder_defaults as FD
+        from ..harness import night_room as NR
+        from ..sandbox import room as RM
+
+        answer = str(args.get("answer") or "").strip().lower()
+        if answer not in ("yes", "no", "forget"):
+            return ToolResult(ok=False, error="Say yes (set the sealed room up), no (run without it) or forget "
+                                              "(ask again) for the folder.")
+        folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
+        if problem:
+            return ToolResult(ok=False, error=problem)
+        engine = _engine(self.platform)
+        before = await asyncio.to_thread(snap_night_room, self.platform, folder)
+        if answer == "forget":
+            home = getattr(getattr(self.platform, "config", None), "home", "")
+            await asyncio.to_thread(NR.forget, engine, folder, home)
+            saved = None
+            out = (f"Iron Jarvis forgot the sealed room's answer for {folder}: the Tonight list asks again when a "
+                   "night task there is queued.")
+        else:
+            value: dict[str, Any] = {"answer": answer, "at": utcnow().isoformat()}
+            guess: dict[str, Any] = {}
+            if answer == "yes":
+                guess = await asyncio.to_thread(NR.card, folder, "")
+                value.update(image=guess["image"], prepare=guess["prepare"], dep_paths=list(guess["dep_paths"]))
+            try:
+                saved = await asyncio.to_thread(FD.save_room, engine, folder, value)
+            except FD.DefaultsRefused as exc:
+                return ToolResult(ok=False, error=_refusal_words(exc))
+            if answer == "yes":
+                st = await asyncio.to_thread(RM.status)
+                now = ("" if st.ready else
+                       f" Right now there is no sealed room on this PC ({_refusal_words(st.reason or RM.NO_ENGINE)[:-1]}), "
+                       "so night tasks run as before until there is.")
+                out = (f"Night tasks in {folder} will run their commands in a sealed room: {room_card_words(folder, guess)}"
+                       f"{now}")
+            else:
+                out = f"Night tasks in {folder} will run as before, without the sealed room (their record says not sealed)."
+        _note(after=saved)
+        return ToolResult(
+            ok=True, output=out,
+            data={"record_change": self._card(
+                "Sealed room", f"Sealed room for night tasks in {folder}",
+                room_answer_words(before), room_answer_words(saved), f"night_room.{folder}")},
+        )
+
+
 class CodingReplyCheckTool(Tool):
     """22-a (R1.9): the newest check of a Build › Code session's replies, in
     words, from Iron Jarvis's own record (read only)."""
@@ -2111,7 +2274,7 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The fifteen tools, for ``records.record_tools``."""
+    """The sixteen tools, for ``records.record_tools``."""
     return [
         CodeStartTool(platform),
         NightTaskAddTool(platform),
@@ -2128,6 +2291,7 @@ def build_record_tools(platform: Any) -> list[Tool]:
         PrCommentsListTool(platform),
         PrCommentsQuietTool(platform),
         CodingBoardTool(platform),
+        NightRoomSetTool(platform),
     ]
 
 
@@ -2565,6 +2729,10 @@ def _phone_code_request(text: str) -> bool:
         return False
 
 
+#: 29-a (R3.9): words that name the sealed room (linear: one bounded group).
+_ROOM_WORDS = re.compile(r"\bsealed\s{1,3}(?:room|box)\b", re.IGNORECASE)
+
+
 def build_tools_for(text: str) -> list[str]:
     """The tools of this module a chat message asks for (called ONCE by
     ``records.record_tools_for``). A request about tonight's list arms the
@@ -2594,6 +2762,14 @@ def build_tools_for(text: str) -> list[str]:
         # 24-a (R3.6): the board's Coding view (a reader: a question arms it).
         if _BOARD_ASK.search(t) is not None:
             out.append("coding_board")
+        # 29-a (R3.9): a folder's sealed room for night tasks — an order
+        # naming the sealed room arms the answer (a question arms the
+        # folder's reader, which says the answer).
+        if _ROOM_WORDS.search(t) is not None:
+            if R.is_question(t):
+                out.append("build_folder_show")
+            else:
+                out += ["night_room_set", "build_folder_show"]
         if not (nightish or folderish or checkish or prish):
             return out
         # "Have it…" / "Have my coding sessions…" (v1.448.0) at the head of a
@@ -2641,7 +2817,8 @@ def build_tools_for(text: str) -> list[str]:
 
 
 __all__ = [
-    "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS", "READERS", "SNAP", "TIERS",
+    "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS", "READERS", "ROOM_TOOLS",
+    "SNAP", "TIERS",
     "build_record_tools",
     "build_tools_for", "resolve_folder", "restore_kind",
 ]

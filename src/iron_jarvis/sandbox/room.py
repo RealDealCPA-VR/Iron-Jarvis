@@ -19,10 +19,16 @@ ONE ROOM PER SEALED SESSION, started once (:class:`Room`), with exactly
 these mounts (:func:`room_argv`, pinned by ``tests/test_sealed_room_argv``):
 
 * the session's own copy of the folder (its worktree) at ``/workspace``,
-  read-write;
-* a throwaway copy of the history at ``/room/git`` (``git clone --bare
-  --no-local --single-branch``, used through ``GIT_DIR``; the PC never reads
-  it again and it is deleted with the room);
+  read-write - and its ``.git`` file (git's link from the copy to the
+  folder's history) bound READ-ONLY over ``/workspace/.git``, so nothing in
+  the room can point the PC's own git at a history of the room's making
+  (review: a forged link with ``core.fsmonitor`` in its config ran a command
+  on the PC at the night's ``git add``). :func:`guard_host_git` checks the
+  same link again before Iron Jarvis's own git runs in a sealed folder;
+* a copy of the history at ``/room/git`` (``git clone --bare --no-local
+  --single-branch``, used through ``GIT_DIR``; the PC never runs git on it
+  again, it is kept across a restart of the room, and a removed room's copy
+  MOVES to ``<home>/trash/<stamp>/`` like a removed copy of the folder);
 * the folder's dependency volumes, READ-ONLY, at their paths in
   ``/workspace`` (filled by the folder's setup step, ``harness/night_room``);
 * a tmpfs for ``/tmp`` and the room's home.
@@ -96,9 +102,17 @@ CLONE_TIMEOUT_S = 180.0
 #: its session long before; this only bounds a room whose daemon died).
 IDLE_LOOP = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
 
+#: The package folder where the setup step keeps a package manager the image
+#: does not hold (pnpm, yarn: ``harness/night_room.guess``); its ``bin`` is
+#: first on the PATH of every command in the room.
+TOOLS_DIR = ".ij-tools"
 #: The wrapper every command runs under: its own pid kept for a Stop, the
-#: command in a shell of its own, the pid file removed after.
-WRAPPER = 'echo $$ > "/tmp/.ij-cmd-$1"; sh -c "$2"; s=$?; rm -f "/tmp/.ij-cmd-$1"; exit $s'
+#: package folder's tools on the PATH, the command in a shell of its own, the
+#: pid file removed after.
+WRAPPER = (
+    'echo $$ > "/tmp/.ij-cmd-$1"; [ -d "/workspace/.ij-tools/bin" ] && PATH="/workspace/.ij-tools/bin:$PATH"; '
+    'export PATH; sh -c "$2"; s=$?; rm -f "/tmp/.ij-cmd-$1"; exit $s'
+)
 #: What a Stop or a time-out runs inside the room: every process under the
 #: command is frozen top-down (so none starts another), then all are killed.
 KILL_SCRIPT = (
@@ -113,8 +127,8 @@ NO_ENGINE = "This PC has no Docker or Podman, so there is no sealed room here."
 ENGINE_DOWN = "{name} is installed but is not running, so the sealed room cannot start."
 ENGINE_SLOW = "{name} did not answer within {s} seconds, so the sealed room cannot start."
 ENGINE_WINDOWS = (
-    "{name} is set to run Windows containers; the sealed room needs Linux containers "
-    "(switch {name} to Linux containers)."
+    "{name} is set up for Windows programs only, and the sealed room needs it set up for Linux "
+    "(in {name}'s own menu, choose \"Switch to Linux containers\")."
 )
 #: Said in a sealed session when its room cannot start. The command did NOT run.
 REFUSED = (
@@ -360,15 +374,18 @@ def check_workspace(workspace: Any, user_home: Any = None) -> str:
 
 
 def room_argv(
-    engine_cmd: Any, *, name: str, image: str, workspace: str, git_dir: str,
+    engine_cmd: Any, *, name: str, image: str, workspace: str, git_dir: str, git_link: str,
     deps: "list[tuple[str, str]]", label: str, user: str = "",
     memory_mb: int = MEMORY_MB, cpus: int = CPUS,
 ) -> list[str]:
     """The ONE command line that starts a room. PURE (and pinned): the
     network is none, every capability is dropped, privileges cannot grow,
     the session's copy and the history copy are the only folders of the PC
-    in it, and each dependency volume is read-only."""
+    in it, the copy's ``.git`` link is bound READ-ONLY over its own place
+    (``git_link``, required), and each dependency volume is read-only."""
     image = check_image(image)
+    if not str(git_link or "").strip():
+        raise RoomRefused(LINK_CHANGED)
     argv = [
         *_cmd_of(engine_cmd), "run", "-d", "--name", name, "--label", f"ironjarvis.room={label}",
         "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -376,6 +393,7 @@ def room_argv(
         "--user", user or _host_user(), "-w", WORKSPACE,
         "-e", f"HOME={ROOM_HOME}", "-e", f"GIT_DIR={GIT_DIR}", "-e", f"GIT_WORK_TREE={WORKSPACE}",
         "--mount", f"type=bind,src={_mount_src(workspace)},dst={WORKSPACE}",
+        "--mount", f"type=bind,src={_mount_src(git_link)},dst={WORKSPACE}/.git,readonly",
         "--mount", f"type=bind,src={_mount_src(git_dir)},dst={GIT_DIR}",
     ]
     for volume, dep in deps:
@@ -504,8 +522,92 @@ def _run_git(args: list[str], cwd: Path, timeout: float = CLONE_TIMEOUT_S) -> An
     from ..git.integration import run_git
     from ..harness.branches import git_env
 
-    return run_git(["-c", f"core.hooksPath={no_hooks_dir()}", "-c", "core.quotepath=off", *args], cwd,
+    return run_git([*host_git_args(), "-c", "core.quotepath=off", *args], cwd,
                    timeout=timeout, env=git_env(), identity=False, encoding="utf-8")
+
+
+def host_git_args() -> list[str]:
+    """What Iron Jarvis's OWN git puts first in a sealed session's folder:
+    hooks pointed at an empty folder (:func:`no_hooks_dir`) and no file
+    system monitor (``core.fsmonitor`` names a command git runs)."""
+    return ["-c", f"core.hooksPath={no_hooks_dir()}", "-c", "core.fsmonitor=false"]
+
+
+#: Said when a sealed folder's link to its history is not git's own.
+LINK_CHANGED = (
+    "the link from its copy of the folder to the folder's history (its .git file) is missing or was "
+    "changed, so Iron Jarvis ran no git in it"
+)
+
+
+def git_link_problem(worktree: Any) -> str:
+    """Empty when ``<worktree>/.git`` is git's OWN link of a linked copy: a
+    FILE saying ``gitdir: <path>``, where ``<path>`` lies outside the copy,
+    sits in a ``worktrees`` folder, and its ``gitdir`` file names this very
+    copy's ``.git`` back. Else :data:`LINK_CHANGED`. Reads two small files;
+    never raises. Nothing the room can write passes: it can write only inside
+    the copy, and a link pointing inside it, or at another copy's history,
+    fails one of the three checks."""
+    try:
+        wt = Path(str(worktree))
+        link = wt / ".git"
+        if link.is_symlink() or not link.is_file():
+            return LINK_CHANGED
+        text = link.read_text(encoding="utf-8", errors="replace").strip()
+        if not text.startswith("gitdir:") or "\n" in text:
+            return LINK_CHANGED
+        target = Path(text[len("gitdir:"):].strip())
+        if not target.is_absolute():
+            target = wt / target
+        real_target = _norm(target)
+        real_wt = _norm(wt)
+        if real_target == real_wt or real_target.startswith(real_wt.rstrip(os.sep) + os.sep):
+            return LINK_CHANGED
+        if os.path.basename(os.path.dirname(real_target)) != "worktrees":
+            return LINK_CHANGED
+        back = Path(real_target) / "gitdir"
+        if not back.is_file():
+            return LINK_CHANGED
+        named = back.read_text(encoding="utf-8", errors="replace").strip()
+        if not named or _norm(named) != _norm(link):
+            return LINK_CHANGED
+    except (OSError, ValueError):
+        return LINK_CHANGED
+    return ""
+
+
+def guard_host_git(worktree: Any) -> None:
+    """Raise :class:`RoomRefused` (in words) unless ``worktree``'s ``.git`` is
+    git's own link (:func:`git_link_problem`). Called before Iron Jarvis's own
+    git runs in a sealed session's folder."""
+    problem = git_link_problem(worktree)
+    if problem:
+        raise RoomRefused(problem)
+
+
+def _to_trash(home: Any, path: Path, prefix: str = "room-") -> str:
+    """MOVE ``path`` (a room's history copy) to ``<home>/trash/<stamp>/`` -
+    never deleted, the way a removed copy of the folder goes. Returns where it
+    went ("" when there was nothing, or it could not be moved: then it stays
+    where it was)."""
+    from datetime import datetime, timezone
+
+    if not path.exists():
+        return ""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    trash = Path(str(home)) / "trash" / stamp
+    target = trash / f"{prefix}{path.name}"
+    n = 2
+    while target.exists():
+        target = trash / f"{prefix}{path.name}-{n}"
+        n += 1
+    try:
+        trash.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(target))
+    except OSError:
+        log.warning("a sealed room's history copy could not be moved to the trash: %s", path, exc_info=True)
+        return ""
+    return str(target)
 
 
 _NO_HOOKS: dict[str, str] = {}
@@ -545,6 +647,7 @@ class Room:
         self.deps = [(str(v), check_dep_paths([p])[0]) for v, p in deps]
         self.name = room_name(self.home, self.thread_id)
         self.started = False
+        self._cloned = False
         self._lock = threading.Lock()
 
     @property
@@ -552,8 +655,13 @@ class Room:
         return rooms_dir(self.home) / self.name / "git"
 
     def _clone(self) -> None:
+        """The room's history copy, made ONCE per room: a copy already made
+        (the room restarted mid-session) is kept as it is, with every commit
+        made in the room; a leftover from before is moved to the trash."""
         target = self.git_copy
-        _rmtree(target.parent)
+        if self._cloned and target.is_dir():
+            return
+        _to_trash(self.home, target.parent)
         target.parent.mkdir(parents=True, exist_ok=True)
         args = ["clone", "--bare", "--no-local", "--quiet"]
         if self.branch:
@@ -565,6 +673,7 @@ class Room:
         # The index of the room's history copy, from the session's files (a
         # read of them; hooks off, so nothing of the folder runs).
         _run_git(["--git-dir", str(target), "--work-tree", self.worktree, "reset", "-q"], target.parent, 120.0)
+        self._cloned = True
 
     def start(self) -> None:
         """Start the room (once). Raises :class:`RoomRefused` in words."""
@@ -577,6 +686,7 @@ class Room:
                 raise RoomRefused("its copy of the folder is gone")
             if not image_present(self.image):
                 raise RoomRefused(f"its image {self.image} is not on this PC")
+            guard_host_git(self.worktree)
             self._clone()
             for _vol, dep in self.deps:
                 try:  # the mount point, made by the user (never by the engine as root)
@@ -585,11 +695,11 @@ class Room:
                     pass
             _call([*eng.cmd, "rm", "-f", self.name], REMOVE_TIMEOUT_S)
             argv = room_argv(eng.cmd, name=self.name, image=self.image, workspace=self.worktree,
-                             git_dir=str(self.git_copy), deps=self.deps, label=home_tag(self.home))
+                             git_dir=str(self.git_copy), git_link=str(Path(self.worktree) / ".git"),
+                             deps=self.deps, label=home_tag(self.home))
             r = _call(argv, START_TIMEOUT_S)
             if r.timed_out or r.returncode != 0:
                 _call([*eng.cmd, "rm", "-f", self.name], REMOVE_TIMEOUT_S)
-                _rmtree(self.git_copy.parent)
                 why = "it did not start in time" if r.timed_out else _first_line(r.stderr or r.stdout)
                 raise RoomRefused(f"{eng.label} could not start it: {why}")
             self.started = True
@@ -657,10 +767,13 @@ class Room:
             log.warning("a command in sealed room %s could not be stopped", self.name, exc_info=True)
 
     def remove(self) -> None:
+        """Remove the room; its history copy MOVES to the trash (never
+        deleted, like a removed copy of the folder)."""
         with self._lock:
             remove_container(self.name)
-            _rmtree(self.git_copy.parent)
+            _to_trash(self.home, self.git_copy.parent)
             self.started = False
+            self._cloned = False
 
 
 # --------------------------------------------------------------------------- #
@@ -814,8 +927,8 @@ procs.add_end_hook(_end_hook)
 
 def sweep(home: Any) -> int:
     """At start-up: remove the rooms THIS home left behind (a crash, a power
-    cut) — named ``ij-room-<this home's tag>-…`` only — and their history
-    copies. Skipped (no engine call at all) when this home never made a room.
+    cut) — named ``ij-room-<this home's tag>-…`` only — and move their
+    history copies to the trash. Skipped (no engine call at all) when this home never made a room.
     BLOCKING; never raises. Returns how many rooms were removed."""
     base = rooms_dir(home)
     if not base.exists():
@@ -835,7 +948,7 @@ def sweep(home: Any) -> int:
             with _LOCK:
                 live = any(room.name == child.name for room in _ROOMS.values())
             if not live:
-                _rmtree(child)
+                _to_trash(home, child)
     except Exception:  # noqa: BLE001 — a tidy-up never stops the daemon
         log.warning("the sealed rooms' start-up tidy did not finish", exc_info=True)
     return gone
@@ -872,19 +985,24 @@ def self_check(*, image: str = CHECK_IMAGE, allow_pull: bool = False) -> dict[st
                 return out
             pull(image)
             pulled = True
+        # A throwaway repository and a linked copy of it (a night task's own
+        # copy is one: its .git is git's link file, bound read-only in the
+        # room). Only the copy goes in the room.
+        repo = base / "repo"
+        repo.mkdir()
         folder = base / "folder"
-        folder.mkdir()
         token = secrets.token_hex(8)
-        (folder / "inside.txt").write_text(f"inside-{token}\n", encoding="utf-8")
+        (repo / "inside.txt").write_text(f"inside-{token}\n", encoding="utf-8")
         (base / "outside.txt").write_text(f"outside-{token}\n", encoding="utf-8")
-        got = _run_git(["init", "-q", "-b", "main", str(folder)], base, 60.0)
-        _run_git(["-C", str(folder), "add", "-A"], base, 60.0)
-        _run_git(["-C", str(folder), "-c", "user.email=room@check", "-c", "user.name=room check", "commit", "-q",
+        got = _run_git(["init", "-q", "-b", "main", str(repo)], base, 60.0)
+        _run_git(["-C", str(repo), "add", "-A"], base, 60.0)
+        _run_git(["-C", str(repo), "-c", "user.email=room@check", "-c", "user.name=room check", "commit", "-q",
                   "-m", "room check"], base, 60.0)
-        if not got.ok:
+        made = _run_git(["-C", str(repo), "worktree", "add", "-q", "-b", "check", str(folder)], base, 60.0)
+        if not got.ok or not made.ok:
             out["error"] = "git could not make the throwaway folder"
             return out
-        room = Room(f"check-{token}", home=base / "home", worktree=str(folder), branch="main", image=image, deps=[])
+        room = Room(f"check-{token}", home=base / "home", worktree=str(folder), branch="check", image=image, deps=[])
         room.start()
         proofs: dict[str, Any] = {}
 
@@ -953,7 +1071,8 @@ def reset_for_tests() -> None:
 __all__ = [
     "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
     "SETUP_KEY", "Status", "WRAPPER", "check_dep_paths", "check_image", "check_workspace", "clean_spec",
-    "end_room", "home_tag", "image_present", "image_source", "prepare_argv", "prepare_name", "pull",
+    "end_room", "git_link_problem", "guard_host_git", "home_tag", "host_git_args", "image_present",
+    "image_source", "prepare_argv", "prepare_name", "pull",
     "remove_container", "remove_volumes", "room_argv", "room_for", "room_name", "run_sealed", "seal",
     "sealed_spec", "status", "sweep", "volume_name",
 ]

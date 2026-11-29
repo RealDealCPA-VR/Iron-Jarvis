@@ -10,8 +10,10 @@ the home folder is not there, there is no network (no address can be
 reached: the only interface is the loopback one), a Stop kills a running
 command, and nothing is left behind. It removes the room, its folders and
 the image when it downloaded it; it never touches anything else on the
-engine. ``IJ_ROOM_LIVE_REQUIRED=1`` makes a missing engine a failure (the
-release step sets it, so a skipped run is never read as a pass).
+engine. It runs only when asked for: ``IJ_ROOM_LIVE_REQUIRED=1`` (the release
+step sets it, and a missing engine is then a failure, so a skipped run is
+never read as a pass) or ``IJ_ROOM_LIVE=1`` by hand; an engine that merely
+happens to be running (Docker Desktop on the owner's PC) never starts it.
 """
 
 from __future__ import annotations
@@ -29,9 +31,15 @@ def _engine_ready() -> "R.Status":
 
 
 def test_the_five_proofs_with_a_real_engine():
+    # Review (29-a): only on an explicit opt-in — the release step's
+    # IJ_ROOM_LIVE_REQUIRED=1, or IJ_ROOM_LIVE=1 by hand — never because an
+    # engine happens to be running (on the owner's PC, Docker Desktop).
+    required = os.environ.get("IJ_ROOM_LIVE_REQUIRED") == "1"
+    if not required and os.environ.get("IJ_ROOM_LIVE") != "1":
+        pytest.skip("the real-engine room check runs only when asked for (IJ_ROOM_LIVE=1)")
     st = _engine_ready()
     if not st.ready:
-        if os.environ.get("IJ_ROOM_LIVE_REQUIRED") == "1":
+        if required:
             pytest.fail(f"no engine where one is required: {st.reason}")
         pytest.skip(f"no Linux-container engine here: {st.reason}")
     out = R.self_check(image=R.CHECK_IMAGE, allow_pull=True)

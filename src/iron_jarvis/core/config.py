@@ -557,6 +557,10 @@ def default_permissions() -> dict[str, str]:
         # newest check of a session is allowed.
         "build_checks_set": "ask",
         "coding_reply_check": "allow",
+        # 29-a (R3.9): a folder's sealed room for night tasks — a yes is the
+        # consent to download its image and run its install step with the
+        # internet on, so it asks (with an Undo).
+        "night_room_set": "ask",
         # Next leaps 12-a: coding work started from the phone — the tool only
         # asks the sender on ONE card (Start, Not now); their Start queues it.
         "code_start": "allow",

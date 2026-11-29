@@ -27,7 +27,6 @@ import subprocess
 import sys
 import threading
 import time
-import types
 from pathlib import Path
 
 from iron_jarvis.core.config import load_config
@@ -130,18 +129,19 @@ async def test_docker_availability_probe_runs_off_the_event_loop(
     block the loop before a single command is executed."""
     seen: dict[str, str] = {}
 
-    def _from_env():
+    def _slow_probe():
         seen["thread"] = threading.current_thread().name
-        time.sleep(_BLOCK_S)
-        raise RuntimeError("no docker daemon")  # -> native fallback
+        time.sleep(_BLOCK_S)  # then "no engine" -> native fallback
 
-    mod = types.ModuleType("docker")
-    mod.from_env = _from_env  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "docker", mod)
+    # 29-a: the probe is the engine's own program (``sandbox/room.status``).
+    from tests import _sealed_room_fake as F
+
+    F.no_engine(monkeypatch, probe=_slow_probe)
 
     ctx = _ctx(tmp_path)
-    # Default policy is isolating (workspace_only + internet=ask), so the tool
-    # prefers Docker and therefore probes it.
+    # "Sandbox runtime: Docker" makes the tool prefer Docker, so it probes it
+    # (29-a: the default isolating policy alone no longer does).
+    ctx.config.sandbox_runtime = "docker"
     tool = SandboxedShellTool()
     (_result, ticks) = await _ticks_during(
         tool.execute({"command": "echo hi"}, ctx)
@@ -190,12 +190,9 @@ async def test_offload_preserves_confinement_reporting(tmp_path, monkeypatch):
     resolved INSIDE the thread now, so the isinstance check that drives
     ``confinement``/``confinement_warning`` has to travel back out with it."""
 
-    def _boom():
-        raise RuntimeError("no docker daemon")
+    from tests import _sealed_room_fake as F
 
-    mod = types.ModuleType("docker")
-    mod.from_env = _boom  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "docker", mod)
+    F.no_engine(monkeypatch)  # 29-a: no engine answers -> native fallback
 
     tool = SandboxedShellTool()
     result = await tool.execute(

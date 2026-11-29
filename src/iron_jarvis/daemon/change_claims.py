@@ -176,6 +176,9 @@ _RECORD_TOOLS: dict[str, frozenset[str]] = {
     "coding_team": frozenset({"build_team_set", "build_team_clear"}),
     # 22-a (R1.9): Iron Jarvis's check after each Build › Code reply.
     "coding_checks": frozenset({"build_checks_set"}),
+    # 29-a (R3.9): a folder's sealed room for night tasks (its card's answer;
+    # "the sealed room" also names the setting night_sealed: either backs it).
+    "night_room": frozenset({"night_room_set"}),
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections).
     "model_server": frozenset({"model_server_add", "model_server_remove"}),
     "account": frozenset({"account_add"}),
@@ -210,6 +213,7 @@ _RECORD_CARD_PREFIX: dict[str, tuple[str, ...]] = {
     "coding_defaults": ("build_defaults.",),
     "coding_team": ("build_team.",),
     "coding_checks": ("build_checks.",),
+    "night_room": ("night_room.",),
     "model_server": ("model_server.", "model_default."),
     "account": ("account.",),
     "memory_base": ("memory_base.", "memory_profile."),
@@ -260,6 +264,7 @@ _RECORD_NOUN = {
     "coding_defaults": "folder default for new coding sessions",
     "coding_team": "coding team",
     "coding_checks": "check after each Build › Code reply",
+    "night_room": "sealed room answer",
     "model_server": "model server",
     "account": "account",
     "memory_base": "memory base",
@@ -935,6 +940,10 @@ def _record_kind(np: list[str], rest: list[str], sentence_toks: list[str]) -> st
         if prv in _NOT_OUR_CLIENT_BEFORE or nxt in ("portal", "portals", "list", "lists", "meeting", "meetings"):
             return ""
         return "client" if [t for t in mods if t not in _CLIENT_NOT_A_NAME] else ""
+    if head in ("room", "rooms") and prv == "sealed":
+        # 29-a (R3.9): "the sealed room" — a folder's answer for night tasks
+        # (``night_room_set``); the setting night_sealed is read beside it.
+        return "night_room"
     if head in ("destination", "destinations"):
         return "destination" if _NOTIFY_WORDS.intersection(sentence_toks) else ""
     if head in ("notification", "notifications", "alert", "alerts"):

@@ -949,7 +949,8 @@ SEALED_MODEL_NOTE = (
     "Your commands run in a sealed room: a Linux machine (sh, not Windows) that holds only this task's "
     "copy of the folder at /workspace, with no network and none of the PC's other files. The project's "
     "packages were installed there before you started, and nothing can be downloaded now. A program "
-    "cannot be kept running in the background there: run each command with your shell tool and wait for it."
+    "cannot be kept running in the background there: run each command with your shell tool and wait for it. "
+    "git may not be installed there; you do not need it, because Iron Jarvis commits your work afterwards."
 )
 #: 29-a: why each task this process started was not sealed, said at its end.
 _NOT_SEALED_WHY: dict[str, str] = {}

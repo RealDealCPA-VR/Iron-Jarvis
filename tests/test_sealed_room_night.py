@@ -156,6 +156,40 @@ def test_the_first_guess_comes_from_the_folders_files(tmp_path):
     assert NR.guess(tmp_path / "empty")["prepare"] == ""
 
 
+@pytest.mark.parametrize("lock,name,field,want", [
+    ("pnpm-lock.yaml", "pnpm", "pnpm@8.15.4+sha256.abc", "pnpm@8.15.4"),
+    ("pnpm-lock.yaml", "pnpm", "", "pnpm@9"),
+    ("yarn.lock", "yarn", "yarn@1.22.19", "yarn@1.22.19"),
+    ("yarn.lock", "yarn", "pnpm@8.0.0", "yarn@1"),
+])
+def test_a_package_manager_the_image_lacks_is_kept_where_the_room_can_run_it(tmp_path, lock, name, field, want):
+    """Review (29-a): ``corepack enable`` in the setup step left pnpm in that
+    step's own throwaway home, so the room (a new box from the same image,
+    with no network) had no pnpm and the folder's checks could not run. Now
+    the setup step installs the folder's own package manager (its
+    ``packageManager`` version) into a package folder that is KEPT like the
+    packages and mounted in the room, and every command in the room finds
+    that folder's tools first on its PATH."""
+    import json
+
+    from iron_jarvis.sandbox import room as R
+
+    js = tmp_path / "js"
+    js.mkdir()
+    (js / "package.json").write_text(json.dumps({"packageManager": field} if field else {}), encoding="utf-8")
+    (js / lock).write_text("", encoding="utf-8")
+    g = NR.guess(js)
+    assert g["image"] == NR.NODE_IMAGE
+    assert g["dep_paths"] == ["node_modules", R.TOOLS_DIR], "the package manager is kept between nights"
+    assert R.check_dep_paths(g["dep_paths"]) == g["dep_paths"]
+    assert g["prepare"].startswith(f"npm install -g -q --prefix /workspace/{R.TOOLS_DIR} {want} && ")
+    assert f"{R.TOOLS_DIR}/bin/{name} install --frozen-lockfile" in g["prepare"]
+    assert "corepack" not in g["prepare"]
+    # every command in the room has that folder's tools first on its PATH
+    assert f'PATH="/workspace/{R.TOOLS_DIR}/bin:$PATH"' in R.WRAPPER and "export PATH" in R.WRAPPER
+    assert R.WRAPPER.index("export PATH") < R.WRAPPER.index('sh -c "$2"')
+
+
 def test_files_that_run_by_themselves_are_listed(tmp_path):
     import subprocess
 
@@ -168,6 +202,11 @@ def test_files_that_run_by_themselves_are_listed(tmp_path):
     subprocess.run(["git", "commit", "-q", "-m", "one"], cwd=repo, check=True, capture_output=True)
     base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
                           text=True).stdout.strip()
+    # a night task's own copy is a LINKED copy (its .git is git's link file)
+    copy = tmp_path / "r-worktrees" / "t"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "ij/t", str(copy)], cwd=repo, check=True,
+                   capture_output=True)
+    repo = copy
     (repo / ".husky").mkdir()
     (repo / ".husky" / "pre-commit").write_text("echo hi\n", encoding="utf-8")
     (repo / "package.json").write_text("{}\n", encoding="utf-8")

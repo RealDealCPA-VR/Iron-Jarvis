@@ -366,18 +366,25 @@ class SandboxedShellTool(Tool):
         policy = SandboxPolicy.from_config(getattr(ctx.config, "sandbox", {}))
         # Honor an optional runtime hint on config without depending on it.
         prefer = getattr(ctx.config, "sandbox_runtime", "native") or "native"
-        # When the policy asks for confinement the native runtime can't give,
-        # prefer Docker; SandboxManager.get() falls back to native only when the
-        # daemon is unreachable (F11).
+        # A policy that asks for confinement the native runtime can't give is
+        # said on the result (F11: "native-unconfined" and the warning below).
+        # 29-a (R3.9): it no longer moves commands into Docker by itself. The
+        # Docker runtime works in the packaged app now (the engine's own
+        # program, ``docker_runtime``), and the DEFAULT policy is isolating,
+        # so "prefer Docker when isolating" would have sent every shell
+        # command of everyone with Docker Desktop running into a Linux box
+        # (a Windows command, an image never downloaded) — a change for
+        # someone who did nothing. Only the user's own choice ("Sandbox
+        # runtime: Docker") or low trust (below) picks Docker.
         isolating = _is_isolating(policy)
         # LOW TRUST (v1.298.0): the caller — the agent runtime, for a run
         # whose effective trust is low — sets ``args["_isolate"] = True``
         # after the model's own arguments (the model cannot unset it). It
-        # makes isolation MANDATORY: Docker is preferred as under an
-        # isolating policy, and a native fallback is REFUSED below instead of
-        # advised about. The key is ledgered with the call like any argument.
+        # makes isolation MANDATORY: Docker is preferred, and a native
+        # fallback is REFUSED below instead of advised about. The key is
+        # ledgered with the call like any argument.
         must_isolate = bool(args.get("_isolate")) if isinstance(args, dict) else False
-        if (isolating or must_isolate) and prefer != "docker":
+        if must_isolate and prefer != "docker":
             prefer = "docker"
         manager = SandboxManager(policy, prefer=prefer)
         # v1.364.0: a per-call timeout and working folder. Checked (and the
@@ -493,14 +500,24 @@ class SandboxedShellTool(Tool):
                 return sandbox, None
             if isinstance(sandbox, NativeSandbox):
                 return sandbox, _native_run(sandbox)
+            # 29-a: the Docker runtime is the engine's own program through
+            # ``core/procs`` now, so a Stop reaches it too (the same seams as
+            # the native run). A test double keeps its own signature.
+            from .docker_runtime import DockerSandbox
+
+            seams: dict[str, Any] = (
+                {"on_spawn": _published, "cancelled": _was_cancelled}
+                if type(sandbox).run is DockerSandbox.run else {}
+            )
             if not rel_cwd:
-                return sandbox, sandbox.run(args["command"], cwd=run_cwd, timeout=timeout)
+                return sandbox, sandbox.run(args["command"], cwd=run_cwd, timeout=timeout, **seams)
             # An isolating runtime mounts the WORKSPACE (so ".." still reaches
             # the session's other files) and changes into the subfolder first.
             return sandbox, sandbox.run(
                 f"cd {shlex.quote(rel_cwd)} && {args['command']}",
                 cwd=ctx.workspace,
                 timeout=timeout,
+                **seams,
             )
 
         # v1.333.0: what a FINISHED command left running hidden (a dev server

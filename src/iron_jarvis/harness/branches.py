@@ -1330,8 +1330,22 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
         raise GitRefused(EMPTY_MESSAGE, 400)
     if len(msg) > MAX_MESSAGE_CHARS:
         raise GitRefused(f"A commit message holds at most {MAX_MESSAGE_CHARS:,} characters.", 400)
+    # 29-a: a SEALED session's folder holds files its room wrote. Before ANY
+    # git runs in it, its .git link must still be git's own (the room cannot
+    # point this git at a history of its making); then git runs with hooks
+    # pointed at an empty folder and no file system monitor
+    # (``sandbox/room.host_git_args``).
+    safe: list[str] = []
+    if hooks_off:
+        from ..sandbox.room import RoomRefused, guard_host_git, host_git_args
+
+        try:
+            guard_host_git(wt)
+        except RoomRefused as exc:
+            raise GitRefused(f"Iron Jarvis committed nothing: {exc}.", 409) from None
+        safe = host_git_args()
     _require_on_branch(facts, wt)
-    added = _g(["add", "-A"], wt)
+    added = _g([*safe, "add", "-A"], wt)
     if not added.ok:
         raise GitRefused("Git could not stage the changes.", 409, _masked(added.err or added.out))
     left_out: list[dict[str, str]] = []
@@ -1355,9 +1369,7 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
     if hooks_off:
         # 29-a: a SEALED session's folder — a hook file its room wrote (a
         # ``.husky/pre-commit`` under ``core.hooksPath``) never runs on the PC.
-        from ..sandbox.room import no_hooks_dir
-
-        args = ["-c", f"core.hooksPath={no_hooks_dir()}", *args]
+        args = [*safe, *args]
     if on_spawn is None:
         got = _g(args, wt, timeout=timeout, input=(msg + "\n").encode("utf-8"))
     else:

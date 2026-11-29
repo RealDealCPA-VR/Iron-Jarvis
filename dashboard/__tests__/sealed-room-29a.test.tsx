@@ -97,6 +97,8 @@ describe("Tonight's sealed room card", () => {
     expect(text).toContain("Sealed room for shop");
     expect(text).toContain("downloads python:3.12-slim from Docker Hub when it is not on this PC");
     expect(text).toContain("This step uses the internet; the task itself has none");
+    // review (29-a): the plan's Risk, said on the card that gives the consent
+    expect(text).toContain("It holds a copy of this folder's code, so a harmful package could send that code out.");
     expect(text).not.toMatch(/sandbox|container/i);
   });
 

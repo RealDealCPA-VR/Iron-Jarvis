@@ -166,29 +166,16 @@ def test_artifacts_by_session_filter(tmp_path):
     assert "artifacts" in client.get("/artifacts").json()
 
 
-def test_docker_sandbox_requires_linux_daemon(monkeypatch):
-    """A Windows-containers daemon pings fine but can't run the Linux sandbox
-    image — available() must say False (this exact lie failed CI)."""
+def test_docker_sandbox_requires_linux_daemon(tmp_path, monkeypatch):
+    """A Windows-containers daemon answers fine but can't run the Linux sandbox
+    image — available() must say False (this exact lie failed CI). 29-a: the
+    engine's own program answers ``info --format {{.OSType}}`` (a fake engine
+    on PATH here)."""
     from iron_jarvis.sandbox.docker_runtime import DockerSandbox
     from iron_jarvis.sandbox.policy import SandboxPolicy
-
-    class FakeClient:
-        def __init__(self, os_type):
-            self._os = os_type
-
-        def ping(self):
-            return True
-
-        def info(self):
-            return {"OSType": self._os}
-
-        def close(self):
-            pass
-
-    import sys
-    import types
+    from tests import _sealed_room_fake as F
 
     for os_type, expected in (("windows", False), ("linux", True)):
-        fake_docker = types.SimpleNamespace(from_env=lambda t=os_type: FakeClient(t))
-        monkeypatch.setitem(sys.modules, "docker", fake_docker)
+        eng = F.install(tmp_path, monkeypatch)  # a fresh remembered answer each time
+        eng.set("ostype", text=os_type)
         assert DockerSandbox(SandboxPolicy()).available() is expected

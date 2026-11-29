@@ -1699,24 +1699,25 @@ async def test_only_a_command_that_ran_to_its_end_and_reported_failure_is_a_fail
 def test_the_sandboxs_own_words_for_nothing_started_are_what_the_real_runtime_answers(tmp_path, monkeypatch):
     """B2. The marker is the Docker runtime's own result, read from the
     real runtime: Docker cannot be reached, and the container cannot be
-    made. Its return codes (127, 1) are also a program's own."""
-    import sys
+    made. Its return codes (127, 1) are also a program's own. 29-a: the
+    runtime is the engine's own program; a FAKE engine on PATH stands in."""
     import types
 
     from iron_jarvis.harness import finish as F
     from iron_jarvis.sandbox import docker_runtime as D
+    from tests import _sealed_room_fake as FAKE
 
-    monkeypatch.setitem(sys.modules, "docker", None)      # the SDK is not there
-    down = D.DockerSandbox().run("pytest", cwd=tmp_path, timeout=1)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    eng = FAKE.install(tmp_path, monkeypatch, images=(D.DEFAULT_IMAGE,))
+    eng.set("down")                                        # the engine does not answer
+    down = D.DockerSandbox().run("pytest", cwd=ws, timeout=1)
     assert (down.returncode, down.stdout) == (127, "") and down.stderr.startswith(D.UNAVAILABLE)
 
-    class _Containers:
-        def run(self, **_kw):
-            raise RuntimeError("404 Client Error: image not found")
-
-    fake = types.SimpleNamespace(from_env=lambda: types.SimpleNamespace(containers=_Containers(), close=lambda: None))
-    monkeypatch.setitem(sys.modules, "docker", fake)
-    failed = D.DockerSandbox().run("pytest", cwd=tmp_path, timeout=1)
+    eng = FAKE.install(tmp_path, monkeypatch, images=(D.DEFAULT_IMAGE,))
+    eng.set("down", False)
+    eng.set("fail_run")                                    # the engine could not make the box
+    failed = D.DockerSandbox().run("pytest", cwd=ws, timeout=1)
     assert (failed.returncode, failed.stdout) == (1, "") and failed.stderr.startswith(D.RUN_FAILED)
     assert D.NOT_STARTED == (D.UNAVAILABLE, D.RUN_FAILED) == ("docker unavailable: ", "docker run failed: ")
     for result in (down, failed):       # as the shell tool hands it on: its output, and the sandbox's own word

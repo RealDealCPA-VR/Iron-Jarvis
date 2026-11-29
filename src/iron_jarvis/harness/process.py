@@ -621,6 +621,25 @@ SEALED_NO_PROGRAMS = (
 )
 
 
+def _sealed_timeout(args: dict[str, Any]) -> float:
+    """How long a waited-on command may run in the sealed room (review): it
+    cannot be left running and read later there, so it gets the whole time
+    the caller gives (``timeout_s``: the finish check passes its budget),
+    else the finish check's own budget — never the shell's one-minute
+    default — capped at the shell tool's ten minutes."""
+    from ..sandbox.shell_tool import MAX_TIMEOUT_S
+    from .finish import PROCESS_BUDGET_S
+
+    raw = args.get("timeout_s")
+    try:
+        value = float(raw) if raw is not None and not isinstance(raw, bool) else float(PROCESS_BUDGET_S)
+    except (TypeError, ValueError):
+        value = float(PROCESS_BUDGET_S)
+    if value != value or value <= 0:  # NaN or nothing
+        value = float(PROCESS_BUDGET_S)
+    return min(max(value, 1.0), MAX_TIMEOUT_S)
+
+
 async def _sealed_start(args: dict[str, Any], ctx: ToolContext, spec: dict[str, Any]) -> ToolResult:
     """29-a: ``process_start`` in a SEALED session. A command the caller
     WAITS ON (``until_exit``: Codex's ``exec_command``, the generic set's
@@ -637,7 +656,7 @@ async def _sealed_start(args: dict[str, Any], ctx: ToolContext, spec: dict[str, 
         until_exit = False
     if not until_exit:
         return ToolResult(ok=False, error=SEALED_NO_PROGRAMS, data={"confinement": CONFINEMENT_ROOM_REFUSED})
-    shell_args: dict[str, Any] = {"command": str(args.get("command") or "")}
+    shell_args: dict[str, Any] = {"command": str(args.get("command") or ""), "timeout_s": _sealed_timeout(args)}
     if args.get("cwd") is not None:
         shell_args["cwd"] = args.get("cwd")
     res = await SandboxedShellTool()._run_sealed(shell_args, ctx, spec)

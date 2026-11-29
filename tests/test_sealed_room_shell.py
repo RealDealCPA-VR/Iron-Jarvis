@@ -41,12 +41,16 @@ def _git(*args: str, cwd: Path) -> None:
 
 
 def _repo(tmp_path: Path) -> Path:
+    """A session's own copy of a folder: a LINKED copy (its .git is git's
+    link file, as every night task's copy is)."""
+    main = tmp_path / "main-proj"
+    main.mkdir()
+    _git("init", "-q", "-b", "main", cwd=main)
+    (main / "a.txt").write_text("a\n", encoding="utf-8")
+    _git("add", "-A", cwd=main)
+    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "one", cwd=main)
     repo = tmp_path / "proj"
-    repo.mkdir()
-    _git("init", "-q", "-b", "main", cwd=repo)
-    (repo / "a.txt").write_text("a\n", encoding="utf-8")
-    _git("add", "-A", cwd=repo)
-    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "one", cwd=repo)
+    _git("worktree", "add", "-q", "-b", "ij/t", str(repo), cwd=main)
     return repo
 
 
@@ -119,6 +123,32 @@ async def test_a_room_that_went_away_is_started_again_before_the_next_command(pl
     assert res.ok, res
     assert (repo / "again.txt").exists()
     assert len([c for c in fake.calls() if c[:2] == ["run", "-d"]]) == 2
+
+
+async def test_the_history_copy_survives_a_restart_and_a_removed_room_moves_it_to_the_trash(
+        platform, tmp_path, fake):
+    """Review (29-a): a room started again mid-session keeps its history copy
+    (every commit made in the room); a removed room's copy MOVES to
+    ``<home>/trash/<stamp>/`` — never deleted — like a removed copy of the
+    folder."""
+    import json
+
+    repo = _repo(tmp_path)
+    thread = "sealed-shell-history"
+    room = _seal(platform, thread, repo)
+    ctx = _ctx(platform, repo, thread)
+    assert (await platform.registry.get("shell").execute({"command": _py("print(1)")}, ctx)).ok
+    made_in_room = room.git_copy / "made-in-room.txt"
+    made_in_room.write_text("a commit made in the room\n", encoding="utf-8")
+    (fake.state / "rooms.json").write_text(json.dumps({}), encoding="utf-8")  # the engine lost it
+    assert (await platform.registry.get("shell").execute({"command": _py("print(2)")}, ctx)).ok
+    assert len([c for c in fake.calls() if c[:2] == ["run", "-d"]]) == 2
+    assert made_in_room.exists(), "the room's history copy was made again over its own commits"
+    assert R.end_room(thread)
+    assert not room.git_copy.exists()
+    home = Path(str(platform.config.home))
+    kept = list((home / "trash").glob(f"*/room-{room.name}/git/made-in-room.txt"))
+    assert len(kept) == 1, "a removed room's history copy is moved to the trash, never deleted"
 
 
 async def test_a_subfolder_is_the_same_place_inside_the_room(platform, tmp_path, fake):
@@ -252,6 +282,32 @@ async def test_a_command_waited_on_runs_in_the_room_until_it_ends(platform, tmp_
     assert [c for c in fake.calls() if c[:1] == ["exec"]]
 
 
+async def test_a_waited_on_command_keeps_its_time_in_the_room_not_the_shells_default(
+        platform, tmp_path, fake, monkeypatch):
+    """Review (29-a): a waited-on ``process_start`` cannot be left running and
+    read later in the room, so it gets the caller's whole time (the finish
+    check passes its budget as ``timeout_s``), else the check's own budget —
+    never the shell policy's default. The policy here says one second; the
+    command takes about three."""
+    from iron_jarvis.sandbox import shell_tool as ST
+    from iron_jarvis.sandbox.policy import SandboxPolicy
+
+    monkeypatch.setattr(ST.SandboxPolicy, "from_config", classmethod(lambda cls, raw: SandboxPolicy(timeout_s=1.0)))
+    repo = _repo(tmp_path)
+    thread = "sealed-shell-long-wait"
+    _seal(platform, thread, repo)
+    slow = _py("import time; time.sleep(3); print('finished')")
+    res = await platform.registry.get("process_start").execute(
+        {"command": slow, "until_exit": True, "wait_ms": 1000}, _ctx(platform, repo, thread))
+    assert res.ok, res
+    assert res.data["exit_code"] == 0 and res.data["stopped"] is False
+    assert "finished" in res.output
+    # the caller's own time is kept (and still bounds it)
+    cut = await platform.registry.get("process_start").execute(
+        {"command": slow, "until_exit": True, "timeout_s": 1}, _ctx(platform, repo, thread))
+    assert cut.data.get("stopped") is True or not cut.ok, cut
+
+
 async def test_a_build_session_that_is_not_sealed_runs_as_before(platform, tmp_path, fake):
     repo = _repo(tmp_path)
     res = await platform.registry.get("shell").execute(
@@ -277,6 +333,7 @@ def test_the_start_up_sweep_removes_only_this_homes_rooms(tmp_path, fake):
     removed = [c[-1] for c in fake.calls() if c[:2] == ["rm", "-f"]]
     assert removed == [mine]
     assert not (home / "rooms" / mine).exists()
+    assert list((home / "trash").glob(f"*/room-{mine}")), "a leftover history copy is moved, never deleted"
     left = json.loads((fake.state / "rooms.json").read_text(encoding="utf-8"))
     assert set(left) == {theirs, "owners-own-box"}
 

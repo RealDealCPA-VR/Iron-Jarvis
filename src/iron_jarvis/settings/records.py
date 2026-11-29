@@ -144,6 +144,9 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # folder, with an Undo) and the newest check of a session (read only).
     "build_checks_set": "ask",
     "coding_reply_check": "allow",
+    # 29-a (R3.9): a folder's sealed room for night tasks (the Tonight card's
+    # answer: yes, no or forget; with an Undo).
+    "night_room_set": "ask",
     # Next leaps 12-a (R2.5): coding work started from the phone. Allow: it
     # writes no task; it asks the sender on ONE card and only their Start
     # queues the work (``harness/phone_code``). Armed only in the phone's
@@ -2216,7 +2219,8 @@ def _rb() -> Any:
 
 #: v1.438.0 (Wave 4 group A): a night task, tonight's order, a folder's
 #: coding defaults and its coding team (settings/records_build).
-_BUILD_KINDS = ("night_task", "night_order", "build_defaults", "build_team", "build_checks", "pr_comments_quiet")
+_BUILD_KINDS = ("night_task", "night_order", "build_defaults", "build_team", "build_checks", "pr_comments_quiet",
+                "night_room")
 _SNAP.update({k: (lambda kind: lambda p, n: _rb().SNAP[kind](p, n))(k) for k in _BUILD_KINDS})
 def _conn_snap(kind: str) -> Any:
     def _snap(platform: Any, name: str) -> Any:

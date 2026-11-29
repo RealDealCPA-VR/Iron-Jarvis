@@ -73,6 +73,12 @@ async def test_docker_available_is_bool_and_safe(tmp_path):
     assert isinstance(avail, bool)
     if not avail:
         pytest.skip("docker daemon not available")
+    # 29-a: the runtime never downloads its image (--pull never; a download
+    # needs the user's yes), so a real run needs it on this machine already.
+    from iron_jarvis.sandbox import room as R
+
+    if not R.image_present(sb.image):
+        pytest.skip(f"{sb.image} is not on this machine")
     res = sb.run(PRINT_7, cwd=tmp_path)
     assert "7" in res.stdout
 

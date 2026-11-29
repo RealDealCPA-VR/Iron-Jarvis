@@ -138,9 +138,12 @@ export function askWords(ask: RoomAsk, folderName: string): string {
   );
 }
 
-/** The card's one honest warning (the install step holds a copy of the code). */
+/** The card's one honest warning (the plan's Risk: the install step holds a
+ *  copy of the code with the internet on, so a package that is already
+ *  harmful could send it out — the card says so in those words). */
 export const ASK_RISK =
-  "The install step runs this project's own install scripts with the internet on, before any model has written a line.";
+  "The install step runs this project's own install scripts with the internet on, before any model has written a line. " +
+  "It holds a copy of this folder's code, so a harmful package could send that code out.";
 
 export const SET_UP_WORDS = "Set it up";
 export const NOT_HERE_WORDS = "Not for this folder";

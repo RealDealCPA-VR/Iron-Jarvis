@@ -704,6 +704,12 @@
       "desktop": "turn tests after each Build › Code reply on or off in a folder"
     },
     {
+      "tool": "night_room_set",
+      "kind": "table",
+      "card": "answer whether a folder's night tasks use the sealed room",
+      "desktop": "answer whether a folder's night tasks use the sealed room"
+    },
+    {
       "tool": "code_start",
       "kind": "table",
       "card": "ask on your phone before starting coding work in a folder",

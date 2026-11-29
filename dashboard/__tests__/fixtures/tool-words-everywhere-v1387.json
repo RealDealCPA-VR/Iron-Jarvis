@@ -153,6 +153,7 @@
     "model_server_default",
     "model_server_remove",
     "multi_edit",
+    "night_room_set",
     "night_task_add",
     "night_task_cancel",
     "night_task_list",
@@ -426,6 +427,7 @@
     "model_server_default": "set the default model to one of a model server's",
     "model_server_remove": "remove a model server",
     "multi_edit": "change a file",
+    "night_room_set": "answer whether a folder's night tasks use the sealed room",
     "night_task_add": "queue a coding task for tonight",
     "night_task_cancel": "cancel a task queued for tonight",
     "night_task_list": "list tonight's tasks",
@@ -1031,6 +1033,10 @@
       "Removed a model server",
       "Removing a model server"
     ],
+    "night_room_set": [
+      "Answered whether a folder's night tasks use the sealed room",
+      "Answering whether a folder's night tasks use the sealed room"
+    ],
     "night_task_add": [
       "Queued a coding task for tonight",
       "Queuing a coding task for tonight"
@@ -1565,6 +1571,7 @@
     "model_server_default": "",
     "model_server_remove": "",
     "multi_edit": "change",
+    "night_room_set": "",
     "night_task_add": "",
     "night_task_cancel": "",
     "night_task_list": "",

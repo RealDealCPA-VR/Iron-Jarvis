@@ -4463,6 +4463,8 @@ const TOOL_WORDS = {
   build_team_clear: "stop using a coding team in a folder",
   // 22-a (R1.9): Iron Jarvis's check after each Build › Code reply (pinned equal).
   build_checks_set: "turn tests after each Build › Code reply on or off in a folder",
+  // 29-a (R3.9): a folder's sealed room for night tasks (pinned equal).
+  night_room_set: "answer whether a folder's night tasks use the sealed room",
   // Next leaps 12-a: the phone's card before coding work starts (pinned equal).
   code_start: "ask on your phone before starting coding work in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat (pinned equal).
@@ -4661,6 +4663,7 @@ const TOOL_WORDS_BUILTIN = {
   model_server_default: "set the default model to one of a model server's",
   model_server_remove: "remove a model server",
   multi_edit: "change a file",
+  night_room_set: "answer whether a folder's night tasks use the sealed room",
   night_task_add: "queue a coding task for tonight",
   night_task_cancel: "cancel a task queued for tonight",
   night_task_list: "list tonight's tasks",

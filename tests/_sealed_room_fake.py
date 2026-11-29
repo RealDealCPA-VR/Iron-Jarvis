@@ -90,8 +90,10 @@ def main(argv):
         return 1
     if cmd == "rm":
         r = rooms()
-        r.pop(argv[-1], None)
+        gone = r.pop(argv[-1], None)
         save_rooms(r)
+        if gone and gone.get("pid"):  # a one-shot box: removing it ends its command
+            kill_tree(int(gone["pid"]))
         return 0
     if cmd == "ps":
         prefix = ""
@@ -103,6 +105,26 @@ def main(argv):
                 print(name)
         return 0
     if cmd == "run":
+        binds = [argv[i + 1] for i, a in enumerate(argv) if a == "--mount" and argv[i + 1].endswith(",dst=/workspace")]
+        if "--rm" in argv and binds:  # the Docker runtime's one-shot box
+            if flag("fail_run"):
+                sys.stderr.write("Error response from daemon: no space left\n")
+                return 125
+            if "never" in argv and argv[argv.index("--entrypoint") + 2] not in images():
+                sys.stderr.write("Error: image not known\n")
+                return 125
+            name = argv[argv.index("--name") + 1]
+            host = binds[0].split("src=", 1)[1].rsplit(",dst=", 1)[0]
+            kw = {"start_new_session": True} if os.name != "nt" else {}
+            child = subprocess.Popen(argv[-1], shell=True, cwd=host, **kw)
+            r = rooms()
+            r[name] = {"workspace": host, "pid": child.pid}
+            save_rooms(r)
+            code = child.wait()
+            r = rooms()
+            r.pop(name, None)
+            save_rooms(r)
+            return code
         if "--rm" in argv:  # the setup step
             if flag("fail_prepare"):
                 sys.stderr.write("npm ERR! could not install\n")
@@ -183,8 +205,6 @@ class FakeEngine:
 
 
 def install(tmp_path: Path, monkeypatch, *, images: tuple[str, ...] = ("alpine:3.20",)) -> FakeEngine:
-    from iron_jarvis.sandbox import room as R
-
     state = tmp_path / "fake-engine-state"
     state.mkdir(parents=True, exist_ok=True)
     bin_dir = tmp_path / "fake-engine-bin"
@@ -200,8 +220,35 @@ def install(tmp_path: Path, monkeypatch, *, images: tuple[str, ...] = ("alpine:3
         script.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
-    R.reset_for_tests()
+    _isolate(monkeypatch)
     eng = FakeEngine(state)
     for image in images:
         eng.add_image(image)
     return eng
+
+
+def _isolate(monkeypatch) -> None:
+    """The room's remembered answers (the engine's status, the sealed
+    sessions, their rooms) as fresh ones for THIS test only: the test's end
+    puts the process's own back, so a fake engine's "ready" never leaks into
+    another test in the same worker."""
+    from iron_jarvis.sandbox import room as R
+
+    monkeypatch.setattr(R, "_STATUS", {"at": -1e9, "value": None})
+    monkeypatch.setattr(R, "_SEALED", {})
+    monkeypatch.setattr(R, "_ROOMS", {})
+
+
+def no_engine(monkeypatch, probe=None) -> None:
+    """This PC has no usable engine for THIS test (``probe``, if given, runs
+    first in the thread that asks — to see where and how long it runs)."""
+    from iron_jarvis.sandbox import room as R
+
+    _isolate(monkeypatch)
+
+    def _probe() -> "R.Status":
+        if probe is not None:
+            probe()
+        return R.Status(False, None, R.NO_ENGINE)
+
+    monkeypatch.setattr(R, "_probe", _probe)

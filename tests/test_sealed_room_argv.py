@@ -26,7 +26,8 @@ def _room(tmp_path: Path, deps=(("ij-room-abc123-dep-1", ".venv"), ("ij-room-abc
     ws = tmp_path / "proj-worktrees" / "fix-login"
     git = tmp_path / "home" / "rooms" / "ij-room-abc123-t1" / "git"
     return R.room_argv("docker", name="ij-room-abc123-t1", image="python:3.12-slim", workspace=str(ws),
-                       git_dir=str(git), deps=list(deps), label="abc123", user="1000:1000"), ws, git
+                       git_dir=str(git), git_link=str(ws / ".git"), deps=list(deps), label="abc123",
+                       user="1000:1000"), ws, git
 
 
 def _mounts(argv: list[str]) -> list[str]:
@@ -49,13 +50,27 @@ def test_the_network_is_none_and_every_capability_is_dropped(tmp_path):
 def test_the_only_pc_folders_are_its_own_copy_and_the_history_copy(tmp_path):
     argv, ws, git = _room(tmp_path)
     binds = [m for m in _mounts(argv) if m.startswith("type=bind")]
-    assert binds == [f"type=bind,src={ws},dst=/workspace", f"type=bind,src={git},dst=/room/git"]
+    assert binds == [
+        f"type=bind,src={ws},dst=/workspace",
+        # review (29-a): the copy's .git LINK, read-only over its own place, so
+        # the room cannot point the PC's git at a history of its making
+        f"type=bind,src={ws / '.git'},dst=/workspace/.git,readonly",
+        f"type=bind,src={git},dst=/room/git",
+    ]
     home = str(Path.home())
     for m in _mounts(argv):
         src = m.split("src=", 1)[1].split(",dst=", 1)[0]
         assert os.path.normcase(src) != os.path.normcase(home)
         assert not os.path.normcase(home).startswith(os.path.normcase(src.rstrip("\\/")) + os.sep)
-        assert ".git," not in m and not src.rstrip("\\/").endswith(".git")
+        if src.rstrip("\\/").endswith(".git"):
+            # never the real history: only the copy's own link file, read-only
+            assert m == f"type=bind,src={ws / '.git'},dst=/workspace/.git,readonly"
+
+
+def test_a_room_cannot_be_started_without_its_read_only_git_link(tmp_path):
+    with pytest.raises(R.RoomRefused):
+        R.room_argv("docker", name="ij-room-x-t", image="alpine:3.20", workspace=str(tmp_path / "a"),
+                    git_dir=str(tmp_path / "g"), git_link="", deps=[], label="x")
 
 
 def test_the_engine_socket_is_never_in_the_room(tmp_path):
@@ -117,7 +132,7 @@ def test_an_image_name_is_checked(bad):
 def test_a_path_with_a_comma_cannot_be_smuggled_into_a_mount(tmp_path):
     with pytest.raises(R.RoomRefused):
         R.room_argv("docker", name="ij-room-x-t", image="alpine:3.20", workspace=str(tmp_path / "a,dst=/etc"),
-                    git_dir=str(tmp_path / "g"), deps=[], label="x")
+                    git_dir=str(tmp_path / "g"), git_link=str(tmp_path / "a" / ".git"), deps=[], label="x")
 
 
 def test_the_home_folder_or_a_folder_above_it_is_never_a_room(tmp_path):

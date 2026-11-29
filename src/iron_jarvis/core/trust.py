@@ -103,6 +103,9 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         "build_team_clear",
         # 22-a: nor whether Iron Jarvis runs a folder's tests after each reply.
         "build_checks_set",
+        # 29-a: nor a folder's sealed room for night tasks (a yes downloads an
+        # image and runs an install step with the internet on).
+        "night_room_set",
         # 26-a: nor whether the user is told about a pull request's new review
         # comments (a flagged comment must not silence the others).
         "pr_comments_quiet",

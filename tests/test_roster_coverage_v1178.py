@@ -305,6 +305,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # 24-a (R3.6): the board's Coding view in words (read only); chat arms it
     # (records_build.build_tools_for); pinned by tests/test_board_coding_tool_v1.py.
     "coding_board",
+    # 29-a (R3.9): a folder's sealed room for night tasks (the Tonight card's
+    # answer); chat arms it (records_build.build_tools_for); pinned by
+    # tests/test_sealed_room_chat.py.
+    "night_room_set",
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections):
     # a model server, its default model, an Iron-Proxy account and a memory
     # base from chat — a card + Undo where the user is present; pinned by

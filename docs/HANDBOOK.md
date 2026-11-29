@@ -148,7 +148,14 @@ step uses the internet; the task itself has none.*
 Press **Set it up**, or **Not for this folder**. Either answer is kept for the
 folder. The install step runs this project's own install scripts with the
 internet on, before any model has written a line; nothing a model writes ever
-runs with the internet on.
+runs with the internet on. That step holds a copy of the folder's code, so a
+harmful package could send that code out: the card says so.
+
+You can answer in chat too, for a task you queued from your phone or from a
+chat: say "set up the sealed room for D:\code\shop" (or "run this folder's
+night tasks without the sealed room", or "ask me again about the sealed room
+here"). The approval card shows the same image, where it comes from and the
+install step, and Undo puts back what the folder had.
 
 **What happens at night.** Before the task's first step, Iron Jarvis runs the
 install step on a copy of the folder as it was when the task's branch started,

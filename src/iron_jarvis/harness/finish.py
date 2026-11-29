@@ -4302,6 +4302,11 @@ class FinishCheck:
             out: dict[str, Any] = {
                 "command": run.command, "until_exit": True,
                 "wait_ms": int(min(budget * 1000, _PROCESS_STEP_MS)),
+                # 29-a review: in a SEALED session the command runs to its end
+                # in the room (it cannot be read later there) — bounded by
+                # this budget, never the shell's one-minute default. An
+                # unsealed process_start reads its own wait_ms and ignores it.
+                "timeout_s": budget,
             }
         else:
             out = {"command": run.command}

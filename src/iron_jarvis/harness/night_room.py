@@ -52,7 +52,10 @@ SEALED = (
 NOT_SEALED = "Not sealed: {why}."
 OFF = "the sealed room for night tasks is turned off in Settings"
 TRY_ON = "a task tried on several models does not use the sealed room yet"
-NOT_SET_UP = "this folder's sealed room has not been set up yet (Tonight asks once)"
+NOT_SET_UP = (
+    "this folder's sealed room has not been set up yet (Tonight asks once; or say "
+    "\"set up the sealed room for this folder\" in chat)"
+)
 DECLINED = "you chose to run this folder's night tasks without the sealed room"
 ROWS_OUTSIDE = "some of its commands did not run in its sealed room"
 #: Why, when the reason its start found is no longer known (Iron Jarvis
@@ -82,6 +85,32 @@ def not_sealed_words(why: str) -> str:
 PYTHON_IMAGE = "python:3.12-slim"
 NODE_IMAGE = "node:20-slim"
 PLAIN_IMAGE = "debian:bookworm-slim"
+#: Review (29-a): a package manager the image does not hold (pnpm, yarn) is
+#: installed by the setup step into a package folder of its own, kept like
+#: the packages (``sandbox/room.TOOLS_DIR``; its ``bin`` is first on the
+#: room's PATH). ``corepack enable`` alone left it in the setup step's own
+#: throwaway home, and the room has no network to fetch it again.
+DEFAULT_PNPM = "pnpm@9"
+DEFAULT_YARN = "yarn@1"
+_PM_SPEC = re.compile(r"^(pnpm|yarn)@(\d+(?:\.\d+){0,2})(?:[+-][A-Za-z0-9.+-]*)?$")
+
+
+def _package_manager(root: Path, name: str, default: str) -> str:
+    """``pnpm@<version>`` from the folder's ``package.json`` ``packageManager``
+    field when it names ``name``, else ``default``. Reads one small file;
+    never raises."""
+    import json
+
+    try:
+        raw = (root / "package.json").read_bytes()[:200_000]
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        spec = str((data or {}).get("packageManager") or "").strip() if isinstance(data, dict) else ""
+    except (OSError, ValueError):
+        return default
+    m = _PM_SPEC.match(spec)
+    if m and m.group(1) == name:
+        return f"{name}@{m.group(2)}"
+    return default
 
 
 def guess(folder: Any) -> dict[str, Any]:
@@ -103,14 +132,18 @@ def guess(folder: Any) -> dict[str, Any]:
             step = "python -m venv .venv && (.venv/bin/pip install -q -e '.[dev]' || .venv/bin/pip install -q -e .)"
         return {"image": PYTHON_IMAGE, "prepare": step, "dep_paths": [".venv"]}
     if has("package.json"):
+        from ..sandbox.room import TOOLS_DIR
+
+        tools = f"npm install -g -q --prefix /workspace/{TOOLS_DIR}"
         if has("pnpm-lock.yaml"):
-            step = "corepack enable && pnpm install --frozen-lockfile"
-        elif has("yarn.lock"):
-            step = "corepack enable && yarn install --frozen-lockfile"
-        elif has("package-lock.json"):
-            step = "npm ci"
-        else:
-            step = "npm install"
+            pm = _package_manager(root, "pnpm", DEFAULT_PNPM)
+            step = f"{tools} {pm} && {TOOLS_DIR}/bin/pnpm install --frozen-lockfile"
+            return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules", TOOLS_DIR]}
+        if has("yarn.lock"):
+            pm = _package_manager(root, "yarn", DEFAULT_YARN)
+            step = f"{tools} {pm} && {TOOLS_DIR}/bin/yarn install --frozen-lockfile"
+            return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules", TOOLS_DIR]}
+        step = "npm ci" if has("package-lock.json") else "npm install"
         return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules"]}
     return {"image": PLAIN_IMAGE, "prepare": "", "dep_paths": []}
 
@@ -151,11 +184,15 @@ def decide(config: Any, engine: Any, task: dict[str, Any]) -> "tuple[dict[str, A
 
 
 def _git(args: list[str], cwd: Any, timeout: float = 120.0) -> Any:
+    """Iron Jarvis's own git in a sealed task's folder: only while its .git
+    link is git's own (``sandbox/room.guard_host_git``, raises
+    ``RoomRefused``), with hooks off and no file system monitor."""
     from ..git.integration import run_git
-    from ..sandbox.room import no_hooks_dir
+    from ..sandbox.room import guard_host_git, host_git_args
     from .branches import git_env
 
-    return run_git(["-c", f"core.hooksPath={no_hooks_dir()}", *args], Path(str(cwd)), timeout=timeout,
+    guard_host_git(cwd)
+    return run_git([*host_git_args(), *args], Path(str(cwd)), timeout=timeout,
                    env=git_env(), identity=False, encoding="utf-8")
 
 
@@ -324,6 +361,12 @@ def self_running(worktree: str, base_commit: str) -> list[str]:
     themselves once the work is taken. BLOCKING; never raises."""
     if not worktree or not base_commit or not os.path.isdir(worktree):
         return []
+    from ..sandbox.room import git_link_problem
+
+    if git_link_problem(worktree):
+        # Its .git link is not git's own any more: no git runs in it, and
+        # the link itself is the file that would run things on the PC.
+        return [".git"]
     names: list[str] = []
     try:
         changed = _git(["-c", "core.quotepath=off", "diff", "--name-only", base_commit], worktree, 60.0)
