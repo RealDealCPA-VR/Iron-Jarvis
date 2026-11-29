@@ -190,7 +190,11 @@ async def test_a_full_trust_reply_stopped_before_a_word_keeps_a_plain_line(home,
     assert line is not None and line.get("steps"), line
     assert "trust" not in line
     out = await asyncio.to_thread(FR.build_report, app.state.platform.engine, session=sid)
-    assert "A tool call that failed: read_file" in out["text"], out["text"]
+    # Problem reports, Phase 1 (moved on purpose): "no such file" is now read
+    # as the model's mistake (``harness/failure_kind``), so the call is listed
+    # under that heading — still read by the report, with its evidence.
+    assert "A model's mistake it did not put right" in out["text"], out["text"]
+    assert "tool: read_file" in out["text"] and "no such file: missing-file.md" in out["text"], out["text"]
 
 
 @pytest.mark.parametrize("low", ["read_file returned text that looked like an instruction", ""])
