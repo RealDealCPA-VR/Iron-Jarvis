@@ -41,7 +41,9 @@ FAULT = (
     '  File "C:/Users/pat.smith/Clients/Acme/iron_jarvis/documents/readers.py", line 88, in _read\n'
     "ValueError: could not read Acme-2025-statement.pdf for pat.smith"
 )
-PRIVATE = ("pat.smith", "smith", "acme", "clients", "statement", "2025", "users/", "notes.md")
+#: Words from the error and its paths (never the OS field, which is meant to be
+#: sent: CI's own reads "Windows 2025Server").
+PRIVATE = ("pat.smith", "smith", "acme", "clients", "statement", "acme-2025", "users/", "notes.md")
 
 
 @pytest.fixture()
