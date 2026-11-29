@@ -16,9 +16,9 @@ from sqlmodel import Field, SQLModel
 from ..core.ids import utcnow
 
 #: Waiting for an answer, the user pressed Send (the GitHub page was opened
-#: for them), the user pressed Not now.
-WAITING, OPENED, DISMISSED = "waiting", "opened", "dismissed"
-STATUSES = (WAITING, OPENED, DISMISSED)
+#: for them), the user pressed Not now, and (Phase 3) this version fixes it.
+WAITING, OPENED, DISMISSED, FIXED = "waiting", "opened", "dismissed", "fixed"
+STATUSES = (WAITING, OPENED, DISMISSED, FIXED)
 
 
 class ProblemReportRecord(SQLModel, table=True):
@@ -48,3 +48,10 @@ class ProblemReportRecord(SQLModel, table=True):
     last_seen: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
     decided_at: datetime | None = None
+    #: Phase 3: the version that fixes it (``problem_report.FIXED_IN``), when
+    #: this install first ran a version with the fix, and when the user who
+    #: sent it was told (once). Failures before ``fixed_noted_at`` never bring
+    #: the card back; enough after it do ("it still happens after the fix").
+    fixed_in: str = ""
+    fixed_noted_at: datetime | None = None
+    told_at: datetime | None = None

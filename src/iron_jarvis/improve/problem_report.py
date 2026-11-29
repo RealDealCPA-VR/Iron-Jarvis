@@ -56,6 +56,12 @@ KIND_WORDS: dict[str, str] = {
 #: ``harness/failure_kind`` is renamed or merged, in the same change.
 PROBLEM_ALIASES: dict[str, str] = {}
 
+#: Phase 3: fingerprint -> the version that fixes that problem. Add a row in
+#: the change that fixes a reported problem (and close its issue). A version
+#: that has the row knows the problem is fixed with no network call: the user
+#: who sent it is told once, and its card stays away unless it still happens.
+FIXED_IN: dict[str, str] = {}
+
 #: The field order of the report, the issue form and the checker.
 FIELDS: tuple[str, ...] = ("tool", "kind", "problem", "count", "days", "version", "os", "build", "fingerprint")
 
@@ -92,6 +98,20 @@ def known_fingerprints(tool: str, kind: str, problem: str) -> list[str]:
     now = current_problem(problem)
     ids = [now] + sorted(old for old in PROBLEM_ALIASES if current_problem(old) == now and old != now)
     return [fingerprint(tool, kind, i) for i in ids]
+
+
+def version_tuple(version: str) -> tuple[int, ...]:
+    """``"1.615.0"`` -> ``(1, 615, 0)``; anything else -> ``()`` (never newer)."""
+    v = str(version or "").strip().lstrip("v")
+    return tuple(int(x) for x in v.split(".")) if _VERSION.match(v) else ()
+
+
+def fixed_here(fp: str) -> str:
+    """The version that fixes this problem, when THIS install has it; ""
+    otherwise (no fix recorded, or a fix in a newer version)."""
+    fixed = FIXED_IN.get(str(fp or ""), "")
+    here, then = version_tuple(this_version()), version_tuple(fixed)
+    return fixed if then and here and here >= then else ""
 
 
 def this_os() -> str:
@@ -204,7 +224,7 @@ def copy_text(report: Report) -> str:
 
 
 __all__ = [
-    "FIELDS", "ISSUE_TEMPLATE", "KIND_WORDS", "LABEL", "PROBLEM_ALIASES", "REPO", "Report", "copy_text",
+    "FIELDS", "FIXED_IN", "fixed_here", "version_tuple", "ISSUE_TEMPLATE", "KIND_WORDS", "LABEL", "PROBLEM_ALIASES", "REPO", "Report", "copy_text",
     "current_problem", "fingerprint", "github_new_issue_url", "github_search_query", "known_fingerprints",
     "make_report", "this_build", "this_os", "this_version",
 ]

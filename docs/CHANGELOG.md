@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.619.0
+
+**Told when a problem you sent is fixed.** When you sent a problem to the Iron Jarvis team (with **Send to the Iron Jarvis team** on Improvements) and a later version fixes it, the first time you open **Improvements** after updating you see one line:
+
 ## v1.618.0
 
 **A cloud reviewer checks a local model's work in one short call.** When a model on your own PC or network does a coding job and your reviewer is a model in the cloud, the review of the finished change is now one short call instead of a long run with tools.
@@ -77,7 +81,3 @@
 ## v1.600.0
 
 **A rule works hands-off inside the limits you approved once.** A rule that starts agent work now runs on its own **inside limits you approve once**: rehearse it, read what it would do, and press **Keep it**.
-
-## v1.599.0
-
-**Iron Jarvis notices things about your work.** A few times a day Iron Jarvis looks at its own record of your work and may suggest something you probably want to pick up.

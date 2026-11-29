@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlmodel import select
@@ -38,7 +38,7 @@ from ..core.db import session_scope
 from ..core.ids import utcnow
 from ..harness import failure_kind as FK
 from . import problem_report as PR
-from .report_models import DISMISSED, OPENED, STATUSES, WAITING, ProblemReportRecord
+from .report_models import DISMISSED, FIXED, OPENED, STATUSES, WAITING, ProblemReportRecord
 
 log = logging.getLogger("ironjarvis.improve.problem_cards")
 
@@ -49,6 +49,16 @@ WINDOW = 5000
 #: The most cards listed at once.
 PER_PAGE = 30
 SEARCH_TIMEOUT_S = 5.0
+#: Phase 3: the most failure times one group keeps (to count those after a fix).
+MAX_TIMES = 1000
+
+
+def _naive(at: datetime | None) -> datetime | None:
+    """UTC without a zone: the database answers naive times, ``utcnow`` an
+    aware one; every comparison here goes through this."""
+    if at is None:
+        return None
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
 
 
 class NotFound(LookupError):
@@ -133,8 +143,10 @@ def gather(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> lis
         if not problem:
             continue
         g = groups.setdefault((tool, kind, problem), {"tool": tool, "kind": kind, "problem": problem,
-                                                       "count": 0, "last_seen": at})
+                                                       "count": 0, "last_seen": at, "times": []})
         g["count"] += 1
+        if at is not None and len(g["times"]) < MAX_TIMES:
+            g["times"].append(at)
         if at and (g["last_seen"] is None or at > g["last_seen"]):
             g["last_seen"] = at
     found = [g for g in groups.values() if g["count"] >= THRESHOLD[g["kind"]]]
@@ -147,20 +159,36 @@ def _comes_back(row: ProblemReportRecord, count: int, last_seen: datetime | None
     if row.answered_count and count >= 2 * row.answered_count:
         return True
     newer = row.answered_version and row.answered_version != PR.this_version()
-    return bool(newer and last_seen and row.decided_at and last_seen > row.decided_at)
+    seen, decided = _naive(last_seen), _naive(row.decided_at)
+    return bool(newer and seen and decided and seen > decided)
 
 
 def refresh(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> list[str]:
     """Make or update one card per problem past its threshold; returns the
-    fingerprints that are waiting NEW (made, or come back). Never raises."""
+    fingerprints that are waiting NEW (made, or come back). Never raises.
+
+    Phase 3: a problem this version fixes (``problem_report.fixed_here``) is
+    noted once (``fixed_in``, ``fixed_noted_at``); a waiting or set-aside card
+    for it goes away (:data:`FIXED`). Only failures AFTER that moment count
+    for it from then on: enough of them bring the card back, saying it still
+    happens after the fix."""
     try:
         found = gather(engine, now=now, days=days)
     except Exception:  # noqa: BLE001 - a count must never break the scan
         log.warning("problem cards: the ledger could not be read", exc_info=True)
         return []
+    moment = _naive(now or utcnow())
     new: list[str] = []
     try:
         with session_scope(engine) as db:
+            for row in db.exec(select(ProblemReportRecord).where(ProblemReportRecord.fixed_noted_at == None)):  # noqa: E711
+                fixed = PR.fixed_here(row.id)
+                if fixed:
+                    row.fixed_in, row.fixed_noted_at = fixed, moment
+                    if row.status in (WAITING, DISMISSED):
+                        row.status = FIXED
+                    db.add(row)
+            db.flush()
             for g in found:
                 try:
                     report = PR.make_report(g["tool"], g["kind"], g["problem"], g["count"], days)
@@ -169,9 +197,27 @@ def refresh(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> li
                 fp = report.fingerprint
                 row = db.get(ProblemReportRecord, fp)
                 if row is None:
+                    fixed = PR.fixed_here(fp)
+                    if fixed:
+                        # First seen on a version that fixes it: only what
+                        # happens from now on can say the fix did not hold.
+                        db.add(ProblemReportRecord(id=fp, tool=report.tool, kind=report.kind, problem=report.problem,
+                                                   count=report.count, days=days, last_seen=g["last_seen"],
+                                                   status=FIXED, fixed_in=fixed, fixed_noted_at=moment))
+                        continue
                     db.add(ProblemReportRecord(id=fp, tool=report.tool, kind=report.kind, problem=report.problem,
                                                count=report.count, days=days, last_seen=g["last_seen"]))
                     new.append(fp)
+                    continue
+                if row.fixed_noted_at is not None:
+                    noted = _naive(row.fixed_noted_at)
+                    after = sum(1 for t in g["times"] if _naive(t) > noted)
+                    if after:
+                        row.count, row.days, row.last_seen = after, days, g["last_seen"]
+                    if row.status != WAITING and after >= THRESHOLD[report.kind]:
+                        row.status = WAITING  # it still happens after the fix
+                        new.append(fp)
+                    db.add(row)
                     continue
                 if row.status != WAITING and _comes_back(row, report.count, g["last_seen"]):
                     row.status = WAITING
@@ -183,6 +229,41 @@ def refresh(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> li
         log.warning("problem cards: could not be saved", exc_info=True)
         return []
     return new
+
+
+def fixed_news(engine: Any) -> list[dict[str, Any]]:
+    """Phase 3: the problems THIS user sent (Send was pressed: a page was
+    opened for them) that this version fixes, not yet told. RAISES when the
+    table cannot be read."""
+    with session_scope(engine) as db:
+        rows = list(db.exec(
+            select(ProblemReportRecord)
+            .where(ProblemReportRecord.fixed_noted_at != None)  # noqa: E711
+            .where(ProblemReportRecord.told_at == None)  # noqa: E711
+            .where(ProblemReportRecord.issue_url != "")
+            .where(ProblemReportRecord.status != WAITING)
+            .order_by(ProblemReportRecord.decided_at)
+        ))
+        return [{"fingerprint": r.id, "tool": r.tool, "sent_at": r.decided_at, "fixed_in": r.fixed_in}
+                for r in rows]
+
+
+def mark_told(engine: Any, fingerprints: list[str], *, now: datetime | None = None) -> int:
+    """Phase 3: the user was shown these lines; they are never shown again.
+    Only rows :func:`fixed_news` would list are marked. Returns how many."""
+    want = {str(f) for f in fingerprints or [] if isinstance(f, str)}
+    if not want:
+        return 0
+    told = 0
+    with session_scope(engine) as db:
+        for row in db.exec(select(ProblemReportRecord).where(ProblemReportRecord.id.in_(want))):  # type: ignore[attr-defined]
+            if row.fixed_noted_at is None or row.told_at is not None or not row.issue_url:
+                continue
+            row.told_at = now or utcnow()
+            db.add(row)
+            told += 1
+        db.commit()
+    return told
 
 
 def waiting(engine: Any) -> tuple[list[ProblemReportRecord], int]:
@@ -261,5 +342,5 @@ def search_existing(report: PR.Report) -> str:
 
 __all__ = [
     "AlreadyAnswered", "DAYS", "NotFound", "THRESHOLD", "answer", "gather", "get", "refresh", "report_of",
-    "search_existing", "waiting", "DISMISSED", "OPENED", "WAITING",
+    "search_existing", "waiting", "fixed_news", "mark_told", "DISMISSED", "FIXED", "OPENED", "WAITING",
 ]

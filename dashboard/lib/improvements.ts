@@ -94,11 +94,18 @@ export interface ImprovementsInbox {
    *  Jarvis's own code" task where Self-development cannot run), each with
    *  the daemon's one line. Never counted in `total`. */
   hidden: { kind: string; count: number; words: string }[];
+  /** Problem reports Phase 3: problems you sent that this version fixes, each
+   *  with the daemon's one line. Shown once: the page then posts
+   *  FIXED_SEEN_PATH with their fingerprints. */
+  fixed: { fingerprint: string; words: string }[];
   /** 18-a: the results of changes already accepted (they wait for nothing). */
   results: ChangeResult[];
 }
 
 export const IMPROVEMENTS_PATH = "/improvements";
+
+/** Problem reports Phase 3: the "fixed" lines this page showed. */
+export const FIXED_SEEN_PATH = "/problem-reports/fixed/seen";
 
 /** The page's own words. */
 export const IMPROVEMENTS_TITLE = "Improvements";
@@ -436,7 +443,15 @@ export function decodeInbox(raw: unknown): ImprovementsInbox {
       return o && kind && words ? { kind, count: count(o.count), words } : null;
     })
     .filter((h): h is { kind: string; count: number; words: string } => h !== null && h.count > 0);
-  return { items, groups, total: count(r.total), unreadable, hidden, results: decodeResults(r.results) };
+  const fixed = (Array.isArray(r.fixed) ? r.fixed : [])
+    .map((f) => {
+      const o = record(f);
+      const fingerprint = o ? text(o.fingerprint, 12) : "";
+      const words = o ? text(o.words, 300) : "";
+      return o && /^[0-9a-f]{12}$/.test(fingerprint) && words ? { fingerprint, words } : null;
+    })
+    .filter((f): f is { fingerprint: string; words: string } => f !== null);
+  return { items, groups, total: count(r.total), unreadable, hidden, fixed, results: decodeResults(r.results) };
 }
 
 // --------------------------------------------------------------------------- //

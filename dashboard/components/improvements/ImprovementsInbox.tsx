@@ -45,6 +45,7 @@ import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/componen
 import {
   CUT_NOTE,
   IMPROVEMENTS_PATH,
+  FIXED_SEEN_PATH,
   IMPROVEMENT_EVENT_TYPES,
   NIGHT_OFFER_NO,
   NIGHT_OFFER_OFF,
@@ -478,6 +479,9 @@ function NightOfferCard({ offer, onAnswered }: { offer: NightOffer; onAnswered: 
 
 export function ImprovementsInbox() {
   const [inbox, setInbox] = useState<Inbox | null>(null);
+  // Problem reports Phase 3: the "fixed" lines this visit showed. Kept here
+  // (the next read no longer lists them once they are marked seen).
+  const [fixedShown, setFixedShown] = useState<{ fingerprint: string; words: string }[]>([]);
   const [night, setNight] = useState<NightReview | null>(null);
   const [failure, setFailure] = useState<FailureLike | null>(null);
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
@@ -504,7 +508,16 @@ export function ImprovementsInbox() {
       const raw = await get<unknown>(IMPROVEMENTS_PATH);
       const nightNow = await nightRead;
       if (!here.current || mine !== seq.current) return; // a newer read is out: its answer wins
-      setInbox(decodeInbox(raw));
+      const decoded = decodeInbox(raw);
+      setInbox(decoded);
+      if (decoded.fixed.length) {
+        setFixedShown((prev) => [
+          ...prev,
+          ...decoded.fixed.filter((f) => !prev.some((p) => p.fingerprint === f.fingerprint)),
+        ]);
+        // Shown once: never listed again (a failed post shows it once more).
+        void post(FIXED_SEEN_PATH, { fingerprints: decoded.fixed.map((f) => f.fingerprint) }).catch(() => undefined);
+      }
       setNight(nightNow);
       setFailure(null);
       // What the list says now is the truth: an answer that did not take
@@ -608,6 +621,12 @@ export function ImprovementsInbox() {
             .join(", ")}.`}
         </p>
       ) : null}
+
+      {fixedShown.map((f) => (
+        <p key={f.fingerprint} data-testid={`improvements-fixed-${f.fingerprint}`} className="text-[13px] text-tone-success">
+          {f.words}
+        </p>
+      ))}
 
       {(inbox?.hidden ?? []).map((h) => (
         <p key={h.kind} data-testid={`improvements-hidden-${h.kind}`} className="text-[12px] text-zinc-500">

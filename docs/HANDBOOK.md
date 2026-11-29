@@ -129,6 +129,26 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Told when a problem you sent is fixed (v1.619.0)
+
+When you sent a problem to the Iron Jarvis team (with **Send to the Iron
+Jarvis team** on Improvements) and a later version fixes it, the first time
+you open **Improvements** after updating you see one line:
+
+*The problem you sent on 29 November (“read document”) is fixed in v1.619.0.*
+
+It is shown once. Iron Jarvis knows because each version carries the list of
+problems it fixes; nothing is downloaded to find out.
+
+- A card you had not answered, or put away with **Not now**, for a problem
+  this version fixes goes away by itself.
+- If the problem still happens after the fix, its card comes back and says
+  so: *It still happens after the fix in v1.619.0*, so you can send it again.
+
+Nothing to do: update as usual.
+
+---
+
 ## A cloud reviewer checks a local model's work in one short call (v1.618.0)
 
 When a model on your own PC or network does a coding job and your reviewer is
@@ -168,6 +188,8 @@ in its place.
 **What it does not do.** The reviewer sees only the change, so it cannot
 notice a problem in a file the change did not touch unless your request or
 the description points to it. Not yet measured on real models.
+
+---
 
 ## A search result opens the chat at the message it found (v1.616.0)
 

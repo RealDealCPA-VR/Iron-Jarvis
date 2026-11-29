@@ -1241,8 +1241,11 @@ def report_item(row: Any) -> dict[str, Any]:
     report = C.report_of(row)
     name = _tool_name(report.tool)
     title = REPORT_TITLES[report.kind].format(name=f"“{name}”", Name=f"“{name}”")
+    fixed_in = str(getattr(row, "fixed_in", "") or "")
+    since = (f"It still happens after the fix in v{fixed_in}: seen {_plural(report.count, 'time')} since then. "
+             if fixed_in else f"Seen {_plural(report.count, 'time')} in the last {_plural(report.days, 'day')}. ")
     why = (
-        f"Seen {_plural(report.count, 'time')} in the last {_plural(report.days, 'day')}. You can send it to the "
+        since + "You can send it to the "
         "Iron Jarvis team so it gets fixed for everyone. The report below is everything that would be sent: "
         "no text, file names or paths from this PC."
     )
@@ -1254,6 +1257,31 @@ def report_item(row: Any) -> dict[str, Any]:
         extra={"preview": report.text(), "copy": PR.copy_text(report), "fingerprint": fp,
                "page_only_accept": True},
     )
+
+
+def fixed_words(news: dict[str, Any], *, now: datetime | None = None) -> str:
+    """Phase 3: "The problem you sent on 29 November (“read document”) is
+    fixed in v1.620.0." Read from the record only."""
+    from ..improve.metrics import day_words
+    from ..improvement.engine import _tool_name
+
+    day = day_words(news.get("sent_at"), now)
+    on = f" on {day}" if day else ""
+    return f"The problem you sent{on} (“{_tool_name(str(news.get('tool') or ''))}”) is fixed in v{news.get('fixed_in')}."
+
+
+def fixed_lines(d: Any) -> list[dict[str, str]]:
+    """Phase 3: ``[{fingerprint, words}]`` for the problems this user sent that
+    this version fixes, not yet told. Reading changes nothing: the page marks
+    them told through ``POST /problem-reports/fixed/seen``. Never raises (a
+    line that cannot be read is simply not shown; nothing waits on it)."""
+    from ..improve import problem_cards as C
+
+    try:
+        return [{"fingerprint": n["fingerprint"], "words": fixed_words(n)} for n in C.fixed_news(d.platform.engine)]
+    except Exception:  # noqa: BLE001
+        log.warning("improvements inbox: fixed problems could not be read", exc_info=True)
+        return []
 
 
 def _reports(d: Any) -> Read:
@@ -1379,6 +1407,7 @@ def collect(d: Any) -> dict[str, Any]:
         "total": sum(g["count"] for g in groups),
         "unreadable": unreadable,
         "hidden": hidden,
+        "fixed": fixed_lines(d),
         "results": change_results(d, unreadable),
     }
 

@@ -10,6 +10,9 @@ reports, Phase 2c, ``improve/problem_cards``).
 * ``POST /problem-reports/{id}/dismiss`` — "Not now": the card is not shown
   again unless the problem keeps happening (its count doubles, or a newer
   version still has it).
+* ``POST /problem-reports/fixed/seen`` ``{fingerprints}`` — Phase 3: the page
+  showed "The problem you sent … is fixed in vX"; those lines are never shown
+  again. Answers ``{told}``.
 
 Both answer ``{id, status, note}`` (Send adds ``open_url`` and ``existing``),
 404 for a card that does not exist, 409 for one already answered. The
@@ -60,6 +63,15 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(404, GONE) from None
         except C.AlreadyAnswered:
             raise HTTPException(409, ANSWERED) from None
+
+    @app.post("/problem-reports/fixed/seen")
+    def problem_reports_fixed_seen(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        from ...improve import problem_cards as C
+
+        fps = (body or {}).get("fingerprints") if isinstance(body, dict) else None
+        if not isinstance(fps, list) or len(fps) > 200:
+            raise HTTPException(422, "Say which lines were shown: a list of fingerprints.")
+        return {"told": C.mark_told(d.platform.engine, [f for f in fps if isinstance(f, str)])}
 
     @app.post("/problem-reports/{fp}/send")
     def problem_report_send(fp: str) -> dict[str, Any]:
