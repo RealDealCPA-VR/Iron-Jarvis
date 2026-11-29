@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.613.0
+
+**Only suggestions you can act on.** When a tool kept failing, Iron Jarvis used to suggest "Find out why it keeps failing", a task that changes Iron Jarvis's own code.
+
 ## v1.612.0
 
 **Your reviewer reads the plan before the work goes on.** When you have a reviewer on your model team, it now helps at the start of a coding job as well as at the end.
@@ -77,7 +81,3 @@
 ## v1.594.0
 
 **It offers to run a task you repeat by itself.** When the three times you asked Iron Jarvis for the same kind of task in chat fell on a rhythm (the same day each week, say three Mondays), the night review adds a second suggestion beside the skill draft it wrote from those chats.
-
-## v1.593.0
-
-**Your own models set themselves up.** Each model on this PC or your network now says, on **Model servers**, what it is good at, in up to three plain lines:
