@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.610.0
+
+**A page that never began to open gets one more try.** When a coding session opens a page in its own browser and that browser never even asks for the page, Iron Jarvis now closes it, starts a fresh one and opens the page once more.
+
 ## v1.609.0
 
 **The council suggests one, and a reviewer reads the ones that passed.** When the council's attempts have all ended, its card now says which one Iron Jarvis suggests and why, and a reviewer reads the ones that passed before it does.
@@ -77,7 +81,3 @@
 ## v1.592.0
 
 **A skill draft from the work you keep asking for.** When you ask Iron Jarvis in chat for the same kind of task on three different days within five weeks (say, turning a bank export into a summary sheet), the night review notices it and writes a skill draft from those chats.
-
-## v1.591.0
-
-**Replies start sooner in a long chat.** In a long chat, Iron Jarvis now starts answering sooner.
