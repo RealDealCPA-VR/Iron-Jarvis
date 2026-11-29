@@ -178,6 +178,14 @@ _BUDGET_DETAIL_CHARS = 4_000
 _REASONING_KEYS = ("reasoning_content", "reasoning")
 
 
+def _charge(price: Any, key: str) -> float:
+    """A price row's figure for ``key`` as a number; anything else is 0."""
+    try:
+        return max(0.0, float(price.get(key, 0.0) or 0.0))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
 def _reasoning_of(part: Any) -> str:
     """The reasoning text a chat-completions ``message`` / ``delta`` carries,
     or ``""`` — display-only, never answer text."""
@@ -959,7 +967,34 @@ class OpenAIAdapter(LLMAdapter):
             # blank successful reply. Transport/timeout errors propagate as their
             # native httpx types, which the router also classifies as transient.
             raise provider_error_from_response(self.provider, resp, _error_detail(resp))
-        return self._stamp_budget(self._parse(resp.json()), body)
+        _data = resp.json()
+        return self._stamp_budget(self._note_reuse(self._parse(_data), _data), body)
+
+    def _note_reuse(self, response: LLMResponse, data: Any) -> LLMResponse:
+        """How much of the prompt the server read from its saved copy, when
+        the server says so (``usage.prompt_tokens_details.cached_tokens``:
+        vLLM, LiteLLM and OpenAI all report it there, a PART of
+        ``prompt_tokens``). Recorded as ``cache_read_input_tokens`` ONLY for a
+        model that costs nothing here (no price row, or a row that charges
+        nothing for input: a model server of the user's own): a reuse count
+        changes what a priced reply costs, and the price table holds no reuse
+        price for these vendors, so a priced model's usage is left as it was. A count the server did not send is never written (a reply's
+        record then reads "not reported", never 0). Never raises."""
+        try:
+            usage = data.get("usage") if isinstance(data, dict) else None
+            details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+            cached = details.get("cached_tokens") if isinstance(details, dict) else None
+            if isinstance(cached, bool) or not isinstance(cached, int) or cached < 0:
+                return response
+            from ...eval import pricing as _pricing
+
+            price = _pricing._match(self.provider, self.model)
+            if price is not None and (_charge(price, "input") > 0 or _charge(price, "cache_read") > 0):
+                return response
+            response.usage["cache_read_input_tokens"] = min(cached, int(response.usage.get("input_tokens", 0) or 0))
+        except Exception:  # noqa: BLE001 - a count that cannot be read is not recorded
+            pass
+        return response
 
     def _stamp_budget(self, response: LLMResponse, body: dict[str, Any]) -> LLMResponse:
         """v1.387.0: a budgeted reply carries the output budget it was given
@@ -1210,7 +1245,7 @@ class OpenAIAdapter(LLMAdapter):
             except json.JSONDecodeError:
                 data = None
             if isinstance(data, dict) and data.get("choices"):
-                final = self._parse(data)
+                final = self._note_reuse(self._parse(data), data)
                 if final.thinking:
                     yield {"type": "thinking", "text": final.thinking}
                 if final.text:
@@ -1255,7 +1290,7 @@ class OpenAIAdapter(LLMAdapter):
             "choices": [{"message": message, "finish_reason": finish_reason}],
             "usage": usage,
         }
-        yield {"type": "final", "response": self._parse(data)}
+        yield {"type": "final", "response": self._note_reuse(self._parse(data), data)}
 
     async def _stream_chatgpt(
         self,
