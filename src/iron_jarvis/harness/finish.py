@@ -1768,7 +1768,8 @@ def ledger_mark_before(engine: Any, at: Any) -> "int | None":
 
 #: A ``shell`` row whose command really RAN says how it was confined (the
 #: tool writes it for every run; a call it refused first carries none).
-_RAN_CONFINEMENTS = frozenset({"sandbox", "native", "native-unconfined"})
+#: 29-a: "room" = it ran in the session's sealed room (``sandbox/room``).
+_RAN_CONFINEMENTS = frozenset({"sandbox", "native", "native-unconfined", "room"})
 
 
 def ran_commands(engine: Any, session_id: str, after: int, upto: int) -> list[tuple[str, dict[str, Any], str]]:

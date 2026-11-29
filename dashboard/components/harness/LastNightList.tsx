@@ -41,6 +41,7 @@ import { getSession } from "@/lib/buildSessions";
 import { LastNightMerge, useMergeLook } from "@/components/harness/LastNightMerge";
 import { clashByTask } from "@/lib/nightLand";
 import { providerDisplay } from "@/lib/onboarding";
+import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   NIGHT_POLL_MS,
@@ -239,6 +240,18 @@ function NightTaskRow({
             </li>
           ))}
         </ul>
+      ) : null}
+      {/* 29-a: the sealed sentence and the files that run by themselves. */}
+      {sealedWords(row.notes) ? (
+        <p data-testid={`last-night-sealed-${row.id}`} className="break-words text-[12px] text-zinc-400">
+          {sealedWords(row.notes)}
+        </p>
+      ) : null}
+      {runsItselfWords(row.notes) ? (
+        <p data-testid={`last-night-runs-itself-${row.id}`} className="flex items-start gap-1.5 break-words text-[12px] text-tone-warn">
+          <AlertTriangle size={13} aria-hidden="true" className="mt-[2px] shrink-0" />
+          <span className="min-w-0">{runsItselfWords(row.notes)}</span>
+        </p>
       ) : null}
       {row.notes.length ? (
         <details className="text-[12px] text-zinc-400" data-testid={`last-night-notes-${row.id}`}>

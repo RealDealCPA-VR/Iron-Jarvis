@@ -202,6 +202,19 @@ jobs:
           t=tests/test_fourth_review_linux_autostart_real_v1540.py
           if [ ! -f "$t" ]; then echo "v${{ needs.plan.outputs.version }} has no $t - nothing to run"; exit 0; fi
           uv run pytest -q --no-header -p no:cacheprovider -rA "$t"
+      # 29-a: the sealed room with the runner's OWN Docker (the suite below
+      # points Docker at a dead port, so the test skips there). One room from
+      # a small public image; it removes everything it made. A missing engine
+      # here is a failure, never a skip read as a pass.
+      - name: The sealed room, with the runner's own Docker
+        if: matrix.shard == 1
+        env:
+          IJ_ROOM_LIVE_REQUIRED: "1"
+        run: |
+          set -euo pipefail
+          t=tests/test_sealed_room_live.py
+          if [ ! -f "$t" ]; then echo "v${{ needs.plan.outputs.version }} has no $t - nothing to run"; exit 0; fi
+          uv run pytest -q --no-header -p no:cacheprovider -rA "$t"
       - name: Run this part of the suite on Linux
         env:
           # GitHub's Linux machines have Docker running, which makes the shell

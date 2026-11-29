@@ -821,7 +821,14 @@ async def settle_running(d: Any) -> list[str]:
             notes.append(("emergency", N.EMERGENCY_NOTE))
         git = B.facts_of(setup)
         borrowed = None
-        if git:
+        # 29-a: a SEALED session's commands ran in its room (with the room's
+        # own packages), never with the main folder's environment — no
+        # sentence about borrowing it.
+        from ...sandbox.room import SETUP_KEY as _ROOM_KEY
+        from ...sandbox.room import clean_spec as _room_spec
+
+        was_sealed = _room_spec(setup.get(_ROOM_KEY)) is not None
+        if git and not was_sealed:
             borrowed = await asyncio.to_thread(
                 find_main_env, git.get("checkout", ""), S.folder_of(row), git.get("repo", ""),
                 git.get("worktree", ""),
@@ -862,7 +869,27 @@ async def settle_running(d: Any) -> list[str]:
                     state = N.NEEDS_YOU
             elif moved is None:
                 notes.append(("info", G.UNCHECKED))
-            notes.append(("info", G.NOT_CONFINED))
+            # 29-a (R3.9): "sealed" is read from the LEDGER — the sealed
+            # sentence only when every command row of the task (its turn's and
+            # its helpers') says it ran in the room; else the old sentence, and
+            # why it was not sealed.
+            from ...harness import night_room as NR
+
+            sealed_now, room_words = await asyncio.to_thread(NR.record_words, engine, thread, messages, setup)
+            if sealed_now:
+                notes.append((NR.KIND_SEALED, room_words))
+            else:
+                notes.append(("info", G.NOT_CONFINED))
+                if not room_words and not was_sealed:
+                    # Never sealed: why, as its start found it (D-29.1).
+                    why = _NOT_SEALED_WHY.pop(tid, "")
+                    room_words = NR.not_sealed_words(why or NR.STARTED_BEFORE)
+                if room_words:
+                    notes.append((NR.KIND_NOT_SEALED, room_words))
+            # The changed files that run by themselves once the work is taken.
+            runs = await asyncio.to_thread(NR.self_running, git.get("worktree", ""), git.get("base_commit", ""))
+            if runs:
+                notes.append((NR.KIND_RUNS_ITSELF, NR.self_running_words(runs)))
         # v1.398.0 review: a night task that ENDED leaves nothing running —
         # a dev server or a watcher its commands started in the background
         # ran on all night and into the morning (and Emergency stop stopped
@@ -914,6 +941,111 @@ async def settle_running(d: Any) -> list[str]:
 # --------------------------------------------------------------------------- #
 # start
 # --------------------------------------------------------------------------- #
+
+
+#: 29-a: what a SEALED night task's model is told about where its commands run
+#: (the question line shows the user's words alone).
+SEALED_MODEL_NOTE = (
+    "Your commands run in a sealed room: a Linux machine (sh, not Windows) that holds only this task's "
+    "copy of the folder at /workspace, with no network and none of the PC's other files. The project's "
+    "packages were installed there before you started, and nothing can be downloaded now. A program "
+    "cannot be kept running in the background there: run each command with your shell tool and wait for it."
+)
+#: 29-a: why each task this process started was not sealed, said at its end.
+_NOT_SEALED_WHY: dict[str, str] = {}
+#: 29-a: a night task whose sealed room could not be set up or started fails
+#: with these words; nothing ran on the PC instead.
+ROOM_FAILED = "Its sealed room could not be set up ({why}), so it did not start. Nothing ran on your PC."
+
+
+async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[str, Any]) -> bool:
+    """True when sealed. 29-a (R3.9, D-29.1): seal the night task's session when a room works on
+    this PC and its folder's room is set up — the setup step (the image, then
+    the install on the base commit, the ONE step with the network) runs now,
+    stoppable by the task's Cancel and by Emergency stop, then the session is
+    marked sealed (its setup and in memory) and its room started. Otherwise
+    the task's record says "Not sealed: <why>" and it runs as before. A room
+    that cannot be set up or started raises ``CreateRefused`` in words (the
+    task fails; nothing ran on the PC)."""
+    import threading
+
+    from ...harness import night_room as NR
+    from ...sandbox import room as R
+    from .build import UNATTENDED_REFUSAL, CreateRefused
+
+    platform = d.platform
+    engine = platform.engine
+    tid = task["id"]
+    if _emergency(d):
+        # Nothing starts under Emergency stop (the turn's start refuses the
+        # same way): no setup step, no note.
+        raise CreateRefused(UNATTENDED_REFUSAL)
+    recipe, why = await asyncio.to_thread(NR.decide, platform.config, engine, task)
+    if recipe is None:
+        # Said at the task's end, beside what its commands could reach
+        # (``settle_running``); remembered here (bounded: a task whose turn
+        # never started leaves its entry, and the oldest go first).
+        while len(_NOT_SEALED_WHY) >= 1000:
+            _NOT_SEALED_WHY.pop(next(iter(_NOT_SEALED_WHY)))
+        _NOT_SEALED_WHY[tid] = why
+        return False
+    home = platform.config.home
+    box: dict[str, Any] = {"proc": None, "stop": False}
+    lock = threading.Lock()
+
+    def on_spawn(proc: Any) -> bool:
+        with lock:
+            box["proc"] = proc
+            return bool(box["stop"])
+
+    def kill() -> None:
+        from ...core import procs
+
+        with lock:
+            box["stop"] = True
+            proc = box["proc"]
+        if proc is not None:
+            with contextlib.suppress(Exception):
+                procs.kill_tree(proc)
+
+    job = asyncio.ensure_future(asyncio.to_thread(
+        NR.prepare, recipe, folder=str(task.get("folder") or ""), git=git, home=home, on_spawn=on_spawn,
+    ))
+    try:
+        while True:
+            finished, _ = await asyncio.wait({job}, timeout=1.0)
+            if finished:
+                break
+            if not box["stop"] and (_emergency(d) or await _has_stop(engine, tid)):
+                await asyncio.to_thread(kill)
+    except asyncio.CancelledError:
+        await asyncio.shield(asyncio.to_thread(kill))
+        raise
+    try:
+        spec = job.result()
+    except R.RoomRefused as exc:
+        if box["stop"]:
+            if _emergency(d):
+                raise CreateRefused(UNATTENDED_REFUSAL) from None
+            raise _StoppedWhileStarting() from None
+        raise CreateRefused(ROOM_FAILED.format(why=NR._why(str(exc)))) from None
+    except OSError as exc:  # a program the setup needs could not be started
+        raise CreateRefused(ROOM_FAILED.format(why=f"a program it needs could not start ({type(exc).__name__})")) \
+            from None
+    if box["stop"]:
+        if _emergency(d):
+            raise CreateRefused(UNATTENDED_REFUSAL)
+        raise _StoppedWhileStarting()
+    try:
+        await asyncio.to_thread(S.update, engine, thread_id, setup={R.SETUP_KEY: spec})
+        R.seal(thread_id, spec)
+        room = await asyncio.to_thread(R.room_for, thread_id, spec, home=home, engine=engine)
+        await asyncio.to_thread(room.start)
+    except R.RoomRefused as exc:
+        raise CreateRefused(ROOM_FAILED.format(why=NR._why(str(exc)))) from None
+    except OSError as exc:
+        raise CreateRefused(ROOM_FAILED.format(why=f"its engine could not start ({type(exc).__name__})")) from None
+    return True
 
 
 async def start_task(d: Any, task: dict[str, Any]) -> bool:
@@ -992,6 +1124,10 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
             # only wrote its note; the task then ran anyway, unasked.
             if await _has_stop(engine, tid):
                 raise _StoppedWhileStarting()
+            # 29-a (R3.9): the SEALED ROOM — set up and started now, before
+            # any model has written a line (its setup step is stopped by a
+            # Cancel or Emergency stop); or the reason it is not sealed.
+            sealed = await _seal_or_say(d, task, row.id, git)
             picks = task.get("try_on") or []
             if picks:
                 from . import build_attempts as BA_routes
@@ -1011,7 +1147,10 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
                 await start_build_turn(
                     d, row.id, task["words"], turn_id,
                     started_by=N.BY_PHONE if task.get("from_phone") else N.BY_NIGHT,
-                    model_note=TEAM_NOTE if task.get("team") else "",
+                    model_note="\n\n".join(n for n in (
+                        TEAM_NOTE if task.get("team") else "",
+                        SEALED_MODEL_NOTE if sealed else "",  # 29-a: where its commands run
+                    ) if n),
                 )
             await asyncio.to_thread(N.set_session, engine, tid, turn_id=turn_id)
             # ... and once more right after: a Cancel (or Emergency stop) that
@@ -1336,10 +1475,19 @@ def cancel_night_task(d: Any, task_id: str) -> dict[str, Any]:
 
 def list_view(d: Any) -> dict[str, Any]:
     """``GET /build/night``. BLOCKING."""
+    from .night_room import list_part
+
     platform = d.platform
     config = platform.config
+    tasks = N.list_tasks(platform.engine)
+    try:
+        room = list_part(d, tasks)  # 29-a: the sealed room's card per folder
+    except Exception:  # noqa: BLE001 — the list stands without it
+        log.warning("the sealed room's part of the night list could not be read", exc_info=True)
+        room = {"on": True, "ready": None, "engine": "", "reason": "", "asks": []}
     return {
-        "tasks": N.list_tasks(platform.engine),
+        "tasks": tasks,
+        "room": room,
         "window": N.window_view(config),
         "limits": {
             "at_once": N.max_at_once(config),
@@ -1355,6 +1503,10 @@ def register(app: FastAPI, d: Any) -> None:
 
     # 25-a: Merge all that passed (the preview, the merge, its record, Undo).
     night_land.register(app, d)
+    # 29-a: the sealed room (how it stands; a folder's answer).
+    from . import night_room
+
+    night_room.register(app, d)
 
     def _refused(exc: N.NightRefused) -> HTTPException:
         return HTTPException(status_code=exc.status, detail=str(exc))

@@ -129,6 +129,61 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Night tasks in a sealed room (v1.611.0)
+
+On a PC with Docker or Podman, a night task can now run its commands in a
+**sealed room**: a small machine that holds only that task's own copy of the
+folder. Your Documents, your other projects, your keys and the network are not
+there to reach.
+
+**What you do.** Answer one card, once per folder. When a task is queued on
+**Tonight** in a folder whose room is not set up, the card asks:
+
+*Night tasks in website can run their commands in a sealed room that holds
+only their own copy of the folder, with none of your other files and no
+network. Setting it up downloads python:3.12-slim from Docker Hub when it is
+not on this PC, then runs its install step (…) once before each task. This
+step uses the internet; the task itself has none.*
+
+Press **Set it up**, or **Not for this folder**. Either answer is kept for the
+folder. The install step runs this project's own install scripts with the
+internet on, before any model has written a line; nothing a model writes ever
+runs with the internet on.
+
+**What happens at night.** Before the task's first step, Iron Jarvis runs the
+install step on a copy of the folder as it was when the task's branch started,
+then starts the room. Every command of the task runs inside it, with Linux's
+own shell. A program cannot be kept running in the background there yet: the
+task runs each command until it ends. If the room cannot be set up or started,
+the task stops with the reason ("Its sealed room could not be set up (…), so
+it did not start. Nothing ran on your PC."); it is never run on your PC
+instead.
+
+**In the morning.** The task's row says *Its commands ran in a sealed room that
+held only this task's copy of the folder and had no network.* only when Iron
+Jarvis's own record shows that every command ran there. Otherwise it says
+**Not sealed:** and why (no Docker or Podman on this PC, the room is not set up
+for the folder, you turned it off, or a task tried on several models, which
+does not use the room yet). The row also lists changed files that run by
+themselves once you take the work, such as a git hook folder, an install script
+or a CI file: look at them before you merge. When Iron Jarvis commits a sealed
+task's work, git's hooks are switched off for that commit, so a hook the room
+wrote never runs on your PC.
+
+**Where to find it.** Settings › Agents & automation › More options › Night
+shift says **Sealed room: ready (Docker)** or **Sealed room: not available on
+this PC: night tasks run as before.**, lists the folders you answered for, each
+with **Ask again**, and holds the switch **Night tasks in a sealed room** (on;
+with no room on the PC it changes nothing). You can also say "turn off the
+sealed room for night tasks" in chat; it asks first.
+
+A night task's coding session stays sealed if you carry on in it the next day.
+What it does not cover yet: a coding session you start yourself, background
+programs and a page served from the room, Linux or Windows without Docker or
+Podman, and your own coding tools (later phases).
+
+---
+
 ## A page that never began to open gets one more try (v1.610.0)
 
 When a coding session opens a page in its own browser and that browser never

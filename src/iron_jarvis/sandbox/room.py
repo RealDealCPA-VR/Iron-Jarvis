@@ -1,0 +1,959 @@
+"""THE SEALED ROOM (next leaps 29-a, master plan R3.9, idea 29).
+
+A night task's commands run inside a SEALED ROOM: a small Linux machine run
+by the container program already on this PC (Docker or Podman), holding ONLY
+that task's own copy of the folder, with no network, no home folder, no keys
+and no way to the container program itself. On screen it is only ever "the
+sealed room" (``VOCABULARY.md``); the words "sandbox" and "container" stay in
+the code.
+
+THE ENGINE IS A CHILD PROCESS. :func:`status` finds ``docker`` or ``podman``
+on PATH and asks it ``info --format {{.OSType}}`` through ``core/procs``
+(bounded :data:`PROBE_TIMEOUT_S`, remembered :data:`PROBE_TTL_S`). Every
+other step (start, ``exec``, remove) is the same CLI through ``procs.run``,
+bounded and killed as a tree, so the Python ``docker`` library (left out of
+the packaged app by ``packaging/ironjarvis.spec``) is never needed. Every
+call here BLOCKS: callers on the event loop use ``asyncio.to_thread``.
+
+ONE ROOM PER SEALED SESSION, started once (:class:`Room`), with exactly
+these mounts (:func:`room_argv`, pinned by ``tests/test_sealed_room_argv``):
+
+* the session's own copy of the folder (its worktree) at ``/workspace``,
+  read-write;
+* a throwaway copy of the history at ``/room/git`` (``git clone --bare
+  --no-local --single-branch``, used through ``GIT_DIR``; the PC never reads
+  it again and it is deleted with the room);
+* the folder's dependency volumes, READ-ONLY, at their paths in
+  ``/workspace`` (filled by the folder's setup step, ``harness/night_room``);
+* a tmpfs for ``/tmp`` and the room's home.
+
+Never the home folder, never the engine's socket, never ``--privileged`` or
+an added capability, never the real ``.git``, never a network
+(``--network none``), never the PC's environment (only the variables named
+here are set inside).
+
+EACH COMMAND (:meth:`Room.run`) is ``exec`` through ``procs.run`` with the
+shell tool's own stop seams. The command runs under a small wrapper that
+writes its process id to ``/tmp/.ij-cmd-<token>``; a time-out, a Stop or a
+cancelled call kills that process and everything under it inside the room
+(:data:`KILL_SCRIPT`), then the client. The room is removed when the
+session's programs end (``procs.add_end_hook``) and rooms of THIS home left
+by a crash are removed at start-up (:func:`sweep`) — never another home's
+(a scratch daemon on the same PC never touches the installed app's rooms),
+never anything not named ``ij-room-<this home's tag>-…``.
+
+WHICH SESSION IS SEALED is decided here, keyed on the session (never on a
+model argument): :func:`sealed_spec` answers for a ``build:<id>`` session or
+a helper registered for one (``harness/command_env.build_session_of``), from
+memory first and the session's stored setup (``sealed_room``) after a
+restart. In a sealed session a room that cannot start REFUSES in words; it
+never falls back to the PC (``sandbox/shell_tool``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import secrets
+import shutil
+import stat
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from ..core import procs
+from .base import SandboxResult
+
+log = logging.getLogger(__name__)
+
+#: The container programs looked for, in order.
+ENGINES: tuple[str, ...] = ("docker", "podman")
+#: How long the engine may take to answer ``info``.
+PROBE_TIMEOUT_S = 8.0
+#: How long an answer is remembered.
+PROBE_TTL_S = 60.0
+#: Every room this app makes is named with this prefix (then this home's tag).
+ROOM_PREFIX = "ij-room-"
+#: Where things sit inside a room.
+WORKSPACE = "/workspace"
+GIT_DIR = "/room/git"
+ROOM_HOME = "/room/home"
+SRC_DIR = "/room/src"
+#: The room's limits.
+MEMORY_MB = 4096
+CPUS = 2
+PIDS_LIMIT = 512
+#: Bounds of the engine calls.
+START_TIMEOUT_S = 90.0
+REMOVE_TIMEOUT_S = 30.0
+KILL_TIMEOUT_S = 15.0
+CLONE_TIMEOUT_S = 180.0
+#: How long the room keeps running with nothing to do (it is removed with
+#: its session long before; this only bounds a room whose daemon died).
+IDLE_LOOP = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
+
+#: The wrapper every command runs under: its own pid kept for a Stop, the
+#: command in a shell of its own, the pid file removed after.
+WRAPPER = 'echo $$ > "/tmp/.ij-cmd-$1"; sh -c "$2"; s=$?; rm -f "/tmp/.ij-cmd-$1"; exit $s'
+#: What a Stop or a time-out runs inside the room: every process under the
+#: command is frozen top-down (so none starts another), then all are killed.
+KILL_SCRIPT = (
+    'f="/tmp/.ij-cmd-$1"; [ -f "$f" ] || exit 0; p=$(cat "$f"); all=""; '
+    'walk(){ all="$all $1"; kill -STOP "$1" 2>/dev/null; '
+    'for c in $(grep -l "^PPid:[[:space:]]*$1\\$" /proc/[0-9]*/status 2>/dev/null | cut -d/ -f3); '
+    'do walk "$c"; done; }; walk "$p"; kill -KILL $all 2>/dev/null; rm -f "$f"; exit 0'
+)
+
+#: The words of a refusal. Each is the start of a sentence that says why.
+NO_ENGINE = "This PC has no Docker or Podman, so there is no sealed room here."
+ENGINE_DOWN = "{name} is installed but is not running, so the sealed room cannot start."
+ENGINE_SLOW = "{name} did not answer within {s} seconds, so the sealed room cannot start."
+ENGINE_WINDOWS = (
+    "{name} is set to run Windows containers; the sealed room needs Linux containers "
+    "(switch {name} to Linux containers)."
+)
+#: Said in a sealed session when its room cannot start. The command did NOT run.
+REFUSED = (
+    "Nothing was run: this session's commands run only in its sealed room, and the sealed room "
+    "could not start ({why}). Iron Jarvis never runs them on your PC instead."
+)
+
+
+class RoomRefused(RuntimeError):
+    """The room cannot be made or used; ``str()`` is plain words."""
+
+
+@dataclass(frozen=True)
+class Engine:
+    name: str
+    path: str
+
+    @property
+    def label(self) -> str:
+        return "Podman" if self.name == "podman" else "Docker"
+
+    @property
+    def cmd(self) -> tuple[str, ...]:
+        return _cmd_of(self.path)
+
+
+def _cmd_of(engine: Any) -> tuple[str, ...]:
+    """How the engine's program is started: its path; or, for a list given by
+    a caller, that list. From source only, a ``docker.py`` found on PATH is
+    run by this Python (the tests' fake engine on Windows, where a ``.cmd``
+    shim would hand the command line to cmd.exe's own parser); never in the
+    packaged app."""
+    import sys
+
+    if isinstance(engine, (list, tuple)):
+        return tuple(str(x) for x in engine)
+    path = str(engine)
+    if path.lower().endswith(".py") and not getattr(sys, "frozen", False):
+        return (sys.executable, path)
+    return (path,)
+
+
+@dataclass(frozen=True)
+class Status:
+    ready: bool
+    engine: "Engine | None" = None
+    reason: str = ""
+
+    def public(self) -> dict[str, Any]:
+        return {"ready": self.ready, "engine": self.engine.label if self.engine else "",
+                "reason": self.reason}
+
+
+_STATUS_LOCK = threading.Lock()
+_STATUS: dict[str, Any] = {"at": -1e9, "value": None}
+
+
+def engine_env() -> dict[str, str]:
+    """The environment the engine's CLI runs with: the daemon's, secrets
+    removed (``native.build_env``) — the CLI needs PATH and the user's own
+    container settings; NOTHING of it reaches inside a room (only ``-e``
+    names set by :func:`room_argv` do)."""
+    from .native import build_env
+
+    try:
+        return build_env()
+    except Exception:  # noqa: BLE001 — the plain environment still finds the CLI
+        return dict(os.environ)
+
+
+def _first_line(data: bytes | str, cap: int = 200) -> str:
+    from ..detections.redact import mask
+
+    text = procs.text(data) if isinstance(data, (bytes, bytearray)) else str(data or "")
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    line = str(mask(line))
+    return line if len(line) <= cap else line[: cap - 1] + "…"
+
+
+def _probe() -> Status:
+    found = [(n, shutil.which(n)) for n in ENGINES]
+    found = [(n, p) for n, p in found if p]
+    if not found:
+        return Status(False, None, NO_ENGINE)
+    last: "Status | None" = None
+    for name, path in found:
+        eng = Engine(name, str(path))
+        try:
+            r = procs.run([*eng.cmd, "info", "--format", "{{.OSType}}"], timeout=PROBE_TIMEOUT_S,
+                          env=engine_env())
+        except OSError:
+            last = Status(False, eng, ENGINE_DOWN.format(name=eng.label))
+            continue
+        if r.timed_out:
+            last = Status(False, eng, ENGINE_SLOW.format(name=eng.label, s=int(PROBE_TIMEOUT_S)))
+            continue
+        if r.returncode != 0:
+            last = Status(False, eng, ENGINE_DOWN.format(name=eng.label))
+            continue
+        os_type = procs.text(r.stdout).strip().lower()
+        if os_type == "linux":
+            return Status(True, eng, "")
+        last = Status(False, eng, ENGINE_WINDOWS.format(name=eng.label))
+    return last or Status(False, None, NO_ENGINE)
+
+
+def status(*, refresh: bool = False) -> Status:
+    """Is a sealed room possible on this PC, and with what? Remembered
+    :data:`PROBE_TTL_S`. BLOCKING (up to :data:`PROBE_TIMEOUT_S` per engine
+    found); never raises."""
+    now = time.monotonic()
+    with _STATUS_LOCK:
+        cached = _STATUS["value"]
+        if cached is not None and not refresh and now - _STATUS["at"] < PROBE_TTL_S:
+            return cached
+    try:
+        value = _probe()
+    except Exception:  # noqa: BLE001 — unknown is "not available", never a claim
+        log.warning("the sealed room's engine could not be asked", exc_info=True)
+        value = Status(False, None, NO_ENGINE)
+    with _STATUS_LOCK:
+        _STATUS.update(at=time.monotonic(), value=value)
+    return value
+
+
+def forget_status() -> None:
+    """Drop the remembered answer (tests; a press of "check again")."""
+    with _STATUS_LOCK:
+        _STATUS.update(at=-1e9, value=None)
+
+
+# --------------------------------------------------------------------------- #
+# names and the command lines (pure)
+# --------------------------------------------------------------------------- #
+
+_SAFE = re.compile(r"[^a-zA-Z0-9_.-]")
+#: An image name as the card shows it: registry/name:tag or @digest.
+_IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,199}$")
+#: A dependency folder inside the project (relative, plain).
+_DEP_PATH = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*(/[A-Za-z0-9_.][A-Za-z0-9_.-]*){0,3}$")
+#: At most this many dependency folders per folder.
+MAX_DEPS = 6
+#: Where the engine's own socket can be reached. A room never mounts one.
+ENGINE_SOCKETS: tuple[str, ...] = (
+    "docker.sock", "podman.sock", "/run/podman", "//./pipe/docker_engine", "\\\\.\\pipe\\docker_engine",
+    "containerd.sock",
+)
+
+
+def home_tag(home: Any) -> str:
+    """Six hex characters naming THIS Iron Jarvis home, so two apps on one PC
+    (the installed one and a scratch daemon) never touch each other's rooms."""
+    return hashlib.sha256(str(Path(str(home)).resolve()).lower().encode("utf-8")).hexdigest()[:6]
+
+
+def room_name(home: Any, thread_id: str) -> str:
+    """``ij-room-<home tag>-<session>`` (a container name's own characters)."""
+    tail = _SAFE.sub("", str(thread_id or ""))[:40] or "x"
+    return f"{ROOM_PREFIX}{home_tag(home)}-{tail}"
+
+
+def prepare_name(home: Any, folder_key: str) -> str:
+    return f"{ROOM_PREFIX}{home_tag(home)}-prep-{hashlib.sha256(folder_key.encode()).hexdigest()[:10]}"
+
+
+def volume_name(home: Any, folder_key: str, dep_path: str) -> str:
+    """The dependency volume of one folder's ``dep_path`` (kept between
+    nights; removed when the folder's setup is forgotten)."""
+    digest = hashlib.sha256(f"{folder_key}\0{dep_path}".encode()).hexdigest()[:12]
+    return f"{ROOM_PREFIX}{home_tag(home)}-dep-{digest}"
+
+
+def check_image(image: Any) -> str:
+    text = str(image or "").strip()
+    if not _IMAGE.match(text) or ".." in text:
+        raise RoomRefused("That image name is not one the sealed room can use.")
+    return text
+
+
+def check_dep_paths(paths: Any) -> list[str]:
+    out: list[str] = []
+    for raw in list(paths or [])[:MAX_DEPS + 1]:
+        p = str(raw or "").strip()
+        if not p:
+            continue
+        if p.startswith(("/", "\\")) or "\\" in p or ":" in p:
+            raise RoomRefused(f"'{raw}' is not a folder the sealed room can keep packages in.")
+        p = p.rstrip("/")
+        parts = p.split("/")
+        if not _DEP_PATH.match(p) or any(part in ("..", ".", ".git") for part in parts):
+            raise RoomRefused(f"'{raw}' is not a folder the sealed room can keep packages in.")
+        if p not in out:
+            out.append(p)
+    if len(out) > MAX_DEPS:
+        raise RoomRefused(f"The sealed room keeps packages in at most {MAX_DEPS} folders.")
+    return out
+
+
+def image_source(image: str) -> str:
+    """Where an image is downloaded from, in words: its registry's name, or
+    Docker Hub for a plain name (``python:3.12-slim``)."""
+    first = str(image or "").split("/", 1)[0]
+    if "/" in str(image or "") and ("." in first or ":" in first or first == "localhost"):
+        return first
+    return "Docker Hub"
+
+
+def _host_user() -> str:
+    """The room's user: this PC's own user id where the files are shared with
+    Linux (so files the room writes stay the user's), else 1000."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        try:
+            uid, gid = int(getuid()), int(os.getgid())  # type: ignore[attr-defined]
+            if uid > 0:
+                return f"{uid}:{gid}"
+        except Exception:  # noqa: BLE001
+            pass
+    return "1000:1000"
+
+
+def _mount_src(path: str) -> str:
+    text = str(path)
+    if not text or any(c in text for c in (",", '"', "\n", "\r", "\x00", "=")):
+        raise RoomRefused("The folder's path holds a character the sealed room cannot pass along.")
+    return text
+
+
+def _norm(p: Any) -> str:
+    return os.path.normcase(os.path.normpath(os.path.realpath(str(p))))
+
+
+def check_workspace(workspace: Any, user_home: Any = None) -> str:
+    """The folder a room may hold: never the home folder or a folder above
+    it, never the root of a drive."""
+    ws = _norm(workspace)
+    home = _norm(user_home if user_home is not None else Path.home())
+    if not ws or os.path.dirname(ws) == ws:
+        raise RoomRefused("A whole drive cannot be put in a sealed room.")
+    if ws == home or home.startswith(ws.rstrip(os.sep) + os.sep):
+        raise RoomRefused("The sealed room never holds your home folder.")
+    return str(Path(str(workspace)))
+
+
+def room_argv(
+    engine_cmd: Any, *, name: str, image: str, workspace: str, git_dir: str,
+    deps: "list[tuple[str, str]]", label: str, user: str = "",
+    memory_mb: int = MEMORY_MB, cpus: int = CPUS,
+) -> list[str]:
+    """The ONE command line that starts a room. PURE (and pinned): the
+    network is none, every capability is dropped, privileges cannot grow,
+    the session's copy and the history copy are the only folders of the PC
+    in it, and each dependency volume is read-only."""
+    image = check_image(image)
+    argv = [
+        *_cmd_of(engine_cmd), "run", "-d", "--name", name, "--label", f"ironjarvis.room={label}",
+        "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--pids-limit", str(PIDS_LIMIT), "--memory", f"{int(memory_mb)}m", "--cpus", str(int(cpus)),
+        "--user", user or _host_user(), "-w", WORKSPACE,
+        "-e", f"HOME={ROOM_HOME}", "-e", f"GIT_DIR={GIT_DIR}", "-e", f"GIT_WORK_TREE={WORKSPACE}",
+        "--mount", f"type=bind,src={_mount_src(workspace)},dst={WORKSPACE}",
+        "--mount", f"type=bind,src={_mount_src(git_dir)},dst={GIT_DIR}",
+    ]
+    for volume, dep in deps:
+        dep = check_dep_paths([dep])[0]
+        argv += ["--mount", f"type=volume,src={_SAFE.sub('', volume)},dst={WORKSPACE}/{dep},readonly"]
+    argv += [
+        "--tmpfs", "/tmp:rw,exec,size=1024m,mode=1777",
+        "--tmpfs", f"{ROOM_HOME}:rw,exec,size=512m,mode=1777",
+        "--entrypoint", "sh", image, "-c", IDLE_LOOP,
+    ]
+    return argv
+
+
+#: The setup step's script: the folder's BASE commit (a tar made by ``git
+#: archive``, mounted read-only) is unpacked, then the folder's own install
+#: command runs and fills the dependency volumes.
+PREPARE_SCRIPT = f'mkdir -p {WORKSPACE} && tar -xf {SRC_DIR}/base.tar -C {WORKSPACE} && cd {WORKSPACE} && sh -c "$1"'
+
+
+def prepare_argv(
+    engine_cmd: Any, *, name: str, image: str, src_dir: str, deps: "list[tuple[str, str]]",
+    command: str, label: str, memory_mb: int = MEMORY_MB, cpus: int = CPUS,
+) -> list[str]:
+    """The setup step's command line (D-29.2): the ONE run that has the
+    network, on a copy of the folder's base commit (never anything a model
+    wrote), its dependency volumes read-write. PURE. No PC folder but the
+    read-only one holding the base copy; no socket; no privilege flag."""
+    image = check_image(image)
+    argv = [
+        *_cmd_of(engine_cmd), "run", "--rm", "--name", name, "--label", f"ironjarvis.room={label}",
+        "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
+        "--cap-add", "SETUID", "--cap-add", "SETGID", "--security-opt", "no-new-privileges",
+        "--pids-limit", str(PIDS_LIMIT * 2), "--memory", f"{int(memory_mb)}m", "--cpus", str(int(cpus)),
+        "--user", "0:0", "-w", WORKSPACE, "-e", "HOME=/tmp/home",
+        "--mount", f"type=bind,src={_mount_src(src_dir)},dst={SRC_DIR},readonly",
+    ]
+    for volume, dep in deps:
+        dep = check_dep_paths([dep])[0]
+        argv += ["--mount", f"type=volume,src={_SAFE.sub('', volume)},dst={WORKSPACE}/{dep}"]
+    argv += ["--tmpfs", "/tmp:rw,exec,size=2048m,mode=1777", "--entrypoint", "sh", image,
+             "-c", PREPARE_SCRIPT, "ij", str(command)]
+    return argv
+
+
+# --------------------------------------------------------------------------- #
+# the engine calls
+# --------------------------------------------------------------------------- #
+
+
+def _engine() -> Engine:
+    st = status()
+    if not st.ready or st.engine is None:
+        raise RoomRefused(st.reason or NO_ENGINE)
+    return st.engine
+
+
+def _call(argv: list[str], timeout: float, **kw: Any) -> procs.Result:
+    return procs.run(argv, timeout=timeout, env=engine_env(), **kw)
+
+
+def image_present(image: str) -> bool:
+    eng = _engine()
+    try:
+        r = _call([*eng.cmd, "image", "inspect", "--format", "{{.Id}}", check_image(image)], 30.0)
+    except OSError:
+        return False
+    return r.returncode == 0 and not r.timed_out
+
+
+def pull(image: str, *, timeout: float = 900.0, on_spawn: Any = None) -> None:
+    """Download ``image`` (only after the user's yes that named it, D-29.3)."""
+    eng = _engine()
+    r = _call([*eng.cmd, "pull", check_image(image)], timeout, **({"on_spawn": on_spawn} if on_spawn else {}))
+    if r.timed_out:
+        raise RoomRefused(f"Downloading {image} did not finish within {int(timeout // 60)} minutes.")
+    if r.returncode != 0:
+        raise RoomRefused(f"{image} could not be downloaded ({_first_line(r.stderr or r.stdout)}).")
+
+
+def remove_container(name: str) -> bool:
+    """``rm -f`` ONE room of this app (the name must carry the prefix)."""
+    if not str(name).startswith(ROOM_PREFIX):
+        return False
+    try:
+        eng = _engine()
+        r = _call([*eng.cmd, "rm", "-f", name], REMOVE_TIMEOUT_S)
+        return r.returncode == 0
+    except (RoomRefused, OSError):
+        return False
+
+
+def remove_volumes(names: "list[str]") -> int:
+    gone = 0
+    try:
+        eng = _engine()
+    except RoomRefused:
+        return 0
+    for name in names:
+        if not str(name).startswith(ROOM_PREFIX):
+            continue
+        try:
+            if _call([*eng.cmd, "volume", "rm", "-f", name], REMOVE_TIMEOUT_S).returncode == 0:
+                gone += 1
+        except OSError:
+            pass
+    return gone
+
+
+def _rmtree(path: Path) -> None:
+    def _writable(fn: Callable[..., Any], p: str, _exc: Any) -> None:
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            fn(p)
+        except OSError:
+            pass
+
+    if path.exists():
+        shutil.rmtree(path, onerror=_writable)  # noqa: PTH — our own copy, never the user's
+
+
+def rooms_dir(home: Any) -> Path:
+    return Path(str(home)) / "rooms"
+
+
+def _run_git(args: list[str], cwd: Path, timeout: float = CLONE_TIMEOUT_S) -> Any:
+    from ..git.integration import run_git
+    from ..harness.branches import git_env
+
+    return run_git(["-c", f"core.hooksPath={no_hooks_dir()}", "-c", "core.quotepath=off", *args], cwd,
+                   timeout=timeout, env=git_env(), identity=False, encoding="utf-8")
+
+
+_NO_HOOKS: dict[str, str] = {}
+_NO_HOOKS_LOCK = threading.Lock()
+
+
+def no_hooks_dir() -> str:
+    """An EMPTY folder of this process's own that git is pointed at for hooks
+    (``core.hooksPath``) in a sealed session's folder: a hook file the room
+    wrote (``.husky/pre-commit``) never runs on the PC. A folder that is no
+    longer empty is never used again (a fresh one is made); nothing in it is
+    ever deleted."""
+    import tempfile
+
+    with _NO_HOOKS_LOCK:
+        path = _NO_HOOKS.get("path", "")
+        try:
+            if path and Path(path).is_dir() and not any(Path(path).iterdir()):
+                return path
+        except OSError:
+            pass
+        path = tempfile.mkdtemp(prefix="ironjarvis-no-hooks-")
+        _NO_HOOKS["path"] = path
+        return path
+
+
+class Room:
+    """One sealed session's room."""
+
+    def __init__(self, thread_id: str, *, home: Any, worktree: str, branch: str, image: str,
+                 deps: "list[tuple[str, str]]") -> None:
+        self.thread_id = str(thread_id)
+        self.home = Path(str(home))
+        self.worktree = str(worktree)
+        self.branch = str(branch)
+        self.image = check_image(image)
+        self.deps = [(str(v), check_dep_paths([p])[0]) for v, p in deps]
+        self.name = room_name(self.home, self.thread_id)
+        self.started = False
+        self._lock = threading.Lock()
+
+    @property
+    def git_copy(self) -> Path:
+        return rooms_dir(self.home) / self.name / "git"
+
+    def _clone(self) -> None:
+        target = self.git_copy
+        _rmtree(target.parent)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        args = ["clone", "--bare", "--no-local", "--quiet"]
+        if self.branch:
+            args += ["--single-branch", "--branch", self.branch]
+        got = _run_git([*args, self.worktree, str(target)], target.parent)
+        if not got.ok:
+            raise RoomRefused(f"the copy of the folder's history could not be made ({_first_line(got.err)})")
+        _run_git(["--git-dir", str(target), "config", "core.bare", "false"], target.parent, 30.0)
+        # The index of the room's history copy, from the session's files (a
+        # read of them; hooks off, so nothing of the folder runs).
+        _run_git(["--git-dir", str(target), "--work-tree", self.worktree, "reset", "-q"], target.parent, 120.0)
+
+    def start(self) -> None:
+        """Start the room (once). Raises :class:`RoomRefused` in words."""
+        with self._lock:
+            if self.started:
+                return
+            eng = _engine()
+            check_workspace(self.worktree)
+            if not Path(self.worktree).is_dir():
+                raise RoomRefused("its copy of the folder is gone")
+            if not image_present(self.image):
+                raise RoomRefused(f"its image {self.image} is not on this PC")
+            self._clone()
+            for _vol, dep in self.deps:
+                try:  # the mount point, made by the user (never by the engine as root)
+                    (Path(self.worktree) / dep).mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
+            _call([*eng.cmd, "rm", "-f", self.name], REMOVE_TIMEOUT_S)
+            argv = room_argv(eng.cmd, name=self.name, image=self.image, workspace=self.worktree,
+                             git_dir=str(self.git_copy), deps=self.deps, label=home_tag(self.home))
+            r = _call(argv, START_TIMEOUT_S)
+            if r.timed_out or r.returncode != 0:
+                _call([*eng.cmd, "rm", "-f", self.name], REMOVE_TIMEOUT_S)
+                _rmtree(self.git_copy.parent)
+                why = "it did not start in time" if r.timed_out else _first_line(r.stderr or r.stdout)
+                raise RoomRefused(f"{eng.label} could not start it: {why}")
+            self.started = True
+
+    def in_room(self, host_cwd: Any) -> str:
+        """``host_cwd`` (inside the session's copy) as the room sees it."""
+        try:
+            rel = os.path.relpath(os.path.realpath(str(host_cwd)), os.path.realpath(self.worktree))
+        except ValueError:
+            rel = "."
+        if rel in ("", ".") or rel.startswith(".."):
+            return WORKSPACE
+        return WORKSPACE + "/" + rel.replace("\\", "/")
+
+    def run(self, command: str, *, cwd: Any, timeout: "float | None", on_spawn: Any = None,
+            cancelled: Any = None) -> SandboxResult:
+        """Run one command in the room. BLOCKING. A time-out or a Stop kills
+        the command's whole tree INSIDE the room, then the client."""
+        self.start()
+        if not self._alive():
+            # The room went away (the engine restarted, someone removed it):
+            # started again once, in the same words if it cannot be.
+            with self._lock:
+                self.started = False
+            self.start()
+        eng = _engine()
+        token = secrets.token_hex(8)
+        argv = [*eng.cmd, "exec", "-w", self.in_room(cwd), self.name, "sh", "-c", WRAPPER, "ij", token,
+                str(command)]
+        began = time.monotonic()
+        extra: dict[str, Any] = {}
+        if on_spawn is not None:
+            extra["on_spawn"] = on_spawn
+        if cancelled is not None:
+            extra["cancelled"] = cancelled
+        try:
+            r = _call(argv, timeout if timeout is not None else 600.0, **extra)
+        except BaseException:
+            self.kill_command(token)
+            raise
+        stopped = bool(r.timed_out or r.cancelled or (cancelled is not None and cancelled()))
+        if stopped:
+            self.kill_command(token)
+        return SandboxResult(
+            stdout=procs.text(r.stdout), stderr=procs.text(r.stderr),
+            returncode=r.returncode if r.returncode is not None else -1,
+            timed_out=bool(r.timed_out), duration_s=time.monotonic() - began,
+        )
+
+    def _alive(self) -> bool:
+        """Is the room still running? One bounded ``inspect``; an engine that
+        cannot answer reads as "not running" (the start then says why)."""
+        try:
+            eng = _engine()
+            r = _call([*eng.cmd, "inspect", "--format", "{{.State.Running}}", self.name], 30.0)
+        except (RoomRefused, OSError):
+            return False
+        return r.returncode == 0 and procs.text(r.stdout).strip().lower() == "true"
+
+    def kill_command(self, token: str) -> None:
+        try:
+            eng = _engine()
+            _call([*eng.cmd, "exec", self.name, "sh", "-c", KILL_SCRIPT, "ij", str(token)], KILL_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 — the room's removal still ends it
+            log.warning("a command in sealed room %s could not be stopped", self.name, exc_info=True)
+
+    def remove(self) -> None:
+        with self._lock:
+            remove_container(self.name)
+            _rmtree(self.git_copy.parent)
+            self.started = False
+
+
+# --------------------------------------------------------------------------- #
+# which session is sealed, and its room
+# --------------------------------------------------------------------------- #
+
+#: The key of a sealed session's spec on its setup (``routes/chat._clean_setup``).
+SETUP_KEY = "sealed_room"
+
+_LOCK = threading.Lock()
+#: thread id -> its spec ({image, deps}) or None (known NOT sealed).
+_SEALED: dict[str, "dict[str, Any] | None"] = {}
+_ROOMS: dict[str, Room] = {}
+#: How many sessions' answers are remembered before the "not sealed" ones go.
+_MAX_REMEMBERED = 4096
+
+
+def clean_spec(raw: Any) -> "dict[str, Any] | None":
+    """A stored spec, checked: ``{image, deps: [[volume, path], ...], at}``."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        image = check_image(raw.get("image"))
+        deps: list[list[str]] = []
+        for pair in list(raw.get("deps") or [])[:MAX_DEPS]:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                continue
+            vol = str(pair[0] or "")
+            if not vol.startswith(ROOM_PREFIX) or _SAFE.search(vol):
+                continue
+            deps.append([vol, check_dep_paths([pair[1]])[0]])
+    except RoomRefused:
+        return None
+    return {"image": image, "deps": deps, "at": str(raw.get("at") or "")[:40]}
+
+
+def seal(thread_id: str, spec: dict[str, Any]) -> None:
+    """Mark a session sealed in memory (its setup holds the same spec)."""
+    clean = clean_spec(spec)
+    if clean is None:
+        raise RoomRefused("The sealed room's settings for this session are not ones it can use.")
+    with _LOCK:
+        _SEALED[str(thread_id)] = clean
+
+
+def _thread_of(session_id: Any) -> str:
+    from ..harness.command_env import build_session_of
+
+    return build_session_of(session_id)
+
+
+def sealed_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
+    """The spec of the sealed session a call of ``session_id`` belongs to, or
+    None. From memory; after a restart from the session's stored setup (one
+    read, then remembered). BLOCKING when it reads; never raises."""
+    thread = _thread_of(session_id)
+    if not thread:
+        return None
+    with _LOCK:
+        if thread in _SEALED:
+            return _SEALED[thread]
+    if engine is None:
+        return None
+    try:
+        from ..harness import sessions as S
+
+        row = S.get_row(engine, thread)
+        spec = clean_spec(S._setup(row).get(SETUP_KEY)) if row is not None else None
+    except Exception:  # noqa: BLE001 — unread is not remembered
+        log.warning("whether session %s is sealed could not be read", thread, exc_info=True)
+        return None
+    with _LOCK:
+        if len(_SEALED) >= _MAX_REMEMBERED:
+            # Bounded: the answers "not sealed" are dropped (read again when
+            # asked); a sealed session's answer is always kept.
+            for key in [k for k, v in _SEALED.items() if v is None]:
+                _SEALED.pop(key, None)
+        _SEALED.setdefault(thread, spec)
+        return _SEALED[thread]
+
+
+def room_for(thread_id: str, spec: dict[str, Any], *, home: Any, engine: Any = None) -> Room:
+    """The session's room (made once; started by its first command)."""
+    thread = str(thread_id)
+    with _LOCK:
+        room = _ROOMS.get(thread)
+        if room is not None:
+            return room
+    from ..harness import branches as B
+    from ..harness import sessions as S
+
+    worktree, branch = "", ""
+    if engine is not None:
+        row = S.get_row(engine, thread)
+        facts = B.facts_of(S._setup(row)) if row is not None else None
+        if facts:
+            worktree, branch = facts.get("worktree", ""), facts.get("branch", "")
+    if not worktree:
+        raise RoomRefused("its copy of the folder could not be found")
+    room = Room(thread, home=home, worktree=worktree, branch=branch, image=spec["image"],
+                deps=[(v, p) for v, p in spec.get("deps") or []])
+    with _LOCK:
+        return _ROOMS.setdefault(thread, room)
+
+
+def run_sealed(session_id: Any, spec: dict[str, Any], command: str, *, cwd: Any, timeout: "float | None",
+               home: Any, engine: Any, on_spawn: Any = None, cancelled: Any = None) -> SandboxResult:
+    """Run one command of a sealed session in its room. BLOCKING. Raises
+    :class:`RoomRefused` (in words) when the room cannot start — the caller
+    refuses; nothing runs on the PC."""
+    thread = _thread_of(session_id)
+    if not thread:
+        raise RoomRefused("the session it belongs to could not be found")
+    room = room_for(thread, spec, home=home, engine=engine)
+    try:
+        return room.run(command, cwd=cwd, timeout=timeout, on_spawn=on_spawn, cancelled=cancelled)
+    except OSError as exc:  # the engine's program itself could not be started
+        raise RoomRefused(f"its engine could not be started ({type(exc).__name__})") from None
+
+
+def end_room(thread_id: str) -> bool:
+    """Remove the session's room (its programs ended). BLOCKING; never raises."""
+    with _LOCK:
+        room = _ROOMS.pop(str(thread_id), None)
+    if room is None:
+        return False
+    try:
+        room.remove()
+    except Exception:  # noqa: BLE001
+        log.warning("sealed room %s could not be removed", room.name, exc_info=True)
+    return True
+
+
+def _end_hook(session_id: "str | None") -> list[int]:
+    from ..harness.helpers import build_thread_of
+
+    if session_id is None:
+        with _LOCK:
+            threads = list(_ROOMS)
+        for t in threads:
+            end_room(t)
+        return []
+    thread = build_thread_of(session_id)
+    if thread:
+        end_room(thread)
+    return []
+
+
+procs.add_end_hook(_end_hook)
+
+
+def sweep(home: Any) -> int:
+    """At start-up: remove the rooms THIS home left behind (a crash, a power
+    cut) — named ``ij-room-<this home's tag>-…`` only — and their history
+    copies. Skipped (no engine call at all) when this home never made a room.
+    BLOCKING; never raises. Returns how many rooms were removed."""
+    base = rooms_dir(home)
+    if not base.exists():
+        return 0
+    gone = 0
+    try:
+        st = status()
+        if st.ready and st.engine is not None:
+            prefix = f"{ROOM_PREFIX}{home_tag(home)}-"
+            r = _call([*st.engine.cmd, "ps", "-a", "--filter", f"name={prefix}", "--format", "{{.Names}}"], 30.0)
+            if r.returncode == 0:
+                for name in procs.text(r.stdout).split():
+                    name = name.strip()
+                    if name.startswith(prefix) and "-dep-" not in name and remove_container(name):
+                        gone += 1
+        for child in list(base.iterdir()):
+            with _LOCK:
+                live = any(room.name == child.name for room in _ROOMS.values())
+            if not live:
+                _rmtree(child)
+    except Exception:  # noqa: BLE001 — a tidy-up never stops the daemon
+        log.warning("the sealed rooms' start-up tidy did not finish", exc_info=True)
+    return gone
+
+
+#: The image ``room-check`` uses (small; never downloaded without ``--pull``).
+CHECK_IMAGE = "alpine:3.20"
+
+
+def self_check(*, image: str = CHECK_IMAGE, allow_pull: bool = False) -> dict[str, Any]:
+    """``ironjarvis room-check``: the release check for the frozen build on a
+    PC with Docker or Podman. Starts ONE room (``ij-room-<tag>-check-…``) on
+    a throwaway folder and proves five things from inside it: the home
+    folder is not there, a file beside the folder is not there, there is no
+    network, a Stop kills a running command, and nothing is left behind.
+    Removes everything it made (the room, its folders, and the image when it
+    downloaded it). BLOCKING; never raises."""
+    import tempfile
+
+    out: dict[str, Any] = {"ok": False, "image": image, "proofs": {}}
+    st = status(refresh=True)
+    out["engine"] = st.engine.label if st.engine else ""
+    if not st.ready:
+        out["error"] = st.reason
+        return out
+    pulled = False
+    base = Path(tempfile.mkdtemp(prefix="ij-room-check-"))
+    room: "Room | None" = None
+    try:
+        if not image_present(image):
+            if not allow_pull:
+                out["error"] = (f"{image} is not on this PC; run again with --pull to download it from "
+                                f"{image_source(image)} (it is removed again afterwards).")
+                return out
+            pull(image)
+            pulled = True
+        folder = base / "folder"
+        folder.mkdir()
+        token = secrets.token_hex(8)
+        (folder / "inside.txt").write_text(f"inside-{token}\n", encoding="utf-8")
+        (base / "outside.txt").write_text(f"outside-{token}\n", encoding="utf-8")
+        got = _run_git(["init", "-q", "-b", "main", str(folder)], base, 60.0)
+        _run_git(["-C", str(folder), "add", "-A"], base, 60.0)
+        _run_git(["-C", str(folder), "-c", "user.email=room@check", "-c", "user.name=room check", "commit", "-q",
+                  "-m", "room check"], base, 60.0)
+        if not got.ok:
+            out["error"] = "git could not make the throwaway folder"
+            return out
+        room = Room(f"check-{token}", home=base / "home", worktree=str(folder), branch="main", image=image, deps=[])
+        room.start()
+        proofs: dict[str, Any] = {}
+
+        def sh(cmd: str, timeout: float = 60.0, **kw: Any) -> SandboxResult:
+            assert room is not None
+            return room.run(cmd, cwd=folder, timeout=timeout, **kw)
+
+        seen = sh(f'for d in /*; do case "$d" in /proc|/sys|/dev) ;; *) grep -rl -e inside-{token} '
+                  f'-e outside-{token} "$d" 2>/dev/null;; esac; done; true', 120.0)
+        found = seen.stdout
+        proofs["inside_file_visible"] = f"{WORKSPACE}/inside.txt" in found
+        proofs["outside_file_not_visible"] = "outside-" not in found and "outside.txt" not in found
+        home_words = sh('ls -A "$HOME" | wc -l; cat /proc/self/mountinfo').stdout
+        user_home = str(Path.home()).replace("\\", "/").rstrip("/").lower()
+        tail = "/" + "/".join(user_home.split("/")[-2:]) if user_home.count("/") >= 1 else user_home
+        mounts = [ln.split()[3].lower() for ln in home_words.splitlines()[1:] if len(ln.split()) > 4]
+        proofs["home_not_visible"] = ([ln.strip() for ln in home_words.splitlines()[:1]] == ["0"]
+                                      and not any(m.rstrip("/").endswith(tail) for m in mounts))
+        net = sh("ls /sys/class/net").stdout.split()
+        proofs["no_network"] = net == ["lo"]
+        flag = {"stop": False}
+        timer = threading.Timer(2.0, lambda: flag.update(stop=True))
+        timer.start()
+        try:
+            sh(f"sleep 120 # ij-stop-{token}", 30.0, cancelled=lambda: flag["stop"],
+               on_spawn=lambda p: (threading.Timer(2.0, lambda: procs.kill_tree(p)).start(), False)[1])
+        finally:
+            timer.cancel()
+        left = sh("for f in /proc/[0-9]*/cmdline; do tr '\\000' ' ' < \"$f\"; echo; done 2>/dev/null").stdout
+        proofs["stop_kills"] = f"ij-stop-{token}" not in left
+        room.remove()
+        name = room.name
+        room = None
+        eng = _engine()
+        r = _call([*eng.cmd, "ps", "-a", "--filter", f"name={name}", "--format", "{{.Names}}"], 30.0)
+        proofs["nothing_left"] = (r.returncode == 0 and not procs.text(r.stdout).strip()
+                                  and not (base / "home" / "rooms" / name).exists())
+        out["proofs"] = proofs
+        out["ok"] = all(proofs.values())
+        return out
+    except RoomRefused as exc:
+        out["error"] = str(exc)
+        return out
+    except Exception as exc:  # noqa: BLE001 — a check says what broke, never raises
+        out["error"] = f"{type(exc).__name__}: {_first_line(str(exc))}"
+        return out
+    finally:
+        if room is not None:
+            room.remove()
+        if pulled:
+            try:
+                _call([*_engine().cmd, "image", "rm", image], 60.0)
+                out["image_removed"] = True
+            except Exception:  # noqa: BLE001
+                out["image_removed"] = False
+        _rmtree(base)
+
+
+def reset_for_tests() -> None:
+    with _LOCK:
+        _SEALED.clear()
+        _ROOMS.clear()
+    forget_status()
+
+
+__all__ = [
+    "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
+    "SETUP_KEY", "Status", "WRAPPER", "check_dep_paths", "check_image", "check_workspace", "clean_spec",
+    "end_room", "home_tag", "image_present", "image_source", "prepare_argv", "prepare_name", "pull",
+    "remove_container", "remove_volumes", "room_argv", "room_for", "room_name", "run_sealed", "seal",
+    "sealed_spec", "status", "sweep", "volume_name",
+]

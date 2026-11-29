@@ -268,10 +268,19 @@ def _not_playwright_node(entry) -> bool:
     names = [str(part).replace("\\", "/").lower() for part in entry[:2]]
     return not any(n.endswith("playwright/driver/node.exe") for n in names)
 
+# --- The SEALED ROOM (next leaps 29-a) ----------------------------------------
+# Night tasks' commands run in a room driven through the `docker` / `podman`
+# CLI as a child process (sandbox/room.py): nothing to bundle, and the docker
+# library's exclusion below does not touch it. Check after a build, on a PC
+# with Docker Desktop or Podman (Linux containers):
+# `ironjarvis.exe room-check --pull` must print "ok": true (daemon/cli.py);
+# it starts one room `ij-room-<tag>-check-…` and removes all it made. (Its
+# modules ride `collect_submodules("iron_jarvis")` above.)
+
 # --- Excludes: heavy OPTIONAL deps the daemon must boot WITHOUT --------------
 # All are imported lazily (only when a real key / opt-in feature is used), so
 # excluding them keeps the daemon booting offline on the mock provider.
-#   docker -> docker sandbox only
+#   docker -> docker sandbox only (the sealed room never needs it)
 #   anthropic / openai -> real LLM key only (mock is the default provider)
 # (playwright left this list in v1.376.0: the agent's browser, above.)
 # Re-include any of these by deleting it here and rebuilding.

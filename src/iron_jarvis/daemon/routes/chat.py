@@ -1310,6 +1310,17 @@ def _clean_setup(raw: Any) -> str:
     team = _clean_team(raw.get(_TEAM_KEY))
     if team:
         out[_TEAM_KEY] = team
+    # 29-a (R3.9): a night session that runs its commands in a SEALED ROOM —
+    # {image, deps, at}, by its own whitelist (``sandbox/room.clean_spec``).
+    # Only the night's start writes it; a session PATCH has no field for it,
+    # a chat PUT refuses a session, and once there every later write keeps it
+    # (a sealed session never quietly stops being sealed).
+    from ...sandbox.room import SETUP_KEY as _ROOM_KEY
+    from ...sandbox.room import clean_spec as _clean_room
+
+    sealed = _clean_room(raw.get(_ROOM_KEY))
+    if sealed:
+        out[_ROOM_KEY] = sealed
     return json.dumps(out, separators=(",", ":")) if out else ""
 
 

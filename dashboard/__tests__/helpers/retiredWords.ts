@@ -185,7 +185,24 @@ export const RETIRED_ON_SURFACES: readonly Retired[] = [
   // the same lines CLASH. Scoped to Last night and its merge screens.
   onSurfaces("Land all green", /\bland(?:ed|ing)?\b|\bgreen\b/i, "Merge all that passed; done is Merged", isMergeSurface),
   onSurfaces("conflict", /\bconflicts?\b/i, "clash", isMergeSurface),
+  // 29-a (R3.9, VOCABULARY.md "sealed room"): where a night task's commands
+  // run is the SEALED ROOM, never a "sandbox" or a "container" on screen.
+  // Scoped to the night's surfaces and the sealed room's own: the advanced
+  // "Sandbox runtime" row elsewhere in Settings names another thing.
+  onSurfaces("sandbox", /\bsandbox(?:es|ed)?\b|\bcontainers?\b/i, "sealed room", isSealedRoomSurface),
 ];
+
+/** 29-a: the surfaces that show the sealed room or a night task's record. */
+export function isSealedRoomSurface(file: string): boolean {
+  return (
+    file === "components/harness/TonightList.tsx" ||
+    file === "components/harness/LastNightList.tsx" ||
+    file === "components/harness/SealedRoomCard.tsx" ||
+    file === "components/settings/SealedRoomLine.tsx" ||
+    file === "lib/nightShift.ts" ||
+    file === "lib/sealedRoom.ts"
+  );
+}
 
 /** Idea 09 (09-a): the surfaces that show a workflow's steps. */
 export function isWorkflowSurface(file: string): boolean {

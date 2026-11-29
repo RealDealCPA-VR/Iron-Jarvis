@@ -775,6 +775,20 @@ async def _kept_results_boot_tidy(platform) -> int:
         return 0
 
 
+async def _sealed_rooms_boot_tidy(platform) -> int:
+    """29-a: remove the sealed rooms this home left running (``sandbox/room.
+    sweep``: only ``ij-room-<this home's tag>-…``), bounded. Never raises."""
+    from ..sandbox.room import sweep
+
+    try:
+        return int(await asyncio.wait_for(asyncio.to_thread(sweep, platform.config.home), 120.0))
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — a tidy-up never stops the daemon
+        log.warning("the sealed rooms' start-up tidy did not finish", exc_info=True)
+        return 0
+
+
 async def _offer_claims_boot_tidy(platform) -> int:
     """19-b: clear every Rehearse claim left on an offer (``scheduling/
     offers.clear_claims``), off the loop. Never raises."""
@@ -2101,6 +2115,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # Next leaps 19-b: a Rehearse press the stopped daemon never finished
         # left a claim on its offer; every one is cleared, off the loop.
         bg_tasks["schedule_offer_claims"] = asyncio.create_task(_offer_claims_boot_tidy(platform))
+        # 29-a: the sealed rooms THIS home left behind (a crash) are removed,
+        # off the loop and off the start-up path; no engine call at all when
+        # this home never made a room.
+        bg_tasks["sealed_rooms_tidy"] = asyncio.create_task(_sealed_rooms_boot_tidy(platform))
 
         # EVENT-LOOP STALL TELEMETRY (v1.245.0). The daemon is ONE loop: a
         # blocking call anywhere freezes every terminal, chat stream and poll,

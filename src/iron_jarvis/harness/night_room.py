@@ -1,0 +1,375 @@
+"""NIGHT TASKS IN THE SEALED ROOM (next leaps 29-a, master plan R3.9).
+
+The rules for WHEN a night task is sealed and WHAT its record says; the room
+itself is ``sandbox/room``.
+
+* D-29.1 (settled): once a room works on this PC, night tasks use it by
+  themselves — when the setting ``night_sealed`` is on (the default) and the
+  task's folder has its room set up. Where no room is available the task
+  runs as today and its record says "not sealed", with the reason
+  (:func:`decide`).
+* "The first night task in a folder asks once to set the room up for it":
+  the Tonight list shows ONE card per folder with no answer yet
+  (``routes/night_room``), naming the image, where it is downloaded from
+  (D-29.3) and the install step, which is the ONE step with the internet
+  (D-29.2). A first guess comes from the folder's files (:func:`guess`).
+* THE SETUP STEP (:func:`prepare`) runs at the task's start, BEFORE its first
+  turn — before any model has written a line: the image is downloaded when it
+  is missing (the folder's yes named it), then the install command runs on a
+  copy of the folder's BASE commit (``git archive``) with the network on and
+  fills the folder's dependency volumes. Nothing a model wrote ever runs with
+  the network on. A room that cannot be set up or started fails the task in
+  words; nothing runs on the PC instead.
+* "SEALED" IS READ FROM THE LEDGER (:func:`record_words`): the task's record
+  says the sealed sentence only when every command row of the task (its own
+  turn's and its helpers') says ``room`` — or ran nothing at all (a refusal
+  before it ran). One row that ran anywhere else and the old sentence stays,
+  with "Not sealed: …".
+* The morning row lists the changed files that RUN BY THEMSELVES once the
+  work is taken (hook folders, install scripts, CI files):
+  :func:`self_running`. Short on purpose; never complete.
+
+Every function BLOCKS (files, git, the engine, SQLite): callers on the event
+loop use ``asyncio.to_thread``. None raises but :func:`prepare` (which raises
+``RoomRefused`` in words).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+#: The record's sentence for a task whose every command ran in its room.
+SEALED = (
+    "Its commands ran in a sealed room that held only this task's copy of the folder and had no network."
+)
+#: The start of the record's sentence for a task that was not sealed.
+NOT_SEALED = "Not sealed: {why}."
+OFF = "the sealed room for night tasks is turned off in Settings"
+TRY_ON = "a task tried on several models does not use the sealed room yet"
+NOT_SET_UP = "this folder's sealed room has not been set up yet (Tonight asks once)"
+DECLINED = "you chose to run this folder's night tasks without the sealed room"
+ROWS_OUTSIDE = "some of its commands did not run in its sealed room"
+#: Why, when the reason its start found is no longer known (Iron Jarvis
+#: restarted while the task ran).
+STARTED_BEFORE = "it started without a sealed room"
+#: How long the setup step may take.
+PREPARE_TIMEOUT_S = 15 * 60.0
+#: The note kinds this module writes (``harness/night.NOTE_KINDS``).
+KIND_SEALED = "sealed"
+KIND_NOT_SEALED = "not_sealed"
+KIND_RUNS_ITSELF = "runs_itself"
+
+
+def _why(text: str) -> str:
+    """A reason as the middle of a sentence (no closing full stop)."""
+    return str(text or "").strip().rstrip(".")
+
+
+def not_sealed_words(why: str) -> str:
+    return NOT_SEALED.format(why=_why(why))
+
+
+# --------------------------------------------------------------------------- #
+# the folder's first guess
+# --------------------------------------------------------------------------- #
+
+PYTHON_IMAGE = "python:3.12-slim"
+NODE_IMAGE = "node:20-slim"
+PLAIN_IMAGE = "debian:bookworm-slim"
+
+
+def guess(folder: Any) -> dict[str, Any]:
+    """A first guess at the folder's room from its own files: the image, the
+    install step and the folders its packages land in. Never raises; reads
+    only the folder's top level."""
+    root = Path(str(folder or ""))
+
+    def has(name: str) -> bool:
+        try:
+            return (root / name).is_file()
+        except OSError:
+            return False
+
+    if has("pyproject.toml") or has("requirements.txt") or has("setup.py"):
+        if has("requirements.txt") and not has("pyproject.toml") and not has("setup.py"):
+            step = "python -m venv .venv && .venv/bin/pip install -q -r requirements.txt"
+        else:
+            step = "python -m venv .venv && (.venv/bin/pip install -q -e '.[dev]' || .venv/bin/pip install -q -e .)"
+        return {"image": PYTHON_IMAGE, "prepare": step, "dep_paths": [".venv"]}
+    if has("package.json"):
+        if has("pnpm-lock.yaml"):
+            step = "corepack enable && pnpm install --frozen-lockfile"
+        elif has("yarn.lock"):
+            step = "corepack enable && yarn install --frozen-lockfile"
+        elif has("package-lock.json"):
+            step = "npm ci"
+        else:
+            step = "npm install"
+        return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules"]}
+    return {"image": PLAIN_IMAGE, "prepare": "", "dep_paths": []}
+
+
+def card(folder: str, engine_label: str) -> dict[str, Any]:
+    """What the Tonight card shows for a folder with no answer yet."""
+    from ..sandbox.room import image_source
+
+    g = guess(folder)
+    return {**g, "folder": folder, "source": image_source(g["image"]), "engine": engine_label}
+
+
+# --------------------------------------------------------------------------- #
+# deciding, and the setup step
+# --------------------------------------------------------------------------- #
+
+
+def decide(config: Any, engine: Any, task: dict[str, Any]) -> "tuple[dict[str, Any] | None, str]":
+    """``(recipe, "")`` when this night task runs sealed, else ``(None,
+    reason)`` — the reason in words for its record. BLOCKING (the engine's
+    answer, remembered a minute; one row read)."""
+    from ..sandbox import room as R
+    from . import folder_defaults as FD
+
+    if not bool(getattr(config, "night_sealed", True)):
+        return None, OFF
+    if task.get("try_on"):
+        return None, TRY_ON
+    st = R.status()
+    if not st.ready:
+        return None, st.reason or R.NO_ENGINE
+    kept = FD.read_room(engine, str(task.get("folder") or ""))
+    if kept is None:
+        return None, NOT_SET_UP
+    if kept.get("answer") != "yes":
+        return None, DECLINED
+    return kept, ""
+
+
+def _git(args: list[str], cwd: Any, timeout: float = 120.0) -> Any:
+    from ..git.integration import run_git
+    from ..sandbox.room import no_hooks_dir
+    from .branches import git_env
+
+    return run_git(["-c", f"core.hooksPath={no_hooks_dir()}", *args], Path(str(cwd)), timeout=timeout,
+                   env=git_env(), identity=False, encoding="utf-8")
+
+
+def prepare(recipe: dict[str, Any], *, folder: str, git: dict[str, Any], home: Any,
+            on_spawn: Any = None) -> dict[str, Any]:
+    """The folder's SETUP STEP, then the session's spec (``sandbox/room.
+    clean_spec``). Downloads the image when it is missing (the folder's yes
+    named it, D-29.3), then runs the install command on a copy of the
+    folder's BASE commit with the network on (D-29.2), filling its dependency
+    volumes. BLOCKING; raises ``RoomRefused`` in words."""
+    import hashlib
+    import shutil
+
+    from ..core import procs
+    from ..core.ids import utcnow
+    from ..sandbox import room as R
+    from .sessions import folder_key
+
+    image = R.check_image(recipe.get("image"))
+    deps_paths = R.check_dep_paths(recipe.get("dep_paths") or [])
+    key = folder_key(folder)
+    deps = [(R.volume_name(home, key, p), p) for p in deps_paths]
+    eng = R._engine()
+    if not R.image_present(image):
+        R.pull(image, on_spawn=on_spawn)
+    step = str(recipe.get("prepare") or "").strip()
+    if step:
+        base = str(git.get("base_commit") or "")
+        worktree = str(git.get("worktree") or "")
+        if not base or not worktree:
+            raise R.RoomRefused("the base of its branch could not be found for the setup step")
+        place = R.rooms_dir(home) / f"prep-{hashlib.sha256(key.encode()).hexdigest()[:10]}"
+        R._rmtree(place)
+        place.mkdir(parents=True, exist_ok=True)
+        name = R.prepare_name(home, key)
+        try:
+            got = _git(["archive", "--format=tar", "-o", str(place / "base.tar"), base], worktree, 300.0)
+            if not got.ok:
+                raise R.RoomRefused(f"a copy of the folder's base could not be made ({R._first_line(got.err)})")
+            for vol, _p in deps:
+                R._call([*eng.cmd, "volume", "create", "--label", f"ironjarvis.room={R.home_tag(home)}", vol], 60.0)
+            argv = R.prepare_argv(eng.cmd, name=name, image=image, src_dir=str(place), deps=deps, command=step,
+                                  label=R.home_tag(home))
+            R._call([*eng.cmd, "rm", "-f", name], R.REMOVE_TIMEOUT_S)
+            r = procs.run(argv, timeout=PREPARE_TIMEOUT_S, env=R.engine_env(),
+                          **({"on_spawn": on_spawn} if on_spawn is not None else {}))
+            if r.timed_out:
+                raise R.RoomRefused(
+                    f"its setup step did not finish within {int(PREPARE_TIMEOUT_S // 60)} minutes")
+            if r.returncode != 0:
+                tail = [ln for ln in procs.text(r.stderr or r.stdout).splitlines() if ln.strip()]
+                raise R.RoomRefused(f"its setup step failed ({R._first_line(tail[-1] if tail else '')})")
+        finally:
+            R.remove_container(name)
+            shutil.rmtree(place, ignore_errors=True)
+    return {"image": image, "deps": [[v, p] for v, p in deps], "at": utcnow().isoformat()}
+
+
+def forget(engine: Any, folder: str, home: Any) -> bool:
+    """Forget a folder's answer (the card asks again) and remove its
+    dependency volumes. BLOCKING; never raises."""
+    from ..sandbox import room as R
+    from . import folder_defaults as FD
+    from .sessions import folder_key
+
+    kept = FD.read_room(engine, folder)
+    try:
+        FD.save_room(engine, folder, None)
+    except Exception:  # noqa: BLE001
+        log.warning("a folder's sealed room could not be forgotten", exc_info=True)
+        return False
+    if kept and kept.get("dep_paths"):
+        key = folder_key(folder)
+        R.remove_volumes([R.volume_name(home, key, p) for p in kept["dep_paths"]])
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# what the record says
+# --------------------------------------------------------------------------- #
+
+#: The tools that run a command.
+COMMAND_TOOLS = ("shell", "process_start", "process_write")
+
+
+def _session_ids(thread: str, messages: Any) -> list[str]:
+    from .sessions import session_id_for
+
+    ids = [session_id_for(thread)]
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        for h in m.get("helpers") or []:
+            sid = str((h or {}).get("session") or "") if isinstance(h, dict) else ""
+            if sid and sid not in ids:
+                ids.append(sid)
+    return ids[:200]
+
+
+def ran_outside(engine: Any, thread: str, messages: Any) -> "int | None":
+    """How many command rows of the task RAN somewhere other than its room
+    (None = the ledger could not be read). A row that ran nothing (refused
+    before it ran: no ``confinement`` and not ok) is not counted; a rehearsed
+    row is not counted. BLOCKING."""
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import ToolInvocation
+
+        ids = _session_ids(thread, messages)
+        with session_scope(engine) as db:
+            rows = db.exec(
+                select(ToolInvocation.ok, ToolInvocation.confinement, ToolInvocation.rehearsed)
+                .where(ToolInvocation.session_id.in_(ids))  # type: ignore[attr-defined]
+                .where(ToolInvocation.tool.in_(COMMAND_TOOLS))  # type: ignore[attr-defined]
+            ).all()
+    except Exception:  # noqa: BLE001
+        log.warning("a night task's commands could not be read from the record", exc_info=True)
+        return None
+    outside = 0
+    for ok, confinement, rehearsed in rows:
+        if rehearsed:
+            continue
+        word = str(confinement or "")
+        if word.startswith("room"):
+            continue
+        if not word and not ok:
+            continue  # refused before it ran: nothing ran anywhere
+        outside += 1
+    return outside
+
+
+def record_words(engine: Any, thread: str, messages: Any, setup: Any) -> "tuple[bool, str]":
+    """``(True, SEALED)`` only for a sealed session whose every command row
+    says ``room``; else ``(False, why)`` — "" for a session that was never
+    sealed (its start already wrote why), or the "Not sealed" sentence when
+    a row ran outside its room (or the record could not be read). BLOCKING."""
+    from ..sandbox.room import SETUP_KEY, clean_spec
+
+    spec = clean_spec(setup.get(SETUP_KEY)) if isinstance(setup, dict) else None
+    if spec is None:
+        return False, ""
+    outside = ran_outside(engine, thread, messages)
+    if outside == 0:
+        return True, SEALED
+    if outside is None:
+        return False, not_sealed_words("its record of commands could not be read")
+    return False, not_sealed_words(ROWS_OUTSIDE)
+
+
+#: Files that run by themselves once the work is taken (a merge, a commit, an
+#: install, a push): hook folders, install scripts, CI files.
+_SELF_RUNNING = re.compile(
+    r"^(?:\.husky/|\.githooks/|\.git-hooks/|\.github/workflows/|\.circleci/|\.gitlab/|\.devcontainer/)"
+    r"|(?:^|/)(?:\.pre-commit-config\.ya?ml|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Jenkinsfile"
+    r"|package\.json|setup\.py|setup\.cfg|pyproject\.toml|\.npmrc|\.yarnrc(?:\.yml)?|\.envrc"
+    r"|conftest\.py|Makefile|\.vscode/tasks\.json|\.vscode/settings\.json)$",
+    re.IGNORECASE,
+)
+MAX_LISTED = 8
+
+
+def self_running(worktree: str, base_commit: str) -> list[str]:
+    """The changed (or new) files of a task's copy of the folder that run by
+    themselves once the work is taken. BLOCKING; never raises."""
+    if not worktree or not base_commit or not os.path.isdir(worktree):
+        return []
+    names: list[str] = []
+    try:
+        changed = _git(["-c", "core.quotepath=off", "diff", "--name-only", base_commit], worktree, 60.0)
+        new = _git(["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard"], worktree, 60.0)
+        for got in (changed, new):
+            if got.ok:
+                names += [ln.strip() for ln in got.out.splitlines() if ln.strip()]
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[str] = []
+    for n in names:
+        n = n.replace("\\", "/")
+        if _SELF_RUNNING.search(n) and n not in out:
+            out.append(n)
+    return out
+
+
+def self_running_words(files: list[str]) -> str:
+    if not files:
+        return ""
+    shown = ", ".join(files[:MAX_LISTED]) + (f" and {len(files) - MAX_LISTED} more" if len(files) > MAX_LISTED else "")
+    return (f"Files that run by themselves once you take this work changed: {shown}. "
+            "Look at them before you merge.")
+
+
+def view(config: Any, engine: Any, *, probe: bool = True) -> dict[str, Any]:
+    """The sealed room as Settings and Tonight show it: ready or not (and
+    why), the engine's name, the setting, and the folders set up. BLOCKING."""
+    from ..sandbox import room as R
+    from . import folder_defaults as FD
+
+    st = R.status() if probe else R.Status(False, None, "")
+    return {
+        **st.public(),
+        "on": bool(getattr(config, "night_sealed", True)),
+        "folders": [
+            {"folder": r["folder"], "answer": r["room"].get("answer", ""),
+             "image": r["room"].get("image", ""), "prepare": r["room"].get("prepare", ""),
+             "dep_paths": list(r["room"].get("dep_paths") or [])}
+            for r in FD.rooms_kept(engine)
+        ],
+    }
+
+
+__all__ = [
+    "DECLINED", "KIND_NOT_SEALED", "KIND_RUNS_ITSELF", "KIND_SEALED", "NOT_SET_UP", "OFF", "SEALED", "TRY_ON",
+    "card", "decide", "forget", "guess", "not_sealed_words", "prepare", "ran_outside", "record_words",
+    "self_running", "self_running_words", "view",
+]

@@ -475,13 +475,20 @@ async def commit_for_night(d: Any, thread_id: str, message: str) -> dict[str, An
                 with contextlib.suppress(Exception):
                     procs.kill_tree(proc)
 
+        # 29-a (R3.9): a SEALED session's folder holds files its room wrote —
+        # the night's commit runs with git's hooks pointed at an empty folder,
+        # so none of them runs on the PC (``branches.commit(hooks_off=)``).
+        from ...sandbox.room import SETUP_KEY as _ROOM_KEY
+        from ...sandbox.room import clean_spec as _room_spec
+
+        sealed = _room_spec(_setup_of(row).get(_ROOM_KEY)) is not None
         _STARTING.add(thread_id)
         _GIT_ACTING.add(thread_id)
         try:
             job = asyncio.ensure_future(asyncio.to_thread(
                 _locked, thread_id,
                 lambda: B.commit(facts, message, screen=NC.screen, timeout=NIGHT_COMMIT_S, on_spawn=on_spawn,
-                                 recheck=NC.check_commit),
+                                 recheck=NC.check_commit, hooks_off=sealed),
             ))
             try:
                 while True:

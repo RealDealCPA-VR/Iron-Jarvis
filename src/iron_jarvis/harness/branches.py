@@ -1307,7 +1307,7 @@ def clean_message(text: str) -> str:
 
 
 def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: float = START_S,
-           on_spawn: Any = None, recheck: Any = None) -> dict[str, Any]:
+           on_spawn: Any = None, recheck: Any = None, hooks_off: bool = False) -> dict[str, Any]:
     """Commit everything in the worktree on the session's branch (``git add
     -A`` then ``git commit -F -``) as the user (their own git identity; Iron
     Jarvis's default name only when git names no one — said in ``note``).
@@ -1352,6 +1352,12 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
         raise refused
     own = has_identity(wt, git_env())
     args = ([] if own else default_identity()) + ["commit", "-F", "-"]
+    if hooks_off:
+        # 29-a: a SEALED session's folder — a hook file its room wrote (a
+        # ``.husky/pre-commit`` under ``core.hooksPath``) never runs on the PC.
+        from ..sandbox.room import no_hooks_dir
+
+        args = ["-c", f"core.hooksPath={no_hooks_dir()}", *args]
     if on_spawn is None:
         got = _g(args, wt, timeout=timeout, input=(msg + "\n").encode("utf-8"))
     else:

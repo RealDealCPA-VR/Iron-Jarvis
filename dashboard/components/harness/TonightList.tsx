@@ -29,6 +29,8 @@ import { Badge, ConfirmButton } from "@/components/ui";
 import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/FolderChip";
 import { fetchFolderGit, initRepo, repoMadeWords, type FolderGit } from "@/lib/buildGit";
 import { TryOnModels } from "@/components/harness/TryOnModels";
+import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
+import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { MAX_ATTEMPTS, type TryOnPick } from "@/lib/buildAttempts";
 import { modelPickWords } from "@/lib/onboarding";
 import { pickEntry, tryOnGroups } from "@/lib/tryOnMenu";
@@ -430,6 +432,19 @@ function TaskRow({
           <span className="min-w-0">{mainChangedWords(task)}</span>
         </p>
       ) : null}
+      {/* 29-a: the sealed sentence (read from the record), and the changed
+          files that run by themselves once the work is taken — never folded. */}
+      {sealedWords(task.notes) ? (
+        <p data-testid={`tonight-sealed-${task.id}`} className="break-words text-[12px] text-zinc-400">
+          {sealedWords(task.notes)}
+        </p>
+      ) : null}
+      {runsItselfWords(task.notes) ? (
+        <p data-testid={`tonight-runs-itself-${task.id}`} className="flex items-start gap-1.5 break-words text-[12px] text-tone-warn">
+          <AlertTriangle size={13} aria-hidden="true" className="mt-[2px] shrink-0" />
+          <span className="min-w-0">{runsItselfWords(task.notes)}</span>
+        </p>
+      ) : null}
       {task.notes.length ? (
         <details className="text-[12px] text-zinc-400" data-testid={`tonight-notes-${task.id}`}>
           <summary className="cursor-pointer select-none text-zinc-500 hover:text-zinc-300">
@@ -595,6 +610,12 @@ export function TonightList({
           <Plus size={14} aria-hidden /> Add a task
         </button>
       )}
+
+      {/* 29-a: ONE card per folder of a queued task whose sealed room has
+          not been set up (only where a room works on this PC). */}
+      {(list?.room.asks ?? []).map((ask) => (
+        <SealedRoomCard key={ask.folder} ask={ask} onAnswered={() => void refresh()} />
+      ))}
 
       {loadError ? (
         <p role="alert" className="px-2 text-[12px] text-tone-danger">

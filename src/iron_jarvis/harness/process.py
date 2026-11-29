@@ -611,6 +611,49 @@ def _resolve_cwd(ctx: Any, raw_cwd: Any, *, exists: bool = True) -> Path:
         raise ValueError(f"`cwd` '{raw_cwd}' is not a folder in the workspace")
     return folder
 
+
+#: 29-a: what ``process_start`` answers in a sealed session for a program
+#: meant to keep running (nothing started).
+SEALED_NO_PROGRAMS = (
+    "Nothing was started: this session's commands run only in its sealed room, and a program "
+    "cannot be kept running in the background there yet. Run the command so that it finishes "
+    "(the shell tool, or this tool with until_exit) instead."
+)
+
+
+async def _sealed_start(args: dict[str, Any], ctx: ToolContext, spec: dict[str, Any]) -> ToolResult:
+    """29-a: ``process_start`` in a SEALED session. A command the caller
+    WAITS ON (``until_exit``: Codex's ``exec_command``, the generic set's
+    command) runs in the session's sealed room until it ends — through the
+    shell tool's own sealed path (the room, its refusal in words, its Stop) —
+    and answers like a program that ended. A program meant to keep running in
+    the background is refused in words (29-b). Nothing runs on the PC."""
+    from ..sandbox.shell_tool import CONFINEMENT_ROOM, CONFINEMENT_ROOM_REFUSED, SandboxedShellTool
+    from ..tools.builtins import _bool_arg
+
+    try:
+        until_exit = _bool_arg(args.get("until_exit"), "until_exit")
+    except ValueError:
+        until_exit = False
+    if not until_exit:
+        return ToolResult(ok=False, error=SEALED_NO_PROGRAMS, data={"confinement": CONFINEMENT_ROOM_REFUSED})
+    shell_args: dict[str, Any] = {"command": str(args.get("command") or "")}
+    if args.get("cwd") is not None:
+        shell_args["cwd"] = args.get("cwd")
+    res = await SandboxedShellTool()._run_sealed(shell_args, ctx, spec)
+    data = dict(res.data or {})
+    if data.get("confinement") != CONFINEMENT_ROOM:
+        return res  # refused: nothing ran (its words say why)
+    output = str(res.output or "")
+    code = data.get("returncode")
+    lead = f"Ran in the sealed room until it ended (exit code {code}): {shell_args['command']}"
+    return ToolResult(ok=True, output=f"{lead}\n{output}".strip(), data={
+        "id": "", "pid": None, "running": False, "exit_code": None if data.get("timed_out") else code,
+        "stopped": bool(data.get("timed_out")), "chars": len(output), "dropped_bytes": 0, "more": False,
+        "confinement": CONFINEMENT_ROOM,
+    })
+
+
 class ProcessStartTool(Tool):
     name = "process_start"
     description = (
@@ -672,6 +715,17 @@ class ProcessStartTool(Tool):
         return ""
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # 29-a (R3.9): a SEALED session's commands run only in its sealed
+        # room, and a background program cannot be started there yet (29-b):
+        # refused in words before anything else, keyed on the session.
+        from .command_env import is_build_call
+
+        if is_build_call(ctx.session_id):
+            from ..sandbox import room as R
+
+            spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+            if spec is not None:
+                return await _sealed_start(args, ctx, spec)
         command = str(args.get("command") or "").strip()
         if not command:
             return ToolResult(ok=False, error="`command` is empty")

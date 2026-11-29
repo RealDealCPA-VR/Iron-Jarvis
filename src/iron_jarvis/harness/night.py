@@ -103,7 +103,11 @@ NOTE_KINDS = ("declined", "unanswered", "low_trust", "limit", "env", "error", "s
               # Third plan NA1 (decision G10): a task tried on several models
               # whose attempts finished — the user chooses one
               # (``outcome_of`` from ``attempts.card_reading``).
-              "attempts")
+              "attempts",
+              # 29-a (R3.9, ``harness/night_room``): the sealed sentence (read
+              # from the ledger), why a task was not sealed, and the changed
+              # files that run by themselves once the work is taken.
+              "sealed", "not_sealed", "runs_itself")
 
 #: The command tools the night posture grants for the turn (decision 4):
 #: "runs commands inside its own branch folder without asking" — the model's

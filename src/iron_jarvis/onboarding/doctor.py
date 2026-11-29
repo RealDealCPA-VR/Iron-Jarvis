@@ -922,6 +922,28 @@ def check_graphics_memory() -> dict:
                    level=RECOMMENDED)
 
 
+def check_sealed_room() -> dict:
+    """29-a (R3.9): can night tasks run in a SEALED ROOM on this PC — Docker
+    or Podman found on PATH and answering with Linux containers
+    (``sandbox/room.status``: one bounded ``info`` call, remembered a
+    minute). A developer's row (``readiness.DEV_TOOLCHAIN_CHECKS``): never
+    asked by the first-run card. Without it night tasks still run, "not
+    sealed"."""
+    from ..sandbox.room import status
+
+    st = status()
+    if st.ready and st.engine is not None:
+        return _result("sealed_room", True,
+                       f"Sealed room: ready ({st.engine.label}). Night tasks can run their commands in it.",
+                       level=RECOMMENDED)
+    return _result(
+        "sealed_room", False,
+        f"Sealed room: not available on this PC: night tasks run as before. {st.reason}".strip(),
+        fix="Install Docker Desktop or Podman with Linux containers (optional: only night tasks use it).",
+        level=RECOMMENDED,
+    )
+
+
 #: Ordered list of every check callable — callers may render this directly.
 CHECKS = [
     check_python,
@@ -940,6 +962,7 @@ CHECKS = [
     check_guide_docs,
     check_browser_addon,
     check_graphics_memory,
+    check_sealed_room,
 ]
 
 

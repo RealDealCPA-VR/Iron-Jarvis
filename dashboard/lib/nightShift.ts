@@ -10,6 +10,7 @@
 
 import { del, get, patch, post } from "@/lib/api";
 import { decodeNightLand, type NightLand } from "@/lib/nightLand";
+import { decodeRoomPart, type RoomPart } from "@/lib/sealedRoom";
 import { outcomeWords, statusWords, type StatusWords } from "@/lib/statusWords";
 
 export type NightState = "queued" | "running" | "done" | "failed" | "needs_you" | "stopped";
@@ -79,6 +80,9 @@ export interface NightList {
   taskMinutes: number;
   cardWaitMinutes: number;
   emergencyStop: boolean;
+  /** 29-a: the sealed room — how it stands, and ONE card per folder of a
+   *  queued task that has not answered yet (lib/sealedRoom). */
+  room: RoomPart;
 }
 
 function rec(v: unknown): Record<string, unknown> | null {
@@ -149,6 +153,7 @@ export function decodeList(raw: unknown): NightList {
     taskMinutes: num(limits?.task_minutes, 90),
     cardWaitMinutes: num(limits?.card_wait_minutes, 15),
     emergencyStop: r?.emergency_stop === true,
+    room: decodeRoomPart(r?.room),
   };
 }
 

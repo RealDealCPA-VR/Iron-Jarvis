@@ -1357,6 +1357,11 @@ class Config(BaseModel):
     #: How long a question in a night task waits for an answer (the phone gets
     #: it meanwhile) before that one step is declined and the task carries on.
     night_card_wait_minutes: int = Field(default=15, ge=1, le=240)
+    #: 29-a (R3.9, D-29.1): once a sealed room works on this PC (Docker or
+    #: Podman with Linux containers) and a folder's room is set up, its night
+    #: tasks run their commands there by themselves. Off (turning it off from
+    #: chat asks every time): night tasks run as before, "not sealed".
+    night_sealed: bool = True
     # SHARE MY PROFILE WITH BUILD (v1.306.0) — one switch per vendor CLI, OFF
     # by default: when on, Iron Jarvis keeps a generated block (the profile +
     # confirmed preferences) in that CLI's user-level instruction file

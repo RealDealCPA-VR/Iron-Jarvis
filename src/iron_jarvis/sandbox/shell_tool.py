@@ -53,6 +53,12 @@ _COMPACT_ADVISORY = "[native runtime — limits advisory, see first shell result
 CONFINEMENT_SANDBOX = "sandbox"
 CONFINEMENT_NATIVE_UNCONFINED = "native-unconfined"
 CONFINEMENT_NATIVE = "native"
+#: 29-a: the command ran in the session's SEALED ROOM (``sandbox/room``) — the
+#: only word a night task's record turns into "sealed" from; and the room's
+#: own refusal (nothing ran anywhere: the room could not start, or a sealed
+#: session's call was refused before it ran).
+CONFINEMENT_ROOM = "room"
+CONFINEMENT_ROOM_REFUSED = "room-refused"
 
 #: Cap on the per-session advisory memory — same LRU idiom as
 #: ``agents/consult_tool._MAX_TRACKED_RUNS`` (move_to_end on touch,
@@ -336,6 +342,19 @@ class SandboxedShellTool(Tool):
         return result
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # 29-a (R3.9): a SEALED session's commands run in its sealed room and
+        # nowhere else — decided here, keyed on the session (never on a model
+        # argument), before anything else runs. Every result of a sealed
+        # session says so on its ledger row (``confinement`` "room", or
+        # "room-refused" when nothing ran).
+        from ..harness.command_env import is_build_call
+
+        if is_build_call(ctx.session_id):
+            from . import room as R
+
+            spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+            if spec is not None:
+                return await self._run_sealed(args, ctx, spec)
         # v1.375.0: git the plan rules out on a session's branch (a force
         # push, deleting a branch, a history rewrite — harness/git_guard) is
         # refused before anything runs, whatever the posture.
@@ -583,5 +602,78 @@ class SandboxedShellTool(Tool):
             ok=ok,
             output=output,
             data=data,
+            error=error,
+        )
+
+    async def _run_sealed(self, args: dict[str, Any], ctx: ToolContext, spec: dict[str, Any]) -> ToolResult:
+        """29-a: run the command in the session's SEALED ROOM (``sandbox/
+        room``). A room that cannot start REFUSES in words — the command is
+        never run on the PC instead. The room is Linux's ``sh`` whatever the
+        PC is, so neither cmd.exe's ``;`` guard nor Git for Windows' bash
+        applies; the git guard does. Stop reaches the command inside the room
+        (``Room.run`` kills its tree there, then the client)."""
+        from . import room as R
+        from ..harness.git_guard import refusal_off_loop
+
+        def _refusal(words: str) -> ToolResult:
+            return ToolResult(ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED}, error=words)
+
+        command = args.get("command") if isinstance(args, dict) else ""
+        refused = await refusal_off_loop(command)
+        if refused:
+            return _refusal(refused)
+        if not isinstance(command, str) or not command.strip():
+            return _refusal("Say the command to run.")
+        policy = SandboxPolicy.from_config(getattr(ctx.config, "sandbox", {}))
+        try:
+            timeout, run_cwd, _rel = await asyncio.to_thread(_call_limits, args, ctx, policy)
+        except ValueError as exc:
+            return _refusal(str(exc))
+        _lock = threading.Lock()
+        _box: dict[str, Any] = {"proc": None, "cancelled": False}
+
+        def _published(proc: Any) -> bool:
+            with _lock:
+                _box["proc"] = proc
+                return bool(_box["cancelled"])
+
+        def _was_cancelled() -> bool:
+            with _lock:
+                return bool(_box["cancelled"])
+
+        home = getattr(ctx.config, "home", None)
+
+        def _go() -> "SandboxResult | str":
+            try:
+                return R.run_sealed(
+                    ctx.session_id, spec, command, cwd=run_cwd, timeout=timeout, home=home,
+                    engine=getattr(ctx, "engine", None), on_spawn=_published, cancelled=_was_cancelled,
+                )
+            except R.RoomRefused as exc:
+                return str(exc)
+
+        try:
+            with procs.owned_by(ctx.session_id):
+                got = await asyncio.to_thread(_go)
+        except asyncio.CancelledError:
+            with _lock:
+                _box["cancelled"] = True
+                proc = _box["proc"]
+            if proc is not None:
+                try:
+                    await asyncio.shield(asyncio.to_thread(procs.kill_tree, proc))
+                except asyncio.CancelledError:
+                    pass
+            raise
+        if isinstance(got, str):
+            logger.warning("a sealed session's command was refused: its room could not start")
+            return _refusal(R.REFUSED.format(why=got.rstrip(".")))
+        ok = got.returncode == 0 and not got.timed_out
+        error = "command timed out" if got.timed_out else (None if ok else f"exit {got.returncode}")
+        return ToolResult(
+            ok=ok,
+            output=got.combined.strip(),
+            data={"returncode": got.returncode, "timed_out": got.timed_out, "duration_s": got.duration_s,
+                  "confinement": CONFINEMENT_ROOM},
             error=error,
         )

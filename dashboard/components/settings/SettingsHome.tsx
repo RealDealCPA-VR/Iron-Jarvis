@@ -41,6 +41,7 @@ import { SettingRow, type SchemaSetting } from "@/components/settings/SettingRow
 import { LedgerPanel } from "@/components/settings/LedgerPanel";
 import { AccessSummary } from "@/components/settings/AccessSummary";
 import { ConnectionsHome } from "@/components/settings/ConnectionsHome";
+import { SealedRoomLine } from "@/components/settings/SealedRoomLine";
 import { settingsRowLabel } from "@/lib/settingsRows";
 import { SETTINGS_HASH, SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
 
@@ -223,6 +224,13 @@ const SUBSECTIONS: Record<string, Sub[]> = Object.fromEntries(
     subs.map((sub) => ({ ...sub, label: settingsRowLabel(sub.id, sub.label ?? sub.id) })),
   ]),
 );
+
+/** 29-a: a line drawn under a folded section's heading, beside its rows —
+ *  the sealed room's state sits in the existing Night shift section (the
+ *  master plan's calm note). Drawn only while that fold is open. */
+export const SECTION_LINES: Record<string, ComponentType> = {
+  "Night shift": SealedRoomLine,
+};
 
 /** The Appearance group's own Theme card (not a folded section). */
 const APPEARANCE_SECTION = "appearance";
@@ -756,12 +764,16 @@ export function SettingsHome() {
               </button>
               {foldOpen && (
                 <div id={`settings-more-${active}`} className="border-t border-white/[0.06]">
-                  {foldedSections.map((sec) => (
+                  {foldedSections.map((sec) => {
+                    const Line = sec ? SECTION_LINES[sec] : undefined;
+                    return (
                     <div key={sec || "_"}>
                       {sec && <h3 className="px-3 pt-3 text-[13px] font-medium text-zinc-400">{sec}</h3>}
+                      {Line ? <Line /> : null}
                       <div className="divide-y divide-white/[0.04]">{folded.filter((d) => d.section === sec).map(row)}</div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>

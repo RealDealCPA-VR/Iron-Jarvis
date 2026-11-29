@@ -236,6 +236,10 @@ def save(engine: Any, folder: str, view: str, value: Any) -> dict[str, dict[str,
         stored: dict[str, Any] = dict(current)
         if checks:
             stored[CHECKS_KEY] = checks
+        # 29-a: the folder's sealed room answer rides the same row, kept.
+        room = _room_of(raw)
+        if room:
+            stored[ROOM_KEY] = room
         if row is None:
             if not stored:
                 return {}
@@ -339,6 +343,135 @@ def save_checks(engine: Any, folder: str, value: Any) -> "dict[str, Any] | None"
         stored: dict[str, Any] = dict(_parse(raw))
         if clean:
             stored[CHECKS_KEY] = clean
+        room = _room_of(raw)  # 29-a: kept as it is
+        if room:
+            stored[ROOM_KEY] = room
+        if row is None:
+            if not stored:
+                return None
+            row = BuildFolderRecord(key=key, path=str(folder), name="")
+        row.defaults_json = json.dumps(stored, sort_keys=True) if stored else ""
+        row.updated_at = utcnow()
+        db.add(row)
+        db.commit()
+    return clean
+
+
+# --------------------------------------------------------------------------- #
+# 29-a (R3.9): the folder's sealed room for night tasks
+# --------------------------------------------------------------------------- #
+#: Where it is kept in ``defaults_json`` (beside the views and the check).
+ROOM_KEY = "room"
+#: The user's two answers on the card: set it up ("yes", with exactly the
+#: image, install step and package folders the card showed) or not for this
+#: folder ("no": its night tasks run as before, "not sealed").
+ROOM_ANSWERS = ("yes", "no")
+#: The longest install step kept (one line).
+ROOM_PREPARE_CHARS = 500
+
+
+def clean_room(raw: Any) -> "dict[str, Any] | None":
+    """The folder's sealed-room answer, checked; None = not asked yet.
+    ``{"answer": "no", "at"}`` or ``{"answer": "yes", "image", "prepare",
+    "dep_paths", "at"}``. Never raises: a value that does not pass reads as
+    not asked."""
+    if not isinstance(raw, dict):
+        return None
+    at = str(raw.get("at") or "")[:40]
+    answer = str(raw.get("answer") or "")
+    if answer not in ROOM_ANSWERS or not at:
+        return None
+    if answer == "no":
+        return {"answer": "no", "at": at}
+    from ..sandbox.room import RoomRefused, check_dep_paths, check_image
+
+    prepare = str(raw.get("prepare") or "")
+    if len(prepare) > ROOM_PREPARE_CHARS or any(c in prepare for c in ("\n", "\r", "\x00")):
+        return None
+    try:
+        image = check_image(raw.get("image"))
+        deps = check_dep_paths(raw.get("dep_paths") or [])
+    except RoomRefused:
+        return None
+    return {"answer": "yes", "image": image, "prepare": prepare.strip(), "dep_paths": deps, "at": at}
+
+
+def _room_of(raw: str) -> "dict[str, Any] | None":
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return None
+    return clean_room(data.get(ROOM_KEY)) if isinstance(data, dict) else None
+
+
+def read_room(engine: Any, folder: str) -> "dict[str, Any] | None":
+    """The folder's kept sealed-room answer (:func:`clean_room`), or None.
+    BLOCKING; never raises."""
+    from .sessions import folder_key
+
+    key = folder_key(folder)
+    if not key or engine is None:
+        return None
+    try:
+        from ..core.db import session_scope
+        from ..core.models import BuildFolderRecord
+
+        with session_scope(engine) as db:
+            row = db.get(BuildFolderRecord, key)
+            raw = str(getattr(row, "defaults_json", "") or "") if row is not None else ""
+        return _room_of(raw)
+    except Exception:  # noqa: BLE001 — a bad row reads as not asked
+        return None
+
+
+def rooms_kept(engine: Any) -> "list[dict[str, Any]]":
+    """Every folder with a sealed-room answer: ``[{folder, room}]``. BLOCKING;
+    never raises."""
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import BuildFolderRecord
+
+        with session_scope(engine) as db:
+            rows = db.exec(select(BuildFolderRecord)).all()
+            out = []
+            for row in rows:
+                room = _room_of(str(getattr(row, "defaults_json", "") or ""))
+                if room:
+                    out.append({"folder": str(row.path or row.key), "room": room})
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def save_room(engine: Any, folder: str, value: Any) -> "dict[str, Any] | None":
+    """Keep (or with None, forget) the folder's sealed-room answer; every
+    other default of the folder is kept. BLOCKING; raises
+    :class:`DefaultsRefused` for a value that does not pass."""
+    from ..core.db import CONVERSATION_WRITE_LOCK, session_scope
+    from ..core.ids import utcnow
+    from ..core.models import BuildFolderRecord
+    from .sessions import folder_key
+
+    key = folder_key(folder)
+    if not key:
+        raise DefaultsRefused("Say which folder the sealed room is for.")
+    clean = clean_room(value) if value is not None else None
+    if value is not None and clean is None:
+        raise DefaultsRefused(
+            "That is not a sealed room Iron Jarvis can keep: an image name, one install command on "
+            f"one line (at most {ROOM_PREPARE_CHARS} characters) and up to six package folders."
+        )
+    with CONVERSATION_WRITE_LOCK, session_scope(engine) as db:
+        row = db.get(BuildFolderRecord, key)
+        raw = str(getattr(row, "defaults_json", "") or "") if row is not None else ""
+        stored: dict[str, Any] = dict(_parse(raw))
+        checks = _checks_of(raw)
+        if checks:
+            stored[CHECKS_KEY] = checks
+        if clean:
+            stored[ROOM_KEY] = clean
         if row is None:
             if not stored:
                 return None

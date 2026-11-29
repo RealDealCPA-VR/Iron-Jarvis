@@ -868,6 +868,16 @@ SETTINGS: tuple[SettingDef, ...] = (
       "step is listed as needing you.",
       tier="allow", section="Night shift", advanced=True, check=_range(1, 240),
       aliases=("night card wait", "night question wait")),
+    # 29-a (R3.9, D-29.1): the sealed room for night tasks. ON by default (it
+    # only takes effect on a PC where a room works and for a folder whose room
+    # the user set up on its card); turning it OFF from chat asks every time.
+    S("night_sealed", "Night tasks in a sealed room", "automation", "bool",
+      "On a PC with Docker or Podman, each night task runs its commands in a sealed room that holds "
+      "only its own copy of the folder, with no network and none of your other files. The first night "
+      "task in a folder asks once to set its room up. Off, or where no sealed room is available: night "
+      "tasks run as before and their record says not sealed.",
+      tier="allow", floor_when=(False,), section="Night shift", advanced=True,
+      aliases=("sealed room", "night sealed room", "seal night tasks", "night tasks sealed")),
     # v1.350.0: an agent's plan, shown before any step runs. Turning it OFF
     # from chat asks every time (a model must not quietly drop the check).
     S("plan_approval", "Ask me to approve an agent's plan before it starts", "automation", "bool",

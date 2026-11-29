@@ -29,7 +29,9 @@ from .doctor import CHECKS, REQUIRED, RECOMMENDED, _result
 #: v1.376.0: "agent_browser" (Edge + Playwright's driver, the browser a
 #: Build session's agent drives) too — a developer's feature, said where
 #: Build runs, not on the first-run card.
-DEV_TOOLCHAIN_CHECKS = frozenset({"python", "uv", "git", "gh", "node", "pnpm", "agent_browser"})
+#: 29-a: "sealed_room" (Docker or Podman for night tasks) too — and it starts
+#: a process, which the Overview's every read must not.
+DEV_TOOLCHAIN_CHECKS = frozenset({"python", "uv", "git", "gh", "node", "pnpm", "agent_browser", "sealed_room"})
 
 #: v1.310.0: the plain words for each remaining row, shown beside the mono
 #: name ("Reading old .doc and .xls files", not "old Office files" / a
