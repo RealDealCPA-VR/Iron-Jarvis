@@ -28,7 +28,8 @@
  *
  * Local only follows the chat page's rule (lib/localOnlyChat, decision D3):
  * a NEW conversation starts on when "Start new chats local only" is on, else
- * on the user's last choice; a kept one follows its saved setup. Decided once
+ * on the user's last choice (both read at that moment, never cached: the panel
+ * outlives a page); a kept one follows its saved setup. Decided once
  * per conversation before its first turn; when on, every turn says so and
  * the new chat is saved with it, so "Open in Chat" and a reopen keep it.
  */
@@ -97,6 +98,15 @@ function decodeMessages(raw: unknown): Msg[] {
   return out;
 }
 
+/** "Start new chats local only" (chat_new_local_only), read AT the decision:
+ *  the panel stays mounted across pages, so a value read when it opened can
+ *  be out of date (turned on in Settings, or by a card in this panel). */
+function readNewChatsLocal(): Promise<boolean> {
+  return get<{ settings?: { chat_new_local_only?: boolean } }>("/settings")
+    .then((d) => d.settings?.chat_new_local_only === true)
+    .catch(() => false);
+}
+
 /** The panel itself (mounted only while open and allowed on this page). */
 export function ChatBesidePanel() {
   const stream = useChatStream();
@@ -119,15 +129,6 @@ export function ChatBesidePanel() {
   const localOnlyRef = useRef<boolean | null>(null);
   // The kept conversation's saved Local only (null: none is kept, or it is gone).
   const keptLocalOnly = useRef<Promise<boolean | null>>(Promise.resolve(null));
-  // "Start new chats local only" (chat_new_local_only), read once.
-  const newChatsLocal = useRef<Promise<boolean>>(Promise.resolve(false));
-
-  useEffect(() => {
-    newChatsLocal.current = get<{ settings?: { chat_new_local_only?: boolean } }>("/settings")
-      .then((d) => d.settings?.chat_new_local_only === true)
-      .catch(() => false);
-  }, []);
-
   // The kept conversation, read once when the panel opens.
   useEffect(() => {
     const kept = readBesideThread();
@@ -202,7 +203,7 @@ export function ChatBesidePanel() {
       const kept = await keptLocalOnly.current;
       localOnlyRef.current =
         kept ??
-        (saveTarget.current.id ? false : newChatLocalOnly(readLocalOnlyDefault(), await newChatsLocal.current));
+        (saveTarget.current.id ? false : newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal()));
     }
     const history: Msg[] = [...messagesRef.current, { role: "user", content: text, turnId }];
     setMessages(history);

@@ -382,6 +382,23 @@ describe("Local only, as the chat page has it", () => {
     expect("setup" in (H.puts.find((p) => p.path === "/chat/threads/new")?.body ?? {})).toBe(false);
   });
 
+  it("\"New chat\" reads \"Start new chats local only\" as it is now, not as it was when the panel opened", async () => {
+    // The panel stays mounted across pages: the setting can change under it.
+    const first = await firstTurn();
+    expect("local_only" in first).toBe(false);
+    await waitFor(() => expect(screen.getByText("It is paused.")).toBeInTheDocument());
+    H.settings = { chat_new_local_only: true };
+    const fresh = screen.getByTestId("chat-beside-new");
+    await waitFor(() => expect(fresh).not.toBeDisabled());
+    fireEvent.click(fresh);
+    await waitFor(() => expect(screen.getByTestId("chat-beside-empty")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("chat-beside-box"), { target: { value: "and now?" } });
+    fireEvent.click(screen.getByTestId("chat-beside-send"));
+    await waitFor(() => expect(S.bodies.length).toBe(2));
+    expect(S.bodies[1].local_only).toBe(true);
+    expect("thread_id" in S.bodies[1] && S.bodies[1].thread_id).toBeFalsy();
+  });
+
   it("a kept conversation follows its saved setup, not the new-chat default", async () => {
     window.localStorage.setItem(CHAT_BESIDE_THREAD_KEY, "th_local");
     H.threads.th_local = { messages: [{ role: "user", content: "earlier" }], setup: { local_only: true } };
