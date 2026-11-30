@@ -205,6 +205,9 @@ describe("the start box has the tool's `/` list", () => {
     H.gets[NO_FOLDER] = () => answer;
     const box = await startBox();
     fireEvent.change(box, { target: { value: "/" } });
+    // Before the first answer arrives it already says "reading", never
+    // "listed no commands" (that flash made this test pass only on a retry).
+    expect(screen.getByTestId("code-start-slash-status").textContent).toBe("Reading Claude Code's commands…");
     const line = await screen.findByTestId("code-start-slash-status");
     expect(line.textContent).toBe("Reading Claude Code's commands…");
     answer = { commands: [], reading: false };

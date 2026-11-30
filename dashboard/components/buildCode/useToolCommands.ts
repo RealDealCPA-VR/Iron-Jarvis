@@ -36,6 +36,8 @@ export interface ToolCommandsState {
 }
 
 const NOTHING: ToolCommandsState = { commands: null, hints: {}, reading: false };
+/** Asked, and no answer yet: still reading (never "listed no commands"). */
+const ASKED: ToolCommandsState = { commands: null, hints: {}, reading: true };
 
 function saysReading(raw: unknown): boolean {
   return !!raw && typeof raw === "object" && (raw as { reading?: unknown }).reading === true;
@@ -87,5 +89,7 @@ export function useToolCommands(wanted: boolean, path: string | null, scope: str
     };
   }, [wanted, path, key]);
 
-  return state.key === key && key !== null ? state : NOTHING;
+  if (key === null) return NOTHING;
+  if (state.key === key) return state;
+  return wanted && path ? ASKED : NOTHING;
 }
