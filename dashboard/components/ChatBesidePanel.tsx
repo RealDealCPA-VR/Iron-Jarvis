@@ -25,6 +25,12 @@
  * and on a page with records of its own offers that page's tools; a change
  * lands as a card, the card announces it (lib/recordChanged), and the page
  * reads its rows again.
+ *
+ * Local only follows the chat page's rule (lib/localOnlyChat, decision D3):
+ * a NEW conversation starts on when "Start new chats local only" is on, else
+ * on the user's last choice; a kept one follows its saved setup. Decided once
+ * per conversation before its first turn; when on, every turn says so and
+ * the new chat is saved with it, so "Open in Chat" and a reopen keep it.
  */
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -37,6 +43,8 @@ import { getDeviceId } from "@/lib/device";
 import { turnErrorText } from "@/lib/failureLine";
 import { capturePageContext } from "@/lib/pageContext";
 import { decodeConfigCards, type ConfigCard } from "@/lib/configCards";
+import { readLocalOnlyDefault } from "@/lib/localOnly";
+import { newChatLocalOnly } from "@/lib/localOnlyChat";
 import {
   CHAT_BESIDE_EMPTY_WORDS,
   CHAT_BESIDE_WIDTH,
@@ -107,6 +115,18 @@ export function ChatBesidePanel() {
   // "new" becomes a real id before the next save runs (the chat page's rule).
   const saveTarget = useRef<{ id: string | null }>({ id: null });
   const saveChain = useRef<Promise<void>>(Promise.resolve());
+  // Local only for THIS conversation: null until its first turn decides it.
+  const localOnlyRef = useRef<boolean | null>(null);
+  // The kept conversation's saved Local only (null: none is kept, or it is gone).
+  const keptLocalOnly = useRef<Promise<boolean | null>>(Promise.resolve(null));
+  // "Start new chats local only" (chat_new_local_only), read once.
+  const newChatsLocal = useRef<Promise<boolean>>(Promise.resolve(false));
+
+  useEffect(() => {
+    newChatsLocal.current = get<{ settings?: { chat_new_local_only?: boolean } }>("/settings")
+      .then((d) => d.settings?.chat_new_local_only === true)
+      .catch(() => false);
+  }, []);
 
   // The kept conversation, read once when the panel opens.
   useEffect(() => {
@@ -115,18 +135,21 @@ export function ChatBesidePanel() {
     saveTarget.current = { id: kept };
     setThreadId(kept);
     let live = true;
-    get<{ messages?: unknown }>(`/chat/threads/${encodeURIComponent(kept)}`)
+    keptLocalOnly.current = get<{ messages?: unknown; setup?: { local_only?: unknown } }>(
+      `/chat/threads/${encodeURIComponent(kept)}`,
+    )
       .then((t) => {
         if (live && messagesRef.current.length === 0) setMessages(decodeMessages(t.messages));
+        return t.setup?.local_only === true;
       })
       .catch((e) => {
-        if (!live) return;
-        if (e instanceof ApiError && e.status === 404) {
+        if (live && e instanceof ApiError && e.status === 404) {
           // Deleted on the chat page: the next message starts a new one.
           writeBesideThread("");
           saveTarget.current = { id: null };
           setThreadId("");
         }
+        return null;
       });
     return () => {
       live = false;
@@ -147,6 +170,8 @@ export function ChatBesidePanel() {
         const res = await put<{ id: string }>(`/chat/threads/${target.id ?? "new"}`, {
           messages: msgs,
           ...(creating ? { title: besideTitle(first) } : {}),
+          // A new Local only chat is saved so (later saves leave setup as is).
+          ...(creating && localOnlyRef.current === true ? { setup: { local_only: true } } : {}),
         });
         target.id = res.id;
         writeBesideThread(res.id);
@@ -163,14 +188,24 @@ export function ChatBesidePanel() {
 
   async function send() {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || turnRef.current) return;
     const turnId = mintTurnId();
     turnRef.current = turnId;
-    const history: Msg[] = [...messagesRef.current, { role: "user", content: text, turnId }];
-    setMessages(history);
     setInput("");
     setError("");
     setBusy(true);
+    if (localOnlyRef.current === null) {
+      // Before the first turn (and after the kept conversation has loaded,
+      // so its messages lead this one): a kept chat's saved setup, else the
+      // new-chat rule. A kept chat that could not be read stays with the
+      // daemon, which reads its saved setup itself.
+      const kept = await keptLocalOnly.current;
+      localOnlyRef.current =
+        kept ??
+        (saveTarget.current.id ? false : newChatLocalOnly(readLocalOnlyDefault(), await newChatsLocal.current));
+    }
+    const history: Msg[] = [...messagesRef.current, { role: "user", content: text, turnId }];
+    setMessages(history);
     queueSave(history);
     const box = saveTarget.current;
     if (!box.id) {
@@ -192,6 +227,7 @@ export function ChatBesidePanel() {
           turnId,
           autoTools: besideAutoTools(),
           deviceId: getDeviceId(),
+          localOnly: localOnlyRef.current === true,
         }),
       );
       const reply: Msg = {
@@ -230,6 +266,8 @@ export function ChatBesidePanel() {
     if (busy) return;
     writeBesideThread("");
     saveTarget.current = { id: null };
+    localOnlyRef.current = null;
+    keptLocalOnly.current = Promise.resolve(null);
     setThreadId("");
     setMessages([]);
     setError("");

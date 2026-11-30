@@ -13,7 +13,11 @@
  *  - a change card that lands (and its Undo) makes the page that lists that
  *    record read it again, once per change; the pages that do are listed;
  *  - a phone gets the whole screen as a sheet; md and up a column beside;
- *  - a schedule's row reads "Paused until 1 January 2027".
+ *  - a schedule's row reads "Paused until 1 January 2027";
+ *  - Local only: a NEW conversation starts on when "Start new chats local
+ *    only" is on, else on the user's last choice (the chat page's rule), and
+ *    a kept one follows its saved setup; when on, every turn says so and the
+ *    new chat is saved with it.
  */
 
 import { readFileSync } from "node:fs";
@@ -38,6 +42,8 @@ const H = vi.hoisted(() => ({
   posts: [] as { path: string; body: unknown }[],
   puts: [] as { path: string; body: Record<string, unknown> }[],
   gets: [] as string[],
+  settings: {} as Record<string, unknown>,
+  threads: {} as Record<string, Record<string, unknown>>,
 }));
 vi.mock("@/lib/api", () => {
   class ApiError extends Error {
@@ -54,6 +60,9 @@ vi.mock("@/lib/api", () => {
     get: async (path: string) => {
       H.gets.push(path);
       if (path.startsWith("/config/changes/")) return { action_id: "act_1", undone: false };
+      if (path === "/settings") return { settings: H.settings };
+      const kept = path.startsWith("/chat/threads/") ? H.threads[decodeURIComponent(path.slice(14))] : undefined;
+      if (kept) return kept;
       throw new ApiError("not found", 404);
     },
     post: async (path: string, body: unknown) => {
@@ -116,6 +125,7 @@ import {
   useRecordChanged,
 } from "@/lib/recordChanged";
 import { pausedUntilWords } from "@/lib/schedules";
+import { LOCAL_ONLY_KEY } from "@/lib/localOnly";
 import type { ConfigChangeCard } from "@/lib/configCards";
 
 const DASH = join(__dirname, "..");
@@ -141,6 +151,8 @@ beforeEach(() => {
   H.posts = [];
   H.puts = [];
   H.gets = [];
+  H.settings = {};
+  H.threads = {};
   S.bodies = [];
   routerState.pathname = "/schedules";
   window.history.pushState({}, "", "/schedules");
@@ -335,6 +347,57 @@ describe("each message carries the page as it is now", () => {
     expect(besideTitle("  what  does\nthis mean? ")).toBe("what does this mean?");
     expect(besideTitle("x".repeat(80))).toHaveLength(60);
     expect(besideTitle("")).toBe(CHAT_BESIDE_WORDS);
+  });
+});
+
+describe("Local only, as the chat page has it", () => {
+  async function firstTurn(): Promise<Record<string, unknown>> {
+    window.localStorage.setItem(CHAT_BESIDE_OPEN_KEY, "1");
+    render(<RideAlong />);
+    fireEvent.change(await screen.findByTestId("chat-beside-box"), { target: { value: "what is on this page?" } });
+    fireEvent.click(screen.getByTestId("chat-beside-send"));
+    await waitFor(() => expect(S.bodies.length).toBe(1));
+    return S.bodies[0];
+  }
+
+  it("a new conversation is Local only when \"Start new chats local only\" is on, and is saved so", async () => {
+    H.settings = { chat_new_local_only: true };
+    const body = await firstTurn();
+    expect(body.local_only).toBe(true);
+    // Saved with it, so "Open in Chat" and a reopen keep it.
+    await waitFor(() => expect(H.puts.some((p) => p.path === "/chat/threads/new")).toBe(true));
+    expect(H.puts.find((p) => p.path === "/chat/threads/new")?.body.setup).toEqual({ local_only: true });
+  });
+
+  it("a new conversation follows the user's last Local only choice", async () => {
+    window.localStorage.setItem(LOCAL_ONLY_KEY, "1");
+    const body = await firstTurn();
+    expect(body.local_only).toBe(true);
+  });
+
+  it("with neither, the turn and the save say nothing of it", async () => {
+    const body = await firstTurn();
+    expect("local_only" in body).toBe(false);
+    await waitFor(() => expect(H.puts.some((p) => p.path === "/chat/threads/new")).toBe(true));
+    expect("setup" in (H.puts.find((p) => p.path === "/chat/threads/new")?.body ?? {})).toBe(false);
+  });
+
+  it("a kept conversation follows its saved setup, not the new-chat default", async () => {
+    window.localStorage.setItem(CHAT_BESIDE_THREAD_KEY, "th_local");
+    H.threads.th_local = { messages: [{ role: "user", content: "earlier" }], setup: { local_only: true } };
+    let body = await firstTurn();
+    expect(body.local_only).toBe(true);
+    expect(body.thread_id).toBe("th_local");
+    cleanup();
+    __resetChatBeside();
+    S.bodies = [];
+    // A kept chat that is not Local only stays as it was saved, even with the setting on.
+    window.localStorage.setItem(CHAT_BESIDE_THREAD_KEY, "th_cloud");
+    H.threads.th_cloud = { messages: [{ role: "user", content: "earlier" }], setup: {} };
+    H.settings = { chat_new_local_only: true };
+    body = await firstTurn();
+    expect(body.thread_id).toBe("th_cloud");
+    expect("local_only" in body).toBe(false);
   });
 });
 

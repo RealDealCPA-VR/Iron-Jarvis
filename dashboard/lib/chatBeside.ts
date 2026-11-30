@@ -153,11 +153,14 @@ export function besideTurnBody(a: {
   turnId?: string;
   autoTools?: boolean;
   deviceId?: string;
+  /** Local only (lib/localOnlyChat): the daemon keeps the reply on this PC. */
+  localOnly?: boolean;
 }): Record<string, unknown> {
   return {
     messages: a.history.map(({ role, content }) => ({ role, content })),
     ...(a.page ? { page_context: { title: a.page.title, path: a.page.path, text: a.page.text } } : {}),
     ...(a.autoTools ? { auto_tools: true } : {}),
+    ...(a.localOnly ? { local_only: true } : {}),
     ...(a.turnId ? { turn_id: a.turnId } : {}),
     ...(a.threadId ? { thread_id: a.threadId } : {}),
     ...(a.deviceId ? { device_id: a.deviceId } : {}),
