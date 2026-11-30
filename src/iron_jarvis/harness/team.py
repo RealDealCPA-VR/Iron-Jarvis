@@ -438,6 +438,14 @@ OFF_TEAM = (
     "'{who}' is not on this session's team. Hand this piece to a worker ({workers}), or ask "
     "for role:code, role:test or role:read{reviewer}."
 )
+#: v1.625.0: a lead that names ITS OWN model as a helper. The live record
+#: (2026-11-29): a glm-5.3-flash lead asked for 'glm-5.3-flash' through
+#: spawn_agent and delegate in the same minute and read "not on this
+#: session's team" twice, which never said that the model was itself.
+OFF_TEAM_SELF = (
+    "'{who}' is the model you, the team lead, run on: a piece cannot be handed to yourself. "
+    "Hand it to a worker ({workers}), or ask for role:code, role:test or role:read{reviewer}."
+)
 #: v1.508.0: what an off-team refusal adds, so a lead that was ASKED for that
 #: model by the user says so instead of trying another door.
 OFF_TEAM_ASKED = (
@@ -595,6 +603,9 @@ class TeamTurn:
     #: with, and what the lead gets when it is unlocked.
     worker_tools: tuple[str, ...] = ()
     lead_label: str = ""
+    #: v1.625.0: the lead's own model id (``lead_label`` is its words), so a
+    #: piece the lead hands to itself is refused in words that say so.
+    lead_model: str = ""
     worker_labels: tuple[str, ...] = ()
     reviewer_label: str = ""
     pieces: int = 0
@@ -621,6 +632,12 @@ class TeamTurn:
         if self.team.is_worker(name) or self.team.is_reviewer(name):
             return ""
         rev = f"; the reviewer is {_roster(self.team.reviewer)}" if self.team.reviewer else ""
+        bare = name.lower().removeprefix("custom:").strip()
+        selves = {s.lower().strip() for s in (self.lead_model, self.lead_label) if str(s or "").strip()}
+        if bare and bare in selves:
+            return OFF_TEAM_SELF.format(who=name.removeprefix("custom:"),
+                                        workers=", ".join(_roster(w) for w in self.team.workers),
+                                        reviewer=rev)
         said = OFF_TEAM.format(who=name or "that helper",
                                workers=", ".join(_roster(w) for w in self.team.workers), reviewer=rev)
         return said + (OFF_TEAM_ASKED.format(who=name) if name else "")
@@ -697,6 +714,7 @@ def turn_for(platform: Any, team: SessionTeam, *, worker_tools: Iterable[str],
         team=team,
         worker_tools=tuple(dict.fromkeys(str(t) for t in worker_tools)),
         lead_label=label_of(platform, lead_provider, lead_model),
+        lead_model=str(lead_model or ""),
         worker_labels=tuple(member_label(platform, w) for w in team.workers),
         reviewer_label=member_label(platform, team.reviewer) if team.reviewer else "",
     )

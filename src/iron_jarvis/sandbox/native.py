@@ -733,6 +733,12 @@ def bash_env_description(
             f" Found on it: {', '.join(names)}." if names
             else " None of git, node, npm or python was found on it."
         )
+        # v1.625.0: ``python`` is listed only when it is a real Python
+        # (never the Store shortcut, :func:`_store_alias`); then a bash
+        # ``python3`` runs it too (``git_bash.python3_stands_in``) or is a
+        # real one itself.
+        if "python" in names:
+            found += " python3 runs a real Python here too."
         who = (" Their git identity, settings and sign-ins apply (a commit is theirs)."
                if "git" in names else "")
         secrets = " Secret variables (keys, tokens, passwords) are removed."

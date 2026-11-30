@@ -60,9 +60,22 @@ logger = logging.getLogger(__name__)
 ENV_OVERRIDE = "CLAUDE_CODE_GIT_BASH_PATH"
 #: The environment variable the command rides in (never on the command line).
 COMMAND_VAR = "IJ_BASH_COMMAND"
-#: bash's whole command line: take the command out of the environment the
-#: command's own children get, then run it.
-RUNNER = f'export -n {COMMAND_VAR}; eval "${COMMAND_VAR}"'
+#: v1.625.0: set (to "1") when ``python3`` on the command's PATH is missing or
+#: only Windows' Microsoft Store shortcut while ``python`` is a real Python
+#: (:func:`python3_stands_in`). The live record (2026-11-29): a coding
+#: session's helper wrote ``python3 - <<'EOF'`` four times and got "Python was
+#: not found; run without arguments to install from the Microsoft Store" each
+#: time, on a PC whose ``python`` is Python 3.13. Models trained on Linux
+#: write ``python3``; here it runs the same ``python`` the user's terminal does.
+PYTHON3_VAR = "IJ_BASH_PYTHON3"
+#: bash's whole command line: take the command (and the python3 flag) out of
+#: the environment the command's own children get, give ``python3`` to
+#: ``python`` when the flag says so, then run it.
+RUNNER = (
+    f'export -n {COMMAND_VAR} {PYTHON3_VAR}; '
+    f'if [ -n "${PYTHON3_VAR}" ]; then python3() {{ python "$@"; }}; fi; unset {PYTHON3_VAR}; '
+    f'eval "${COMMAND_VAR}"'
+)
 #: The longest command this runs (v1.386.0 review). NOT the 32,767-character
 #: limit ``SetEnvironmentVariable`` documents: an environment handed to
 #: ``CreateProcessW`` carries far more (measured on this PC: a 40,000,000-
@@ -328,11 +341,47 @@ def invocation(found: GitBash, command: str, env: "dict[str, str] | None") -> tu
         )
     out = dict(os.environ if env is None else env)
     out[COMMAND_VAR] = text
+    key = next((k for k in out if k.upper() == "PATH"), "PATH")
     if not found.sets_path and found.path_dirs:
-        key = next((k for k in out if k.upper() == "PATH"), "PATH")
         current = out.get(key, "")
         out[key] = os.pathsep.join([*found.path_dirs, *([current] if current else [])])
+    if python3_stands_in(out.get(key, "")):
+        out[PYTHON3_VAR] = "1"
     return [found.path, "-c", RUNNER], out
+
+
+def _store_shortcut(where: str) -> bool:
+    """A Microsoft Store "App execution alias" (``…\\WindowsApps\\python3.exe``):
+    it opens the Store when that Python is not installed."""
+    return "\\microsoft\\windowsapps\\" in str(where or "").replace("/", "\\").lower()
+
+
+_PY3_CACHE: dict[str, tuple[float, bool]] = {}
+#: How long :func:`python3_stands_in` remembers its answer for one PATH.
+PY3_TTL_S = 60.0
+
+
+def python3_stands_in(path: str) -> bool:
+    """True when, on ``path`` (Windows form), ``python3`` is missing or only
+    the Store shortcut while ``python`` is a REAL Python: then a bash-written
+    ``python3`` runs ``python`` (:data:`RUNNER`). False when no real
+    ``python`` is there (nothing to stand in with) or ``python3`` is real.
+    BLOCKING (a stat per folder); remembered :data:`PY3_TTL_S` per PATH.
+    Never raises (any fault: False, exactly as before)."""
+    try:
+        now = time.monotonic()
+        hit = _PY3_CACHE.get(path)
+        if hit is not None and now - hit[0] < PY3_TTL_S:
+            return hit[1]
+        py = shutil.which("python", path=path) if path else None
+        py3 = shutil.which("python3", path=path) if path else None
+        answer = bool(py) and not _store_shortcut(py or "") and (not py3 or _store_shortcut(py3))
+        if len(_PY3_CACHE) > 8:
+            _PY3_CACHE.clear()
+        _PY3_CACHE[path] = (now, answer)
+        return answer
+    except Exception:  # noqa: BLE001 — unknown is "leave python3 alone"
+        return False
 
 
 # --------------------------------------------------------------------------- #

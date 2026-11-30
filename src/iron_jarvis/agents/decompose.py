@@ -87,7 +87,19 @@ BULK_MINI_LOOP_STEPS = 12
 #: don't re-inflate the very context burden decomposition exists to remove.
 MAX_PRIOR_CONTEXT_CHARS = 2000
 #: The original task rides along as a one-liner (orientation, not payload).
+#: Kept for callers that still want the short form; the STEP PROMPT no longer
+#: uses it (v1.625.0, below).
 MAX_TASK_ONELINER_CHARS = 300
+#: v1.625.0: every step carries the WHOLE task, its line breaks and spaces
+#: kept. The plan's steps are the planner's paraphrase; the payload (exact
+#: strings to replace, file names, the code to write) lives only in the task.
+#: The live record (2026-11-29): a team lead handed a local worker two
+#: edit_file calls "with the EXACT strings below" (2,903 characters); each
+#: step saw the first 300 characters with its whitespace squashed, and the
+#: worker reported, truly, that "the strings were truncated in the brief".
+#: Three pieces in a row failed that way. Bounded: a step prompt never carries
+#: more than this, and says where it was cut.
+MAX_TASK_IN_STEP_CHARS = 16_000
 #: Heuristic threshold: a task longer than this is presumed multi-step.
 MULTI_STEP_TASK_CHARS = 200
 
@@ -961,6 +973,19 @@ def _prior_line(r: "StepResult") -> str:
     )
 
 
+def task_for_steps(task: Any) -> str:
+    """The task as every step's prompt carries it (v1.625.0): verbatim (line
+    breaks, indentation and quoted strings kept), at most
+    :data:`MAX_TASK_IN_STEP_CHARS`, and SAYS where it was cut."""
+    text = str(task or "").strip("\n")
+    if len(text) <= MAX_TASK_IN_STEP_CHARS:
+        return text
+    return (
+        text[:MAX_TASK_IN_STEP_CHARS]
+        + f"\n[... the task is cut here: {len(text) - MAX_TASK_IN_STEP_CHARS:,} more characters]"
+    )
+
+
 def _step_prompt(
     task_line: str, prior: list[str], index: int, total: int, step: PlanStep, retry_reason: str
 ) -> str:
@@ -970,7 +995,10 @@ def _step_prompt(
         # what to fix before anything else.
         lines.append(f"Your previous attempt failed verification: {retry_reason}")
         lines.append("Fix that in this attempt.\n")
-    lines.append(f"Overall task: {task_line}")
+    lines.append(
+        "Overall task, exactly as it was given (copy any exact text it quotes "
+        f"from here, character for character):\n{task_line}"
+    )
     if prior:
         lines.append("\nResults of prior steps:\n" + _render_prior(prior))
     lines.append(f"\nYour CURRENT step ({index + 1} of {total}): {step.goal}")
@@ -1041,7 +1069,7 @@ async def execute_plan(
     is recorded (the plan record, ``agents/transcript.save_plan``)."""
     p = runtime.p
     workspace = Path(session.workspace_path)
-    task_line = " ".join((session.task or "").split())[:MAX_TASK_ONELINER_CHARS]
+    task_line = task_for_steps(session.task)
     # Contract 4 (v1.174.0): the mini-loop spends the SESSION's budget, not the
     # global default — a job given 60 steps must not run 6-round steps.
     max_mini = mini_loop_budget(p.config, session)
