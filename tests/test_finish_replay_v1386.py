@@ -59,6 +59,9 @@ RUNS = {
 #: `2 ** 99999 ** 99999`) is cut after this many seconds here — it times out
 #: the same way, without the test waiting 90 s.
 REPLAY_TIMEOUT_S = 6
+#: Every other call's limit when it names none (the recorded run's own 60 s):
+#: a call that passed then must not time out here on a slow machine.
+PASSED_CALL_TIMEOUT_S = 60
 
 
 # --------------------------------------------------------------------------- #
@@ -140,8 +143,13 @@ def _recorded_moves(name: str, work: Path) -> list:
         calls = []
         for c in move["calls"]:
             args = _subst(c["args"], str(work))
-            if c["tool"] == "shell" and isinstance(args.get("timeout_s"), (int, float)):
-                args = {**args, "timeout_s": min(args["timeout_s"], REPLAY_TIMEOUT_S)}
+            if c["tool"] == "shell" and run["outcomes"].get(c["id"]) is False:
+                # Only a call that FAILED in the recorded run is cut short (the
+                # hung one among them). A call that passed keeps its own limit:
+                # cut to 6 s, a slow CI machine timed one out (2026-11-30,
+                # call_82019c10…, three python runs in one command).
+                t = args.get("timeout_s")
+                args = {**args, "timeout_s": min(t, REPLAY_TIMEOUT_S) if isinstance(t, (int, float)) else REPLAY_TIMEOUT_S}
             if name == "claude":
                 calls.append(ToolCall(id=c["id"], name=_CLAUDE_NAMES[c["tool"]], arguments=_claude_args(c["tool"], args)))
             else:
@@ -152,7 +160,7 @@ def _recorded_moves(name: str, work: Path) -> list:
 
 async def _replay(tmp_path, name: str, finish_answer: list | None, monkeypatch):
     platform = build_platform(str(tmp_path / f"home-{name}"))
-    platform.config.sandbox["timeout_s"] = REPLAY_TIMEOUT_S
+    platform.config.sandbox["timeout_s"] = PASSED_CALL_TIMEOUT_S
     work = tmp_path / f"work-{name}"
     shutil.copytree(TASK / "repo", work)
     moves = _recorded_moves(name, work)

@@ -389,6 +389,7 @@ async def test_emergency_stop_ends_an_answers_commit_that_has_started(app, monke
     """The commit (and the repository's hooks it runs) is published to
     Emergency stop's hold: turned on while it runs, the commit's process is
     ended and the run stops in Emergency stop's words."""
+    import os
     import subprocess
     import sys
     import threading
@@ -399,7 +400,14 @@ async def test_emergency_stop_ends_an_answers_commit_that_has_started(app, monke
     procs: list = []
 
     def slow_commit(facts, branch, message, *, on_spawn=None, left_out=None):
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        # In its own session off Windows, as core/procs starts a real git
+        # child: Emergency stop's tree kill is a killpg of the child's group,
+        # and a child left in pytest's group takes pytest down with it (the
+        # Linux release of v1.622.0 hung its part to the 60-minute limit).
+        posix = {} if os.name == "nt" else {"start_new_session": True}
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **posix)
+        if os.name != "nt":
+            assert os.getpgid(proc.pid) != os.getpgid(0), "the stand-in commit shares pytest's process group"
         procs.append(proc)
         if on_spawn is not None:
             on_spawn(proc)
