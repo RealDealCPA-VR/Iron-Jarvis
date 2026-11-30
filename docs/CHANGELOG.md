@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.633.0
+
+**Change one part of a document, beside the chat.** A Word document or a markdown file that a chat made or was given now opens beside the chat on the **canvas**: the document as a page you can select in.
+
 ## v1.632.0
 
 **Edits that land.** When a model changes a file, it has to say exactly which text to replace.
@@ -77,7 +81,3 @@
 ## v1.613.0
 
 **Only suggestions you can act on.** When a tool kept failing, Iron Jarvis used to suggest "Find out why it keeps failing", a task that changes Iron Jarvis's own code.
-
-## v1.612.0
-
-**Your reviewer reads the plan before the work goes on.** When you have a reviewer on your model team, it now helps at the start of a coding job as well as at the end.
