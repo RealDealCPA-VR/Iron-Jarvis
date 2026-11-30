@@ -129,6 +129,44 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Change one part of a document, beside the chat (v1.633.0)
+
+A Word document or a markdown file that a chat made or was given now opens
+beside the chat on the **canvas**: the document as a page you can select in.
+Open it from the chat's files list (or press the file under a reply).
+
+**Select a part, then ask.** Press a paragraph or a table, or highlight across
+several; the line under the page says what you picked ("Selected: 1 table").
+Then say what you want in the chat, for example "split this by quarter" or
+"make this friendlier". Only that part changes:
+
+- Jarvis reads the part you selected from the file itself, and changes only
+  it. The new text keeps the part's own look: its paragraph style and font, or
+  its table's style and borders.
+- Everything else in the document stays exactly as it was, byte for byte. This
+  is checked before anything is written: if a change would also touch any other
+  part, nothing is written and the chat says which part.
+- If the file changed after you selected (you typed in Word meanwhile), nothing
+  is changed and you are asked to select again.
+- A part the canvas cannot change is drawn faded and says why when you point at
+  it: tracked changes, a picture, a text box, a field, a link, a comment, a
+  footnote, or a table with merged cells.
+
+**Versions.** Every change on the canvas keeps the document as it was and as it
+became. The line above the page reads "Version 3 of 3"; the arrows show an
+earlier version, and **Restore this version** puts it back. Restoring is a new
+version too, so you can always go forward again. The last 50 versions of each
+document are kept, for up to 30 days, on this PC only: they are never in a
+backup. Undo on the change in the chat (or "undo that") also puts the file
+back.
+
+The change is made in the file in the chat's folder; a document somewhere else
+is not changed (ask for a changed copy instead). **Page view** shows the
+read-only preview with Download and the other buttons. On a phone-width window
+the canvas opens over the chat. Sheets and charts come later.
+
+---
+
 ## Edits that land (v1.632.0)
 
 When a model changes a file, it has to say exactly which text to replace. A
@@ -164,6 +202,9 @@ the file's own indentation, and tells the model that is what it did.
 **What it does not do yet.** It has not been measured on real models: the
 next trial will show how many refused edits remain. It does not help when the
 model's idea of the file is simply wrong, which was 7 of the 38.
+
+---
+
 ## A new skill that fell short is fixed and tried again (v1.631.0)
 
 When the night review tries a new skill on a copy of your files and it falls

@@ -731,6 +731,11 @@ async def _event_prune_loop(platform, *, interval_s: float = _EVENT_PRUNE_S) -> 
             from ..checks.record import prune as _prune_checks
 
             await asyncio.to_thread(_prune_checks, platform.engine)
+            # Next leaps 34-a (D-34.1): a document's versions on the canvas
+            # keep 30 days (its newest always stays).
+            from ..documents.versions import sweep as _sweep_versions
+
+            await asyncio.to_thread(_sweep_versions, platform.engine, platform.config.home)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — a sweep must never kill the daemon

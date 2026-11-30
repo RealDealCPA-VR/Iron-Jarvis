@@ -225,6 +225,7 @@ import { LocalOnlyOffer } from "@/components/chat/LocalOnlyOffer";
 import { InFrontStrip } from "@/components/chat/InFrontStrip";
 import { excelNowForSend } from "@/lib/excelNow";
 import { officeNowForSend } from "@/lib/officeNow";
+import { canvasForSend, isCanvasFile } from "@/lib/canvasSelection";
 import { PreferenceSuggestion } from "@/components/chat/PreferenceSuggestion";
 // Next leaps 15-a: "From memory" — what the reply was given from memory.
 import { MemoryUsed, MemoryUsedHidden } from "@/components/chat/MemoryUsed";
@@ -739,6 +740,15 @@ const DocPreview = dynamic(
     })),
   { ssr: false },
 );
+/* Next leaps 34-a: the canvas, a .docx or .md beside the chat that the user
+ * selects in (only after a file is opened, like the preview above). */
+const DocCanvas = dynamic(
+  () =>
+    import("@/components/canvas/DocCanvas").then((m) => ({
+      default: m.DocCanvas,
+    })),
+  { ssr: false },
+);
 const FilesPanel = dynamic(
   () =>
     import("@/components/terminal/FilesPanel").then((m) => ({
@@ -1142,6 +1152,7 @@ type ChatRequestBody = {
   pick_up_item?: string; // next leaps 04-b: the open item a per-item Continue picked
   excel_now?: { workbook: string; sheet: string; selection: string }; // v1.468.0: "Use Excel in this chat"
   office_now?: { word: { document: string; selection: string } }; // idea 32-a: the document open in Word, same switch
+  canvas?: { path: string; block_ids: string[]; text: string; sha256: string }; // next leaps 34-a: the part selected on the canvas
   thread_refs?: string[]; // v1.328.0: "@" → saved chats read as reference material (≤ 3 ids)
   local_only?: boolean; // v1.332.0: this chat is "local only" (sent every turn)
   account?: string; // v1.424.0 (D6): the Iron-Proxy account this chat runs on
@@ -10167,6 +10178,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // Idea 32-a: and the document open in Word, under the same switch.
     const officeNow = officeNowForSend();
     if (officeNow) body.office_now = officeNow;
+    // Next leaps 34-a: the part the user selected on the canvas beside the
+    // chat (read from its store at send time); the daemon reads it from the file.
+    const canvas = canvasForSend();
+    if (canvas) body.canvas = canvas;
     // v1.328.0: the saved chats this question pointed at with "@" — read
     // from the message too, and the same body goes to both lanes.
     const turnRefs = chatRefIds(asked?.role === "user" ? asked.chatRefs : undefined);
@@ -17087,7 +17102,18 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   aria-labelledby={activeProject ? `project-panel-tab-${railTab}` : undefined}
                   className="flex min-h-0 flex-1 flex-col pt-3"
                 >
-                {previewPath ? (
+                {previewPath && isCanvasFile(previewPath) && previewAt?.path !== previewPath ? (
+                  // Next leaps 34-a: a Word document or a markdown file opens
+                  // on the canvas, where a selected part can be changed; a
+                  // figure's place (30-a), PDFs and pictures keep the preview.
+                  <div className="min-h-0 flex-1">
+                    <DocCanvas
+                      key={`${previewNonce}:${previewPath}`}
+                      path={previewPath}
+                      onClose={() => setPreviewPath(null)}
+                    />
+                  </div>
+                ) : previewPath ? (
                   <div className="min-h-0 flex-1">
                     <DocPreview
                       // The nonce remounts the preview after an undo so it

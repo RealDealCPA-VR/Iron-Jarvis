@@ -178,6 +178,9 @@ def create_backup(
     # Idea 32-a: undo records of changes made in a document open in Word
     # (documents/office_live.py): the client's words, swept after 30 days.
     office_live_dir = (home / "office-live").resolve()
+    # Idea 34-a (D-34.1): the versions of documents changed on the canvas,
+    # copies of the user's own files kept on this PC only, never in a backup.
+    versions_dir = (home / "versions").resolve()
     # v1.538.0 (fourth review group 29): the connected apps' bridge program,
     # copied from the installed app at every start (mcpserver/apps.ensure_bridge):
     # a program, not the user's state, and held open while an app runs it.
@@ -248,6 +251,7 @@ def create_backup(
                     or packages_dir in rp.parents
                     or excel_live_dir in rp.parents
                     or office_live_dir in rp.parents
+                    or versions_dir in rp.parents
                     or bridge_dir in rp.parents
                     or kept_results_dir in rp.parents
                 ):

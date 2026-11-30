@@ -640,6 +640,90 @@ def register(app: FastAPI, d) -> None:
         return FileResponse(str(p), media_type=media, filename=p.name,
                             content_disposition_type=disposition)
 
+    # ------------------------------------------------------------------ #
+    # The canvas (next leaps 34-a): a document as blocks the user can select
+    # in, and the versions its changes keep. JSON only, never HTML.
+    # ------------------------------------------------------------------ #
+    @app.get("/documents/blocks")
+    def document_blocks(path: str) -> dict[str, Any]:
+        """The block tree of a .docx or .md for the canvas (``documents/
+        blocks.blocks_of``): stable ids, styles and runs, locked blocks with
+        why. Sync: FastAPI runs it on the threadpool."""
+        from ...documents.blocks import blocks_of, is_canvas_file
+
+        p = _preview_path(path)
+        if not is_canvas_file(p):
+            raise HTTPException(status_code=422, detail="The canvas opens Word documents and markdown files.")
+        try:
+            return blocks_of(p)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=plain_failure("That file could not be read.", exc))
+
+    @app.get("/documents/versions")
+    def document_versions(path: str) -> dict[str, Any]:
+        """The versions the canvas kept of this file, oldest first, and which
+        one the file holds now (``current_n``; 0 = changed since)."""
+        from ...documents.versions import listing
+
+        p = _allowed_path(path)
+        return listing(d.platform.engine, p)
+
+    def _version_or_404(version_id: str):
+        from ...documents.versions import get_version
+
+        v = get_version(d.platform.engine, version_id)
+        if v is None:
+            raise HTTPException(status_code=404, detail="That version is not kept any more.")
+        _allowed_path(v.path)
+        return v
+
+    @app.get("/documents/versions/{version_id}/blocks")
+    def document_version_blocks(version_id: str) -> dict[str, Any]:
+        """One kept version as blocks, to look at before restoring it."""
+        import tempfile
+
+        from ...documents.blocks import blocks_of
+        from ...documents.versions import read_copy
+
+        v = _version_or_404(version_id)
+        try:
+            data = read_copy(v)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=410, detail=plain_failure("That version could not be read.", exc))
+        with tempfile.TemporaryDirectory(prefix="ij-version-") as tmp:
+            copy = Path(tmp) / f"v{v.n}{Path(v.path).suffix.lower()}"
+            copy.write_bytes(data)
+            try:
+                tree = blocks_of(copy)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=422, detail=plain_failure("That version could not be read.", exc))
+        return {**tree, "path": v.path, "name": Path(v.path).name, "version": v.n}
+
+    @app.post("/documents/versions/{version_id}/restore")
+    async def document_version_restore(version_id: str) -> dict[str, Any]:
+        """Restore this version: its copy is written back to the file as a NEW
+        version (the file as it was is kept first), so a restore can itself
+        be undone by restoring the one before. Off the loop."""
+        from ...documents.versions import restore
+
+        v = await asyncio.to_thread(_version_or_404, version_id)
+        try:
+            out = await asyncio.to_thread(
+                restore, d.platform.engine, d.platform.config.home, v.id,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=plain_failure("That version could not be restored.", exc))
+        try:
+            await d.platform.event_bus.publish(
+                "document.version",
+                {"path": out["path"], "n": (out.get("version") or {}).get("n", 0)},
+            )
+        except Exception:  # noqa: BLE001 — the canvas reads it again anyway
+            pass
+        return out
+
     @app.get("/documents/page-image")
     def document_page_image(path: str = "", page: int = 0, find: str = "", fig: str = "",
                             mark: str = ""):

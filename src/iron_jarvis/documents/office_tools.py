@@ -77,7 +77,13 @@ class DocxEditTool(Tool):
         "'<name> (edited).docx' in the workspace unless `in_place` is true, "
         "which is allowed only for a document already in the workspace. If any "
         "`replace` finds nothing the whole call FAILS and no file is written — "
-        "never report such a call as done. Undoable."
+        "never report such a call as done. Undoable. "
+        "A part the user SELECTED on the canvas beside the chat is changed with "
+        "`scope_blocks` (the selected block ids, e.g. [\"t:1\"]) and "
+        "`replace_block` (that block rebuilt from markdown in its own look); the "
+        "file is then changed in place, everything outside those blocks is proven "
+        "unchanged by code (or nothing is written), and a version is kept. This "
+        "also works for a markdown (.md) file."
     )
     input_schema = {
         "type": "object",
@@ -89,9 +95,24 @@ class DocxEditTool(Tool):
                     "In order. {op:'replace', find, replace, count?('all'|n), "
                     "match_case?} | {op:'set_cell', table, row, column, value} | "
                     "{op:'insert_after', anchor, text, style?} | "
-                    "{op:'set_header_footer', part:'header'|'footer', text, section?}"
+                    "{op:'set_header_footer', part:'header'|'footer', text, section?} | "
+                    "{op:'replace_block', block:'t:1', markdown} (the block rebuilt "
+                    "from markdown: paragraphs, # headings, - items, | tables |; "
+                    "empty markdown removes it)"
                 ),
                 "items": {"type": "object"},
+            },
+            "scope_blocks": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "The block ids the user selected on the canvas (p:3, t:1, l:4-9). "
+                    "Only these may change; the file is changed in place."
+                ),
+            },
+            "base_sha256": {
+                "type": "string",
+                "description": "The file's sha256 the selection was made on (given with the selection).",
             },
             "output": {
                 "type": "string",
@@ -108,7 +129,9 @@ class DocxEditTool(Tool):
     def _paths(self, args: dict[str, Any], ctx: ToolContext) -> tuple[Path, Path]:
         source = _resolve_read_path(str(args.get("path") or ""), ctx)
         workspace = Path(ctx.workspace)
-        if bool(args.get("in_place")):
+        # Idea 34-a: a change to the part selected on the canvas changes the
+        # file on the canvas itself, never a copy beside it.
+        if bool(args.get("in_place")) or bool(args.get("scope_blocks")):
             return source, safe_path(workspace, str(source))
         wanted = str(args.get("output") or "").strip() or f"{source.stem} (edited).docx"
         return source, safe_path(workspace, wanted)
@@ -133,6 +156,12 @@ class DocxEditTool(Tool):
         try:
             source, target = self._paths(args, ctx)
         except PermissionError:
+            if args.get("scope_blocks"):
+                return ToolResult(ok=False, error=(
+                    "a selected part can only be changed in a document in this conversation's "
+                    "folder, and this one is not, so nothing was changed. Open the folder that "
+                    "holds it for this chat, or ask for a changed copy instead"
+                ))
             return ToolResult(
                 ok=False,
                 error=(
@@ -148,6 +177,8 @@ class DocxEditTool(Tool):
             return ToolResult(ok=False, error=reason)
         if not source.is_file():
             return ToolResult(ok=False, error=f"no such document: {args.get('path')}")
+        if args.get("scope_blocks"):
+            return await self._scoped(args, ctx, source, target, operations)
         if source.suffix.lower() != ".docx":
             extra = (
                 " — convert it to .docx first with convert_document"
@@ -171,6 +202,82 @@ class DocxEditTool(Tool):
             output=f"edited {source.name}: " + "; ".join(lines) + f"\nSaved to: {abs_path}",
             data={"path": _rel(target, ctx), "abs_path": abs_path, "source": str(source), "applied": lines},
             created_paths=None if existed else [abs_path],
+        )
+
+    async def _scoped(
+        self, args: dict[str, Any], ctx: ToolContext, source: Path, target: Path,
+        operations: "list[dict[str, Any]]",
+    ) -> ToolResult:
+        """Idea 34-a: change ONLY the blocks the user selected on the canvas,
+        in place, proven by code; keep a version before and after."""
+        from . import versions
+        from .block_edit import ScopeError, clean_scope, edit_markdown
+        from .blocks import file_sha256
+        from .docx_edit import DocxEditError, edit_docx
+
+        try:
+            scope = clean_scope(args.get("scope_blocks"))
+        except ScopeError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        suffix = source.suffix.lower()
+        if suffix not in (".docx", ".md", ".markdown"):
+            return ToolResult(
+                ok=False,
+                error=(
+                    "a selected part can be changed in a Word document or a markdown "
+                    f"file, not {suffix or source.name}"
+                ),
+            )
+        base = str(args.get("base_sha256") or "").strip().lower()
+        engine = ctx.engine
+        home = ctx.config.home
+
+        def _run() -> "tuple[list[str], Any]":
+            if base and file_sha256(source) != base:
+                raise ScopeError(
+                    "the file changed after the part was selected, so nothing was changed. "
+                    "Open it again on the canvas and select the part"
+                )
+            # The file as it is now is kept first (as yours), so the change
+            # can be stepped back from on the canvas.
+            versions.keep_current(engine, home, source)
+            if suffix == ".docx":
+                done = edit_docx(source, target, operations, scope_blocks=scope)
+            else:
+                done = edit_markdown(source, target, operations, scope)
+            row = versions.record(
+                engine, home, target, target.read_bytes(), made_by="jarvis",
+                turn_id=getattr(ctx, "turn_id", "") or "", words="; ".join(done),
+            )
+            return done, row
+
+        try:
+            lines, row = await asyncio.to_thread(_run)
+        except (ScopeError, DocxEditError) as exc:
+            return ToolResult(ok=False, error=str(exc))
+        except PermissionError as exc:
+            return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
+        except Exception as exc:  # noqa: BLE001 — a real file must never crash the runtime
+            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+        abs_path = str(target.resolve())
+        try:
+            await ctx.event_bus.publish(
+                "document.version", {"path": abs_path, "n": getattr(row, "n", 0)},
+            )
+        except Exception:  # noqa: BLE001 — the canvas also reads it when it opens
+            pass
+        kept = f" Kept as version {row.n}." if row is not None else " No version could be kept."
+        return ToolResult(
+            ok=True,
+            output=(
+                f"changed only {', '.join(scope)} in {source.name}: " + "; ".join(lines)
+                + f". Everything else in the file is unchanged.{kept}\nSaved to: {abs_path}"
+            ),
+            data={
+                "path": _rel(target, ctx), "abs_path": abs_path, "source": str(source),
+                "applied": lines, "scope_blocks": scope,
+                "version": getattr(row, "n", None),
+            },
         )
 
 

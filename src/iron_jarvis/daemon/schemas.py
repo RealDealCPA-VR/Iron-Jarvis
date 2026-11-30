@@ -469,6 +469,53 @@ class ExcelNow(BaseModel):
         return v[:EXCEL_NOW_SELECTION_CHARS]
 
 
+#: Bounds of :class:`CanvasSelection` (next leaps 34-a). CUT, never refused.
+CANVAS_PATH_CHARS = 1_000
+CANVAS_IDS = 50
+CANVAS_TEXT_CHARS = 4_000
+
+
+class CanvasSelection(BaseModel):
+    """The part of a document the user selected on the canvas beside the chat
+    (next leaps 34-a): the file, the selected block ids (``p:3``, ``t:1``,
+    ``l:4-9``), the words highlighted, and the file's sha256 the selection
+    was made on. BOTH lanes read the selected blocks from the file itself,
+    say them to the model as data (``chat_turn._canvas_section``) and arm the
+    change by block. Every field is cut to its bound."""
+
+    path: str = ""
+    block_ids: list[str] = Field(default_factory=list)
+    text: str = ""
+    sha256: str = ""
+
+    @field_validator("path", "text", "sha256", mode="before")
+    @classmethod
+    def _none_is_empty(cls, v: Any) -> Any:
+        return "" if v is None else str(v)
+
+    @field_validator("block_ids", mode="before")
+    @classmethod
+    def _ids(cls, v: Any) -> Any:
+        if not isinstance(v, (list, tuple)):
+            return []
+        return [str(x)[:20] for x in list(v)[:CANVAS_IDS]]
+
+    @field_validator("path")
+    @classmethod
+    def _cut_path(cls, v: str) -> str:
+        return v[:CANVAS_PATH_CHARS]
+
+    @field_validator("text")
+    @classmethod
+    def _cut_text(cls, v: str) -> str:
+        return v[:CANVAS_TEXT_CHARS]
+
+    @field_validator("sha256")
+    @classmethod
+    def _cut_sha(cls, v: str) -> str:
+        return v.strip().lower()[:64]
+
+
 class PointedElement(BaseModel):
     """The element the user pointed at in the browser sidebar ("Point at it",
     v1.400.9): they clicked it in the page, the add-on's picker read what a
@@ -704,6 +751,10 @@ class ChatBody(BaseModel):
     #: they switched "Use it in this chat" on (names only). BOTH lanes arm the
     #: look at the open document and say its name as data. No receipt.
     office_now: OfficeNow | None = None
+    #: Next leaps 34-a: the part of a document the user selected on the
+    #: canvas beside the chat. BOTH lanes read it from the file and say it as
+    #: data, and arm the change that touches only that part. No receipt.
+    canvas: CanvasSelection | None = None
     #: v1.326.0: saved chats the user pointed to with "@" (thread ids). BOTH
     #: lanes read at most 3 of them (``chat_refs.read_thread_refs``) at the
     #: attachments seam as fenced reference material; extras, unknown ids and

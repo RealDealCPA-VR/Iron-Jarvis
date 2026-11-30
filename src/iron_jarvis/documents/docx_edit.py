@@ -33,7 +33,7 @@ from typing import Any, Iterator
 #: real edit request.
 MAX_OPERATIONS = 200
 
-OPS = ("replace", "set_cell", "insert_after", "set_header_footer")
+OPS = ("replace", "set_cell", "insert_after", "set_header_footer", "replace_block")
 
 
 class DocxEditError(ValueError):
@@ -251,13 +251,27 @@ def _as_int(value: Any, what: str, op_no: int) -> int:
         raise DocxEditError(f"operation {op_no}: `{what}` must be a number") from exc
 
 
-def edit_docx(src: Path, dst: Path, operations: list[dict[str, Any]]) -> list[str]:
+def edit_docx(
+    src: Path,
+    dst: Path,
+    operations: list[dict[str, Any]],
+    scope_blocks: "list[str] | None" = None,
+) -> list[str]:
     """Apply *operations* to *src* and save to *dst* (which may be *src*).
 
     Returns one plain line per operation. Raises :class:`DocxEditError` — with
-    NOTHING written — when any operation cannot be applied."""
+    NOTHING written — when any operation cannot be applied.
+
+    ``scope_blocks`` (idea 34-a): the block ids the user selected on the
+    canvas (``p:3``, ``t:1``, from :mod:`.blocks`). Then, after every
+    operation ran in memory, each block outside them must be exactly its
+    earlier self (and every other part of the file untouched), or nothing is
+    written; and the write swaps only those blocks' bytes in the original
+    file (:mod:`.block_edit`)."""
     import docx
 
+    from .block_edit import ScopeError, other_parts, replace_block, root_skeleton, scoped_docx_edit
+    from .blocks import docx_units
     from .readers import _guard_office_encrypted
 
     if not operations:
@@ -266,6 +280,17 @@ def edit_docx(src: Path, dst: Path, operations: list[dict[str, Any]]) -> list[st
         raise DocxEditError(f"too many operations ({len(operations)}); the limit is {MAX_OPERATIONS}")
     _guard_office_encrypted(src)
     doc = docx.Document(str(src))
+    # The blocks as the ORIGINAL file numbers them: a replace_block names its
+    # block by these ids even after an earlier operation added paragraphs.
+    units = docx_units(doc)
+    by_id = {u.id: u for u in units}
+    scoped = bool(scope_blocks)
+    if scoped:
+        from .block_edit import _xml
+
+        before_xml = {u.id: _xml(u.el) for u in units}
+        parts_before = other_parts(doc)
+        skeleton_before = root_skeleton(doc)
     lines: list[str] = []
     for n, op in enumerate(operations, 1):
         if not isinstance(op, dict):
@@ -314,10 +339,32 @@ def edit_docx(src: Path, dst: Path, operations: list[dict[str, Any]]) -> list[st
                 doc, part, str(op.get("text") or ""),
                 None if section in (None, "", "all") else _as_int(section, "section", n),
             ))
+        elif kind == "replace_block":
+            if scoped and str(op.get("block") or "").strip() not in (scope_blocks or []):
+                raise DocxEditError(
+                    f"operation {n}: block {op.get('block') or '(none)'} is outside the selected part "
+                    f"({', '.join(scope_blocks or [])}) — nothing was changed or saved"
+                )
+            try:
+                lines.append(replace_block(
+                    doc, by_id, str(op.get("block") or ""),
+                    "" if op.get("markdown") is None else str(op.get("markdown")),
+                ))
+            except ScopeError as exc:
+                raise DocxEditError(f"operation {n}: {exc} — nothing was changed or saved") from exc
         else:
             raise DocxEditError(
                 f"operation {n}: unknown op \"{kind}\" — use one of {', '.join(OPS)}"
             )
+    if scoped:
+        try:
+            scoped_docx_edit(
+                src, dst, doc, units, list(scope_blocks or []),
+                before_xml, parts_before, skeleton_before,
+            )
+        except ScopeError as exc:
+            raise DocxEditError(str(exc)) from exc
+        return lines
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}")
     try:
