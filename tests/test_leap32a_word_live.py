@@ -776,6 +776,12 @@ def test_undo_writes_nothing_where_word_cannot_say_what_is_there(doc, tmp_path):
 def test_undo_writes_only_into_the_document_open_from_the_recorded_place(monkeypatch, tmp_path):
     """Two documents called Letter.docx in two folders: with the one changed
     closed, Undo refuses; it never writes into the other one."""
+    import sys
+
+    # answer() as the child runs it on Windows, with a stand-in for its COM bridge,
+    # so the refusal's code is read the same on every computer the suite runs on.
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(W, "_com", lambda: (SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None), None))
     mine, other = FakeDoc(TEXT, r"C:\Work\Letter.docx"), FakeDoc(TEXT, r"C:\Other client\Letter.docx")
     open_now = [(mine.Application, mine), (other.Application, other)]
     monkeypatch.setattr(W, "_docs", lambda: (list(open_now), [], True))
@@ -796,6 +802,12 @@ def test_undo_writes_only_into_the_document_open_from_the_recorded_place(monkeyp
     answer = W.answer({"op": "restore", "undo_path": str(undo)})
     assert answer["ok"] is False and answer["code"] == "no_such_document", answer
     assert "Changed." in other.text, "never put back into another document with the same name"
+
+
+#: A document in a folder Jarvis may not read, spelled as an absolute path on
+#: the computer running the test (C:\Private\... on Windows, /Private/... on
+#: Linux): the folder judge only weighs an absolute path.
+PRIVATE_DOC = str(Path(os.path.abspath(os.sep)) / "Private" / "Letter.docx")
 
 
 # --------------------------------------------- the daemon's tools, stand-in child --
@@ -858,11 +870,11 @@ async def test_the_look_says_what_is_selected_with_its_places_and_styles(child, 
 
 
 async def test_a_document_in_a_folder_jarvis_may_not_read_is_named_only(child, tmp_path, monkeypatch):
-    child.look["documents"][0]["path"] = child.look["selection"]["path"] = r"C:\Private\Letter.docx"
+    child.look["documents"][0]["path"] = child.look["selection"]["path"] = PRIVATE_DOC
     monkeypatch.setattr("iron_jarvis.core.fs_policy.fs_read_ok", lambda p: (("Private" not in str(p)), "That folder isn't one Jarvis may read."))
     res = await O.WordLiveLookTool().execute({}, _ctx(tmp_path))
     assert res.ok and "schedule" not in res.output and "not one Jarvis may read" in res.output
-    child.plan["path"] = r"C:\Private\Letter.docx"
+    child.plan["path"] = PRIVATE_DOC
     res = await O.WordLiveEditTool().execute(json.loads(json.dumps(EDIT)), _ctx(tmp_path))
     assert not res.ok and res.error.startswith(O.UNCHANGED_LEAD) and "apply" not in child.ops()
 
@@ -1058,7 +1070,7 @@ async def test_in_front_is_one_child_for_three_apps_and_says_names_only(child, m
 
 async def test_in_front_asks_only_the_apps_that_run_and_hides_a_private_folder(child, monkeypatch):
     monkeypatch.setattr(O, "apps_running", lambda: {"excel": False, "word": True, "powerpoint": False})
-    child.now = {"ok": True, "word": {"ok": True, "open": True, "document": "Letter.docx", "path": r"C:\Private\Letter.docx", "words": 0}}
+    child.now = {"ok": True, "word": {"ok": True, "open": True, "document": "Letter.docx", "path": PRIVATE_DOC, "words": 0}}
     monkeypatch.setattr("iron_jarvis.core.fs_policy.fs_read_ok", lambda p: (("Private" not in str(p)), "no"))
     out = await O.now()
     assert child.asked == [{"op": "now", "apps": ["word"]}]
