@@ -474,6 +474,7 @@ OTHER_PUBLISHED_TYPES: frozenset[str] = frozenset(
         "mcp.pack_failed",
         "media.completed",
         "media.failed",
+        "document.version",
     }
 )
 

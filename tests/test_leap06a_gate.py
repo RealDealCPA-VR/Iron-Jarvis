@@ -282,6 +282,7 @@ LETS_RUN: dict[str, str] = {
         "check setting (22-a); runs no test and writes nothing"
     ),
     "compare_documents": _DOCS,
+    "document_versions": _RECORDS,
     "computer_use_status": _SELF,
     "config_list": _RECORDS,
     "config_secret": "shows the secure card: only the person's own typing stores a key, never this call",

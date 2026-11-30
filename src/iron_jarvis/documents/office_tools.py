@@ -481,6 +481,167 @@ class PdfFormFillTool(Tool):
         )
 
 
+def _version_words(row: "dict[str, Any]") -> str:
+    who = "made by Jarvis" if row.get("made_by") == "jarvis" else "yours"
+    when = str(row.get("created_at") or "")[:16].replace("T", " ")
+    what = str(row.get("words") or "").strip()
+    return f"version {row.get('n')} ({who}{', ' + when if when else ''}){': ' + what if what else ''}"
+
+
+class DocumentVersionsTool(Tool):
+    """Idea 34-a review: the versions the canvas keeps, reachable from chat
+    ("what versions of this report are there?"). Reads Iron Jarvis's own
+    record and the file's sha; changes nothing."""
+
+    name = "document_versions"
+    reversibility = Reversibility.READONLY
+    risk_class = RiskClass.READ
+    description = (
+        "List the versions Iron Jarvis kept of a Word document or markdown file "
+        "changed on the canvas beside the chat: each version's number, who made "
+        "it (yours or made by Jarvis), when, and what changed, and which version "
+        "the file holds now (or that it changed after the newest). Reads only. "
+        "To put an earlier version back, use restore_document_version."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "The document (.docx or .md)."},
+        },
+        "required": ["path"],
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from . import versions
+
+        source = _resolve_read_path(str(args.get("path") or ""), ctx)
+        allowed, reason = fs_read_ok(source)
+        if not allowed:
+            return ToolResult(ok=False, error=reason)
+        try:
+            got = await asyncio.to_thread(versions.listing, ctx.engine, source)
+        except Exception as exc:  # noqa: BLE001 — a lookup never crashes the runtime
+            return ToolResult(ok=False, error=f"the versions could not be read: {exc}")
+        rows = got.get("versions") or []
+        if not rows:
+            return ToolResult(
+                ok=True,
+                output=(
+                    f"no versions are kept of {source.name}: a version is kept when a part "
+                    "of it is changed on the canvas beside the chat"
+                ),
+                data={"path": str(source), "versions": [], "current_n": 0},
+            )
+        now = int(got.get("current_n") or 0)
+        lines = [f"{len(rows)} version{'s' if len(rows) != 1 else ''} of {source.name}:"]
+        lines += [f"- {_version_words(r)}" for r in rows]
+        lines.append(
+            f"The file holds version {now} now." if now
+            else f"The file changed after version {rows[-1].get('n')} (in another program, or by an Undo)."
+        )
+        return ToolResult(
+            ok=True,
+            output="\n".join(lines),
+            data={"path": str(source), "versions": rows, "current_n": now},
+        )
+
+
+class RestoreDocumentVersionTool(Tool):
+    """Idea 34-a review: "put back version 2" from chat, the same restore as
+    the canvas's "Restore this version": the version's copy is written back as
+    a NEW version (the file as it is now is kept first), and the chat's Undo
+    puts the file back as it was before the restore."""
+
+    name = "restore_document_version"
+    workspace_paths = ("path",)
+    reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes; and a new version
+    risk_class = RiskClass.PAGE_ACTION
+    description = (
+        "Put an earlier version of a Word document or markdown file back, as "
+        "kept by the canvas beside the chat (see document_versions for the "
+        "numbers). The version is written back to the file itself as a new "
+        "version, the file as it is now is kept first, and Undo puts it back. "
+        "Only a document in this conversation's folder."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "The document (.docx or .md)."},
+            "version": {"type": "integer", "description": "The version number to put back (1, 2, 3...)."},
+        },
+        "required": ["path", "version"],
+    }
+
+    def _target(self, args: dict[str, Any], ctx: ToolContext) -> Path:
+        source = _resolve_read_path(str(args.get("path") or ""), ctx)
+        return safe_path(Path(ctx.workspace), str(source))
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        try:
+            target = self._target(args, ctx)
+        except Exception:  # noqa: BLE001 — execute reports the real reason
+            return None
+        return await _capture_output_undo(target, _rel(target, ctx), ctx)
+
+    async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        return await revert_workspace_file(undo, ctx)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from . import versions
+
+        try:
+            n = int(args.get("version"))
+        except (TypeError, ValueError):
+            return ToolResult(ok=False, error="say which version to put back, as a number (1, 2, 3...)")
+        try:
+            target = self._target(args, ctx)
+        except PermissionError:
+            return ToolResult(ok=False, error=(
+                "a version can only be put back in a document in this conversation's folder, "
+                "and this one is not, so nothing was changed. Restore it on the canvas, or "
+                "open the folder that holds it for this chat"
+            ))
+        allowed, reason = fs_read_ok(target)
+        if not allowed:
+            return ToolResult(ok=False, error=reason)
+
+        def _run() -> "dict[str, Any]":
+            rows = versions.versions_of(ctx.engine, target)
+            v = next((r for r in rows if r.n == n), None)
+            if v is None:
+                have = ", ".join(str(r.n) for r in rows) or "none"
+                raise LookupError(
+                    f"{target.name} has no version {n} (kept: {have}), so nothing was changed"
+                )
+            return versions.restore(ctx.engine, ctx.config.home, v.id)
+
+        try:
+            out = await asyncio.to_thread(_run)
+        except LookupError as exc:
+            return ToolResult(ok=False, error=str(exc))
+        except PermissionError as exc:
+            return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
+        except (OSError, ValueError) as exc:
+            return ToolResult(ok=False, error=f"version {n} could not be put back, so nothing was changed: {exc}")
+        abs_path = str(target.resolve())
+        now = (out.get("version") or {}).get("n", 0)
+        try:
+            await ctx.event_bus.publish("document.version", {"path": abs_path, "n": now})
+        except Exception:  # noqa: BLE001 — the canvas also reads it when it opens
+            pass
+        return ToolResult(
+            ok=True,
+            output=(
+                f"put version {n} of {target.name} back; it is now version {now}. "
+                f"Undo puts the file back as it was.\nSaved to: {abs_path}"
+            ),
+            data={"path": _rel(target, ctx), "abs_path": abs_path, "restored": n, "version": now},
+        )
+
+
 def office_tools() -> list[Tool]:
-    """The four office capability tools (registered by ``document_tools``)."""
-    return [DocxEditTool(), CompareDocumentsTool(), PdfFormFieldsTool(), PdfFormFillTool()]
+    """The office capability tools (registered by ``document_tools``)."""
+    return [
+        DocxEditTool(), CompareDocumentsTool(), PdfFormFieldsTool(), PdfFormFillTool(),
+        DocumentVersionsTool(), RestoreDocumentVersionTool(),
+    ]

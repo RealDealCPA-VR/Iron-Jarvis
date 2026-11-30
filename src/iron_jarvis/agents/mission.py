@@ -352,6 +352,9 @@ ASK_WORDS: dict[str, str] = {
     "workflow_update": "change a saved workflow",
     "workflow_put_back": "put an earlier version of a workflow back",
     "workflow_versions": "list a workflow's earlier versions",
+    # Idea 34-a: the canvas's versions of a document, from chat.
+    "document_versions": "list a document's earlier versions",
+    "restore_document_version": "put an earlier version of a document back",
     "workflow_delete": "remove a saved workflow",
     "workflow_schedule": "put a saved workflow on a schedule",
     "channel_toggle": "turn a channel's two-way messages on or off",
@@ -653,6 +656,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "workflow_update": ("changed a workflow", "workflow change"),
     "workflow_put_back": ("put an earlier version of a workflow back", "workflow put back"),
     "workflow_versions": ("listed a workflow's earlier versions", "workflow versions listing"),
+    "document_versions": ("listed a document's earlier versions", "document versions listing"),
+    "restore_document_version": ("put an earlier version of a document back", "document put back"),
     "app_connect": ("connected an app", "app connection"),
     # v1.435.0 (Wave 3 group H): twin lib/runWords.ts AGENT_TOOLS.
     "app_switch": ("switched an app on or off", "app switch"),

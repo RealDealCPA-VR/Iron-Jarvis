@@ -342,9 +342,18 @@ def split_lines(text: str) -> "list[str]":
     return [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
 
 
+def strip_bom(text: str) -> str:
+    """*text* without a leading byte order mark (Notepad writes one). It adds
+    no line, so the line numbers are the same with or without it; dropping it
+    lets the first line read as the heading it is. The canvas and the edit
+    both number blocks through :func:`md_split`, so they agree."""
+    return text[1:] if text.startswith("\ufeff") else text
+
+
 def md_split(text: str) -> "list[MdBlock]":
     """The markdown blocks of *text*: a heading line, a fenced block, or lines
     up to the next blank line."""
+    text = strip_bom(text)
     lines = split_lines(text)
     if lines and lines[-1] == "" and text.endswith("\n"):
         lines = lines[:-1]  # the empty piece after the last line end
@@ -395,7 +404,7 @@ def read_md_text(path: Path) -> str:
 
 
 def md_blocks(path: Path) -> "list[dict[str, Any]]":
-    text = read_md_text(path)
+    text = strip_bom(read_md_text(path))
     lines = split_lines(text)
     out: list[dict[str, Any]] = []
     for b in md_split(text):

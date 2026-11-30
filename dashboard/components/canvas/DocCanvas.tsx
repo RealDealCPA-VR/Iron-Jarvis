@@ -15,8 +15,12 @@
  * - Versions: GET /documents/versions. The arrows show an earlier version
  *   (read only); its one main button is "Restore this version", which writes
  *   it back as a new version (so a restore can be restored from too).
- * - Light on the PC: nothing runs on a timer. It reads the file when it opens
- *   and when Iron Jarvis says this file has a new version (one event type).
+ * - Light on the PC: nothing runs on a timer. It reads the file when it opens,
+ *   when Iron Jarvis says this file has a new version, and after an Undo made
+ *   anywhere ("undo that" in the chat, the Timeline): an Undo names no file,
+ *   so the canvas reads its own file and redraws only if it changed.
+ * - A picture in a markdown file waits for a press before it loads from the
+ *   web (components/Markdown's gate), like a picture in a reply.
  * - At 390 px the chat's file panel is the whole width over the chat, and so
  *   is the canvas in it; a wide table scrolls inside its own box.
  */
@@ -25,6 +29,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouse
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, Loader2, Lock, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { MarkdownMedia, mediaUrlTransform } from "@/components/Markdown";
 import { get, post } from "@/lib/api";
 import { useEvents } from "@/lib/useEvents";
 import {
@@ -100,13 +105,18 @@ function Runs({ block }: { block: CanvasBlock }) {
   );
 }
 
+const MD_CANVAS = { img: MarkdownMedia };
+
 function BlockBody({ block, md }: { block: CanvasBlock; md: boolean }) {
   if (md) {
     return (
       <div className="ij-canvas-md text-[13px] leading-relaxed">
         {/* No raw HTML: react-markdown draws markdown as elements and leaves
-            any HTML in the file as text. */}
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{block.text ?? ""}</ReactMarkdown>
+            any HTML in the file as text. A picture from the web waits for a
+            press (MarkdownMedia), so opening a file sends nothing off the PC. */}
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_CANVAS} urlTransform={mediaUrlTransform}>
+          {block.text ?? ""}
+        </ReactMarkdown>
       </div>
     );
   }
@@ -197,16 +207,31 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
     void load();
   }, [load]);
 
+  // An Undo names no file: read this file and redraw only if it is not what
+  // the canvas shows (so an Undo elsewhere keeps the selection here).
+  const shaRef = useRef("");
+  shaRef.current = tree?.sha256 ?? "";
+  const reloadIfChanged = useCallback(async () => {
+    try {
+      const t = await get<CanvasTree>(`/documents/blocks?path=${encodeURIComponent(path)}`);
+      if (t.sha256 !== shaRef.current) await load();
+    } catch {
+      /* the next open reads it again */
+    }
+  }, [path, load]);
+
   // A change Iron Jarvis made to THIS file (or a restore) says so with one
-  // event; the canvas reads the file again. Nothing else wakes it.
-  const { events } = useEvents(5, { types: ["document.version"] });
+  // event; the canvas reads the file again. An Undo made anywhere says
+  // action.reverted. Nothing else wakes it.
+  const { events } = useEvents(5, { types: ["document.version", "action.reverted"] });
   const newest = events[0];
   const seenRef = useRef<string | null>(null);
   useEffect(() => {
     if (!newest || newest.id === seenRef.current) return;
     seenRef.current = newest.id;
-    if (samePath(String(newest.payload?.path ?? ""), path)) void load();
-  }, [newest, path, load]);
+    if (newest.type === "action.reverted") void reloadIfChanged();
+    else if (samePath(String(newest.payload?.path ?? ""), path)) void load();
+  }, [newest, path, load, reloadIfChanged]);
 
   // What the chat sends: only while the current file is shown.
   useEffect(() => {
@@ -343,7 +368,11 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
           )}
           <button
             type="button"
-            onClick={() => setPageView(true)}
+            onClick={() => {
+              // Page view shows no selection, so none goes with the next message.
+              choose([], "");
+              setPageView(true);
+            }}
             className="rounded-md px-2 py-1 text-[11px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
           >
             Page view

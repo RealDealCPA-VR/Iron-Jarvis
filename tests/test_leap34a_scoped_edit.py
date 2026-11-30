@@ -273,3 +273,35 @@ def test_the_tool_tells_the_model_how_to_change_a_selection(platform):
     schema = json.dumps(spec.input_schema)
     assert "scope_blocks" in schema and "replace_block" in schema and "base_sha256" in schema
     assert "canvas" in spec.description
+
+
+def test_a_markdown_file_with_a_bom_changes_its_first_block_and_keeps_the_bom(scene):
+    platform, ctx, _p = scene
+    md = Path(ctx.workspace) / "bom.md"
+    text = "\ufeff# Plan\nFirst line under it.\n\nKeep this.\n"
+    md.write_bytes(text.encode())
+    first = blocks_of(md)["blocks"][0]["id"]
+    res = invoke(platform, ctx, {
+        "path": str(md), "scope_blocks": [first],
+        "operations": [{"op": "replace_block", "block": first, "markdown": "# The plan"}],
+    })
+    assert res.ok, res.error
+    assert md.read_bytes() == "\ufeff# The plan\nFirst line under it.\n\nKeep this.\n".encode()
+
+
+def test_a_locked_block_is_refused_without_a_selection_too(scene):
+    """replace_block with no scope_blocks has only its own lock check: a
+    paragraph holding a link must never be rebuilt without it."""
+    platform, ctx, p = scene
+    d = docx.Document(str(p))
+    d.element.body.insert(1, parse_xml(f'<w:p {W}><w:hyperlink><w:r><w:t>site</w:t></w:r></w:hyperlink></w:p>'))
+    d.save(str(p))
+    before = p.read_bytes()
+    names = sorted(x.name for x in Path(ctx.workspace).iterdir())
+    res = invoke(platform, ctx, {
+        "path": str(p), "in_place": True,
+        "operations": [{"op": "replace_block", "block": "p:2", "markdown": "x"}],
+    })
+    assert not res.ok and "It holds a link." in res.error, res.error
+    assert p.read_bytes() == before
+    assert sorted(x.name for x in Path(ctx.workspace).iterdir()) == names, "no copy written either"

@@ -389,6 +389,11 @@ def default_permissions() -> dict[str, str]:
         "compare_documents": "allow",
         "pdf_form_fields": "allow",
         "pdf_form_fill": "allow",
+        # Idea 34-a: the canvas's versions from chat. The list only reads;
+        # the restore writes a workspace-confined, TX-01 undoable file (the
+        # same facts as docx_edit in place).
+        "document_versions": "allow",
+        "restore_document_version": "allow",
         # Disposable code — same trust tier as shell (arming in chat = consent).
         "run_code": "ask",
         # Code Lab reuse (v1.97.0): finding and READING a saved script is text

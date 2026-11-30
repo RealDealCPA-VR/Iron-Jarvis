@@ -1506,6 +1506,22 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'swap this phrase in my Word doc',
         'put a new line after this paragraph',
     ),
+    'document_versions': (
+        'what versions of this document are there',
+        'show the earlier versions of my report',
+        'what did the file look like before you changed it',
+        'list the changes made to this document',
+        'how many times was this file changed',
+        'which version is the document on now',
+    ),
+    'restore_document_version': (
+        'put back version 2 of my report',
+        'go back to the earlier version of this document',
+        'restore the version before your change',
+        'bring back the old version of the file',
+        'roll my document back to how it was',
+        'use the first version again',
+    ),
     'download_manage': (
         'rename the file I just downloaded',
         'move my download to another folder',

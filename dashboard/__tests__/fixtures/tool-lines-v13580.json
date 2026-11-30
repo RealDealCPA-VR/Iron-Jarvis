@@ -344,6 +344,10 @@
       "ok": "handed work to another computer",
       "failed": "tried a hand-off to another computer and it failed"
     },
+    "document_versions": {
+      "ok": "listed a document's earlier versions",
+      "failed": "tried a document versions listing and it failed"
+    },
     "download_manage": {
       "ok": "changed where a downloaded file is",
       "failed": "tried a download change and it failed"
@@ -771,6 +775,10 @@
     "repl": {
       "ok": "ran 1 command",
       "failed": "tried a command and it failed"
+    },
+    "restore_document_version": {
+      "ok": "put an earlier version of a document back",
+      "failed": "tried a document put back and it failed"
     },
     "run_code": {
       "ok": "ran 1 command",

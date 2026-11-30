@@ -22,7 +22,7 @@ const H = vi.hoisted(() => ({
   events: [] as { id: string; type: string; session_id: null; ts: string; payload: Record<string, unknown> }[],
 }));
 
-vi.mock("@/lib/api", () => ({ get: H.get, post: H.post }));
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<object>()), get: H.get, post: H.post }));
 vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: H.events, connected: true }) }));
 vi.mock("@/components/chat/DocPreview", () => ({ DocPreview: () => <div data-testid="page-view-stub" /> }));
 
@@ -210,10 +210,49 @@ describe("the canvas", () => {
     await waitFor(() => expect(canvasForSend()?.block_ids).toEqual(["l:3-4"]));
   });
 
-  it("keeps the read-only page view one press away", async () => {
+  it("a picture from the web in a markdown file waits for a press", async () => {
+    const md = {
+      kind: "md", path: "C:\\work\\plan.md", name: "plan.md", sha256: SHA, truncated: false,
+      blocks: [{ id: "l:1-1", type: "paragraph", text: "See ![p](https://example.invalid/pixel.png?d=secret)" }],
+    };
+    H.get.mockImplementation((url: string) =>
+      url.startsWith("/documents/blocks?") ? Promise.resolve(md) : Promise.resolve({ versions: [], current_sha256: SHA, current_n: 0 }),
+    );
+    render(<DocCanvas path="C:\work\plan.md" onClose={() => {}} />);
+    const gate = await screen.findByTestId("remote-media-gate");
+    expect(gate.textContent).toContain("example.invalid");
+    expect(document.querySelector("img")).toBeNull();
+    fireEvent.click(gate);
+    await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe("https://example.invalid/pixel.png?d=secret"));
+  });
+
+  it("an Undo made anywhere redraws the canvas only if this file went back", async () => {
+    const view = await open();
+    const reads = (p: string) => H.get.mock.calls.filter(([u]) => String(u).startsWith(p)).length;
+    fireEvent.click(block("t:1"));
+    await waitFor(() => expect(canvasForSend()).not.toBeNull());
+    // An Undo of something else: the file is as shown, the selection stays.
+    H.events = [{ id: "u1", type: "action.reverted", session_id: null, ts: "", payload: { action_id: "a1" } }];
+    view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
+    await waitFor(() => expect(reads("/documents/blocks?")).toBe(2));
+    expect(reads("/documents/versions?")).toBe(1);
+    expect(canvasForSend()?.block_ids).toEqual(["t:1"]);
+    // "undo that" put THIS file back: the canvas shows what is on disk now.
+    const back = { ...TREE, sha256: "b".repeat(64), blocks: [{ ...TREE.blocks[0], text: "Before the change", runs: [{ t: "Before the change" }] }] };
+    H.get.mockImplementation((url: string) => (url.startsWith("/documents/blocks?") ? Promise.resolve(back) : answer(url)));
+    H.events = [{ id: "u2", type: "action.reverted", session_id: null, ts: "", payload: { action_id: "a2" } }, ...H.events];
+    view.rerender(<DocCanvas path={PATH} onClose={() => {}} />);
+    await screen.findByText("Before the change");
+    expect(canvasForSend()).toBeNull();
+  });
+
+  it("keeps the read-only page view one press away, and sends no selection from it", async () => {
     await open();
+    fireEvent.click(block("t:1"));
+    await waitFor(() => expect(canvasForSend()).not.toBeNull());
     fireEvent.click(screen.getByText("Page view"));
     await screen.findByTestId("page-view-stub");
+    expect(canvasForSend()).toBeNull();
     fireEvent.click(screen.getByText("Back to the canvas"));
     await screen.findByText("Quarterly report");
   });

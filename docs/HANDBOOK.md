@@ -158,7 +158,9 @@ earlier version, and **Restore this version** puts it back. Restoring is a new
 version too, so you can always go forward again. The last 50 versions of each
 document are kept, for up to 30 days, on this PC only: they are never in a
 backup. Undo on the change in the chat (or "undo that") also puts the file
-back.
+back, and the canvas shows the file as it is then. You can ask in the chat too:
+"what versions of the report are there?" lists them, and "put back version 1"
+restores one (Undo puts the file back again).
 
 The change is made in the file in the chat's folder; a document somewhere else
 is not changed (ask for a changed copy instead). **Page view** shows the

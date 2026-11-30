@@ -594,6 +594,8 @@ READER_FOR = {
     "workflow_update": "workflow_list",
     # Release 11: putting an earlier version back brings the list of them.
     "workflow_put_back": "workflow_versions",
+    # Idea 34-a: putting a document's earlier version back brings the list.
+    "restore_document_version": "document_versions",
     "workflow_delete": "workflow_list",
     "workflow_run": "workflow_list",
     "preference_edit": "preference_list",

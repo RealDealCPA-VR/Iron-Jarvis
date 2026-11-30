@@ -193,3 +193,71 @@ def test_a_kept_copy_changed_on_disk_is_never_restored(app):
     now = p.read_bytes()
     res = TestClient(a).post(f"/documents/versions/{rows[0].id}/restore")
     assert res.status_code == 409 and p.read_bytes() == now
+
+
+# ------------------------------------------------- versions from chat ---
+# The review of 34-a: a version is listed and put back from the chat too
+# ("what versions of the report are there?", "put back version 1"), through
+# the real registry, and the chat's Undo puts the file back after a restore.
+
+
+def call(platform, ctx, tool: str, args: dict):
+    return asyncio.run(platform.registry.invoke(
+        tool, args, ctx, platform.permissions, session_allow=[tool],
+    ))
+
+
+def test_the_chat_lists_a_documents_versions_and_which_one_it_holds(app):
+    _a, platform, ctx, p = app
+    res = call(platform, ctx, "document_versions", {"path": str(p)})
+    assert res.ok and "no versions are kept of report.docx" in res.output
+    assert change(platform, ctx, p).ok
+    res = call(platform, ctx, "document_versions", {"path": str(p)})
+    assert res.ok, res.error
+    assert res.output.splitlines()[0] == "2 versions of report.docx:"
+    assert "- version 1 (yours" in res.output and "- version 2 (made by Jarvis" in res.output
+    assert "replaced a table (t:1)" in res.output
+    assert res.output.splitlines()[-1] == "The file holds version 2 now." and res.data["current_n"] == 2
+
+
+def test_the_chat_puts_a_version_back_and_its_undo_puts_the_file_back(app):
+    from types import SimpleNamespace
+
+    from iron_jarvis.core.models import ToolInvocation
+    from iron_jarvis.daemon.routes import undo as undo_routes
+
+    _a, platform, ctx, p = app
+    original = p.read_bytes()
+    assert change(platform, ctx, p).ok
+    changed = p.read_bytes()
+    seen = []
+    platform.event_bus.add_handler(lambda e: seen.append(dict(e.payload)) if e.type == "document.version" else None)
+    res = call(platform, ctx, "restore_document_version", {"path": str(p), "version": 1})
+    assert res.ok, res.error
+    assert seen and seen[-1] == {"path": str(p.resolve()), "n": 3}, "the canvas hears of it"
+    assert p.read_bytes() == original
+    assert "put version 1 of report.docx back; it is now version 3" in res.output
+    assert f"Saved to: {p.resolve()}" in res.output
+    assert [(v.n, v.made_by) for v in V.versions_of(platform.engine, p)][-1] == (3, "you")
+    with session_scope(platform.engine) as s:
+        inv = s.exec(select(ToolInvocation).where(ToolInvocation.tool == "restore_document_version")).one()
+    asyncio.run(undo_routes.perform_undo(SimpleNamespace(platform=platform), inv.id))
+    assert p.read_bytes() == changed
+
+
+def test_the_chat_says_which_versions_there_are_when_one_is_not_kept(app):
+    _a, platform, ctx, p = app
+    assert change(platform, ctx, p).ok
+    before = p.read_bytes()
+    res = call(platform, ctx, "restore_document_version", {"path": str(p), "version": 7})
+    assert not res.ok and "report.docx has no version 7 (kept: 1, 2), so nothing was changed" in res.error
+    assert p.read_bytes() == before
+
+
+def test_a_version_outside_the_chats_folder_is_never_put_back_from_chat(app, tmp_path):
+    _a, platform, ctx, _p = app
+    elsewhere = report(tmp_path / "elsewhere.docx")
+    before = elsewhere.read_bytes()
+    res = call(platform, ctx, "restore_document_version", {"path": str(elsewhere), "version": 1})
+    assert not res.ok and "this conversation's folder" in res.error and "Restore it on the canvas" in res.error
+    assert elsewhere.read_bytes() == before

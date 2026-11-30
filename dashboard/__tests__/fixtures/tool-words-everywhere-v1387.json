@@ -92,6 +92,7 @@
     "create_agent",
     "delegate",
     "delegate_remote",
+    "document_versions",
     "docx_edit",
     "download_manage",
     "downloads_list",
@@ -219,6 +220,7 @@
     "rename_file",
     "repl",
     "rest_call",
+    "restore_document_version",
     "run_code",
     "run_doctor",
     "schedule_create",
@@ -369,6 +371,7 @@
     "create_agent": "create a new agent",
     "delegate": "hand part of the work to a helper agent",
     "delegate_remote": "hand work to another computer",
+    "document_versions": "list a document's earlier versions",
     "docx_edit": "change a file",
     "download_manage": "rename, move or copy a file your browser downloaded",
     "downloads_list": "list your browser's downloads",
@@ -496,6 +499,7 @@
     "rename_file": "rename or move a file",
     "repl": "run some code",
     "rest_call": "call one of your saved web services",
+    "restore_document_version": "put an earlier version of a document back",
     "run_code": "run some code",
     "run_doctor": "run the health checks",
     "schedule_create": "make a schedule",
@@ -854,6 +858,10 @@
     "delegate_remote": [
       "Handed work to another computer",
       "Handing work to another computer"
+    ],
+    "document_versions": [
+      "Listed a document's earlier versions",
+      "Listing a document's earlier versions"
     ],
     "download_manage": [
       "Changed where a downloaded file is",
@@ -1235,6 +1243,10 @@
       "Noted a preference",
       "Noting a preference"
     ],
+    "restore_document_version": [
+      "Put an earlier version of a document back",
+      "Putting an earlier version of a document back"
+    ],
     "run_doctor": [
       "Ran the health checks",
       "Running the health checks"
@@ -1528,6 +1540,7 @@
     "create_agent": "",
     "delegate": "",
     "delegate_remote": "",
+    "document_versions": "",
     "docx_edit": "change",
     "download_manage": "",
     "downloads_list": "",
@@ -1655,6 +1668,7 @@
     "rename_file": "change",
     "repl": "command",
     "rest_call": "service",
+    "restore_document_version": "",
     "run_code": "command",
     "run_doctor": "",
     "schedule_create": "",

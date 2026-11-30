@@ -290,7 +290,8 @@ function MarkdownLink({ children, href }: { children?: ReactNode; href?: string 
   );
 }
 
-function MarkdownMedia({ src, alt }: { src?: string | Blob; alt?: string }) {
+/** The gated picture, also used by the canvas (34-a) for a markdown file. */
+export function MarkdownMedia({ src, alt }: { src?: string | Blob; alt?: string }) {
   const raw = typeof src === "string" ? src : "";
   if (!raw) return null;
   if (!isTrustedMediaUrl(raw)) {

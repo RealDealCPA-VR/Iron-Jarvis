@@ -116,6 +116,18 @@
       "desktop": "list a workflow's earlier versions"
     },
     {
+      "tool": "document_versions",
+      "kind": "table",
+      "card": "list a document's earlier versions",
+      "desktop": "list a document's earlier versions"
+    },
+    {
+      "tool": "restore_document_version",
+      "kind": "table",
+      "card": "put an earlier version of a document back",
+      "desktop": "put an earlier version of a document back"
+    },
+    {
       "tool": "workflow_delete",
       "kind": "table",
       "card": "remove a saved workflow",

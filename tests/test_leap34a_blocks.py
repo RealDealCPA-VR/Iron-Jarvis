@@ -182,3 +182,19 @@ def test_a_long_document_says_it_was_cut(tmp_path, monkeypatch):
     tree = B.blocks_of(p)
     assert len(tree["blocks"]) == 3 and tree["truncated"] is True
     assert copy.deepcopy(tree)["blocks"][-1]["id"] == "t:1"
+
+
+def test_a_markdown_file_that_starts_with_a_bom_numbers_its_blocks_as_without_one(tmp_path):
+    """Notepad and other Windows tools write a byte order mark first. The
+    canvas and the edit must number the blocks the same way, so the first
+    heading is a heading with or without it."""
+    text = "# Plan\nFirst line under it.\n\nKeep this.\n"
+    plain, marked = tmp_path / "plain.md", tmp_path / "marked.md"
+    plain.write_bytes(text.encode())
+    marked.write_bytes(("\ufeff" + text).encode())
+    ids = [(b["id"], b["type"]) for b in blocks_of(marked)["blocks"]]
+    assert ids == [(b["id"], b["type"]) for b in blocks_of(plain)["blocks"]]
+    assert ids == [("l:1-1", "heading"), ("l:2-2", "paragraph"), ("l:4-4", "paragraph")]
+    first = blocks_of(marked)["blocks"][0]
+    assert first["text"] == "# Plan" and first["level"] == 1
+    assert [b.id for b in md_split("\ufeff" + text)] == [i for i, _k in ids]
