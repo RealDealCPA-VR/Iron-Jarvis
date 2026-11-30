@@ -99,6 +99,11 @@ export interface EnvelopeData {
    *  PC or network, so Measure checks only its tool use (never size or
    *  speed). */
   sized?: boolean;
+  /** v9.9.9: for this model's server an earlier message of a chat is sent
+   *  again with what Iron Jarvis first added beside it (the server reuses a
+   *  chat only when the whole request before is repeated; its own reuse
+   *  counts decide). */
+  keeps_notes?: boolean;
 }
 
 /** Said under such a model (the daemon's routes/envelope.SIZED_ONLY_LOCAL_WORDS). */
@@ -115,6 +120,12 @@ export const PAGE_CHARS = 3000;
 export const GUIDED_CARD_LINE =
   "It had trouble with tools, so Iron Jarvis is guiding it step by step.";
 
+/** v9.9.9: said last, and only while it is so (the daemon's
+ *  envelope/plain.KEEPS_NOTES_LINE, word for word). */
+export const KEEPS_NOTES_LINE =
+  "Where it can, Iron Jarvis sends this model server a chat's earlier messages exactly as it " +
+  "sent them before, so the server can reuse them. Long chats on it get full sooner.";
+
 /**
  * Release 9 of the intelligence plan: what a model of your own is good at, in
  * up to three plain lines, each said ONLY when it was measured:
@@ -123,10 +134,22 @@ export const GUIDED_CARD_LINE =
  *    ("at least" when a larger window was never tried);
  *  - how fast it writes: words a second.
  * Nothing measured, nothing said: a figure is never guessed.
+ * v9.9.9: one more line, last, only while chats are sent that way to the
+ * model's server (the daemon says so; never a guess).
  */
 export function plainModelLines(
   profile: EnvelopeProfile | null | undefined,
   guided = false,
+  keepsNotes = false,
+): string[] {
+  const lines = measuredModelLines(profile, guided);
+  if (profile && keepsNotes) lines.push(KEEPS_NOTES_LINE);
+  return lines;
+}
+
+function measuredModelLines(
+  profile: EnvelopeProfile | null | undefined,
+  guided: boolean,
 ): string[] {
   if (!profile) return [];
   const measured = MEASURED_SOURCES.has(profile.source) && !!profile.probed_at;
@@ -568,7 +591,7 @@ function MeasuredProfileCard({
   // Context honesty: the app budgets with effective_window, so THAT is the
   // number shown. The profile's own floor context (8192/4096) never renders
   // as if it were the operating window.
-  const plain = plainModelLines(profile, data.guided === true);
+  const plain = plainModelLines(profile, data.guided === true, data.keeps_notes === true);
 
   const ew = data.effective_window ?? null;
   const ctxMeasured = fieldMeasured("context_window") || fieldMeasured("honest_context");

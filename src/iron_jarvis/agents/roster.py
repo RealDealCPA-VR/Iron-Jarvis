@@ -967,6 +967,40 @@ def roster_block(platform, *, limit: int = 14, only: list[str] | None = None) ->
     return "\n".join(lines)
 
 
+def roster_marks(text: Any) -> "tuple[tuple[str, str], ...]":
+    """WHO a roster block names and which of them it marks as not able to
+    take work, read back off the block's own text (:func:`roster_block`'s
+    format; *text* may hold other sections around it): one ``(name, mark)``
+    a line, the mark "paused", "offline" or "". An agent's description, its
+    busy / queued word and its track record are NOT part of it: they move
+    all the time and change nothing about whom the model may hand work to.
+    A chat whose instructions keep the roster they were first sent
+    (``daemon/chat_prefix``) is given a fresh one when this differs: an
+    agent that was deleted is no longer named, a new one appears, a paused
+    one says so. ``()`` when there is no roster in *text*. Never raises."""
+    try:
+        body = str(text or "")
+        at = body.find(_BLOCK_HEADER)
+        if at < 0:
+            return ()
+        marks: list[tuple[str, str]] = []
+        for line in body[at + len(_BLOCK_HEADER):].split("\n")[1:]:
+            if line.startswith("- "):
+                entry = line[2:]
+                name = entry.split(" — ", 1)[0].split(" [", 1)[0].split(" (", 1)[0].strip()
+                tail = entry.rstrip()
+                mark = "paused" if ("(paused)" in tail or "(paused: " in tail) else (
+                    "offline" if tail.endswith("(offline)") else "")
+                marks.append((name, mark))
+            elif line.startswith("offline: "):
+                marks.extend((n.strip(), "offline") for n in line[len("offline: "):].split(",") if n.strip())
+            else:
+                break  # the block's end (a blank line, another section)
+        return tuple(marks)
+    except Exception:  # noqa: BLE001 — cannot tell: no roster
+        return ()
+
+
 def _local_only_now() -> bool:
     """Is the work in flight in THIS context Local only? (The chat lanes and
     the runtime set the scope around the whole turn / run.) Never raises."""

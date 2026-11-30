@@ -7,7 +7,9 @@ twin: change both together), each said ONLY when it was measured:
 * tools — from the measured tool rungs, or the guided state;
 * how much it holds — pages of made-up text it read back to its first line
   ("at least" when a larger window was never tried);
-* how fast it writes — words a second.
+* how fast it writes — words a second;
+* and, only while it is so, that each chat's notes are kept in place for its
+  server (v9.9.9: from the server's own reuse counts, never a guess).
 
 Nothing measured, nothing said: a figure is never guessed.
 """
@@ -19,9 +21,30 @@ from .profile import TOOL_PROTOCOL_LADDER, TOOL_PROTOCOL_THRESHOLDS, CapabilityP
 
 #: The card's guided line (the reply's quiet line says the same reason).
 GUIDED_CARD_LINE = "It had trouble with tools, so Iron Jarvis is guiding it step by step."
+#: v9.9.9: said LAST, and only while it is so: this model's server reuses
+#: a chat only when the whole request before is repeated, so an earlier
+#: message is sent again with what the app first added beside it
+#: (``daemon/chat_notes``). Worded to be true wherever it can be shown: not
+#: every chat can be sent that way (Auto, a pane, a chat with a file's text
+#: beside a message), and a chat that is fills sooner.
+KEEPS_NOTES_LINE = (
+    "Where it can, Iron Jarvis sends this model server a chat's earlier messages exactly as it "
+    "sent them before, so the server can reuse them. Long chats on it get full sooner."
+)
 
 
-def plain_lines(profile: CapabilityProfile | None, guided: bool = False) -> list[str]:
+def plain_lines(
+    profile: CapabilityProfile | None, guided: bool = False, keeps_notes: bool = False,
+) -> list[str]:
+    lines = _measured_lines(profile, guided)
+    # (No profile, no line: the card draws nothing for a model it has no
+    # profile of, and the two say the same.)
+    if keeps_notes and profile is not None:
+        lines.append(KEEPS_NOTES_LINE)
+    return lines
+
+
+def _measured_lines(profile: CapabilityProfile | None, guided: bool) -> list[str]:
     if profile is None:
         return [GUIDED_CARD_LINE] if guided else []
     lines: list[str] = []

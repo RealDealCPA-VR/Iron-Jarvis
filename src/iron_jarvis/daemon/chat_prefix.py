@@ -23,6 +23,25 @@ Later replies send that message as the person's own words only; the file
 stays NAMED for follow-ups by the carried-files block (v1.251.0), which rides
 beside the newest message too. The only thing saved is tool NAMES.
 
+THE ONE EXCEPTION (v9.9.9, ``daemon/chat_notes``; ``held_beside`` ->
+``_notes_begin`` -> ``_notes_stage`` -> ``sent``). For a model server of the
+user's own that reuses a request only when the whole request before it is
+repeated (found by its own reuse counts, ``ProviderManager.keeps_notes``),
+an earlier message is sent again with the EXACT block it was first sent
+with, so each request is the one before it plus more. While that is on, a
+block is SLIM (only what belongs to its one message) and the app's sections
+that do not follow the message's words go once a request at the end of the
+instructions. TWO things are held, in memory only (``daemon/chat_notes``):
+the blocks, and the standing text of the chat's last request (a continued
+chat is sent that same text again; its roster is refreshed when the agents
+it names change). A block is held only when what was found for its message
+is this PC's own memory recall and nothing else (``ChatPrompt.outside``);
+that recall can quote short snippets of indexed files, of other chats and of
+this chat once it is saved. The router hands the kept form only to the
+server it is for (provider, model and address). MIRROR NOTE (lock-step): both lanes
+hand the fullness gauge ``held_beside``, hand ``place`` their builder's
+``outside``, and call ``sent`` right after every round's model call.
+
 WHAT STAYS FOR THE CHAT, AND WHAT DOES NOT. A tool definition the chat's last
 reply was sent stays in the next reply's list, in the same place, only when
 the reply could have armed it by itself anyway:
@@ -45,12 +64,14 @@ the reply may not use is dropped before anything is sent.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from typing import Any
 
 from ..context import prefix as P
 from . import chat_kept
+from . import chat_notes as chat_notes_mod
 
 log = logging.getLogger(__name__)
 
@@ -216,15 +237,20 @@ class AttachBlock(str):
     knows its two halves: ``files`` (each attached file's own text: data, it
     rides inside the fence) and ``once`` (Iron Jarvis's own lines: which
     tools can open or change each file in this reply, a picture that was not
-    seen, the conversation's earlier files by name)."""
+    seen, the conversation's earlier files by name). ``carried`` (v9.9.9)
+    is the last of those lines, the section that NAMES the conversation's
+    earlier files ("" for none): it is the end of ``once``, and when it is
+    all the block holds, the block follows no message's words."""
 
     files: str = ""
     once: str = ""
+    carried: str = ""
 
-    def __new__(cls, text: str = "", files: str = "", once: str = "") -> "AttachBlock":
+    def __new__(cls, text: str = "", files: str = "", once: str = "", carried: str = "") -> "AttachBlock":
         self = super().__new__(cls, text)
         self.files = files
         self.once = once
+        self.carried = carried
         return self
 
 
@@ -284,14 +310,45 @@ class StableTurn:
     """One reply's hold on its chat's prefix. Built by :func:`begin`."""
 
     def __init__(self, *, active: bool, engine: Any = None, thread: str = "", turn: str = "",
-                 kept: "chat_kept.Kept | None" = None, low_trust: bool = False) -> None:
+                 kept: "chat_kept.Kept | None" = None, low_trust: bool = False,
+                 plain: bool = True) -> None:
         self.active = bool(active)
         self.engine = engine
         self.thread = thread
         self.turn = turn
         self.kept = kept or chat_kept.Kept()
         self.low_trust = bool(low_trust)
-        self._later: list[str] = []
+        #: v9.9.9 (``chat_notes``): may this reply's notes be kept in place
+        #: at all? Only a plain chat reply with a chat id, at full trust,
+        #: from a door that is the chat itself (never a pane cut to a few
+        #: tools, never a coding session).
+        self.plain = bool(active and plain and thread and not low_trust)
+        #: The model server this reply is expected to go to (provider, model,
+        #: address), and whether its chats' blocks are kept in place. Read
+        #: ONCE a reply (:meth:`_read_notes`), with the chat's digests and the
+        #: blocks its earlier messages go with again (by place in the chat).
+        self._expected: "tuple[str, str, str]" = ("", "", "")
+        self._keeps = False
+        self._notes_read = False
+        self._chain: "list[str] | None" = None
+        self._held: "dict[int, str]" = {}
+        #: What the chat held for this server when the reply began (None =
+        #: nothing, or for another server), the place of this reply's newest
+        #: message, and what THIS request carries: its standing text (live,
+        #: last) and its tool names. Written to the store by :meth:`sent`.
+        self._prior: Any = None
+        self._tip = -1
+        #: The chat passed its ceiling (``NotesStore.is_full``): usual form.
+        self._full = False
+        self._standing: "tuple[str, str]" = ("", "")
+        self._tools: "tuple[str, ...]" = ()
+        #: What this request holds for the chat's notes, written when the
+        #: request has really been sent (:meth:`sent`). None = nothing.
+        self._staged: "dict[int, tuple[str, str]] | None" = None
+        #: (text, standing): ``standing`` = it follows the reply's tools, not
+        #: this message's words (:meth:`later` inside :meth:`tool_briefs`).
+        self._later: "list[tuple[str, bool]]" = []
+        self._briefs = False
         self._when_sent: list = []
         self._built_last: "str | None" = None
         self._stayed: "frozenset[str]" = frozenset()
@@ -309,6 +366,15 @@ class StableTurn:
         if not self.active or not isinstance(attach_block, AttachBlock):
             return P.found(whole)
         files, once = attach_block.files, attach_block.once
+        carried = str(getattr(attach_block, "carried", "") or "")
+        if (carried.strip() and once.endswith(carried) and not files.strip()
+                and not once[: len(once) - len(carried)].strip()):
+            # v9.9.9: nothing came with THIS message; the section only
+            # names the conversation's earlier files (and which tool opens
+            # each). It follows the chat and its tools, not the message's
+            # words: the same bytes in the same place as ever, marked so a
+            # chat whose blocks are kept in place sends it once a request.
+            return P.standing_last(ATTACH_HEAD + once)
         if files.strip() and once.strip():
             return P.found(ATTACH_HEAD + files) + P.last(once)
         if files.strip():
@@ -464,13 +530,30 @@ class StableTurn:
     # -- a per-message section that used to join the system prompt ------------- #
     def later(self, text: Any) -> str:
         """Hold *text* for the once-only block beside the newest message and
-        answer "" (a coding session: *text*, unchanged, for the system prompt)."""
+        answer "" (a coding session: *text*, unchanged, for the system prompt).
+
+        Inside :meth:`tool_briefs` (v9.9.9) the text is one that follows
+        the reply's TOOLS, not this message's words: it rides exactly where
+        it always did, and a chat whose blocks are kept in place sends it
+        once a request, in the instructions (``prefix.STANDING_LAST``)."""
         text = str(text or "")
         if not self.active:
             return text
         if text.strip():
-            self._later.append(text)
+            self._later.append((text, self._briefs))
         return ""
+
+    @contextlib.contextmanager
+    def tool_briefs(self):
+        """v9.9.9: what :meth:`later` is handed inside this block follows a
+        TOOL the reply holds (a tool's brief), never this message's words.
+        Said around the builder's calls, not in each one, so those calls
+        read as they always did."""
+        before, self._briefs = self._briefs, True
+        try:
+            yield self
+        finally:
+            self._briefs = before
 
     def when_sent(self, build: Any) -> str:
         """A section that NAMES the reply's tools (the Tools seam: the armed
@@ -486,11 +569,12 @@ class StableTurn:
         self._when_sent.append(build)
         return ""
 
-    def _last_sections(self) -> str:
-        """The sections read last, in order: the Tools seam (built now), then
-        what ``later`` holds (the skills this message fits, what was looked
-        up, this message's own directive). A builder that fails costs its
-        own section only."""
+    def _last_tail(self) -> P.Tail:
+        """The sections read last, in order, each with its kind: the Tools
+        seam (built now; it follows the reply's tools), then what ``later``
+        holds (a tool's brief follows the tools; the skills this message
+        fits, what was looked up and this message's own directive follow the
+        message). A builder that fails costs its own section only."""
         if self._built_last is None:
             built: list[str] = []
             for build in self._when_sent:
@@ -500,12 +584,20 @@ class StableTurn:
                     log.warning("a chat reply's tools section could not be built", exc_info=True)
             # Built ONCE: the old way (after a failed placing) reuses it.
             self._built_last = "".join(built)
-        return self._built_last + "".join(self._later)
+        out = P.standing_last(self._built_last)
+        for text, standing in self._later:
+            out = out + (P.standing_last(text) if standing else P.last(text))
+        return out
+
+    def _last_sections(self) -> str:
+        """:meth:`_last_tail` as ONE string (the old way, after a failed
+        placing, joins it to the instructions)."""
+        return str(self._last_tail())
 
     # -- where the query tail used to join the system prompt -------------------- #
     async def place(self, d: Any, body: Any, *, system: str, tail: Any, plan: Any, msgs: list,
                     images: Any, tool_specs: Any, provider: str, model: str,
-                    ctx_messages: Any) -> "tuple[str, list, Any]":
+                    ctx_messages: Any, outside: bool = True) -> "tuple[str, list, Any]":
         """``(system, msgs, plan)`` to send.
 
         A coding session: ``system + tail`` and the rest as given. A plain
@@ -513,17 +605,24 @@ class StableTurn:
         once more with the tool definitions counted, and the tail placed
         beside the newest message as its once-only block. Then the chat's
         tool names are saved. On any fault the reply is sent the old way (the
-        tail in the system prompt), and the fault is logged."""
+        tail in the system prompt), and the fault is logged.
+
+        *outside* (v9.9.9, ``ChatPrompt.outside``): the tail holds material
+        from outside the app's own notes (an attached file, the page, a
+        pointed-to chat, an app's resources), so this message's block is
+        never held for a later reply. True unless the lane says otherwise."""
         if not self.active:
             return system + tail, msgs, plan
         try:
             return await self._place(
                 d, body, system=system, tail=tail, plan=plan, images=images, tool_specs=tool_specs,
-                provider=provider, model=model, ctx_messages=ctx_messages,
+                provider=provider, model=model, ctx_messages=ctx_messages, outside=bool(outside),
             )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — never a failed reply over where a section rides
+            # Sent the old way: nothing of this request is held for the chat.
+            self._keeps, self._staged = False, None
             log.warning("a chat reply's added text could not be placed beside its message; "
                         "it rides in the instructions for this reply", exc_info=True)
             from ..core.today import today_line
@@ -533,7 +632,7 @@ class StableTurn:
 
     async def _place(self, d: Any, body: Any, *, system: str, tail: Any, plan: Any, images: Any,
                      tool_specs: Any, provider: str, model: str,
-                     ctx_messages: Any) -> "tuple[str, list, Any]":
+                     ctx_messages: Any, outside: bool = True) -> "tuple[str, list, Any]":
         from ..context.budget import CUT_STEP
         from ..core.today import today_line
         from ..providers.adapters.base import LLMMessage
@@ -546,8 +645,20 @@ class StableTurn:
         if newest < 0:
             # Nothing to place the block beside: never drop it in silence.
             raise RuntimeError("no user message to place the block beside")
-        t = P.as_tail(tail)
-        once = P.once_block(t + P.last(self._last_sections()), lead=today_line())
+        riders = [""] * len(items)
+        # v9.9.9 (``chat_notes``): for a model server that reuses a request
+        # only when the whole request before it is repeated, an earlier
+        # message goes with the exact block it was first sent with. The
+        # planner counts each one with its message (a rider on every message).
+        # Read FIRST: it decides the form of this reply's own block too.
+        offset = await self._notes_begin(d, body, items, newest, riders, provider, model)
+        t = P.as_tail(tail) + self._last_tail()
+        # A chat whose blocks are kept in place gets a SLIM block: only what
+        # belongs to this one message (the date, the app's lines that follow
+        # its words, what was found for it). What does not follow the
+        # message's words is sent once a request, at the end of the
+        # instructions, so it is not repeated beside every earlier message.
+        once = P.once_block(t, lead=today_line(), standing=not self._keeps)
         # What the person asked for in so many words (an invoked "/" skill's
         # playbook) rides at the end of the instructions, where it rode before
         # this release: it never gives way with the block. Neutralised of the
@@ -555,11 +666,13 @@ class StableTurn:
         held = t.of(P.HELD)
         if held:
             system += P.neutral(held)
-        riders = [""] * len(items)
+        if self._keeps:
+            system += self._standing_for(t, tool_specs)
         riders[newest] = once
         # ONE fixed sentence: only the block at the end of the newest message
-        # is the app's (before the final plan, which prices it).
-        system += "\n\n" + P.BLOCK_NOTE
+        # is the app's (before the final plan, which prices it). A chat whose
+        # blocks are kept in place is told what an earlier block is.
+        system += "\n\n" + (P.KEPT_NOTE if self._keeps else P.BLOCK_NOTE)
         # The recap of the first plan rode in the middle of the system prompt;
         # the final plan's goes at its end.
         first_recap = str(getattr(plan, "recap", "") or "")
@@ -619,6 +732,10 @@ class StableTurn:
             msg = LLMMessage(role=m["role"], content=P.neutral(m["content"]) + rider)
             if m["role"] == "user":
                 last_user = i
+            if self._keeps and rider and i < len(final.messages) - 1:
+                # v9.9.9: an earlier message's kept block, marked so the
+                # router sends it only to the model server it is kept for.
+                msg.kept_chars, msg.kept_for = len(rider), self._expected
             out.append(msg)
         if last_user >= 0:
             target = out[last_user]
@@ -628,8 +745,277 @@ class StableTurn:
                 target.stable_chars = len(target.content) - len(once)
             if images:
                 target.images = images
+            if self._keeps:
+                # v9.9.9: this request is in the kept form for ONE server;
+                # any other adapter gets it without the earlier blocks and
+                # with the sentence every other request has (the router).
+                target.kept_for = self._expected
+        self._notes_stage(offset, items, final, once, outside=outside or bool(images))
         await asyncio.to_thread(self._save, [P.spec_name(s) for s in tool_specs or ()])
         return system, SentMessages(out), final
+
+    # -- the blocks a chat keeps in place (v9.9.9, ``chat_notes``) ------------ #
+    def _standing_for(self, tail: Any, tool_specs: Any) -> str:
+        """The standing text of THIS request's instructions (the kept form).
+
+        Worked out afresh, it holds live figures (how many chats are
+        indexed, an agent's state, recent note titles) that move from minute
+        to minute and every time the page saves the chat: sent as worked
+        out, no two replies would have the same instructions and the server
+        would reuse nothing. So a reply that CONTINUES the chat is sent the
+        live part the chat's last request carried, exactly: the chat's last
+        newest message is being sent again with its block, the tool names
+        are the same, and the part that follows the tools and the user's
+        settings (the Tools section, a tool's brief, the conversation's
+        files) is the same text. In every other case (the first kept reply,
+        a changed tool list or setting, a changed or dropped message, a
+        block that could not be held, another answerer) the reply cannot
+        continue anyway, and the live part is the fresh one.
+
+        ONE THING IN THE LIVE PART IS ACTED ON, so it is never left untrue:
+        WHO can take work. When the agents the roster names, or which of
+        them it marks paused or offline, differ from the held text (an agent
+        was deleted, added, paused, went offline), the live part is the
+        fresh one too: one missed reuse, and the model is not offered an
+        agent that is gone. The figures beside it (how many chats are
+        indexed, note titles, an agent's busy word and track record) stay
+        as first sent: they are counts, not things the model acts on.
+        Never raises."""
+        live, last = P.standing_parts(tail)
+        names = tuple(P.spec_name(s) for s in tool_specs or ())
+        try:
+            prior = self._prior
+            if (prior is not None and int(prior.tip) in self._held
+                    and tuple(prior.tools) == names and prior.standing[1] == last
+                    and _same_roster(prior.standing[0], live)):
+                live = str(prior.standing[0])
+        except Exception:  # noqa: BLE001 — the fresh text
+            log.debug("a chat's standing text could not be read", exc_info=True)
+        self._standing, self._tools = (live, last), names
+        return live + last
+
+    async def _read_notes(self, d: Any, body: Any, provider: str, model: str) -> None:
+        """ONCE a reply: is this reply's model server one whose chats' blocks
+        are kept in place, and which blocks do this chat's earlier messages go
+        with again? Sets ``_keeps``, ``_expected``, ``_chain`` and ``_held``
+        (by each message's place in the chat).
+
+        Only blocks first sent to the SAME server (provider, model and
+        address) are sent again, each only beside the very message, in the
+        very chat so far, it was sent with: from the first message that no
+        longer matches (an edited, regenerated or deleted one) on, nothing
+        is. Never raises (a cancel passes): on any fault nothing is kept and
+        the request is the one it always was."""
+        if self._notes_read:
+            return
+        self._notes_read = True
+        self._keeps, self._staged, self._expected = False, None, ("", "", "")
+        self._chain, self._held = None, {}
+        self._prior, self._tip, self._standing, self._tools = None, -1, ("", ""), ()
+        try:
+            if not self.plain:
+                return
+            pm = d.platform.providers
+            store = chat_notes_mod.store_for(self.engine)
+            keeps = getattr(pm, "keeps_notes", None)
+            if store is None or not callable(keeps):
+                return
+            if store.is_full(self.thread):
+                # The chat passed its ceiling: nothing is held for it any
+                # more, and it goes on in the usual form.
+                self._full = True
+                return
+            where = await _expected_server(d, provider, model)
+            if where is None or not keeps(where[0], where[1]):
+                return
+            whole = list(getattr(body, "messages", None) or [])
+            chain = chat_notes_mod.chain(whole)
+            held: dict[int, str] = {}
+            notes = store.get(self.thread)
+            newest = _user_index(whole)
+            if notes is not None and notes.is_for(where):
+                self._prior = notes
+                for place in sorted(notes.blocks):
+                    digest, block = notes.blocks[place]
+                    if place >= len(chain) or chain[place] != digest:
+                        break  # the chat changed here: nothing from here on
+                    if place < newest and str(getattr(whole[place], "role", "") or "") == "user":
+                        held[place] = block
+            self._expected, self._keeps, self._chain, self._held = where, True, chain, held
+            self._tip = newest
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — the request it always was
+            log.warning("a chat's kept blocks could not be read", exc_info=True)
+            self._keeps, self._staged, self._chain, self._held = False, None, None, {}
+            self._prior = None
+
+    async def held_beside(self, d: Any, body: Any, provider: str, model: str) -> "list[str] | None":
+        """What this reply sends again beside the chat's EARLIER messages:
+        for each message of ``body.messages`` (same order, same length) the
+        block it goes with ("" for none). None when there is none: every
+        other server, and a chat that holds nothing. The lanes hand it to
+        the fullness gauge and the summary's trigger (``_apply_compaction``),
+        so a chat that fills sooner SAYS it fills sooner. Read once a reply
+        (:meth:`_read_notes`); :meth:`place` sends exactly these. Never
+        raises."""
+        if not self.active:
+            return None
+        await self._read_notes(d, body, provider, model)
+        if not self._keeps or not self._held:
+            return None
+        count = len(getattr(body, "messages", None) or [])
+        return [self._held.get(i, "") for i in range(count)]
+
+    async def _notes_begin(self, d: Any, body: Any, items: list, newest: int, riders: list,
+                           provider: str, model: str) -> "int | None":
+        """Fill *riders* with the blocks this chat's earlier messages go with
+        again (:meth:`_read_notes`). Returns where the planned messages start
+        in the chat while the blocks are kept in place, None otherwise: then
+        nothing is filled, nothing is held and the request is the one it
+        always was. Never raises (a cancel passes)."""
+        await self._read_notes(d, body, provider, model)
+        if not self._keeps:
+            return None
+        try:
+            offset = len(getattr(body, "messages", None) or []) - len(items)
+            if offset < 0:
+                raise ValueError("the planned messages are not the end of the chat")
+            for place, block in self._held.items():
+                at = place - offset
+                if 0 <= at < newest and str(getattr(items[at], "role", "") or "") == "user":
+                    riders[at] = block
+            return offset
+        except Exception:  # noqa: BLE001 — the request it always was
+            log.warning("a chat's kept blocks could not be placed", exc_info=True)
+            self._keeps, self._staged, self._chain, self._held = False, None, None, {}
+            for i in range(len(riders)):
+                riders[i] = ""
+            return None
+
+    def _notes_stage(self, offset: "int | None", items: list, final: Any, once: str, *,
+                     outside: bool) -> None:
+        """What this request holds for the chat: for each user message it
+        sends with a block, the block (an earlier one as it was sent again;
+        the newest one's only when it may be held: nothing in it but the
+        app's own lines and this PC's own memory recall, the message beside
+        it sent whole). Written to the store by :meth:`sent`, once the
+        request has really been answered by the expected model server."""
+        self._staged = None
+        if offset is None or not self._keeps or self._chain is None:
+            return
+        try:
+            digests = self._chain
+            planned = list(getattr(final, "messages", None) or [])
+            start = len(items) - len(planned)
+            if start < 0:
+                return
+            staged: dict[int, tuple[str, str]] = {}
+            last = len(planned) - 1
+            for j, m in enumerate(planned):
+                rider = str(m.get("rider") or "")
+                if not rider or m.get("role") != "user":
+                    continue
+                if j == last and (outside or rider != once or getattr(final, "clipped_last", False)):
+                    continue  # (a block that is too long is refused by the store itself)
+                place = offset + start + j
+                if 0 <= place < len(digests):
+                    staged[place] = (digests[place], rider)
+            self._staged = staged
+        except Exception:  # noqa: BLE001 — nothing is held
+            log.debug("a chat's blocks could not be staged", exc_info=True)
+            self._staged = None
+
+    async def sent(self, d: Any, body: Any, *, round_index: int, provider: str, model: str,
+                   usage: Any, as_planned: bool = True) -> None:
+        """One main model call of this reply was answered: *provider* and
+        *model* answered it, and *usage* is the server's own count. Both lanes
+        call it right after each round's call (MIRROR NOTE, lock-step); only
+        the reply's FIRST call (``round_index`` 0) does anything: a later
+        round is the same reply with a tool's result added, never a first
+        call.
+
+        WHAT THE CHAT HOLDS is written here and only here: when this request
+        was built in the kept form, was sent AS PLANNED (*as_planned*: not
+        cut to fit before the call or after a "too long" refusal) AND the
+        expected server (provider, model and address) really answered it,
+        the blocks and the standing text it was sent with; in every other
+        case what the chat holds goes (another model, another provider, a
+        cloud model, the same provider at another address, the blocks no
+        longer kept, a reply cut to fit, a reply sent the old way, a coding
+        reply in the chat that runs through these two lanes; a hosted coding
+        session and a panel's round do not pass here and change nothing). So
+        a block is only ever sent again to the server that was first sent it.
+
+        THE SWITCH hears what the server says it reused of this call
+        (``ProviderManager.note_reply_reuse``; one of the user's own model
+        servers only): from those counts alone the blocks start being kept in
+        place for a server that reuses nothing across replies, and stop again
+        when keeping does not pay. Every later reply counts as what it was.
+
+        Never raises (a cancel passes)."""
+        if round_index != 0:
+            return
+        try:
+            store = chat_notes_mod.store_for(self.engine) if self.thread else None
+            if not self.active:
+                # A coding reply in this chat that runs through the two chat
+                # lanes (``harness=``): it is not the chat's own kind of
+                # reply, so what the chat holds goes. (A hosted coding
+                # session and a panel's round do not pass here at all.)
+                if store is not None:
+                    store.forget(self.thread, closed_too=False)
+                return
+            pm = d.platform.providers
+            provider, model = str(provider or "").strip(), str(model or "").strip()
+            if store is not None:
+                answered = None
+                if self._keeps and as_planned and provider and model:
+                    answered = await _server(d, provider, model)
+                if answered is not None and tuple(answered) == tuple(self._expected):
+                    store.put(
+                        self.thread, self._expected, dict(self._staged or {}),
+                        standing=self._standing, tools=self._tools, tip=self._tip,
+                    )
+                else:
+                    # (A chat that passed its ceiling stays closed.)
+                    store.forget(self.thread, closed_too=False)
+            own = getattr(pm, "is_own_model_provider", None)
+            note = getattr(pm, "note_reply_reuse", None)
+            reused = usage.get("cache_read_input_tokens") if isinstance(usage, dict) else None
+            if (not provider or not model or reused is None or not callable(note)
+                    or not callable(own) or not own(provider)):
+                return
+            users = sum(1 for m in (getattr(body, "messages", None) or [])
+                        if str(getattr(m, "role", "") or "") == "user")
+            await asyncio.to_thread(
+                note, provider, model, sent=int(usage.get("input_tokens", 0) or 0), reused=reused,
+                later=users >= 2, kept_form=self._judged(),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — a record never breaks a reply
+            log.debug("a reply's reuse could not be noted", exc_info=True)
+
+    def _judged(self) -> bool:
+        """May this reply be counted for or against keeping blocks in place
+        on its server? Only a reply BUILT IN THE KEPT FORM, and not one that
+        could not continue because the app's OWN rule kept the block before
+        it from being held (it carried a file's text, the page, project
+        knowledge ...: a chat whose every message does would otherwise
+        switch the mode off for every chat). Whatever else happened to a
+        kept-form reply (its tool list changed, it followed a tool round, a
+        message was edited, another reply came between) it counts as what
+        it was."""
+        if not self._keeps:
+            return False
+        try:
+            prior = self._prior
+            if prior is not None and int(prior.tip) >= 0 and int(prior.tip) not in prior.blocks:
+                return False
+        except Exception:  # noqa: BLE001 — cannot tell: it counts
+            pass
+        return True
 
     def note_shed(self, record: Any) -> None:
         """Tell the reply's own record (the lanes' ``_refit_note``, which the
@@ -709,14 +1095,71 @@ def _chat_of(turn_id: str) -> str:
         return ""
 
 
-async def begin(d: Any, body: Any, *, harness: Any = None, low_trust: bool = False) -> StableTurn:
+def _same_roster(held: Any, fresh: Any) -> bool:
+    """Do two standing texts name the same agents with the same paused /
+    offline marks (``agents.roster.roster_marks``)? False on any doubt: the
+    fresh text is sent."""
+    try:
+        from ..agents.roster import roster_marks
+
+        return roster_marks(held) == roster_marks(fresh)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _expected_server(d: Any, provider: str, model: str) -> "tuple[str, str, str] | None":
+    """The model server of the user's own that this reply is expected to go
+    to, as (provider, model, address): the person's pick; with no pick, the
+    configured default provider and that provider's own default model AS
+    THEY ARE NOW (never what the chat held before: the router decides by what
+    is configured now, and the reply's form must agree with it). Read off the
+    adapter the manager builds (``egress.server_of``), the way the router
+    reads the adapter that answers. None when it is not one of the user's own
+    servers, or cannot be known here (under Auto the router picks inside the
+    model call). Never raises."""
+    try:
+        cfg = d.platform.config
+        pm = d.platform.providers
+        p = (provider or "").strip() or str(getattr(cfg, "default_provider", "") or "").strip()
+        if not p or p == "auto" or not pm.is_own_model_provider(p):
+            return None
+        return await _server(d, p, (model or "").strip())
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — cannot tell: nothing is kept in place
+        return None
+
+
+async def _server(d: Any, provider: str, model: str) -> "tuple[str, str, str] | None":
+    """(provider, model, address) of the model server the manager's adapter
+    for *provider* and *model* talks to ("" = the provider's own default
+    model): ``egress.server_of``. None when it cannot be told. Off the loop
+    (it asks the manager for the adapter). Never raises (a cancel passes)."""
+    try:
+        from ..providers.egress import server_of
+
+        pm = d.platform.providers
+        where = await asyncio.to_thread(lambda: server_of(pm.get(provider, model or None), pm))
+        return where if where[0] and where[1] else None
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def begin(d: Any, body: Any, *, harness: Any = None, low_trust: bool = False,
+                plain: bool = True) -> StableTurn:
     """This reply's :class:`StableTurn`. A coding session gets an inactive
     one. Reads the chat's kept tool names, off the loop; a new chat starts
-    empty. Never raises."""
-    if harness is not None:
-        return StableTurn(active=False)
+    empty. *plain* (v9.9.9): False for a door that is not the chat itself
+    (a pane cut to a few tools): its notes are never kept in place. Never
+    raises."""
     engine = getattr(getattr(d, "platform", None), "engine", None)
     thread = str(getattr(body, "thread_id", "") or "").strip()[: chat_kept.ID_MAX]
+    if harness is not None:
+        # (It knows its chat only so that :meth:`StableTurn.sent` can drop
+        # what a plain chat held there: v9.9.9.)
+        return StableTurn(active=False, engine=engine, thread=thread)
     turn = str(getattr(body, "turn_id", "") or "").strip()[: chat_kept.ID_MAX]
     kept = chat_kept.Kept()
     if thread and engine is not None:
@@ -726,7 +1169,8 @@ async def begin(d: Any, body: Any, *, harness: Any = None, low_trust: bool = Fal
             raise
         except Exception:  # noqa: BLE001
             kept = chat_kept.Kept()
-    return StableTurn(active=True, engine=engine, thread=thread, turn=turn, kept=kept, low_trust=low_trust)
+    return StableTurn(active=True, engine=engine, thread=thread, turn=turn, kept=kept, low_trust=low_trust,
+                      plain=plain)
 
 
 __all__ = [

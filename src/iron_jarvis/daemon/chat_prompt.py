@@ -39,12 +39,14 @@ one cached profile (a ``stat`` at most) and the lanes call it off the loop.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..context.prefix import held as _held
 from ..context.prefix import own as _own
+from ..context.prefix import standing as _standing
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +101,14 @@ PARTS: tuple[Part, ...] = (
 )
 PART_NAMES: tuple[str, ...] = tuple(p.name for p in PARTS)
 BY_NAME: dict[str, Part] = {p.name: p for p in PARTS}
+#: The parts that ALWAYS bring material from outside this PC's own memory
+#: into what rides beside a message: the page, an app's resources, a
+#: pointed-to chat. A block that holds any of them is never held for a later
+#: reply (v9.9.9, ``daemon/chat_notes``; :attr:`ChatPrompt.outside`, which
+#: also answers for an attached file's text, the memory profile's block and
+#: everything that was found for the question other than this PC's own
+#: memory recall).
+OUTSIDE_PARTS: frozenset[str] = frozenset({"page", "resources", "refs"})
 
 
 # --------------------------------------------------------------------------- #
@@ -214,6 +224,9 @@ class ChatPrompt:
         self.pieces: dict[str, list[str]] = {}
         self.trace: list[tuple[str, int]] = []
         self._browser = ""
+        #: v9.9.9: why this reply's block may not be held for a later reply
+        #: (:attr:`outside`): each reason once, said by the part that saw it.
+        self.outside_why: list[str] = []
 
     # -- bookkeeping --------------------------------------------------------
     def _note(self, part: str, text: Any, *, always: bool = False) -> None:
@@ -236,6 +249,30 @@ class ChatPrompt:
         """Everything this reply is sent as instructions, as the compaction
         and the planner price it (``system + tail``)."""
         return self.system + self.tail
+
+    @property
+    def outside(self) -> bool:
+        """Does what rides beside this message hold ANYTHING but the app's
+        own lines and this PC's own memory recall? True for the page, an
+        app's resources and a pointed-to chat (:data:`OUTSIDE_PARTS`, read
+        off the trace, so a part both lanes build is answered the same for
+        both), for an attached file's TEXT (a section that only names the
+        conversation's files is the app's own line), for a memory profile's
+        block (its guide and notes come from a memory base), and for what
+        was found for the question when that is more than a recall that
+        asked only this PC's own memory: project knowledge (documents'
+        text), the project's recent activity, earlier work on record, a
+        connected memory's notes, or a recall that asked a memory base that
+        is not on this PC; and for the description of a skill the message
+        fits (a skill file's own text). Such a block is never held for a
+        later reply (``daemon/chat_notes``). What a recall of this PC's own
+        memory found IS held: it can quote short snippets of indexed files
+        and of other chats."""
+        return bool(self.outside_why) or any(size and part in OUTSIDE_PARTS for part, size in self.trace)
+
+    def _outside(self, why: str) -> None:
+        if why not in self.outside_why:
+            self.outside_why.append(why)
 
     # -- the head -----------------------------------------------------------
     def head(self, *, persona: str, where_line: str, profile: str, coding: bool, browser: str) -> None:
@@ -267,6 +304,16 @@ class ChatPrompt:
         self.tail += grounding.query()
         self.tail += _own(ct.page_steps_block(body, platform))
         self._note("grounding", stable, always=True)
+        # v9.9.9: what a later reply may be sent again (:attr:`outside`).
+        # Read here, where the grounding is in hand: ONLY a recall that
+        # asked this PC's own memory, and nothing else that was found.
+        if str(getattr(brain, "block", "") or "").strip():
+            self._outside("memory profile")
+        for name in ("project_query", "work", "connector"):
+            if str(getattr(grounding, name, "") or "").strip():
+                self._outside(name)
+        if str(getattr(grounding, "fabric", "") or "").strip() and not getattr(grounding, "fabric_local", False):
+            self._outside("recall")
 
     def ceiling(self, line: str) -> None:
         """The browser sidebar's one line (a turn cut to the browser's tools)."""
@@ -300,6 +347,12 @@ class ChatPrompt:
             self.tail += attached
             self._piece("attachments", str(attached))
             self._note("attachments", attached)
+            # v9.9.9: a file's own TEXT is outside material; the lines that
+            # only name the conversation's files are the app's own. A block
+            # that cannot say which (no halves) counts as text.
+            files = getattr(attach_block, "files", None)
+            if files is None or str(files).strip():
+                self._outside("attachments")
 
     def page(self, page: str) -> None:
         self.tail += _own(page)  # it carries its own fence
@@ -331,7 +384,7 @@ class ChatPrompt:
         beside the newest message for a plain chat reply)."""
         after = grounding.after_skill()
         self.system += after
-        self.tail += _own(grounding.live_last())
+        self.tail += _standing(grounding.live_last())  # v9.9.9: it follows no message's words
         self._note("roster", after)
 
     def folder(self, text: str) -> None:
@@ -364,22 +417,30 @@ class ChatPrompt:
         from . import chat_turn as ct
 
         start = len(self.system)
-        if ct._is_browser_agent_turn(held):
-            self.system += stable.later("\n\n" + ct.browser_agent_block(held))
-        prefs = ct.browsing_preferences_block(platform.config, held, event_bus=platform.event_bus)
-        if prefs:
-            self.system += stable.later("\n\n" + prefs)
-        pref = ct.preference_block(held)
-        if pref:
-            self.system += stable.later("\n\n" + pref)
-        skill = ct.skill_block(held)
-        if skill:
-            self.system += stable.later("\n\n" + skill)
+        # v9.9.9: these four follow a TOOL the reply holds, never this
+        # message's words (``StableTurn.tool_briefs``: a chat whose blocks
+        # are kept in place sends them once a request, in the instructions).
+        follows = getattr(stable, "tool_briefs", None)
+        with follows() if callable(follows) else contextlib.nullcontext():
+            if ct._is_browser_agent_turn(held):
+                self.system += stable.later("\n\n" + ct.browser_agent_block(held))
+            prefs = ct.browsing_preferences_block(platform.config, held, event_bus=platform.event_bus)
+            if prefs:
+                self.system += stable.later("\n\n" + prefs)
+            pref = ct.preference_block(held)
+            if pref:
+                self.system += stable.later("\n\n" + pref)
+            skill = ct.skill_block(held)
+            if skill:
+                self.system += stable.later("\n\n" + skill)
         cap = ct.capability_block(held, platform.config)
         if cap:
             self.system += "\n\n" + (capability_short(cap) if self.short else cap)
         if skills_fit:
             self.system += stable.later("\n\n" + skills_fit)
+            # v9.9.9: a skill's own description is text from a skill file,
+            # not the app's own words: a block that carries it is never held.
+            self._outside("skills")
         self._note("briefs", self.system[start:])
 
     def tools(self, stable: Any, facts: "Callable[[], ToolFacts]") -> None:
@@ -513,7 +574,8 @@ def tools_section(stable: Any, f: ToolFacts) -> str:
 
 
 __all__ = [
-    "BY_NAME", "CAPABILITY_FIRST_SHORT", "CHART_SHORT", "ChatPrompt", "DRAFT_SHORT", "PARTS", "PART_NAMES", "Part",
+    "BY_NAME", "CAPABILITY_FIRST_SHORT", "CHART_SHORT", "ChatPrompt", "DRAFT_SHORT", "OUTSIDE_PARTS", "PARTS",
+    "PART_NAMES", "Part",
     "SHORT_BELOW_CHARS", "ToolFacts", "capability_short", "holds_little", "holds_little_profile",
     "tools_section",
 ]

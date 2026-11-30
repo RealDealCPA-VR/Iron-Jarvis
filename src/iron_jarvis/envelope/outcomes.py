@@ -105,6 +105,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +147,51 @@ FORMS: tuple[str, ...] = (FORM_NATIVE, FORM_GUIDED, FORM_PROMPTED)
 #: What :func:`record_reply_form` reports when a reply moved the model.
 MOVED_TO_GUIDED = "guided"
 MOVED_BACK = "recovered"
+
+# --------------------------------------------------------------------------- #
+# Keeping a chat's once-only blocks in place (v9.9.9, ``daemon/chat_notes``;
+# the fields are named ``notes_*``)
+# --------------------------------------------------------------------------- #
+#: A later reply of a chat whose first call the server reports reusing at
+#: least this share of: the server shares what chats begin with, so sending
+#: the notes once is right for it. It ends a run of misses.
+NOTES_SHARED_AT = 0.20
+#: A later reply's first call of at least :data:`NOTES_MISS_TOKENS` tokens
+#: that the server reports reusing less than this share of is a MISS.
+NOTES_MISS_BELOW = 0.05
+NOTES_MISS_TOKENS = 1000
+#: This many misses running: the notes are kept in place for the model.
+NOTES_MISS_RUN = 4
+#: While they are kept, EVERY later reply whose first call the server
+#: reported a count for is judged, whatever it was (its tool list changed, it
+#: followed a tool round or a side question, history was cut): a HIT when the
+#: server reports reusing at least this share of it.
+NOTES_HIT_AT = 0.50
+#: After each :data:`NOTES_JUDGE_AFTER` such replies, fewer than
+#: :data:`NOTES_MIN_HITS` hits mean keeping does not pay (a kept chat is
+#: larger, so a miss costs more than it did): back to sending the notes once,
+#: and no new try for :data:`NOTES_RETRY_DAYS` days.
+NOTES_JUDGE_AFTER = 12
+NOTES_MIN_HITS = 6
+NOTES_RETRY_DAYS = 30
+
+#: What :meth:`OutcomeLedger.record_reuse` reports when a reply moved the model.
+NOTES_NOW_KEPT = "kept"
+NOTES_NOW_ONCE = "once"
+
+
+def now() -> datetime:
+    """The clock the 30 days are counted on (UTC). A test replaces it."""
+    return datetime.now(timezone.utc)
+
+
+def _when(text: Any) -> "datetime | None":
+    try:
+        at = datetime.fromisoformat(str(text or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
 
 #: A live success rate this clean at the recommended rung earns a re-probe
 #: HINT for any higher rung the stored profile keeps below threshold (never
@@ -239,6 +285,18 @@ class OutcomeLedger:
     guided_rung: str = ""
     #: Usable replies running at the more guided form, while guided.
     guided_ok_run: int = 0
+    #: v9.9.9: each chat's once-only notes are kept in place for this
+    #: model server (False = they are sent once, as for every other server).
+    notes_kept: bool = False
+    #: When that last changed (ISO, UTC); "" = it never did.
+    notes_since: str = ""
+    #: Later replies running that the server reused nothing of (sent once).
+    notes_miss_run: int = 0
+    #: While kept: later replies judged in this round of judging, and the hits.
+    notes_tried: int = 0
+    notes_hits: int = 0
+    #: Keeping brought no gain: no new try before this moment (ISO, UTC).
+    notes_off_until: str = ""
 
     # ------------------------------------------------------------------ #
     # Recording
@@ -266,7 +324,99 @@ class OutcomeLedger:
         self.tool_protocols.clear()
         self.steps = Counter()
         self._leave_guided()
+        self._forget_notes()
         return True
+
+    def _forget_notes(self) -> None:
+        """A new measurement of the model starts the notes' judging over: the
+        state and its counters. NOT the 30-day pause (``notes_off_until``):
+        that keeping did not pay on this server is a fact about the server,
+        and measuring the model again (the idle trial does it by itself)
+        must not start a new try before the pause is over."""
+        self.notes_kept = False
+        self.notes_since = ""
+        self.notes_miss_run = 0
+        self.notes_tried = 0
+        self.notes_hits = 0
+
+    def record_reuse(self, *, sent: int, reused: "int | None", later: bool, at: datetime,
+                     kept_form: bool = True) -> str:
+        """The first model call of one plain chat reply, in the server's own
+        numbers: *sent* tokens, of which it says it *reused* that many (None
+        = it said nothing: nothing changes), on a second or later reply of
+        its chat (*later*; a chat's first reply has nothing to reuse and
+        changes nothing). Returns :data:`NOTES_NOW_KEPT` /
+        :data:`NOTES_NOW_ONCE` when this reply moved the model, ``""``
+        otherwise.
+
+        * Sent once (the default): a later reply reused by at least
+          :data:`NOTES_SHARED_AT` ends the run of misses; one of at least
+          :data:`NOTES_MISS_TOKENS` tokens reused by less than
+          :data:`NOTES_MISS_BELOW` is a miss; :data:`NOTES_MISS_RUN` running
+          keep the notes in place, unless keeping was tried and did not pay
+          less than :data:`NOTES_RETRY_DAYS` days ago (a pause that ends more
+          than that many days ahead is a wrong clock's and has expired).
+        * Kept: every later reply that was BUILT IN THE KEPT FORM
+          (*kept_form*) and has a reported count is judged as what it was,
+          with no exemption for what happened to it (its tool list changed,
+          it followed a tool round, it did not continue). A reply the app
+          itself built in the usual form (a pane, a reply at low trust, a
+          chat that holds nothing more), or one that could not continue
+          because the app's own rule kept the block before it from being
+          held, says nothing about whether keeping pays on this server and
+          is not counted. After each :data:`NOTES_JUDGE_AFTER` judged
+          replies, fewer than :data:`NOTES_MIN_HITS` hits send the notes
+          once again; otherwise the judging starts over, so a server that
+          stops reusing is seen. The mode never stays on without paying.
+        """
+        if reused is None or isinstance(reused, bool) or not later:
+            return ""
+        try:
+            sent, reused = int(sent or 0), max(0, int(reused))
+        except (TypeError, ValueError):
+            return ""
+        if sent <= 0:
+            return ""
+        share = min(reused, sent) / sent
+        if not self.notes_kept:
+            if share >= NOTES_SHARED_AT:
+                self.notes_miss_run = 0
+                return ""
+            if sent < NOTES_MISS_TOKENS or share >= NOTES_MISS_BELOW:
+                return ""
+            # The pause counts only while it ends within NOTES_RETRY_DAYS of
+            # now: one that ends later was written by a clock that was wrong
+            # (it could park the mode for decades), and it has expired.
+            until = _when(self.notes_off_until)
+            if until is not None and at < until <= at + timedelta(days=NOTES_RETRY_DAYS):
+                return ""
+            self.notes_miss_run += 1
+            if self.notes_miss_run < NOTES_MISS_RUN:
+                return ""
+            self.notes_kept = True
+            self.notes_since = at.isoformat()
+            self.notes_miss_run = 0
+            self.notes_tried = 0
+            self.notes_hits = 0
+            self.notes_off_until = ""
+            return NOTES_NOW_KEPT
+        if not kept_form:
+            return ""
+        self.notes_tried += 1
+        if share >= NOTES_HIT_AT:
+            self.notes_hits += 1
+        if self.notes_tried < NOTES_JUDGE_AFTER:
+            return ""
+        enough = self.notes_hits >= NOTES_MIN_HITS
+        self.notes_tried = 0
+        self.notes_hits = 0
+        if enough:
+            return ""
+        self.notes_kept = False
+        self.notes_since = at.isoformat()
+        self.notes_miss_run = 0
+        self.notes_off_until = (at + timedelta(days=NOTES_RETRY_DAYS)).isoformat()
+        return NOTES_NOW_ONCE
 
     def _leave_guided(self) -> None:
         self.fail_run = 0
@@ -360,6 +510,22 @@ class OutcomeLedger:
             ledger.guided_rung = str(rung)
             ledger.guided_ok_run = min(runs["guided_ok_run"], RECOVER_RUN)
         ledger.fail_run = min(runs["fail_run"], STUMBLE_RUN)
+        # v9.9.9: the notes' state, each field checked (a bad one is its default).
+        counts = {}
+        for key, top in (("notes_miss_run", NOTES_MISS_RUN), ("notes_tried", NOTES_JUDGE_AFTER),
+                         ("notes_hits", NOTES_JUDGE_AFTER)):
+            value = data.get(key)
+            ok_int = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            counts[key] = min(value, top) if ok_int else 0
+        ledger.notes_kept = data.get("notes_kept") is True
+        since, until = data.get("notes_since"), data.get("notes_off_until")
+        ledger.notes_since = since if isinstance(since, str) and _when(since) is not None else ""
+        ledger.notes_off_until = until if isinstance(until, str) and _when(until) is not None else ""
+        if ledger.notes_kept:
+            ledger.notes_tried = counts["notes_tried"]
+            ledger.notes_hits = min(counts["notes_hits"], ledger.notes_tried)
+        else:
+            ledger.notes_miss_run = counts["notes_miss_run"]
         return ledger
 
     def save(self, home: Path) -> Path:
@@ -499,6 +665,48 @@ def guided_state_of(home: Path, provider: str, model_id: str) -> GuidedState | N
         return GuidedState(ledger.guided, ledger.guided_rung, ledger.profile_stamp)
     except Exception:  # noqa: BLE001
         return None
+
+
+@dataclass
+class NotesState:
+    """What the manager keeps in memory of a model's notes state (v9.9.9):
+    no ledger read on the event loop."""
+
+    kept: bool = False
+    since: str = ""
+    stamp: str = ""
+
+
+def record_reuse_state(
+    home: Path, provider: str, model_id: str, *, sent: int, reused: "int | None", later: bool,
+    kept_form: bool = True,
+) -> "tuple[str, NotesState | None]":
+    """One plain chat reply's first call, in the server's own numbers
+    (:meth:`OutcomeLedger.record_reuse`), and the model's notes state after
+    it (None when nothing could be recorded). The ledger is stamped with the
+    profile's generation first, so a new measurement starts over. Written
+    only when something changed. NEVER raises; synchronous file I/O (callers
+    hop through ``asyncio.to_thread``); trusted providers are the caller's
+    to skip (``ProviderManager.note_reply_reuse``)."""
+    try:
+        profile = load_profile(home, provider, model_id)
+        if profile is None:
+            profile = CapabilityProfile(model_id=model_id, provider=provider)
+        if profile.is_trusted():
+            return "", None
+        with _lock_for(home, provider, model_id):
+            ledger = OutcomeLedger.load(home, provider, model_id)
+            reset = ledger.ensure_stamp(generation_stamp(profile))
+            before = (ledger.notes_kept, ledger.notes_since, ledger.notes_miss_run,
+                      ledger.notes_tried, ledger.notes_hits, ledger.notes_off_until)
+            moved = ledger.record_reuse(sent=sent, reused=reused, later=later, at=now(), kept_form=kept_form)
+            after = (ledger.notes_kept, ledger.notes_since, ledger.notes_miss_run,
+                     ledger.notes_tried, ledger.notes_hits, ledger.notes_off_until)
+            if reset or after != before:
+                ledger.save(home)
+        return moved, NotesState(ledger.notes_kept, ledger.notes_since, ledger.profile_stamp)
+    except Exception:  # noqa: BLE001 — never-raising by contract
+        return "", None
 
 
 def tuned_for(profile: CapabilityProfile, state: GuidedState | None) -> CapabilityProfile:

@@ -287,6 +287,10 @@ class ProviderManager:
         #: (``outcomes.GuidedState``), set off the loop by ``note_reply_form``
         #: and ``load_guided_states``; read on the loop by ``reply_guided``.
         self._guided: dict[tuple[str, str], Any] = {}
+        #: v9.9.9: each of the user's own models' notes state, in MEMORY
+        #: (``outcomes.NotesState``), set off the loop by ``note_reply_reuse``
+        #: and ``load_guided_states``; read on the loop by ``keeps_notes``.
+        self._notes: dict[tuple[str, str], Any] = {}
         #: Resolver for the LOCAL models OpenCode may serve. Injected (and
         #: defaulting to "none") so a bare ProviderManager() never shells out.
         self._opencode_resolver: Callable[[], list[str]] = opencode_allowed or (lambda: [])
@@ -1161,6 +1165,65 @@ class ProviderManager:
         except Exception:  # noqa: BLE001
             return ""
 
+    def note_reply_reuse(self, provider: str, model: str, *, sent: int, reused: "int | None",
+                         later: bool, kept_form: bool = True) -> str:
+        """v9.9.9: the first model call of one plain chat reply of a user's
+        own model, in the server's own numbers (``envelope/outcomes.
+        OutcomeLedger.record_reuse``): how many tokens it was sent and how
+        many it says it reused (None = it said nothing: nothing is recorded
+        and no file is touched). Keeps the model's notes state in memory.
+        Returns what the reply moved (``"kept"`` / ``"once"`` / ``""``).
+        Trusted providers and a manager with no envelope home record
+        nothing. BLOCKING (one small file, under the ledger's own lock): the
+        chat lanes call it through ``asyncio.to_thread``. Never raises."""
+        provider = (provider or "").strip()
+        model = (model or "").strip()
+        try:
+            if reused is None or not model or not self.is_own_model_provider(provider):
+                return ""
+            home = self._envelope_home
+            if home is None:
+                return ""
+            from ..envelope.outcomes import record_reuse_state
+
+            moved, state = record_reuse_state(
+                home, provider, model, sent=sent, reused=reused, later=later, kept_form=kept_form,
+            )
+            if state is not None:
+                self._notes[(provider, model)] = state
+            return moved
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def notes_state(self, provider: str, model: str) -> "tuple[bool, str]":
+        """v9.9.9: ``(kept, since)`` for one of the user's own models: are
+        each chat's once-only notes kept in place for its server right now,
+        and since when (ISO, UTC; "" = it never changed)? ``(False, "")`` for
+        a trusted provider and whenever nothing is known. The state counts
+        only while its stamp matches the profile's generation (a new
+        measurement starts over). From memory and one ``stat``: safe on the
+        event loop. Never raises."""
+        provider = (provider or "").strip()
+        model = (model or "").strip()
+        try:
+            if not model or not self.is_own_model_provider(provider):
+                return False, ""
+            state = self._notes.get((provider, model))
+            if state is None:
+                return False, ""
+            from ..envelope.outcomes import generation_stamp
+
+            if state.stamp != generation_stamp(self._envelope_entry(provider, model)[0]):
+                return False, ""
+            return bool(state.kept), str(state.since or "")
+        except Exception:  # noqa: BLE001
+            return False, ""
+
+    def keeps_notes(self, provider: str, model: str) -> bool:
+        """v9.9.9: are each chat's once-only notes kept in place for this
+        model's server right now (:meth:`notes_state`)? Never raises."""
+        return self.notes_state(provider, model)[0]
+
     def is_own_model_provider(self, provider: str) -> bool:
         """Release 9: is ``provider`` one of the user's OWN model servers
         (Ollama, the custom slot, a fleet node: ``providers.local``), the only
@@ -1188,7 +1251,7 @@ class ProviderManager:
         try:
             import json
 
-            from ..envelope.outcomes import GuidedState
+            from ..envelope.outcomes import GuidedState, NotesState
 
             for path in envelope_store.envelope_dir(home).glob("*.outcomes.json"):
                 try:
@@ -1210,6 +1273,11 @@ class ProviderManager:
                         ledger.guided, ledger.guided_rung, ledger.profile_stamp
                     )
                     found += int(ledger.guided)
+                # v9.9.9: and whether its chats' notes are kept in place.
+                if key not in self._notes:
+                    self._notes[key] = NotesState(
+                        ledger.notes_kept, ledger.notes_since, ledger.profile_stamp
+                    )
         except Exception:  # noqa: BLE001
             pass
         return found

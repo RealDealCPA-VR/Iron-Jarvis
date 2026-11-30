@@ -937,6 +937,53 @@ def _note_call(adapter: Any, response: Any) -> None:
         pass
 
 
+def only_kept_for(adapter: Any, system: Any, messages: Any, manager: Any = None) -> "tuple[Any, Any]":
+    """v9.9.9 (``daemon/chat_notes``): the instructions and messages THIS
+    adapter is sent, as ``(system, messages)``.
+
+    For a model server that reuses a request only when the whole request
+    before it is repeated, a plain chat's request is built in the kept form:
+    an earlier user message goes with the block it was first sent with
+    (``LLMMessage.kept_chars`` characters at the end of its content), and
+    the instructions tell the model what such a block is
+    (``prefix.KEPT_NOTE``). Every message of such a request that carries a
+    block of the app's names the ONE server the form is for (``kept_for``:
+    provider, model, address). An adapter that is not that server (a
+    failover, a reroute for a picture, the same provider at another address)
+    gets every earlier message as the person's own words and the sentence
+    every other request has (``prefix.BLOCK_NOTE``): no earlier block and no
+    word of the kept form leaves for a server that was not first sent them.
+    The very same objects when nothing is marked, or when this adapter is the
+    server they are for. Called at every place the router hands messages to
+    an adapter (``_timed_complete``, both calls of ``_stream_one``, the two
+    demo fallbacks). On any doubt about who the adapter is, the blocks are
+    left out."""
+    try:
+        marked = [m for m in messages or () if getattr(m, "kept_for", None)]
+    except Exception:  # noqa: BLE001 — not a list of messages: as given
+        return system, messages
+    if not marked:
+        return system, messages
+    from .egress import server_of
+
+    where = server_of(adapter, manager)
+    if where[0] and all(tuple(m.kept_for) == where for m in marked):
+        return system, messages
+    out = []
+    for m in messages:
+        if getattr(m, "kept_for", None):
+            # A copy: the caller's own message (the lane keeps sending it to
+            # the server it is for) is never changed.
+            n = int(getattr(m, "kept_chars", 0) or 0)
+            content = str(getattr(m, "content", "") or "")
+            m = dataclasses.replace(m, content=content[: max(0, len(content) - n)] if n > 0 else content,
+                                    kept_chars=0, kept_for=None)
+        out.append(m)
+    from ..context.prefix import BLOCK_NOTE, KEPT_NOTE
+
+    return str(system or "").replace(KEPT_NOTE, BLOCK_NOTE), out
+
+
 def _note_final(adapter: Any, frame: Any) -> None:
     """:func:`_note_call` for a stream's terminal ``final`` frame."""
     if isinstance(frame, dict) and frame.get("type") == "final":
@@ -2474,8 +2521,10 @@ class ModelRouter:
         ``reasoning`` (v1.263.0) rides only when set — the call stays
         byte-identical for every adapter and test double otherwise."""
         t0 = self._clock()
+        # v9.9.9: a kept block goes only to the server it is for.
+        _system, _messages = only_kept_for(adapter, system, messages, self.manager)
         resp = await adapter.complete(
-            system=system, messages=messages, tools=tools,
+            system=_system, messages=_messages, tools=tools,
             **({"reasoning": reasoning} if reasoning else {}),
         )
         try:
@@ -2975,8 +3024,9 @@ class ModelRouter:
             fallback = self.manager.get("mock")
             if fallback is adapter:
                 raise
+            _system, _messages = only_kept_for(fallback, system, messages, self.manager)
             response = await fallback.complete(
-                system=system, messages=messages, tools=tools
+                system=_system, messages=_messages, tools=tools
             )
             # The mock answered after the chosen mock failed — still "mock"
             # (v1.165.0). MIRROR NOTE (lock-step): stream()'s mock tail.
@@ -3013,6 +3063,9 @@ class ModelRouter:
         # v1.323.0: every attempt's frames go through the `<think>` splitter
         # (a fresh one per attempt), and only an ANSWER frame commits the
         # attempt — a `thinking` frame is display-only (`_is_answer_frame`).
+        # v9.9.9: a kept block goes only to the server it is for (the
+        # `_timed_complete` twin), on the straight pass and on every try.
+        system, messages = only_kept_for(adapter, system, messages, self.manager)
         if not retry:
             _t0 = self._clock()
             async for frame in _split_think_frames(adapter.stream(
@@ -3527,8 +3580,9 @@ class ModelRouter:
         fallback = self.manager.get("mock")
         if fallback is adapter:
             raise primary_exc
+        _system, _messages = only_kept_for(fallback, system, messages, self.manager)
         async for frame in _split_think_frames(fallback.stream(
-            system=system, messages=messages, tools=tools
+            system=_system, messages=_messages, tools=tools
         )):
             # The mock answered after the chosen mock failed — still "mock"
             # (v1.165.0). MIRROR NOTE (lock-step): complete()'s mock tail.

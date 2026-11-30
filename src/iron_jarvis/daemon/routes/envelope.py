@@ -561,6 +561,12 @@ def register(app: FastAPI, d) -> None:
         # stumbling with tools)? The manager's own reading (one stat a file).
         ask = getattr(d.platform.providers, "reply_guided", None)
         guided = await asyncio.to_thread(ask, provider, model) if callable(ask) else False
+        # v9.9.9: are chats sent to this model's server with their blocks
+        # kept in place right now (its own reuse counts decide,
+        # ``envelope/outcomes``)? The manager's own reading. (Since when is
+        # in the model's record; no page shows it, so it is not sent.)
+        ask_notes = getattr(d.platform.providers, "keeps_notes", None)
+        notes_kept = await asyncio.to_thread(ask_notes, provider, model) if callable(ask_notes) else False
         return {
             "provider": provider,
             "model": model,
@@ -569,6 +575,7 @@ def register(app: FastAPI, d) -> None:
             "profile": profile.to_dict(),
             "effective_window": effective_window,
             "guided": bool(guided),
+            "keeps_notes": bool(notes_kept),
             # Release 9 re-check: size and speed are measured only for a
             # model proven to stay on this network (the card says so).
             "sized": not await asyncio.to_thread(measure_refusal, d, provider, model),

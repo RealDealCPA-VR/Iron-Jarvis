@@ -2949,6 +2949,14 @@ def create_app(project_root: str | None = None) -> FastAPI:
             # (`finish_deferred_mcp` hands the result to a closer).
             if _mcp_task is not None and not _mcp_task.done():
                 _mcp_task.cancel()
+            # v9.9.9: the notes chats kept in place for a model server were
+            # only ever in memory (``daemon/chat_notes``): they go now.
+            try:
+                from . import chat_notes as _chat_notes
+
+                _chat_notes.forget_all(getattr(platform, "engine", None))
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                pass
             # Release 8 of the intelligence plan: the removals that replies
             # and rounds cut off above handed on (``tools/kept_results``) are
             # waited for, bounded. Whatever a hard stop still leaves of a

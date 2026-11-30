@@ -344,7 +344,7 @@ def _compaction_enabled(d) -> bool:
 
 
 async def _apply_compaction(
-    d, body, system: str, provider: str, model: str, *, on_summarize=None,
+    d, body, system: str, provider: str, model: str, *, on_summarize=None, riders=None,
 ):
     """Fill-level report, and the compaction that follows from it.
 
@@ -363,6 +363,14 @@ async def _apply_compaction(
     summary, a window below the ceiling or no real model never call it). The
     stream lane uses it to say "Summarizing earlier conversation…" exactly
     when that is what the turn is waiting on, never as a guess.
+
+    ``riders`` (v9.9.9, ``chat_prefix.StableTurn.held_beside``) — for each
+    message of ``body.messages``, the block this reply sends again beside it
+    ("" for none), or None. A chat whose blocks are kept in place for its
+    model server is larger than its messages alone: the fill level, the
+    "suggest" signal and the automatic summary all count what is really sent,
+    so the gauge never reads nearly empty while history is being left out.
+    A block beside a message the summary covers is not sent and not counted.
     """
     from ..context import compaction as _C
     from ..context.budget import estimate_tokens
@@ -371,14 +379,18 @@ async def _apply_compaction(
     known = _context_window(d, provider, model)
     window = known or _C_DEFAULT_WINDOW()
 
-    def _measure(sys_text: str, items) -> tuple[int, float]:
+    # v9.9.9: what rides beside each message again, by its place in the chat.
+    beside = [str(r or "") for r in (riders or ())][: len(msgs)]
+    beside += [""] * (len(msgs) - len(beside))
+
+    def _measure(sys_text: str, items, held=()) -> tuple[int, float]:
         raw = estimate_tokens(sys_text) + sum(
             estimate_tokens(getattr(m, "content", "") or "") + 4 for m in items
-        )
+        ) + sum(estimate_tokens(r) for r in held if r)
         return raw, _C.pressure(raw, window)
 
     suggest_at, auto_at = _compaction_thresholds(d)
-    raw, ratio = _measure(system, msgs)
+    raw, ratio = _measure(system, msgs, beside)
     report = {
         "window": window,
         "tokens": raw,
@@ -488,7 +500,7 @@ async def _apply_compaction(
     if rec is not None and rec.summary.strip():
         system = f"{system}\n\n{rec.summary}"
         msgs = msgs[rec.covers :]
-        raw, ratio = _measure(system, msgs)
+        raw, ratio = _measure(system, msgs, beside[rec.covers :])
         report.update(
             {
                 "tokens": raw,
@@ -1245,7 +1257,7 @@ def _named_pieces(
 def note_reply_parts(
     d, facts: Any, report: Any, *, system_before: str, system: str, messages: Any,
     harness: Any = None, harness_rules: str = "", grounding: Any = None, brain: Any = None,
-    pieces: "dict[str, list[str]] | None" = None, plan: Any = None,
+    pieces: "dict[str, list[str]] | None" = None, plan: Any = None, riders: Any = None,
 ) -> None:
     """WHAT THE REPLY WAS SENT, BY PART (the intelligence plan, release 6):
     the size of each part of this reply's prompt as it BEGAN, kept on the
@@ -1255,7 +1267,11 @@ def note_reply_parts(
     (:func:`_named_pieces`, ``context.breakdown.sent_record``), measured where
     the fullness report was (``system`` / ``messages`` are what
     :func:`_apply_compaction` returned), so the parts add up to the meter's
-    percent. Sizes only, never a string. It READS: it changes nothing that
+    percent. ``riders`` (v9.9.9): what is sent again beside the chat's
+    earlier messages (``StableTurn.held_beside``, by place in the whole
+    chat); the meter counts it (:func:`_apply_compaction`), so the parts do
+    too, under what Iron Jarvis remembered. Sizes only, never a string. It
+    READS: it changes nothing that
     is sent. MIRROR NOTE (lock-step): both chat lanes call this at the same
     seam, right after the history is planned, OFF the loop
     (``asyncio.to_thread``: it estimates the whole prompt). Never raises."""
@@ -1263,12 +1279,19 @@ def note_reply_parts(
         return
     try:
         from ..context.breakdown import sent_record
+        from ..context.budget import estimate_tokens
 
+        # The blocks beside the messages that are SENT (a stored summary
+        # covers the chat's first messages: `messages` is what is left).
+        beside = [str(r or "") for r in (riders or ())]
+        count = len(list(messages or ()))
+        beside = beside[max(0, len(beside) - count):]
         record = sent_record(
             system=system, messages=messages, window=int(report.get("window") or 0),
             window_known=report.get("window_known") is not False,
             percent=report.get("percent"),
             left_out=getattr(plan, "dropped", None),
+            held=sum(estimate_tokens(r) for r in beside if r),
             pieces=_named_pieces(
                 system_before=system_before, system=system, harness=harness,
                 harness_rules=harness_rules, grounding=grounding, brain=brain, pieces=pieces,
@@ -12512,6 +12535,7 @@ async def _prepare_attachments(
         if not await asyncio.to_thread(_attachable_file, p):
             continue  # moved, deleted, or outside the read policy: say nothing
         carried.append(p)
+    _carried_text = ""
     if carried:
         lines = []
         for p in carried:
@@ -12526,16 +12550,20 @@ async def _prepare_attachments(
                     change=_may_change(p.suffix.lower()),
                 )
             )
-        _add(
+        # v9.9.9: the section that only NAMES the conversation's files
+        # (``AttachBlock.carried``): no file's text, nothing of this message.
+        _carried_text = (
             "\n\n## Files in this conversation (already given to you earlier)\n"
             "Use these when the request says \"it\", \"that\" or names one of "
             "them; their contents are earlier in this conversation."
             + "".join(lines)
         )
+        _add(_carried_text)
     from .chat_prefix import AttachBlock
 
     return images, AttachBlock(
         "".join(parts), files="".join(f for f, _o in halves), once="".join(o for _f, o in halves),
+        carried=_carried_text,
     )
 
 
@@ -12839,7 +12867,7 @@ class _Grounding:
         "project", "project_query", "folder_rules", "folder_rules_used", "lessons", "index",
         "fabric", "connector", "conn_tools", "roster", "workflows", "packs_starting",
         "text_only", "apps", "apps_named", "apps_live", "apps_on", "apps_offer",
-        "harness", "apps_phone", "late", "work", "client", "used", "live_beside",
+        "harness", "apps_phone", "late", "work", "client", "used", "live_beside", "fabric_local",
     )
 
     def __init__(self) -> None:
@@ -12848,6 +12876,13 @@ class _Grounding:
         #: reply's ``used`` list (:func:`memory_used_receipt`). A late hop's
         #: items are dropped with its text. Never part of the prompt.
         self.used: list[dict[str, Any]] = []
+        #: v9.9.9: what the memory hop found (``fabric``) came ONLY from
+        #: this PC's own memory (its files, notes, memory graph, lessons and
+        #: past chats; every memory base it asked reads files on this PC).
+        #: False whenever a memory base that is not on this PC was asked, or
+        #: it cannot be told: such a recall is never held for a later reply
+        #: (``ChatPrompt.outside``).
+        self.fabric_local = False
         self.project = self.lessons = self.index = self.fabric = ""
         self.connector = self.roster = self.workflows = ""
         #: v1.499.0 (vision plan leap 3, Phase 3): the CLIENT BLOCK — the
@@ -12964,11 +12999,13 @@ class _Grounding:
         # section is Iron Jarvis's own account of what is connected.
         from ..context.prefix import found as _found
         from ..context.prefix import own as _own
+        from ..context.prefix import standing as _standing
 
         # The memory index (it holds live counts) is Iron Jarvis's own account
         # of what it can remember: beside the message for a plain chat reply.
+        # v9.9.9: it does not follow the message's words (``standing``).
         return (
-            _own(self.index if self.live_beside else "")
+            _standing(self.index if self.live_beside else "")
             + _found(self.project_query + self.work + self.fabric + self.connector)
             + _own(self.apps)
         )
@@ -13282,6 +13319,8 @@ async def _gather_grounding(
         except Exception:  # noqa: BLE001 — awareness must never break a turn
             return ""
 
+    _recall_local = {"ok": False}
+
     def _fabric() -> str:
         # MEMORY FABRIC: the most relevant snippets from every store, so a
         # plain chat turn is grounded in what the user knows without arming a
@@ -13299,6 +13338,10 @@ async def _gather_grounding(
 
                 _fab = _copy.copy(fabric)
                 _fab.ltm = _egress.local_ltm(getattr(fabric, "ltm", None))
+            # v9.9.9: did this recall ask only memory bases on this PC?
+            # (``local_ltm`` hands back the very object when every base is.)
+            _asked = getattr(_fab, "ltm", None)
+            _recall_local["ok"] = _asked is None or _egress.local_ltm(_asked) is _asked
             # Every store: files, notes, memory graph, lessons, past sessions
             # and — v1.142.0 — past CONVERSATIONS (project knowledge is the
             # project block's).
@@ -13593,6 +13636,7 @@ async def _gather_grounding(
     out.index = got.get("index", "")
     out.work = got.get("work", "") or ""
     out.fabric = got.get("fabric", "")
+    out.fabric_local = bool(_recall_local["ok"])
     out.conn_tools, out.connector = got["connector"]
     out.roster = got.get("roster", "")
     out.workflows = got.get("workflows", "")
@@ -14754,8 +14798,11 @@ async def run_chat_turn(
     # v1.420.0 (C3.7): priced WITH the query tail (it is sent, last); a stored
     # summary the compaction adds joins the head.
     _system_before_compaction = _prompt.whole()
+    # v9.9.9: the blocks sent again beside earlier messages are part of how
+    # full the chat is. MIRROR NOTE (lock-step): the stream lane.
+    _held_beside = await _stable.held_beside(d, body, provider_choice, model_choice)
     _ctx_system, _ctx_messages, context_report = await _apply_compaction(
-        d, body, _prompt.whole(), provider_choice, model_choice
+        d, body, _prompt.whole(), provider_choice, model_choice, riders=_held_beside,
     )
     _prompt.split(_ctx_system)
     plan = _plan_context(
@@ -14768,6 +14815,7 @@ async def run_chat_turn(
         system_before=_system_before_compaction, system=_ctx_system,
         messages=_ctx_messages, harness=_harness, harness_rules=_harness_rules,
         grounding=_grounding, brain=_brain, pieces=_ctx_pieces, plan=plan,
+        riders=_held_beside,  # v9.9.9: the parts add up to the meter (lock-step)
     )
     # The recap rides in the SYSTEM prompt, not as a fake user turn: it is a
     # note about the conversation, and injecting it as a message would put
@@ -15152,6 +15200,7 @@ async def run_chat_turn(
         d, body, system=_prompt.system, tail=_prompt.tail, plan=plan, msgs=msgs, images=images,
         tool_specs=tool_specs, provider=provider_choice, model=model_choice,
         ctx_messages=_ctx_messages,
+        outside=_prompt.outside,  # v9.9.9: such a block is never held (lock-step)
     )
     # ACCEPT EDITS / AUTO (v1.406.0 part 2, core/auto_approve): this lane
     # cannot show a card, so under either posture it runs only what the RULES
@@ -15413,6 +15462,17 @@ async def run_chat_turn(
             # the stream lane's round call.
             note_tools_sent(_tally, d, tool_specs, provider_choice, model_choice)
             completions += 1
+            # v9.9.9 (``chat_prefix.StableTurn.sent``): what the model server
+            # says it reused of the reply's first call, and what the chat
+            # holds for it when its blocks are kept in place. MIRROR NOTE
+            # (lock-step): the stream lane's round call.
+            await _stable.sent(
+                d, body, round_index=_round, provider=str(getattr(route, "provider", "") or ""),
+                model=str(getattr(route, "model", "") or ""), usage=_u,
+                # What was sent is what was planned: nothing was cut to fit
+                # before the call or after a "too long" refusal.
+                as_planned=_send is msgs and "dropped" not in _refit_note,
+            )
             # v1.390.0 (the Timeline): the stream lane says each billed call
             # of a harness turn as a `model_call` frame here. This lane sends
             # no frames and has no Build caller, so it keeps the tally only —

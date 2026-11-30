@@ -104,15 +104,19 @@ def _pick(models: list[tuple[str, str]], ref: str) -> list[tuple[str, str]]:
 
 def _report_lines(d: Any, provider: str, model: str) -> str:
     """One model's plain lines. BLOCKING."""
-    from ..envelope.plain import plain_lines
+    from ..envelope.plain import KEEPS_NOTES_LINE, plain_lines
     from ..envelope.store import load_profile
 
     profile = load_profile(Path(d.platform.config.home), provider, model)
     guided = bool(d.platform.providers.reply_guided(provider, model))
+    # v9.9.9: the card's last line, while it is so (the manager's reading).
+    keeps = getattr(d.platform.providers, "keeps_notes", None)
+    # Like the card: said only for a model there is a profile of.
+    kept = [KEEPS_NOTES_LINE] if profile is not None and callable(keeps) and keeps(provider, model) else []
     lines = plain_lines(profile, guided)
     if lines:
-        return f"{model}: " + " ".join(lines)
-    return f"{model}: not measured yet; {_next_words(d, provider, model)}"
+        return f"{model}: " + " ".join(lines + kept)
+    return f"{model}: not measured yet; {_next_words(d, provider, model)}" + "".join(". " + k for k in kept)
 
 
 #: Release 9 review: what happens next for a model not measured yet, TRUE for

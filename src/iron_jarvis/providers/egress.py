@@ -270,6 +270,30 @@ def endpoint_url(provider: str, manager: Any = None, config: Any = None) -> str:
     return ""
 
 
+def server_of(adapter: Any, manager: Any = None) -> "tuple[str, str, str]":
+    """WHICH model server *adapter* talks to, as (provider, model, address):
+    the one identity a chat's kept blocks are held for (v9.9.9,
+    ``daemon/chat_notes``). The address is read the way :func:`endpoint_url`
+    reads it (the adapter's own node or endpoint, else the manager's
+    configured Ollama / custom address), so the same provider re-pointed at
+    another address is another server. A wrapped adapter answers for the one
+    it wraps. ``("", "", "")`` when it cannot be told. Never raises."""
+    try:
+        inner = _innermost(adapter)
+        provider = str(getattr(inner, "provider", "") or getattr(adapter, "provider", "") or "").strip()
+        model = str(getattr(inner, "model", "") or getattr(adapter, "model", "") or "").strip()
+        node = getattr(inner, "node", None)
+        url = str(getattr(node, "base_url", "") or "") if node is not None else ""
+        url = url or str(getattr(inner, "_endpoint", "") or "")
+        if not url and manager is not None:
+            attr = {"ollama": "_ollama_base_url", "custom": "_custom_base_url"}.get(provider.lower())
+            if attr:
+                url = str(getattr(manager, attr, "") or "")
+        return provider, model, url.strip()
+    except Exception:  # noqa: BLE001 — cannot tell: no server
+        return "", "", ""
+
+
 def default_model_of(provider: str, manager: Any = None) -> str:
     """The model *provider*'s adapter sends when the caller names none (a
     custom endpoint's saved model, a fleet node's default). ``""`` when

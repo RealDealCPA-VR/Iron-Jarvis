@@ -346,6 +346,12 @@ def delete_thread(engine: Any, thread_id: str) -> bool:
     from .. import chat_kept as _kept
     from ..chat_append import drop_older, ensure_older_table
 
+    # v9.9.9: the notes it kept in place for a model server (held in memory
+    # only, ``chat_notes``) go first, whether or not the chat was ever saved:
+    # none of them outlives a delete.
+    from .. import chat_notes as _notes
+
+    _notes.forget(engine, thread_id)
     older_ok = ensure_older_table(engine)  # outside the transaction
     marks_ok = _marks.ensure_table(engine)  # outside the transaction
     checks_ok = _checks.ensure_table(engine)  # outside the transaction
@@ -4558,6 +4564,9 @@ async def chat_stream(
 
     _stable = await _stable_begin(
         d, body, harness=harness, low_trust=normalize_trust(trust) == TRUST_LOW,
+        # v9.9.9: a pane cut to a few tools (the browser sidebar, a family
+        # of tools) is not the chat itself: its notes are never kept in place.
+        plain=tool_ceiling is None and arm_family is None,
     )
     # v1.392.0 (the long-jobs plan's Phase 3): a CODING SESSION's turn — the
     # one caller that hands the lane a reply record (`routes/build.
@@ -5084,9 +5093,12 @@ async def chat_stream(
     _summarizing = asyncio.Event()
     # v1.420.0 (C3.7): priced WITH the query tail (it is sent, last).
     _system_before_compaction = _prompt.whole()
+    # v9.9.9: the blocks sent again beside earlier messages are part of how
+    # full the chat is. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
+    _held_beside = await _stable.held_beside(d, body, provider_choice, model_choice)
     _compaction = asyncio.ensure_future(_apply_compaction(
         d, body, _prompt.whole(), provider_choice, model_choice,
-        on_summarize=_summarizing.set,
+        on_summarize=_summarizing.set, riders=_held_beside,
     ))
     _said_summarizing = False
     _summary_started = asyncio.ensure_future(_summarizing.wait())
@@ -5139,6 +5151,7 @@ async def chat_stream(
         system_before=_system_before_compaction, system=_ctx_system,
         messages=_ctx_messages, harness=_harness, harness_rules=_harness_rules,
         grounding=_grounding, brain=_brain, pieces=_ctx_pieces, plan=plan,
+        riders=_held_beside,  # v9.9.9: the parts add up to the meter (lock-step)
     )
     _prompt.summary(plan)
     msgs: list[LLMMessage] = [
@@ -5756,6 +5769,7 @@ async def chat_stream(
         d, body, system=_prompt.system, tail=_prompt.tail, plan=plan, msgs=msgs, images=images,
         tool_specs=tool_specs, provider=provider_choice, model=model_choice,
         ctx_messages=_ctx_messages,
+        outside=_prompt.outside,  # v9.9.9: such a block is never held (lock-step)
     )
     # CONVERSATION GRANTS (v1.312.0) — "Allow for this conversation", sent by
     # the page on every turn (`body.granted_tools`). Honoured ONLY for a tool
@@ -6470,6 +6484,17 @@ async def chat_stream(
                 _chat_turn.note_tools_sent(
                     _tally, d, tool_specs, provider_choice, model_choice)
                 completions += 1
+                # v9.9.9 (``chat_prefix.StableTurn.sent``): what the model
+                # server says it reused of the reply's first call, and what
+                # the chat holds for it when its blocks are kept in place.
+                # MIRROR NOTE (lock-step): chat_turn's round call.
+                await _stable.sent(
+                    d, body, round_index=_round, provider=str(route_provider or ""),
+                    model=str(route_model or ""), usage=_u,
+                    # What was sent is what was planned: nothing was cut to
+                    # fit before the call or after a "too long" refusal.
+                    as_planned=_send is _eff_msgs and "dropped" not in _refit_note,
+                )
                 if _timeline:
                     # v1.390.0: the call just billed, as the Timeline draws it.
                     yield _sse(_timeline_mod.MODEL_CALL_EVENT, _timeline_mod.model_call_frame(

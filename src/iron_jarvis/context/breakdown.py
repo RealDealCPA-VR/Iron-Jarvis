@@ -307,6 +307,7 @@ def sent_record(
     window_known: bool = True,
     percent: Any = None,
     left_out: Any = None,
+    held: Any = None,
 ) -> "dict[str, Any] | None":
     """THE RECORD of what one reply (or one agent run) was sent when it began:
     the size of each part, the room the model has, and how full that is.
@@ -320,8 +321,12 @@ def sent_record(
     reply fits (the context report's ``dropped``; the fit made for each
     model call, ``chat_turn._fit_turn_transcript``, may leave out more, so
     read it as "at least"). When it is above 0 the "messages" size is what
-    the chat holds, not what was sent. None when nothing could be measured;
-    never raises."""
+    the chat holds, not what was sent. ``held`` (v9.9.9): the size of what
+    Iron Jarvis sends AGAIN beside the chat's earlier messages, for a model
+    server whose chats are sent that way (``daemon/chat_notes``): what it
+    remembered for those messages. It is counted under "memory" ("What Iron
+    Jarvis remembered") and in ``used``, so the parts still add up to the
+    meter. None when nothing could be measured; never raises."""
     try:
         b = harness_breakdown(
             system=system, messages=messages, window=max(1, int(window or 0)),
@@ -333,15 +338,18 @@ def sent_record(
             p["key"]: int(p["tokens"]) for p in b["parts"]
             if p.get("kind") == "used" and p.get("key") in RECORD_PARTS and int(p.get("tokens") or 0) > 0
         }
+        again = max(0, _int(held) or 0)
+        if again:
+            parts["memory"] = int(parts.get("memory", 0)) + again
         if not parts:
             return None
-        out: dict[str, Any] = {"v": RECORD_VERSION, "parts": parts, "used": int(b["used"])}
+        out: dict[str, Any] = {"v": RECORD_VERSION, "parts": parts, "used": int(b["used"]) + again}
         win = int(window or 0)
         if win > 0:
             out["window"] = win
             out["window_known"] = bool(window_known)
             pct = _int(percent)
-            out["percent"] = pct if pct is not None else int(round(100 * b["used"] / win))
+            out["percent"] = pct if pct is not None else int(round(100 * (b["used"] + again) / win))
         n = _int(left_out)
         if n:
             out["left_out"] = n
