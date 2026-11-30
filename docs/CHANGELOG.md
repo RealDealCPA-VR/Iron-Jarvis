@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.627.0
+
+**Change what you selected in Word, in place.** Select a paragraph in a document that is open in Word, say "half as long and friendlier" in Chat, and Jarvis changes it right there in Word.
+
 ## v1.626.0
 
 **Chat beside any page.** A small chat can now sit on the right of any page, and it knows the page you are on.
@@ -77,7 +81,3 @@
 ## v1.607.0
 
 **The council: one task, several coding tools.** In a coding session (Chat › Code), and in the box that starts a new one, the chip in the message box now reads **Council…** (it was **Try on…**).
-
-## v1.606.0
-
-**A team's workers leave notes, and the team lead steps in when one is stuck.** A coding session's team now talks in two more ways while it works.

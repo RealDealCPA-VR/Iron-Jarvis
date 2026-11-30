@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.626.0 (2026-11-19).*
+holds itself to. Current as of v1.627.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Change what you selected in Word, in place (v1.625.0)
+## Change what you selected in Word, in place (v1.627.0)
 
 Select a paragraph in a document that is open in Word, say "half as long and
 friendlier" in Chat, and Jarvis changes it right there in Word. The chat
