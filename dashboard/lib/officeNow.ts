@@ -10,7 +10,8 @@
  *   selected), never the words themselves. Read at Excel's pace: when the
  *   window gains focus and on a press, never on a timer.
  * - The ONE switch "Use it in this chat" (lib/excelNow) covers both: nothing
- *   reaches a model until the user turns it on. Then each message carries the
+ *   reaches a model until the user turns it on. The window opened by "Open
+ *   beside Excel" starts on for Excel only; Word's name waits for a press. Then each message carries the
  *   document's name as `office_now`, and the daemon lets that turn look at the
  *   open document (and ask before changing it).
  *
@@ -18,7 +19,7 @@
  * the moment a message goes out (the composer-store rule).
  */
 
-import { excelUseOn } from "@/lib/excelNow";
+import { excelUseByUser } from "@/lib/excelNow";
 
 export type WordNow = {
   open: boolean;
@@ -73,10 +74,11 @@ export function noteWordNow(now: WordNow): void {
 }
 
 /** What a message carries: the document's name (and the words-selected
- *  count), only while the user switched "Use it in this chat" on AND Word
- *  showed a document at the last read. */
+ *  count), only while the user switched "Use it in this chat" on BY THEIR OWN
+ *  PRESS (the window beside Excel turns it on by itself for Excel alone) AND
+ *  Word showed a document at the last read. */
 export function officeNowForSend(): { word: { document: string; selection: string } } | null {
-  if (!excelUseOn() || !current.open) return null;
+  if (!excelUseByUser() || !current.open) return null;
   return { word: { document: current.document, selection: wordSelectionWords(current) } };
 }
 

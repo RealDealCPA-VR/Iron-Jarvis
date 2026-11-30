@@ -126,7 +126,18 @@ class _Paras:
 
     def __call__(self, k: int):
         a, b = self.items[k - 1]
-        return SimpleNamespace(Range=FakeRange(self.doc, a, b))
+        return FakePara(self.doc, a, b)
+
+
+class FakePara:
+    """One paragraph: its style, as Word names it."""
+
+    def __init__(self, doc: "FakeDoc", a: int, b: int) -> None:
+        self.doc, self.Range, self.Format = doc, FakeRange(doc, a, b), SimpleNamespace()
+
+    @property
+    def Style(self):  # noqa: N802
+        return self.doc.Styles(self.doc.style_of(self.Range.Start))
 
 
 class FakeRange:
@@ -142,14 +153,55 @@ class FakeRange:
         if self.doc.refuse_writes:
             raise RuntimeError("Word refused")
         self.doc.text = self.doc.text[: self.Start] + v + self.doc.text[self.End:]
+        self.doc.bold[self.Start:self.End] = [False] * len(v)
         self.End = self.Start + len(v)
 
     @property
     def WordOpenXML(self) -> str:  # noqa: N802
-        return "<pkg>" + json.dumps(self.Text) + "</pkg>"
+        return "<pkg>" + json.dumps({"t": self.Text, "b": self.doc.bold[self.Start:self.End]}) + "</pkg>"
 
     def InsertXML(self, xml: str) -> None:  # noqa: N802
-        self.Text = json.loads(xml[len("<pkg>"):-len("</pkg>")])
+        kept = json.loads(xml[len("<pkg>"):-len("</pkg>")])
+        start = self.Start
+        self.Text = kept["t"]
+        self.doc.bold[start:start + len(kept["t"])] = kept["b"]
+
+    @property
+    def Style(self):  # noqa: N802
+        return self.doc.Styles(self.doc.style_of(self.Start))
+
+    @Style.setter
+    def Style(self, style) -> None:  # noqa: N802
+        """As Word does: the paragraphs take the style, a list loses its
+        numbering, and bold over most of a paragraph is taken away."""
+        name = style if isinstance(style, str) else style.NameLocal
+        for k in range(1, self.Paragraphs.Count + 1):
+            a, b = self.Paragraphs.items[k - 1]
+            index = self.doc.text[:a].count("\r")
+            self.doc.styles[index] = name
+            self.doc.listed.discard(index)
+            if sum(self.doc.bold[a:b - 1]) * 2 > (b - 1 - a):
+                self.doc.bold[a:b - 1] = [False] * (b - 1 - a)
+
+    @property
+    def Font(self):  # noqa: N802
+        flags = self.doc.bold[self.Start:self.End]
+        return SimpleNamespace(Bold=-1 if flags and all(flags) else (9999999 if any(flags) else 0))
+
+    @property
+    def Words(self):  # noqa: N802
+        out, a = [], self.Start
+        for i in range(self.Start, self.End + 1):
+            if i == self.End or self.doc.text[i] == " ":
+                if i > a:
+                    out.append(FakeRange(self.doc, a, i))
+                a = i + 1
+        return out
+
+    @property
+    def ListFormat(self):  # noqa: N802
+        listed = self.doc.text[:self.Start].count("\r") in self.doc.listed
+        return SimpleNamespace(ListType=2 if listed else 0, ListString="\u2022" if listed else "")
 
     def InsertAfter(self, v: str) -> None:  # noqa: N802
         FakeRange(self.doc, self.End, self.End).Text = v
@@ -176,9 +228,12 @@ class FakeRange:
 
 
 class FakeDoc:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, full_name: str = r"C:\Work\Letter.docx") -> None:
         self.text = text
-        self.Name, self.FullName = "Letter.docx", r"C:\Work\Letter.docx"
+        self.bold = [False] * len(text)
+        self.styles: dict[int, str] = {}  # paragraph number (from 0) -> style; "Normal" when not named
+        self.listed: set[int] = set()
+        self.Name, self.FullName = "Letter.docx", full_name
         self.ReadOnly, self.ProtectionType, self.TrackRevisions, self.Saved = False, -1, False, True
         self.fields: list[tuple[int, int]] = []
         self.refuse_writes = False
@@ -190,6 +245,14 @@ class FakeDoc:
     @property
     def Content(self) -> FakeRange:  # noqa: N802
         return FakeRange(self, 0, len(self.text))
+
+    def style_of(self, pos: int) -> str:
+        return self.styles.get(self.text[:pos].count("\r"), "Normal")
+
+    def Styles(self, name: str):  # noqa: N802
+        if name not in ("Normal", "Heading 1", "Heading 2", "Strong"):
+            raise RuntimeError("The requested member of the collection does not exist.")
+        return SimpleNamespace(NameLocal=name, Type=2 if name == "Strong" else 1, Font=SimpleNamespace(Bold=0))
 
     def Save(self, *a):  # noqa: N802
         raise AssertionError("the document was saved")
@@ -324,6 +387,82 @@ def test_the_undo_record_is_written_before_the_step(doc, tmp_path):
     head, steps = W.read_undo(out["_undo"])
     assert head["document"] == "Letter.docx" and steps[0]["inverse"]["text"] == "We are writing about the schedule."
     assert "after" not in steps[0]
+
+
+STYLE_P2 = {"op": "set_style", "start": P2[0], "end": P2[1], "expect": "We are writing about the schedule.", "style": "Heading 2"}
+
+
+def test_undo_of_a_new_style_brings_back_the_bold_word_took_away(doc, tmp_path):
+    """Word takes a paragraph's own bold away with a new style; Undo puts the
+    old style back AND the text's kept look, and says done only when it reads
+    as it did."""
+    doc.bold[P2[0]:P2[1]] = [True] * (P2[1] - P2[0])
+    out = _apply(tmp_path, [STYLE_P2])
+    assert out["ok"] and doc.style_of(P2[0]) == "Heading 2" and not any(doc.bold[P2[0]:P2[1]]), "the stand-in takes the bold away, as Word does"
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and back["left"] == [], back
+    assert doc.style_of(P2[0]) == "Normal" and all(doc.bold[P2[0]:P2[1]]) and doc.text == TEXT
+
+
+def test_undo_never_says_a_style_is_back_when_its_look_is_not(doc, tmp_path, monkeypatch):
+    doc.bold[P2[0]:P2[1]] = [True] * (P2[1] - P2[0])
+    out = _apply(tmp_path, [STYLE_P2])
+    assert out["ok"]
+    monkeypatch.setattr(FakeRange, "InsertXML", lambda self, xml: None)  # a look that would not come back
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and len(back["left"]) == 1, back
+    assert "not all of its look" in back["left"][0] and "its font" in back["left"][0], back
+    assert doc.style_of(P2[0]) == "Normal"
+
+
+def test_a_style_changed_paragraph_the_user_restyled_since_is_left_alone(doc, tmp_path):
+    out = _apply(tmp_path, [STYLE_P2])
+    assert out["ok"]
+    doc.bold[P2[0]:P2[1]] = [True] * (P2[1] - P2[0])  # the user made it bold since
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and "look was changed again since" in back["left"][0], back
+    assert doc.style_of(P2[0]) == "Heading 2" and all(doc.bold[P2[0]:P2[1]]), "the user's own change is kept"
+
+
+def test_a_style_change_undo_could_not_put_back_is_refused_before_anything_changes(doc, tmp_path):
+    doc.listed.add(1)  # "We are writing ..." is a list item
+    with pytest.raises(W.Refusal) as err:
+        _apply(tmp_path, [{"op": "replace_range", "start": P3[0], "end": P3[1], "expect": "Please send the forms by Friday.", "text": "x"},
+                          STYLE_P2])
+    assert err.value.code == "list" and "numbered or bulleted list" in err.value.words and doc.text == TEXT
+    doc.listed.clear()
+    doc.TrackRevisions = True
+    doc.bold[P2[0]:P2[0] + 2] = [True, True]  # "We" in bold: Track Changes would not keep it
+    with pytest.raises(W.Refusal) as err:
+        _apply(tmp_path, [STYLE_P2])
+    assert err.value.code == "own_look" and doc.style_of(P2[0]) == "Normal"
+    doc.bold[P2[0]:P2[0] + 2] = [False, False]
+    assert _apply(tmp_path, [STYLE_P2])["ok"], "plain text under Track Changes: Undo rejects the change"
+
+
+def test_undo_writes_only_into_the_document_open_from_the_recorded_place(monkeypatch, tmp_path):
+    """Two documents called Letter.docx in two folders: with the one changed
+    closed, Undo refuses; it never writes into the other one."""
+    mine, other = FakeDoc(TEXT, r"C:\Work\Letter.docx"), FakeDoc(TEXT, r"C:\Other client\Letter.docx")
+    open_now = [(mine.Application, mine), (other.Application, other)]
+    monkeypatch.setattr(W, "_docs", lambda: (list(open_now), [], True))
+    undo = tmp_path / "u.jsonl"
+    out = W.op_apply({"op": "apply", "document": mine.FullName, "undo_path": str(undo),
+                      "ops": [{"op": "replace_range", "start": P2[0], "end": P2[1], "expect": "We are writing about the schedule.", "text": "Changed."}]})
+    assert out["ok"] and "Changed." in mine.text and other.text == TEXT
+    other.text, other.bold = mine.text, list(mine.bold)  # the other client's letter happens to read the same now
+    open_now.remove((mine.Application, mine))  # the changed one was closed
+    answer = W.answer({"op": "restore", "undo_path": str(undo)})
+    assert answer["ok"] is False and answer["code"] == "no_such_document", answer
+    assert "Changed." in other.text, "never put back into another document with the same name"
+    # A record that names the document only (no place kept): still never by name.
+    lines = undo.read_text(encoding="utf-8").splitlines()
+    head = json.loads(lines[0])
+    head["head"].pop("path")
+    undo.write_text("\n".join([json.dumps(head), *lines[1:]]) + "\n", encoding="utf-8")
+    answer = W.answer({"op": "restore", "undo_path": str(undo)})
+    assert answer["ok"] is False and answer["code"] == "no_such_document", answer
+    assert "Changed." in other.text, "never put back into another document with the same name"
 
 
 # --------------------------------------------- the daemon's tools, stand-in child --

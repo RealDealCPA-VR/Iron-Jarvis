@@ -88,7 +88,14 @@ WD_PARAGRAPH_STYLES = (1, 5, 6)  # paragraph, paragraph only, linked
 PARA_FORMAT_KEYS = (
     "LeftIndent", "RightIndent", "FirstLineIndent", "SpaceBefore", "SpaceAfter",
     "Alignment", "LineSpacingRule", "LineSpacing",
+    "KeepWithNext", "KeepTogether", "PageBreakBefore", "WidowControl",
 )
+#: What a paragraph's look is compared by, before a style change and after its
+#: Undo: Undo says "put back" only when every one of these reads as it did.
+FONT_KEYS = ("Bold", "Italic", "Underline", "Color", "Name", "Size", "HighlightColorIndex", "StrikeThrough")
+WORD_LOOK_KEYS = ("Bold", "Italic", "Underline", "Color")
+LOOK_WORDS_MAX = 80
+WD_UNDEFINED = 9999999  # Word's answer for "mixed"
 
 CHANGED_WORDS = (
     "the text at that place is not what was read any more (it was changed since, or the places moved). "
@@ -780,6 +787,117 @@ def _para_format(p: Any) -> dict:
     return fm
 
 
+def _read(obj: Any, key: str) -> Any:
+    try:
+        v = getattr(obj, key)
+    except Exception:  # noqa: BLE001
+        return None
+    return v if isinstance(v, (str, bool, type(None))) else float(v)
+
+
+def _body(doc: Any, r: Any) -> Any:
+    """A paragraph's own text, its mark (or a cell's end mark) left out."""
+    start, end = int(r.Start), int(r.End)
+    if end > start and norm_text(r.Text).endswith("\n"):
+        end -= 1
+    return doc.Range(start, end)
+
+
+def _look(doc: Any, p: Any) -> dict:
+    """What a paragraph looks like, as far as Word says: its style, its list
+    numbering, its format, its font over the whole text and word by word."""
+    r = p.Range
+    body = _body(doc, r)
+    look: dict[str, Any] = {"style": None, "list": None, "format": _para_format(p)}
+    try:
+        look["style"] = str(p.Style.NameLocal)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        look["list"] = str(r.ListFormat.ListString)
+    except Exception:  # noqa: BLE001
+        pass
+    for key, read in (("borders", lambda: p.Borders.Enable), ("shading", lambda: p.Shading.BackgroundPatternColor),
+                      ("tabs", lambda: p.TabStops.Count)):
+        try:
+            look[key] = float(read())
+        except Exception:  # noqa: BLE001
+            continue
+    if int(body.End) > int(body.Start):
+        try:
+            font = body.Font
+            look["font"] = {k: _read(font, k) for k in FONT_KEYS}
+        except Exception:  # noqa: BLE001
+            pass
+        # Word by word only when the text is mixed (part bold, two colours):
+        # one look over all of it says everything already, and costs one call.
+        if any(v in ("", float(WD_UNDEFINED)) for v in (look.get("font") or {}).values()):
+            try:
+                words = []
+                for k, w in enumerate(body.Words, start=1):
+                    if k > LOOK_WORDS_MAX:
+                        break
+                    wf = w.Font
+                    words.append([_read(wf, key) for key in WORD_LOOK_KEYS])
+                look["words"] = words
+            except Exception:  # noqa: BLE001
+                pass
+    return look
+
+
+def _differs(was: dict, now: dict) -> "list[str]":
+    """The parts of a paragraph's look that are not what they were."""
+    plain = {"style": "its style", "list": "its list numbering", "format": "its spacing or indents", "borders": "its border",
+             "shading": "its shading", "tabs": "its tab stops", "font": "its font", "words": "the font of some of its words"}
+    return [words for key, words in plain.items() if was.get(key) != now.get(key)]
+
+
+def _direct_font(p: Any, body: Any) -> bool:
+    """Whether the paragraph's text carries a look of its own (bold, a colour,
+    a font) beside its style's: Word may take that away with a new style."""
+    try:
+        font, own = body.Font, p.Style.Font
+    except Exception:  # noqa: BLE001
+        return True
+    for key in FONT_KEYS:
+        have, base = _read(font, key), _read(own, key)
+        if key == "HighlightColorIndex":
+            base = 0.0
+        if have is None:
+            continue  # Word did not say (an older Word): nothing to compare
+        if have in (WD_UNDEFINED, float(WD_UNDEFINED), "") or have != base:
+            return True
+    return False
+
+
+def _restylable(cx: Cx, p: Any, n: int) -> "tuple[Any, bool]":
+    """Refuse a paragraph whose style change Undo could not put back exactly.
+    Answers its text range and whether that text is plain (no field, comment,
+    picture...), so Undo may write its kept look back over it."""
+    r = p.Range
+    body = _body(cx.doc, r)
+    try:
+        listed = int(r.ListFormat.ListType) != 0
+    except Exception:  # noqa: BLE001
+        listed = False
+    if listed:
+        raise Refusal(f"step {n} (set_style): that paragraph is in a numbered or bulleted list, and Word takes its "
+                      "numbering away with a new style in a way Jarvis cannot put back exactly. Change its style in Word.", "list")
+    if _count(r, "Revisions"):
+        raise Refusal(f"step {n} (set_style): that paragraph holds tracked changes. Accept or reject them in Word first.", "tracked")
+    try:
+        _plain_only(cx.doc, body, n, "set_style")
+        plain = True
+    except Refusal:
+        plain = False
+    if (cx.track or not plain) and _direct_font(p, body):
+        why = ("with Track Changes on, Word does not track it when a new style takes that look away"
+               if cx.track else "that paragraph also holds a field, a comment or a picture")
+        raise Refusal(f"step {n} (set_style): that paragraph has bold, a colour or a font of its own, and {why}, so "
+                      "Undo could not bring its look back. Change its style in Word.", "own_look")
+    return body, plain
+
+
 def h_set_style(cx: Cx, op: dict) -> dict:
     n = op["n"]
     rng = _held(cx.doc, op["start"], op["end"], op["expect"], n, op["op"])
@@ -791,18 +909,25 @@ def h_set_style(cx: Cx, op: dict) -> dict:
     if kind not in WD_PARAGRAPH_STYLES:
         raise Refusal(f"step {n} (set_style): '{op['style']}' is not a paragraph style.", "no_style")
     paras = [rng.Paragraphs(k) for k in range(1, int(rng.Paragraphs.Count) + 1)]
+    bodies = [_restylable(cx, p, n) for p in paras]
     where = f"{len(paras)} paragraph(s) from {op['start']}"
     if cx.planning:
         return {"op": "set_style", "summary": f"{where}: style {op['style']}", "start": op["start"], "end": op["end"]}
     held = []
-    for p in paras:
+    for p, (body, plain) in zip(paras, bodies):
         r = p.Range
-        held.append({"start": int(r.Start), "end": int(r.End), "text": norm_text(r.Text),
-                     "style": str(p.Style.NameLocal), "format": _para_format(p)})
+        one = {"start": int(r.Start), "end": int(r.End), "text": norm_text(r.Text),
+               "style": str(p.Style.NameLocal), "format": _para_format(p), "look": _look(cx.doc, p),
+               "body": [int(body.Start), int(body.End)]}
+        if plain and not cx.track and int(body.End) > int(body.Start):
+            # The text's own look (bold, colour, fonts), put back over it by Undo.
+            one["xml"] = _xml(body, n)
+        held.append(one)
     cx.undo({"kind": "styles", "paragraphs": held, "track": cx.track})
     whole = cx.doc.Range(held[0]["start"], held[-1]["end"])
     whole.Style = style
-    cx.after({"paragraphs": [{"start": h["start"], "end": h["end"], "text": norm_text(cx.doc.Range(h["start"], h["end"]).Text)} for h in held]})
+    cx.after({"paragraphs": [{"start": h["start"], "end": h["end"], "text": norm_text(cx.doc.Range(h["start"], h["end"]).Text),
+                              "look": _look(cx.doc, cx.doc.Range(h["start"], h["start"]).Paragraphs(1))} for h in held]})
     cx.changes.append({"where": where, "before": ", ".join(sorted({h["style"] for h in held}))[:200], "after": str(op["style"])[:200], "style": True})
     return {"op": "set_style", "summary": f"{where}: style {op['style']}"}
 
@@ -960,6 +1085,37 @@ def _reject_in(doc: Any, start: int, end: int) -> None:
         rev.Reject()
 
 
+def _unstyle(doc: Any, i: int, held: dict, now: dict, track: bool) -> "tuple[int, list[str]]":
+    """Put one paragraph's style back, and its look with it; answers what is
+    left as it is, in words. Never says "put back" over a look that differs."""
+    start, end = int(now["start"]), int(now["end"])
+    r = doc.Range(start, end)
+    if norm_text(r.Text) != now["text"]:
+        return 0, [f"step {i}: a paragraph was changed again since, so its style was left as it is"]
+    if "look" in now and _look(doc, doc.Range(start, start).Paragraphs(1)) != now["look"]:
+        return 0, [f"step {i}: a paragraph's look was changed again since, so its style was left as it is"]
+    if track:
+        _reject_in(doc, start, end)
+    else:
+        r.Style = held["style"]
+        pf = r.Paragraphs(1).Format
+        for key, v in (held.get("format") or {}).items():
+            try:
+                setattr(pf, key, v)
+            except Exception:  # noqa: BLE001
+                continue
+        if held.get("look") and held.get("xml") and _look(doc, doc.Range(start, start).Paragraphs(1)) != held["look"]:
+            a, b = held.get("body") or [start, end - 1]
+            doc.Range(int(a), int(b)).InsertXML(str(held["xml"]))
+    if norm_text(doc.Range(start, end).Text) != now["text"]:
+        return 1, [f"step {i}: a paragraph's style was put back, but its words read differently now; look at it in Word"]
+    if held.get("look"):
+        off = _differs(held["look"], _look(doc, doc.Range(start, start).Paragraphs(1)))
+        if off:
+            return 1, [f"step {i}: a paragraph's style was put back, but not all of its look ({', '.join(off)}); look at it in Word"]
+    return 1, []
+
+
 def _undo_step(doc: Any, step: dict, forgiving: bool) -> "tuple[int, list[str]]":
     inv, after, i = step.get("inverse") or {}, step.get("after"), step["i"]
     kind = inv.get("kind")
@@ -972,18 +1128,9 @@ def _undo_step(doc: Any, step: dict, forgiving: bool) -> "tuple[int, list[str]]"
     if kind == "styles":
         back, left = 0, []
         for held, now in zip(inv.get("paragraphs") or [], after.get("paragraphs") or []):
-            r = doc.Range(int(now["start"]), int(now["end"]))
-            if norm_text(r.Text) != now["text"]:
-                left.append(f"step {i}: a paragraph was changed again since, so its style was left as it is")
-                continue
-            r.Style = held["style"]
-            pf = r.Paragraphs(1).Format
-            for key, v in (held.get("format") or {}).items():
-                try:
-                    setattr(pf, key, v)
-                except Exception:  # noqa: BLE001
-                    continue
-            back += 1
+            n, why = _unstyle(doc, i, held, now, bool(inv.get("track")))
+            back += n
+            left.extend(why)
         return (1 if back else 0), left
     if not _holds(doc, after):
         return 0, [f"step {i}: that text was changed again since, so it was left as it is"]

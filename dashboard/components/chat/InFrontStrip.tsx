@@ -5,8 +5,9 @@
  * (v1.468.0, lib/excelNow.ts) and in Word (idea 32-a, lib/officeNow.ts).
  * Quiet, one line, and nothing at all while neither runs or shows a file.
  *
- * It owns its reads and its ONE switch ("Use it in this chat", for both), and
- * writes them into the two stores; the chat page only reads those stores when
+ * It owns its reads and its ONE switch ("Use it in this chat", for both; the
+ * window beside Excel turns it on by itself for Excel only, and Word's name
+ * waits for the user's own press there), and writes them into the two stores; the chat page only reads those stores when
  * a message goes out, so this line never re-renders the page.
  *
  * Reads at Excel's pace: when the app starts, when the window gains focus and
@@ -32,6 +33,7 @@ import {
   EXCEL_USE_TITLE,
   excelNowWords,
   excelShellBridge,
+  excelUseByUser,
   excelUseChosen,
   excelUseOn,
   noteExcelNow,
@@ -55,6 +57,9 @@ export function InFrontStrip() {
   const [now, setNow] = useState<ExcelNow | null>(null);
   const [word, setWord] = useState<WordNow | null>(null);
   const [on, setOn] = useState(false);
+  // On by the user's own press (not only as the window beside Excel): Word's
+  // name and selection go out only then.
+  const [byUser, setByUser] = useState(false);
   const [beside, setBeside] = useState(false);
   const [canBeside, setCanBeside] = useState(false);
   const inFlight = useRef(false);
@@ -93,6 +98,7 @@ export function InFrontStrip() {
   // The switch and the shell's "this is the window beside Excel" fact.
   useEffect(() => {
     setOn(excelUseOn());
+    setByUser(excelUseByUser());
     const shell = excelShellBridge();
     setCanBeside(shell !== null);
     if (!shell) return;
@@ -103,9 +109,11 @@ export function InFrontStrip() {
         // start. Only while this window never chose: the app says "beside"
         // again after every page load, and this line is drawn anew whenever
         // the user comes back to the chat, so a Stop the user pressed must
-        // hold or their workbook's names go out again without a press.
-        setExcelUse(true);
+        // hold or their workbook's names go out again without a press. For
+        // Excel ONLY: Word's document waits for the user's own press.
+        setExcelUse(true, "beside");
         setOn(true);
+        setByUser(false);
       }
     };
     besideNow(shell.beside() === true);
@@ -138,17 +146,32 @@ export function InFrontStrip() {
   const excelShown = excelRunning && !!now?.open;
   const wordShown = wordRunning && !!word?.open;
   if (!excelShown && !wordShown) return null;
+  const wordOn = on && byUser;
 
   const turn = (next: boolean) => {
     setExcelUse(next);
     setOn(next);
+    setByUser(next);
     if (next) void read(true);
   };
+
+  const useButton = (
+    <button
+      type="button"
+      data-testid="excel-now-use"
+      title={wordShown ? IN_FRONT_USE_TITLE : EXCEL_USE_TITLE}
+      onClick={() => turn(true)}
+      className="rounded-full px-2 py-0.5 text-[12px] font-medium text-tone-success hover:bg-white/[0.05]"
+    >
+      {EXCEL_USE_LABEL}
+    </button>
+  );
 
   return (
     <div
       data-testid="in-front-strip"
       data-on={on ? "true" : "false"}
+      data-word-on={wordOn ? "true" : "false"}
       className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-2 text-[12px] text-zinc-400"
     >
       {excelShown && now && (
@@ -167,8 +190,8 @@ export function InFrontStrip() {
       )}
       {wordShown && word && (
         <span data-testid="in-front-word" className="inline-flex min-w-0 max-w-full items-center gap-1.5">
-          <FileText size={12} className={on ? "shrink-0 text-tone-success" : "shrink-0 text-zinc-500"} aria-hidden />
-          {on ? (
+          <FileText size={12} className={wordOn ? "shrink-0 text-tone-success" : "shrink-0 text-zinc-500"} aria-hidden />
+          {wordOn ? (
             <span className="min-w-0 truncate">
               {WORD_ON_LEAD}: <span className="font-medium text-zinc-200">{wordNowWords(word)}</span>
             </span>
@@ -199,17 +222,10 @@ export function InFrontStrip() {
           >
             {EXCEL_STOP_LABEL}
           </button>
+          {wordShown && !wordOn && useButton}
         </>
       ) : (
-        <button
-          type="button"
-          data-testid="excel-now-use"
-          title={wordShown ? IN_FRONT_USE_TITLE : EXCEL_USE_TITLE}
-          onClick={() => turn(true)}
-          className="rounded-full px-2 py-0.5 text-[12px] font-medium text-tone-success hover:bg-white/[0.05]"
-        >
-          {EXCEL_USE_LABEL}
-        </button>
+        useButton
       )}
       {excelShown && canBeside && !beside && (
         <button

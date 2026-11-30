@@ -29,6 +29,9 @@ export type ExcelNow = {
 };
 
 export const EXCEL_USE_KEY = "ij.excel.use";
+/** "1" while the switch is on only because this is the window beside Excel
+ *  (idea 32-a): that covers Excel alone; Word waits for the user's own press. */
+export const EXCEL_USE_BESIDE_KEY = "ij.excel.use.beside";
 export const EXCEL_NOW_MIN_GAP_MS = 2500;
 
 export const EXCEL_OFF_LINE = "Excel is open";
@@ -75,6 +78,7 @@ export function excelNowWords(now: ExcelNow): string {
 let current: ExcelNow = NOT_OPEN;
 let on = false;
 let chosen = false;
+let byBeside = false;
 let loaded = false;
 
 // The key holds "1" (on), "0" (the user pressed Stop in this window) or
@@ -87,9 +91,11 @@ function loadOn(): void {
     const kept = window.sessionStorage.getItem(EXCEL_USE_KEY);
     on = kept === "1";
     chosen = kept === "1" || kept === "0";
+    byBeside = on && window.sessionStorage.getItem(EXCEL_USE_BESIDE_KEY) === "1";
   } catch {
     on = false;
     chosen = false;
+    byBeside = false;
   }
 }
 
@@ -104,12 +110,24 @@ export function excelUseChosen(): boolean {
   return chosen;
 }
 
-export function setExcelUse(next: boolean): void {
+/** Whether the switch is on by the user's OWN press, not only because this
+ *  is the window beside Excel. Word's name goes out only then (idea 32-a). */
+export function excelUseByUser(): boolean {
+  loadOn();
+  return on && !byBeside;
+}
+
+/** `how` "beside": the window beside Excel turned it on by itself (for
+ *  Excel only). Any other call is the user's own press. */
+export function setExcelUse(next: boolean, how?: "beside"): void {
   loaded = true;
   on = next;
   chosen = true;
+  byBeside = next && how === "beside";
   try {
     window.sessionStorage.setItem(EXCEL_USE_KEY, next ? "1" : "0");
+    if (byBeside) window.sessionStorage.setItem(EXCEL_USE_BESIDE_KEY, "1");
+    else window.sessionStorage.removeItem(EXCEL_USE_BESIDE_KEY);
   } catch {
     /* a private window: the choice lasts while the page does */
   }
@@ -132,6 +150,7 @@ export function resetExcelNowForTests(): void {
   current = NOT_OPEN;
   on = false;
   chosen = false;
+  byBeside = false;
   loaded = false;
 }
 

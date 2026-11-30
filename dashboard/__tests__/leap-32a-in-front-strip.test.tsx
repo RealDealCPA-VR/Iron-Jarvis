@@ -157,6 +157,41 @@ describe("the In front line", () => {
     clock.mockRestore();
   });
 
+  it("in the window beside Excel, Word's name waits for the user's own press", async () => {
+    // That window turns the switch on by itself, for Excel: the user never
+    // pressed anything about Word, so its document must not reach a model.
+    H.health = { excel_open: true, word_open: true };
+    (window as unknown as { ironjarvis?: unknown }).ironjarvis = {
+      excel: { openBeside: vi.fn(), beside: () => true, onBeside: () => () => {} },
+    };
+    try {
+      render(<InFrontStrip />);
+      await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveTextContent("Working with Excel: Sales!B4:B9 in Budget.xlsx"));
+      const strip = screen.getByTestId("in-front-strip");
+      expect(strip).toHaveAttribute("data-on", "true");
+      expect(strip).toHaveAttribute("data-word-on", "false");
+      expect(strip).toHaveTextContent("Word is open: Letter.docx");
+      expect(strip).not.toHaveTextContent("words selected");
+      expect(excelNowForSend()).toEqual({ workbook: "Budget.xlsx", sheet: "Sales", selection: "B4:B9" });
+      expect(officeNowForSend()).toBeNull();
+
+      // Drawn anew (the user left the chat and came back): still not sent.
+      cleanup();
+      resetExcelNowForTests();
+      render(<InFrontStrip />);
+      await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveTextContent("Word is open: Letter.docx"));
+      expect(officeNowForSend()).toBeNull();
+
+      fireEvent.click(screen.getByTestId("excel-now-use"));
+      await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-word-on", "true"));
+      expect(screen.getByTestId("in-front-strip")).toHaveTextContent("Working with Word: 6 words selected in Letter.docx");
+      expect(officeNowForSend()).toEqual({ word: { document: "Letter.docx", selection: "6 words selected" } });
+      expect(screen.queryByTestId("excel-now-use")).toBeNull();
+    } finally {
+      (window as unknown as { ironjarvis?: unknown }).ironjarvis = undefined;
+    }
+  });
+
   it("reads a failed or busy answer as not open, and sends nothing", async () => {
     window.sessionStorage.setItem(EXCEL_USE_KEY, "1");
     H.get.mockRejectedValue(new Error("boom"));

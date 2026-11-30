@@ -197,6 +197,49 @@ def test_insert_style_and_a_cell_are_all_or_nothing_and_undone_together(doc, tmp
     assert not out["ok"] and d.Tables(1).Cell(2, 2).Range.Text.rstrip("\r\x07") == "120", out
 
 
+def test_a_new_style_on_bold_red_text_is_undone_with_its_look(doc, tmp_path):
+    """Word takes a paragraph's own bold and colour away with a new style;
+    Undo brings them back, and says it did only when they read as before."""
+    d, path = doc
+    text, _style, start, end = _para(d, 3)
+    d.Range(start, end).Font.Bold = True
+    d.Range(start, end).Font.Color = 255  # red
+    count = d.Paragraphs.Count
+    out = _apply(path, [{"op": "set_style", "start": start, "end": end, "expect": text, "style": "Heading 2"}], tmp_path)
+    assert out["ok"], out
+    assert _para(d, 3)[1] == "Heading 2" and int(d.Range(start, end).Font.Bold) == 0, "Word took the bold away"
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 1 and back["left"] == [], back
+    body = d.Range(start, end)
+    assert _para(d, 3)[0] == text and _para(d, 3)[1] == "Normal"
+    assert int(body.Font.Bold) == -1 and int(body.Font.Color) == 255, "bold and red again"
+    assert d.Paragraphs.Count == count, "no paragraph was added by putting it back"
+
+
+def test_a_style_change_undo_could_not_put_back_is_refused(doc, tmp_path):
+    d, path = doc
+    text, _style, start, end = _para(d, 3)
+    d.Paragraphs(3).Range.ListFormat.ApplyBulletDefault()
+    out = _apply(path, [{"op": "set_style", "start": start, "end": end, "expect": text, "style": "Heading 2"}], tmp_path)
+    assert not out["ok"] and out["code"] == "list" and _para(d, 3)[1] != "Heading 2", out
+    d.Paragraphs(3).Range.ListFormat.RemoveNumbers()
+    d.TrackRevisions = True
+    t2, _s2, a2, b2 = _para(d, 2)  # "We" is bold: with Track Changes on, Word would not keep that
+    out = _apply(path, [{"op": "set_style", "start": a2, "end": b2, "expect": t2, "style": "Heading 2"}], tmp_path)
+    assert not out["ok"] and out["code"] == "own_look" and d.Revisions.Count == 0, out
+
+
+def test_a_new_style_under_track_changes_is_undone_by_rejecting_it(doc, tmp_path):
+    d, path = doc
+    d.TrackRevisions = True
+    text, style, start, end = _para(d, 4)
+    out = _apply(path, [{"op": "set_style", "start": start, "end": end, "expect": text, "style": "Heading 2"}], tmp_path)
+    assert out["ok"] and _para(d, 4)[1] == "Heading 2" and d.Revisions.Count >= 1, out
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 1 and back["left"] == [], back
+    assert _para(d, 4)[1] == style and d.Revisions.Count == 0 and bool(d.TrackRevisions) is True
+
+
 def test_tracked_changes_follow_the_documents_own_setting_and_undo_removes_them(doc, tmp_path):
     d, path = doc
     d.TrackRevisions = True
