@@ -47,6 +47,7 @@ from typing import Any, Awaitable, Callable, Iterable
 
 from . import closing_offer as _closing_offer
 from . import give_up as _give_up
+from . import promise as _promise
 from . import components as _components
 from . import dialects as _dialects
 
@@ -1011,6 +1012,10 @@ class HarnessTurn:
         #: try another way first. Asked by both chat lanes through the closing
         #: offer's seam (``chat_turn.closing_offer_wanted``).
         self.give_up = _give_up.GiveUp()
+        #: v1.624.0: this reply's PROMISE nudge (``harness/promise``): a reply
+        #: that ends "Now I'll write the answer." with no tool call after it
+        #: is told to do it now. Asked through the same seam, last.
+        self.promise = _promise.Promise()
         #: call id -> the name the model used, for calls that were translated
         self._called_as: dict[str, str] = {}
         #: call id -> the dialect tool the model called (for its own words)

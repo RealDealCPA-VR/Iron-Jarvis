@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.623.0 (2026-11-19).*
+holds itself to. Current as of v1.624.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,38 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## A coding reply that says "now I'll do it" and stops is sent back (v1.624.0)
+
+Sometimes a model, most often a small one, reads your files, writes "All
+files read. Now I'll write the answer." and ends its reply right there.
+Nothing was written. You were left with a reply that said the work was about
+to happen.
+
+Iron Jarvis now notices that ending in a coding session and sends the reply
+back, with a note that says: do it now, with your tools, in this reply. The
+model carries on and the reply you read keeps its first words, then what it
+went on to do.
+
+**What counts.** Only the last sentence of the reply is read, and only when
+it says the model is about to act: "Now I'll write...", "I will now apply
+the fix", "Let me run the tests", "Now writing answer.json:", "Say the word
+and I'll do these steps".
+
+**What does not.** A question to you. Work it offers for later or makes
+depend on you ("If you want, I'll add tests", "Once you confirm, I'll push").
+A reply in plan mode, where ending on what it will do is the point. A reply
+in low trust.
+
+**What keeps it in bounds.** At most twice a reply. The note asks for nothing
+new and allows nothing new: it cannot make the model send, push or delete
+anything. If the model had in fact finished, it says so in one line. If
+something outside its reach stops it, it ends on a line that starts
+"Blocked:" and says what.
+
+Also in this release: the reviewer's notes on a plan (v1.612.0) now end by
+telling the model that the note does not end its turn, after one real run
+where a small model answered the notes and stopped.
 
 ## Label an issue on GitHub, find it in Tonight (v1.623.0)
 

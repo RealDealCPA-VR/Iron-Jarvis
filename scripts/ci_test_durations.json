@@ -1400,6 +1400,7 @@
  "tests/test_projects_review_v1220.py": 8.02,
  "tests/test_projects_spine.py": 7.85,
  "tests/test_promises_v1487.py": 1.32,
+ "tests/test_promise_v1624.py": 16.0,
  "tests/test_prompt_order_v1420.py": 5.01,
  "tests/test_prompted_tools_v1131.py": 0.39,
  "tests/test_promptguard_v1298.py": 16.13,

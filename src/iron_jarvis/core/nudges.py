@@ -42,8 +42,13 @@ GAVE_UP = "gave_up"
 #: (``daemon/until_done``). One per note sent.
 CHECKED_AGAIN = "checked_again"
 
+#: v1.624.0: a coding reply ended by saying what it was about to do ("Now I'll
+#: write the answer.") with no tool call after it, and was told to do it now
+#: (``harness/promise.PROMISE_NUDGE``). One per nudge sent (at most two a reply).
+PROMISED = "promised"
+
 NUDGE_KINDS = (PLAN_RUN, STEP_LIMIT_CONTINUE, ROUNDS_EXTENDED, CLOSING_QUESTION, TEXT_TOOL_CALL,
-               LOOK_FIRST, GAVE_UP, CHECKED_AGAIN)
+               LOOK_FIRST, GAVE_UP, CHECKED_AGAIN, PROMISED)
 
 
 async def note_nudge(bus: Any, kind: str, *, session_id: "str | None" = None, **facts: Any) -> None:

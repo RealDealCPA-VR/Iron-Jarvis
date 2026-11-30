@@ -10182,6 +10182,9 @@ def closing_offer_wanted(
     give = getattr(harness, "give_up", None)
     if give is not None:
         give.pending = False
+    _promise = getattr(harness, "promise", None)
+    if _promise is not None:
+        _promise.pending = False  # v1.624.0 (see the end of this function)
     facts = dict(
         has_calls=has_calls, round_index=round_index, rounds=rounds, armed=armed,
         truncated=truncated, low_trust=finish_low_trust(trust_state),
@@ -10203,9 +10206,21 @@ def closing_offer_wanted(
     try:
         from ..harness.give_up import nudge_index as _gave_up_index
 
-        if give is None or (messages is not None and _gave_up_index(messages) >= 0):
-            return False
-        return bool(give.wants(reply, **facts))
+        if (give is not None and not (messages is not None and _gave_up_index(messages) >= 0)
+                and give.wants(reply, **facts)):
+            return True
+    except Exception:  # noqa: BLE001 — a reading never breaks a turn
+        pass
+    # v1.624.0: A REPLY THAT ENDS ON A PROMISE (``harness/promise``: "Now I'll
+    # write the answer." and no tool call after it) rides the same seam, last:
+    # it is told to do it now. The offer and the give-up go first.
+    promise = getattr(harness, "promise", None)
+    if promise is None:
+        return False
+    try:
+        from ..harness.promise import nudge_count as _promised
+
+        return bool(promise.wants(reply, **facts, already=_promised(messages) if messages is not None else 0))
     except Exception:  # noqa: BLE001 — a reading never breaks a turn
         return False
 
@@ -10375,6 +10390,11 @@ def take_closing_offer(harness: Any, reply: str) -> str:
     give = getattr(harness, "give_up", None)
     if give is not None and getattr(give, "pending", False):
         return give.take()
+    # v1.624.0: the nudge owed is the PROMISE one (``harness/promise``); the
+    # reply it fired on is kept as the head of the reply the user reads.
+    promise = getattr(harness, "promise", None)
+    if promise is not None and getattr(promise, "pending", False):
+        return promise.take(reply)
     return harness.closing_offer.take(reply)
 
 
@@ -10385,6 +10405,11 @@ def combine_closing_offer(harness: Any, text: str) -> str:
     on every non-harness turn. MIRROR NOTE (lock-step): both lanes combine
     AFTER the final-answer nudge (so a silent finish still gets its summary)
     and BEFORE the language guard (which then reads the whole reply)."""
+    # v1.624.0: and after a reply that ended on a promise was sent back
+    # (``harness/promise``): the words it ended on, then what it then did.
+    promise = getattr(harness, "promise", None) if harness is not None else None
+    if promise is not None and getattr(promise, "fired", False):
+        text = promise.combine(text)
     offer = getattr(harness, "closing_offer", None) if harness is not None else None
     if offer is None or not getattr(offer, "fired", False):
         return text
@@ -10397,13 +10422,17 @@ async def note_closing_offer(platform: Any, body: Any, tool_session: str, round_
     a closing offer that fired, or (v1.493.0) ``GAVE_UP`` when the nudge that
     just fired was the give-up one (``harness`` says which). Never raises
     (``note_nudge`` swallows)."""
-    from ..core.nudges import CLOSING_QUESTION, GAVE_UP, note_nudge
+    from ..core.nudges import CLOSING_QUESTION, GAVE_UP, PROMISED, note_nudge
 
     kind = CLOSING_QUESTION
     give = getattr(harness, "give_up", None) if harness is not None else None
     if give is not None and getattr(give, "just_fired", False):
         give.just_fired = False
         kind = GAVE_UP
+    promise = getattr(harness, "promise", None) if harness is not None else None
+    if promise is not None and getattr(promise, "just_fired", False):
+        promise.just_fired = False
+        kind = PROMISED  # v1.624.0
     await note_nudge(
         getattr(platform, "event_bus", None), kind,
         session_id=str(tool_session or "chat"),

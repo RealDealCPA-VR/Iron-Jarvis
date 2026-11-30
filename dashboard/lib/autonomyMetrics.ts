@@ -134,6 +134,12 @@ const SYSTEM_WORDS: Record<string, [string, string]> = {
     "reply sent back because Jarvis's check found it unfinished",
     "replies sent back because Jarvis's check found them unfinished",
   ],
+  // v1.624.0: a coding reply ended on what it was about to do, with no step
+  // after it, and was told to do it now.
+  promised: [
+    "reply that said it was about to do the work, stopped, and was told to do it",
+    "replies that said they were about to do the work, stopped, and were told to do it",
+  ],
   gave_up: [
     "reply that said it could not be done and was told to try another way",
     "replies that said it could not be done and were told to try another way",

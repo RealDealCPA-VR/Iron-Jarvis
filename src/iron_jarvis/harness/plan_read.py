@@ -105,7 +105,7 @@ NOTE_HEADER = (
 NOTE_TAIL = (
     "The reviewer read only the request, the written description and your plan, not the code, "
     "and can be wrong: check each line against the request and the files before you act on it. "
-    "Then carry on with the work."
+    "This note does not end your turn: carry on with the work now, with your next tool call."
 )
 #: The lane's live line while the read is out.
 READING_PHASE = "the reviewer is reading the plan"
