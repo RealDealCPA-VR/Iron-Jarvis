@@ -129,6 +129,21 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Problems in chats and coding sessions can be sent too (v1.620.0)
+
+**Send to the Iron Jarvis team** cards on Improvements now also come from
+problems in your chats and coding sessions, not only from agent runs.
+
+Local only still stays home. A problem is offered only when Iron Jarvis can
+show the work was not Local only: each step it takes is marked when Local only
+is on, and a coding session switched to Local only is left out entirely.
+When it cannot tell (for example, older activity was tidied away), the problem
+is not offered.
+
+Nothing to do.
+
+---
+
 ## Told when a problem you sent is fixed (v1.619.0)
 
 When you sent a problem to the Iron Jarvis team (with **Send to the Iron

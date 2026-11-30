@@ -83,6 +83,51 @@ def _local_only(options_json: Any) -> bool:
     return flag not in (False, None, 0, "", "false", "0")
 
 
+#: Every plain chat turn's calls carry this one session id (``chat_turn``).
+CHAT_SESSION = "chat"
+#: The key the event bus stamps on an event published for Local only work
+#: (``core/events.EventBus._stamp_local_only``).
+FK_LOCAL_KEY = "local_only"
+
+
+def _bare(session: str) -> str:
+    """``build:<id>`` / ``build:<id>~try<n>`` -> the coding chat's id (as
+    ``agents/fix_request.bare_thread``)."""
+    sid = str(session or "").strip()
+    if sid.startswith("build:"):
+        sid = sid[len("build:"):]
+    return sid.split("~", 1)[0]
+
+
+def _local_threads(engine: Any) -> "frozenset[str] | None":
+    """Every saved chat switched to Local only, or None when that cannot be
+    read (then no coding-session call is read: fail closed)."""
+    from ..providers.egress import local_only_thread_ids
+
+    try:
+        return local_only_thread_ids(engine)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def home_ok(session_id: str, invocation_id: str, stamped: dict[str, bool], known_threads: set[str],
+            local_threads: "frozenset[str] | None") -> bool:
+    """Problem reports, rest of the plan: may a plain chat or coding-session
+    call be read? Only when its OWN event was kept and carries no Local only
+    stamp (the bus stamps every event published while Local only is on), and,
+    for a coding session, its chat still exists and is not switched to Local
+    only. Anything unknown (no event: the history was tidied; an unreadable
+    list) is No. Pure."""
+    if stamped.get(invocation_id, True):
+        return False  # no event kept, or it says Local only
+    if session_id == CHAT_SESSION:
+        return True
+    if session_id.startswith("build:"):
+        thread = _bare(session_id)
+        return bool(thread) and thread in known_threads and local_threads is not None and thread not in local_threads
+    return False
+
+
 def gather(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> list[dict[str, Any]]:
     """The problems past their threshold in the last ``days`` days:
     ``[{tool, kind, problem, count, last_seen}]``, most seen first. RAISES
@@ -92,27 +137,60 @@ def gather(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> lis
 
     moment = now or utcnow()
     since = moment - timedelta(days=max(1, int(days)))
+    cols = (ToolInvocation.id, ToolInvocation.session_id, ToolInvocation.tool, ToolInvocation.args_json,
+            ToolInvocation.output, ToolInvocation.verdict, ToolInvocation.created_at)
     with session_scope(engine) as db:
-        rows = list(db.exec(
-            select(ToolInvocation.id, ToolInvocation.session_id, ToolInvocation.tool, ToolInvocation.args_json,
-                   ToolInvocation.output, ToolInvocation.verdict, ToolInvocation.created_at, Session.options_json)
+        # A run's calls: its own Local only flag is on its Session row.
+        runs = list(db.exec(
+            select(*cols, Session.options_json)
             .join(Session, Session.id == ToolInvocation.session_id)
             .where(ToolInvocation.ok == False)  # noqa: E712 - SQL boolean
             .where(ToolInvocation.created_at >= since, ToolInvocation.created_at <= moment)
             .order_by(ToolInvocation.created_at.desc())
             .limit(WINDOW)
         ))
+        # Plain chat and coding-session calls: no Session row; decided per
+        # call below from the call's own event (``home_ok``).
+        turns = list(db.exec(
+            select(*cols)
+            .where(ToolInvocation.ok == False)  # noqa: E712 - SQL boolean
+            .where(ToolInvocation.created_at >= since, ToolInvocation.created_at <= moment)
+            .where((ToolInvocation.session_id == CHAT_SESSION)
+                   | ToolInvocation.session_id.like("build:%"))  # type: ignore[attr-defined]
+            .order_by(ToolInvocation.created_at.desc())
+            .limit(WINDOW)
+        ))
         denied: set[str] = set()
-        if rows:
-            for payload in db.exec(select(EventRecord.payload_json)
-                                   .where(EventRecord.type == EventType.TOOL_DENIED)
-                                   .where(EventRecord.created_at >= since)):
+        #: invocation id -> its event said Local only (True) or did not (False).
+        stamped: dict[str, bool] = {}
+        if runs or turns:
+            for etype, payload in db.exec(
+                select(EventRecord.type, EventRecord.payload_json)
+                .where(EventRecord.type.in_((EventType.TOOL_DENIED, EventType.TOOL_EXECUTED)))  # type: ignore[attr-defined]
+                .where(EventRecord.created_at >= since)
+            ):
                 try:
-                    inv = json.loads(payload or "{}").get("invocation_id")
+                    data = json.loads(payload or "{}")
+                    inv = data.get("invocation_id") if isinstance(data, dict) else None
                 except (TypeError, ValueError, AttributeError):
-                    inv = None
-                if inv:
+                    continue
+                if not inv:
+                    continue
+                if str(etype) in (EventType.TOOL_DENIED, str(EventType.TOOL_DENIED)):
                     denied.add(str(inv))
+                # Any ``local_only`` key at all counts as on (fail closed).
+                stamped[str(inv)] = stamped.get(str(inv), False) or (FK_LOCAL_KEY in data)
+        threads = {_bare(r[1]) for r in turns if str(r[1]).startswith("build:")}
+        known_threads: set[str] = set()
+        if threads:
+            from ..core.models import ChatThreadRecord
+
+            known_threads = {str(t) for t in db.exec(
+                select(ChatThreadRecord.id).where(ChatThreadRecord.id.in_(threads)))}  # type: ignore[attr-defined]
+    local_threads = _local_threads(engine) if threads else frozenset()
+    rows = [(*r[:7], not _local_only(r[7])) for r in runs]
+    rows += [(*r[:7], home_ok(str(r[1]), str(r[0]), stamped, known_threads, local_threads)) for r in turns]
+    with session_scope(engine) as db:
         worked: dict[str, list[tuple[datetime, str, str]]] = {}
         sessions = {str(r[1]) for r in rows}
         if sessions:
@@ -126,11 +204,11 @@ def gather(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> lis
             ):
                 worked.setdefault(str(sid), []).append((at, str(tool), FK.target_of(str(tool), args_json)))
     groups: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for iid, sid, tool, args_json, output, verdict, at, options_json in rows:
+    for iid, sid, tool, args_json, output, verdict, at, stays_home in rows:
         tool = str(tool or "")
         if not tool or tool.startswith("mcp_") or str(iid) in denied or verdict == PermissionMode.DENY:
             continue
-        if _local_only(options_json):
+        if not stays_home:
             continue
         kind = FK.classify(tool, args_json, output)
         if kind not in THRESHOLD:
