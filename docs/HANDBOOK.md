@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.620.0 (2026-11-19).*
+holds itself to. Current as of v1.621.0 (2026-11-19).*
 
 ---
 
@@ -129,6 +129,21 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A local model no longer starts its own cloud review (v1.621.0)
+
+With **Hand work to my team first** on, a model is told which kinds of work
+to hand to your team, reviews among them. For a model on your own PC or
+network whose only reviewer is a cloud model, that advice worked against
+you: in a real run the local model asked the cloud reviewer for a full review
+in the middle of its job, which used more than five times what both of Iron
+Jarvis's own short reads of the same job used.
+
+Now such a model is told that Iron Jarvis itself hands its plan and its
+finished change to the reviewer, and that it should not start a review
+itself. Everything else it may hand to the team is unchanged.
+
+Nothing changes for a cloud model with a team, or when a reviewer runs on
+your own network. You can still ask for a review by name in chat.
 ## Problems in chats and coding sessions can be sent too (v1.620.0)
 
 **Send to the Iron Jarvis team** cards on Improvements now also come from
@@ -163,7 +178,6 @@ problems it fixes; nothing is downloaded to find out.
 Nothing to do: update as usual.
 
 ---
-
 ## A cloud reviewer checks a local model's work in one short call (v1.618.0)
 
 When a model on your own PC or network does a coding job and your reviewer is

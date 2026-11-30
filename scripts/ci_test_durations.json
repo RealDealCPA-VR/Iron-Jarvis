@@ -1688,6 +1688,7 @@
  "tests/test_team_findings_review_v14230.py": 6.43,
  "tests/test_team_findings_v14230.py": 12.29,
  "tests/test_team_first_bench_v1400.py": 6.45,
+ "tests/test_team_first_local_reviews_v1621.py": 6.0,
  "tests/test_team_first_native_v1400.py": 7.09,
  "tests/test_team_first_prompt_v1400.py": 3.89,
  "tests/test_team_first_report_review_v1400.py": 0.0,

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.621.0
+
+**A local model no longer starts its own cloud review.** With **Hand work to my team first** on, a model is told which kinds of work to hand to your team, reviews among them.
+
 ## v1.620.0
 
 **Problems in chats and coding sessions can be sent too.** **Send to the Iron Jarvis team** cards on Improvements now also come from problems in your chats and coding sessions, not only from agent runs.
@@ -77,7 +81,3 @@
 ## v1.602.0
 
 **Small models get shorter instructions.** You will not see anything change.
-
-## v1.601.0
-
-**Rehearse a workflow or a goal before it runs for real.** A saved workflow and a goal can now run once as a **rehearsal**, the way a rule or a schedule already could.

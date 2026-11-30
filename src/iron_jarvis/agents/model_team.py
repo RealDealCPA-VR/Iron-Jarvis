@@ -864,6 +864,18 @@ TEAM_FIRST_TAIL = (
     "Keep the plan, the hard decisions and the final check yourself, and check what a helper "
     "hands back."
 )
+#: v1.621.0: what a planner ON THE USER'S NETWORK is told about reviews when
+#: every member holding the Review role is a model that LEAVES the network.
+#: Iron Jarvis hands that reviewer the plan and the finished change itself,
+#: each as one short call (``harness/plan_read``, ``harness/change_read``); a
+#: review the planner starts on its own is a whole helper run on the paid
+#: model (measured 2026-11-29: 139,000 tokens against 25,000 for both reads).
+#: So "reviewing a change (role:review)" is left out of its pieces and this
+#: sentence stands in its place.
+TEAM_FIRST_REVIEWS_ITSELF = (
+    "Iron Jarvis itself hands your plan and your finished change to the team's reviewer: do not "
+    "start a review yourself."
+)
 #: The one sentence a helper tool's description LEADS with when team-first is
 #: on and the turn shows a team; ``{how}`` is that tool's own argument words
 #: (:func:`team_first_tool_sentence`).
@@ -891,18 +903,25 @@ def team_first_on(platform: Any) -> bool:
         return False
 
 
-def team_first_words(roles: Iterable[str], *, planner_local: bool = False) -> str:
+def team_first_words(roles: Iterable[str], *, planner_local: bool = False,
+                     jarvis_reviews: bool = False) -> str:
     """The team-first instruction for a team whose listed members hold
     ``roles`` ("" when they hold none). ``planner_local``: the planner's model
     stays on the user's network, so the reason is :data:`TEAM_FIRST_LOCAL_LEAD`
-    (v1.400.0 review)."""
+    (v1.400.0 review). ``jarvis_reviews`` (v1.621.0): the reviews are Iron
+    Jarvis's own short calls (:data:`TEAM_FIRST_REVIEWS_ITSELF`), so the
+    planner is not told to hand a review out; with no other piece to hand
+    out, that sentence is the whole instruction."""
     held = set(roles)
+    if jarvis_reviews:
+        held.discard("review")
     pieces = [words for rid, words in TEAM_FIRST_PIECES if rid in held]
     if not pieces:
-        return ""
+        return TEAM_FIRST_REVIEWS_ITSELF if jarvis_reviews else ""
     lead = TEAM_FIRST_LOCAL_LEAD if planner_local else TEAM_FIRST_LEAD
-    return (f"{lead} Hand pieces to the team by role: {_and_list(pieces)}. "
-            + TEAM_FIRST_TAIL)
+    words = (f"{lead} Hand pieces to the team by role: {_and_list(pieces)}. "
+             + TEAM_FIRST_TAIL)
+    return f"{words} {TEAM_FIRST_REVIEWS_ITSELF}" if jarvis_reviews else words
 
 
 def team_first_tool_sentence(input_schema: Any, roles: Iterable[str]) -> str:
@@ -961,13 +980,21 @@ def team_section(platform: Any, *, limit: int = 10, team_first: bool = False,
     # STARTS with, the longest first; cutting at the first space lost such a
     # member's roles, and a team of them got no instruction at all.
     keys = sorted(names, key=len, reverse=True)
+    reviewers: list[Any] = []
     for ln in body:
         rest = ln[2:]
         key = next((k for k in keys if rest == k or rest.startswith(k + " ")), None)
         if key is not None:
             held.update(roles_of(names[key]))
+            if "review" in roles_of(names[key]):
+                reviewers.append(names[key])
     roles = tuple(rid for rid in ROLE_IDS if rid in held)
-    words = team_first_words(roles, planner_local=planner_local)
+    # v1.621.0: a planner on this network whose every listed reviewer leaves
+    # it is not told to start reviews (see TEAM_FIRST_REVIEWS_ITSELF). The
+    # roles handed back are unchanged: only the words differ.
+    jarvis_reviews = bool(planner_local and reviewers
+                          and all(leaves_network(platform, r) for r in reviewers))
+    words = team_first_words(roles, planner_local=planner_local, jarvis_reviews=jarvis_reviews)
     if not words:
         return text, ()
     return text + "\n\n" + words, roles
