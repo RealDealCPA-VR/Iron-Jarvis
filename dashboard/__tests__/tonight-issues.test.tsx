@@ -107,7 +107,11 @@ describe("Tonight's GitHub issues", () => {
     expect(posts("/build/night/issues/offer")).toEqual([]);
     fireEvent.click(screen.getByTestId("tonight-offer-queue-14"));
     await waitFor(() => expect(posts("/build/night/issues/offer")).toEqual([{ id: OFFER.id, queue: true }]));
-    fireEvent.click(screen.getByTestId("tonight-offer-not-now-14"));
+    // The row stays busy (both buttons disabled) until that answer lands; a
+    // click on a disabled button does nothing, so wait for Not now to work.
+    const notNow = () => screen.getByTestId("tonight-offer-not-now-14") as HTMLButtonElement;
+    await waitFor(() => expect(notNow().disabled).toBe(false), { timeout: 10_000 });
+    fireEvent.click(notNow());
     await waitFor(() =>
       expect(posts("/build/night/issues/offer")).toEqual([{ id: OFFER.id, queue: true }, { id: OFFER.id, queue: false }]),
     );
