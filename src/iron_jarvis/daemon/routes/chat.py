@@ -1275,6 +1275,11 @@ def _clean_setup(raw: Any) -> str:
     # (``harness/sessions.set_work_folder``). Stored ONLY as a real true.
     if raw.get("no_folder") is True:
         out["no_folder"] = True
+    # Idea 39 (39-b): the chat a coding session was started from ("Start a
+    # coding session here"); one id, written by ``POST /build/sessions``.
+    started_from = raw.get("chat_thread_id")
+    if isinstance(started_from, str) and started_from.strip():
+        out["chat_thread_id"] = started_from.strip()[:200]
     # IJ HARNESS (v1.381.0): the project's or plugin's Claude Code commands
     # whose shell lines this Build session ran — a later turn's command that
     # runs one of those lines asks first in every posture

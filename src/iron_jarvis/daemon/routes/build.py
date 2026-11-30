@@ -228,6 +228,15 @@ class BuildSessionCreate(BaseModel):
     #: only; now a carry that cannot be kept refuses the whole create.
     local_only: bool | None = None
     cap: dict[str, Any] | None = None
+    #: Idea 39 (39-b): "Start a coding session here" in a chat — the chat it
+    #: was pressed in (kept in the session's setup as ``chat_thread_id``; its
+    #: live card is written there and the first reply comes home there), the
+    #: user's own request as the session's first message (the turn starts
+    #: with it at once), and the chat turn whose request it is (one session
+    #: per request).
+    chat_thread_id: str = Field(default="", max_length=200)
+    first_message: str = Field(default="", max_length=200_000)
+    request_turn: str = Field(default="", max_length=200)
 
 
 #: v1.412.0 review: ``DELETE /build/sessions/{id}?only_if_empty=1`` refused —
@@ -5546,6 +5555,79 @@ def register(app: FastAPI, d: Any) -> None:
 
     @app.post("/build/sessions", status_code=201)
     async def create_build_session(body: BuildSessionCreate) -> dict[str, Any]:
+        """A new coding session (:func:`_make_build_session`).
+
+        Idea 39 (39-b), "Start a coding session here" in a chat: with
+        ``first_message`` the session's first turn starts AT ONCE with those
+        words (the user's own request, sent by the press; never the model's),
+        and the answer names it (``started_turn``). With ``chat_thread_id``
+        too, the session keeps that chat in its setup, its live card's line
+        is written into the chat, and when the first reply ends it comes home
+        there as one report (``daemon/start_here``). A Local only chat's
+        session is Local only. A chat that is gone (or a phone or coding
+        conversation) starts nothing; a turn that cannot start leaves no empty
+        session behind. One session per request: a second press for the same
+        ``request_turn`` (two windows) gets the first session back."""
+        from ...agents.chat_delivery import stampable_chat
+        from ...agents.hand_off_guard import clean_turn, held
+        from ...providers.egress import thread_local_only
+        from .. import start_here as _start
+
+        first = (body.first_message or "").strip()
+        if len(first) > MAX_TURN_CHARS:
+            raise HTTPException(status_code=413, detail="That message is too long.")
+        chat = ""
+        engine = engine_of()
+        if (body.chat_thread_id or "").strip():
+            chat = await asyncio.to_thread(stampable_chat, engine, body.chat_thread_id)
+            if not chat:
+                raise HTTPException(status_code=404, detail=_start.NO_CHAT_WORDS)
+            if not first:
+                raise HTTPException(status_code=400, detail="Write a message first.")
+            if await asyncio.to_thread(thread_local_only, engine, chat):
+                body.local_only = True
+        body.chat_thread_id = chat
+        turn = clean_turn(body.request_turn) if chat else ""
+        guard = f"code:{turn}" if turn else ""
+        async with held(engine, guard):
+            if guard:
+                earlier = await asyncio.to_thread(_start.card_from_turn, engine, chat, _start.START_CODING, turn)
+                if earlier is not None:
+                    try:
+                        row = await asyncio.to_thread(_session_or_404, earlier["id"])
+                    except HTTPException:
+                        row = None  # deleted since: this press starts a new one
+                    if row is not None:
+                        view = await asyncio.to_thread(_full_view, row)
+                        view["started_turn"] = earlier.get("turn", "")
+                        return view
+            view = await _make_build_session(body)
+            if not first:
+                return view
+            sid = str(view.get("id") or "")
+            turn_id = "bt_" + secrets.token_hex(8)
+            try:
+                lg = await start_build_turn(d, sid, first, turn_id)
+            except (SessionBusy, HTTPException) as exc:
+                # Nothing was asked in it: the empty session is not kept.
+                with contextlib.suppress(Exception):
+                    await delete_build_session(sid, only_if_empty="1")
+                if isinstance(exc, HTTPException):
+                    raise
+                raise HTTPException(status_code=409, detail=RUNNING_SENTENCE) from None
+            if chat:
+                line = _start.card_line(_start.START_CODING, sid, turn=turn_id, from_turn=turn)
+                if line is not None:
+                    await asyncio.to_thread(_start.write_card, d.platform, chat, line)
+                name = str(view.get("folder_name") or view.get("title") or "")
+                hook = _start.coding_reply_hook(d.platform, chat, sid, name, turn_id, lg)
+                # Off the loop: a turn that already ended calls it at once.
+                await asyncio.to_thread(lg.on_end, hook)
+        view = await asyncio.to_thread(_full_view, await asyncio.to_thread(_session_or_404, sid))
+        view["started_turn"] = turn_id
+        return view
+
+    async def _make_build_session(body: BuildSessionCreate) -> dict[str, Any]:
         """A new session working in ``folder``. The folder must be usable
         (``fs_policy.root_problem``: absolute, on this PC, allowed, and
         writable) — refused with the reason otherwise. v1.379.0: no folder
@@ -5608,6 +5690,9 @@ def register(app: FastAPI, d: Any) -> None:
             if cleaned is None:
                 raise HTTPException(status_code=400, detail=CAP_REFUSED)
             setup[_CAP_KEY] = cleaned
+        if (body.chat_thread_id or "").strip():
+            # Idea 39 (39-b): the chat that started it (checked by the route).
+            setup["chat_thread_id"] = body.chat_thread_id.strip()
         if folderless:
             row = await asyncio.to_thread(
                 S.create, engine_of(), "", body.title, {**setup, S.NO_FOLDER_KEY: True},

@@ -43,6 +43,13 @@ from tests.test_connect_door_v13590 import (  # noqa: F401 — fixtures by name
 )
 
 CODING_DOOR = {"href": CODING_OFFER_HREF, "label": CODING_OFFER_LABEL}
+
+
+def _plain(doors):
+    """Each door as its link alone (idea 39-b: the offer's door also carries
+    ``start``, the "Start it here" press; ``tests/test_leap39b_start_here``
+    pins that)."""
+    return [{k: v for k, v in d.items() if k != "start"} for d in doors or []]
 SOFTWARE = "build me a todo app in react"
 SHED = "build me a shed"
 
@@ -141,29 +148,29 @@ def _post_res(app, text: str, **extra):  # noqa: F811
 
 def test_a_request_to_build_software_ends_with_the_coding_door_in_the_stream_lane(app):  # noqa: F811
     done = _stream_done(app, SOFTWARE)
-    assert CODING_DOOR in done["doors"], done["doors"]
+    assert CODING_DOOR in _plain(done["doors"]), done["doors"]
     assert done["reply"] == "Sure, here is how.", "only a link: the chat still answers"
 
 
 def test_a_request_to_build_software_ends_with_the_coding_door_in_the_post_lane(app):  # noqa: F811
     res = _post_res(app, SOFTWARE)
-    assert CODING_DOOR in res["doors"], res["doors"]
+    assert CODING_DOOR in _plain(res["doors"]), res["doors"]
 
 
 def test_a_shed_is_no_software_in_either_lane(app):  # noqa: F811
-    assert CODING_DOOR not in _stream_done(app, SHED)["doors"]
-    assert CODING_DOOR not in _post_res(app, SHED)["doors"]
+    assert CODING_DOOR not in _plain(_stream_done(app, SHED)["doors"])
+    assert CODING_DOOR not in _plain(_post_res(app, SHED)["doors"])
 
 
 def test_a_build_panes_chat_gets_no_coding_door(app):  # noqa: F811
-    assert CODING_DOOR not in _post_res(app, SOFTWARE, pane_id="pane_1")["doors"]
+    assert CODING_DOOR not in _plain(_post_res(app, SOFTWARE, pane_id="pane_1")["doors"])
 
 
 def test_the_phone_and_the_sidebar_get_no_coding_door(app):  # noqa: F811
     with phone_surface():
-        assert CODING_DOOR not in _post_res(app, SOFTWARE)["doors"]
+        assert CODING_DOOR not in _plain(_post_res(app, SOFTWARE)["doors"])
     done = _stream_done(app, SOFTWARE, arm_family=frozenset())
-    assert CODING_DOOR not in done["doors"]
+    assert CODING_DOOR not in _plain(done["doors"])
 
 
 async def test_a_coding_sessions_own_turn_gets_no_coding_door_in_either_lane(tmp_path, monkeypatch):
@@ -175,10 +182,10 @@ async def test_a_coding_sessions_own_turn_gets_no_coding_door_in_either_lane(tmp
     no_finish_check(ws)
     wire(platform, monkeypatch, ["Done."])
     out = await stream(platform, harness_body(ws, SOFTWARE))
-    assert out["done"] is not None and CODING_DOOR not in out["done"]["doors"]
+    assert out["done"] is not None and CODING_DOOR not in _plain(out["done"]["doors"])
     wire(platform, monkeypatch, ["Done."])
     res = await post(platform, harness_body(ws, SOFTWARE))
-    assert CODING_DOOR not in res["doors"]
+    assert CODING_DOOR not in _plain(res["doors"])
 
 
 def test_the_helper_keeps_the_door_cap_and_never_doubles_the_door():
@@ -186,7 +193,7 @@ def test_the_helper_keeps_the_door_cap_and_never_doubles_the_door():
     full = [{"href": f"/x{i}", "label": str(i)} for i in range(MAX_DOORS)]
     assert len(collect_doors(with_coding_offer(full, b))) == MAX_DOORS
     once = with_coding_offer(with_coding_offer([], b), b)
-    assert once == [CODING_DOOR]
+    assert _plain(once) == [CODING_DOOR]
     assert with_coding_offer([], b, escalate=True) == [], "an escalated turn offers nothing"
     assert with_coding_offer([], b, harness=object()) == []
 

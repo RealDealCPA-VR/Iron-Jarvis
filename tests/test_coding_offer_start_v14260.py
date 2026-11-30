@@ -30,7 +30,7 @@ from tests.test_connect_door_v13590 import (  # noqa: F401 — fixtures by name
     _stream,
     app,
 )
-from tests.test_lane_j_review_v1420 import SOFTWARE, _post_res, _stream_done
+from tests.test_lane_j_review_v1420 import SOFTWARE, _plain, _post_res, _stream_done
 
 ROOT = Path(__file__).resolve().parent.parent
 DOOR = {"href": "/chat?view=code", "label": "Work on this in a coding session (Chat › Code)"}
@@ -46,9 +46,9 @@ def test_the_door_opens_chat_code_and_says_so():
 
 def test_both_lanes_end_a_request_to_build_software_with_the_same_door(app):  # noqa: F811
     done = _stream_done(app, SOFTWARE)
-    assert DOOR in done["doors"], done["doors"]
+    assert DOOR in _plain(done["doors"]), done["doors"]
     res = _post_res(app, SOFTWARE)
-    assert DOOR in res["doors"], res["doors"]
+    assert DOOR in _plain(res["doors"]), res["doors"]
 
 
 def test_the_dashboards_copy_of_the_address_is_the_daemons():

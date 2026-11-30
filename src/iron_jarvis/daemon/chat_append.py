@@ -149,6 +149,10 @@ LINE_KEYS: tuple[str, ...] = (
     # the page's own decoder accepts, sizes capped
     # (``checks/record.clean_checked``), and drops one that says nothing.
     "checked",
+    # Idea 39 (39-b): the live card of a big task started from this chat
+    # (``daemon/start_here.card_line``: {kind, id, turn?, fromTurn?}). Kept
+    # only in that shape (:func:`_clean_line`); a repeat by ``live:<kind>:<id>``.
+    "liveRun",
 )
 
 #: Idea 39 (39-a): how many replaced report keys a folded line keeps.
@@ -320,7 +324,13 @@ def _line_key(line: dict[str, Any]) -> str:
     if job:
         return f"media:{job}"
     report = str(line.get("reportKey") or "").strip()
-    return f"report:{report}" if report else ""
+    if report:
+        return f"report:{report}"
+    # Idea 39 (39-b): a live card is a repeat by the work it follows.
+    live = line.get("liveRun")
+    if isinstance(live, dict) and str(live.get("id") or "").strip():
+        return f"live:{live.get('kind')}:{str(live.get('id')).strip()}"
+    return ""
 
 
 def _report_keys(line: dict[str, Any]) -> set[str]:
@@ -464,6 +474,14 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         checked = clean_checked(line.pop("checked"))
         if checked is not None:
             line["checked"] = checked
+    if "liveRun" in line:
+        # Idea 39 (39-b): only the card's own shape, never as it comes.
+        from .start_here import live_run_of
+
+        live = live_run_of(line)
+        line.pop("liveRun")
+        if live is not None:
+            line["liveRun"] = live
     line["role"] = role
     line["content"] = str(line.get("content") or "")
     # The server is the writer here: no client time to defer to (the v1.142.0

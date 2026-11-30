@@ -294,6 +294,7 @@ _LATE_MODEL_MODULES = (
     "..scheduling.offers",   # ScheduleOfferRecord — an offer to run a repeated task by itself (next leaps 19-b)
     "..harness.landing",      # LandRecord — one press of Merge all that passed (25-a)
     "..improve.report_models",  # ProblemReportRecord — a problem Iron Jarvis could send to its team (problem reports 2c)
+    "..agents.run_notes",     # RunNote — a note sent to a run while it works (next leaps 39-b)
 )
 
 

@@ -25,6 +25,7 @@ from ..schemas import (
     ContinueBody,
     FeedbackBody,
     MissionCreate,
+    RunNoteBody,
     SessionCreate,
     SessionsClearBody,
 )
@@ -632,19 +633,53 @@ def register(app: FastAPI, d) -> None:
             team = await asyncio.to_thread(_project_team, d, project_id)
             if team:
                 options["team"] = team
-        session = await d.orchestrator.create_session(
-            objective,
-            AgentType.SUPERVISOR,
-            body.provider,
-            model=body.model,
-            project_id=project_id or None,
-            allow_tools=body.allow_tools or None,
-            workspace_root=workspace_root,
-            origin=MISSION_ORIGIN,
-            max_steps=body.max_steps,
-            approval_mode=body.approval_mode,
-            options=options,
-        )
+        # STARTED INSIDE THE CHAT (idea 39, 39-b): "Start it here" under a
+        # chat reply sends the chat it was pressed in. The run carries it
+        # (its asks show there, its result comes home as one line through
+        # the finalizers), and its live card's line is written there before
+        # it starts. A chat that is gone (or a phone or coding conversation)
+        # starts nothing; a Local only chat starts nothing (an objective runs
+        # on the default model). One run per request: a second press for the
+        # same request turn (two windows) gets the first run back.
+        from .. import start_here as _start
+
+        chat = ""
+        if (body.chat_thread_id or "").strip():
+            from ...agents.chat_delivery import stampable_chat
+            from ...providers.egress import thread_local_only
+
+            engine = d.platform.engine
+            chat = await asyncio.to_thread(stampable_chat, engine, body.chat_thread_id)
+            if not chat:
+                raise HTTPException(status_code=404, detail=_start.NO_CHAT_WORDS)
+            if await asyncio.to_thread(thread_local_only, engine, chat):
+                raise HTTPException(status_code=409, detail=_start.LOCAL_ONLY_WORDS)
+        request_turn = hand_off_guard.clean_turn(body.request_turn) if chat else ""
+        guard = f"start:{request_turn}" if request_turn else ""
+        async with hand_off_guard.held(d.platform.engine, guard):
+            first = await _first_hand_off(d, guard)
+            if first is not None:
+                return first
+            session = await d.orchestrator.create_session(
+                objective,
+                AgentType.SUPERVISOR,
+                body.provider,
+                model=body.model,
+                project_id=project_id or None,
+                allow_tools=body.allow_tools or None,
+                workspace_root=workspace_root,
+                origin=MISSION_ORIGIN,
+                max_steps=body.max_steps,
+                approval_mode=body.approval_mode,
+                options=options,
+                chat_thread_id=chat,
+            )
+            if guard:
+                await asyncio.to_thread(hand_off_guard.stamp, d.platform.engine, session.id, guard)
+            if chat:
+                line = _start.card_line(_start.START_OBJECTIVE, session.id, from_turn=request_turn)
+                if line is not None:
+                    await asyncio.to_thread(_start.write_card, d.platform, chat, line)
         if d._spawn_bg(session.id, d.orchestrator.run_session(session.id)) is None:
             session = d.orchestrator.get_session(session.id) or session
         return _session_row(d, session)
@@ -839,6 +874,29 @@ def register(app: FastAPI, d) -> None:
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=plain_failure("That run could not be stopped.", exc))
         return _session_row(d, session)
+
+    @app.post("/sessions/{session_id}/note")
+    async def note_to_session(session_id: str, body: RunNoteBody) -> dict[str, Any]:
+        """A NOTE TO A RUN WHILE IT WORKS (idea 39, 39-b): the box on a big
+        task's live card in the chat. Kept on the run (``agents/run_notes``)
+        and read at its NEXT step as the user's own words; a run that ended,
+        an unknown run, an empty or too-long note are refused in words."""
+        from ...agents import run_notes as _notes
+
+        try:
+            note = await asyncio.to_thread(_notes.add_note, d.platform.engine, session_id, body.text)
+        except _notes.NoteRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+        return {"ok": True, "note": note}
+
+    @app.get("/sessions/{session_id}/notes")
+    async def notes_of_session(session_id: str) -> dict[str, Any]:
+        """The notes sent to a run (idea 39, 39-b), oldest first, each with
+        when the run read it (``read_at``, null while unread)."""
+        from ...agents import run_notes as _notes
+
+        notes = await asyncio.to_thread(_notes.notes_for, d.platform.engine, session_id)
+        return {"session_id": session_id, "notes": notes}
 
     @app.post("/sessions/{session_id}/rerun")
     async def rerun_session(session_id: str, wait: bool = True) -> dict[str, Any]:

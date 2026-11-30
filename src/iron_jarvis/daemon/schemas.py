@@ -286,11 +286,23 @@ class MissionCreate(BaseModel):
     allow_tools: list[str] = []
     approval_mode: str = ""
     max_steps: int | None = None
+    #: Idea 39 (39-b): "Start it here" in a chat — the chat it was pressed in
+    #: (its result comes home there, its live card is written there) and the
+    #: chat turn whose request it starts (one run per request).
+    chat_thread_id: str = Field(default="", max_length=200)
+    request_turn: str = Field(default="", max_length=200)
 
     @field_validator("max_steps", mode="before")
     @classmethod
     def _validate_max_steps(cls, v: Any) -> int | None:
         return _clean_max_steps(v)
+
+
+class RunNoteBody(BaseModel):
+    """``POST /sessions/{id}/note`` (idea 39, 39-b): a note for a run while
+    it works, read at its next step as the user's own words."""
+
+    text: str = Field(default="", max_length=100_000)
 
 
 class DocEnhanceBody(BaseModel):

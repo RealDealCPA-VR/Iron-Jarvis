@@ -5108,9 +5108,25 @@ def with_coding_offer(
         door = coding_offer(_last_user_text(getattr(body, "messages", None)))
         if not door or any(isinstance(e, dict) and e.get("href") == door.get("href") for e in base):
             return base
-        return base + [door]
+        return base + [_with_start(door, "coding", body)]
     except Exception:  # noqa: BLE001 — no door beats no reply
         return base
+
+
+def _with_start(door: dict[str, Any], kind: str, body: Any) -> dict[str, Any]:
+    """Idea 39 (39-b): the offer's door with ``start`` ({kind, request_turn}),
+    so the page draws "Start it here" beside the link. Still nothing starts
+    until the press, and the press sends the user's own message
+    (``daemon/start_here``). MIRROR NOTE (lock-step): both lanes reach it
+    through :func:`with_coding_offer` / :func:`with_mission_offer`. Never
+    raises (the door comes back as it was)."""
+    try:
+        from .start_here import offer_start
+
+        start = offer_start(kind, body)
+        return {**door, "start": start} if start else door
+    except Exception:  # noqa: BLE001 — the link alone beats no door
+        return door
 
 
 def with_mission_offer(
@@ -5149,7 +5165,7 @@ def with_mission_offer(
         door = mission_offer(_last_user_text(getattr(body, "messages", None)))
         if not door or any(isinstance(e, dict) and e.get("href") == door.get("href") for e in base):
             return base
-        return base + [door]
+        return base + [_with_start(door, "objective", body)]
     except Exception:  # noqa: BLE001 — no door beats no reply
         return base
 

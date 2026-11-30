@@ -30,16 +30,22 @@
  * CliSignInPress, variant "door"): the same terminal it opens on Settings ›
  * Connections, never a second sign-in path. An unknown `press` is dropped
  * when the door is decoded, so the door is then its plain link.
+ *
+ * Idea 39 (39-b): the team's door and the coding door also carry `start`
+ * (lib/liveRun): the row draws **Start it here** / **Start a coding session
+ * here** as the ONE main button, before the link (the link stays). Nothing
+ * starts until it is pressed; the host sends the user's own request.
  */
 
 import Link from "next/link";
-import { DoorOpen } from "lucide-react";
+import { DoorOpen, Play } from "lucide-react";
 import { recordDoorOpen } from "@/lib/appTiles";
 import { subscriptionCliFor } from "@/lib/cliSignIn";
 import { CliSignInPress } from "@/components/connections/CliSignInPress";
 import { DOOR_PILL } from "@/components/chat/doorStyle";
 import { InstallDoorPress, isInstallPress } from "@/components/chat/InstallDoorPress";
 import { OWN_PRESS_ATTR } from "@/lib/quickAnswer";
+import { decodeDoorStart, startLabel, type DoorStart } from "@/lib/liveRun";
 
 export interface Door {
   href: string;
@@ -50,6 +56,9 @@ export interface Door {
   /** v1.455.0 (readiness Wave G, item 23): an install press this door is
    *  drawn through ("claude", "codex" — lib/cliInstall); absent = none. */
   install?: string;
+  /** Idea 39 (39-b): this offer can start its work right here, in the chat
+   *  (lib/liveRun); absent = a link only. */
+  start?: DoorStart;
 }
 
 /** The sign-in press a door names, when the dashboard has that press. */
@@ -68,15 +77,17 @@ export function decodeDoors(raw: unknown): Door[] | null {
   const out: Door[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const d = item as { href?: unknown; label?: unknown; press?: unknown; install?: unknown };
+    const d = item as { href?: unknown; label?: unknown; press?: unknown; install?: unknown; start?: unknown };
     if (typeof d.href !== "string" || !d.href.trim()) continue;
     const press = doorPress({ press: typeof d.press === "string" ? d.press : undefined });
     const install = isInstallPress(d.install) ? d.install : undefined;
+    const start = decodeDoorStart(d.start);
     out.push({
       href: d.href,
       label: typeof d.label === "string" && d.label.trim() ? d.label : d.href,
       ...(press ? { press } : {}),
       ...(install ? { install } : {}),
+      ...(start ? { start } : {}),
     });
   }
   return out.length > 0 ? out : null;
@@ -90,9 +101,15 @@ export interface DoorsStripProps {
    *  — lib/codingStart). Answers true when it handled the press: the link's
    *  own navigation is then not taken. Absent: every door is a plain link. */
   onOpen?: (door: Door) => boolean;
+  /** Idea 39 (39-b): "Start it here" was pressed on a door that carries
+   *  `start`. Absent (an earlier message, a read-only row): no button, the
+   *  link alone. */
+  onStart?: (door: Door) => void;
+  /** A start is on its way: the button waits. */
+  starting?: boolean;
 }
 
-export function DoorsStrip({ doors, onOpen }: DoorsStripProps) {
+export function DoorsStrip({ doors, onOpen, onStart, starting = false }: DoorsStripProps) {
   if (!doors || doors.length === 0) return null;
   // Degenerate persisted shapes only (the props cross a JSON boundary): a
   // door without an href cannot be a link. This is shape-checking, never
@@ -122,7 +139,7 @@ export function DoorsStrip({ doors, onOpen }: DoorsStripProps) {
             />
           );
         }
-        return (
+        const link = (
           <Link
             key={d.href}
             href={d.href}
@@ -142,6 +159,24 @@ export function DoorsStrip({ doors, onOpen }: DoorsStripProps) {
             <DoorOpen size={11} className="shrink-0 text-accent-soft/70" />
             <span className="truncate">{d.label || d.href}</span>
           </Link>
+        );
+        if (!d.start || !onStart) return link;
+        // Idea 39 (39-b): the main button first, the old link beside it.
+        return (
+          <span key={d.href} className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="door-start-here"
+              data-start-kind={d.start.kind}
+              disabled={starting}
+              onClick={() => onStart(d)}
+              className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-accent px-3 text-[12px] font-medium text-ink-950 transition-opacity disabled:opacity-40"
+            >
+              <Play size={11} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{startLabel(d.start)}</span>
+            </button>
+            {link}
+          </span>
         );
       })}
     </div>

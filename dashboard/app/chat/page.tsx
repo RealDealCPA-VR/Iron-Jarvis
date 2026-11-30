@@ -212,6 +212,9 @@ import { useLiveThinking } from "@/lib/liveThinking";
 import { DoorsStrip, decodeDoors, type Door } from "@/components/chat/DoorsStrip";
 import { isCodingOffer, requestBefore, stageCodingStart, startCodingFromDoor } from "@/lib/codingStart";
 import { startMissionFromDoor } from "@/lib/missionStart";
+// Idea 39 (39-b): "Start it here" and the live card it leaves in the chat.
+import { LiveRunCard } from "@/components/chat/LiveRunCard";
+import { codingStartBody, decodeLiveRun, objectiveStartBody } from "@/lib/liveRun";
 import { LocalOnlyOffer } from "@/components/chat/LocalOnlyOffer";
 import { InFrontStrip } from "@/components/chat/InFrontStrip";
 import { excelNowForSend } from "@/lib/excelNow";
@@ -953,6 +956,11 @@ interface ChatMessage {
    *  (`agents/chat_delivery.report_to_chat`). Drawn with `ReportLine` above
    *  it, and labelled as outside words when the chat goes back to a model. */
   reportFrom?: ReportFrom;
+  /** Idea 39 (39-b): the live card of a big task started from this chat
+   *  ("Start it here"), written by the daemon (`daemon/start_here`):
+   *  {kind, id, turn?, fromTurn?}. Decoded again on every read
+   *  (lib/liveRun `decodeLiveRun`). */
+  liveRun?: unknown;
   /** Its repeat key, the daemon's (one line per report). */
   reportKey?: string;
   /** How many reports this one line holds today (one line a day per record). */
@@ -3284,6 +3292,10 @@ export interface RowHandlers {
    *  coding offer carries the user's request (and the chat's project folder)
    *  into Chat › Code's start composer (lib/codingStart). True = handled. */
   openDoor: (index: number, door: Door) => boolean;
+  /** Idea 39 (39-b): "Start it here" on a door under reply `index` — the
+   *  request that reply answers (the user's own words) starts the work in
+   *  this chat; the daemon writes its live card here. */
+  startHere: (index: number, door: Door) => void;
   /** v1.320.0: the user rated reply `index` — store it on the message, save. */
   rateReply: (index: number, rating: ReplyRatingValue) => void;
   /** v1.455.0 (Wave F, item 16): Try again under a failed media line —
@@ -3346,6 +3358,7 @@ const MessageRow = memo(function MessageRow({
   connectedNow = null,
   readOnly = false,
   memoryPop = false,
+  startedHere = false,
   h,
 }: {
   m: ChatMessage;
@@ -3354,6 +3367,9 @@ const MessageRow = memo(function MessageRow({
   /** Next leaps 15-a: this (newest) reply's "From memory" pop-up appears by
    *  itself now — the page decided (lib/memoryUsed `opensByItself`). */
   memoryPop?: boolean;
+  /** Idea 39 (39-b): this reply's request was already started here (its
+   *  live card is in the chat): the doors row draws no "Start it here". */
+  startedHere?: boolean;
   prevUser: string;
   /** v1.328.0 (W3-2): when the question before this reply was sent (ISO) —
    *  the start of the turn's window when the reply carries no `timing`. */
@@ -3400,6 +3416,15 @@ const MessageRow = memo(function MessageRow({
 }) {
   // v1.323.0: the hidden "please continue" turn of a Continue press.
   if (m.continuation) return null;
+  // Idea 39 (39-b): a big task started here is followed on its live card
+  // (components/chat/LiveRunCard); its result comes home as its own line.
+  const liveRun = m.role === "assistant" ? decodeLiveRun(m.liveRun) : null;
+  if (liveRun)
+    return (
+      <div className="group/msg">
+        <LiveRunCard run={liveRun} readOnly={readOnly} />
+      </div>
+    );
   const when = messageTime(m.at);
   const versions = branchInfo(m);
   if (m.role === "user") {
@@ -3986,7 +4011,13 @@ const MessageRow = memo(function MessageRow({
           ArtifactsRail owns files). Rides the message, so live and persisted
           turns render alike; a pre-v1.199.0 message has none. 48-a: not
           under an earlier message (an install or sign-in door is a press). */}
-      {!readOnly && <DoorsStrip doors={m.doors} onOpen={(d) => h.openDoor(i, d)} />}
+      {!readOnly && (
+        <DoorsStrip
+          doors={m.doors}
+          onOpen={(d) => h.openDoor(i, d)}
+          onStart={startedHere ? undefined : (d) => h.startHere(i, d)}
+        />
+      )}
       {/* Readiness 12B (G15): the app this reply offered to connect was
           connected somewhere else — the key card's own words and Continue.
           v1.406.0 part 4: drawn INSIDE the next-step box under the newest
@@ -13267,6 +13298,43 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         startMissionFromDoor(messagesRef.current, index, door.href, localOnlyRef.current)
       );
     },
+    // Idea 39 (39-b): "Start it here" — the request the reply answers (the
+    // user's OWN words, never the model's) starts the work in THIS chat:
+    // POST /missions for an objective, POST /build/sessions for a coding
+    // session (its first turn starts with those words). The daemon writes
+    // the live card into the chat, announced like any of its lines; it is
+    // read here at once too. A second press for the same request gets the
+    // first one back (the daemon's guard). Refusals are said in its words.
+    startHere: (index, door) => {
+      const start = door.start;
+      const chatId = saveTargetRef.current.id;
+      if (!start || !chatId || saveTargetRef.current.daemon) return;
+      const request = requestBefore(messagesRef.current, index);
+      if (!request.trim()) {
+        setNotice("The request this answers could not be found, so nothing was started.");
+        return;
+      }
+      const folder = workspaceDir || atFilesRoot || "";
+      const coding = start.kind === "coding";
+      const body = coding
+        ? codingStartBody({
+            request,
+            chatId,
+            requestTurn: start.requestTurn,
+            folder,
+            localOnly: localOnlyRef.current,
+          })
+        : objectiveStartBody({
+            request,
+            chatId,
+            requestTurn: start.requestTurn,
+            folder: workspaceDir,
+            projectId: projectIdRef.current,
+          });
+      void post(coding ? "/build/sessions" : "/missions", body)
+        .then(() => rereadOpenThread())
+        .catch((e) => setNotice(e instanceof ApiError ? e.message : "That could not start."));
+    },
     // v1.455.0 (Wave F, item 16): the failed media job's own request, made
     // again as the next message (every card and spend check applies to it).
     retryMedia: (jobId) => {
@@ -13307,6 +13375,16 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // row above it that already carries its run's receipt (lib/runReceipt):
   // the row keeps the facts, the reply draws no second copy.
   const runPairs = useMemo(() => pairRunReceipts(messages), [messages]);
+  // Idea 39 (39-b): the replies whose request was already started here (a
+  // live card names the turn it came from): their "Start it here" is gone.
+  const startedTurns = useMemo(() => {
+    const out = new Set<string>();
+    for (const x of messages) {
+      const live = x.role === "assistant" ? decodeLiveRun(x.liveRun) : null;
+      if (live?.fromTurn) out.add(live.fromTurn);
+    }
+    return out;
+  }, [messages]);
   // Readiness 12B (G15): the app the NEWEST reply offered to connect (its
   // Connect door, or an app's key card not saved here) — and, once the
   // Directory's own list reads it "connected" (connected on the Directory,
@@ -13395,6 +13473,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       continueElsewhere: (index) => rowImplRef.current.continueElsewhere(index),
       chatScope: () => rowImplRef.current.chatScope(),
       openDoor: (index, door) => rowImplRef.current.openDoor(index, door),
+      startHere: (index, door) => rowImplRef.current.startHere(index, door),
       promote: (content) => rowImplRef.current.promote(content),
       openDocument: (path) => rowImplRef.current.openDocument(path),
       undoFor: (path) => rowImplRef.current.undoFor(path),
@@ -13430,6 +13509,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       continueElsewhere: none,
       chatScope: () => rowImplRef.current.chatScope(),
       openDoor: () => false,
+      startHere: none,
       promote: async () => {},
       openDocument: (path) => rowImplRef.current.openDocument(path),
       undoFor: () => null,
@@ -14658,6 +14738,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         !m.refused &&
                         // Idea 39 (39-a): a report is not Jarvis's reply.
                         !m.reportFrom &&
+                        // Idea 39 (39-b): nor is a live card.
+                        !m.liveRun &&
                         !busy;
                       return (
                         // Calm chat W1-4: each message holds itself to the
@@ -14716,6 +14798,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           panelAsked={m.panelWho ? panelFacts.asked[i] : undefined}
                           panelWaits={m.panelWho ? panelFacts.waiting[i] : false}
                           underRow={runPairs.underRow[i] === true}
+                          startedHere={!!m.turnId && startedTurns.has(m.turnId)}
                           rowActivity={m.escalated ? runPairs.activityFor[i] : undefined}
                           connectedNow={connectedNow?.index === i ? connectedNow : null}
                           memoryPop={

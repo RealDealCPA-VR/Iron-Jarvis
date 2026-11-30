@@ -5600,6 +5600,18 @@ class AgentRuntime:
             _team_note = await _team_talk.due(self.p, session, sink)
             if _team_note:
                 messages.append(LLMMessage(role="user", content=_team_note))
+            # A NOTE FROM THE USER (idea 39, 39-b): what was typed in the box
+            # of this run's live card in the chat (``POST /sessions/{id}/
+            # note``) is read HERE, at the top of the step, as the user's own
+            # words, and marked read in the same write (``agents/
+            # run_notes``). Off the loop; "" for a run with none.
+            from . import run_notes as _run_notes
+
+            _user_note = _run_notes.read_message(
+                await asyncio.to_thread(_run_notes.take_unread, self.p.engine, session.id)
+            )
+            if _user_note:
+                messages.append(LLMMessage(role="user", content=_user_note))
             # CONTEXT BUDGET (v1.152.0). The transcript grows by an assistant
             # turn plus every tool result on every step, and until now nothing
             # counted the tokens: the only guards were a 16k-char cap per tool

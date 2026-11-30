@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Big tasks start inside the chat (v1.629.0)
+
+Ask for something long, made of several pieces of work ("research the three
+competitors, compare their prices, draft a one-page summary, then make a
+checklist"), and Jarvis still answers. Under its reply you now see **Start it
+here**, beside the old link to the team's page. Press it and the team starts
+on your request right here, in this chat. Nothing starts until you press it,
+and what is sent is your own message, never Jarvis's reply.
+
+**The card.** A card appears in the chat and follows the work: what each
+teammate is doing, the newest steps, a box to **Add a note** while it works
+(the team reads it at its next step), **Stop**, and **Open the full page**.
+It updates while you can see it; scrolled away, or with the window in the
+background, it waits. When the work ends, the card says how it ended from
+Iron Jarvis's own record (Done, Stopped, Failed, or "Finished, but part of it
+failed"), and the result appears below it as its own message. If the team
+needs your OK for something on the way, the question appears in this chat.
+
+**A coding request** ("build me a todo app") gets **Start a coding session
+here**. It opens a coding session in this chat's folder (or in a folder of its
+own when the chat has none), starts it with your words, and its card shows
+the reply being written, with the same note box and Stop, and **Open in Chat ›
+Code**. When the reply ends, it appears in this chat.
+
+**Where it is not offered.** A Local only chat has no Start it here for the
+team, because the team works on your default model; a coding session started
+from a Local only chat is Local only too. It is not offered on your phone.
+Pressing it in two windows starts the work once.
+
+---
+
 ## New skills are tried before you see them (v1.628.0)
 
 When you ask for the same kind of task on three different days, the night
