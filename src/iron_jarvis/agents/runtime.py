@@ -1281,6 +1281,8 @@ _WRITE_TIER: frozenset[str] = frozenset(
         # not gain them off its task text.
         "docx_edit",
         "pdf_form_fill",
+        # Idea 34-a: a pair with `tools/autoselect.AUTO_SAFE_TOOLS`, as docx_edit.
+        "restore_document_version",
         "redact_pii",
         "pdf_arrange",
         "pdf_split",

@@ -884,6 +884,8 @@ def test_every_gated_mutator_is_actually_gated(platform):
         # `_CHANGE_TOOLS` and both owe this file a probe sentence.
         "docx_edit": "change the fee in the engagement letter",
         "pdf_form_fill": "fill in the w-9 form",
+        # Idea 34-a: puts a kept version back over the document itself.
+        "restore_document_version": "put back version 1 of the report",
     }
     assert set(reaching) == set(_CHANGE_TOOLS), (
         f"_CHANGE_TOOLS changed; add a reaching sentence for "

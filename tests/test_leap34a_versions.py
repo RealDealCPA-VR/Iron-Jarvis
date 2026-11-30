@@ -132,6 +132,28 @@ def test_a_restore_keeps_the_file_as_it_was_changed_elsewhere_first(app):
     assert Path(rows[2].copy_path).read_bytes() == typed, "what was typed is never lost by a restore"
 
 
+def test_a_restore_that_could_not_keep_the_file_first_changes_nothing(app, monkeypatch):
+    # 34-a review: the file as it is now could not be kept (a disk fault, or
+    # too large). A restore over it would leave it kept nowhere, so it refuses.
+    a, platform, ctx, p = app
+    assert change(platform, ctx, p).ok
+    d = docx.Document(str(p))
+    d.add_paragraph("Typed in Word.")
+    d.save(str(p))
+    typed = p.read_bytes()
+    first = V.versions_of(platform.engine, p)[0]
+    monkeypatch.setattr(V, "keep_current", lambda *_a, **_k: None)
+    res = TestClient(a).post(f"/documents/versions/{first.id}/restore")
+    assert res.status_code == 409, res.text
+    assert "could not be kept first" in res.json()["detail"], res.json()
+    assert p.read_bytes() == typed and len(V.versions_of(platform.engine, p)) == 2
+    # A file an earlier version already holds is never lost, so that restore goes on.
+    second = V.versions_of(platform.engine, p)[1]
+    p.write_bytes(Path(second.copy_path).read_bytes())
+    assert TestClient(a).post(f"/documents/versions/{first.id}/restore").status_code == 200
+    assert p.read_bytes() == Path(first.copy_path).read_bytes()
+
+
 def test_a_refused_change_keeps_no_version_of_its_own(app):
     _a, platform, ctx, p = app
     res = asyncio.run(platform.registry.invoke(

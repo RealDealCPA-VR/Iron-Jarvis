@@ -206,7 +206,19 @@ def restore(engine: Any, home: "str | Path", version_id: str) -> "dict[str, Any]
         raise LookupError("that version is not kept any more")
     data = read_copy(v)
     target = Path(v.path)
-    keep_current(engine, home, target)
+    if keep_current(engine, home, target) is None and target.exists():
+        # 34-a review: the file as it is now could not be kept (too large, a
+        # read or disk fault). Writing over it would leave it kept nowhere, so
+        # the restore goes on only when an earlier version already holds it.
+        try:
+            now = _sha(target.read_bytes())
+        except OSError:
+            now = ""
+        if not now or not any(r.sha256 == now for r in versions_of(engine, target)):
+            raise OSError(
+                "The file as it is now could not be kept first, so it was not "
+                "replaced. Nothing was changed."
+            )
     from ..tools.base import atomic_write_bytes
 
     atomic_write_bytes(target, data)

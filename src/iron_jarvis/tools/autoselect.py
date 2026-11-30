@@ -196,6 +196,15 @@ AUTO_SAFE_TOOLS: frozenset[str] = frozenset(
         "compare_documents",
         "pdf_form_fields",
         "pdf_form_fill",
+        # Idea 34-a: the versions the canvas keeps, from chat. `document_versions`
+        # only READS (Iron Jarvis's own record), the tier of `compare_documents`.
+        # `restore_document_version` writes a workspace-confined, REVERSIBLE file
+        # (TX-01 prior bytes), the facts that put `docx_edit` here, and LANDS AS
+        # A PAIR with `agents/runtime._WRITE_TIER` and `_CHANGE_TOOLS` below.
+        # Without them the lookup found both and the join skipped both
+        # (`tests/test_capability_join_reader_v1487.py`).
+        "document_versions",
+        "restore_document_version",
         # Code Lab reuse (v1.97.0): READ-ONLY prior-art lookup — find a script
         # already written for this problem and read its source. Deliberately
         # NOT code_run, which executes saved code and belongs with shell behind
@@ -411,6 +420,8 @@ _CHANGE_TOOLS: frozenset[str] = frozenset({
     # need the same imperative-position gate every other mutator here has —
     # "why did you change the fee in the letter?" must arm nothing.
     "docx_edit", "pdf_form_fill",
+    # Idea 34-a: puts an earlier version back over the file itself.
+    "restore_document_version",
     # v1.196.0 round 5. `redact_pii` writes a NEW `.redacted` file and is a
     # `_WRITE_TIER` member on the agent side, but until this round NOTHING in
     # this module gated it: the redaction rule fires on the bare NOUN "pii", so
@@ -2149,6 +2160,24 @@ _RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
             re.IGNORECASE,
         ),
         {"docx_edit": 9, "read_document": 4},
+    ),
+    # --- put a document's earlier version back (idea 34-a) ----------------
+    # The versions the canvas keeps. Imperative-gated like every writer here
+    # ("why did you restore version 1 of the report?" arms nothing), and it
+    # needs BOTH a version word and a document word, so "restore version 2 of
+    # the workflow" stays `workflow_put_back`'s. The list rides along: "the
+    # one before your change" is found by reading it.
+    (
+        re.compile(
+            _imperative()
+            + r"(?:put\s+back|restore|roll\s+back|revert|go\s+back\s+to|"
+            r"bring\s+back|switch\s+back\s+to)\b"
+            r"(?=[^.!?\n]{0,100}?\bversions?\b)"
+            r"(?=[^.!?\n]{0,100}?(?:\b(?:document|doc|docx|report|letter|memo|"
+            r"draft|markdown|word\s+file)\b|\.(?:docx|md)\b))",
+            re.IGNORECASE,
+        ),
+        {"restore_document_version": 9, "document_versions": 5},
     ),
     # --- compare two documents (C-07) -------------------------------------
     # NO imperative gate: `compare_documents` only reads, and "what changed

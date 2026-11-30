@@ -5538,6 +5538,7 @@ _READS_ONLY_TOOLS: frozenset[str] = frozenset({
     "guide_search", "guide_read", "app_search", "app_status", "app_health", "grep", "glob", "code_search",
     "image_info", "view_image", "extract_pdf", "excel_read", "excel_query", "excel_profile", "excel_trace",
     "excel_formula_check", "excel_live_look", "word_live_look", "compare_documents", "pdf_form_fields", "redact_scan",
+    "document_versions",
     "find_capability", "config_list", "schedule_list", "workflow_list", "goal_list", "night_task_list",
     "start_list",
     "list_agents", "changes_list", "history_search", "work_history", "skill_search", "brain_read",
@@ -7877,6 +7878,8 @@ _DOC_WRITING_TOOLS = {
     # escalation that hands the job away and discards what it had already done.
     "docx_edit",
     "pdf_form_fill",
+    # Idea 34-a: puts an earlier version of a document back over the file.
+    "restore_document_version",
 }
 
 #: Tools that CHANGE an existing file in place and name it in ``data.path``
@@ -10828,6 +10831,9 @@ _FILE_WRITING_TOOLS = frozenset(
         # the gate, the honesty note and the created-files report all read.
         "docx_edit",
         "pdf_form_fill",
+        # Idea 34-a: writes an earlier version back over the file, so the
+        # strict ask-before-file-edits gate cards it like docx_edit.
+        "restore_document_version",
     }
 )
 
