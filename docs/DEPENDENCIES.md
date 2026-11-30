@@ -160,7 +160,7 @@ function runs.
 | `context` | context | 9 | **12**: agents, capability_search, comm, computeruse, daemon, harness, hosted, mcp, memory, providers, skills, tools | core | agents, computeruse |
 | `eval` | providers | 12 | **12**: agents, checks, daemon, goals, harness, harness_bench, improve, learning, platform, providers, settings, tools | core, providers | agents, daemon, goals, harness, tools, workmap |
 | `workflows` | automations | 10 | **11**: agents, comm, daemon, goals, guide, platform, reflex, scheduling, settings, tools, triggers | core, tools | agents, checks, comm, computeruse, mcp, providers, reflex, scheduling, settings |
-| `skills` | memory | 14 | **10**: agents, brain, browser, daemon, improve, inbox, learning, platform, scheduling, tools | core, improvement, tools | agents, computeruse, context, detections, documents, harness, learning, providers, settings, workmap |
+| `skills` | memory | 15 | **10**: agents, brain, browser, daemon, improve, inbox, learning, platform, scheduling, tools | core, improvement, tools | agents, computeruse, context, detections, documents, harness, learning, providers, settings, workmap |
 | `browser` | browser | 19 | **9**: daemon, hosted, mcpserver, onboarding, platform, providers, terminals, tools, triggers | computeruse, core, providers, tools | comm, daemon, detections, harness, skills |
 | `memory` | memory | 20 | **9**: agents, daemon, filesearch, inbox, learning, platform, projects, settings, workmap | computeruse, core, ltm, search, tools | context, detections, fleet, learning, profile, providers, workmap |
 | `reflex` | automations | 6 | **9**: agents, daemon, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, comm, computeruse, harness, providers, scheduling, tools, triggers, workflows |
@@ -254,7 +254,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | mammoth | `mammoth>=1.12.0` | daemon |
 | markitdown | `markitdown[pdf]>=0.1.6` | documents |
 | numpy | `numpy>=2.5.0` | core |
-| openpyxl | `openpyxl>=3.1.5` | checks, daemon, deliverables, documents |
+| openpyxl | `openpyxl>=3.1.5` | checks, daemon, deliverables, documents, skills |
 | paramiko | `paramiko>=3.4` | ltm |
 | pdf-inspector | `pdf-inspector>=1.14.2,<2` | documents |
 | pikepdf | `pikepdf>=10.11.0` | documents |
@@ -263,7 +263,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | psutil | `psutil>=7.2.2` | daemon, documents, filesearch, fleet, harness, harness_bench, hosted, iron_proxy, terminals |
 | pydantic | `pydantic>=2.7` | core, daemon, fleet, settings |
 | pypdf | `pypdf>=6.14.2` | checks, documents |
-| python-docx | `python-docx>=1.2.0` | checks, documents |
+| python-docx | `python-docx>=1.2.0` | checks, documents, skills |
 | python-pptx | `python-pptx>=1.0.2` | documents |
 | pywin32 | `pywin32>=306` | excel_worker, office_worker |
 | pywinpty | `pywinpty>=3.0.5` | terminals |

@@ -3650,12 +3650,19 @@ class Orchestrator:
                 # (a run that already had a summary kept it, so the words
                 # alone could not say it was cut off) — the bell and the
                 # Overview offer Continue while this is set.
-                s.interrupted_at = utcnow()
+                # A SKILL TRYOUT's run (``skills/tryout``) is the night
+                # review's own practice, never the owner's job: it is closed
+                # as failed but never offered Continue (a Continue would run
+                # the draft again outside the night review and its limit).
+                tryout_run = str(s.origin or "").startswith("tryout:")
+                if not tryout_run:
+                    s.interrupted_at = utcnow()
                 if not s.summary:
                     s.summary = RESTART_SUMMARY
                 db.add(s)
                 marked += 1
-                interrupted.append(s.id)
+                if not tryout_run:
+                    interrupted.append(s.id)
                 # THE RUN ROWS ARE SETTLED WITH THE SESSION (v1.227.0, audit
                 # RT2/A8). This used to touch ``session`` only, so every
                 # AgentRun of an interrupted session stayed RUNNING forever:

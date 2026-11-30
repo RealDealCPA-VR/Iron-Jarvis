@@ -144,6 +144,9 @@ def gather(engine: Any, *, now: datetime | None = None, days: int = DAYS) -> lis
         runs = list(db.exec(
             select(*cols, Session.options_json)
             .join(Session, Session.id == ToolInvocation.session_id)
+            # A skill tryout's run (``skills/tryout``) is the night review's
+            # practice on a throwaway copy, never a problem of the owner's.
+            .where(Session.origin.is_(None) | ~Session.origin.like("tryout:%"))  # type: ignore[union-attr]
             .where(ToolInvocation.ok == False)  # noqa: E712 - SQL boolean
             .where(ToolInvocation.created_at >= since, ToolInvocation.created_at <= moment)
             .order_by(ToolInvocation.created_at.desc())

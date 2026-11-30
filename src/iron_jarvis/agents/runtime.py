@@ -3621,6 +3621,22 @@ class AgentRuntime:
                 )
             except Exception:  # noqa: BLE001 — a skill must never break a run
                 pass
+        # A SKILL TRYOUT (skills/tryout): the draft being tried rides the
+        # prompt the way an approved skill would, scanned, from the run's OWN
+        # options (set only by the night review's tryout, never a model).
+        from ..scheduling.knobs import session_options as _tryout_options
+
+        _draft = _tryout_options(session).get("tryout_skill")
+        if isinstance(_draft, str) and _draft.strip():
+            try:
+                from ..skills import tryout as _tryout
+
+                system_prompt = await asyncio.to_thread(
+                    _tryout.inject_draft, system_prompt, _draft,
+                    event_bus=self.p.event_bus, session_id=session.id,
+                )
+            except Exception:  # noqa: BLE001 — a skill must never break a run
+                pass
         _sent_parts.claim("skills", system_prompt)
         # THE NOTEBOOK (v1.297.0): a custom agent's own NOTES.md, head+tail
         # trimmed to NOTEBOOK_INJECT_CHARS by `AgentFiles.notebook_block`.

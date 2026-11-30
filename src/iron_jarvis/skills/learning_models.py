@@ -100,6 +100,11 @@ class SkillProposalRecord(SQLModel, table=True):
     #: 19-a: the candidate's evidence, carried whole (Improvements reads the
     #: days and the tools from it). "" for a run's draft. Additive.
     evidence_json: str = ""
+    #: The skill tryouts plan, release A (``skills/tryout``): the night
+    #: review's tries of this draft on a copy of the work, ``{"state":
+    #: trying|tried|not_tried, "why", "attempts": [...], "model", "at"}``.
+    #: "" = not looked at yet. Additive.
+    tryout_json: str = ""
 
 
 class SkillUseRecord(SQLModel, table=True):

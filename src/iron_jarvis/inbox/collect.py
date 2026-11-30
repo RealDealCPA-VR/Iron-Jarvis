@@ -352,7 +352,10 @@ def skill_item(view: dict[str, Any]) -> dict[str, Any]:
         lines = [repeats.times_line(evidence), repeats.tools_line(evidence)]
     else:
         lines = [f"Written from {_plural(runs, 'earlier run')}"] if runs else []
-    lines = [line for line in (*lines, repeats.checked_line(evidence)) if line]
+    # The skill tryouts plan, release A: how the draft did when it was tried
+    # on a copy of the work, counted from its attempts (``skills/tryout``).
+    tried = view.get("tryout") if isinstance(view.get("tryout"), dict) else {}
+    lines = [line for line in (*lines, repeats.checked_line(evidence), str(tried.get("line") or "")) if line]
     detail = (
         detail_diff(view.get("prev_body_md"), view.get("body_md"), f"The skill {name}") if refine
         else detail_text(view.get("body_md"), f"The skill {name}")

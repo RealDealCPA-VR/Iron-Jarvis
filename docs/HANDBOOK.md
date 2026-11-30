@@ -129,6 +129,43 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## New skills are tried before you see them (v1.628.0)
+
+When you ask for the same kind of task on three different days, the night
+review writes a skill for it and leaves it in **Improvements**. Now, before
+you see it, the night review also **tries the skill three times on a copy of
+your files**, then compares each try with the work you got last time. The
+suggestion says how it went, for example:
+
+> Tried 3 times on a copy of your files. It did the job the way you did, 3 of 3.
+
+When a try fell short, the line says where, so you can decide with that in
+front of you.
+
+The tries never touch your own files. Each one works in a throwaway copy
+that is deleted afterwards. Anything that would send, post or run something
+is held, as in a rehearsal. The tries use the same model and account the
+work used, and Local only work stays Local only.
+
+Every step a try takes counts toward the night review's limit of requests
+a night, and the limit is never passed. At the default limit the three tries
+can take a few nights, and until they are done the suggestion shows without
+the line. A higher limit (Settings › Memory & you › Night review) gets it
+done sooner.
+
+If **Approve learned skills automatically** is on, a skill from your tasks
+is now kept only after it did the job all three times. Otherwise it waits in
+Improvements like any other suggestion.
+
+Some skills cannot be tried on a copy, for example one whose task ran
+commands, or one that waited two weeks without a night to try it. Those look
+as they did before. A try is never counted against a skill when the copy
+itself could not show the result.
+
+Nothing to set up: this runs when the night review is on.
+
+---
+
 ## Change what you selected in Word, in place (v1.627.0)
 
 Select a paragraph in a document that is open in Word, say "half as long and
