@@ -113,7 +113,12 @@ def test_every_new_step_is_true_and_leads_to_a_real_place():
 def test_restore_is_never_a_tool(tmp_path):
     names = set(create_app(str(tmp_path / "home")).state.platform.registry.names())
     assert "backup_now" in names
-    assert not [n for n in names if "restore" in n and n != "record_restore"], sorted(n for n in names if "restore" in n)
+    # Restoring Jarvis (the database) is never a tool. Two names hold the word
+    # and restore no database: `record_restore` (a settings record) and
+    # `restore_document_version` (idea 34-a: one document's earlier version is
+    # written back, the file as it is now kept first, so it can be undone).
+    allowed = {"record_restore", "restore_document_version"}
+    assert not [n for n in names if "restore" in n and n not in allowed], sorted(n for n in names if "restore" in n)
 
 
 def test_the_new_patterns_are_linear():

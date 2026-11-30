@@ -711,8 +711,8 @@ def register(app: FastAPI, d) -> None:
             out = await asyncio.to_thread(
                 restore, d.platform.engine, d.platform.config.home, v.id,
             )
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
+        except LookupError:
+            raise HTTPException(status_code=404, detail="That version is not kept any more.")
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=plain_failure("That version could not be restored.", exc))
         try:

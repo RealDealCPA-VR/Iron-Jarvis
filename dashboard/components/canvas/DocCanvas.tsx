@@ -486,7 +486,7 @@ export function DocCanvas({ path, onClose }: { path: string; onClose: () => void
 
       {(selected.length > 0 || lockedNote) && !viewing && (
         <div
-          className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/[0.06] px-3 py-2 text-[12px] text-zinc-200"
+          className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/[0.07] px-3 py-2 text-[12px] text-zinc-200"
           data-testid="canvas-selection"
           role="status"
         >

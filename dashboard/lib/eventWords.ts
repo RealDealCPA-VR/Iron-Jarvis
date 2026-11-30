@@ -85,6 +85,7 @@ export const EVENT_WORDS: Record<string, string> = {
   "assignment.blocked": "A queued task was blocked after repeated failures",
   "assignment.requeued": "Queued tasks were put back after a restart",
   "artifact.generated": "A file was made",
+  "document.version": "A version of a document was kept",
   "memory.updated": "Memory was updated",
   "workflow.completed": "Workflow finished",
   "workflow.step_started": "A workflow step started",
