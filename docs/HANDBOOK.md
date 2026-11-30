@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.625.0 (2026-11-19).*
+holds itself to. Current as of v1.626.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Chat beside any page (v1.625.0)
+## Chat beside any page (v1.626.0)
 
 A small chat can now sit on the right of any page, and it knows the page you
 are on. Open it with the panel icon in the title bar (beside the search box),
