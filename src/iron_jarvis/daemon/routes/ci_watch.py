@@ -1367,12 +1367,35 @@ ANSWER_NOT_DONE_WORDS = (
 ANSWER_EMERGENCY_WORDS = "Emergency stop was turned on, so Iron Jarvis stopped answering review comments."
 ANSWER_COMMIT_FAILED = "Iron Jarvis could not commit the answer to review comment {i}: {why}"
 ANSWER_WAITING = "Review comment {i} is waiting on you (a plan to approve, or a reply running), so Iron Jarvis stopped."
+ANSWER_PLAN_WORDS = (
+    "You approved a plan while review comment {i} was being answered. It is being carried out now, so Iron Jarvis "
+    "did not commit that answer and stopped."
+)
+
+#: Sessions whose closing line of an Answer these run is not written yet (it
+#: waits for the session to be free): the card keeps reading until it is, so
+#: the line and the replies show without a reload.
+_SAYING: dict[str, int] = {}
 
 
 def answer_running(thread_id: str) -> bool:
     """An Answer these run is working through this session's comments."""
     run = _ANSWER_RUNS.get(thread_id)
     return run is not None and run.alive()
+
+
+def answer_closing(thread_id: str) -> bool:
+    """An Answer these run is working, or its closing line is not written
+    yet: what the card reads ("answering_run") to keep reading."""
+    return answer_running(thread_id) or _SAYING.get(thread_id, 0) > 0
+
+
+def _said(thread_id: str) -> None:
+    left = _SAYING.get(thread_id, 0) - 1
+    if left > 0:
+        _SAYING[thread_id] = left
+    else:
+        _SAYING.pop(thread_id, None)
 
 
 def _worktree_clean(facts: dict[str, str]) -> bool:
@@ -1505,7 +1528,7 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
     from ...core.failures import plain_failure
     from ...harness import night as N
     from ...harness import night_commit as NC
-    from .build import UNATTENDED_REFUSAL, SessionBusy, _STARTING, start_build_turn
+    from .build import _PLAN_RUNS, UNATTENDED_REFUSAL, SessionBusy, _STARTING, start_build_turn
 
     engine = d.platform.engine
     bus = getattr(d.platform, "event_bus", None)
@@ -1557,6 +1580,15 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                     _ANSWER_STARTING.discard(turn_id)
                 pending = cid
             await _wait_turn(d, lg)
+            # A plan the user approved during this turn: its act turn is
+            # starting now (``build.run_approved_plan``, called back at the
+            # turn's end, before this run wakes). The run must not take the
+            # session from it (the act turn would be dropped), nor commit
+            # this answer: it stops, and the comment is new again.
+            due = _PLAN_RUNS.get(thread_id)
+            if due is not None and due.get("from") == turn_id:
+                stop = ANSWER_PLAN_WORDS.format(i=i)
+                break
             # The session is HELD from the turn's end to its commit: a reply
             # the user starts meanwhile must not ride in this answer's commit.
             if not _session_busy(d, thread_id):
@@ -1624,6 +1656,9 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
         with contextlib.suppress(Exception):
             now_rows = await asyncio.shield(asyncio.to_thread(PC.get_rows, engine, thread_id, list(run.ids)))
             rest = sum(1 for r in now_rows if r.get("state") == PC.NEW)
+        # The card keeps reading until the closing line is written (counted
+        # BEFORE the run leaves the list, so no read falls in between).
+        _SAYING[thread_id] = _SAYING.get(thread_id, 0) + 1
         if _ANSWER_RUNS.get(thread_id) is run:
             _ANSWER_RUNS.pop(thread_id, None)
         said = _answered_words(n, done, commits, branch, stop,
@@ -1631,9 +1666,16 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
         line_out = {"role": "assistant", "content": said,
                     "prComments": {"ids": [str(r["id"]) for r in rows][: PC.MAX_ANSWER], "n": n, "authors": [],
                                    "answered": True}}
-        task = asyncio.ensure_future(_say_when_free(d, thread_id, line_out))
+        try:
+            task = asyncio.ensure_future(_say_when_free(d, thread_id, line_out))
+        except BaseException:
+            _said(thread_id)
+            raise
         _SETTLING.add(task)
         task.add_done_callback(_SETTLING.discard)
+        # Counted down when the line is written or given up (a task cancelled
+        # before it ran included).
+        task.add_done_callback(lambda _t: _said(thread_id))
         wake_ci_loop()
 
 
@@ -1728,7 +1770,7 @@ def _register_comments(app: FastAPI, d: Any) -> None:
             "max_answer": PC.MAX_ANSWER,
             # 26-b: an Answer these run is still working (the card reads again
             # while it does), and the branch Push and reply pushes.
-            "answering_run": answer_running(thread_id),
+            "answering_run": answer_closing(thread_id),
             "branch": str(facts.get("branch") or ""),
         }
 

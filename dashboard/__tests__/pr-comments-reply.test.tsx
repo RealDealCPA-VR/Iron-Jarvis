@@ -209,6 +209,37 @@ describe("the card's Push and reply", () => {
     }
   }, 20_000);
 
+  it("each read while Answer these works, and the read that sees it end, tell the page", async () => {
+    // The page reads the session again on each: it follows a turn the run
+    // started and shows the closing line without a reload.
+    const told = vi.fn();
+    H.view = { ...H.view, answering_run: true, comments: [raw("c1")] };
+    render(
+      <PrCommentsLine card threadId={SID} raw={answeredLine(["c1"])} content={CLOSING} archived={false} busy={false}
+        onRunRead={told} />,
+    );
+    await waitFor(() => expect(told).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(told).toHaveBeenCalledTimes(2), { timeout: ANSWER_RUN_READ_MS + 3_000 });
+    H.view = { ...H.view, answering_run: false };
+    await waitFor(() => expect(told).toHaveBeenCalledTimes(3), { timeout: ANSWER_RUN_READ_MS + 3_000 });
+    const reads = H.reads;
+    await new Promise((r) => setTimeout(r, ANSWER_RUN_READ_MS + 500));
+    expect(H.reads).toBe(reads);
+    expect(told).toHaveBeenCalledTimes(3);
+  }, 20_000);
+
+  it("a card that saw no run never tells the page", async () => {
+    const told = vi.fn();
+    H.view = { ...H.view, comments: [raw("c1")] };
+    render(
+      <PrCommentsLine card threadId={SID} raw={answeredLine(["c1"])} content={CLOSING} archived={false} busy={false}
+        onRunRead={told} />,
+    );
+    await screen.findByTestId("pr-replies-send");
+    await waitFor(() => expect(H.reads).toBe(1));
+    expect(told).not.toHaveBeenCalled();
+  });
+
   it("a reply too long with the model's reason is capped and never sent", async () => {
     const reason = "Renamed y because the comment was right.";
     expect(replyRoom(reason, true)).toBe(REPLY_CHARS - reason.length - 2);

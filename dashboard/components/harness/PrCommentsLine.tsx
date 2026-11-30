@@ -97,6 +97,7 @@ export function PrCommentsLine({
   busy,
   card = false,
   onAnswered,
+  onRunRead,
 }: {
   threadId: string;
   /** The line's `prComments` field ({ids, n, authors, stopped}). */
@@ -110,6 +111,10 @@ export function PrCommentsLine({
   card?: boolean;
   /** Answer these started this turn: the page follows it. */
   onAnswered?: (turnId: string) => void;
+  /** 26-b: the card read the comments while Answer these works, or saw it
+   *  end: the page reads the session again (its hidden turns are followed as
+   *  they start, and its closing line shows without a reload). */
+  onRunRead?: () => void;
 }) {
   const line = decodePrCommentsLine(raw);
   const [view, setView] = useState<PrCommentsView | null>(null);
@@ -158,6 +163,17 @@ export function PrCommentsLine({
     }, ANSWER_RUN_READ_MS);
     return () => clearTimeout(t);
   }, [drawn, running, step, load]);
+
+  // 26-b: each read while the run works, and the first read after it ended,
+  // tell the page (never on a read of a card that saw no run).
+  const wasRunning = useRef(false);
+  const runRead = useRef(onRunRead);
+  runRead.current = onRunRead;
+  useEffect(() => {
+    if (!view) return;
+    if (view.answeringRun || wasRunning.current) runRead.current?.();
+    wasRunning.current = view.answeringRun;
+  }, [view]);
 
   if (!line) return null;
   if (stopped) {

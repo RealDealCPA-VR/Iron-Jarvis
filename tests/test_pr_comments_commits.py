@@ -48,10 +48,15 @@ FENCE_BOTTOM = "[END UNTRUSTED CONTENT]"
 
 @pytest.fixture(autouse=True)
 def _no_real_gh(monkeypatch):
+    from iron_jarvis.daemon.routes import build as BR
+
     no_real_gh(monkeypatch)
     W._ANSWER_RUNS.clear()
+    W._SAYING.clear()
     yield
     W._ANSWER_RUNS.clear()
+    W._SAYING.clear()
+    BR._PLAN_RUNS.clear()
     B.forget_gh_state()
 
 
@@ -422,6 +427,167 @@ async def test_emergency_stop_ends_an_answers_commit_that_has_started(app, monke
         for proc in procs:
             if proc.poll() is None:
                 proc.kill()
+
+
+class EndModel(AnswerModel):
+    """An Answer these model that does ``at_end(app, sid, turn_id)`` once, as
+    the FIRST comment's turn says its last words (before the turn ends)."""
+
+    def __init__(self, files, app, sid: str, at_end) -> None:
+        super().__init__(files)
+        self.app, self.sid, self.at_end, self.fired = app, sid, at_end, False
+
+    def _move(self, messages, tools):
+        move = super()._move(messages, tools)
+        if isinstance(move, str) and not self.fired and len(self.sent) == 1 and tools:
+            from iron_jarvis.daemon.routes.build import _running_turn
+
+            self.fired = True
+            self.at_end(self.app, self.sid, _running_turn(self.app.state.d, self.sid))
+        return move
+
+
+def _two(app, sid: str, base: int) -> list[str]:
+    return _store(app, sid, [
+        line_comment(base + 1, path="app.py", body="x should be 3."),
+        line_comment(base + 2, path="util.py", body="Add a helper.", created="2026-11-20T10:01:00Z"),
+    ])
+
+
+def _closing(app, sid: str) -> list[dict]:
+    return [m for m in messages_of(app, sid) if (m.get("prComments") or {}).get("answered")]
+
+
+async def _closing_written(app, sid: str) -> None:
+    for _ in range(300):
+        if _closing(app, sid):
+            return
+        await asyncio.sleep(0.05)
+
+
+def _nothing_committed_both_new(app, w, ids, model, words: str) -> None:
+    assert _commits(w["wt"], w["base"], w["branch"]) == [], "an answer that should not be was committed"
+    assert len(model.sent) == 1, "the run went on to the next comment"
+    rows = {r["id"]: r for r in PC.get_rows(app.state.platform.engine, w["sid"], ids)}
+    assert [(rows[c]["state"], rows[c]["turn_id"], rows[c]["reply_draft"], rows[c]["commit_sha"]) for c in ids] == [
+        (PC.NEW, "", "", ""), (PC.NEW, "", "", "")], rows
+    closing = _closing(app, w["sid"])
+    assert closing and closing[-1]["content"].startswith(words), closing
+    assert "answered 0 of 2" in closing[-1]["content"] and "2 are new again" in closing[-1]["content"], closing
+
+
+async def test_a_plan_approved_during_an_answer_is_carried_out_and_not_committed(app, tmp_path, monkeypatch):
+    """The user approves a plan while the first comment is answered (the
+    session was in Plan): at the turn's end its act turn starts by itself.
+    The run must not take the session from it: the act turn runs, the
+    answer is not committed, the run stops and both comments are new again."""
+    from iron_jarvis.daemon.routes import build as BR
+
+    fake = install(tmp_path, monkeypatch)
+    w = await pr_world(app, tmp_path, fake)
+    sid = w["sid"]
+    ids = _two(app, sid, 90)
+
+    def approve(app_, sid_, turn_id):
+        # What the stream marks at a plan turn's end when its plan was
+        # approved (build.py: `_PLAN_RUNS[thread_id] = {...}`).
+        BR._PLAN_RUNS[sid_] = {"from": turn_id, "taken": False, "low_trust": ""}
+
+    model = _wire(app, EndModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}, app, sid, approve))
+    await _press(app, sid, ids)
+    assert model.fired
+    await _closing_written(app, sid)
+    acts = [m for m in messages_of(app, sid) if m.get("role") == "user" and m.get("content") == BR.PLAN_RUN_TEXT]
+    assert len(acts) == 1, "the approved plan's act turn never started"
+    _nothing_committed_both_new(app, w, ids, model, W.ANSWER_PLAN_WORDS.format(i=1))
+    assert fake.writes() == []
+
+
+async def test_an_answer_whose_finish_check_says_not_done_is_not_committed(app, tmp_path, monkeypatch):
+    """The first answer's finish check says its tests failed: it is not
+    committed (never "Changed in ..." over failing work), the run stops, both
+    comments are new again and the closing line says why."""
+    from iron_jarvis.harness import finish as F
+
+    fake = install(tmp_path, monkeypatch)
+    w = await pr_world(app, tmp_path, fake)
+    sid = w["sid"]
+    ids = _two(app, sid, 100)
+    failed = {"tests": "failed", "command": "pytest", "removed": 0, "kept": 0, "points": 0, "unmet": 0, "after": ""}
+    monkeypatch.setattr(F, "saved_record", lambda raw: dict(failed))
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    await _press(app, sid, ids)
+    reply = [m for m in messages_of(app, sid) if m.get("role") == "assistant" and m.get("finish")]
+    assert reply and reply[0]["finish"]["tests"] == "failed", "the finish record never reached the reply line"
+    _nothing_committed_both_new(app, w, ids, model, W.ANSWER_NOT_DONE_WORDS.format(i=1))
+    assert git("status", "--porcelain", cwd=w["wt"]).strip(), "the change stays in the folder for the user"
+    assert fake.writes() == []
+
+
+class FailingModel(AnswerModel):
+    """The first comment's turn writes its file, then the model fails."""
+
+    def _move(self, messages, tools):
+        move = super()._move(messages, tools)
+        if isinstance(move, str) and tools and self.sent:
+            raise RuntimeError("the model stopped answering")
+        return move
+
+
+async def test_an_answer_whose_turn_failed_is_not_committed(app, tmp_path, monkeypatch):
+    """The first comment's turn ends on an error after it changed a file: its
+    partial change is not committed, the run stops, both comments are new
+    again and the closing line says it stopped."""
+    fake = install(tmp_path, monkeypatch)
+    w = await pr_world(app, tmp_path, fake)
+    sid = w["sid"]
+    ids = _two(app, sid, 110)
+    model = _wire(app, FailingModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    await _press(app, sid, ids)
+    reply = [m for m in messages_of(app, sid) if m.get("role") == "assistant" and not m.get("prComments")]
+    assert reply and (reply[-1].get("error") or reply[-1].get("interrupted")), reply
+    _nothing_committed_both_new(app, w, ids, model, W.ANSWER_STOPPED_WORDS.format(i=1))
+    assert git("status", "--porcelain", cwd=w["wt"]).strip(), "the partial change stays in the folder"
+    assert fake.writes() == []
+
+
+async def test_a_session_busy_at_an_answers_end_stops_the_run_and_the_card_reads_on(app, tmp_path, monkeypatch):
+    """Something holds the session the moment the first comment's turn ends
+    (here Compact): the run cannot hold it for the commit, so nothing is
+    committed and it stops. Its closing line waits for the session to be
+    free, and until it is written the card is told to keep reading."""
+    from iron_jarvis.daemon.routes import build as BR
+
+    fake = install(tmp_path, monkeypatch)
+    w = await pr_world(app, tmp_path, fake)
+    sid = w["sid"]
+    ids = _two(app, sid, 120)
+
+    def compact(app_, sid_, turn_id):
+        BR._COMPACTING.add(sid_)
+
+    model = _wire(app, EndModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}, app, sid, compact))
+    try:
+        status, got = await asgi(app, "POST", f"/build/sessions/{sid}/pr-comments/answer", {"ids": ids})
+        assert status == 200, got
+        run = W._ANSWER_RUNS[sid]
+        await asyncio.wait_for(asyncio.shield(run.task), 180.0)
+        assert model.fired and W.answer_running(sid) is False
+        await asyncio.sleep(0.2)
+        assert _closing(app, sid) == [], "the closing line was written while the session was held"
+        status, view = await asgi(app, "GET", f"/build/sessions/{sid}/pr-comments")
+        assert status == 200 and view["answering_run"] is True, "the card stopped reading before the closing line"
+    finally:
+        BR._COMPACTING.discard(sid)
+    await _closing_written(app, sid)
+    _nothing_committed_both_new(app, w, ids, model, W.ANSWER_WAITING.format(i=1))
+    for _ in range(100):
+        if not W._SAYING:
+            break
+        await asyncio.sleep(0.02)
+    status, view = await asgi(app, "GET", f"/build/sessions/{sid}/pr-comments")
+    assert status == 200 and view["answering_run"] is False
+    assert fake.writes() == []
 
 
 def test_a_note_the_user_typed_into_the_turn_is_their_own_message():

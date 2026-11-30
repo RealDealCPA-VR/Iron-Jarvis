@@ -225,6 +225,9 @@ export interface HarnessRowHandlers {
   onSendOnce?: (index: number, provider: string) => void;
   /** 26-a (R2.16): Answer these started this turn — follow it. */
   onAnswerComments?: (turnId: string) => void;
+  /** 26-b: the card read its comments while Answer these works (or saw it
+   *  end): read the session again and follow a turn it started. */
+  onAnswersRead?: () => void;
 }
 
 type Health = ComponentProps<typeof HarnessFailureLine>["health"];
@@ -338,6 +341,7 @@ function HarnessMessageRowImpl({
           busy={busy}
           card={prCard && !readOnly}
           onAnswered={readOnly ? undefined : h.onAnswerComments}
+          onRunRead={readOnly ? undefined : h.onAnswersRead}
         />
       </div>
     );

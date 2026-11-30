@@ -3508,6 +3508,18 @@ export function HarnessSession({
       onAnswerComments: (turnId) => {
         if (turnRef.current !== turnId) void liveHandlers.current.runTurn(null, turnId);
       },
+      // 26-b: Answer these works through its comments (each after the first
+      // is a turn the daemon starts) and writes its closing line when it
+      // ends: while no turn is followed here, read the session again and
+      // follow the turn it runs.
+      onAnswersRead: () => {
+        if (turnRef.current !== null) return;
+        void liveHandlers.current.load().then((v) => {
+          if (v?.running && v.turnId && v.turnId !== "running" && turnRef.current === null) {
+            void liveHandlers.current.runTurn(null, v.turnId);
+          }
+        });
+      },
     }),
     [],
   );

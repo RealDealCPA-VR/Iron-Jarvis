@@ -146,6 +146,8 @@ are done, one press sends the branch and your replies to GitHub.
   you stop it or write to the session meanwhile, that answer is not
   committed: it and the comments not reached yet are new again on the card,
   to be answered again. Its change stays in the folder for you to look at.
+  If you approve a plan during an answer (the session is set to Plan), the
+  plan is carried out and Iron Jarvis stops answering, the same way.
 - **Start with a clean folder.** Answer these asks you to commit or undo any
   change not committed yet first, so nothing of yours rides in an answer's
   commit.
