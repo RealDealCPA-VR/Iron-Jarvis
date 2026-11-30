@@ -1415,7 +1415,9 @@ GENERIC = Dialect(
     # sentence only when the turn shows its tools (:func:`dialect_hints`).
     hints=(
         (("read_file", "edit_file"), (),
-         "Read a file with read_file before you change it with edit_file, and copy old exactly."),
+         "Read a file with read_file before you change it with edit_file, and copy old exactly. "
+         "To replace a block of several lines, give edit_file start and end (the block's first "
+         "and last line) instead of retyping the block as old."),
         (("glob", "grep"), (), "Find code with glob and grep rather than shell commands."),
         (("plan_update",), (), "On multi-step work keep plan_update current."),
     ),

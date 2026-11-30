@@ -644,6 +644,7 @@
  "tests/test_drain_never_spins_v13882.py": 0.12,
  "tests/test_durable_chat_turns_v1336.py": 10.37,
  "tests/test_dynamic_agents.py": 4.95,
+ "tests/test_edits_that_land_v1631.py": 9.0,
  "tests/test_effort_extra_v14012.py": 1.83,
  "tests/test_email_compose_c06.py": 22.53,
  "tests/test_embedder_identity_v1192.py": 1.62,
