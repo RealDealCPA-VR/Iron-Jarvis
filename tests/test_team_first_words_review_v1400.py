@@ -71,10 +71,17 @@ async def test_a_planner_on_a_local_model_is_not_told_to_save_its_usage(tmp_path
     def para(text: str, lead: str) -> str:
         return lead + text.split(lead, 1)[1].split("\n\n", 1)[0]
 
-    assert para(local, MT.TEAM_FIRST_LOCAL_LEAD).replace(MT.TEAM_FIRST_LOCAL_LEAD, MT.TEAM_FIRST_LEAD) == \
-        para(cloud, MT.TEAM_FIRST_LEAD)
+    # v1.620.0: ...and, for the local planner, the review: this team's only
+    # reviewer is a model in the cloud, and Iron Jarvis hands it the plan and
+    # the finished change itself, so the local planner is not told to start a
+    # review (pinned in test_team_first_local_reviews_v1620).
+    held = tuple(r for r in MT.ROLE_IDS if f"(role:{r})" in para(cloud, MT.TEAM_FIRST_LEAD))
+    assert "review" in held
+    assert para(cloud, MT.TEAM_FIRST_LEAD) == MT.team_first_words(held, planner_local=False)
+    assert para(local, MT.TEAM_FIRST_LOCAL_LEAD) == MT.team_first_words(
+        held, planner_local=True, jarvis_reviews=True)
     assert para(local, MT.TEAM_FIRST_LOCAL_LEAD).startswith(
-        MT.TEAM_FIRST_LOCAL_LEAD + " Hand pieces to the team by role: reading and summarizing files (role:read), ")
+        MT.TEAM_FIRST_LOCAL_LEAD + " Hand pieces to the team by role: reading and summarizing files (role:read)")
 
 
 def test_a_member_whose_name_holds_a_space_keeps_its_roles(tmp_path, monkeypatch):
