@@ -119,7 +119,8 @@ import { pausedUntilWords } from "@/lib/schedules";
 import type { ConfigChangeCard } from "@/lib/configCards";
 
 const DASH = join(__dirname, "..");
-const read = (p: string) => readFileSync(join(DASH, p), "utf-8");
+// CI's Windows runners check out with CRLF: normalise at the reader.
+const read = (p: string) => readFileSync(join(DASH, p), "utf-8").replace(/\r\n/g, "\n");
 
 function Page({ text }: { text: string }) {
   return (
@@ -187,6 +188,51 @@ describe("where it shows", () => {
     routerState.pathname = "/chat";
     render(<RideAlong />);
     expect(screen.queryByTestId("chat-beside")).toBeNull();
+  });
+
+  it("in a pop-out or Quick Ask's window, neither the panel nor its icon is drawn, even when stored open", async () => {
+    const shell = window as unknown as { ironjarvis?: unknown };
+    window.localStorage.setItem(CHAT_BESIDE_OPEN_KEY, "1");
+    routerState.pathname = "/schedules";
+    try {
+      // The control: the main window of the desktop app draws both.
+      shell.ironjarvis = { isDesktop: true, popout: { open: async () => {}, isPopout: false } };
+      render(
+        <>
+          <TitleBar />
+          <RideAlong />
+        </>,
+      );
+      expect(await screen.findByTestId("chat-beside")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-beside-toggle")).toBeInTheDocument();
+      cleanup();
+
+      // A popped-out module: neither.
+      shell.ironjarvis = { isDesktop: true, popout: { open: async () => {}, isPopout: true } };
+      render(
+        <>
+          <TitleBar />
+          <RideAlong />
+        </>,
+      );
+      // The title bar reads the bridge in an effect: wait for what it draws.
+      await waitFor(() => expect(screen.getByTestId("popout-badge")).toBeInTheDocument());
+      expect(screen.queryByTestId("chat-beside-toggle")).toBeNull();
+      expect(screen.queryByTestId("chat-beside")).toBeNull();
+      cleanup();
+
+      // Quick Ask's answer window (its own module): no panel.
+      shell.ironjarvis = {
+        isDesktop: true,
+        popout: { open: async () => {}, isPopout: false },
+        quickAsk: { isAnswerWindow: true },
+      };
+      render(<RideAlong />);
+      await act(async () => {});
+      expect(screen.queryByTestId("chat-beside")).toBeNull();
+    } finally {
+      delete shell.ironjarvis;
+    }
   });
 
   it("the title bar's way in is one quiet icon, named by its label, and not on the chat", () => {
