@@ -350,3 +350,24 @@ def test_no_fix_follows_a_dropped_one_even_from_a_record_still_trying(desk):
     asyncio.run(NR.review_pass(desk.d, now=IN_WINDOW + timedelta(days=1)))
     assert len([c for c in router.calls if c["kind"] == "fix"]) == 1
     assert len(_tryout_sessions(desk)) == 6
+
+
+def test_a_try_the_model_never_answered_counts_neither_way_and_nothing_is_fixed(desk):
+    from iron_jarvis.providers.adapters.base import ProviderError
+
+    router = _with(desk, [MISS] * 3, [FIX_2])
+    real = router.complete
+
+    async def down(**kw):
+        if kw.get("tools"):  # an agent step: the work's model is down
+            raise ProviderError("the model server is not connected")
+        return await real(**kw)
+
+    router.complete = down
+    _chats(desk)
+    _pass(desk)
+    prop = _proposal(desk)
+    tryout = T.load(prop.tryout_json)
+    assert tryout["state"] == T.TRYING and tryout["attempts"] == [], "an outage was counted against the skill"
+    assert not [c for c in router.calls if c["kind"] == "fix"]
+    assert prop.body_md == DRAFT and T.line(tryout) == ""

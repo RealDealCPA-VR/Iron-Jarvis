@@ -855,6 +855,7 @@ async def _run_skill(platform: Any, job: dict[str, Any], night: str) -> tuple[di
 WHY_NO_TRYOUT = "no new skill draft was waiting to be tried"
 WHY_TRYOUT_CUT = "the night window closed before every try ran"
 WHY_TRYOUT_ANSWERED = "the skill draft was answered while it was being tried"
+WHY_TRYOUT_NO_ANSWER = "the work's model did not answer, so the try will run again another night"
 #: The tryout's own time limit: every try, its copy and its judging.
 #: Release B: every version (the first and each fix) and each fixing call.
 TRYOUT_TIMEOUT_S = 3 * 3 * (600.0 + 120.0 + 120.0) + 2 * 120.0 + 120.0
@@ -1309,6 +1310,12 @@ async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: An
                 return attempts, {**_entry(job, REFUSED, str(exc)), **extra}
             for _ in range(max(0, steps)):  # every model step the run made
                 await asyncio.to_thread(B.count, home, night)
+            if not finished and steps == 0:
+                # The model never answered (down, signed out): not the
+                # draft's fault, so the try counts neither way, nothing is
+                # "fixed" for it, and it runs again another night.
+                await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+                return attempts, {**_entry(job, REFUSED, WHY_TRYOUT_NO_ANSWER), **extra}
             if not finished and steps >= left:
                 # The night's limit cut the try short: not the draft's
                 # fault, so it is counted neither way and runs again.
