@@ -854,6 +854,7 @@ async def _run_skill(platform: Any, job: dict[str, Any], night: str) -> tuple[di
 # --------------------------------------------------------------------------- #
 WHY_NO_TRYOUT = "no new skill draft was waiting to be tried"
 WHY_TRYOUT_CUT = "the night window closed before every try ran"
+WHY_TRYOUT_ANSWERED = "the skill draft was answered while it was being tried"
 #: The tryout's own time limit: every try, its copy and its judging.
 #: Release B: every version (the first and each fix) and each fixing call.
 TRYOUT_TIMEOUT_S = 3 * 3 * (600.0 + 120.0 + 120.0) + 2 * 120.0 + 120.0
@@ -924,9 +925,12 @@ def _not_tried(engine: Any, learning: Any, prop: Any, why: str) -> bool:
 
     # A draft that waited with tries already on it keeps them in its record
     # (release B: a fix may have been made); the card shows no line.
-    kept = _save_tryout(engine, prop.id, {**T.load(getattr(prop, "tryout_json", "")), "state": T.NOT_TRIED,
-                                          "why": why, "at": utcnow().isoformat()})
-    return bool(kept and str(prop.source or "run") != "chat" and _keep_unasked(learning, prop.id))
+    before = T.load(getattr(prop, "tryout_json", ""))
+    kept = _save_tryout(engine, prop.id, {**before, "state": T.NOT_TRIED, "why": why, "at": utcnow().isoformat()})
+    # A draft with tries already on it is never kept unasked: it was not
+    # shown to do the job every time (D4), and a fix may be untried.
+    tried = bool(before.get("attempts") or before.get("versions") or before.get("dropped"))
+    return bool(kept and not tried and str(prop.source or "run") != "chat" and _keep_unasked(learning, prop.id))
 
 
 def _tryout_stop(platform: Any) -> str:
@@ -1163,22 +1167,31 @@ async def _tryout_fix(platform: Any, job: dict[str, Any], prop: Any, ref: Any, t
 
     engine = platform.engine
     earlier = T.versions(tryout)
+    if isinstance(tryout.get("dropped"), dict):
+        return None  # a fix did worse: no further fix (whatever night it is)
     if "step" in tryout and earlier and T.did_worse(attempts, earlier[-1].get("attempts")):
         prev = earlier.pop()
-        tryout["dropped"] = {"step": tryout.get("step"), "attempts": attempts}
-        body = str(prev.get("body_md") or "")
         back = [a for a in prev.get("attempts") or [] if isinstance(a, dict)]
-        tryout.update(versions=earlier, attempts=back)
+        dropped = {**tryout, "dropped": {"step": tryout.get("step"), "attempts": attempts},
+                   "versions": earlier, "attempts": back, "state": T.TRIED, "at": utcnow().isoformat()}
         if "step" in prev and prev["step"] is not None:
-            tryout["step"] = prev["step"]
+            dropped["step"] = prev["step"]
         else:
-            tryout.pop("step", None)
-        if await asyncio.to_thread(_save_fix, engine, prop.id, tryout, body, bool(prev.get("checked"))):
-            prop.body_md = body
+            dropped.pop("step", None)
+        body = str(prev.get("body_md") or "")
+        # ONE write: the earlier text back AND the tryout finished, so a
+        # night that dies here never makes another fix.
+        if not await asyncio.to_thread(_save_fix, engine, prop.id, dropped, body, bool(prev.get("checked"))):
+            return {**_entry(job, NOTHING, WHY_TRYOUT_ANSWERED), **extra}
+        tryout.clear()
+        tryout.update(dropped)
+        prop.body_md = body
         return None
     miss = T.first_missed(attempts)
     if miss is None or T.fixes_made(tryout) >= T.MAX_FIXES:
         return None
+    if not await asyncio.to_thread(_still_waits, engine, prop.id):
+        return {**_entry(job, NOTHING, WHY_TRYOUT_ANSWERED), **extra}
     stop = _tryout_stop(platform)
     if stop:
         await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
@@ -1208,22 +1221,45 @@ async def _tryout_fix(platform: Any, job: dict[str, Any], prop: Any, ref: Any, t
             verdict = await asyncio.to_thread(draft_check.check, engine, new_md, [*ref.raw, *raw], before=before)
             if verdict.refused:
                 got = "refused"
-            clean = bool(verdict.clean) and _checked_now(prop)
+            # The rest of the draft was checked when it was written; what the
+            # fix ADDED is checked against everything the fixer was shown.
+            clean = _checked_now(prop) and await asyncio.to_thread(_added_clean, engine, added, [*ref.raw, *raw])
     if isinstance(got, str):
         tryout["fix_failed"] = got  # the night's record; the card shows the score as it is
         return None
     new_md, step = got
-    tryout.pop("fix_failed", None)
     version: dict[str, Any] = {"attempts": attempts, "body_md": before, "checked": _checked_now(prop)}
     if "step" in tryout:
         version["step"] = tryout["step"]
-    tryout["versions"] = [*earlier, version]
-    tryout.update(attempts=[], step=int(step))
-    if not await asyncio.to_thread(_save_fix, engine, prop.id, tryout, new_md, clean):
-        return None  # answered meanwhile: nothing more to try
+    # Built on a COPY: the record changes only once the fix is saved.
+    fixed = {**tryout, "versions": [*earlier, version], "attempts": [], "step": int(step),
+             "base": int(tryout.get("base") or 0) + len(attempts)}
+    fixed.pop("fix_failed", None)
+    if not await asyncio.to_thread(_save_fix, engine, prop.id, fixed, new_md, clean):
+        return {**_entry(job, NOTHING, WHY_TRYOUT_ANSWERED), **extra}
+    tryout.clear()
+    tryout.update(fixed)
     prop.body_md = new_md
     prop.evidence_json = await asyncio.to_thread(_evidence_of, engine, prop.id)
     return tryout["attempts"]
+
+
+def _still_waits(engine: Any, proposal_id: str) -> bool:
+    """Is the draft still waiting for the owner? BLOCKING."""
+    from ..skills.learning_models import SkillProposalRecord as P
+
+    with session_scope(engine) as db:
+        row = db.get(P, proposal_id)
+        return row is not None and row.status == "pending"
+
+
+def _added_clean(engine: Any, added: str, record: list[str]) -> bool:
+    """No figure of ``record``, no client name and nothing secret-shaped in
+    the text a fix ADDED (``skills/draft_check``). BLOCKING."""
+    from ..skills import draft_check as D
+
+    return (D.is_clean(added, record) and not D.secret_shaped(added)
+            and not D.client_named_any_case(engine, added))
 
 
 def _evidence_of(engine: Any, proposal_id: str) -> str:
@@ -1245,11 +1281,15 @@ async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: An
     engine = platform.engine
     home = platform.config.home
     while len(attempts) < T.ATTEMPTS:
-        n = len(attempts) + 1
+        # Numbered on across versions (release B), so each try has its own
+        # rehearsal and copy.
+        n = int(tryout.get("base") or 0) + len(attempts) + 1
         stop = _tryout_stop(platform)
         if stop:
             await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
             return attempts, {**_entry(job, NOTHING, stop), **extra}
+        if not await asyncio.to_thread(_still_waits, engine, prop.id):
+            return attempts, {**_entry(job, NOTHING, WHY_TRYOUT_ANSWERED), **extra}
         refused = await check()  # the judging call, counted first
         left = cap - await asyncio.to_thread(B.requests_tonight, home, night)
         if not refused and left < 1:

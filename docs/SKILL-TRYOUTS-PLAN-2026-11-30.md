@@ -153,6 +153,19 @@ One release at a time, each shipped and checked before the next starts
   checks.
 - **Done when:** a scripted model that misses step 3, then fixes it, gives the
   two-line card. Mutation: keep a worse fix.
+- **As built (v1.631.0), calls made while building:**
+  1. The fixing call answers with the step's exact text and its rewrite,
+     and **code** makes the replacement, so "only that part" is enforced,
+     not asked for. An answer that names no step as written is no fix.
+  2. "Lower than the version before" is compared as a share of the judged
+     tries; a fix that could not be judged at all is not kept.
+  3. After a fix that did worse, the draft is shown (no second fix from the
+     same miss).
+  4. **Refine drafts are not tried after all**: their work is the work where
+     the skill did badly, so there is nothing to match. This corrects
+     release A's note 3.
+  5. The fix call counts toward the night's limit like every other call. At
+     the default limit a draft with two fixes takes about a week of nights.
 
 ### Release C: your own model can do this
 

@@ -771,8 +771,10 @@ def apply_fix(skill_md: str, reply: str) -> "tuple[str, int] | str":
         got = None
     if not isinstance(got, dict) or not isinstance(got.get("old"), str) or not isinstance(got.get("new"), str):
         return "unreadable"
-    old, new = got["old"].strip(), got["new"].strip()
-    text = str(skill_md or "")
+    # A draft saved with Windows line ends is matched as the model wrote it.
+    old = got["old"].replace("\r\n", "\n").strip()
+    new = got["new"].replace("\r\n", "\n").strip()
+    text = str(skill_md or "").replace("\r\n", "\n")
     start = 0
     if text.startswith("---"):
         _head, sep, _rest = text[3:].partition("\n---")
@@ -782,6 +784,9 @@ def apply_fix(skill_md: str, reply: str) -> "tuple[str, int] | str":
     if not old or not new or new == old or len(new) > FIX_MAX_CHARS or body.count(old) != 1:
         return "no_step"
     at = body.index(old)
+    lead = _STEP.match(old)
+    if lead and not _STEP.match(new):
+        new = lead.group(0) + new  # the step keeps its number
     return text[:start] + body[:at] + new + body[at + len(old):], _step_at(body, at)
 
 

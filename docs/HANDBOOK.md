@@ -129,6 +129,32 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A new skill that fell short is fixed and tried again (v1.631.0)
+
+When the night review tries a new skill on a copy of your files and it falls
+short, the night review now **fixes the one step where the try went
+differently from your own work**, then tries the skill three more times. The
+suggestion in **Improvements** says how each version did, for example:
+
+> Tried on a copy of your files. First version: 1 of 3. After a fix to step 3: 3 of 3.
+
+Only that one step is rewritten; the rest of the skill stays as it was. The
+fix is checked the same way every new skill is (no client names, contact
+details or secrets), and it may not copy your finished result into the
+skill: a skill keeps the steps, not the answer.
+
+A skill gets at most two fixes. If a fix does worse than the version before,
+it is not kept: the earlier version comes back, and the line says so. If no
+good fix can be found, the suggestion shows the first version as it scored.
+
+The fix uses the same model and account the work used, and it counts toward
+the night review's limit of requests a night, like every try. With fixes,
+a skill can take a few more nights before its line appears.
+
+Nothing to set up: this runs when the night review is on.
+
+---
+
 ## A model server that only reuses a repeated request (v1.630.0)
 
 Some model servers of your own keep just the last request they were sent, and

@@ -249,3 +249,104 @@ def test_the_fixing_call_s_answer_is_never_a_whole_new_skill():
     whole = json.dumps({"old": md, "new": "anything"})
     # The whole draft (with its frontmatter) is not a step of its body.
     assert T.apply_fix(md, whole) == "no_step"
+
+
+# --------------------------------------------------------------------------- #
+# the independent review's findings
+# --------------------------------------------------------------------------- #
+def test_each_try_has_its_own_number_across_versions(desk):
+    _with(desk, [MISS] * 3 + [MATCH] * 3, [FIX_2])
+    _chats(desk)
+    _pass(desk)
+    prop = _proposal(desk)
+    ids = [json.loads(s.options_json)["rehearsal_id"] for s in _sessions_in_order(desk)]
+    assert ids == [T.rehearsal_id(prop.id, n) for n in range(1, 7)]
+
+
+def test_a_draft_answered_during_its_fix_keeps_its_record_as_it_was(desk):
+    router = _with(desk, [MISS] * 3, [FIX_2])
+    real = router.complete
+
+    async def approving(**kw):
+        if kw.get("system") == T.FIX_SYSTEM:
+            desk.platform.skill_learning.approve(_proposal(desk).id)  # the owner, meanwhile
+        return await real(**kw)
+
+    router.complete = approving
+    _chats(desk)
+    _pass(desk)
+    prop = _proposal(desk)
+    assert prop.status == "approved" and prop.body_md == DRAFT
+    tryout = T.load(prop.tryout_json)
+    assert T.versions(tryout) == [] and T.counts(tryout) == (0, 3), "a fix that was never made is recorded"
+    assert len(_tryout_sessions(desk)) == 3
+
+
+def test_a_dropped_fix_is_final_even_when_the_night_dies_right_after(desk, monkeypatch):
+    router = _with(desk, [MATCH, MISS, MISS] + [MISS] * 3 + [MATCH] * 6, [FIX_2, FIX_3])
+    real = NR._save_tryout
+
+    def dying(engine, pid, tryout):
+        if tryout.get("state") == T.TRIED:
+            raise RuntimeError("the PC slept")
+        return real(engine, pid, tryout)
+
+    monkeypatch.setattr(NR, "_save_tryout", dying)
+    _chats(desk)
+    _pass(desk)
+    # The drop itself finished the tryout, in the same write.
+    assert T.load(_proposal(desk).tryout_json)["state"] == T.TRIED
+    monkeypatch.setattr(NR, "_save_tryout", real)
+    asyncio.run(NR.review_pass(desk.d, now=IN_WINDOW + timedelta(days=1)))
+    assert len([c for c in router.calls if c["kind"] == "fix"]) == 1
+    assert len(_tryout_sessions(desk)) == 6
+    prop = _proposal(desk)
+    assert prop.body_md == DRAFT and T.load(prop.tryout_json)["state"] == T.TRIED
+
+
+def test_a_draft_that_waited_with_tries_on_it_is_never_kept_unasked(desk):
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.skills.learning_models import SkillProposalRecord
+
+    desk.platform.config.skill_learning_auto_approve = True
+    prop = SkillProposalRecord(skill_name="x", body_md=DRAFT, source="run",
+                               evidence_json=json.dumps({"units": [{"run": "s1", "local_only": False}]}),
+                               tryout_json=json.dumps({"state": T.TRYING, "versions": [
+                                   {"attempts": [{"judged": True, "matched": False}] * 3, "body_md": DRAFT}],
+                                   "step": 2, "attempts": []}))
+    with session_scope(desk.engine) as db:
+        db.add(prop)
+        db.commit()
+        db.refresh(prop)
+        db.expunge(prop)
+    assert NR._not_tried(desk.engine, desk.platform.skill_learning, prop, "waited") is False
+    assert _proposal(desk).status == "pending"
+
+
+def test_a_multi_line_step_matches_a_draft_saved_with_windows_line_ends():
+    md = "---\r\nname: x\r\n---\r\n1. Read.\r\n2. Total each\r\n   category.\r\n3. Save.\r\n"
+    new, step = T.apply_fix(md, json.dumps({"old": "Total each\n   category.", "new": "Total it all."}))
+    assert step == 2 and "2. Total it all." in new
+
+
+def test_a_rewritten_step_keeps_its_number():
+    md = "---\nname: x\n---\n1. Read.\n2. Total each category.\n3. Save.\n"
+    new, step = T.apply_fix(md, json.dumps({"old": "2. Total each category.", "new": "Total it all."}))
+    assert "\n2. Total it all.\n" in new and step == 2
+
+
+def test_no_fix_follows_a_dropped_one_even_from_a_record_still_trying(desk):
+    router = _with(desk, [MATCH, MISS, MISS] + [MISS] * 3 + [MATCH] * 6, [FIX_2, FIX_3])
+    _chats(desk)
+    _pass(desk)
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.skills.learning_models import SkillProposalRecord
+
+    with session_scope(desk.engine) as db:  # a record from before the drop was made final
+        row = db.get(SkillProposalRecord, _proposal(desk).id)
+        row.tryout_json = json.dumps({**T.load(row.tryout_json), "state": T.TRYING})
+        db.add(row)
+        db.commit()
+    asyncio.run(NR.review_pass(desk.d, now=IN_WINDOW + timedelta(days=1)))
+    assert len([c for c in router.calls if c["kind"] == "fix"]) == 1
+    assert len(_tryout_sessions(desk)) == 6
