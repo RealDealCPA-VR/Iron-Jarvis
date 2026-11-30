@@ -567,13 +567,32 @@ async def test_a_session_busy_at_an_answers_end_stops_the_run_and_the_card_reads
         BR._COMPACTING.add(sid_)
 
     model = _wire(app, EndModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}, app, sid, compact))
+    # Every answer to "is the session held?" is recorded.
+    seen: list[bool] = []
+    real_busy = W._session_busy
+
+    def busy(d_, tid):
+        out = real_busy(d_, tid)
+        if tid == sid:
+            seen.append(out)
+        return out
+
+    monkeypatch.setattr(W, "_session_busy", busy)
     try:
         status, got = await asgi(app, "POST", f"/build/sessions/{sid}/pr-comments/answer", {"ids": ids})
         assert status == 200, got
         run = W._ANSWER_RUNS[sid]
         await asyncio.wait_for(asyncio.shield(run.task), 180.0)
         assert model.fired and W.answer_running(sid) is False
-        await asyncio.sleep(0.2)
+        # Wait for the closing line's writer to have SEEN the hold twice: it
+        # went round its wait at least once and wrote nothing (no sleep).
+        seen.clear()
+        for _ in range(800):
+            if seen.count(True) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert seen.count(True) >= 2, f"the closing line's writer did not wait on the held session: {seen}"
+        assert [t for t in W._SETTLING if not t.done()], "the closing line's writer gave up while the session was held"
         assert _closing(app, sid) == [], "the closing line was written while the session was held"
         status, view = await asgi(app, "GET", f"/build/sessions/{sid}/pr-comments")
         assert status == 200 and view["answering_run"] is True, "the card stopped reading before the closing line"

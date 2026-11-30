@@ -1368,8 +1368,8 @@ ANSWER_EMERGENCY_WORDS = "Emergency stop was turned on, so Iron Jarvis stopped a
 ANSWER_COMMIT_FAILED = "Iron Jarvis could not commit the answer to review comment {i}: {why}"
 ANSWER_WAITING = "Review comment {i} is waiting on you (a plan to approve, or a reply running), so Iron Jarvis stopped."
 ANSWER_PLAN_WORDS = (
-    "You approved a plan while review comment {i} was being answered. It is being carried out now, so Iron Jarvis "
-    "did not commit that answer and stopped."
+    "You approved a plan while review comment {i} was being answered, so Iron Jarvis did not commit that answer "
+    "and stopped. The plan goes ahead unless something holds it."
 )
 
 #: Sessions whose closing line of an Answer these run is not written yet (it

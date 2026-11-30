@@ -135,3 +135,30 @@ describe("a session with review comments from two reads", () => {
     await waitFor(() => expect(api.calls.some((c) => c.path === "/build/sessions/s1/pr-comments")).toBe(true));
   });
 });
+
+describe("26-b: the page follows an Answer these run the card reports", () => {
+  it("while no turn is followed, a card read that sees the run reads the session and follows the turn it runs", async () => {
+    // The run's NEXT comment is a turn the daemon started, not this page:
+    // the card's read tells the page, which reads the session again and
+    // rejoins that turn's stream (HarnessSession `onAnswersRead`).
+    api.gets["/build/sessions/s1/pr-comments"] = {
+      ...(api.gets["/build/sessions/s1/pr-comments"] as Record<string, unknown>),
+      answering_run: true,
+    };
+    const fetched = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response("", { status: 404 }));
+    vi.stubGlobal("fetch", fetched);
+    render(<HarnessSession threadId="s1" terminal={terminal} listRunning={false} onChanged={() => {}} onGone={() => {}} />);
+    await screen.findAllByTestId("pr-comment");
+    const sessionReads = () => api.calls.filter((c) => c.method === "GET" && c.path === "/build/sessions/s1").length;
+    // The first read of the session: nothing runs yet. The card's read
+    // that saw the run asked for a second one.
+    await waitFor(() => expect(sessionReads()).toBeGreaterThanOrEqual(2));
+    expect(fetched.mock.calls.some((c) => String(c[0]).includes("/chat/turns/t2/stream"))).toBe(false);
+    // Now the daemon runs the run's next turn: the next card read finds it.
+    api.gets["/build/sessions/s1"] = { ...RAW, running: true, turn_id: "t2" };
+    await waitFor(
+      () => expect(fetched.mock.calls.some((c) => String(c[0]).includes("/chat/turns/t2/stream"))).toBe(true),
+      { timeout: 8_000 },
+    );
+  }, 15_000);
+});
