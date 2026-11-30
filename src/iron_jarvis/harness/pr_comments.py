@@ -412,6 +412,36 @@ def release_waiting(engine: Any, thread_id: str, ids: "list[str] | None" = None)
     return moved
 
 
+def give_back(engine: Any, thread_id: str, *, ids: "list[str] | None" = None, turn_id: str = "") -> list[str]:
+    """26-b: an answer Iron Jarvis did NOT commit (the run stopped after its
+    turn: low trust, a finish check that says "not done", a note from the
+    user, a commit that failed — or the run is gone, as after a restart) is
+    NEW again, to be answered again: never left "answered" with no commit
+    and no reply, which no press could reach. Only the named comments (or
+    those of ``turn_id``) that have no reply drafted. Returns the ids moved.
+    BLOCKING."""
+    want = sorted({str(i) for i in ids or [] if str(i or "").strip()})
+    if not want and not turn_id:
+        return []
+    with _LOCK, session_scope(engine) as db:
+        q = select(PrCommentRecord).where(PrCommentRecord.thread_id == str(thread_id))
+        if want:
+            q = q.where(col(PrCommentRecord.id).in_(want))
+        else:
+            q = q.where(PrCommentRecord.turn_id == str(turn_id))
+        moved: list[str] = []
+        for r in db.exec(q).all():
+            if r.state not in (ANSWERING, ANSWERED, UNCHANGED) or r.reply_draft or r.reply_posted_at:
+                continue
+            r.state = NEW
+            r.turn_id = ""
+            r.answer_files_json = "[]"
+            db.add(r)
+            moved.append(r.id)
+        db.commit()
+    return moved
+
+
 def record_answer(engine: Any, thread_id: str, comment_id: str, *, commit_sha: str, reason: str) -> None:
     """26-b: what the answer to one comment left, FROM THE RECORD: the commit
     git made for it ("" = none) and the reply drafted from that
@@ -1110,7 +1140,7 @@ def answering_turns(engine: Any, thread_id: str) -> list[str]:
 
 
 __all__ = [
-    "CHANGED_WORDS", "NO_CHANGE_WORDS", "commit_message", "mark_send_failed", "mark_sent", "next_text",
+    "CHANGED_WORDS", "NO_CHANGE_WORDS", "commit_message", "give_back", "mark_send_failed", "mark_sent", "next_text",
     "ready_to_send", "reason_from", "record_answer", "release_waiting", "reply_draft", "reply_path", "set_turn",
     "ANSWERED", "ANSWERING", "AUTHOR_KINDS", "KINDS", "MAX_ANSWER", "MAX_KEPT", "NEW", "PrCommentRecord", "PrRef",
     "QUIET_WORDS", "READ_FIRST_S", "READ_FOR_DAYS", "READ_MAX_S", "RULES", "SET_ASIDE", "STATES", "TICKED",

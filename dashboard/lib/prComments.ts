@@ -338,6 +338,21 @@ export function replyText(text: string, reason: string, withReason: boolean): st
   return withReason && reason.trim() ? `${text}\n\n${reason}` : text;
 }
 
+/** The most characters one posted reply holds (the daemon's
+ *  `pr_comments.REPLY_CHARS`; it refuses a longer one). */
+export const REPLY_CHARS = 4_000;
+
+/** How many characters the card's own text may hold: what is posted is the
+ *  text plus the model's reason while its tick is on, and the whole of it
+ *  must fit in {@link REPLY_CHARS}. */
+export function replyRoom(reason: string, withReason: boolean): number {
+  return REPLY_CHARS - replyText("", reason, withReason).length;
+}
+
+/** Said under Push and reply when one reply (with its reason) is too long. */
+export const PR_COMMENTS_LONG_REPLY =
+  "A reply holds at most 4,000 characters, the model's reason included. Shorten it, or untick the reason.";
+
 /** "Commit abc1234" / "No change made" — what the answer left on the branch. */
 export function commitWords(c: Pick<PrComment, "commitSha">): string {
   return c.commitSha ? `Commit ${c.commitSha.slice(0, 7)}` : "No change made";

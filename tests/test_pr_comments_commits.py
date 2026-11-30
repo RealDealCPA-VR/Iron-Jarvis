@@ -216,9 +216,13 @@ async def test_a_low_trust_answer_is_not_committed_and_stops_the_run(app, tmp_pa
     assert len(model.sent) == 1, "the run went on past a low-trust answer"
     rows = {r["id"]: r for r in PC.get_rows(app.state.platform.engine, sid, ids)}
     assert rows[ids[0]]["reply_draft"] == "" and rows[ids[0]]["commit_sha"] == ""
+    # The answer it did not commit is NEW again (never "answered" with no
+    # commit and no reply, which no press on the card could reach).
+    assert (rows[ids[0]]["state"], rows[ids[0]]["turn_id"], rows[ids[0]]["answer_files"]) == (PC.NEW, "", [])
     assert rows[ids[1]]["state"] == PC.NEW and rows[ids[1]]["turn_id"] == ""
     closing = [m for m in messages_of(app, sid) if (m.get("prComments") or {}).get("answered")]
     assert closing and "low trust" in closing[-1]["content"]
+    assert "answered 0 of 2" in closing[-1]["content"] and "2 are new again" in closing[-1]["content"], closing
     assert git("status", "--porcelain", cwd=w["wt"]).strip(), "the change stays in the folder for the user"
     assert fake.writes() == []
 
@@ -245,6 +249,179 @@ async def test_comments_a_run_never_reached_come_back_and_the_run_holds_the_watc
     assert W._busy(app.state.d, sid) is False
     await W._settle_answers(app.state.d, sid, {})
     assert [(r["state"], r["turn_id"]) for r in PC.get_rows(engine, sid, ids)] == [(PC.NEW, ""), (PC.NEW, "")]
+
+
+class SteeredModel(AnswerModel):
+    """An Answer these model whose first turn gets a note the user typed while
+    it worked (through the real steer queue, read at the turn's next round)."""
+
+    def __init__(self, files, app, sid: str, note: str) -> None:
+        super().__init__(files)
+        self.app, self.sid, self.note, self.steered = app, sid, note, False
+
+    def _move(self, messages, tools):
+        move = super()._move(messages, tools)
+        if not self.steered and not isinstance(move, str) and self.sent:
+            from iron_jarvis.core.turns import TURNS
+            from iron_jarvis.daemon.routes.build import _running_turn
+
+            self.steered = TURNS.steer(_running_turn(self.app.state.d, self.sid), self.note)
+        return move
+
+
+async def test_a_note_from_the_user_stops_the_run_and_its_answer_is_not_committed(app, tmp_path, monkeypatch):
+    """The user writes to the session while the first comment is answered:
+    that answer is theirs to look at now. Nothing is committed, the run
+    stops, both comments are new again, and the closing line says why."""
+    fake = install(tmp_path, monkeypatch)
+    w = await pr_world(app, tmp_path, fake)
+    sid = w["sid"]
+    ids = _store(app, sid, [
+        line_comment(61, path="app.py", body="x should be 3."),
+        line_comment(62, path="util.py", body="Add a helper.", created="2026-11-20T10:01:00Z"),
+    ])
+    model = _wire(app, SteeredModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}, app, sid,
+                                    "Use tabs, please."))
+    await _press(app, sid, ids)
+    assert model.steered, "the note never reached the running turn"
+    notes = [m for m in messages_of(app, sid) if m.get("role") == "user" and m.get("steer")]
+    assert [m["content"] for m in notes] == ["Use tabs, please."]
+    assert _commits(w["wt"], w["base"], w["branch"]) == [], "an answer the user wrote into was committed"
+    assert len(model.sent) == 1, "the run went on after the user's own message"
+    rows = {r["id"]: r for r in PC.get_rows(app.state.platform.engine, sid, ids)}
+    assert [(rows[c]["state"], rows[c]["turn_id"], rows[c]["reply_draft"]) for c in ids] == [
+        (PC.NEW, "", ""), (PC.NEW, "", "")]
+    closing = [m for m in messages_of(app, sid) if (m.get("prComments") or {}).get("answered")]
+    assert closing and closing[-1]["content"].startswith(W.ANSWER_USER_WORDS.format(i=1)), closing
+    assert "2 are new again" in closing[-1]["content"]
+    assert git("status", "--porcelain", cwd=w["wt"]).strip(), "the change stays in the folder for the user"
+    assert fake.writes() == []
+
+
+async def test_a_reply_or_compact_started_between_two_answers_stops_the_run(app, tmp_path, monkeypatch):
+    """Between one answer's commit and the next comment's turn the user
+    starts something in the session (here Compact): the next comment is not
+    started, the commit already made stays, and the closing line says why."""
+    from iron_jarvis.daemon.routes import build as BR
+
+    fake = install(tmp_path, monkeypatch)
+    w = await pr_world(app, tmp_path, fake)
+    sid = w["sid"]
+    ids = _store(app, sid, [
+        line_comment(71, path="app.py", body="x should be 3."),
+        line_comment(72, path="util.py", body="Add a helper.", created="2026-11-20T10:01:00Z"),
+        line_comment(73, path="util.py", body="And a test.", created="2026-11-20T10:02:00Z"),
+    ])
+    model = _wire(app, AnswerModel({1: {"app.py": "x = 3\n"}, 2: {"util.py": "y = 1\n"}}))
+    real_record = PC.record_answer
+    engine = app.state.platform.engine
+
+    def record_then_compact(*a, **kw):
+        real_record(*a, **kw)
+        BR._COMPACTING.add(sid)  # the user pressed Compact meanwhile
+        # The third comment left the card meanwhile: the closing line counts
+        # only the comments that are really new again.
+        PC.set_state(engine, sid, [ids[2]], PC.SET_ASIDE, expect=(PC.ANSWERING,))
+
+    monkeypatch.setattr(PC, "record_answer", record_then_compact)
+    try:
+        status, got = await asgi(app, "POST", f"/build/sessions/{sid}/pr-comments/answer", {"ids": ids})
+        assert status == 200, got
+        run = W._ANSWER_RUNS[sid]
+        await asyncio.wait_for(asyncio.shield(run.task), 180.0)
+    finally:
+        BR._COMPACTING.discard(sid)
+    for _ in range(200):
+        if any((m.get("prComments") or {}).get("answered") for m in messages_of(app, sid)):
+            break
+        await asyncio.sleep(0.05)
+    commits = _commits(w["wt"], w["base"], w["branch"])
+    assert [(s, f) for _sha, s, f in commits] == [("Answer review comment on app.py:1", ["app.py"])], commits
+    assert len(model.sent) == 1, "the next comment was started while the session was busy"
+    rows = {r["id"]: r for r in PC.get_rows(engine, sid, ids)}
+    assert rows[ids[0]]["state"] == PC.ANSWERED and rows[ids[0]]["commit_sha"] == commits[0][0]
+    assert (rows[ids[1]]["state"], rows[ids[1]]["turn_id"]) == (PC.NEW, "")
+    assert rows[ids[2]]["state"] == PC.SET_ASIDE
+    closing = [m for m in messages_of(app, sid) if (m.get("prComments") or {}).get("answered")]
+    assert closing and closing[-1]["content"].startswith(W.ANSWER_BUSY_WORDS), closing
+    assert "answered 1 of 3" in closing[-1]["content"] and "; 1 is new again" in closing[-1]["content"], closing
+    assert fake.writes() == []
+
+
+async def test_an_answer_whose_run_is_gone_is_new_again_not_answered(app, tmp_path, monkeypatch):
+    """The daemon restarted while a comment's turn ran: no run is left to
+    commit its answer or draft its reply. The watcher's pass gives it back as
+    new instead of settling it "answered" with nothing any press can send.
+    While a run is alive, the same pass settles it from the record."""
+    from iron_jarvis.harness import sessions as S
+
+    fake = install(tmp_path, monkeypatch)
+    w = await pr_world(app, tmp_path, fake)
+    sid = w["sid"]
+    ids = _store(app, sid, [line_comment(81), line_comment(82, created="2026-11-20T10:01:00Z")])
+    engine = app.state.platform.engine
+    for cid, turn in zip(ids, ("bt_gone", "bt_alive")):
+        assert PC.set_state(engine, sid, [cid], PC.ANSWERING, turn_id=turn) == [cid]
+        S.append_lines(engine, sid, [{"role": "user", "content": PC.answer_text(1), "turnId": turn},
+                                     {"role": "assistant", "content": "Read it.", "turnId": turn}])
+    await W._settle_answer(app.state.d, sid, "bt_gone")
+    gone = PC.get_rows(engine, sid, [ids[0]])[0]
+    assert (gone["state"], gone["turn_id"], gone["reply_draft"]) == (PC.NEW, "", "")
+    W._ANSWER_RUNS[sid] = W.AnswerRun(ids=[ids[1]])
+    try:
+        await W._settle_answer(app.state.d, sid, "bt_alive")
+    finally:
+        W._ANSWER_RUNS.pop(sid, None)
+    alive = PC.get_rows(engine, sid, [ids[1]])[0]
+    assert (alive["state"], alive["turn_id"]) == (PC.UNCHANGED, "bt_alive")
+    # A reply already drafted is never given back.
+    PC.record_answer(engine, sid, ids[1], commit_sha="", reason="")
+    assert PC.give_back(engine, sid, ids=[ids[1]]) == [] and PC.give_back(engine, sid, turn_id="bt_alive") == []
+    assert w["sid"] == sid and fake.writes() == []
+
+
+async def test_emergency_stop_ends_an_answers_commit_that_has_started(app, monkeypatch):
+    """The commit (and the repository's hooks it runs) is published to
+    Emergency stop's hold: turned on while it runs, the commit's process is
+    ended and the run stops in Emergency stop's words."""
+    import subprocess
+    import sys
+    import threading
+
+    from iron_jarvis.harness import ci_fix as CI
+
+    spawned = threading.Event()
+    procs: list = []
+
+    def slow_commit(facts, branch, message, *, on_spawn=None, left_out=None):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        procs.append(proc)
+        if on_spawn is not None:
+            on_spawn(proc)
+        spawned.set()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise AssertionError("the commit's process was never ended") from None
+        raise B.GitRefused("Git stopped.", 409)
+
+    monkeypatch.setattr(CI, "commit_fix", slow_commit)
+    config = app.state.platform.config
+    monkeypatch.setattr(config, "autonomy_kill_switch", False, raising=False)
+    kill = CI.Kill()
+    job = asyncio.ensure_future(W._commit_answer(app.state.d, "chat_kill", {}, "ij/x", "m", [], kill))
+    try:
+        assert await asyncio.to_thread(spawned.wait, 20.0)
+        config.autonomy_kill_switch = True
+        with pytest.raises(B.GitRefused):
+            await asyncio.wait_for(job, 30.0)
+        assert kill.stop is True and procs[0].poll() is not None
+    finally:
+        config.autonomy_kill_switch = False
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def test_a_note_the_user_typed_into_the_turn_is_their_own_message():

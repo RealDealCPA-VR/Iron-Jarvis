@@ -49,14 +49,17 @@ vi.mock("@/lib/api", () => ({
 
 import { ANSWER_RUN_READ_MS, PrCommentsLine } from "@/components/harness/PrCommentsLine";
 import {
+  PR_COMMENTS_LONG_REPLY,
   PR_COMMENTS_MODEL_REASON,
   PR_COMMENTS_SEND_NOTE,
+  REPLY_CHARS,
   cardLineIndex,
   commitWords,
   decodeComment,
   decodePrCommentsLine,
   decodePrCommentsView,
   repliesToSend,
+  replyRoom,
   replyText,
 } from "@/lib/prComments";
 
@@ -186,6 +189,48 @@ describe("the card's Push and reply", () => {
     expect((screen.getByTestId("pr-replies-send") as HTMLButtonElement).disabled).toBe(true);
     expect(H.sent).toEqual([]);
   }, 15_000);
+
+  it("a hidden tab skips a read but the card keeps reading while Answer these works", async () => {
+    let vis: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis });
+    try {
+      H.view = { ...H.view, answering_run: true, comments: [raw("c1")] };
+      render(<PrCommentsLine card threadId={SID} raw={answeredLine(["c1"])} content={CLOSING} archived={false} busy={false} />);
+      await screen.findByTestId("pr-replies-send");
+      const first = H.reads;
+      // A tick lands while the tab is hidden: nothing is read...
+      await new Promise((r) => setTimeout(r, ANSWER_RUN_READ_MS + 500));
+      expect(H.reads).toBe(first);
+      // ...and once it is shown again a later tick reads (the reads did not stop).
+      vis = "visible";
+      await waitFor(() => expect(H.reads).toBeGreaterThan(first), { timeout: ANSWER_RUN_READ_MS + 3_000 });
+    } finally {
+      delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+  }, 20_000);
+
+  it("a reply too long with the model's reason is capped and never sent", async () => {
+    const reason = "Renamed y because the comment was right.";
+    expect(replyRoom(reason, true)).toBe(REPLY_CHARS - reason.length - 2);
+    expect(replyRoom(reason, false)).toBe(REPLY_CHARS);
+    H.view = { ...H.view, comments: [raw("c1")] };
+    render(<PrCommentsLine card threadId={SID} raw={answeredLine(["c1"])} content={CLOSING} archived={false} busy={false} />);
+    const row = await screen.findByTestId("pr-reply");
+    expect((within(row).getByTestId("pr-reply-text") as HTMLTextAreaElement).maxLength).toBe(
+      REPLY_CHARS - reason.length - 2,
+    );
+    // Written with the reason off, then the reason ticked on again: too long.
+    fireEvent.click(within(row).getByTestId("pr-reply-reason-tick"));
+    expect((within(row).getByTestId("pr-reply-text") as HTMLTextAreaElement).maxLength).toBe(REPLY_CHARS);
+    fireEvent.change(within(row).getByTestId("pr-reply-text"), { target: { value: "x".repeat(REPLY_CHARS) } });
+    expect((screen.getByTestId("pr-replies-send") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId("pr-reply-too-long")).toBeNull();
+    fireEvent.click(within(row).getByTestId("pr-reply-reason-tick"));
+    expect((screen.getByTestId("pr-replies-send") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("pr-reply-too-long").textContent).toBe(PR_COMMENTS_LONG_REPLY);
+    fireEvent.click(screen.getByTestId("pr-replies-send"));
+    expect(H.sent).toEqual([]);
+  });
 
   it("a reply GitHub did not take says why and waits for the next press", async () => {
     H.view = { ...H.view, comments: [raw("c1", { reply_error: "GitHub did not take the reply." })] };

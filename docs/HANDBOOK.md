@@ -144,8 +144,8 @@ are done, one press sends the branch and your replies to GitHub.
 - **It stops when it should.** If an answer reads something that looks like
   an instruction to the AI (low trust), says its own work is not finished, or
   you stop it or write to the session meanwhile, that answer is not
-  committed and the rest wait on the card to be answered again. Its change
-  stays in the folder for you to look at.
+  committed: it and the comments not reached yet are new again on the card,
+  to be answered again. Its change stays in the folder for you to look at.
 - **Start with a clean folder.** Answer these asks you to commit or undo any
   change not committed yet first, so nothing of yours rides in an answer's
   commit.

@@ -47,6 +47,7 @@ import {
   PR_COMMENTS_PUSH_AND_REPLY,
   PR_COMMENTS_QUIET_NOTE,
   PR_COMMENTS_REPLIED,
+  PR_COMMENTS_LONG_REPLY,
   PR_COMMENTS_SEND_NOTE,
   PR_COMMENTS_SEND_THIS,
   PR_COMMENTS_SET_ASIDE,
@@ -68,6 +69,8 @@ import {
   pushButtonWords,
   repliesSent,
   repliesToSend,
+  REPLY_CHARS,
+  replyRoom,
   replyText,
   sendPrReplies,
   setAsidePrComment,
@@ -120,6 +123,9 @@ export function PrCommentsLine({
   const [unsent, setUnsent] = useState<Set<string>>(() => new Set());
   const [noReason, setNoReason] = useState<Set<string>>(() => new Set());
   const seq = useRef(0);
+  // 26-b: one step per read while Answer these works (re-arms the next read
+  // even when a read was skipped because the tab was hidden).
+  const [step, setStep] = useState(0);
   const stopped = !line || line.stopped || line.ids.length === 0;
   const drawn = card && !stopped;
 
@@ -148,9 +154,10 @@ export function PrCommentsLine({
     if (!drawn || !running) return;
     const t = setTimeout(() => {
       if (typeof document === "undefined" || document.visibilityState !== "hidden") void load();
+      setStep((n) => n + 1);
     }, ANSWER_RUN_READ_MS);
     return () => clearTimeout(t);
-  }, [drawn, running, view, load]);
+  }, [drawn, running, step, load]);
 
   if (!line) return null;
   if (stopped) {
@@ -187,6 +194,9 @@ export function PrCommentsLine({
   const finalText = (c: (typeof toSend)[number]) =>
     replyText(cardText(c.id, c.replyDraft), c.reason, !noReason.has(c.id));
   const emptyReply = sending.some((c) => !cardText(c.id, c.replyDraft).trim());
+  // The daemon refuses a reply longer than REPLY_CHARS (the model's reason
+  // included): said here, and nothing is sent.
+  const longReply = sending.some((c) => finalText(c).length > REPLY_CHARS);
 
   function flip(set: Set<string>, id: string, on: boolean): Set<string> {
     const next = new Set(set);
@@ -360,7 +370,7 @@ export function PrCommentsLine({
                     className="block min-h-[2.5rem] w-full min-w-0 resize-y rounded-md border border-white/[0.08] bg-transparent px-2 py-1 text-[13px] text-zinc-200 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-50"
                     value={cardText(c.id, c.replyDraft)}
                     disabled={locked || running || !on}
-                    maxLength={4000}
+                    maxLength={replyRoom(c.reason, withReason)}
                     onChange={(e) => setTexts({ ...texts, [c.id]: e.target.value })}
                   />
                   {c.reason ? (
@@ -399,7 +409,7 @@ export function PrCommentsLine({
               variant={open.length > 0 ? "secondary" : "primary"}
               size="sm"
               data-testid="pr-replies-send"
-              disabled={locked || running || sending.length === 0 || emptyReply}
+              disabled={locked || running || sending.length === 0 || emptyReply || longReply}
               onClick={() =>
                 void act(
                   "send",
@@ -425,6 +435,11 @@ export function PrCommentsLine({
             </Button>
             <span className="text-[12px] text-zinc-500">{PR_COMMENTS_SEND_NOTE}</span>
           </div>
+          {longReply ? (
+            <p data-testid="pr-reply-too-long" className="text-[12px] text-tone-warn">
+              {PR_COMMENTS_LONG_REPLY}
+            </p>
+          ) : null}
         </div>
       ) : null}
       {sent.length > 0 ? (

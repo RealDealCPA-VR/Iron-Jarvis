@@ -344,6 +344,11 @@ async def test_a_reply_whose_end_is_said_is_settled_and_one_still_working_is_not
         ("bt_failed", f"{sid}:c97", ("error", {"detail": "The model is down."}), {"error": "The model is down."},
          PC.NEW),
     )
+    # 26-b: each turn belongs to a live Answer these run (a turn whose run is
+    # gone is new again: test_pr_comments_commits).
+    from iron_jarvis.daemon.routes import ci_watch as W
+
+    monkeypatch.setitem(W._ANSWER_RUNS, sid, W.AnswerRun(ids=[c[1] for c in cases]))
     for turn, cid, (event, data), end, want in cases:
         assert PC.set_state(engine, sid, [cid], PC.ANSWERING, turn_id=turn) == [cid]
         lines = [{"role": "user", "content": PC.answer_text(1), "turnId": turn}]

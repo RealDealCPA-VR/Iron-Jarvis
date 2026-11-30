@@ -483,8 +483,9 @@ async def _tend(d: Any, thread_id: str, title: str, setup: dict[str, Any], out: 
     if not facts or not facts.get("pr_url") or facts.get("merged_at") or facts.get("removed_at"):
         return
     rec = await asyncio.to_thread(CI.ensure, engine, thread_id, facts)
-    # 26-a: an Answer these turn that ended with no one left to settle it (a
-    # restart) is settled from the record here; then the comments are read.
+    # 26-a: an Answer these turn that ended is settled from the record here
+    # (26-b: one whose run is gone, as after a restart, is new again); then
+    # the comments are read.
     # Nothing is read while a fix turn runs (or its review), nor of a pull
     # request the checks watch already saw merged or closed. A fault here
     # never stops the checks' own watch below.
@@ -1280,6 +1281,13 @@ async def _settle_answer(d: Any, thread_id: str, turn_id: str, facts: "dict[str,
             return
         if _running_turn(d, thread_id) == turn_id and not _end_said(d, turn_id):
             return
+        if not answer_running(thread_id):
+            # 26-b: no Answer these run is left to commit this turn's answer
+            # and draft its reply (the daemon restarted under it): settled
+            # here it would read "answered" with no commit and no reply, and
+            # no press could reach it. It is new again, to be answered again.
+            await asyncio.to_thread(PC.give_back, engine, thread_id, turn_id=turn_id)
+            return
         row = await asyncio.to_thread(S.get_row, engine, thread_id)
         if row is None:
             return
@@ -1345,7 +1353,9 @@ ANSWER_USER_WORDS = (
     "You wrote to the session while review comment {i} was being answered, so Iron Jarvis did not commit that "
     "answer and stopped."
 )
-ANSWER_BUSY_WORDS = "You started a reply in the session, so Iron Jarvis stopped answering review comments."
+ANSWER_BUSY_WORDS = (
+    "You started a reply or Compact in the session, so Iron Jarvis stopped answering review comments."
+)
 ANSWER_LOW_TRUST_WORDS = (
     "The answer to review comment {i} read something flagged and went to low trust, so Iron Jarvis did not "
     "commit it. Its change is in the session's folder: look at it, then commit it yourself."
@@ -1426,13 +1436,16 @@ async def _say_when_free(d: Any, thread_id: str, line: dict[str, Any]) -> None:
         log.warning("writing the review-answers line on %s failed", thread_id, exc_info=True)
 
 
-def _answered_words(n: int, done: int, commits: int, branch: str, stop: str, left: str) -> str:
-    """The run's closing line, in Iron Jarvis's own words (no GitHub word)."""
+def _answered_words(n: int, done: int, commits: int, branch: str, stop: str, left: str, rest: int = 0) -> str:
+    """The run's closing line, in Iron Jarvis's own words (no GitHub word).
+    ``rest``: the comments that are really new again on the card (a comment
+    set aside meanwhile is not counted)."""
     c = f"{commits} commit{'s' if commits != 1 else ''}"
     if stop:
-        rest = n - done
         out = (f"{stop} Iron Jarvis answered {done} of {n} review comment{'s' if n != 1 else ''} ({c} on {branch}, "
-               f"not pushed); the other {rest} wait{'s' if rest == 1 else ''} on the card.")
+               "not pushed)")
+        out += (f"; {rest} {'is' if rest == 1 else 'are'} new again on the card, to answer again."
+                if rest else ".")
     elif commits:
         out = (f"Answered {n} review comment{'s' if n != 1 else ''}: {c} on {branch}, not pushed. Nothing leaves "
                "this PC until you press Push and reply.")
@@ -1440,6 +1453,38 @@ def _answered_words(n: int, done: int, commits: int, branch: str, stop: str, lef
         out = (f"Answered {n} review comment{'s' if n != 1 else ''} with no change, so nothing was committed. "
                "Nothing leaves this PC until you press Push and reply.")
     return f"{out} {left}".strip()
+
+
+async def _commit_answer(d: Any, thread_id: str, facts: dict[str, str], branch: str, message: str,
+                         these: "list[dict[str, str]]", kill: Any) -> str:
+    """One answer's commit (the night shift's screened commit, under the
+    session's git lock), with Emergency stop's hold on it: the commit's
+    process and the repository's hooks it runs are published to ``kill``
+    (``on_spawn``) and ended when Emergency stop is turned on, or when the
+    run is cancelled. Returns the new commit's sha, "" when there was nothing
+    to commit. Raises :class:`~iron_jarvis.harness.branches.GitRefused`."""
+
+    def commit() -> str:
+        if _emergency(d) or kill.stop:
+            raise B.GitRefused(ANSWER_EMERGENCY_WORDS, 409)
+        made = CI.commit_fix(facts, branch, message, on_spawn=kill.on_spawn, left_out=these)
+        return CI.ref_sha(B._live(facts), "HEAD") if made else ""
+
+    job = asyncio.ensure_future(asyncio.to_thread(_git_locked, thread_id, commit))
+    try:
+        while True:
+            finished, _ = await asyncio.wait({job}, timeout=STOP_POLL_S)
+            if finished:
+                break
+            if _emergency(d) and not kill.stop:
+                await asyncio.to_thread(kill.kill)
+    except asyncio.CancelledError:
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(asyncio.to_thread(kill.kill))
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(job)
+        raise
+    return job.result()
 
 
 async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list[dict[str, Any]]",
@@ -1454,7 +1499,8 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
     is drafted from that commit (``pr_comments.reply_draft``) with the
     model's last line kept apart as ITS reason. Stops at low trust, a failed
     finish check, the user's own message, a stopped turn or Emergency stop;
-    the comments it did not reach are new again. NOTHING is pushed or posted:
+    the answer it stopped at (never committed) and the comments it did not
+    reach are new again. NOTHING is pushed or posted:
     that is the user's one press on the card (``…/pr-comments/send``)."""
     from ...core.failures import plain_failure
     from ...harness import night as N
@@ -1471,9 +1517,15 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
     stop = ""
     left: list[dict[str, str]] = []
     turn_id, lg = first
+    #: The comment whose turn has started and whose answer is not recorded
+    #: yet: when the run stops before it is, it is NEW again (``give_back``),
+    #: never left "answered" with no commit and no reply.
+    pending = ""
     try:
         for i, row in enumerate(rows, start=1):
             cid = str(row["id"])
+            if i == 1:
+                pending = cid
             if i > 1:
                 if _emergency(d):
                     stop = ANSWER_EMERGENCY_WORDS
@@ -1503,6 +1555,7 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                     break
                 finally:
                     _ANSWER_STARTING.discard(turn_id)
+                pending = cid
             await _wait_turn(d, lg)
             # The session is HELD from the turn's end to its commit: a reply
             # the user starts meanwhile must not ride in this answer's commit.
@@ -1536,19 +1589,17 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
                 fresh = (await asyncio.to_thread(PC.get_rows, engine, thread_id, [cid]) or [row])[0]
                 message = PC.commit_message(fresh)
                 these: list[dict[str, str]] = []
-
-                def commit(message: str = message, these: list = these) -> str:
-                    made = CI.commit_fix(facts, branch, message, left_out=these)
-                    return CI.ref_sha(B._live(facts), "HEAD") if made else ""
-
+                kill = CI.Kill()
                 try:
-                    sha = await asyncio.to_thread(_git_locked, thread_id, commit)
+                    sha = await _commit_answer(d, thread_id, facts, branch, message, these, kill)
                 except B.GitRefused as exc:
-                    stop = ANSWER_COMMIT_FAILED.format(i=i, why=exc)
+                    stop = (ANSWER_EMERGENCY_WORDS if kill.stop or _emergency(d)
+                            else ANSWER_COMMIT_FAILED.format(i=i, why=exc))
                     break
                 left.extend(these)
                 await asyncio.to_thread(PC.record_answer, engine, thread_id, cid, commit_sha=sha,
                                         reason=PC.reason_from(line.get("content")))
+                pending = ""
                 done += 1
                 commits += 1 if sha else 0
             finally:
@@ -1563,12 +1614,20 @@ async def answer_each(d: Any, thread_id: str, facts: dict[str, str], rows: "list
         stop = stop or plain_failure("Something went wrong while answering review comments, so Iron Jarvis "
                                      "stopped.", exc)
     finally:
+        rest = 0
+        with contextlib.suppress(Exception):
+            if pending:
+                # The answer this run did not commit is new again.
+                await asyncio.shield(asyncio.to_thread(PC.give_back, engine, thread_id, ids=[pending]))
         with contextlib.suppress(Exception):
             await asyncio.shield(asyncio.to_thread(PC.release_waiting, engine, thread_id, list(run.ids)))
+        with contextlib.suppress(Exception):
+            now_rows = await asyncio.shield(asyncio.to_thread(PC.get_rows, engine, thread_id, list(run.ids)))
+            rest = sum(1 for r in now_rows if r.get("state") == PC.NEW)
         if _ANSWER_RUNS.get(thread_id) is run:
             _ANSWER_RUNS.pop(thread_id, None)
         said = _answered_words(n, done, commits, branch, stop,
-                               NC.left_out_words(left, where="the session's folder") if left else "")
+                               NC.left_out_words(left, where="the session's folder") if left else "", rest=rest)
         line_out = {"role": "assistant", "content": said,
                     "prComments": {"ids": [str(r["id"]) for r in rows][: PC.MAX_ANSWER], "n": n, "authors": [],
                                    "answered": True}}
