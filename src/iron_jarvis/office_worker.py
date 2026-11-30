@@ -656,24 +656,54 @@ def _info(rng: Any, what: int) -> bool:
         return False
 
 
-def _plain_only(doc: Any, rng: Any, n: int, op: str) -> None:
-    """Refuse a place Jarvis cannot change and put back exactly."""
+def _not_plain(doc: Any, rng: Any, *, revisions: bool = True) -> "tuple[str, str] | None":
+    """What a place holds that a change of its words (or Undo writing its kept
+    words back) would take away: (code, what), or None when it is plain."""
     start, end = int(rng.Start), int(rng.End)
     edges = (doc.Range(start, start), doc.Range(end, end))
     if _count(rng, "Fields") or any(_info(e, WD_IN_FIELD_CODE) or _info(e, WD_IN_FIELD_RESULT) for e in edges):
-        raise Refusal(f"step {n} ({op}): that text holds a field (a page number, a date, a link, a cross-reference). "
-                      "Jarvis does not change fields; the user can change it in Word.", "field")
+        return "field", "a field"
     if _count(rng, "ContentControls") or any(_info(e, WD_IN_CONTENT_CONTROL) for e in edges):
-        raise Refusal(f"step {n} ({op}): that text is in a content control (a form box). Jarvis does not change those.", "content_control")
+        return "content_control", "a content control (a form box)"
     for coll, what in (("Comments", "a comment"), ("Footnotes", "a footnote"), ("Endnotes", "an endnote"),
                        ("InlineShapes", "a picture"), ("ShapeRange", "a picture or a shape")):
         if _count(rng, coll):
-            raise Refusal(f"step {n} ({op}): that text holds {what}, which a change of its words would remove. "
-                          "Choose the text around it.", "not_plain")
-    if _count(rng, "Revisions"):
-        raise Refusal(f"step {n} ({op}): that text holds tracked changes. Accept or reject them in Word first.", "tracked")
+            return "not_plain", what
+    if revisions and _count(rng, "Revisions"):
+        return "tracked", "tracked changes"
     if _count(rng, "Cells") > 1:
-        raise Refusal(f"step {n} ({op}): that text crosses a table's cells; change one cell at a time (set_cell).", "cells")
+        return "cells", "more than one table cell"
+    return None
+
+
+def _plain_only(doc: Any, rng: Any, n: int, op: str) -> None:
+    """Refuse a place Jarvis cannot change and put back exactly."""
+    found = _not_plain(doc, rng)
+    if found is None:
+        return
+    code, what = found
+    if code == "field":
+        raise Refusal(f"step {n} ({op}): that text holds a field (a page number, a date, a link, a cross-reference). "
+                      "Jarvis does not change fields; the user can change it in Word.", "field")
+    if code == "content_control":
+        raise Refusal(f"step {n} ({op}): that text is in a content control (a form box). Jarvis does not change those.", "content_control")
+    if code == "not_plain":
+        raise Refusal(f"step {n} ({op}): that text holds {what}, which a change of its words would remove. "
+                      "Choose the text around it.", "not_plain")
+    if code == "tracked":
+        raise Refusal(f"step {n} ({op}): that text holds tracked changes. Accept or reject them in Word first.", "tracked")
+    raise Refusal(f"step {n} ({op}): that text crosses a table's cells; change one cell at a time (set_cell).", "cells")
+
+
+def _added_since(doc: Any, start: int, end: int, *, revisions: bool = True) -> "str | None":
+    """Before Undo writes over a place: what the user added there since (a
+    comment, a footnote, a picture...) that the write would wipe out. The
+    change itself only ever left plain words there."""
+    try:
+        found = _not_plain(doc, doc.Range(start, end), revisions=revisions)
+    except Exception:  # noqa: BLE001 — Word could not say: never write blind
+        return "something Word could not describe"
+    return found[1] if found else None
 
 
 def _held(doc: Any, start: int, end: int, expect: str, n: int, op: str) -> Any:
@@ -1094,6 +1124,7 @@ def _unstyle(doc: Any, i: int, held: dict, now: dict, track: bool) -> "tuple[int
         return 0, [f"step {i}: a paragraph was changed again since, so its style was left as it is"]
     if "look" in now and _look(doc, doc.Range(start, start).Paragraphs(1)) != now["look"]:
         return 0, [f"step {i}: a paragraph's look was changed again since, so its style was left as it is"]
+    kept_out = None
     if track:
         _reject_in(doc, start, end)
     else:
@@ -1106,11 +1137,18 @@ def _unstyle(doc: Any, i: int, held: dict, now: dict, track: bool) -> "tuple[int
                 continue
         if held.get("look") and held.get("xml") and _look(doc, doc.Range(start, start).Paragraphs(1)) != held["look"]:
             a, b = held.get("body") or [start, end - 1]
-            doc.Range(int(a), int(b)).InsertXML(str(held["xml"]))
+            # The kept words were plain when the change was made; whatever the
+            # user added since (a comment, a picture) the write would wipe out.
+            kept_out = _added_since(doc, int(a), int(b))
+            if kept_out is None:
+                doc.Range(int(a), int(b)).InsertXML(str(held["xml"]))
     if norm_text(doc.Range(start, end).Text) != now["text"]:
         return 1, [f"step {i}: a paragraph's style was put back, but its words read differently now; look at it in Word"]
     if held.get("look"):
         off = _differs(held["look"], _look(doc, doc.Range(start, start).Paragraphs(1)))
+        if off and kept_out:
+            return 1, [f"step {i}: a paragraph's style was put back, but {kept_out} was added there since, so its "
+                       f"bold, colours and fonts were left as they are ({', '.join(off)}); look at it in Word"]
         if off:
             return 1, [f"step {i}: a paragraph's style was put back, but not all of its look ({', '.join(off)}); look at it in Word"]
     return 1, []
@@ -1135,6 +1173,11 @@ def _undo_step(doc: Any, step: dict, forgiving: bool) -> "tuple[int, list[str]]"
     if not _holds(doc, after):
         return 0, [f"step {i}: that text was changed again since, so it was left as it is"]
     start, end = int(after["start"]), int(after["end"])
+    # The change left only plain words there. Anything the user added since (a
+    # comment, a footnote, a picture) the write below would wipe out.
+    added = _added_since(doc, start, end, revisions=not inv.get("track"))
+    if added:
+        return 0, [f"step {i}: {added} was added to that text since, so it was left as it is"]
     if inv.get("track"):
         _reject_in(doc, start, end)
         return 1, []

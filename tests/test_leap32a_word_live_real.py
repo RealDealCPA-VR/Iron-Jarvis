@@ -216,6 +216,34 @@ def test_a_new_style_on_bold_red_text_is_undone_with_its_look(doc, tmp_path):
     assert d.Paragraphs.Count == count, "no paragraph was added by putting it back"
 
 
+def test_undo_never_wipes_a_comment_the_user_added_since(doc, tmp_path):
+    """A comment added after the change is kept: a style's kept look is not
+    written over it, a rewritten paragraph is left as it is, and Undo says so."""
+    d, path = doc
+    text, _style, start, end = _para(d, 3)
+    d.Range(start, end).Font.Bold = True
+    d.Range(start, end).Font.Color = 255  # red
+    out = _apply(path, [{"op": "set_style", "start": start, "end": end, "expect": text, "style": "Heading 2"}], tmp_path)
+    assert out["ok"], out
+    d.Comments.Add(d.Range(start, end), "The user's own note")
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 1 and len(back["left"]) == 1, back
+    assert "a comment was added there since" in back["left"][0], back
+    assert int(d.Comments.Count) == 1 and _para(d, 3)[1] == "Normal" and _para(d, 3)[0] == text
+    d.Comments(1).Delete()
+    t3, _s3, a3, b3 = _para(d, 3)
+    out = _apply(path, [{"op": "replace_range", "start": a3, "end": b3, "expect": t3, "text": "Send the forms by Friday."}], tmp_path)
+    assert out["ok"], out
+    t2, _s2, a2, b2 = _para(d, 2)
+    _t3, _s3, a3, b3 = _para(d, 3)
+    d.Comments.Add(d.Range(a2, a2 + 2), "On another paragraph")
+    d.Comments.Add(d.Range(a3, b3), "On the new words")
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 0 and len(back["left"]) == 1, back
+    assert "a comment was added to that text since" in back["left"][0], back
+    assert int(d.Comments.Count) == 2 and _para(d, 3)[0] == "Send the forms by Friday."
+
+
 def test_a_style_change_undo_could_not_put_back_is_refused(doc, tmp_path):
     d, path = doc
     text, _style, start, end = _para(d, 3)

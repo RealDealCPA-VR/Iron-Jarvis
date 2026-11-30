@@ -154,6 +154,8 @@ class FakeRange:
             raise RuntimeError("Word refused")
         self.doc.text = self.doc.text[: self.Start] + v + self.doc.text[self.End:]
         self.doc.bold[self.Start:self.End] = [False] * len(v)
+        if self.End > self.Start:  # as Word does: a comment on words written over goes with them
+            self.doc.comments = [(a, b) for a, b in self.doc.comments if not (a < self.End and self.Start < b)]
         self.End = self.Start + len(v)
 
     @property
@@ -221,8 +223,16 @@ class FakeRange:
     def Information(self, what: int) -> bool:  # noqa: N802
         return False
 
+    @property
+    def Comments(self):  # noqa: N802
+        return _Coll(sum(1 for a, b in self.doc.comments if a < max(self.End, self.Start + 1) and self.Start < b))
+
+    @property
+    def Revisions(self):  # noqa: N802
+        return _Coll(sum(1 for a, b in self.doc.revisions if a < max(self.End, self.Start + 1) and self.Start < b))
+
     def __getattr__(self, name: str):
-        if name in ("ContentControls", "Comments", "Footnotes", "Endnotes", "InlineShapes", "ShapeRange", "Revisions"):
+        if name in ("ContentControls", "Footnotes", "Endnotes", "InlineShapes", "ShapeRange"):
             return _Coll(0)
         raise AttributeError(name)
 
@@ -236,6 +246,8 @@ class FakeDoc:
         self.Name, self.FullName = "Letter.docx", full_name
         self.ReadOnly, self.ProtectionType, self.TrackRevisions, self.Saved = False, -1, False, True
         self.fields: list[tuple[int, int]] = []
+        self.comments: list[tuple[int, int]] = []  # the places comments are on
+        self.revisions: list[tuple[int, int]] = []  # the places tracked changes are in
         self.refuse_writes = False
         self.Application = SimpleNamespace(UndoRecord=FakeUndoRecord())
 
@@ -438,6 +450,70 @@ def test_a_style_change_undo_could_not_put_back_is_refused_before_anything_chang
     assert err.value.code == "own_look" and doc.style_of(P2[0]) == "Normal"
     doc.bold[P2[0]:P2[0] + 2] = [False, False]
     assert _apply(tmp_path, [STYLE_P2])["ok"], "plain text under Track Changes: Undo rejects the change"
+
+
+def test_undo_of_a_style_leaves_a_paragraph_whose_words_were_changed_since(tmp_path, monkeypatch):
+    """Typed over since (same length, then a different length): the user's
+    words stay, and Undo says it left that paragraph."""
+    for typed in ("SCHEDULE", "new timetable"):
+        d = FakeDoc(TEXT)
+        d.bold[P2[0]:P2[1]] = [True] * (P2[1] - P2[0])
+        monkeypatch.setattr(W, "_docs", lambda d=d: ([(d.Application, d)], [], True))
+        out = _apply(tmp_path, [STYLE_P2])
+        assert out["ok"] and d.style_of(P2[0]) == "Heading 2"
+        at = d.text.index("schedule")
+        d.Range(at, at + len("schedule")).Text = typed  # the user's own typing
+        back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+        assert back["restored"] == 0 and len(back["left"]) == 1 and "changed again since" in back["left"][0], (typed, back)
+        assert f"about the {typed}." in d.text and d.style_of(P2[0]) == "Heading 2", "the user's typing is kept"
+
+
+def test_undo_never_wipes_a_comment_added_to_the_changed_words_since(doc, tmp_path):
+    out = _apply(tmp_path, [{"op": "replace_range", "start": P3[0], "end": P3[1],
+                             "expect": "Please send the forms by Friday.", "text": "Forms by Friday."}])
+    assert out["ok"]
+    doc.comments = [(P2[0], P2[0] + 2), (P3[0], P3[0] + 5)]  # one elsewhere, one on the new words
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and len(back["left"]) == 1 and "a comment was added to that text since" in back["left"][0], back
+    assert doc.comments == [(P2[0], P2[0] + 2), (P3[0], P3[0] + 5)] and "Forms by Friday." in doc.text, "the comment is kept"
+    doc.comments = [(P2[0], P2[0] + 2)]  # only the one elsewhere: Undo goes ahead
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and back["left"] == [] and doc.text == TEXT and doc.comments == [(P2[0], P2[0] + 2)], back
+
+
+def test_undo_never_wipes_a_comment_added_to_an_added_paragraph_since(doc, tmp_path):
+    out = _apply(tmp_path, [{"op": "insert_after", "start": P2[0], "end": P2[1],
+                             "expect": "We are writing about the schedule.", "text": "A new line."}])
+    assert out["ok"]
+    at = doc.text.index("A new line.")
+    doc.comments = [(at, at + 5)]
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and "a comment was added to that text since" in back["left"][0], back
+    assert "A new line." in doc.text and doc.comments == [(at, at + 5)]
+
+
+def test_undo_of_a_style_never_wipes_a_comment_added_since(doc, tmp_path):
+    """The style goes back; the kept bold is NOT written over a comment the
+    user added since, and Undo says so instead of "put back in full"."""
+    doc.bold[P2[0]:P2[1]] = [True] * (P2[1] - P2[0])
+    out = _apply(tmp_path, [STYLE_P2])
+    assert out["ok"] and not any(doc.bold[P2[0]:P2[1]])
+    doc.comments = [(P2[0] + 3, P2[0] + 6)]
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and len(back["left"]) == 1, back
+    assert "a comment was added there since" in back["left"][0] and "its font" in back["left"][0], back
+    assert doc.comments == [(P2[0] + 3, P2[0] + 6)] and doc.style_of(P2[0]) == "Normal" and doc.text == TEXT
+
+
+def test_a_new_style_on_a_paragraph_holding_tracked_changes_is_refused(doc, tmp_path):
+    """Undo of a style under Track Changes rejects what is tracked in that
+    paragraph: someone's earlier tracked edit would go with it."""
+    doc.TrackRevisions = True
+    doc.revisions = [(P2[0] + 3, P2[0] + 6)]
+    with pytest.raises(W.Refusal) as err:
+        _apply(tmp_path, [STYLE_P2])
+    assert err.value.code == "tracked" and "tracked changes" in err.value.words
+    assert doc.style_of(P2[0]) == "Normal" and doc.text == TEXT
 
 
 def test_undo_writes_only_into_the_document_open_from_the_recorded_place(monkeypatch, tmp_path):
