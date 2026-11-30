@@ -165,6 +165,10 @@ export interface CodingCardView {
    *  for one stopped, failed or cut short (its line carries `error` or
    *  `interrupted`), or not saved at all. */
   state: "working" | "done" | "unfinished";
+  /** The turn the card's Stop and note go to while it works: the running
+   *  turn when it is the card's own or carries it on (a restart's pass),
+   *  else the card's turn. "" once it ended. */
+  liveTurn: string;
 }
 
 /** The turns that carry the card's turn on: the turn itself, and every turn
@@ -185,16 +189,22 @@ function carriedTurns(msgs: unknown[], turn: string): Set<string> {
 /** Read the card's state off a coding session's view. The turn's saved
  *  reply says how it ended (`interrupted` = stopped or cut short); a turn
  *  still running is "working". A turn carried on under a new turn id (a
- *  restart's pass) is read from the newest reply of that chain. Never
+ *  restart's pass) is read from the newest reply of that chain, and its
+ *  Stop and note go to that running turn (`liveTurn`). A LATER reply of the
+ *  session (`turn_id` outside the chain) is not the card's work: the card
+ *  says how its own ended and takes no Stop or note (39-b review). Never
  *  throws. */
 export function decodeCodingView(raw: unknown, turn: string | undefined): CodingCardView | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const running = r.running === true;
+  const runningTurn = str(r.turn_id);
   const msgs = Array.isArray(r.messages) ? (r.messages as unknown[]) : [];
-  let state: CodingCardView["state"] = running ? "working" : "unfinished";
-  if (!running) {
-    const chain = turn ? carriedTurns(msgs, turn) : null;
+  const chain = turn ? carriedTurns(msgs, turn) : null;
+  // Running with no turn named yet (it is starting) counts as the card's.
+  const ours = running && (!chain || !runningTurn || chain.has(runningTurn));
+  let state: CodingCardView["state"] = ours ? "working" : "unfinished";
+  if (!ours) {
     const reply = [...msgs].reverse().find((m) => {
       if (!m || typeof m !== "object") return false;
       const x = m as Record<string, unknown>;
@@ -207,11 +217,14 @@ export function decodeCodingView(raw: unknown, turn: string | undefined): Coding
     folderName: str(r.folder_name),
     running,
     state,
+    liveTurn: ours ? runningTurn || turn || "" : "",
   };
 }
 
 /** The `reportKey` a coding card's reply comes home under
- *  (`start_here.coding_report`'s key). */
+ *  (`start_here.coding_report`'s key). A Local only reply whose words stay
+ *  home is keyed `coding-home:<turn>` instead, so the card never says it is
+ *  below (39-b review). */
 export function codingReportKey(turn: string): string {
   return `coding:${turn}`;
 }

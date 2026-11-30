@@ -892,11 +892,20 @@ def register(app: FastAPI, d) -> None:
     @app.get("/sessions/{session_id}/notes")
     async def notes_of_session(session_id: str) -> dict[str, Any]:
         """The notes sent to a run (idea 39, 39-b), oldest first, each with
-        when the run read it (``read_at``, null while unread)."""
+        when the run read it (``read_at``, null while unread). ``left_unread``
+        counts the notes a run that ENDED never read (sent during its last
+        step); ``left_unread_words`` then says so for the card ("" when none)."""
         from ...agents import run_notes as _notes
 
-        notes = await asyncio.to_thread(_notes.notes_for, d.platform.engine, session_id)
-        return {"session_id": session_id, "notes": notes}
+        engine = d.platform.engine
+        notes = await asyncio.to_thread(_notes.notes_for, engine, session_id)
+        left = await asyncio.to_thread(_notes.left_unread, engine, session_id)
+        return {
+            "session_id": session_id,
+            "notes": notes,
+            "left_unread": left,
+            "left_unread_words": _notes.UNREAD_WORDS if left else "",
+        }
 
     @app.post("/sessions/{session_id}/rerun")
     async def rerun_session(session_id: str, wait: bool = True) -> dict[str, Any]:

@@ -165,7 +165,8 @@ def coding_report(
     not Local only (any more), so the report keeps its badge, reason and link
     but says ``chat_delivery.LOCAL_ONLY_RUN_WORDS`` instead of the reply's
     words and names no files (the rule of a Local only rule run or night
-    task reporting into such a chat). Pure; never raises."""
+    task reporting into such a chat), under the key ``coding-home:<turn>``
+    so the live card never says the reply is below. Pure; never raises."""
     from ..agents.chat_delivery import LOCAL_ONLY_RUN_WORDS
     from .durable_turns import reply_line
 
@@ -180,7 +181,9 @@ def coding_report(
         "outcome": said,
         "reason": reason,
         "words": LOCAL_ONLY_RUN_WORDS if words_home else words,
-        "key": f"coding:{turn_id}",
+        # A kept-home report is keyed apart (39-b review): the card looks for
+        # ``coding:<turn>`` to say the reply is "below", and here it is not.
+        "key": f"coding-home:{turn_id}" if words_home else f"coding:{turn_id}",
     }
     docs = line.get("documents")
     if not words_home and isinstance(docs, list) and docs:

@@ -83,7 +83,10 @@ def test_a_note_sent_mid_run_is_read_at_the_next_step_once_and_recorded(app):
         _Worker.gate.set()
         done = _terminal(c, sid)
         assert done["status"] == "completed", done
-        notes = c.get(f"/sessions/{sid}/notes").json()["notes"]
+        listed = c.get(f"/sessions/{sid}/notes").json()
+        notes = listed["notes"]
+    # Every note was read: the ended run leaves nothing unread to say.
+    assert listed["left_unread"] == 0 and listed["left_unread_words"] == ""
     first, second, third = _Worker.calls
     expected = ("user", f"{RN.READ_HEADER}\n\nLook in the reports folder first.\n\nAnd skip anything older than May.")
     assert expected not in first
@@ -134,3 +137,54 @@ def test_a_queued_run_takes_notes_and_a_full_one_refuses(app):
     assert RN.take_unread(engine, sid) == [], "a note is read exactly once"
     assert RN.read_message([]) == "" and RN.read_message(["  "]) == ""
     assert RN.take_unread(None, sid) == [] and RN.take_unread(engine, "") == []
+
+
+class _LastStep(MockLLMAdapter):
+    """Step 1 lists the folder; step 2 is the LAST (it answers), and waits on
+    ``gate`` first, so a note can arrive while the run writes its answer."""
+
+    gate = threading.Event()
+    last = threading.Event()
+    calls = 0
+
+    async def complete(self, *, system, messages, tools, **kw):
+        _LastStep.calls += 1
+        if _LastStep.calls == 1:
+            return LLMResponse(tool_calls=[ToolCall(id="l1", name="list_files", arguments={})],
+                               finish_reason="tool_use")
+        _LastStep.last.set()
+        await asyncio.to_thread(_LastStep.gate.wait, 30)
+        return LLMResponse(text="Listed the folder.", finish_reason="stop")
+
+
+def test_a_note_sent_during_the_last_step_is_said_to_be_unread_once_the_run_ends(tmp_path):
+    """39-b review: a note is read only at the top of a step, so one sent
+    while the run writes its final answer is never read. The run's notes say
+    so once it ends (``left_unread`` and its words), so the card does not
+    leave "Note sent" as the last word; while the run goes, nothing is said.
+
+    MUTATION (red): make ``left_unread`` return 0 -> the ended run claims
+    nothing was left; drop its ``_GOING`` check -> a going run's card is told
+    its note was not read."""
+    _LastStep.gate = threading.Event()
+    _LastStep.last = threading.Event()
+    _LastStep.calls = 0
+    a = create_app(str(tmp_path / "home"))
+    a.state.platform.providers.register("mock", lambda model=None: _LastStep())
+    try:
+        with TestClient(a) as c:
+            sid = c.post("/sessions", json={"task": "list the folder", "wait": False}).json()["id"]
+            assert _LastStep.last.wait(30), "the run never reached its last step"
+            sent = c.post(f"/sessions/{sid}/note", json={"text": "Also count the files."})
+            assert sent.status_code == 200, sent.text
+            going = c.get(f"/sessions/{sid}/notes").json()
+            assert going["left_unread"] == 0 and going["left_unread_words"] == ""
+            _LastStep.gate.set()
+            done = _terminal(c, sid)
+            assert done["status"] == "completed", done
+            ended = c.get(f"/sessions/{sid}/notes").json()
+    finally:
+        _LastStep.gate.set()
+    assert [n["read_at"] for n in ended["notes"]] == [None]
+    assert ended["left_unread"] == 1 and ended["left_unread_words"] == RN.UNREAD_WORDS
+    assert RN.left_unread(None, sid) == 0 and RN.left_unread(a.state.platform.engine, "nope") == 0

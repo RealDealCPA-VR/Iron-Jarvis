@@ -160,12 +160,39 @@ describe("the decoders", () => {
     expect(decodeCodingView({ running: false, messages: other }, "bt_1")?.state).toBe("unfinished");
   });
 
+  it("send Stop and the note to the pass that carries the turn on, never to a later reply", () => {
+    // 39-b review. MUTATION (red): make `liveTurn` the card's turn always;
+    // count any running turn as the card's.
+    const resumed = [
+      { role: "user", turnId: "bt_1", content: "build it" },
+      { role: "assistant", turnId: "bt_1", content: "half", interrupted: true },
+      { role: "user", turnId: "bt_2", resumedFrom: "bt_1", content: "" },
+    ];
+    const carried = decodeCodingView({ running: true, turn_id: "bt_2", messages: resumed }, "bt_1");
+    expect(carried?.state).toBe("working");
+    expect(carried?.liveTurn).toBe("bt_2");
+    // Starting (no turn named yet): the card's own turn.
+    expect(decodeCodingView({ running: true, turn_id: "", messages: [] }, "bt_1")?.liveTurn).toBe("bt_1");
+    // A later reply runs: the card's own reply ended, and it says how.
+    const later = [
+      { role: "user", turnId: "bt_1", content: "build it" },
+      { role: "assistant", turnId: "bt_1", content: "Built it." },
+      { role: "user", turnId: "bt_7", content: "now add tests" },
+    ];
+    const other = decodeCodingView({ running: true, turn_id: "bt_7", messages: later }, "bt_1");
+    expect(other?.state).toBe("done");
+    expect(other?.liveTurn).toBe("");
+  });
+
   it("say the reply is below only when its report came home in the chat", () => {
     // 39-b review. MUTATION (red): make `codingEndedWords` ignore `resultBelow`.
     const keys = reportKeysOf([{ role: "assistant", content: "x", reportKey: "coding:bt_1" }, { role: "user", content: "y" }]);
     expect(liveResultBelow({ kind: "coding", id: "s1", turn: "bt_1" }, keys)).toBe(true);
     expect(liveResultBelow({ kind: "coding", id: "s1", turn: "bt_2" }, keys)).toBe(false);
     expect(liveResultBelow({ kind: "objective", id: "run_1" }, keys)).toBe(false);
+    // A Local only reply whose words stayed home (`coding-home:<turn>`) is not below.
+    const home = reportKeysOf([{ role: "assistant", content: "x", reportKey: "coding-home:bt_1" }]);
+    expect(liveResultBelow({ kind: "coding", id: "s1", turn: "bt_1" }, home)).toBe(false);
     expect(codingEndedWords("done", true)).toBe(LIVE_RUN_WORDS.codingDone);
     expect(codingEndedWords("done", false)).toBe(LIVE_RUN_WORDS.codingDoneElsewhere);
     expect(codingEndedWords("unfinished", true)).toBe(LIVE_RUN_WORDS.codingUnfinished);
@@ -252,6 +279,29 @@ describe("LiveRunCard: an objective", () => {
     fireEvent.change(screen.getByTestId("live-run-note"), { target: { value: "late" } });
     fireEvent.click(screen.getByTestId("live-run-note-send"));
     await waitFor(() => expect(screen.getByTestId("live-run-note-said").textContent).toContain("This task has ended"));
+  });
+
+  it("says, once the run ended, that a note it never read was not read", async () => {
+    // 39-b review: a note sent during the last step is never read.
+    // MUTATION (red): drop the ended card's notes read.
+    const words = "Your note arrived after the last step, so it was not read. Start a new task with it from the chat.";
+    H.answers["/sessions/run_1/mission"] = missionView("completed");
+    H.answers["/sessions/run_1/notes"] = { notes: [{ id: "n1", text: "late", read_at: null }], left_unread: 1, left_unread_words: words };
+    render(<LiveRunCard run={{ kind: "objective", id: "run_1" }} />);
+    await waitFor(() => expect(screen.getByTestId("live-run-note-unread").textContent).toBe(words));
+  });
+
+  it("says nothing of notes while the run goes, or when every note was read", async () => {
+    H.answers["/sessions/run_1/mission"] = missionView("active");
+    H.answers["/sessions/run_1/notes"] = { notes: [], left_unread: 0, left_unread_words: "" };
+    render(<LiveRunCard run={{ kind: "objective", id: "run_1" }} />);
+    await waitFor(() => screen.getByTestId("live-run-note"));
+    expect(H.gets).not.toContain("/sessions/run_1/notes");
+    cleanup();
+    H.answers["/sessions/run_1/mission"] = missionView("completed");
+    render(<LiveRunCard run={{ kind: "objective", id: "run_1" }} />);
+    await waitFor(() => expect(H.gets).toContain("/sessions/run_1/notes"));
+    expect(screen.queryByTestId("live-run-note-unread")).toBeNull();
   });
 
   it("a finished run's headline is the ledger's verdict, never the model's words", async () => {

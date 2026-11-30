@@ -142,7 +142,9 @@ and what is sent is your own message, never Jarvis's reply.
 teammate is doing, the newest steps, a box to **Add a note** while it works
 (Jarvis, who leads the team, reads it at its next step; while a teammate is
 busy on a piece, the note waits until that piece comes back), **Stop**, and
-**Open the full page**.
+**Open the full page**. A note that arrives while Jarvis writes its final
+answer comes too late to be read; once the work ends, the card says so, so
+you can start a new task with it.
 It updates while you can see it; scrolled away, or with the window in the
 background, it waits. When the work ends, the card says how it ended from
 Iron Jarvis's own record (Done, Stopped, Failed, or "Finished, but part of it

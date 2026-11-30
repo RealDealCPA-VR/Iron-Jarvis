@@ -15,7 +15,11 @@ picks up again).
   (:data:`ENDED_WORDS`), never a silent success;
 * :func:`take_unread` returns the run's unread notes, oldest first, and marks
   them read in the same write (a note is read exactly once);
-* :func:`notes_for` lists a run's notes for its card (read or not yet).
+* :func:`notes_for` lists a run's notes for its card (read or not yet);
+* :func:`left_unread` counts the notes a run that ENDED never read (one sent
+  during its last step: notes are read only at the top of a step), so the
+  card says so in words (:data:`UNREAD_WORDS`) instead of leaving
+  "Note sent" as the last word (39-b review).
 
 Every function is BLOCKING (SQLite): a caller on the loop hops off it.
 """
@@ -46,6 +50,12 @@ EMPTY_WORDS = "Write a note first."
 LONG_WORDS = "That note is too long. Keep it to a few sentences."
 #: ... a run that already holds :data:`MAX_NOTES_PER_RUN`.
 FULL_WORDS = "This task already has as many notes as it can take."
+#: What an ended run's card says when a note it accepted was never read
+#: (it arrived during the last step; nothing reads a note after that).
+UNREAD_WORDS = (
+    "Your note arrived after the last step, so it was not read. "
+    "Start a new task with it from the chat."
+)
 #: What the run reads in front of the user's note (the note is the user's own
 #: words; the frame says only when they were sent).
 READ_HEADER = "A note from me, sent while you were working:"
@@ -174,6 +184,30 @@ def notes_for(engine: Any, session_id: str) -> list[dict[str, Any]]:
         return []
 
 
+def left_unread(engine: Any, session_id: str) -> int:
+    """How many notes the run ``session_id`` accepted and never read, once it
+    has ENDED (0 while it is still going: its next step reads them, and 0 for
+    an unknown run). BLOCKING; never raises (0 on a failed read)."""
+    sid = str(session_id or "").strip()
+    if not sid or engine is None:
+        return 0
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            row = db.get(Session, sid)
+            if row is None or _status_of(row) in _GOING:
+                return 0
+            ids = db.exec(
+                select(RunNote.id).where(RunNote.session_id == sid, RunNote.read_at.is_(None))  # type: ignore[union-attr]
+            )
+            return len(list(ids))
+    except Exception:  # noqa: BLE001
+        log.warning("could not count the unread notes of run %s", sid, exc_info=True)
+        return 0
+
+
 def _iso(when: Any) -> "str | None":
     return when.isoformat() if isinstance(when, datetime) else None
 
@@ -194,7 +228,9 @@ __all__ = [
     "NoteRefused",
     "READ_HEADER",
     "RunNote",
+    "UNREAD_WORDS",
     "add_note",
+    "left_unread",
     "notes_for",
     "read_message",
     "take_unread",

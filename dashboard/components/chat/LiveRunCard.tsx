@@ -16,8 +16,10 @@
  *   it is doing), then the newest few steps. Note: `POST /sessions/{id}/note`
  *   (read at the run's next step). Stop: `POST /sessions/{id}/cancel`.
  * * A coding session reads `GET /build/sessions/{id}`: working while its turn
- *   runs, then how its saved reply ended. Note: the turn's steer
- *   (`POST /chat/turns/{turn}/steer`). Stop: `POST /chat/turns/{turn}/stop`.
+ *   (or the pass that carries it on) runs, then how its saved reply ended.
+ *   Note: that turn's steer (`POST /chat/turns/{turn}/steer`). Stop:
+ *   `POST /chat/turns/{turn}/stop`. A later reply of the session is not the
+ *   card's work (lib/liveRun `decodeCodingView`).
  *
  * LIGHT ON THE PC (G7): it reads once when it mounts, then again every
  * LIVE_RUN_REFRESH_MS ONLY while the card is on screen, the window is in
@@ -209,6 +211,23 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
   }, [run.id]);
   const ended = !!view && MISSION_TERMINAL.has(view.session.status);
   useLiveRefresh(ref, () => void load(), !ended && !gone);
+  // 39-b review: a note is read only at the top of a step, so one sent
+  // during the last step never is. Once the run has ended, its notes are
+  // read ONCE and the daemon's words say so (never "Note sent" as the end).
+  const [unreadWords, setUnreadWords] = useState("");
+  useEffect(() => {
+    if (!ended) return;
+    let live = true;
+    get<{ left_unread_words?: unknown }>(`/sessions/${encodeURIComponent(run.id)}/notes`)
+      .then((r) => {
+        const w = r && typeof r.left_unread_words === "string" ? r.left_unread_words.trim() : "";
+        if (live) setUnreadWords(w);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [ended, run.id]);
   const members = view?.members.slice(0, LIVE_RUN_MEMBERS_SHOWN) ?? [];
   const steps = view?.activity.slice(-LIVE_RUN_STEPS_SHOWN) ?? [];
   const headline = gone ? W.gone : view ? missionHeadline(view) : W.working;
@@ -246,6 +265,11 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
       {error ? (
         <p role="status" className="mt-1.5 text-[12px] text-zinc-500">
           {error}
+        </p>
+      ) : null}
+      {unreadWords ? (
+        <p data-testid="live-run-note-unread" role="status" className="mt-1.5 text-[12px] text-tone-warn">
+          {unreadWords}
         </p>
       ) : null}
       {!readOnly && !ended && !gone ? (
@@ -301,7 +325,9 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
   }, [run.id, run.turn]);
   const ended = !!view && view.state !== "working";
   useLiveRefresh(ref, () => void load(), !ended && !gone);
-  const turn = run.turn ?? "";
+  // Stop and the note go to the turn that is running the card's work (a
+  // restart's pass carries it on under a new turn), else the card's turn.
+  const turn = view?.liveTurn || run.turn || "";
   const where = view ? view.folderName || view.title : "";
   return (
     <div ref={ref} data-testid="live-run-card" data-live-kind="coding" className={CARD}>

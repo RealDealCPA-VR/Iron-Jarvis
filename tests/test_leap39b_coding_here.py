@@ -181,6 +181,7 @@ async def test_a_local_only_reply_keeps_its_words_home_when_the_chat_is_no_longe
     reply's words or files. A chat still Local only gets the words.
 
     MUTATION (red): drop ``words_home`` in ``coding_report`` (the words leak);
+    key a kept-home report ``coding:<turn>`` (the card says "It is below");
     drop ``and not thread_local_only(...)`` in the hook (a Local only chat
     loses them); drop the question line's ``localOnly`` read in
     ``turn_ran_local_only`` (a session switched off mid-reply leaks them)."""
@@ -200,6 +201,8 @@ async def test_a_local_only_reply_keeps_its_words_home_when_the_chat_is_no_longe
     rep = await _end_with(app, chat, sid, "bt_a", "done", words)
     assert rep["reportFrom"]["outcome"] == "Done" and rep["reportFrom"]["href"] == f"/chat?view=code&session={sid}"
     assert REPLY not in rep["content"] and LOCAL_ONLY_RUN_WORDS in rep["content"], rep["content"]
+    # Keyed apart: the card's "It is below" looks for ``coding:<turn>`` only.
+    assert rep["reportKey"] == "coding-home:bt_a", rep["reportKey"]
 
     # A kept draft's words and files stay home too.
     chat2 = _chat(app)
@@ -210,6 +213,7 @@ async def test_a_local_only_reply_keeps_its_words_home_when_the_chat_is_no_longe
     chat3 = _chat(app, setup_json=json.dumps({"local_only": True}))
     rep = await _end_with(app, chat3, sid, "bt_c", "done", words)
     assert REPLY in rep["content"] and LOCAL_ONLY_RUN_WORDS not in rep["content"]
+    assert rep["reportKey"] == "coding:bt_c", rep["reportKey"]
 
     # The session was switched off mid-reply: its question line still says
     # the turn ran Local only (written before it started).
