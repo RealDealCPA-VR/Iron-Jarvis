@@ -451,4 +451,18 @@ async def test_an_issue_queued_by_number_through_the_route(world):
     assert status == 409 and "closed" in closed["detail"]
     status, missing = await asgi(app, "POST", "/build/night", {"folder": str(repo), "issue": 23})
     assert status == 404, missing
+    # An issue task runs on ONE model: "try on several" is refused when it is
+    # queued AND when its Tonight row is edited (the edit form sends try_on).
+    from iron_jarvis.daemon.routes.night import ISSUE_AND_TRY_ON
+
+    picks = [{"provider": "anthropic", "model": "a"}, {"provider": "openai", "model": "b"}]
+    status, both = await asgi(app, "POST", "/build/night", {"folder": str(repo), "issue": 21, "try_on": picks})
+    assert status == 400 and both["detail"] == ISSUE_AND_TRY_ON, both
+    status, edited = await asgi(app, "PATCH", f"/build/night/{task['id']}", {"try_on": picks})
+    assert status == 400 and edited["detail"] == ISSUE_AND_TRY_ON, edited
+    after = N.get_task(app.state.platform.engine, task["id"])
+    assert not after["try_on"] and after["words"] == task["words"]
+    # The form's own empty pick list still saves.
+    status, kept = await asgi(app, "PATCH", f"/build/night/{task['id']}", {"try_on": []})
+    assert status == 200 and not kept["try_on"], kept
     assert gh.writes() == []

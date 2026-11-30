@@ -117,11 +117,15 @@ function TaskForm({
   submitLabel,
   onSubmit,
   onCancel,
+  oneModel = false,
 }: {
   initial: NightDraft;
   folders: readonly string[];
   models: readonly ModelOption[];
   submitLabel: string;
+  /** 26-c: a task from a GitHub issue runs on one model (the daemon refuses
+   *  Try on for it), so the form does not offer it. */
+  oneModel?: boolean;
   onSubmit: (draft: NightDraft) => Promise<string | null>;
   onCancel: () => void;
 }) {
@@ -297,7 +301,7 @@ function TaskForm({
             </option>
           ))}
           <option value="team">Your model team</option>
-          <option value="try">Try it on several models</option>
+          {oneModel && how !== "try" ? null : <option value="try">Try it on several models</option>}
         </select>
       </label>
       {how.startsWith("model:") ? (
@@ -394,6 +398,7 @@ function TaskRow({
             tryOn: task.tryOn,
             account: task.account,
           }}
+          oneModel={Boolean(task.issue)}
           folders={folders}
           models={models}
           submitLabel="Save"

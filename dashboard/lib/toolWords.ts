@@ -199,7 +199,7 @@ const WORDS: Record<string, string> = {
   code_start: "ask on your phone before starting coding work in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat.
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
-  night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off",
+  night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
 };
 
 // The 15 built-in browser tools, by EXACT name (src/iron_jarvis/browser/

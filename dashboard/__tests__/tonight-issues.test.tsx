@@ -127,6 +127,18 @@ describe("Tonight's GitHub issues", () => {
     expect(from.textContent).toContain("From issue #12: Fix the login page");
     expect(from.querySelector("a")?.getAttribute("href")).toBe("https://github.com/acme/proj/issues/12");
     expect(screen.queryByTestId("tonight-from-issue-t2")).toBeNull();
+    // An issue task runs on one model: its edit form does not offer Try on
+    // (the daemon refuses it too); an ordinary task's form still does.
+    fireEvent.click(screen.getByTestId("tonight-edit-t1"));
+    const issueForm = await screen.findByTestId("tonight-how");
+    const values = (sel: HTMLElement) => Array.from((sel as HTMLSelectElement).options).map((o) => o.value);
+    expect(values(issueForm)).not.toContain("try");
+    expect(values(issueForm)).toContain("team");
+    cleanup();
+    api.list = listOf([task("t2")]);
+    render(<TonightList folders={["C:\\work\\shop"]} onOpenSession={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("tonight-edit-t2"));
+    expect(values(await screen.findByTestId("tonight-how"))).toContain("try");
   });
 
   it("each folder has one switch, off until pressed; pressing posts the folder", async () => {

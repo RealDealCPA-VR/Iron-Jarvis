@@ -712,8 +712,8 @@
     {
       "tool": "night_issues_set",
       "kind": "table",
-      "card": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off",
-      "desktop": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off"
+      "card": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+      "desktop": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside"
     },
     {
       "tool": "code_start",

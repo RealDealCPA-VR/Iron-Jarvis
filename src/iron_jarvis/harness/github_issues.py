@@ -615,6 +615,21 @@ def set_aside(engine: Any, issue_id: str) -> dict[str, Any]:
         return _offer_view(row)
 
 
+def offer_again(engine: Any, issue_id: str) -> dict[str, Any]:
+    """The Undo of a Not now said in chat: the issue waits for the user's
+    press again (only while it is still set aside)."""
+    with _LOCK, session_scope(engine) as db:
+        row = db.get(GithubIssueRecord, str(issue_id or ""))
+        if row is None or row.state != SET_ASIDE:
+            raise IssueRefused(NO_SUCH_OFFER, 404)
+        row.state = OFFERED
+        row.updated_at = now()
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return _offer_view(row)
+
+
 def outside_of(issue: dict[str, Any], repo: Repo) -> str:
     """What the task keeps of the issue for its model (already plain, masked
     and cut by :func:`_issue`)."""
@@ -751,6 +766,6 @@ def closes_line(ref: str, remote: "tuple[str, str, str] | None") -> str:
 __all__ = [
     "GithubIssueRecord", "GithubWatchRecord", "IssueRefused", "LABEL", "Repo", "SOURCE_ISSUE", "SWITCH_WORDS",
     "closes_line", "closes_ref", "due", "folder_repo", "labelled_by", "list_labelled", "model_note",
-    "offer", "offers", "queue", "read_done", "read_failed", "read_issue", "set_aside", "set_watch",
+    "offer", "offer_again", "offers", "queue", "read_done", "read_failed", "read_issue", "set_aside", "set_watch",
     "signed_in_login", "watches",
 ]

@@ -1621,6 +1621,10 @@ def register(app: FastAPI, d: Any) -> None:
                     changes[key] = value.strip() if isinstance(value, str) else value
             if "try_on" in fields:
                 changes["try_on"] = _picks(body.try_on)
+                if current.get("source") and changes["try_on"]:
+                    # 26-c: the edit form's Try on is refused as the add is
+                    # (the attempts path never sends the issue's fence).
+                    raise N.NightRefused(ISSUE_AND_TRY_ON)
             provider = changes.get("provider", current["provider"])
             model = changes.get("model", current["model"])
             team = changes.get("team", current["team"])

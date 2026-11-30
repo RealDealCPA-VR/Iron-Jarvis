@@ -712,11 +712,19 @@ def restore_night_room(platform: Any, folder: str, prior: Any, desc: dict[str, A
     return f"undo: put back the sealed room's answer for {folder} ({room_answer_words(prior)})"
 
 
+#: 26-c: the Undo record's name for ONE offered issue (set aside from chat),
+#: ``offer:<its id>``; any other name is a folder (its switch).
+OFFER_NAME = "offer:"
+
+
 def snap_night_issues(platform: Any, folder: str) -> "dict[str, Any] | None":
     """26-c: the folder's "Queue issues labelled jarvis" switch (None = never
-    switched)."""
+    switched) — or, for ``offer:<id>``, that offered issue's state."""
     from ..harness import github_issues as GI
 
+    if folder.startswith(OFFER_NAME):
+        rec = GI.get_issue_record(_engine(platform), folder[len(OFFER_NAME):])
+        return None if rec is None else {"offer": str(rec.get("state") or "")}
     view = GI.get_watch(_engine(platform), folder)
     return None if view is None else {"on": bool(view.get("on"))}
 
@@ -736,6 +744,8 @@ def restore_night_issues(platform: Any, folder: str, prior: Any, desc: dict[str,
     prior = prior if isinstance(prior, dict) else None
     after = desc.get("after") if isinstance(desc.get("after"), dict) else None
     current = snap_night_issues(platform, folder)
+    if folder.startswith(OFFER_NAME):
+        return _restore_offer(platform, folder[len(OFFER_NAME):], prior, after, current)
     was_on = bool(prior and prior.get("on"))
     if bool(current and current.get("on")) == was_on:
         return f"undo: GitHub issues for Tonight in {folder} were already back as they were"
@@ -745,6 +755,21 @@ def restore_night_issues(platform: Any, folder: str, prior: Any, desc: dict[str,
         )
     GI.set_watch(_engine(platform), folder, was_on)
     return f"undo: put back the GitHub issues switch for {folder} ({issues_switch_words(prior)})"
+
+
+def _restore_offer(platform: Any, issue_id: str, prior: Any, after: Any, current: Any) -> str:
+    """The Undo of an offer set aside from chat: it waits for the user's
+    Queue it again, only while it is still set aside. Blocking."""
+    from ..harness import github_issues as GI
+
+    rec = GI.get_issue_record(_engine(platform), issue_id) or {}
+    what = f"Issue #{rec.get('number') or '?'} in {rec.get('folder') or 'its folder'}"
+    if current == prior:
+        return f"undo: {what} was already waiting for your Queue it on the Tonight list"
+    if current != after:
+        raise R.RecordError(f"{what} was changed again after this change, so Undo leaves it.")
+    GI.offer_again(_engine(platform), issue_id)
+    return f"undo: {what} waits for your Queue it on the Tonight list again"
 
 
 SNAP = {
@@ -1087,7 +1112,8 @@ def _issue_lines(platform: Any) -> list[str]:
     for o in waiting:
         lines.append(f"- Issue #{o['number']} in {o.get('folder')}, labelled by "
                      f"{o.get('labelled_by')}: waits for the user's Queue it on the Tonight list (or chat can "
-                     f"queue issue {o['number']})")
+                     f"queue issue {o['number']} with night_task_add, or set it aside with night_issues_set's "
+                     "set_aside)")
     return lines
 
 
@@ -1905,13 +1931,35 @@ class NightIssuesSetTool(_FolderTool):
         "USER labelled becomes a night task by itself; one labelled by anyone else waits on the Tonight list for "
         "the user's Queue it. Nothing is ever written to GitHub. `on` true or false; `folder` a full location "
         "(leave it out for the folder of the project this chat is in — if there is none, ASK which folder, never "
-        "guess). To queue ONE issue now, use night_task_add with `issue`. Undo puts back what the folder had."
+        "guess). To queue ONE issue now, use night_task_add with `issue`. Undo puts back what the folder had. "
+        "`set_aside` (an issue's number, INSTEAD of `on`): the Tonight list's Not now for an issue labelled by "
+        "someone else that waits there — it is never offered again; Undo puts it back."
     )
     input_schema = {
         "type": "object",
-        "properties": {"folder": {"type": "string"}, "on": {"type": "boolean"}},
-        "required": ["on"],
+        "properties": {"folder": {"type": "string"}, "on": {"type": "boolean"}, "set_aside": {"type": "integer"}},
     }
+
+    def missing_details(self, args: dict[str, Any], ctx: Any = None) -> dict[str, dict[str, Any]]:
+        """An offer is found by its number: no folder question for it."""
+        if isinstance(args, dict) and args.get("set_aside") not in (None, "", 0):
+            return {}
+        return super().missing_details(args, ctx)
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        if args.get("set_aside") in (None, "", 0):
+            return await super().capture_undo(args, ctx)
+        await self._begin()
+        try:
+            found, problem = await asyncio.to_thread(
+                _waiting_offer, self.platform, ctx, args.get("folder"), _issue_number(args.get("set_aside")))
+            if problem:
+                return None
+            name = OFFER_NAME + str(found["id"])
+            prior = await asyncio.to_thread(snap_night_issues, self.platform, name)
+        except Exception:  # noqa: BLE001 — no snapshot, no undo row
+            return None
+        return _capture(self.RECORD, name, prior)
 
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """Turning it ON lets GitHub issues start night work unasked: the
@@ -1939,6 +1987,10 @@ class NightIssuesSetTool(_FolderTool):
         from ..harness import github_issues as GI
         from ..harness import night as N
 
+        if args.get("set_aside") not in (None, "", 0):
+            if isinstance(args.get("on"), bool):
+                return ToolResult(ok=False, error="Either turn the switch on or off, or set one issue aside, not both.")
+            return await self._set_aside(args, ctx)
         if not isinstance(args.get("on"), bool):
             return ToolResult(ok=False, error="Say whether to turn queuing GitHub issues on or off for the folder.")
         d = _d(self.platform)
@@ -1967,6 +2019,66 @@ class NightIssuesSetTool(_FolderTool):
                 GI.SWITCH_WORDS, f"GitHub issues for Tonight in {folder}",
                 issues_switch_words(before), issues_switch_words(after), f"night_issues.{folder}")},
         )
+
+    async def _set_aside(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """The Tonight list's Not now on ONE offer, through the same call
+        (``routes/night_issues.answer_offer``)."""
+        from ..daemon.routes.night_issues import answer_offer
+        from ..harness import github_issues as GI
+        from ..harness import night as N
+
+        number = _issue_number(args.get("set_aside"))
+        if not number:
+            return ToolResult(ok=False, error=GI.BAD_ISSUE)
+        d = _d(self.platform)
+        if d is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+        found, problem = await asyncio.to_thread(_waiting_offer, self.platform, ctx, args.get("folder"), number)
+        if problem:
+            return ToolResult(ok=False, error=problem)
+        try:
+            await answer_offer(d, str(found["id"]), False)
+        except (GI.IssueRefused, N.NightRefused) as exc:
+            return ToolResult(ok=False, error=_refusal_words(exc))
+        _note(after={"offer": GI.SET_ASIDE})
+        label = f"Issue #{number} in {found.get('folder')}"
+        return ToolResult(
+            ok=True,
+            output=(f"Set aside issue #{number} (labelled by {found.get('labelled_by')}) in {found.get('folder')}: "
+                    "it is not queued and is never offered again. Undo puts it back on the Tonight list."),
+            data={"record_change": self._card(
+                OFFER_TITLE, label, OFFER_WAITS, OFFER_SET_ASIDE, f"night_issues.{OFFER_NAME}{found['id']}")},
+        )
+
+
+#: 26-c: the card for an offer set aside from chat.
+OFFER_TITLE = "GitHub issue for Tonight"
+OFFER_WAITS = "waits for your Queue it"
+OFFER_SET_ASIDE = "set aside: never offered again"
+NO_OFFER = "Issue #{n} is not waiting for you on the Tonight list."
+OFFER_IN_FOLDERS = "Issue #{n} waits in more than one folder ({folders}). Say which folder."
+
+
+def _waiting_offer(platform: Any, ctx: Any, raw_folder: Any, number: int) -> "tuple[dict[str, Any], str]":
+    """``(the offer, "")`` for issue ``number`` waiting on the Tonight list
+    (in the folder named, else in whichever folder holds it), or ``({}, one
+    plain sentence)``. Blocking."""
+    from ..harness import github_issues as GI
+    from ..harness.sessions import folder_key
+
+    if not number:
+        return {}, GI.BAD_ISSUE
+    waiting = [o for o in GI.offers(_engine(platform)) if int(o.get("number") or 0) == number]
+    if str(raw_folder or "").strip():
+        folder, problem = resolve_folder(platform, ctx, raw_folder)
+        if problem:
+            return {}, problem
+        waiting = [o for o in waiting if folder_key(str(o.get("folder") or "")) == folder_key(folder)]
+    if not waiting:
+        return {}, NO_OFFER.format(n=number)
+    if len(waiting) > 1:
+        return {}, OFFER_IN_FOLDERS.format(n=number, folders="; ".join(str(o.get("folder")) for o in waiting))
+    return waiting[0], ""
 
 
 class CodingReplyCheckTool(Tool):
@@ -2917,7 +3029,10 @@ _ROOM_WORDS = re.compile(r"\bsealed\s{1,3}(?:room|box)\b", re.IGNORECASE)
 _ISSUE_SWITCH = re.compile(
     r"\bissues\b[^\n]{0,40}?\blabel(?:l?ed|s)?\b|\blabel(?:l?ed|s)?\b[^\n]{0,40}?\bissues\b"
     r"|\b(?:queu\w{0,4}|read\w{0,3}|watch\w{0,3}|pick\w{0,3}\s{1,3}up|check\w{0,3})\s{1,3}"
-    r"(?:(?:the|my|our|new|open|github|labell?ed)\s{1,3}){0,3}issues\b",
+    r"(?:(?:the|my|our|new|open|github|labell?ed)\s{1,3}){0,3}issues\b"
+    # An offer's Not now: "set issue 14 aside", "don't queue issue 14, set it aside".
+    r"|\b(?:set\s{1,3}aside|dismiss|don'?t\s{1,3}queue)\s{1,3}(?:github\s{1,3})?issue\s{0,3}#?\d{1,7}\b"
+    r"|\bissue\s{0,3}#?\d{1,7}\b[^\n]{0,40}?\b(?:set\s{1,3}(?:it\s{1,3})?aside|not\s{1,3}now)\b",
     re.IGNORECASE,
 )
 

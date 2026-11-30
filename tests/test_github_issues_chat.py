@@ -14,6 +14,7 @@ round trip goes through the REAL stream lane with a scripted model.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
@@ -45,6 +46,10 @@ REQUESTS = [
     "turn off reading GitHub issues for this folder",
     "start picking up issues labeled jarvis here",
     "don't watch the issues in my shop folder any more",
+    # An offer's Not now, from chat.
+    "don't queue issue 14, set it aside",
+    "set aside issue #14",
+    "issue 14: not now",
 ]
 QUESTIONS = [
     "which folders queue their labelled issues?",
@@ -208,3 +213,59 @@ async def test_queue_issue_12_from_chat_uses_iron_jarvis_s_own_words(tmp_path, g
     bad = await tool.execute({"folder": str(repo), "issue": "twelve"}, None)
     assert not bad.ok and "number" in bad.error
     assert gh.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_not_now_from_chat_sets_an_offer_aside_and_undo_puts_it_back(tmp_path, gh_repo):
+    """The Tonight list's Not now has a chat path: ``night_issues_set`` with
+    ``set_aside`` (asks first, the same ``answer_offer`` call, an Undo)."""
+    gh, repo = gh_repo
+    app = _app(tmp_path / "home", [("night_issues_set", {"set_aside": 14})])
+    p = app.state.platform
+    where = GI.folder_repo(str(repo))
+    GI.set_watch(p.engine, str(repo), True, where)
+    assert GI.offer(p.engine, str(repo), where, issue(14), "sam")
+    offer_id = where.key(14)
+    asked: list[dict] = []
+    frames = await _drive_stream(app, _body("don't queue issue 14, set it aside"), await _approve_seeing(app, asked))
+    assert [a["tool"] for a in asked] == ["night_issues_set"]
+    assert GI.get_issue_record(p.engine, offer_id)["state"] == GI.SET_ASIDE
+    assert GI.offers(p.engine) == [] and N.list_tasks(p.engine) == []
+    card = _card(frames, RB.OFFER_TITLE)
+    assert card["old"] == RB.OFFER_WAITS and card["new"] == RB.OFFER_SET_ASIDE
+    out = await _undo(app, card)
+    assert "again" in out["output"], out
+    assert GI.get_issue_record(p.engine, offer_id)["state"] == GI.OFFERED
+    assert [o["number"] for o in GI.offers(p.engine)] == [14]
+    # Its Undo run again over a state already back changes nothing.
+    again = await asyncio.to_thread(RB.restore_kind, p, "night_issues", RB.OFFER_NAME + offer_id,
+                                    {"offer": GI.OFFERED}, {"after": {"offer": GI.SET_ASIDE}})
+    assert "already waiting" in again
+    assert GI.get_issue_record(p.engine, offer_id)["state"] == GI.OFFERED
+    assert gh.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_set_aside_is_refused_in_words(tmp_path, gh_repo):
+    _gh, repo = gh_repo
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    tool = next(t for t in RB.build_record_tools(p) if t.name == "night_issues_set")
+    assert tool.missing_details({"set_aside": 14}, SimpleNamespace(project_id=None)) == {}
+    res = await tool.execute({"set_aside": 14}, None)
+    assert not res.ok and res.error == RB.NO_OFFER.format(n=14)
+    where = GI.folder_repo(str(repo))
+    GI.set_watch(p.engine, str(repo), True, where)
+    GI.offer(p.engine, str(repo), where, issue(14), "sam")
+    both = await tool.execute({"set_aside": 14, "on": False}, None)
+    assert not both.ok and "not both" in both.error
+    assert GI.get_watch(p.engine, str(repo))["on"] is True
+    bad = await tool.execute({"set_aside": "fourteen"}, None)
+    assert not bad.ok and bad.error == GI.BAD_ISSUE
+    other = make_repo(tmp_path / "other")
+    elsewhere = await tool.execute({"set_aside": 14, "folder": str(other)}, None)
+    assert not elsewhere.ok and elsewhere.error == RB.NO_OFFER.format(n=14)
+    assert GI.get_issue_record(p.engine, where.key(14))["state"] == GI.OFFERED
+    res = await tool.execute({"set_aside": "#14", "folder": str(repo)}, None)
+    assert res.ok, res.error
+    assert GI.get_issue_record(p.engine, where.key(14))["state"] == GI.SET_ASIDE
