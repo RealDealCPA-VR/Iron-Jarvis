@@ -991,9 +991,12 @@ def h_set_style(cx: Cx, op: dict) -> dict:
     cx.undo({"kind": "styles", "paragraphs": held, "track": cx.track})
     whole = cx.doc.Range(held[0]["start"], held[-1]["end"])
     whole.Style = style
+    # Under Track Changes Word records one new style over several paragraphs
+    # as ONE tracked change spanning them all: Undo checks and rejects the
+    # step's whole place at once, so its tracked changes are read over it.
     cx.after({"paragraphs": [{"start": h["start"], "end": h["end"], "text": norm_text(cx.doc.Range(h["start"], h["end"]).Text),
-                              "look": _look(cx.doc, cx.doc.Range(h["start"], h["start"]).Paragraphs(1)),
-                              **({"revisions": _revs(cx.doc, h["start"], h["end"])} if cx.track else {})} for h in held]})
+                              "look": _look(cx.doc, cx.doc.Range(h["start"], h["start"]).Paragraphs(1))} for h in held],
+              **({"revisions": _revs(cx.doc, held[0]["start"], held[-1]["end"])} if cx.track else {})})
     cx.changes.append({"where": where, "before": ", ".join(sorted({h["style"] for h in held}))[:200], "after": str(op["style"])[:200], "style": True})
     return {"op": "set_style", "summary": f"{where}: style {op['style']}"}
 
@@ -1156,6 +1159,8 @@ def _tracked_since(doc: Any, start: int, end: int, made: Any) -> "str | None":
     now = _revs(doc, start, end)
     if now is None:
         return "Word could not say which tracked changes are there now"
+    if not now and made:
+        return "the tracked change it made was accepted or rejected in Word since"
     if now != made:
         return "another tracked change was made there since"
     return None
@@ -1168,7 +1173,39 @@ def _reject_in(doc: Any, start: int, end: int) -> None:
         rev.Reject()
 
 
-def _unstyle(doc: Any, i: int, held: dict, now: dict, track: bool) -> "tuple[int, list[str]]":
+def _unstyle_tracked(doc: Any, i: int, pairs: list, after: dict) -> "tuple[int, list[str]]":
+    """Under Track Changes, put a step's new style back by rejecting it. Word
+    records one new style over several paragraphs as ONE tracked change, and
+    rejecting it puts every paragraph back at once: so the step is one place,
+    checked whole, rejected once, and then each paragraph is read against how
+    it was before the change. Never says "left as it is" over a paragraph that
+    is back, nor "put back" over one that is not."""
+    left = ("that paragraph's style was left as it is" if len(pairs) == 1
+            else f"the {len(pairs)} paragraphs it restyled were left as they are")
+    for _held, now in pairs:
+        start, end = int(now["start"]), int(now["end"])
+        if norm_text(doc.Range(start, end).Text) != now["text"]:
+            return 0, [f"step {i}: a paragraph was changed again since, so {left}"]
+        if "look" in now and _look(doc, doc.Range(start, start).Paragraphs(1)) != now["look"]:
+            return 0, [f"step {i}: a paragraph's look was changed again since, so {left}"]
+    start, end = int(pairs[0][1]["start"]), int(pairs[-1][1]["end"])
+    why = _tracked_since(doc, start, end, after.get("revisions"))
+    if why:
+        return 0, [f"step {i}: {why}, so {left}"]
+    _reject_in(doc, start, end)
+    notes = []
+    for held, now in pairs:
+        a = int(now["start"])
+        if norm_text(doc.Range(a, int(now["end"])).Text) != now["text"]:
+            notes.append(f"step {i}: a paragraph's style was put back, but its words read differently now; look at it in Word")
+            continue
+        off = _differs(held["look"], _look(doc, doc.Range(a, a).Paragraphs(1))) if held.get("look") else []
+        if off:
+            notes.append(f"step {i}: a paragraph's style was put back, but not all of its look ({', '.join(off)}); look at it in Word")
+    return 1, notes
+
+
+def _unstyle(doc: Any, i: int, held: dict, now: dict) -> "tuple[int, list[str]]":
     """Put one paragraph's style back, and its look with it; answers what is
     left as it is, in words. Never says "put back" over a look that differs."""
     start, end = int(now["start"]), int(now["end"])
@@ -1178,26 +1215,20 @@ def _unstyle(doc: Any, i: int, held: dict, now: dict, track: bool) -> "tuple[int
     if "look" in now and _look(doc, doc.Range(start, start).Paragraphs(1)) != now["look"]:
         return 0, [f"step {i}: a paragraph's look was changed again since, so its style was left as it is"]
     kept_out = None
-    if track:
-        why = _tracked_since(doc, start, end, now.get("revisions"))
-        if why:
-            return 0, [f"step {i}: {why}, so that paragraph's style was left as it is"]
-        _reject_in(doc, start, end)
-    else:
-        r.Style = held["style"]
-        pf = r.Paragraphs(1).Format
-        for key, v in (held.get("format") or {}).items():
-            try:
-                setattr(pf, key, v)
-            except Exception:  # noqa: BLE001
-                continue
-        if held.get("look") and held.get("xml") and _look(doc, doc.Range(start, start).Paragraphs(1)) != held["look"]:
-            a, b = held.get("body") or [start, end - 1]
-            # The kept words were plain when the change was made; whatever the
-            # user added since (a comment, a picture) the write would wipe out.
-            kept_out = _added_since(doc, int(a), int(b))
-            if kept_out is None:
-                doc.Range(int(a), int(b)).InsertXML(str(held["xml"]))
+    r.Style = held["style"]
+    pf = r.Paragraphs(1).Format
+    for key, v in (held.get("format") or {}).items():
+        try:
+            setattr(pf, key, v)
+        except Exception:  # noqa: BLE001
+            continue
+    if held.get("look") and held.get("xml") and _look(doc, doc.Range(start, start).Paragraphs(1)) != held["look"]:
+        a, b = held.get("body") or [start, end - 1]
+        # The kept words were plain when the change was made; whatever the
+        # user added since (a comment, a picture) the write would wipe out.
+        kept_out = _added_since(doc, int(a), int(b))
+        if kept_out is None:
+            doc.Range(int(a), int(b)).InsertXML(str(held["xml"]))
     if norm_text(doc.Range(start, end).Text) != now["text"]:
         return 1, [f"step {i}: a paragraph's style was put back, but its words read differently now; look at it in Word"]
     if held.get("look"):
@@ -1220,9 +1251,12 @@ def _undo_step(doc: Any, step: dict, forgiving: bool) -> "tuple[int, list[str]]"
             return 0, []
         return 0, [f"step {i} was stopped part-way, so what it did could not be checked and was left as it is"]
     if kind == "styles":
+        pairs = list(zip(inv.get("paragraphs") or [], after.get("paragraphs") or []))
+        if inv.get("track") and pairs:
+            return _unstyle_tracked(doc, i, pairs, after)
         back, left = 0, []
-        for held, now in zip(inv.get("paragraphs") or [], after.get("paragraphs") or []):
-            n, why = _unstyle(doc, i, held, now, bool(inv.get("track")))
+        for held, now in pairs:
+            n, why = _unstyle(doc, i, held, now)
             back += n
             left.extend(why)
         return (1 if back else 0), left

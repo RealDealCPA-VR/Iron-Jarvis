@@ -207,14 +207,16 @@ class FakeRange:
     @Style.setter
     def Style(self, style) -> None:  # noqa: N802
         """As Word does: the paragraphs take the style, a list loses its
-        numbering, and bold over most of a paragraph is taken away."""
+        numbering, and bold over most of a paragraph is taken away. With
+        Track Changes on, Word records it as ONE tracked change spanning every
+        paragraph, and rejecting it puts them all back."""
         name = style if isinstance(style, str) else style.NameLocal
-        for k in range(1, self.Paragraphs.Count + 1):
-            a, b = self.Paragraphs.items[k - 1]
+        spans = list(self.Paragraphs.items)
+        if self.doc.TrackRevisions and spans:
+            was = {self.doc.text[:a].count("\r"): self.doc.styles.get(self.doc.text[:a].count("\r"), "Normal") for a, _b in spans}
+            self.doc.revisions.append([spans[0][0], spans[-1][1], 10, lambda _e, w=was: self.doc.styles.update(w)])
+        for a, b in spans:
             index = self.doc.text[:a].count("\r")
-            if self.doc.TrackRevisions:  # as Word does: a tracked change of the paragraph's style
-                was = self.doc.styles.get(index, "Normal")
-                self.doc.revisions.append([a, b, 10, lambda _e, i=index, w=was: self.doc.styles.__setitem__(i, w)])
             self.doc.styles[index] = name
             self.doc.listed.discard(index)
             if sum(self.doc.bold[a:b - 1]) * 2 > (b - 1 - a):
@@ -617,6 +619,76 @@ def test_undo_of_a_tracked_style_never_rejects_a_tracked_edit_the_user_made_sinc
     assert back["restored"] == 0 and len(back["left"]) == 1, back
     assert "another tracked change was made there since" in back["left"][0] and "style was left as it is" in back["left"][0], back
     assert [at, at + len("writing"), 2, None] in doc.revisions and doc.style_of(P2[0]) == "Heading 2" and doc.text == TEXT
+
+
+STYLE_P2_P3 = {"op": "set_style", "start": P2[0], "end": P3[1], "style": "Heading 2",
+               "expect": "We are writing about the schedule.\rPlease send the forms by Friday."}
+
+
+def test_undo_of_one_tracked_style_over_two_paragraphs_puts_both_back_and_says_so(doc, tmp_path):
+    """Word records a new style over several paragraphs as ONE tracked change:
+    rejecting it puts them all back, and Undo says the whole change is back."""
+    doc.TrackRevisions = True
+    out = _apply(tmp_path, [STYLE_P2_P3])
+    assert out["ok"] and doc.style_of(P2[0]) == doc.style_of(P3[0]) == "Heading 2" and len(doc.revisions) == 1, doc.revisions
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and back["left"] == [], back
+    assert doc.style_of(P2[0]) == doc.style_of(P3[0]) == "Normal" and doc.revisions == [] and doc.text == TEXT
+
+
+def test_undo_of_a_tracked_style_never_says_back_when_a_paragraph_is_not(doc, tmp_path, monkeypatch):
+    doc.TrackRevisions = True
+    out = _apply(tmp_path, [STYLE_P2_P3])
+    assert out["ok"]
+    monkeypatch.setattr(FakeRev, "Reject", lambda self: setattr(self.doc, "revisions", []))  # a reject that put nothing back
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and len(back["left"]) == 2, back
+    assert all("not all of its look (its style)" in why for why in back["left"]), back
+
+
+def test_undo_of_one_tracked_style_over_two_paragraphs_keeps_a_tracked_edit_in_either(tmp_path, monkeypatch):
+    """The user's tracked edit in ONE of the paragraphs: rejecting the style
+    would put both back, so both are left, and Undo says that of both."""
+    for where in (P2[0], P3[0]):
+        d = FakeDoc(TEXT)
+        d.TrackRevisions = True
+        monkeypatch.setattr(W, "_docs", lambda d=d: ([(d.Application, d)], [], True))
+        out = _apply(tmp_path, [STYLE_P2_P3])
+        assert out["ok"]
+        d.revisions.append([where, where + 2, 2, None])  # the user's own tracked deletion
+        back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+        assert back["restored"] == 0 and len(back["left"]) == 1, (where, back)
+        assert "another tracked change was made there since" in back["left"][0], back
+        assert "the 2 paragraphs it restyled were left as they are" in back["left"][0], back
+        assert d.style_of(P2[0]) == d.style_of(P3[0]) == "Heading 2" and [where, where + 2, 2, None] in d.revisions
+
+
+def test_undo_of_a_tracked_change_accepted_since_says_it_was_accepted(doc, tmp_path):
+    doc.TrackRevisions = True
+    out = _apply(tmp_path, [STYLE_P2])
+    assert out["ok"]
+    doc.revisions = []  # accepted in Word
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and len(back["left"]) == 1, back
+    assert "the tracked change it made was accepted or rejected in Word since" in back["left"][0], back
+    assert "another tracked change" not in back["left"][0] and doc.style_of(P2[0]) == "Heading 2"
+
+
+def test_undo_of_tracked_words_never_says_back_in_full_when_the_words_differ(doc, tmp_path, monkeypatch):
+    doc.TrackRevisions = True
+    out = _apply(tmp_path, [REPLACE_P3])
+    assert out["ok"]
+    reject = FakeRev.Reject
+
+    def odd(self):  # Word leaves other words behind when the change is rejected
+        reject(self)
+        if self.entry[2] == 1:
+            self.doc.text = self.doc.text.replace("Please send", "PLEASE send")
+
+    monkeypatch.setattr(FakeRev, "Reject", odd)
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and len(back["left"]) == 1, back
+    assert "put back, but its words read differently now" in back["left"][0], back
 
 
 def test_undo_of_tracked_words_never_rejects_a_tracked_edit_the_user_made_there_since(doc, tmp_path):

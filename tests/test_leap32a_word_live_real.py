@@ -335,3 +335,24 @@ def test_now_says_names_only(doc):
     word = out["word"]
     assert out["ok"] and word["open"] and word["document"] == "Live Letter.docx", out
     assert set(word) <= {"ok", "open", "document", "path", "others", "protected_view", "unsaved", "words", "running"}
+
+
+def test_one_tracked_style_over_two_paragraphs_is_undone_whole_and_said_so(doc, tmp_path):
+    """Word records a new style over two paragraphs as ONE tracked change:
+    Undo rejects it once, both paragraphs are back, and it says so."""
+    d, path = doc
+    d.TrackRevisions = True
+    t3, s3, a3, _b3 = _para(d, 3)
+    t4, s4, _a4, b4 = _para(d, 4)
+    out = _apply(path, [{"op": "set_style", "start": a3, "end": b4, "expect": f"{t3}\r{t4}", "style": "Heading 2"}], tmp_path)
+    assert out["ok"] and _para(d, 3)[1] == _para(d, 4)[1] == "Heading 2", out
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 1 and back["left"] == [], back
+    assert _para(d, 3)[1] == s3 and _para(d, 4)[1] == s4 and d.Revisions.Count == 0
+    out = _apply(path, [{"op": "set_style", "start": a3, "end": b4, "expect": f"{t3}\r{t4}", "style": "Heading 2"}], tmp_path)
+    assert out["ok"], out
+    d.Revisions.AcceptAll()  # the user accepted it in Word
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 0 and len(back["left"]) == 1, back
+    assert "accepted or rejected in Word since" in back["left"][0], back
+    assert _para(d, 3)[1] == _para(d, 4)[1] == "Heading 2"
