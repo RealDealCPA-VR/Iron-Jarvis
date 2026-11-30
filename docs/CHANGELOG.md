@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.631.0
+
+**A new skill that fell short is fixed and tried again.** When the night review tries a new skill on a copy of your files and it falls short, the night review now **fixes the one step where the try went differently from your own work**, then tries the skill three more times.
+
 ## v1.630.0
 
 **A model server that only reuses a repeated request.** Some model servers of your own keep just the last request they were sent, and can only reuse it when the next request repeats it whole and adds to the end.
@@ -77,7 +81,3 @@
 ## v1.611.0
 
 **Night tasks in a sealed room.** On a PC with Docker or Podman, a night task can now run its commands in a **sealed room**: a small machine that holds only that task's own copy of the folder.
-
-## v1.610.0
-
-**A page that never began to open gets one more try.** When a coding session opens a page in its own browser and that browser never even asks for the page, Iron Jarvis now closes it, starts a fresh one and opens the page once more.
