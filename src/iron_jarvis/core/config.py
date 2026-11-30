@@ -561,6 +561,10 @@ def default_permissions() -> dict[str, str]:
         # consent to download its image and run its install step with the
         # internet on, so it asks (with an Undo).
         "night_room_set": "ask",
+        # 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch —
+        # turning it on lets labelled issues queue night work, so it asks
+        # (with an Undo).
+        "night_issues_set": "ask",
         # Next leaps 12-a: coding work started from the phone — the tool only
         # asks the sender on ONE card (Start, Not now); their Start queues it.
         "code_start": "allow",

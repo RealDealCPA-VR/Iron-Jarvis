@@ -2496,6 +2496,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         "stop isolating this folder's night tasks",
         'let night tasks here run without protection',
     ),
+    'night_issues_set': (
+        'queue issues I label jarvis for tonight',
+        'stop picking up GitHub issues for this repo',
+        'turn off the jarvis label queue here',
+        'let my labelled issues become night tasks',
+        'watch this project for issues tagged for you',
+        "don't read GitHub issues for this folder anymore",
+        'work on issues I tag overnight',
+        'start queuing labeled issues in my shop folder',
+    ),
     'night_sealed': (
         'keep overnight tasks walled off',
         'run night jobs in a locked box',

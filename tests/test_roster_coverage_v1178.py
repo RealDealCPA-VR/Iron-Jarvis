@@ -309,6 +309,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # answer); chat arms it (records_build.build_tools_for); pinned by
     # tests/test_sealed_room_chat.py.
     "night_room_set",
+    # 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch (a card +
+    # Undo where the user is present); chat arms it (records_build.build_tools_for);
+    # pinned by tests/test_github_issues_chat.py.
+    "night_issues_set",
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections):
     # a model server, its default model, an Iron-Proxy account and a memory
     # base from chat — a card + Undo where the user is present; pinned by

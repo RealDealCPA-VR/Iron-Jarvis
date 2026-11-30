@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.623.0
+
+**Label an issue on GitHub, find it in Tonight.** You can now hand a GitHub issue to the night shift by labelling it.
+
 ## v1.622.0
 
 **Review comments answered one commit each, then one press to push and reply.** When people comment on a pull request a coding session (Chat › Code) opened, **Answer these** now leaves your branch tidy: each comment you ticked is answered on its own, and each answer is a small commit of its own.
@@ -77,7 +81,3 @@
 ## v1.604.0
 
 **A worker can ask the team lead a question.** When a coding session has a team, the team lead hands each piece of the work to a worker.
-
-## v1.603.0
-
-**Every piece of coding work on one board.** The board you already had (**Agent runs › Board**) is now called **Board**, and it has two views: **Coding** and **Agent runs**.

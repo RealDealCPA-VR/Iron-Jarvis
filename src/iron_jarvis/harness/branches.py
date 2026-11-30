@@ -1003,11 +1003,13 @@ def _porcelain(cwd: Path, *, untracked: bool = True) -> list[str]:
     return out
 
 
-def status(facts: dict[str, str]) -> dict[str, Any]:
+def status(facts: dict[str, str], *, closes: str = "") -> dict[str, Any]:
     """The branch as the screen shows it: commits ahead of the base, files not
     committed yet, the remote and whether it has the branch, where the base
     is checked out, the commits (newest first, at most 20), a pull request's
-    prefill, the compare link and the GitHub CLI's state. BLOCKING; raises
+    prefill, the compare link and the GitHub CLI's state. ``closes`` (26-c):
+    the ``<owner>/<repo>#<n>`` of the GitHub issue the session's night task
+    came from — the prefill then says "Closes #n". BLOCKING; raises
     :class:`GitRefused` only for a gone worktree."""
     out: dict[str, Any] = {**(view(facts) or {})}
     wt = Path(facts.get("worktree", ""))
@@ -1054,7 +1056,7 @@ def status(facts: dict[str, str]) -> dict[str, Any]:
                 commits.append({"sha": bits[0].strip(), "subject": bits[1].strip()[:300],
                                 "body": (bits[2] if len(bits) > 2 else "").strip()[:2000]})
     out["commits"] = [{"sha": c["sha"], "subject": c["subject"]} for c in commits]
-    out["pr_draft"] = pr_draft(commits, facts)
+    out["pr_draft"] = pr_draft(commits, facts, closes=closes, remote=github_repo(url))
     out["compare_url"] = compare_url(facts, url)
     host = (github_repo(url) or ("github.com", "", ""))[0]
     out["gh"] = gh_state(host) if github_repo(url) else {"installed": bool(gh_path()), "signed_in": None,
@@ -1067,19 +1069,32 @@ def _host_of(url: str) -> str:
     return m.group(1).lower() if m else ""
 
 
-def pr_draft(commits: list[dict[str, str]], facts: dict[str, str]) -> dict[str, str]:
+def pr_draft(commits: list[dict[str, str]], facts: dict[str, str], *, closes: str = "",
+             remote: "tuple[str, str, str] | None" = None) -> dict[str, str]:
     """A pull request's title and body, prefilled from the branch's commits
     (oldest first): one commit = its subject and body; several = the first
-    subject and a list of every subject. The user edits both."""
+    subject and a list of every subject. The user edits both. ``closes``
+    (26-c, D-26.4): the issue a night task came from — the body ends with
+    "Closes #12" ("Closes owner/repo#12" when ``remote`` is another
+    repository), the only note Iron Jarvis leaves on the issue."""
     if not commits:
-        return {"title": facts.get("branch", ""), "body": ""}
-    ordered = list(reversed(commits))
-    if len(ordered) == 1:
-        return {"title": ordered[0]["subject"][:MAX_TITLE_CHARS], "body": ordered[0].get("body", "")}
-    return {
-        "title": ordered[0]["subject"][:MAX_TITLE_CHARS],
-        "body": "\n".join(f"- {c['subject']}" for c in ordered),
-    }
+        draft = {"title": facts.get("branch", ""), "body": ""}
+    else:
+        ordered = list(reversed(commits))
+        if len(ordered) == 1:
+            draft = {"title": ordered[0]["subject"][:MAX_TITLE_CHARS], "body": ordered[0].get("body", "")}
+        else:
+            draft = {
+                "title": ordered[0]["subject"][:MAX_TITLE_CHARS],
+                "body": "\n".join(f"- {c['subject']}" for c in ordered),
+            }
+    if closes:
+        from .github_issues import closes_line
+
+        line = closes_line(closes, remote)
+        if line and line not in draft["body"]:
+            draft["body"] = f"{draft['body'].rstrip()}\n\n{line}" if draft["body"].strip() else line
+    return draft
 
 
 # --------------------------------------------------------------------------- #

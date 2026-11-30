@@ -254,8 +254,16 @@ def register(app: FastAPI, d: Any) -> None:
     async def git_status(thread_id: str) -> Any:
         """The session's branch as the Branch view shows it."""
         _row, facts = await asyncio.to_thread(_row_facts, thread_id)
+        # 26-c (D-26.4): a night task made from a GitHub issue opens its pull
+        # request with "Closes #12" filled in (the Branch view and the morning
+        # row's Open a pull request both read this prefill).
+        from ...harness.github_issues import closes_ref
+
+        closes = await asyncio.to_thread(closes_ref, engine_of(), thread_id)
         try:
-            return await asyncio.to_thread(_locked, thread_id, lambda: B.status(facts))
+            return await asyncio.to_thread(
+                _locked, thread_id, lambda: B.status(facts, closes=closes) if closes else B.status(facts),
+            )
         except B.GitRefused as exc:
             return _refused(exc)
 

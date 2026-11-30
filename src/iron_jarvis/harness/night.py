@@ -216,6 +216,18 @@ class NightTaskRecord(SQLModel, table=True):
     #: thread_id, reply_to, name}`` of the phone chat that pressed Start.
     #: Never shown on a page. Additive.
     report_json: str = ""
+    #: 26-c (R3.11): where the task came from — "" (the user's own words) or
+    #: ``github_issue`` (a GitHub issue labelled for Iron Jarvis,
+    #: ``harness/github_issues``); ``source_ref`` is ``<owner>/<repo>#<n>``
+    #: (ONE not-ended task per issue), ``source_url`` the issue's page, and
+    #: ``outside_json`` the issue's title and words (plain, masked, cut):
+    #: OUTSIDE text, read by the model only inside the fence
+    #: (``github_issues.model_note``), never shown as the task's words.
+    #: Additive; NULL on an older table reads as "".
+    source: str = ""
+    source_ref: str = ""
+    source_url: str = ""
+    outside_json: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     started_at: datetime | None = None
@@ -297,11 +309,32 @@ def view(row: Any) -> dict[str, Any]:
         "start_now": bool(getattr(row, "start_now", False) or False),
         "asked_from": str(getattr(row, "asked_from", "") or ""),
         "from_phone": str(getattr(row, "asked_from", "") or "").startswith("comm:"),
+        # 26-c: a task made from a GitHub issue says so ("From issue #12");
+        # its words for the model stay off every page but the title.
+        **_source_view(row),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
         "started_at": _iso(row.started_at),
         "ended_at": _iso(row.ended_at),
     }
+
+
+def _source_view(row: Any) -> dict[str, Any]:
+    source = str(getattr(row, "source", "") or "")
+    ref = str(getattr(row, "source_ref", "") or "")
+    number = 0
+    if source and "#" in ref:
+        try:
+            number = int(ref.rsplit("#", 1)[1])
+        except ValueError:
+            number = 0
+    title = ""
+    if source:
+        from .github_issues import title_of
+
+        title = title_of(getattr(row, "outside_json", ""))
+    return {"source": source, "source_ref": ref, "source_url": str(getattr(row, "source_url", "") or ""),
+            "source_title": title, "issue": number}
 
 
 class NightRefused(ValueError):
@@ -318,6 +351,8 @@ ENDED_EDIT = "This task has ended. Add it again to run it another night."
 NO_WORDS = "Write what the task should do first."
 TOO_LONG = f"A night task's words are at most {MAX_WORDS:,} characters."
 FULL = f"The night list holds at most {MAX_TASKS} tasks. Remove some first."
+#: 26-c: one not-ended task per issue.
+SOURCE_ON_LIST = "That issue is already on tonight's list."
 
 
 def _queued_rows(db: Any) -> list[NightTaskRecord]:
@@ -330,10 +365,14 @@ def _queued_rows(db: Any) -> list[NightTaskRecord]:
 def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model: str = "",
              team: bool = False, try_on: "list[dict[str, str]] | None" = None,
              account: str = "", start_now: bool = False, asked_from: str = "",
-             report_json: str = "") -> dict[str, Any]:
+             report_json: str = "", source: str = "", source_ref: str = "", source_url: str = "",
+             outside_json: str = "") -> dict[str, Any]:
     """Queue one task LAST. The caller checked the folder and the models
     (the route). ``start_now`` / ``asked_from`` / ``report_json``: next leaps
-    12-a, a task the phone's Start made (``harness/phone_code``). BLOCKING."""
+    12-a, a task the phone's Start made (``harness/phone_code``).
+    ``source`` / ``source_ref`` / ``source_url`` / ``outside_json``: 26-c, a
+    task made from a GitHub issue (``harness/github_issues.queue``); a second
+    one for an issue that is still queued or running is refused. BLOCKING."""
     text = str(words or "").strip()
     if not text:
         raise NightRefused(NO_WORDS)
@@ -346,6 +385,13 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
             total = len(db.exec(select(NightTaskRecord.id)).all())
             if total >= MAX_TASKS:
                 raise NightRefused(FULL, 409)
+        if source and source_ref:
+            twin = db.exec(
+                select(NightTaskRecord.id).where(NightTaskRecord.source_ref == str(source_ref))
+                .where(NightTaskRecord.state.in_((QUEUED, RUNNING)))  # type: ignore[attr-defined]
+            ).first()
+            if twin is not None:
+                raise NightRefused(SOURCE_ON_LIST, 409)
         queued = _queued_rows(db)
         position = (max((r.position for r in queued), default=0) + 1) if queued else 1
         row = NightTaskRecord(
@@ -353,6 +399,8 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
             team=bool(team), try_on_json=json.dumps(list(try_on or [])) if try_on else "",
             position=position, account=str(account or ""),
             start_now=bool(start_now), asked_from=str(asked_from or ""), report_json=str(report_json or ""),
+            source=str(source or ""), source_ref=str(source_ref or "") if source else "",
+            source_url=str(source_url or "") if source else "", outside_json=str(outside_json or "") if source else "",
         )
         db.add(row)
         db.commit()

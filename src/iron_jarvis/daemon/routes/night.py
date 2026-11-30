@@ -39,14 +39,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import secrets
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from ...harness import github_issues as GI
 from ...harness import night as N
 from ...harness import sessions as S
 
@@ -1142,6 +1145,17 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
                 if lg is None:
                     raise CreateRefused("The models to try it on could not be found in your model menu.")
             else:
+                # 26-c (R3.11): a task made from a GitHub issue — the issue's
+                # title and words reach the model ONLY inside the one fence
+                # (``github_issues.model_note``); a flagged body starts the
+                # turn at LOW trust, which ends the task "needs you".
+                issue_note, issue_flagged = "", False
+                if task.get("source") == GI.SOURCE_ISSUE:
+                    raw = await asyncio.to_thread(GI.outside_json_of, engine, tid)
+                    issue_note, issue_flagged = await asyncio.to_thread(
+                        functools.partial(GI.model_note, raw, event_bus=getattr(platform, "event_bus", None),
+                                          session_id=S.session_id_for(row.id)),
+                    )
                 # Next leaps 12-a: a task the phone started is that door's
                 # own first turn (``N.BY_PHONE``: listed for Emergency stop,
                 # the night posture and wait, like the night's own).
@@ -1151,7 +1165,9 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
                     model_note="\n\n".join(n for n in (
                         TEAM_NOTE if task.get("team") else "",
                         SEALED_MODEL_NOTE if sealed else "",  # 29-a: where its commands run
+                        issue_note,
                     ) if n),
+                    low_trust=GI.FLAGGED_TRUST if issue_flagged else "",
                 )
             await asyncio.to_thread(N.set_session, engine, tid, turn_id=turn_id)
             # ... and once more right after: a Cancel (or Emergency stop) that
@@ -1320,6 +1336,10 @@ class NightTaskBody(BaseModel):
     #: v1.424.0 (D6): the Iron-Proxy account its session runs on ("" = its
     #: vendor's Default).
     account: str = Field(default="", max_length=120)
+    #: 26-c (R3.11): a GitHub issue of the folder's own repository to work on
+    #: (its number; 0 = none). Its words are then Iron Jarvis's own ("Work on
+    #: GitHub issue #12."), followed by ``words`` when the user gave some.
+    issue: int = Field(default=0, ge=0, le=9_999_999)
 
 
 class NightTaskPatch(BaseModel):
@@ -1426,15 +1446,49 @@ async def add_night_task(d: Any, body: NightTaskBody) -> dict[str, Any]:
     Raises :class:`~iron_jarvis.harness.night.NightRefused` in words."""
     folder = await _check_folder(body.folder)
     picks = _picks(body.try_on)
+    if body.issue and picks:
+        raise N.NightRefused(ISSUE_AND_TRY_ON)
     await _check_models(d, body.provider.strip(), body.model.strip(), body.team, picks)
     account = await _check_account(d, body.account, body.provider.strip(), body.model.strip(), picks)
-    task = await asyncio.to_thread(
-        N.add_task, d.platform.engine, folder=folder, words=body.words,
-        provider=body.provider.strip(), model=body.model.strip(), team=body.team, try_on=picks,
-        account=account,
-    )
+    if body.issue:
+        # 26-c: the issue is read NOW through the user's own gh (it must be
+        # an open issue of the folder's own repository); its words are kept
+        # for the fence, never as the task's words.
+        task = await asyncio.to_thread(functools.partial(
+            queue_issue, d.platform.engine, folder, int(body.issue), body.words,
+            provider=body.provider.strip(), model=body.model.strip(), team=body.team, account=account,
+        ))
+    else:
+        task = await asyncio.to_thread(
+            N.add_task, d.platform.engine, folder=folder, words=body.words,
+            provider=body.provider.strip(), model=body.model.strip(), team=body.team, try_on=picks,
+            account=account,
+        )
     wake_night_loop()
     return task
+
+
+ISSUE_AND_TRY_ON = "A task from a GitHub issue runs on one model. Pick one model, or none, not several."
+ISSUE_FOLDER = "A task from a GitHub issue stays in the folder of that issue's repository."
+
+
+def queue_issue(engine: Any, folder: str, number: int, extra: str = "", *, who: str = "",
+                **fields: Any) -> dict[str, Any]:
+    """Queue issue ``number`` of the folder's GitHub repository as ONE night
+    task (chat's ``night_task_add`` with ``issue``, ``POST /build/night``
+    with ``issue``, and an offer's Queue it). The issue is read with the
+    user's own ``gh``; a closed issue is refused. BLOCKING; refusals are
+    :class:`~iron_jarvis.harness.night.NightRefused` in words."""
+    repo = GI.folder_repo(folder)
+    if repo is None:
+        raise N.NightRefused(GI.NO_GITHUB_REMOTE, 409)
+    try:
+        issue = GI.read_issue(repo, number, Path(folder))
+    except GI.IssueRefused as exc:
+        raise N.NightRefused(str(exc), exc.status) from None
+    if issue.get("state") != "OPEN":
+        raise N.NightRefused(GI.ISSUE_CLOSED.format(n=int(number)), 409)
+    return GI.queue(engine, folder, repo, issue, who, extra=extra, **fields)
 
 
 ALREADY_ENDED = "This task has already ended."
@@ -1486,9 +1540,17 @@ def list_view(d: Any) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 — the list stands without it
         log.warning("the sealed room's part of the night list could not be read", exc_info=True)
         room = {"on": True, "ready": None, "engine": "", "reason": "", "asks": []}
+    try:
+        from .night_issues import list_part as issues_part
+
+        issues = issues_part(d)  # 26-c: each folder's switch, and the offers
+    except Exception:  # noqa: BLE001 — the list stands without it
+        log.warning("the GitHub issues part of the night list could not be read", exc_info=True)
+        issues = {"label": "jarvis", "folders": [], "offers": []}
     return {
         "tasks": tasks,
         "room": room,
+        "issues": issues,
         "window": N.window_view(config),
         "limits": {
             "at_once": N.max_at_once(config),
@@ -1508,6 +1570,10 @@ def register(app: FastAPI, d: Any) -> None:
     from . import night_room
 
     night_room.register(app, d)
+    # 26-c: a folder's "Queue issues labelled jarvis" switch and the offers.
+    from . import night_issues
+
+    night_issues.register(app, d)
 
     def _refused(exc: N.NightRefused) -> HTTPException:
         return HTTPException(status_code=exc.status, detail=str(exc))
@@ -1547,6 +1613,8 @@ def register(app: FastAPI, d: Any) -> None:
         try:
             if "folder" in fields and body.folder is not None:
                 changes["folder"] = await _check_folder(body.folder)
+                if current.get("source") and S.folder_key(changes["folder"]) != S.folder_key(current["folder"]):
+                    raise N.NightRefused(ISSUE_FOLDER)  # 26-c: the issue's own repository
             for key in ("words", "provider", "model", "team"):
                 if key in fields and getattr(body, key) is not None:
                     value = getattr(body, key)

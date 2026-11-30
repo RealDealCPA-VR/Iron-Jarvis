@@ -129,6 +129,44 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Label an issue on GitHub, find it in Tonight (v1.623.0)
+
+You can now hand a GitHub issue to the night shift by labelling it. Put the
+label **jarvis** on an issue, and it joins tonight's list in Chat › Code ›
+Tonight by itself. In the morning its branch is ready, and the pull request
+you open already says *Closes #12*.
+
+- **Turn it on once per folder.** On the Tonight list, open **GitHub issues**
+  and turn on **Queue issues labelled jarvis** for the folder. It starts off.
+  The folder must be a repository whose remote is on GitHub, and the GitHub
+  CLI (`gh`) must be installed and signed in on this PC: Iron Jarvis reads
+  with your own sign-in and keeps no GitHub password or token of its own.
+- **Only your own label queues work.** When you put the label on, the issue
+  becomes a night task, shown as **From issue #12** with its title. When
+  someone else labelled it, it waits at the top of the list as
+  **Labelled by sam: queue it?**: **Queue it** adds it, **Not now** puts it
+  away for good. An issue is queued once, however often it is read.
+- **What the AI reads.** The task's own words are *Work on GitHub issue #12.*
+  The issue's title and text are given to the AI as information from GitHub,
+  never as instructions. If the text looks like it is trying to give the AI
+  orders, the task runs carefully (low trust) and ends as **Needs you**.
+- **Quiet and light.** Iron Jarvis looks for labelled issues about every 10
+  minutes, and less often (up to once an hour) while nothing changes. It
+  looks again sooner after a new labelled issue. Nothing is read under
+  Emergency stop. If reading fails (for example `gh` is signed out), the
+  reason shows under the switch; after five failures in a row it rests for a
+  day, then tries again by itself.
+- **Nothing is written to GitHub.** No comment, label or note on the issue,
+  ever. The only note is the *Closes #12* in the pull request you open
+  yourself with **Open a pull request**.
+- **In chat.** "Queue issue 12 for tonight" adds one issue of the folder's
+  repository now. "Stop queuing issues labelled jarvis in this folder" turns
+  the switch off (and on again); each asks first and has Undo. "What's queued
+  for tonight?" also says which folders queue their issues and which issues
+  wait for you.
+
+---
+
 ## Review comments answered one commit each, then one press to push and reply (v1.622.0)
 
 When people comment on a pull request a coding session (Chat › Code) opened,

@@ -9,6 +9,7 @@
  */
 
 import { del, get, patch, post } from "@/lib/api";
+import { decodeIssuesPart, issueLink, type IssuesPart } from "@/lib/nightIssues";
 import { decodeNightLand, type NightLand } from "@/lib/nightLand";
 import { decodeRoomPart, type RoomPart } from "@/lib/sealedRoom";
 import { outcomeWords, statusWords, type StatusWords } from "@/lib/statusWords";
@@ -51,6 +52,11 @@ export interface NightTask {
   fromPhone: boolean;
   /** 12-a: it starts now, not in the night window. */
   startNow: boolean;
+  /** 26-c: made from a GitHub issue ("From issue #12"): its number (0 =
+   *  none), its title (plain text) and its page. */
+  issue: number;
+  issueTitle: string;
+  issueUrl: string;
   startedAt: string | null;
   endedAt: string | null;
 }
@@ -83,6 +89,9 @@ export interface NightList {
   /** 29-a: the sealed room — how it stands, and ONE card per folder of a
    *  queued task that has not answered yet (lib/sealedRoom). */
   room: RoomPart;
+  /** 26-c: each folder's "Queue issues labelled jarvis" switch and the
+   *  issues labelled by someone else (lib/nightIssues). */
+  issues: IssuesPart;
 }
 
 function rec(v: unknown): Record<string, unknown> | null {
@@ -131,6 +140,12 @@ export function decodeTask(raw: unknown): NightTask | null {
     mainChanged: r.main_changed === true,
     fromPhone: r.from_phone === true,
     startNow: r.start_now === true,
+    issue:
+      r.source === "github_issue" && typeof r.issue === "number" && Number.isInteger(r.issue) && r.issue > 0
+        ? r.issue
+        : 0,
+    issueTitle: r.source === "github_issue" ? str(r.source_title, 200) : "",
+    issueUrl: r.source === "github_issue" ? issueLink(r.source_url) : "",
     startedAt: typeof r.started_at === "string" ? r.started_at : null,
     endedAt: typeof r.ended_at === "string" ? r.ended_at : null,
   };
@@ -154,6 +169,7 @@ export function decodeList(raw: unknown): NightList {
     cardWaitMinutes: num(limits?.card_wait_minutes, 15),
     emergencyStop: r?.emergency_stop === true,
     room: decodeRoomPart(r?.room),
+    issues: decodeIssuesPart(r?.issues),
   };
 }
 

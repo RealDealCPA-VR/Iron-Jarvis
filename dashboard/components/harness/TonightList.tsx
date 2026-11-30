@@ -30,6 +30,8 @@ import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/Folde
 import { fetchFolderGit, initRepo, repoMadeWords, type FolderGit } from "@/lib/buildGit";
 import { TryOnModels } from "@/components/harness/TryOnModels";
 import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
+import { TonightIssues } from "@/components/harness/TonightIssues";
+import { fromIssueWords } from "@/lib/nightIssues";
 import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { MAX_ATTEMPTS, type TryOnPick } from "@/lib/buildAttempts";
 import { modelPickWords } from "@/lib/onboarding";
@@ -423,6 +425,22 @@ function TaskRow({
         {/* Next leaps 12-a: started from the phone with Start (it runs now,
             not in the night window; its ending goes to the phone). */}
         {task.fromPhone ? <span data-testid={`tonight-from-phone-${task.id}`}>{` · ${FROM_PHONE_WORDS}`}</span> : null}
+        {/* 26-c: made from a GitHub issue — its number, its title (plain
+            text) and its page; the issue's words are only for the model. */}
+        {task.issue ? (
+          <span data-testid={`tonight-from-issue-${task.id}`}>
+            {` · ${fromIssueWords(task.issue)}`}
+            {task.issueTitle ? `: ${task.issueTitle}` : ""}
+            {task.issueUrl ? (
+              <>
+                {" "}
+                <a href={task.issueUrl} target="_blank" rel="noreferrer" className="hover:text-zinc-300">
+                  On GitHub
+                </a>
+              </>
+            ) : null}
+          </span>
+        ) : null}
       </p>
       {task.mainChanged ? (
         // v1.398.0 review: never folded, never by hue alone — the icon and
@@ -616,6 +634,10 @@ export function TonightList({
       {(list?.room.asks ?? []).map((ask) => (
         <SealedRoomCard key={ask.folder} ask={ask} onAnswered={() => void refresh()} />
       ))}
+
+      {/* 26-c: issues labelled by someone else wait here for Queue it; each
+          folder's "Queue issues labelled jarvis" switch is folded. */}
+      {list ? <TonightIssues part={list.issues} folders={folders} onChanged={() => void refresh()} /> : null}
 
       {loadError ? (
         <p role="alert" className="px-2 text-[12px] text-tone-danger">

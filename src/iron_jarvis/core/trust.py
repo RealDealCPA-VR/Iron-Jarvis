@@ -106,6 +106,9 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         # 29-a: nor a folder's sealed room for night tasks (a yes downloads an
         # image and runs an install step with the internet on).
         "night_room_set",
+        # 26-c: nor a folder's "Queue issues labelled jarvis" switch (a flagged
+        # page must not start unattended work from GitHub).
+        "night_issues_set",
         # 26-a: nor whether the user is told about a pull request's new review
         # comments (a flagged comment must not silence the others).
         "pr_comments_quiet",

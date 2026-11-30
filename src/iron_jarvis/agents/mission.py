@@ -429,6 +429,7 @@ ASK_WORDS: dict[str, str] = {
     # Next leaps 12-a: the phone's card before coding work starts.
     "code_start": "ask on your phone before starting coding work in a folder",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
+    "night_issues_set": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off",
 }
 
 
@@ -759,6 +760,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # 26-a (R2.16): a pull request's review comments. Twin: lib/runWords.ts.
     "pr_comments_list": ("read the review comments on a pull request", "review comments lookup"),
     "pr_comments_quiet": ("switched telling you about a pull request's review comments", "review comments switch"),
+    "night_issues_set": ("switched queuing a folder's GitHub issues for tonight", "GitHub issues switch"),
     # 24-a (R3.6): the board's Coding view. Twin: lib/runWords.ts.
     "coding_board": ("looked at the board's coding work", "board lookup"),
 }

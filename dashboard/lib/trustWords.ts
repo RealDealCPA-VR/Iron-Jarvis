@@ -50,6 +50,9 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       // 26-a (R2.16): whether you are told about a pull request's new
       // review comments (a flagged comment must not silence the others).
       "pr_comments_quiet",
+      // 26-c (R3.11): whether a folder's GitHub issues labelled jarvis are
+      // queued for tonight (a flagged page must not start work from GitHub).
+      "night_issues_set",
       // v1.506.0 (north-star plan 6.2): answering a suggestion on the
       // Improvements page (an accept can change how every chat answers).
       "suggestion_answer",

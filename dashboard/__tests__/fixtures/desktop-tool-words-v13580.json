@@ -710,6 +710,12 @@
       "desktop": "answer whether a folder's night tasks use the sealed room"
     },
     {
+      "tool": "night_issues_set",
+      "kind": "table",
+      "card": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off",
+      "desktop": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off"
+    },
+    {
       "tool": "code_start",
       "kind": "table",
       "card": "ask on your phone before starting coding work in a folder",

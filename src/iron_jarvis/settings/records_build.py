@@ -70,6 +70,17 @@ sealed room", "ask me again about the sealed room here"):
   removed). Undo puts back what the folder had, only while it is still what
   this change left. ``build_folder_show`` says the folder's answer.
 
+26-c (R3.11): GitHub issues labelled for Tonight, from chat ("stop queuing
+issues labelled jarvis in D:\\code\\shop", "queue issue 12 for tonight"):
+
+* ``night_issues_set`` — a folder's "Queue issues labelled jarvis" switch
+  (``routes/night_issues.set_switch``, the Tonight switch's own checks). Its
+  card says what turning it on does (unattended work); Undo puts back what
+  the folder had, only while it is still what this change left.
+* ``night_task_add`` takes ``issue`` (a number): ONE issue of the folder's
+  repository queued now, its words Iron Jarvis's own, the issue's text kept
+  for the fence (``routes/night.queue_issue``).
+
 24-a (R3.6): the board's Coding view from chat ("what is working on my code
 right now?"):
 
@@ -132,6 +143,8 @@ PR_TOOLS: tuple[str, ...] = ("pr_comments_list", "pr_comments_quiet")
 BOARD_TOOLS: tuple[str, ...] = ("coding_board",)
 #: 29-a (R3.9): a folder's sealed room for night tasks (the Tonight card's answer).
 ROOM_TOOLS: tuple[str, ...] = ("night_room_set",)
+#: 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch.
+ISSUE_TOOLS: tuple[str, ...] = ("night_issues_set",)
 #: The ones that only READ: a question still arms them.
 READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
                      "coding_board"})
@@ -154,10 +167,11 @@ TIERS: dict[str, str] = {
     "pr_comments_quiet": "ask",
     "coding_board": "allow",
     "night_room_set": "ask",
+    "night_issues_set": "ask",
 }
 #: The record kinds this module's Undo serves (``records.restore``).
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
-                          "pr_comments_quiet", "night_room")
+                          "pr_comments_quiet", "night_room", "night_issues")
 
 #: A tool needs the running app (the route bodies take its deps object).
 NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
@@ -698,6 +712,41 @@ def restore_night_room(platform: Any, folder: str, prior: Any, desc: dict[str, A
     return f"undo: put back the sealed room's answer for {folder} ({room_answer_words(prior)})"
 
 
+def snap_night_issues(platform: Any, folder: str) -> "dict[str, Any] | None":
+    """26-c: the folder's "Queue issues labelled jarvis" switch (None = never
+    switched)."""
+    from ..harness import github_issues as GI
+
+    view = GI.get_watch(_engine(platform), folder)
+    return None if view is None else {"on": bool(view.get("on"))}
+
+
+def issues_switch_words(kept: Any) -> str:
+    on = bool(kept.get("on")) if isinstance(kept, dict) else False
+    return ("on: issues you label jarvis are queued for tonight; others wait for you" if on
+            else "off: no GitHub issues are read")
+
+
+def restore_night_issues(platform: Any, folder: str, prior: Any, desc: dict[str, Any]) -> str:
+    """``POST /undo`` for a folder's issue switch changed from chat: what the
+    folder had comes back only while it is still what the change left.
+    Blocking."""
+    from ..harness import github_issues as GI
+
+    prior = prior if isinstance(prior, dict) else None
+    after = desc.get("after") if isinstance(desc.get("after"), dict) else None
+    current = snap_night_issues(platform, folder)
+    was_on = bool(prior and prior.get("on"))
+    if bool(current and current.get("on")) == was_on:
+        return f"undo: GitHub issues for Tonight in {folder} were already back as they were"
+    if current != after:
+        raise R.RecordError(
+            f"The GitHub issues switch for {folder} was changed again after this change, so Undo leaves it."
+        )
+    GI.set_watch(_engine(platform), folder, was_on)
+    return f"undo: put back the GitHub issues switch for {folder} ({issues_switch_words(prior)})"
+
+
 SNAP = {
     "night_task": snap_night_task,
     "night_order": snap_night_order,
@@ -706,6 +755,7 @@ SNAP = {
     "build_checks": snap_build_checks,
     "pr_comments_quiet": snap_pr_quiet,
     "night_room": snap_night_room,
+    "night_issues": snap_night_issues,
 }
 _RESTORE = {
     "night_task": restore_night_task,
@@ -715,6 +765,7 @@ _RESTORE = {
     "build_checks": restore_build_checks,
     "pr_comments_quiet": restore_pr_quiet,
     "night_room": restore_night_room,
+    "night_issues": restore_night_issues,
 }
 
 
@@ -823,6 +874,17 @@ def _refusal_words(exc: Any) -> str:
     return s if s[-1] in ".!?" else s + "."
 
 
+def _issue_number(raw: Any) -> int:
+    """26-c: an issue's number from what the model passed (12, "12", "#12"),
+    0 when it is not one."""
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw if 0 < raw < 10_000_000 else 0
+    m = re.fullmatch(r"\s*#?\s*(\d{1,7})\s*", str(raw or ""))
+    return int(m.group(1)) if m and int(m.group(1)) > 0 else 0
+
+
 class NightTaskAddTool(_BuildTool):
     name = "night_task_add"
     RECORD = "night_task"
@@ -833,7 +895,9 @@ class NightTaskAddTool(_BuildTool):
         "else the user is asked which folder; never guess one). It runs on its own, unattended, inside the night window from Settings, on a branch of "
         "its own. Optional: `provider` and `model` (as the model list names them), `account` (an account "
         "of that model's vendor), `team` true to let the model hand pieces to the user's model team, or "
-        "`try_on` [{provider, model}] (2 or 3) to try it on several models. The user approves on a card "
+        "`try_on` [{provider, model}] (2 or 3) to try it on several models. `issue` (a number) queues a "
+        "GitHub issue of the folder's own repository instead (\"queue issue 12 for tonight\"): its words are "
+        "then Iron Jarvis's own, so leave `words` out unless the user said more. The user approves on a card "
         "that says when it runs; Undo takes it off the list while it has not started."
     )
     input_schema = {
@@ -849,8 +913,8 @@ class NightTaskAddTool(_BuildTool):
                 "type": "array",
                 "items": {"type": "object", "properties": {"provider": {"type": "string"}, "model": {"type": "string"}}},
             },
+            "issue": {"type": "integer"},
         },
-        "required": ["words"],
     }
     user_details = FOLDER_QUESTION
     user_details_lead = "To queue this for tonight, Iron Jarvis needs to know which folder the code is in."
@@ -860,7 +924,7 @@ class NightTaskAddTool(_BuildTool):
         only, in every posture but "Don't ask"; an unattended run refuses."""
         try:
             folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
-            if problem or not str(args.get("words") or "").strip():
+            if problem or not (str(args.get("words") or "").strip() or _issue_number(args.get("issue"))):
                 return None  # execute refuses in words
             start, end, open_now = _night_words(self.platform)
         except Exception:  # noqa: BLE001 — unsure: still this card (v1.438.0 review: never the
@@ -873,8 +937,10 @@ class NightTaskAddTool(_BuildTool):
             )
         when = f"between {start} and {end}" if start and end else "inside the night window"
         now = " The window is open now, so it may start within a minute." if open_now else ""
+        number = _issue_number(args.get("issue"))
+        what = f"GitHub issue #{number}" if number else _q(args.get("words"))
         words = (
-            f"Queue {_q(args.get('words'))} for the night shift: it runs on its own {when} in {folder}, "
+            f"Queue {what} for the night shift: it runs on its own {when} in {folder}, "
             f"on a branch of its own.{now}"
         )
         return SpendCheck(ask=True, words=words, dont_ask_skips=True, attended_only=True)
@@ -904,10 +970,12 @@ class NightTaskAddTool(_BuildTool):
         try:
             picks = [TryOnBody(provider=str(p.get("provider") or ""), model=str(p.get("model") or ""))
                      for p in (args.get("try_on") or []) if isinstance(p, dict)]
+            if args.get("issue") not in (None, "", 0) and not _issue_number(args.get("issue")):
+                return ToolResult(ok=False, error="Say which GitHub issue by its number, for example 12.")
             body = NightTaskBody(
                 folder=folder, words=str(args.get("words") or ""), provider=str(args.get("provider") or ""),
                 model=str(args.get("model") or ""), team=bool(args.get("team")), try_on=picks,
-                account=str(args.get("account") or ""),
+                account=str(args.get("account") or ""), issue=_issue_number(args.get("issue")),
             )
         except ValidationError:
             return ToolResult(ok=False, error="That task could not be read: its words, model or account are too long.")
@@ -983,6 +1051,9 @@ class NightTaskListTool(Tool):
         queued = [t for t in tasks if t.get("state") == N.QUEUED]
         for n, t in enumerate(queued, start=1):
             lines.append(f"{n}. {_q(t.get('words'))} — queued, in {t.get('folder')} (id {t.get('id')})")
+        # 26-c: which folders queue their labelled GitHub issues, and the
+        # issues labelled by someone else that wait for the user's Queue it.
+        lines.extend(await asyncio.to_thread(_issue_lines, self.platform))
         for t in tasks:
             if t.get("state") == N.QUEUED:
                 continue
@@ -995,6 +1066,29 @@ class NightTaskListTool(Tool):
             output="\n".join(x for x in lines if x),
             data={"count": len(tasks), "queued": [t.get("id") for t in queued]},
         )
+
+
+def _issue_lines(platform: Any) -> list[str]:
+    """26-c: the Tonight list's GitHub issue part, in words — numbers and
+    logins only: an issue's title is GitHub's words and is never put in a
+    tool result unfenced. Blocking; never raises."""
+    try:
+        from ..harness import github_issues as GI
+
+        engine = _engine(platform)
+        on = [w for w in GI.watches(engine) if w.get("on")]
+        waiting = GI.offers(engine)
+    except Exception:  # noqa: BLE001 — the list stands without it
+        return []
+    lines: list[str] = []
+    if on:
+        lines.append(f"Issues labelled {GI.LABEL} are queued from: " + "; ".join(
+            f"{w['folder']}" + (f" ({w['problem']})" if w.get("problem") else "") for w in on))
+    for o in waiting:
+        lines.append(f"- Issue #{o['number']} in {o.get('folder')}, labelled by "
+                     f"{o.get('labelled_by')}: waits for the user's Queue it on the Tonight list (or chat can "
+                     f"queue issue {o['number']})")
+    return lines
 
 
 def resolve_night_task(platform: Any, ref: str, *, states: "tuple[str, ...]") -> tuple[str, str]:
@@ -1798,6 +1892,83 @@ class NightRoomSetTool(_FolderTool):
         )
 
 
+class NightIssuesSetTool(_FolderTool):
+    """26-c (R3.11): a folder's "Queue issues labelled jarvis" switch, from
+    chat, with Undo."""
+
+    name = "night_issues_set"
+    RECORD = "night_issues"
+    description = (
+        "Turn a folder's \"Queue issues labelled jarvis\" switch on or off (Chat › Code › Tonight). While it is on, "
+        "Iron Jarvis reads the open GitHub issues of the folder's repository that carry the label jarvis, with "
+        "the user's own GitHub CLI, about every 10 minutes and less often while nothing changes. An issue the "
+        "USER labelled becomes a night task by itself; one labelled by anyone else waits on the Tonight list for "
+        "the user's Queue it. Nothing is ever written to GitHub. `on` true or false; `folder` a full location "
+        "(leave it out for the folder of the project this chat is in — if there is none, ASK which folder, never "
+        "guess). To queue ONE issue now, use night_task_add with `issue`. Undo puts back what the folder had."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {"folder": {"type": "string"}, "on": {"type": "boolean"}},
+        "required": ["on"],
+    }
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        """Turning it ON lets GitHub issues start night work unasked: the
+        card says so, in every posture but "Don't ask"; an unattended run
+        refuses."""
+        try:
+            if args.get("on") is not True:
+                return None
+            folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
+            if problem:
+                return None  # execute refuses in words
+        except Exception:  # noqa: BLE001 — no opinion: the ordinary card
+            return None
+        return SpendCheck(
+            ask=True,
+            words=(f"Read the GitHub issues labelled jarvis in {folder}'s repository with your GitHub CLI, every "
+                   "10 minutes or less often: an issue you label becomes a night task that runs on its own in the "
+                   "night window; one labelled by anyone else waits for your Queue it. Nothing is written to GitHub."),
+            dont_ask_skips=True,
+            attended_only=True,
+        )
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..daemon.routes.night_issues import set_switch
+        from ..harness import github_issues as GI
+        from ..harness import night as N
+
+        if not isinstance(args.get("on"), bool):
+            return ToolResult(ok=False, error="Say whether to turn queuing GitHub issues on or off for the folder.")
+        d = _d(self.platform)
+        if d is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+        folder, problem = await asyncio.to_thread(_existing_folder, self.platform, ctx, args.get("folder"))
+        if problem:
+            return ToolResult(ok=False, error=problem)
+        before = await asyncio.to_thread(snap_night_issues, self.platform, folder)
+        try:
+            view = await set_switch(d, folder, bool(args["on"]))
+        except (GI.IssueRefused, N.NightRefused) as exc:
+            return ToolResult(ok=False, error=_refusal_words(exc))
+        after = {"on": bool(view.get("on"))}
+        _note(after=after)
+        if after["on"]:
+            out = (f"Issues labelled {GI.LABEL} in {view.get('repo') or 'the repository'} are now queued for tonight "
+                   f"from {folder}: one you label becomes a night task by itself; one labelled by anyone else waits "
+                   "on the Tonight list for your Queue it. Iron Jarvis reads them about every 10 minutes, less often "
+                   "while nothing changes, and writes nothing to GitHub.")
+        else:
+            out = f"Iron Jarvis no longer reads GitHub issues for {folder}; tasks already queued stay on the list."
+        return ToolResult(
+            ok=True, output=out,
+            data={"record_change": self._card(
+                GI.SWITCH_WORDS, f"GitHub issues for Tonight in {folder}",
+                issues_switch_words(before), issues_switch_words(after), f"night_issues.{folder}")},
+        )
+
+
 class CodingReplyCheckTool(Tool):
     """22-a (R1.9): the newest check of a Build › Code session's replies, in
     words, from Iron Jarvis's own record (read only)."""
@@ -2282,7 +2453,7 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The sixteen tools, for ``records.record_tools``."""
+    """The seventeen tools, for ``records.record_tools``."""
     return [
         CodeStartTool(platform),
         NightTaskAddTool(platform),
@@ -2300,6 +2471,7 @@ def build_record_tools(platform: Any) -> list[Tool]:
         PrCommentsQuietTool(platform),
         CodingBoardTool(platform),
         NightRoomSetTool(platform),
+        NightIssuesSetTool(platform),
     ]
 
 
@@ -2739,6 +2911,15 @@ def _phone_code_request(text: str) -> bool:
 
 #: 29-a (R3.9): words that name the sealed room (linear: one bounded group).
 _ROOM_WORDS = re.compile(r"\bsealed\s{1,3}(?:room|box)\b", re.IGNORECASE)
+#: 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch — issues
+#: and a label, or queuing / reading / picking up issues (plural: "queue
+#: issue 12" is ONE issue, night_task_add's).
+_ISSUE_SWITCH = re.compile(
+    r"\bissues\b[^\n]{0,40}?\blabel(?:l?ed|s)?\b|\blabel(?:l?ed|s)?\b[^\n]{0,40}?\bissues\b"
+    r"|\b(?:queu\w{0,4}|read\w{0,3}|watch\w{0,3}|pick\w{0,3}\s{1,3}up|check\w{0,3})\s{1,3}"
+    r"(?:(?:the|my|our|new|open|github|labell?ed)\s{1,3}){0,3}issues\b",
+    re.IGNORECASE,
+)
 
 
 def build_tools_for(text: str) -> list[str]:
@@ -2778,6 +2959,13 @@ def build_tools_for(text: str) -> list[str]:
                 out.append("build_folder_show")
             else:
                 out += ["night_room_set", "build_folder_show"]
+        # 26-c (R3.11): GitHub issues labelled for Tonight — an order arms the
+        # folder's switch, a question the Tonight list (which says it).
+        if _ISSUE_SWITCH.search(t) is not None:
+            if R.is_question(t):
+                out.append("night_task_list")
+            else:
+                out += ["night_issues_set", "night_task_list"]
         if not (nightish or folderish or checkish or prish):
             return out
         # "Have it…" / "Have my coding sessions…" (v1.448.0) at the head of a
@@ -2825,7 +3013,8 @@ def build_tools_for(text: str) -> list[str]:
 
 
 __all__ = [
-    "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS", "READERS", "ROOM_TOOLS",
+    "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS", "READERS",
+    "ROOM_TOOLS",
     "SNAP", "TIERS",
     "build_record_tools",
     "build_tools_for", "resolve_folder", "restore_kind",

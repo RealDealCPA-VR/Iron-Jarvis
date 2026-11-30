@@ -2045,6 +2045,17 @@ async def ci_loop(d: Any, on_tick: Any) -> None:
             except Exception as exc:  # noqa: BLE001 — a failed pass is a row, not a crash
                 log.warning("pull-request watch pass failed", exc_info=True)
                 on_tick(False, exc)
+            # 26-c (R3.11): GitHub issues labelled for Tonight, read beside the
+            # checks on their OWN per-folder clock (only folders switched on;
+            # nothing under Emergency stop). Its failure is its own log line.
+            try:
+                from .night_issues import issues_pass
+
+                await issues_pass(d)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — never stops the checks' watch
+                log.warning("GitHub issues pass failed", exc_info=True)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(event.wait(), timeout=TICK_S)
     finally:

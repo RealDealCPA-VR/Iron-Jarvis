@@ -4469,6 +4469,8 @@ const TOOL_WORDS = {
   code_start: "ask on your phone before starting coding work in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat (pinned equal).
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
+  // 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch from chat (pinned equal).
+  night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off",
 };
 
 //: The batch forms ("rename or move 4 files") for the asks that come in
@@ -4663,6 +4665,7 @@ const TOOL_WORDS_BUILTIN = {
   model_server_default: "set the default model to one of a model server's",
   model_server_remove: "remove a model server",
   multi_edit: "change a file",
+  night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off",
   night_room_set: "answer whether a folder's night tasks use the sealed room",
   night_task_add: "queue a coding task for tonight",
   night_task_cancel: "cancel a task queued for tonight",

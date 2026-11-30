@@ -330,6 +330,7 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   coding_board: { did: "Looked at the board's coding work", noun: "board lookup" },
   // 29-a (R3.9): a folder's sealed room for night tasks.
   night_room_set: { did: "Answered whether a folder's night tasks use the sealed room", noun: "sealed room answer" },
+  night_issues_set: { did: "Switched queuing a folder's GitHub issues for tonight", noun: "GitHub issues switch" },
 };
 
 /** One failed call of a KNOWN step kind (lib/stepWords), as a noun. A kind
