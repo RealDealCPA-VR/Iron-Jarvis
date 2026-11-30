@@ -31,6 +31,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Palette, RotateCcw, Search } fr
 import { ApiError, get, post, put } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
 import { getDeviceId } from "@/lib/device";
+import { mergeFresh, useRecordChanged } from "@/lib/recordChanged";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { Card, ErrorNote, LoaderInline, OfflineHint, SuccessNote } from "@/components/ui";
@@ -371,6 +372,23 @@ export function SettingsHome() {
   const [loadError, setLoadError] = useState("");
   const [original, setOriginal] = useState<Record<string, unknown>>({});
   const [form, setForm] = useState<Record<string, unknown>>({});
+  // Next leaps 38-a: a setting changed from Chat beside (or any chat) shows
+  // at once; a value the user is still editing here is left as they left it.
+  const formRef = useRef(form);
+  formRef.current = form;
+  const originalRef = useRef(original);
+  originalRef.current = original;
+  useRecordChanged("setting", () => {
+    get<{ values?: Record<string, unknown> }>(
+      `/settings/values?device_id=${encodeURIComponent(getDeviceId())}`,
+    )
+      .then((v) => {
+        const fresh = v.values ?? {};
+        setForm(mergeFresh(formRef.current, originalRef.current, fresh));
+        setOriginal(fresh);
+      })
+      .catch(() => undefined);
+  });
   const [active, setActive] = useState("models");
   const [openSub, setOpenSub] = useState<string>("");
   const [focusKey, setFocusKey] = useState("");

@@ -89,6 +89,7 @@ import {
   type ItemRow,
 } from "./blocks";
 import { stepProblemOf } from "@/lib/workflowStepProblems";
+import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import { TriggerInspector } from "./TriggerInspector";
 import { useCanvasColors } from "./useCanvasColorMode";
 import {
@@ -1324,6 +1325,8 @@ function Canvas() {
   useEffect(() => {
     refreshDefs();
   }, [refreshDefs]);
+  // Next leaps 38-a: a change from Chat beside reads the list again at once.
+  useRecordChanged(RECORD_KEY_PREFIXES.workflows, refreshDefs);
 
   // Bridge: the "Build with chat" panel (workflows/page.tsx) dispatches this
   // event with a generated {name, description, steps_json} workflow, and the

@@ -40,6 +40,7 @@ import {
   type RepeatKind,
 } from "@/lib/scheduleCron";
 import { usePolledApi, useApi } from "@/lib/useApi";
+import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import type { Schedule, ScheduleScript } from "@/lib/types";
 import { Modal } from "@/components/Modal";
 import { HeldOks } from "@/components/workflow/HeldOks";
@@ -91,6 +92,7 @@ import {
   PAUSED_BY_STOP_WORDS,
   PAUSED_WORDS,
   pauseDoneWords,
+  pausedUntilWords,
 } from "@/lib/schedules";
 
 /** Fallback only — the real list comes live from GET /agents (builtin +
@@ -418,6 +420,9 @@ export default function SchedulesPage() {
     "/schedules",
     8000,
   );
+  // Next leaps 38-a: a change from Chat beside (or any chat) reads the rows
+  // again at once ("Paused until" on the row it paused).
+  useRecordChanged(RECORD_KEY_PREFIXES.schedules, reload);
   const offline = error && error.status === 0;
   const schedules = data?.schedules ?? [];
   // Saved workflows a "workflow" schedule can reference by name.
@@ -1262,7 +1267,8 @@ export default function SchedulesPage() {
                                 time it WOULD run stays in the title only. */}
                             {!s.enabled && !onceIsOver(s) ? (
                               <span className="inline-flex items-center gap-1.5 text-zinc-400">
-                                {PAUSED_WORDS}
+                                {/* 38-a: "Paused until 1 January 2027" when a day ends it. */}
+                                {pausedUntilWords(s.resume_at)}
                               </span>
                             ) : s.next_run && emergencyStop ? (
                               <span

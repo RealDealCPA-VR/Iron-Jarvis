@@ -179,6 +179,21 @@ def _parse_datetime(value: datetime | str) -> datetime:
     raise ValueError(f"run_at must be a datetime or ISO string, got {type(value).__name__}")
 
 
+#: Next leaps 38-a: the id of the one-time job that turns a schedule paused
+#: "until" a date back on. A schedule's own job is named by the schedule; this
+#: one carries a prefix no schedule name starts with (``records._NAME`` and
+#: the page start a name with a letter and allow no colon).
+RESUME_JOB_PREFIX = "ij-resume::"
+
+#: ``update_task``'s "leave the until alone" (None means "clear it").
+_KEEP: Any = object()
+
+
+def resume_job_id(name: str) -> str:
+    """The job id that turns schedule ``name`` back on at its ``resume_at``."""
+    return RESUME_JOB_PREFIX + name
+
+
 def _next_fire(trigger) -> datetime | None:
     """Compute the next fire time for any APScheduler trigger (tz-aware), or None."""
     tz = getattr(trigger, "timezone", None)
@@ -385,8 +400,19 @@ class Scheduler:
         kind: str | None = None,
         payload: dict | None = None,
         enabled: bool | None = None,
+        resume_at: datetime | str | None = _KEEP,
     ) -> ScheduledTaskRecord:
         """PARTIAL update of a persisted task (v1.299.0, ``PATCH /schedules``).
+
+        ``resume_at`` (next leaps 38-a): the date a PAUSED task turns back on
+        by itself (an ISO date or datetime, read as the scheduler zone's wall
+        clock like ``run_at``). Given, it pauses the task (``enabled`` left
+        out means paused; ``enabled=True`` beside it is refused) and arms ONE
+        one-time job (:func:`resume_job_id`); ``None`` clears it. Left out,
+        the date is kept, except that ``enabled`` given by itself (a Pause or
+        Resume press, a chat's "turn it on") ends it: the user decided by
+        hand. A date already past is stored as given; the job (or the next
+        :meth:`start`) then turns the task on at once.
 
         ``None`` leaves a field alone. A trigger field that IS given replaces
         the trigger: exactly one of ``cron`` / ``run_at`` / ``interval_seconds``
@@ -421,6 +447,21 @@ class Scheduler:
             if interval <= 0:
                 raise ValueError("interval_seconds must be a positive integer")
             new_trigger = ("interval", "", None, interval)
+        # The "until" (38-a), validated BEFORE touching the row too.
+        until: Any = _KEEP
+        if resume_at is _KEEP:
+            if enabled is not None:
+                until = None  # a pause or resume by hand ends the "until"
+        elif resume_at is None:
+            until = None
+        else:
+            if enabled is True:
+                raise ValueError("a schedule turned back on cannot also wait for a date")
+            try:
+                until = _naive_in_zone(_parse_datetime(resume_at), self.scheduler.timezone)
+            except ValueError as exc:
+                raise ValueError(f"invalid resume_at {resume_at!r}: {exc}") from exc
+            enabled = False
 
         with session_scope(self.engine) as db:
             rec = self._fetch(db, name)
@@ -450,6 +491,10 @@ class Scheduler:
                 rec.payload_json = json.dumps(payload, default=str)
             if enabled is not None:
                 rec.enabled = bool(enabled)
+            if until is not _KEEP:
+                rec.resume_at = until
+            if rec.enabled:
+                rec.resume_at = None
             rec.next_run = self._next_run_for_record(rec) if rec.enabled else None
             db.add(rec)
             db.commit()
@@ -460,6 +505,7 @@ class Scheduler:
                 self._schedule_job(rec)  # replace_existing=True — the re-arm
             else:
                 self._unschedule_job(name)
+        self._arm_resume(rec)
         return rec
 
     def remove(self, name: str) -> bool:
@@ -471,6 +517,7 @@ class Scheduler:
             db.delete(rec)
             db.commit()
         self._unschedule_job(name)
+        self._unschedule_job(resume_job_id(name))
         # v1.505.0 (north-star 5.2): what must go WITH a removed schedule
         # (the platform sets this to revoke its standing OKs). Best-effort:
         # the removal stands.
@@ -483,12 +530,14 @@ class Scheduler:
         return True
 
     def enable(self, name: str, enabled: bool) -> ScheduledTaskRecord | None:
-        """Toggle a task's ``enabled`` flag (and its live job). None if absent."""
+        """Toggle a task's ``enabled`` flag (and its live job). None if absent.
+        Either way by hand ends a pause's "until" (38-a)."""
         with session_scope(self.engine) as db:
             rec = self._fetch(db, name)
             if rec is None:
                 return None
             rec.enabled = enabled
+            rec.resume_at = None
             rec.next_run = self._next_run_for_record(rec) if enabled else None
             db.add(rec)
             db.commit()
@@ -499,7 +548,86 @@ class Scheduler:
                 self._schedule_job(rec)
             else:
                 self._unschedule_job(name)
+        self._unschedule_job(resume_job_id(name))
         return rec
+
+    # --- "paused until" (next leaps 38-a) ----------------------------------
+
+    def _arm_resume(self, rec: ScheduledTaskRecord) -> None:
+        """Arm (or drop) the one-time job that turns ``rec`` back on at its
+        ``resume_at``. Unlimited misfire grace: a PC asleep at that moment
+        turns it on when it wakes (a missed "turn back on" would leave the
+        schedule off for good). Only while the scheduler runs; :meth:`start`
+        arms the rest. Never raises."""
+        job_id = resume_job_id(rec.name)
+        try:
+            if rec.enabled or rec.resume_at is None:
+                self._unschedule_job(job_id)
+                return
+            if not self.scheduler.running:
+                return
+            self.scheduler.add_job(
+                self._resume,
+                trigger=_date_trigger(rec.resume_at, self.scheduler.timezone),
+                args=[rec.name],
+                id=job_id,
+                name=job_id,
+                replace_existing=True,
+                misfire_grace_time=None,
+                coalesce=True,
+            )
+        except Exception:  # noqa: BLE001 — start() and resume_due() still read the row
+            log.warning("scheduler: could not arm the turn-on for %r", rec.name, exc_info=True)
+
+    def _resume(self, name: str) -> bool:
+        """Turn a schedule paused "until" back on and clear the date (the job
+        at its time, or :meth:`resume_due`). Does nothing to a schedule that
+        is on, gone, or paused with no date. True when it turned one on.
+        Runs on APScheduler's thread; never raises."""
+        try:
+            with session_scope(self.engine) as db:
+                rec = self._fetch(db, name)
+                if rec is None or rec.enabled or rec.resume_at is None:
+                    return False
+                rec.enabled = True
+                rec.resume_at = None
+                rec.next_run = self._next_run_for_record(rec)
+                db.add(rec)
+                db.commit()
+                db.refresh(rec)
+            if self.scheduler.running:
+                self._schedule_job(rec)
+            self._unschedule_job(resume_job_id(name))
+            log.info("scheduler: %r is on again (its pause ended)", name)
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("scheduler: could not turn %r back on", name)
+            return False
+
+    def resume_due(self, now: datetime | None = None) -> list[str]:
+        """Turn on every schedule whose "paused until" date is at or before
+        ``now`` (the scheduler zone's wall clock; an aware value is converted;
+        default: the clock now). :meth:`start` calls it, so a date that went
+        by while the app was closed is honoured at once. Returns the names
+        turned on. Never raises."""
+        tz = self.scheduler.timezone
+        if now is None:
+            now = datetime.now(tz)
+        wall = _naive_in_zone(now, tz)
+        out: list[str] = []
+        try:
+            due = [
+                t.name
+                for t in self.list()
+                if not t.enabled and t.resume_at is not None and t.resume_at <= wall
+            ]
+        except Exception:  # noqa: BLE001
+            log.exception("scheduler: could not read the paused schedules")
+            return out
+        for name in due:
+            if self._resume(name):
+                out.append(name)
+        return out
 
     # --- lifecycle --------------------------------------------------------
 
@@ -545,12 +673,19 @@ class Scheduler:
         an ``ok`` from the fire before, so a missed nightly was invisible.
         See :meth:`_reconcile_recurring`.
         """
+        # 38-a: a "paused until" date that went by while the app was closed
+        # turns its schedule on first, so the loop below registers it.
+        self.resume_due()
         self._reconcile_recurring()
         for task in self.list():
             if task.enabled:
                 self._schedule_job(task)
         if not self.scheduler.running:
             self.scheduler.start()
+        # …and one still ahead is armed again (a job does not outlive a run).
+        for task in self.list():
+            if not task.enabled and task.resume_at is not None:
+                self._arm_resume(task)
         threading.Thread(
             target=self._catch_up, name="sched-catchup", daemon=True
         ).start()

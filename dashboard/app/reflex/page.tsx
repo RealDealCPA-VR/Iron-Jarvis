@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { get, post, patch, del, ApiError } from "@/lib/api";
 import { usePolledApi, useApi } from "@/lib/useApi";
+import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import type { Webhook } from "@/lib/types";
 import {
   Card,
@@ -387,6 +388,8 @@ export default function ReflexPage() {
     "/reflex/rules",
     15000,
   );
+  // Next leaps 38-a: a change from Chat beside reads the rules again at once.
+  useRecordChanged(RECORD_KEY_PREFIXES.rules, reload);
   const offline = error && error.status === 0;
   const rules = data?.rules ?? [];
 

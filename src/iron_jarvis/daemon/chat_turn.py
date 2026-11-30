@@ -2109,6 +2109,18 @@ async def _page_context_section(d, body) -> str:
     )
 
 
+def _page_records_line(d, path: object) -> str:
+    """Next leaps 38-a: ``settings.page_tools.page_line`` for the lanes ("" on
+    any fault, or with no platform). BLOCKING (it reads the stores)."""
+    try:
+        from ..settings.page_tools import page_line
+
+        platform = getattr(d, "platform", None)
+        return page_line(platform, path) if platform is not None else ""
+    except Exception:  # noqa: BLE001 — an optional line never costs the turn
+        return ""
+
+
 async def _dashboard_page_section(d, body) -> str:
     """The "Ask Jarvis about this page" block ("" or ``"\\n\\n" + block``).
 
@@ -2149,6 +2161,12 @@ async def _dashboard_page_section(d, body) -> str:
             publish_blocked(getattr(getattr(d, "platform", None), "event_bus", None), "chat", scan)
         lines = [PAGE_CONTEXT_HEADING]
         lines.extend(line for line in (title, path) if line)
+        # Next leaps 38-a (Chat beside): which page it is and the records it
+        # lists, by name, read from the app's own stores (off the loop), in
+        # BOTH lanes. "" for a page with no records of its own.
+        on_page = await asyncio.to_thread(_page_records_line, d, getattr(pc, "path", ""))
+        if on_page:
+            lines.append(on_page)
         lines.append(PAGE_CONTEXT_UNTRUSTED_LINE)
         lines.append(wrap_untrusted(scan.text))
         return "\n\n" + "\n".join(lines)
@@ -5968,6 +5986,7 @@ def settings_ask_tools(
     workflow_names: "list[str] | tuple[str, ...]" = (),
     client_names: Any = (),
     in_client: str = "",
+    page_path: str = "",
 ) -> "list[str]":
     """The STREAM lane's settings and record tools for *text* — VISIBLE,
     never granted (each call renders the ordinary card). Lifted out of the
@@ -5986,7 +6005,12 @@ def settings_ask_tools(
       (:func:`client_arming_kw`: the live confirmed and waiting clients as
       ``{id: (name, signature, aliases)}``, so another spelling the owner
       gave a client arms too, and the turn's own confirmed client's name),
-      PASSED ONLY WHEN SET.
+      PASSED ONLY WHEN SET;
+    * (next leaps 38-a, Chat beside) ``page_path``: the page the side chat
+      is beside (``body.page_context.path``) adds THAT page's own record
+      tools (``settings.page_tools.page_tools_for``: a question keeps the
+      readers), PASSED ONLY WHEN SET. The POST lane's
+      :func:`post_record_tools` never passes it.
 
     A create tool among them (``records.ASK_FIRST_CREATE_TOOLS``) is
     allow-tier by itself; the lane writes an "ask" override for it
@@ -6020,6 +6044,12 @@ def settings_ask_tools(
             # other record tool (said in the log, never silently).
             log.warning("record_tools_for takes no client names; the client tools are not armed")
             names += record_tools_for(text, workflow_names=workflow_names)
+        if page_path:
+            # Next leaps 38-a: the page the side chat is beside names its
+            # records ("the Monday one" on Schedules).
+            from ..settings.page_tools import page_tools_for
+
+            names += page_tools_for(page_path, text)
         # Next leaps 41-a: what a paired computer may do here, shown and
         # turned OFF from chat (never on: that is the card's press, D-41.2).
         # The pairings' names are one SQLite read: both lanes run this

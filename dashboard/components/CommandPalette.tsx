@@ -33,6 +33,7 @@ import {
   SlidersHorizontal,
   Gauge,
   ScanText,
+  PanelRight,
   Keyboard,
   CalendarDays,
   type LucideIcon,
@@ -58,6 +59,8 @@ import {
   isChatSurface,
   stashPageContext,
 } from "@/lib/pageContext";
+import { CHAT_BESIDE_WORDS, setChatBesideOpen } from "@/lib/chatBeside";
+import { isPopoutWindow } from "@/lib/desktopShell";
 
 /**
  * THE FRONT DOOR (v1.111.0).
@@ -409,6 +412,33 @@ function aboutPageItem(go: (href: string) => void): PaletteRow {
       stashPageContext(capturePageContext());
       go(ABOUT_PAGE_HREF);
     },
+  };
+}
+
+// ── Chat beside (next leaps 38-a) ─────────────────────────────────────────────
+// The side chat on any page, opened from here (or the title bar's icon). Like
+// "about this page": searchable, not on the empty screen, never on the chat
+// itself or in a pop-out window. Opening it changes nothing else; the panel
+// remembers it is open on this device.
+const CHAT_BESIDE_ID = "action:chat-beside";
+
+function chatBesideItem(): PaletteRow {
+  return {
+    id: CHAT_BESIDE_ID,
+    kind: "action",
+    label: CHAT_BESIDE_WORDS,
+    blurb: "A small chat on the right of this page, that knows the page.",
+    aliases: [
+      "side chat",
+      "chat on the side",
+      "chat next to this page",
+      "side panel",
+      "assistant",
+      "ride along",
+      "ask beside",
+    ],
+    icon: PanelRight,
+    run: () => setChatBesideOpen(true),
   };
 }
 
@@ -1170,6 +1200,9 @@ export function CommandPalette() {
       // useRouter alone, as HubTabs found in v1.318.0).
       ...(open && typeof window !== "undefined" && !isChatSurface(window.location.pathname)
         ? [aboutPageItem((href) => router.push(href))]
+        : []),
+      ...(open && typeof window !== "undefined" && !isChatSurface(window.location.pathname) && !isPopoutWindow()
+        ? [chatBesideItem()]
         : []),
       ...themeItems(),
       ...settingItems,

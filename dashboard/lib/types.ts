@@ -550,6 +550,9 @@ export interface Schedule {
   cron: string;
   kind: string;
   enabled: boolean;
+  /** Next leaps 38-a: paused until this day (the scheduler's wall clock), then
+   *  on again by itself; null/absent = paused until turned on. */
+  resume_at?: string | null;
   next_run: string | null;
   last_run: string | null;
   trigger_type?: string;

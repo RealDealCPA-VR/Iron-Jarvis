@@ -20,6 +20,7 @@ import { AppSidebar } from "@/components/AppSidebar";
 import { SimulatedBanner } from "@/components/SimulatedBanner";
 import { EmergencyStopStrip } from "@/components/EmergencyStopStrip";
 import { MainContent } from "@/components/MainContent";
+import { RideAlong } from "@/components/RideAlong";
 import { DaemonProvider } from "@/lib/daemon";
 import { BackgroundLayer } from "@/components/BackgroundLayer";
 import { PRE_PAINT_SCRIPT } from "@/lib/theme";
@@ -142,6 +143,9 @@ export default function RootLayout({
                 </div>
                 <MainContent>{children}</MainContent>
               </main>
+              {/* Next leaps 38-a: Chat beside any page, on its right (a
+                  sheet on a phone). Nothing until the user opens it. */}
+              <RideAlong />
             </div>
           </div>
           {/* The navigation drawer (ij:toggle-nav), the global search palette

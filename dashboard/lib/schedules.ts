@@ -89,6 +89,24 @@ export function cronLabel(cron: string): string | null {
 /** A paused schedule's row (the switch and the Next run cell). */
 export const PAUSED_WORDS = "Paused";
 
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/** Next leaps 38-a: a schedule paused until a day — "Paused until 1 January
+ *  2027", the card's own words (settings/records.until_words); a pause with no
+ *  day (or a day that cannot be read) is plain "Paused". The day is the
+ *  scheduler's wall clock, read as written (no zone moves it). */
+export function pausedUntilWords(resumeAt?: string | null): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(resumeAt ?? "");
+  if (!m) return PAUSED_WORDS;
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return PAUSED_WORDS;
+  return `${PAUSED_WORDS} until ${day} ${MONTHS[month - 1]} ${m[1]}`;
+}
+
 /** The Next run cell while Emergency stop is on (the time stays in the title). */
 export const PAUSED_BY_STOP_WORDS = "Paused by Emergency stop";
 

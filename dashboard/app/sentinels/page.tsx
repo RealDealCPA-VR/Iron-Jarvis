@@ -15,6 +15,7 @@ import {
 import { post, del, put, patch, ApiError } from "@/lib/api";
 import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/FolderChip";
 import { usePolledApi, useApi } from "@/lib/useApi";
+import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import type { AgentsResponse } from "@/lib/types";
 import {
   Card,
@@ -99,6 +100,8 @@ export default function SentinelsPage() {
     "/sentinels",
     10000,
   );
+  // Next leaps 38-a: a change from Chat beside reads the rows again at once.
+  useRecordChanged(RECORD_KEY_PREFIXES.watchers, reload);
   const offline = error && error.status === 0;
   const sentinels = data?.sentinels ?? [];
   const featureEnabled = data?.enabled ?? false;

@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, PanelLeftOpen, Search, AppWindow } from "lucide-react";
+import { Menu, PanelLeftOpen, PanelRight, Search, AppWindow } from "lucide-react";
 import { labelForPath } from "@/lib/nav";
 import { popoutBridge, type PopoutBridge } from "@/lib/desktopShell";
 import { QUICK_ASK_WINDOW_TITLE, isAnswerWindow } from "@/lib/quickAnswer";
 import { toggleSidebarFromButton, useSidebarHidden } from "@/lib/sidebarState";
+import { CHAT_BESIDE_WORDS, besideShownOn, toggleChatBeside, useChatBesideOpen } from "@/lib/chatBeside";
 
 /** The desktop bridge surface this component uses (preload.js exposes it). */
 interface DesktopBridge {
@@ -124,6 +125,14 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
   // Same shape for search: the command palette owns the query, the results, and
   // the open state. We only knock on its door.
   const openPalette = () => window.dispatchEvent(new CustomEvent("ij:open-palette"));
+
+  // Next leaps 38-a: Chat beside, one quiet icon among the bar's actions
+  // (never on the chat itself, a pop-out or Quick Ask's window).
+  // Quick Ask's answer window is a pop-out (`isPopout`), so this hides there
+  // too. (No state of its own: a second mount-time state here made the
+  // page's own ids disagree with the server's on hydration, in the dev build.)
+  const besideOpen = useChatBesideOpen();
+  const besideHere = !!pathname && besideShownOn(pathname, { popout: isPopout });
 
   return (
     <header
@@ -309,6 +318,26 @@ export function TitleBar({ right }: { right?: React.ReactNode }): React.JSX.Elem
             className={`grid ${BAR_CONTROL_H} w-9 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 sm:w-8`}
           >
             <AppWindow size={14} strokeWidth={2} />
+          </button>
+        )}
+
+        {/* CHAT BESIDE (next leaps 38-a): a small chat on the right of this
+            page, that knows the page. An icon among the bar's actions, not
+            a labelled button; its name is its title and aria-label. */}
+        {besideHere && (
+          <button
+            type="button"
+            data-testid="chat-beside-toggle"
+            onClick={toggleChatBeside}
+            aria-label={CHAT_BESIDE_WORDS}
+            aria-pressed={besideOpen}
+            title={`${CHAT_BESIDE_WORDS}: ask about this page`}
+            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+            className={`grid ${BAR_CONTROL_H} w-9 shrink-0 place-items-center rounded-lg transition-colors hover:bg-white/[0.06] hover:text-zinc-100 sm:w-8 ${
+              besideOpen ? "text-accent-soft" : "text-zinc-400"
+            }`}
+          >
+            <PanelRight size={14} strokeWidth={2} />
           </button>
         )}
 

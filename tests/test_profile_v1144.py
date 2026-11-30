@@ -399,6 +399,21 @@ async def test_profile_reaches_every_prompt_seam(tmp_path, monkeypatch):
     ).status_code == 200
     assert any(_MARK in s for s in seen["systems"]), "apply-a-skill seam"
 
+    # (h) Next leaps 38-a: Chat beside any page. Its turns carry the page
+    # they were sent beside (and Auto tools, so the page's own tools arm);
+    # both lanes keep the identity spine for them.
+    beside = {
+        "messages": [{"role": "user", "content": "pause the Monday one until January"}],
+        "page_context": {"title": "Schedules", "path": "/schedules", "text": "Monday backup | On"},
+        "auto_tools": True,
+    }
+    seen["systems"].clear()
+    assert client.post("/chat", json=beside).status_code == 200
+    assert any(_MARK in s for s in seen["systems"]), "Chat beside, the plain lane"
+    captured.clear()
+    assert client.post("/chat/stream", json=beside).status_code == 200
+    assert _MARK in captured.get("system", ""), "Chat beside, the stream lane"
+
 
 def test_no_profile_means_no_added_prompt_text(tmp_path):
     """The regression that matters most for existing installs: with an empty

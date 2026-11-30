@@ -63,6 +63,12 @@ class ScheduledTaskRecord(SQLModel, table=True):
     #: Leap 06-a: when the user pressed Keep it on a rehearsal of this
     #: schedule (None = never). Additive column (auto-reconciled).
     rehearsed_at: datetime | None = None
+    #: Next leaps 38-a: a paused schedule's "until" (None = paused until the
+    #: user turns it on). The scheduler zone's wall clock, like ``run_at``;
+    #: a one-time job turns the schedule back on then, and a start after it
+    #: passed turns it on at once (``Scheduler.start``). Additive column
+    #: (auto-reconciled).
+    resume_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
 
     def decoded_payload(self) -> dict:

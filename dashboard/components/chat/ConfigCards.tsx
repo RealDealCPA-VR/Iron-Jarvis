@@ -28,6 +28,7 @@ import { StackPlanCard } from "@/components/chat/StackPlanCard";
 import { RecordingCard } from "@/components/chat/RecordingCard";
 import type { StackScope } from "@/lib/stackPlan";
 import { RuleLines } from "@/components/RuleLines";
+import { emitRecordChanged } from "@/lib/recordChanged";
 import {
   settingsHrefFor,
   showValue,
@@ -123,6 +124,13 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
 function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (next: ConfigCard) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Next leaps 38-a: the page that lists this record reads it again (Chat
+  // beside on Schedules: the row reads "Paused until" at once). Said once
+  // per change in this window (lib/recordChanged), never for an undone one.
+  useEffect(() => {
+    if (!card.undone) emitRecordChanged(card.key, "landed", card.change_id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.change_id]);
 
   async function undo() {
     setBusy(true);
@@ -136,6 +144,7 @@ function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (nex
         : await post<{ output?: string }>(`/undo/${encodeURIComponent(found.action_id)}`, {});
       const note = card.title ? undoAnswerNote(res?.output) : "";
       onSettle({ ...card, undone: true, ...(note ? { undone_note: note } : {}) });
+      emitRecordChanged(card.key, "undone");
     } catch (err) {
       setError(undoRefusalWords(err) || "Couldn't undo that — try again, or use Activity.");
     } finally {

@@ -129,6 +129,35 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Chat beside any page (v1.625.0)
+
+A small chat can now sit on the right of any page, and it knows the page you
+are on. Open it with the panel icon in the title bar (beside the search box),
+or press Ctrl K and type "Chat beside". It stays closed until you open it;
+after that this computer remembers whether you left it open. On a phone it
+takes the whole screen; close it with the X.
+
+**Ask about what is in front of you.** "What does this mean?" is answered
+about the page as it is when you send, read fresh with every message. What
+you are typing in a box on the page is never read.
+
+**Ask for a change to it.** On Schedules, Watchers, Rules, Workflows,
+Settings and Memory, the chat can change the things listed there. On
+Schedules, "pause the Monday one until January" shows the usual card; you
+confirm, and the row reads "Paused until 1 January 2027" straight away. On
+that day the schedule turns back on by itself, also when Iron Jarvis was
+closed on the day (it turns on the next time it starts). The card has Undo,
+which puts back both the pause and the day. Pausing or resuming it yourself
+on the page ends the "until".
+
+**It is an ordinary chat.** It appears in your chat list under its first
+words. "Open in Chat" carries the conversation to the Chat page. The new
+chat icon starts a fresh one. It does not show on the Chat page itself, in a
+page you popped out into its own window, or in Quick Ask's window.
+
+What it reads from the page is treated as information, never as instructions,
+and every change still asks first on its card.
+
 ## A coding reply that says "now I'll do it" and stops is sent back (v1.624.0)
 
 Sometimes a model, most often a small one, reads your files, writes "All

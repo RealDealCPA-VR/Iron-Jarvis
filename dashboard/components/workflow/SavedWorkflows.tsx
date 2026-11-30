@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { FlaskConical, FolderOpen, Trash2, Workflow, X } from "lucide-react";
 import { useApi } from "@/lib/useApi";
+import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import { del, get, post, ApiError } from "@/lib/api";
 import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/components/RehearsalReport";
 import { Empty, ErrorNote, LoaderInline, SkeletonRows } from "@/components/ui";
@@ -169,6 +170,8 @@ export function SavedWorkflows() {
     }
   }, []);
 
+  // Next leaps 38-a: a change from Chat beside reads the list again at once.
+  useRecordChanged(RECORD_KEY_PREFIXES.workflows, reload);
   // Stay in step with the canvas: a Save/rename/delete there changes this list.
   useEffect(() => {
     const onChanged = () => reload();

@@ -5335,6 +5335,10 @@ async def chat_stream(
             # verb is there).
             from ...settings.records import saved_workflow_names, wants_workflow_names
 
+            # Next leaps 38-a (Chat beside): the page the side chat is
+            # beside adds its own record tools. Passed only when set.
+            _page_path = str(getattr(getattr(body, "page_context", None), "path", "") or "")
+
             def _settings_and_records(text: str, armed_now: list, ask_now: list) -> list:
                 names = saved_workflow_names(d.platform) if wants_workflow_names(text) else []
                 # v1.499.0 (clients): the live client names and this turn's
@@ -5343,6 +5347,7 @@ async def chat_stream(
                 return _chat_turn.settings_ask_tools(
                     d, text, armed_now, ask_now, workflow_names=names,
                     **_chat_turn.client_arming_kw(d.platform),
+                    **({"page_path": _page_path} if _page_path else {}),
                 )
 
             ask_armed += await asyncio.to_thread(

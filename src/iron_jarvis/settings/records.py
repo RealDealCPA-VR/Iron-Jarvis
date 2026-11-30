@@ -934,6 +934,8 @@ def snap_schedule(platform: Any, name: str) -> dict[str, Any] | None:
         # Idea 39 (39-a): where it reports, so an Undo puts it back.
         "id": rec.id,
         "chat_thread_id": str(getattr(rec, "chat_thread_id", "") or ""),
+        # Next leaps 38-a: a pause's "until", so an Undo restores both fields.
+        "resume_at": _iso(getattr(rec, "resume_at", None)),
     }
 
 
@@ -988,15 +990,21 @@ def restore_schedule(platform: Any, name: str, prior: dict[str, Any] | None) -> 
             payload=prior.get("payload") or {},
             enabled=bool(prior.get("enabled", True)),
         )
+        if not prior.get("enabled", True) and prior.get("resume_at"):
+            sch.update_task(name, resume_at=prior["resume_at"])  # 38-a: its "until" too
         made = sch.get(name)
         _restore_report_target(platform, "schedule", getattr(made, "id", ""), prior, always=True)
         return f"undo: recreated the schedule '{name}'"
+    enabled = bool(prior.get("enabled", True))
     rec = sch.update_task(
         name,
         **trig,
         kind=prior.get("kind") or "workflow",
         payload=prior.get("payload") or {},
-        enabled=bool(prior.get("enabled", True)),
+        enabled=enabled,
+        # Next leaps 38-a: BOTH fields come back (a snapshot from before the
+        # "until" existed has none: the schedule is restored with no date).
+        resume_at=None if enabled else (prior.get("resume_at") or None),
     )
     _restore_report_target(platform, "schedule", getattr(rec, "id", ""), prior)
     return f"undo: restored the schedule '{name}'"
@@ -1028,7 +1036,31 @@ def _describe_schedule(s: dict[str, Any] | None) -> str | None:
         if t == "interval"
         else f"cron {s.get('cron')}"
     )
-    return f"{when}{'' if s.get('enabled', True) else ' (paused)'}{_reports_words(s)}"
+    return f"{when}{'' if s.get('enabled', True) else _paused_words(s)}{_reports_words(s)}"
+
+
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def until_words(when: Any) -> str:
+    """Next leaps 38-a: a pause's "until" as the card and the row say it,
+    "1 January 2027" (the day only; the month in words, never the PC's
+    locale). "" for a value that is not a date."""
+    try:
+        from datetime import datetime as _dt
+
+        d = when if isinstance(when, _dt) else _dt.fromisoformat(str(when))
+        return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _paused_words(s: dict[str, Any]) -> str:
+    until = until_words(s.get("resume_at")) if s.get("resume_at") else ""
+    return f" (paused until {until})" if until else " (paused)"
 
 
 def _reports_words(s: dict[str, Any]) -> str:
@@ -2406,6 +2438,9 @@ class ScheduleUpdateTool(_RecordTool):
     description = (
         "Change an existing scheduled task: its timing (exactly one of `cron`, `run_at`, "
         "`interval_seconds`), its `payload`, or pause/resume it with `enabled`. "
+        "`resume_at` (an ISO date, YYYY-MM-DD, ahead of today): pause it UNTIL that day, "
+        "when it turns back on by itself (\"pause the Monday one until January\" = "
+        "resume_at the 1st of the next January; leave `enabled` out or false). "
         "`report_here`: true makes it report each result in THIS chat, false stops its "
         "reports (Stop reporting). The user approves on a card; the change has an Undo."
     )
@@ -2418,10 +2453,39 @@ class ScheduleUpdateTool(_RecordTool):
             "interval_seconds": {"type": "integer", "minimum": 1},
             "payload": {"type": "object"},
             "enabled": {"type": "boolean"},
+            "resume_at": {
+                "type": "string",
+                "description": "Pause until this day (YYYY-MM-DD); it turns back on by itself then.",
+            },
             "report_here": {"type": "boolean"},
         },
         "required": ["name"],
     }
+
+    def _until(self, args: dict[str, Any]) -> tuple[Any, str]:
+        """Next leaps 38-a: ``(resume_at, why)``: the day a pause ends, as the
+        scheduler takes it (None = not asked), or the sentence that refuses
+        it. Checked BEFORE anything changes."""
+        raw = args.get("resume_at")
+        if raw is None:
+            return None, ""
+        from datetime import datetime as _dt
+
+        try:
+            when = _dt.fromisoformat(str(raw).strip())
+        except ValueError:
+            return None, "Give the day it turns back on as a date, YYYY-MM-DD (for example 2027-01-01)."
+        if args.get("enabled") is True:
+            return None, (
+                "A schedule can't be turned on and wait for a day at once: leave out `enabled` "
+                "(or set it to false) to pause it until that day."
+            )
+        tz = getattr(getattr(getattr(self.platform, "scheduler", None), "scheduler", None), "timezone", None)
+        now = _dt.now(tz).replace(tzinfo=None) if tz is not None else _dt.now()
+        wall = when.astimezone(tz).replace(tzinfo=None) if (when.tzinfo and tz is not None) else when.replace(tzinfo=None)
+        if wall <= now:
+            return None, f"{until_words(wall)} has already passed: pick a day ahead to turn it back on."
+        return wall.isoformat(), ""
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..scheduling import knobs as _knobs
@@ -2430,6 +2494,9 @@ class ScheduleUpdateTool(_RecordTool):
         before = await asyncio.to_thread(snap_schedule, self.platform, name)
         if before is None:
             return ToolResult(ok=False, error=await _no_schedule_words(self.platform, name))
+        resume_at, why_not = self._until(args)
+        if why_not:
+            return ToolResult(ok=False, error=why_not)
         payload = args.get("payload")
         if isinstance(payload, dict) and payload.get("script") not in (None, {}):
             return ToolResult(ok=False, error=_knobs.SCRIPT_FROM_AGENT_REFUSAL)
@@ -2455,14 +2522,19 @@ class ScheduleUpdateTool(_RecordTool):
                     )
                 except ScheduleRefused as exc:
                     return ToolResult(ok=False, error=exc.detail)
+            # 38-a: the "until" rides only when asked (left out, the
+            # scheduler keeps or ends it by its own rule).
+            until_kw = {"resume_at": resume_at} if resume_at is not None else {}
             await asyncio.to_thread(
-                self.platform.scheduler.update_task,
-                name,
-                cron=args.get("cron"),
-                run_at=args.get("run_at"),
-                interval_seconds=args.get("interval_seconds"),
-                payload=payload if isinstance(payload, dict) else None,
-                enabled=args.get("enabled") if isinstance(args.get("enabled"), bool) else None,
+                lambda: self.platform.scheduler.update_task(
+                    name,
+                    cron=args.get("cron"),
+                    run_at=args.get("run_at"),
+                    interval_seconds=args.get("interval_seconds"),
+                    payload=payload if isinstance(payload, dict) else None,
+                    enabled=args.get("enabled") if isinstance(args.get("enabled"), bool) else None,
+                    **until_kw,
+                )
             )
         except _knobs.KnobError as exc:
             return ToolResult(ok=False, error=exc.detail)
@@ -2476,10 +2548,13 @@ class ScheduleUpdateTool(_RecordTool):
                 return ToolResult(ok=False, error=why)
         after = await asyncio.to_thread(snap_schedule, self.platform, name)
         old, new = _describe_schedule(before), _describe_schedule(after)
+        # 38-a: a pause until a day says so in the card's own words.
+        until = until_words((after or {}).get("resume_at")) if resume_at is not None and after else ""
+        title = f"Paused until {until}" if until else "Schedule changed"
         return ToolResult(
             ok=True,
             output=f"Changed the schedule '{name}': {old} → {new}.",
-            data={"record_change": self._card("Schedule changed", f"Schedule “{name}”", old, new, f"schedule.{name}")},
+            data={"record_change": self._card(title, f"Schedule “{name}”", old, new, f"schedule.{name}")},
         )
 
 
