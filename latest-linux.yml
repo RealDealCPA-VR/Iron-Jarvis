@@ -1,12 +1,12 @@
-version: 1.628.0
+version: 1.630.0
 files:
-  - url: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.628.0/Iron-Jarvis-x86_64.AppImage
-    sha512: LUA9NaTnvnJeq5ro+L3QuIdZVQzLkzMcgI1Mtbu0WOs99vzTBMHMGJhJ/8q2P7Bdp9e5JRdkikbkH5HFIuw8zw==
-    size: 442853711
-    blockMapSize: 462675
-  - url: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.628.0/Iron-Jarvis-amd64.deb
-    sha512: QI3iq9THbYXgykoSaHIWmfH/RzHEnZY399o63e4haeCFxUT/VuXtaYBzyX+F6s9A7HqbIW25hAp9UCU+GJV67g==
-    size: 381874320
-path: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.628.0/Iron-Jarvis-x86_64.AppImage
-sha512: LUA9NaTnvnJeq5ro+L3QuIdZVQzLkzMcgI1Mtbu0WOs99vzTBMHMGJhJ/8q2P7Bdp9e5JRdkikbkH5HFIuw8zw==
-releaseDate: '2026-11-30T21:21:51.977Z'
+  - url: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.630.0/Iron-Jarvis-x86_64.AppImage
+    sha512: uoqbpPxVhWSlZAPYWqfniq1O1B/1HRDuS54wXeURLyt+C1fEf0zWnXeOEv7mn+2uJ0AgYxyG9irwft8kihV+pw==
+    size: 442923460
+    blockMapSize: 462792
+  - url: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.630.0/Iron-Jarvis-amd64.deb
+    sha512: bf4o8nGi8hiUsVv1Bn3LlAKFIues9jumPCdva7yj3GkCiZz13SsLT2FVo/RrM/z+4R7R51j7x2LxfxEVHZ4+ZQ==
+    size: 381928844
+path: https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/download/v1.630.0/Iron-Jarvis-x86_64.AppImage
+sha512: uoqbpPxVhWSlZAPYWqfniq1O1B/1HRDuS54wXeURLyt+C1fEf0zWnXeOEv7mn+2uJ0AgYxyG9irwft8kihV+pw==
+releaseDate: '2026-11-30T22:24:10.189Z'
