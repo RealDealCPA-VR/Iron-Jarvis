@@ -149,7 +149,7 @@ MOVED_TO_GUIDED = "guided"
 MOVED_BACK = "recovered"
 
 # --------------------------------------------------------------------------- #
-# Keeping a chat's once-only blocks in place (v9.9.9, ``daemon/chat_notes``;
+# Keeping a chat's once-only blocks in place (v1.630.0, ``daemon/chat_notes``;
 # the fields are named ``notes_*``)
 # --------------------------------------------------------------------------- #
 #: A later reply of a chat whose first call the server reports reusing at
@@ -285,7 +285,7 @@ class OutcomeLedger:
     guided_rung: str = ""
     #: Usable replies running at the more guided form, while guided.
     guided_ok_run: int = 0
-    #: v9.9.9: each chat's once-only notes are kept in place for this
+    #: v1.630.0: each chat's once-only notes are kept in place for this
     #: model server (False = they are sent once, as for every other server).
     notes_kept: bool = False
     #: When that last changed (ISO, UTC); "" = it never did.
@@ -510,7 +510,7 @@ class OutcomeLedger:
             ledger.guided_rung = str(rung)
             ledger.guided_ok_run = min(runs["guided_ok_run"], RECOVER_RUN)
         ledger.fail_run = min(runs["fail_run"], STUMBLE_RUN)
-        # v9.9.9: the notes' state, each field checked (a bad one is its default).
+        # v1.630.0: the notes' state, each field checked (a bad one is its default).
         counts = {}
         for key, top in (("notes_miss_run", NOTES_MISS_RUN), ("notes_tried", NOTES_JUDGE_AFTER),
                          ("notes_hits", NOTES_JUDGE_AFTER)):
@@ -669,7 +669,7 @@ def guided_state_of(home: Path, provider: str, model_id: str) -> GuidedState | N
 
 @dataclass
 class NotesState:
-    """What the manager keeps in memory of a model's notes state (v9.9.9):
+    """What the manager keeps in memory of a model's notes state (v1.630.0):
     no ledger read on the event loop."""
 
     kept: bool = False

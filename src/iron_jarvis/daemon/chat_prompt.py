@@ -104,7 +104,7 @@ BY_NAME: dict[str, Part] = {p.name: p for p in PARTS}
 #: The parts that ALWAYS bring material from outside this PC's own memory
 #: into what rides beside a message: the page, an app's resources, a
 #: pointed-to chat. A block that holds any of them is never held for a later
-#: reply (v9.9.9, ``daemon/chat_notes``; :attr:`ChatPrompt.outside`, which
+#: reply (v1.630.0, ``daemon/chat_notes``; :attr:`ChatPrompt.outside`, which
 #: also answers for an attached file's text, the memory profile's block and
 #: everything that was found for the question other than this PC's own
 #: memory recall).
@@ -224,7 +224,7 @@ class ChatPrompt:
         self.pieces: dict[str, list[str]] = {}
         self.trace: list[tuple[str, int]] = []
         self._browser = ""
-        #: v9.9.9: why this reply's block may not be held for a later reply
+        #: v1.630.0: why this reply's block may not be held for a later reply
         #: (:attr:`outside`): each reason once, said by the part that saw it.
         self.outside_why: list[str] = []
 
@@ -304,7 +304,7 @@ class ChatPrompt:
         self.tail += grounding.query()
         self.tail += _own(ct.page_steps_block(body, platform))
         self._note("grounding", stable, always=True)
-        # v9.9.9: what a later reply may be sent again (:attr:`outside`).
+        # v1.630.0: what a later reply may be sent again (:attr:`outside`).
         # Read here, where the grounding is in hand: ONLY a recall that
         # asked this PC's own memory, and nothing else that was found.
         if str(getattr(brain, "block", "") or "").strip():
@@ -347,7 +347,7 @@ class ChatPrompt:
             self.tail += attached
             self._piece("attachments", str(attached))
             self._note("attachments", attached)
-            # v9.9.9: a file's own TEXT is outside material; the lines that
+            # v1.630.0: a file's own TEXT is outside material; the lines that
             # only name the conversation's files are the app's own. A block
             # that cannot say which (no halves) counts as text.
             files = getattr(attach_block, "files", None)
@@ -384,7 +384,7 @@ class ChatPrompt:
         beside the newest message for a plain chat reply)."""
         after = grounding.after_skill()
         self.system += after
-        self.tail += _standing(grounding.live_last())  # v9.9.9: it follows no message's words
+        self.tail += _standing(grounding.live_last())  # v1.630.0: it follows no message's words
         self._note("roster", after)
 
     def folder(self, text: str) -> None:
@@ -417,7 +417,7 @@ class ChatPrompt:
         from . import chat_turn as ct
 
         start = len(self.system)
-        # v9.9.9: these four follow a TOOL the reply holds, never this
+        # v1.630.0: these four follow a TOOL the reply holds, never this
         # message's words (``StableTurn.tool_briefs``: a chat whose blocks
         # are kept in place sends them once a request, in the instructions).
         follows = getattr(stable, "tool_briefs", None)
@@ -438,7 +438,7 @@ class ChatPrompt:
             self.system += "\n\n" + (capability_short(cap) if self.short else cap)
         if skills_fit:
             self.system += stable.later("\n\n" + skills_fit)
-            # v9.9.9: a skill's own description is text from a skill file,
+            # v1.630.0: a skill's own description is text from a skill file,
             # not the app's own words: a block that carries it is never held.
             self._outside("skills")
         self._note("briefs", self.system[start:])

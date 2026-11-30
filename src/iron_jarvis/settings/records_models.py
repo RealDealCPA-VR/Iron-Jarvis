@@ -109,7 +109,7 @@ def _report_lines(d: Any, provider: str, model: str) -> str:
 
     profile = load_profile(Path(d.platform.config.home), provider, model)
     guided = bool(d.platform.providers.reply_guided(provider, model))
-    # v9.9.9: the card's last line, while it is so (the manager's reading).
+    # v1.630.0: the card's last line, while it is so (the manager's reading).
     keeps = getattr(d.platform.providers, "keeps_notes", None)
     # Like the card: said only for a model there is a profile of.
     kept = [KEEPS_NOTES_LINE] if profile is not None and callable(keeps) and keeps(provider, model) else []

@@ -1,4 +1,4 @@
-"""Shared by the keep-notes tests (v9.9.9): a stand-in for a model server
+"""Shared by the keep-notes tests (v1.630.0): a stand-in for a model server
 of the user's own that behaves like the one measured, and a chat driven
 through both real lanes against it.
 

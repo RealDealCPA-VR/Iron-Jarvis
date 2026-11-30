@@ -99,7 +99,7 @@ export interface EnvelopeData {
    *  PC or network, so Measure checks only its tool use (never size or
    *  speed). */
   sized?: boolean;
-  /** v9.9.9: for this model's server an earlier message of a chat is sent
+  /** v1.630.0: for this model's server an earlier message of a chat is sent
    *  again with what Iron Jarvis first added beside it (the server reuses a
    *  chat only when the whole request before is repeated; its own reuse
    *  counts decide). */
@@ -120,7 +120,7 @@ export const PAGE_CHARS = 3000;
 export const GUIDED_CARD_LINE =
   "It had trouble with tools, so Iron Jarvis is guiding it step by step.";
 
-/** v9.9.9: said last, and only while it is so (the daemon's
+/** v1.630.0: said last, and only while it is so (the daemon's
  *  envelope/plain.KEEPS_NOTES_LINE, word for word). */
 export const KEEPS_NOTES_LINE =
   "Where it can, Iron Jarvis sends this model server a chat's earlier messages exactly as it " +
@@ -134,7 +134,7 @@ export const KEEPS_NOTES_LINE =
  *    ("at least" when a larger window was never tried);
  *  - how fast it writes: words a second.
  * Nothing measured, nothing said: a figure is never guessed.
- * v9.9.9: one more line, last, only while chats are sent that way to the
+ * v1.630.0: one more line, last, only while chats are sent that way to the
  * model's server (the daemon says so; never a guess).
  */
 export function plainModelLines(

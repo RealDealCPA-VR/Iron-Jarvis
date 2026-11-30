@@ -1,4 +1,4 @@
-"""Keeping a chat's once-only blocks in place (v9.9.9): a SAVED chat, as the
+"""Keeping a chat's once-only blocks in place (v1.630.0): a SAVED chat, as the
 page runs it, through BOTH chat lanes.
 
 The page saves the chat after every reply. That alone moves a live figure in

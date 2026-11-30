@@ -938,7 +938,7 @@ def _note_call(adapter: Any, response: Any) -> None:
 
 
 def only_kept_for(adapter: Any, system: Any, messages: Any, manager: Any = None) -> "tuple[Any, Any]":
-    """v9.9.9 (``daemon/chat_notes``): the instructions and messages THIS
+    """v1.630.0 (``daemon/chat_notes``): the instructions and messages THIS
     adapter is sent, as ``(system, messages)``.
 
     For a model server that reuses a request only when the whole request
@@ -2521,7 +2521,7 @@ class ModelRouter:
         ``reasoning`` (v1.263.0) rides only when set — the call stays
         byte-identical for every adapter and test double otherwise."""
         t0 = self._clock()
-        # v9.9.9: a kept block goes only to the server it is for.
+        # v1.630.0: a kept block goes only to the server it is for.
         _system, _messages = only_kept_for(adapter, system, messages, self.manager)
         resp = await adapter.complete(
             system=_system, messages=_messages, tools=tools,
@@ -3063,7 +3063,7 @@ class ModelRouter:
         # v1.323.0: every attempt's frames go through the `<think>` splitter
         # (a fresh one per attempt), and only an ANSWER frame commits the
         # attempt — a `thinking` frame is display-only (`_is_answer_frame`).
-        # v9.9.9: a kept block goes only to the server it is for (the
+        # v1.630.0: a kept block goes only to the server it is for (the
         # `_timed_complete` twin), on the straight pass and on every try.
         system, messages = only_kept_for(adapter, system, messages, self.manager)
         if not retry:

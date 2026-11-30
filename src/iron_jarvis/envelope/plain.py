@@ -9,7 +9,7 @@ twin: change both together), each said ONLY when it was measured:
   ("at least" when a larger window was never tried);
 * how fast it writes — words a second;
 * and, only while it is so, that each chat's notes are kept in place for its
-  server (v9.9.9: from the server's own reuse counts, never a guess).
+  server (v1.630.0: from the server's own reuse counts, never a guess).
 
 Nothing measured, nothing said: a figure is never guessed.
 """
@@ -21,7 +21,7 @@ from .profile import TOOL_PROTOCOL_LADDER, TOOL_PROTOCOL_THRESHOLDS, CapabilityP
 
 #: The card's guided line (the reply's quiet line says the same reason).
 GUIDED_CARD_LINE = "It had trouble with tools, so Iron Jarvis is guiding it step by step."
-#: v9.9.9: said LAST, and only while it is so: this model's server reuses
+#: v1.630.0: said LAST, and only while it is so: this model's server reuses
 #: a chat only when the whole request before is repeated, so an earlier
 #: message is sent again with what the app first added beside it
 #: (``daemon/chat_notes``). Worded to be true wherever it can be shown: not

@@ -321,7 +321,7 @@ def sent_record(
     reply fits (the context report's ``dropped``; the fit made for each
     model call, ``chat_turn._fit_turn_transcript``, may leave out more, so
     read it as "at least"). When it is above 0 the "messages" size is what
-    the chat holds, not what was sent. ``held`` (v9.9.9): the size of what
+    the chat holds, not what was sent. ``held`` (v1.630.0): the size of what
     Iron Jarvis sends AGAIN beside the chat's earlier messages, for a model
     server whose chats are sent that way (``daemon/chat_notes``): what it
     remembered for those messages. It is counted under "memory" ("What Iron

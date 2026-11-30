@@ -1,4 +1,4 @@
-"""Keeping a chat's once-only blocks in place (v9.9.9): the switch and its parts.
+"""Keeping a chat's once-only blocks in place (v1.630.0): the switch and its parts.
 
 * the switch learns from the model server's own counts alone, per provider
   and model: four later replies running that it reused nothing of keep the

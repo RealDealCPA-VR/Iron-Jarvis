@@ -254,7 +254,7 @@ class LLMMessage:
     #: of the part that comes back. 0 = no hint; every adapter that ignores it
     #: still sends ``content`` whole.
     stable_chars: int = 0
-    #: v9.9.9 (``daemon/chat_notes``): a plain chat request built in the
+    #: v1.630.0 (``daemon/chat_notes``): a plain chat request built in the
     #: KEPT FORM for one model server names that server on every user message
     #: that carries a block of the app's: ``kept_for`` = (provider, model,
     #: address). On an EARLIER message the last ``kept_chars`` characters of

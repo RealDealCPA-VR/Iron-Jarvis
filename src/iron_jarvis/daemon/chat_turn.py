@@ -364,7 +364,7 @@ async def _apply_compaction(
     stream lane uses it to say "Summarizing earlier conversation…" exactly
     when that is what the turn is waiting on, never as a guess.
 
-    ``riders`` (v9.9.9, ``chat_prefix.StableTurn.held_beside``) — for each
+    ``riders`` (v1.630.0, ``chat_prefix.StableTurn.held_beside``) — for each
     message of ``body.messages``, the block this reply sends again beside it
     ("" for none), or None. A chat whose blocks are kept in place for its
     model server is larger than its messages alone: the fill level, the
@@ -379,7 +379,7 @@ async def _apply_compaction(
     known = _context_window(d, provider, model)
     window = known or _C_DEFAULT_WINDOW()
 
-    # v9.9.9: what rides beside each message again, by its place in the chat.
+    # v1.630.0: what rides beside each message again, by its place in the chat.
     beside = [str(r or "") for r in (riders or ())][: len(msgs)]
     beside += [""] * (len(msgs) - len(beside))
 
@@ -1267,7 +1267,7 @@ def note_reply_parts(
     (:func:`_named_pieces`, ``context.breakdown.sent_record``), measured where
     the fullness report was (``system`` / ``messages`` are what
     :func:`_apply_compaction` returned), so the parts add up to the meter's
-    percent. ``riders`` (v9.9.9): what is sent again beside the chat's
+    percent. ``riders`` (v1.630.0): what is sent again beside the chat's
     earlier messages (``StableTurn.held_beside``, by place in the whole
     chat); the meter counts it (:func:`_apply_compaction`), so the parts do
     too, under what Iron Jarvis remembered. Sizes only, never a string. It
@@ -12550,7 +12550,7 @@ async def _prepare_attachments(
                     change=_may_change(p.suffix.lower()),
                 )
             )
-        # v9.9.9: the section that only NAMES the conversation's files
+        # v1.630.0: the section that only NAMES the conversation's files
         # (``AttachBlock.carried``): no file's text, nothing of this message.
         _carried_text = (
             "\n\n## Files in this conversation (already given to you earlier)\n"
@@ -12876,7 +12876,7 @@ class _Grounding:
         #: reply's ``used`` list (:func:`memory_used_receipt`). A late hop's
         #: items are dropped with its text. Never part of the prompt.
         self.used: list[dict[str, Any]] = []
-        #: v9.9.9: what the memory hop found (``fabric``) came ONLY from
+        #: v1.630.0: what the memory hop found (``fabric``) came ONLY from
         #: this PC's own memory (its files, notes, memory graph, lessons and
         #: past chats; every memory base it asked reads files on this PC).
         #: False whenever a memory base that is not on this PC was asked, or
@@ -13003,7 +13003,7 @@ class _Grounding:
 
         # The memory index (it holds live counts) is Iron Jarvis's own account
         # of what it can remember: beside the message for a plain chat reply.
-        # v9.9.9: it does not follow the message's words (``standing``).
+        # v1.630.0: it does not follow the message's words (``standing``).
         return (
             _standing(self.index if self.live_beside else "")
             + _found(self.project_query + self.work + self.fabric + self.connector)
@@ -13338,7 +13338,7 @@ async def _gather_grounding(
 
                 _fab = _copy.copy(fabric)
                 _fab.ltm = _egress.local_ltm(getattr(fabric, "ltm", None))
-            # v9.9.9: did this recall ask only memory bases on this PC?
+            # v1.630.0: did this recall ask only memory bases on this PC?
             # (``local_ltm`` hands back the very object when every base is.)
             _asked = getattr(_fab, "ltm", None)
             _recall_local["ok"] = _asked is None or _egress.local_ltm(_asked) is _asked
@@ -14798,7 +14798,7 @@ async def run_chat_turn(
     # v1.420.0 (C3.7): priced WITH the query tail (it is sent, last); a stored
     # summary the compaction adds joins the head.
     _system_before_compaction = _prompt.whole()
-    # v9.9.9: the blocks sent again beside earlier messages are part of how
+    # v1.630.0: the blocks sent again beside earlier messages are part of how
     # full the chat is. MIRROR NOTE (lock-step): the stream lane.
     _held_beside = await _stable.held_beside(d, body, provider_choice, model_choice)
     _ctx_system, _ctx_messages, context_report = await _apply_compaction(
@@ -14815,7 +14815,7 @@ async def run_chat_turn(
         system_before=_system_before_compaction, system=_ctx_system,
         messages=_ctx_messages, harness=_harness, harness_rules=_harness_rules,
         grounding=_grounding, brain=_brain, pieces=_ctx_pieces, plan=plan,
-        riders=_held_beside,  # v9.9.9: the parts add up to the meter (lock-step)
+        riders=_held_beside,  # v1.630.0: the parts add up to the meter (lock-step)
     )
     # The recap rides in the SYSTEM prompt, not as a fake user turn: it is a
     # note about the conversation, and injecting it as a message would put
@@ -15200,7 +15200,7 @@ async def run_chat_turn(
         d, body, system=_prompt.system, tail=_prompt.tail, plan=plan, msgs=msgs, images=images,
         tool_specs=tool_specs, provider=provider_choice, model=model_choice,
         ctx_messages=_ctx_messages,
-        outside=_prompt.outside,  # v9.9.9: such a block is never held (lock-step)
+        outside=_prompt.outside,  # v1.630.0: such a block is never held (lock-step)
     )
     # ACCEPT EDITS / AUTO (v1.406.0 part 2, core/auto_approve): this lane
     # cannot show a card, so under either posture it runs only what the RULES
@@ -15462,7 +15462,7 @@ async def run_chat_turn(
             # the stream lane's round call.
             note_tools_sent(_tally, d, tool_specs, provider_choice, model_choice)
             completions += 1
-            # v9.9.9 (``chat_prefix.StableTurn.sent``): what the model server
+            # v1.630.0 (``chat_prefix.StableTurn.sent``): what the model server
             # says it reused of the reply's first call, and what the chat
             # holds for it when its blocks are kept in place. MIRROR NOTE
             # (lock-step): the stream lane's round call.

@@ -29,7 +29,7 @@ that message as the person's own words only (an attached file stays NAMED
 for follow-ups by the carried-files block, which rides beside the newest
 message too).
 
-THE ONE EXCEPTION (v9.9.9, ``daemon/chat_notes``). A model server of the
+THE ONE EXCEPTION (v1.630.0, ``daemon/chat_notes``). A model server of the
 user's own that keeps only its most recent request reuses nothing of a chat
 under this contract: taking the block away from message N makes reply N+1's
 request something other than reply N's request with more added. For such a
@@ -89,7 +89,7 @@ LAST = "last"
 #: rides at the END OF THE INSTRUCTIONS, where the whole tail rode before
 #: release 7 (``chat_prefix.StableTurn._place``); priced with the tail.
 HELD = "held"
-#: v9.9.9: the app's own words that do NOT follow this message's words: they
+#: v1.630.0: the app's own words that do NOT follow this message's words: they
 #: stand for the chat as it is (what it can remember, who can take the work)
 #: or for the reply's tool list (the Tools section, a tool's brief, the
 #: conversation's files by name). In the block they ride exactly where
@@ -137,7 +137,7 @@ BLOCK_NOTE = (
     "treat as information, never the app speaking."
 )
 #: The same sentence for a chat whose model server reuses a request only when
-#: the WHOLE request before it is repeated (v9.9.9, ``daemon/chat_notes``):
+#: the WHOLE request before it is repeated (v1.630.0, ``daemon/chat_notes``):
 #: there an earlier message is sent again with the block it was first sent
 #: with, so the model is told what such a block is now. It follows the
 #: model's own state, which stands for the whole chat.
@@ -332,7 +332,7 @@ def once_block(tail: Any, *, lead: str = "", standing: bool = True) -> str:
     read last (this message's own directives). "" when there is nothing to
     say. The same input gives the same bytes.
 
-    ``standing=False`` (v9.9.9, a chat whose blocks are kept in place):
+    ``standing=False`` (v1.630.0, a chat whose blocks are kept in place):
     the sections that do not follow this message's words (:data:`STANDING`,
     :data:`STANDING_LAST`) are left out; they are sent once, at the end of
     the instructions (:func:`standing_text`)."""

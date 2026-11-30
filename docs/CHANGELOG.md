@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.630.0
+
+**A model server that only reuses a repeated request.** Some model servers of your own keep just the last request they were sent, and can only reuse it when the next request repeats it whole and adds to the end.
+
 ## v1.629.0
 
 **Big tasks start inside the chat.** Ask for something long, made of several pieces of work ("research the three competitors, compare their prices, draft a one-page summary, then make a checklist"), and Jarvis still answers.
@@ -77,7 +81,3 @@
 ## v1.610.0
 
 **A page that never began to open gets one more try.** When a coding session opens a page in its own browser and that browser never even asks for the page, Iron Jarvis now closes it, starts a fresh one and opens the page once more.
-
-## v1.609.0
-
-**The council suggests one, and a reviewer reads the ones that passed.** When the council's attempts have all ended, its card now says which one Iron Jarvis suggests and why, and a reviewer reads the ones that passed before it does.

@@ -1,4 +1,4 @@
-"""Keeping a chat's once-only blocks in place (v9.9.9), through BOTH chat lanes.
+"""Keeping a chat's once-only blocks in place (v1.630.0), through BOTH chat lanes.
 
 A model server of the user's own that keeps only its most recent request
 reuses a request only when the request before it is repeated WHOLE with more

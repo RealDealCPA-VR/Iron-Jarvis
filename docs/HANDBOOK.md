@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.629.0 (2026-11-19).*
+holds itself to. Current as of v1.630.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,45 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## A model server that only reuses a repeated request (v1.630.0)
+
+Some model servers of your own keep just the last request they were sent, and
+can only reuse it when the next request repeats it whole and adds to the end.
+On a server like that, Iron Jarvis used to get no reuse from one reply to the
+next, so every reply read the whole chat again.
+
+Iron Jarvis now notices this by itself, from the server's own counts, and
+changes how it sends a chat to that server: earlier messages go exactly as
+they were sent before, so the server can reuse them. There is nothing to set
+up and nothing changes for any other server.
+
+What you may notice on such a server: replies in a steady chat start sooner.
+Measured on one such server, with chats saved after each reply and about a
+minute between replies, the first word came about a fifth sooner on average:
+after about 3 seconds instead of about 4.7 on the replies that could reuse
+the chat, and no sooner on the others.
+
+What it costs: a long chat on that server gets full sooner, because the notes
+Iron Jarvis adds to each message are sent again with later replies. The chat's
+meter counts them.
+
+When it does not help: a reply cannot reuse the chat when the tools on offer
+changed since the last reply, when the last reply used a tool, or when
+anything else used the server in between. Iron Jarvis keeps count. If fewer
+than half of a run of replies reuse the chat, it goes back to the usual way
+for that server and does not try again for 30 days.
+
+What is kept, and where: the notes Iron Jarvis added to a message (what it
+remembered for it, which can include short snippets from your indexed files
+and earlier chats on this PC) are kept in memory only, while the app runs.
+They are never written to disk, and are only ever sent again to the same
+server that already received them. The text of an attached file, a web page,
+a chat you pointed to, an app's data, a project's documents and a skill's own
+text are never kept this way.
+
+Where to see it: the model's card on Model servers says so in one line while
+this is on, and you can ask in chat what a model is good at.
 
 ## Big tasks start inside the chat (v1.629.0)
 

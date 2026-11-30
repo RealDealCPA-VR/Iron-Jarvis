@@ -287,7 +287,7 @@ class ProviderManager:
         #: (``outcomes.GuidedState``), set off the loop by ``note_reply_form``
         #: and ``load_guided_states``; read on the loop by ``reply_guided``.
         self._guided: dict[tuple[str, str], Any] = {}
-        #: v9.9.9: each of the user's own models' notes state, in MEMORY
+        #: v1.630.0: each of the user's own models' notes state, in MEMORY
         #: (``outcomes.NotesState``), set off the loop by ``note_reply_reuse``
         #: and ``load_guided_states``; read on the loop by ``keeps_notes``.
         self._notes: dict[tuple[str, str], Any] = {}
@@ -1167,7 +1167,7 @@ class ProviderManager:
 
     def note_reply_reuse(self, provider: str, model: str, *, sent: int, reused: "int | None",
                          later: bool, kept_form: bool = True) -> str:
-        """v9.9.9: the first model call of one plain chat reply of a user's
+        """v1.630.0: the first model call of one plain chat reply of a user's
         own model, in the server's own numbers (``envelope/outcomes.
         OutcomeLedger.record_reuse``): how many tokens it was sent and how
         many it says it reused (None = it said nothing: nothing is recorded
@@ -1196,7 +1196,7 @@ class ProviderManager:
             return ""
 
     def notes_state(self, provider: str, model: str) -> "tuple[bool, str]":
-        """v9.9.9: ``(kept, since)`` for one of the user's own models: are
+        """v1.630.0: ``(kept, since)`` for one of the user's own models: are
         each chat's once-only notes kept in place for its server right now,
         and since when (ISO, UTC; "" = it never changed)? ``(False, "")`` for
         a trusted provider and whenever nothing is known. The state counts
@@ -1220,7 +1220,7 @@ class ProviderManager:
             return False, ""
 
     def keeps_notes(self, provider: str, model: str) -> bool:
-        """v9.9.9: are each chat's once-only notes kept in place for this
+        """v1.630.0: are each chat's once-only notes kept in place for this
         model's server right now (:meth:`notes_state`)? Never raises."""
         return self.notes_state(provider, model)[0]
 
@@ -1273,7 +1273,7 @@ class ProviderManager:
                         ledger.guided, ledger.guided_rung, ledger.profile_stamp
                     )
                     found += int(ledger.guided)
-                # v9.9.9: and whether its chats' notes are kept in place.
+                # v1.630.0: and whether its chats' notes are kept in place.
                 if key not in self._notes:
                     self._notes[key] = NotesState(
                         ledger.notes_kept, ledger.notes_since, ledger.profile_stamp

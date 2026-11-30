@@ -1,5 +1,5 @@
 """The once-only blocks a chat keeps IN PLACE for one kind of model server
-(v9.9.9): the stated exception to release 7's "nothing of a message is
+(v1.630.0): the stated exception to release 7's "nothing of a message is
 kept" (``context/prefix``).
 
 WHY. Release 7 sends what changes with a message in a once-only block beside

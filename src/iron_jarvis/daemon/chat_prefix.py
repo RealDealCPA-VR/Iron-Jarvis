@@ -23,7 +23,7 @@ Later replies send that message as the person's own words only; the file
 stays NAMED for follow-ups by the carried-files block (v1.251.0), which rides
 beside the newest message too. The only thing saved is tool NAMES.
 
-THE ONE EXCEPTION (v9.9.9, ``daemon/chat_notes``; ``held_beside`` ->
+THE ONE EXCEPTION (v1.630.0, ``daemon/chat_notes``; ``held_beside`` ->
 ``_notes_begin`` -> ``_notes_stage`` -> ``sent``). For a model server of the
 user's own that reuses a request only when the whole request before it is
 repeated (found by its own reuse counts, ``ProviderManager.keeps_notes``),
@@ -237,7 +237,7 @@ class AttachBlock(str):
     knows its two halves: ``files`` (each attached file's own text: data, it
     rides inside the fence) and ``once`` (Iron Jarvis's own lines: which
     tools can open or change each file in this reply, a picture that was not
-    seen, the conversation's earlier files by name). ``carried`` (v9.9.9)
+    seen, the conversation's earlier files by name). ``carried`` (v1.630.0)
     is the last of those lines, the section that NAMES the conversation's
     earlier files ("" for none): it is the end of ``once``, and when it is
     all the block holds, the block follows no message's words."""
@@ -318,7 +318,7 @@ class StableTurn:
         self.turn = turn
         self.kept = kept or chat_kept.Kept()
         self.low_trust = bool(low_trust)
-        #: v9.9.9 (``chat_notes``): may this reply's notes be kept in place
+        #: v1.630.0 (``chat_notes``): may this reply's notes be kept in place
         #: at all? Only a plain chat reply with a chat id, at full trust,
         #: from a door that is the chat itself (never a pane cut to a few
         #: tools, never a coding session).
@@ -369,7 +369,7 @@ class StableTurn:
         carried = str(getattr(attach_block, "carried", "") or "")
         if (carried.strip() and once.endswith(carried) and not files.strip()
                 and not once[: len(once) - len(carried)].strip()):
-            # v9.9.9: nothing came with THIS message; the section only
+            # v1.630.0: nothing came with THIS message; the section only
             # names the conversation's earlier files (and which tool opens
             # each). It follows the chat and its tools, not the message's
             # words: the same bytes in the same place as ever, marked so a
@@ -532,7 +532,7 @@ class StableTurn:
         """Hold *text* for the once-only block beside the newest message and
         answer "" (a coding session: *text*, unchanged, for the system prompt).
 
-        Inside :meth:`tool_briefs` (v9.9.9) the text is one that follows
+        Inside :meth:`tool_briefs` (v1.630.0) the text is one that follows
         the reply's TOOLS, not this message's words: it rides exactly where
         it always did, and a chat whose blocks are kept in place sends it
         once a request, in the instructions (``prefix.STANDING_LAST``)."""
@@ -545,7 +545,7 @@ class StableTurn:
 
     @contextlib.contextmanager
     def tool_briefs(self):
-        """v9.9.9: what :meth:`later` is handed inside this block follows a
+        """v1.630.0: what :meth:`later` is handed inside this block follows a
         TOOL the reply holds (a tool's brief), never this message's words.
         Said around the builder's calls, not in each one, so those calls
         read as they always did."""
@@ -607,7 +607,7 @@ class StableTurn:
         tool names are saved. On any fault the reply is sent the old way (the
         tail in the system prompt), and the fault is logged.
 
-        *outside* (v9.9.9, ``ChatPrompt.outside``): the tail holds material
+        *outside* (v1.630.0, ``ChatPrompt.outside``): the tail holds material
         from outside the app's own notes (an attached file, the page, a
         pointed-to chat, an app's resources), so this message's block is
         never held for a later reply. True unless the lane says otherwise."""
@@ -646,7 +646,7 @@ class StableTurn:
             # Nothing to place the block beside: never drop it in silence.
             raise RuntimeError("no user message to place the block beside")
         riders = [""] * len(items)
-        # v9.9.9 (``chat_notes``): for a model server that reuses a request
+        # v1.630.0 (``chat_notes``): for a model server that reuses a request
         # only when the whole request before it is repeated, an earlier
         # message goes with the exact block it was first sent with. The
         # planner counts each one with its message (a rider on every message).
@@ -733,7 +733,7 @@ class StableTurn:
             if m["role"] == "user":
                 last_user = i
             if self._keeps and rider and i < len(final.messages) - 1:
-                # v9.9.9: an earlier message's kept block, marked so the
+                # v1.630.0: an earlier message's kept block, marked so the
                 # router sends it only to the model server it is kept for.
                 msg.kept_chars, msg.kept_for = len(rider), self._expected
             out.append(msg)
@@ -746,7 +746,7 @@ class StableTurn:
             if images:
                 target.images = images
             if self._keeps:
-                # v9.9.9: this request is in the kept form for ONE server;
+                # v1.630.0: this request is in the kept form for ONE server;
                 # any other adapter gets it without the earlier blocks and
                 # with the sentence every other request has (the router).
                 target.kept_for = self._expected
@@ -754,7 +754,7 @@ class StableTurn:
         await asyncio.to_thread(self._save, [P.spec_name(s) for s in tool_specs or ()])
         return system, SentMessages(out), final
 
-    # -- the blocks a chat keeps in place (v9.9.9, ``chat_notes``) ------------ #
+    # -- the blocks a chat keeps in place (v1.630.0, ``chat_notes``) ------------ #
     def _standing_for(self, tail: Any, tool_specs: Any) -> str:
         """The standing text of THIS request's instructions (the kept form).
 
@@ -1151,14 +1151,14 @@ async def begin(d: Any, body: Any, *, harness: Any = None, low_trust: bool = Fal
                 plain: bool = True) -> StableTurn:
     """This reply's :class:`StableTurn`. A coding session gets an inactive
     one. Reads the chat's kept tool names, off the loop; a new chat starts
-    empty. *plain* (v9.9.9): False for a door that is not the chat itself
+    empty. *plain* (v1.630.0): False for a door that is not the chat itself
     (a pane cut to a few tools): its notes are never kept in place. Never
     raises."""
     engine = getattr(getattr(d, "platform", None), "engine", None)
     thread = str(getattr(body, "thread_id", "") or "").strip()[: chat_kept.ID_MAX]
     if harness is not None:
         # (It knows its chat only so that :meth:`StableTurn.sent` can drop
-        # what a plain chat held there: v9.9.9.)
+        # what a plain chat held there: v1.630.0.)
         return StableTurn(active=False, engine=engine, thread=thread)
     turn = str(getattr(body, "turn_id", "") or "").strip()[: chat_kept.ID_MAX]
     kept = chat_kept.Kept()

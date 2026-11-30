@@ -272,7 +272,7 @@ def endpoint_url(provider: str, manager: Any = None, config: Any = None) -> str:
 
 def server_of(adapter: Any, manager: Any = None) -> "tuple[str, str, str]":
     """WHICH model server *adapter* talks to, as (provider, model, address):
-    the one identity a chat's kept blocks are held for (v9.9.9,
+    the one identity a chat's kept blocks are held for (v1.630.0,
     ``daemon/chat_notes``). The address is read the way :func:`endpoint_url`
     reads it (the adapter's own node or endpoint, else the manager's
     configured Ollama / custom address), so the same provider re-pointed at

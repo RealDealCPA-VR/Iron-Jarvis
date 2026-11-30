@@ -346,7 +346,7 @@ def delete_thread(engine: Any, thread_id: str) -> bool:
     from .. import chat_kept as _kept
     from ..chat_append import drop_older, ensure_older_table
 
-    # v9.9.9: the notes it kept in place for a model server (held in memory
+    # v1.630.0: the notes it kept in place for a model server (held in memory
     # only, ``chat_notes``) go first, whether or not the chat was ever saved:
     # none of them outlives a delete.
     from .. import chat_notes as _notes
@@ -4564,7 +4564,7 @@ async def chat_stream(
 
     _stable = await _stable_begin(
         d, body, harness=harness, low_trust=normalize_trust(trust) == TRUST_LOW,
-        # v9.9.9: a pane cut to a few tools (the browser sidebar, a family
+        # v1.630.0: a pane cut to a few tools (the browser sidebar, a family
         # of tools) is not the chat itself: its notes are never kept in place.
         plain=tool_ceiling is None and arm_family is None,
     )
@@ -5093,7 +5093,7 @@ async def chat_stream(
     _summarizing = asyncio.Event()
     # v1.420.0 (C3.7): priced WITH the query tail (it is sent, last).
     _system_before_compaction = _prompt.whole()
-    # v9.9.9: the blocks sent again beside earlier messages are part of how
+    # v1.630.0: the blocks sent again beside earlier messages are part of how
     # full the chat is. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
     _held_beside = await _stable.held_beside(d, body, provider_choice, model_choice)
     _compaction = asyncio.ensure_future(_apply_compaction(
@@ -5151,7 +5151,7 @@ async def chat_stream(
         system_before=_system_before_compaction, system=_ctx_system,
         messages=_ctx_messages, harness=_harness, harness_rules=_harness_rules,
         grounding=_grounding, brain=_brain, pieces=_ctx_pieces, plan=plan,
-        riders=_held_beside,  # v9.9.9: the parts add up to the meter (lock-step)
+        riders=_held_beside,  # v1.630.0: the parts add up to the meter (lock-step)
     )
     _prompt.summary(plan)
     msgs: list[LLMMessage] = [
@@ -5769,7 +5769,7 @@ async def chat_stream(
         d, body, system=_prompt.system, tail=_prompt.tail, plan=plan, msgs=msgs, images=images,
         tool_specs=tool_specs, provider=provider_choice, model=model_choice,
         ctx_messages=_ctx_messages,
-        outside=_prompt.outside,  # v9.9.9: such a block is never held (lock-step)
+        outside=_prompt.outside,  # v1.630.0: such a block is never held (lock-step)
     )
     # CONVERSATION GRANTS (v1.312.0) — "Allow for this conversation", sent by
     # the page on every turn (`body.granted_tools`). Honoured ONLY for a tool
@@ -6484,7 +6484,7 @@ async def chat_stream(
                 _chat_turn.note_tools_sent(
                     _tally, d, tool_specs, provider_choice, model_choice)
                 completions += 1
-                # v9.9.9 (``chat_prefix.StableTurn.sent``): what the model
+                # v1.630.0 (``chat_prefix.StableTurn.sent``): what the model
                 # server says it reused of the reply's first call, and what
                 # the chat holds for it when its blocks are kept in place.
                 # MIRROR NOTE (lock-step): chat_turn's round call.

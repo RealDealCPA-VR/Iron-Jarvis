@@ -1,5 +1,5 @@
 /**
- * v9.9.9: one of your own model servers that reuses a chat only when the
+ * v1.630.0: one of your own model servers that reuses a chat only when the
  * whole request before it is sent again is sent a chat's earlier messages
  * exactly as before, where that can be done. Its card says so in ONE quiet
  * line, last, and only while it is so (the daemon decides from the server's

@@ -561,7 +561,7 @@ def register(app: FastAPI, d) -> None:
         # stumbling with tools)? The manager's own reading (one stat a file).
         ask = getattr(d.platform.providers, "reply_guided", None)
         guided = await asyncio.to_thread(ask, provider, model) if callable(ask) else False
-        # v9.9.9: are chats sent to this model's server with their blocks
+        # v1.630.0: are chats sent to this model's server with their blocks
         # kept in place right now (its own reuse counts decide,
         # ``envelope/outcomes``)? The manager's own reading. (Since when is
         # in the model's record; no page shows it, so it is not sent.)

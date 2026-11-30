@@ -2949,7 +2949,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
             # (`finish_deferred_mcp` hands the result to a closer).
             if _mcp_task is not None and not _mcp_task.done():
                 _mcp_task.cancel()
-            # v9.9.9: the notes chats kept in place for a model server were
+            # v1.630.0: the notes chats kept in place for a model server were
             # only ever in memory (``daemon/chat_notes``): they go now.
             try:
                 from . import chat_notes as _chat_notes
