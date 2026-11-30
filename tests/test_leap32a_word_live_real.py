@@ -280,6 +280,40 @@ def test_tracked_changes_follow_the_documents_own_setting_and_undo_removes_them(
     assert d.Revisions.Count == 0 and _para(d, 3)[0] == text and bool(d.TrackRevisions) is True
 
 
+def test_undo_of_a_tracked_style_keeps_a_tracked_deletion_the_user_made_since(doc, tmp_path):
+    """The reviewer's case: a tracked deletion leaves the words in place and the
+    look as it was. Undo must keep it, leave the style, and say so."""
+    d, path = doc
+    d.TrackRevisions = True
+    text, _style, start, end = _para(d, 4)
+    out = _apply(path, [{"op": "set_style", "start": start, "end": end, "expect": text, "style": "Heading 2"}], tmp_path)
+    assert out["ok"] and _para(d, 4)[1] == "Heading 2", out
+    made = int(d.Revisions.Count)
+    at = start + text.index("regards")
+    d.Range(at, at + len("regards")).Delete()  # the user's own tracked deletion
+    assert int(d.Revisions.Count) == made + 1 and _para(d, 4)[0] == text
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 0 and len(back["left"]) == 1, back
+    assert "another tracked change was made there since" in back["left"][0], back
+    assert int(d.Revisions.Count) == made + 1 and _para(d, 4)[1] == "Heading 2" and _para(d, 4)[0] == text
+
+
+def test_undo_of_tracked_words_keeps_a_tracked_edit_the_user_made_there_since(doc, tmp_path):
+    d, path = doc
+    d.TrackRevisions = True
+    text, _style, start, end = _para(d, 3)
+    out = _apply(path, [{"op": "replace_range", "start": start, "end": end, "expect": text, "text": "Forms by Friday."}], tmp_path)
+    assert out["ok"], out
+    made = int(d.Revisions.Count)
+    d.TrackFormatting = True  # this scratch document's own setting
+    d.Range(start, start + len("Forms")).Bold = True  # the user's own tracked edit: the words read the same
+    now, words = int(d.Revisions.Count), str(d.Content.Text)
+    assert now == made + 1, (made, now)
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 0 and len(back["left"]) == 1 and "since" in back["left"][0], back
+    assert int(d.Revisions.Count) == now and str(d.Content.Text) == words, "the user's tracked edit is kept"
+
+
 def test_a_field_is_refused_in_words(doc, tmp_path):
     d, path = doc
     a, b = _para(d, 4)[2], _para(d, 4)[3]

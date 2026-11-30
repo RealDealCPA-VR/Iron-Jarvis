@@ -649,6 +649,36 @@ def _count(rng: Any, coll: str) -> int:
         return 0
 
 
+def _strict(rng: Any, coll: str) -> int:
+    """How many *coll* a place holds, or an error when Word cannot say: before
+    a write, "cannot tell" is never read as "nothing there"."""
+    return int(getattr(rng, coll).Count)
+
+
+def _revs(doc: Any, start: int, end: int) -> "list[list] | None":
+    """The tracked changes in a place, each as [kind, start, end, words], or
+    None when Word cannot say."""
+    try:
+        out = []
+        for rev in list(doc.Range(start, end).Revisions):
+            r = rev.Range
+            out.append([int(rev.Type), int(r.Start), int(r.End), norm_text(r.Text)])
+        return sorted(out)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _beside_tracked(cx: "Cx", start: int, end: int, n: int, op: str) -> None:
+    """With Track Changes on, Word joins a new change to a tracked change right
+    beside it, and Undo (which rejects the change) would take that one too."""
+    if not cx.track:
+        return
+    total = int(cx.doc.Content.End)
+    if _strict(cx.doc.Range(max(0, start - 1), min(total, end + 1)), "Revisions"):
+        raise Refusal(f"step {n} ({op}): that text is right beside tracked changes, which Word would join to this change, "
+                      "so Undo could not take back only this change. Accept or reject them in Word first.", "tracked")
+
+
 def _info(rng: Any, what: int) -> bool:
     try:
         return bool(rng.Information(what))
@@ -661,15 +691,15 @@ def _not_plain(doc: Any, rng: Any, *, revisions: bool = True) -> "tuple[str, str
     words back) would take away: (code, what), or None when it is plain."""
     start, end = int(rng.Start), int(rng.End)
     edges = (doc.Range(start, start), doc.Range(end, end))
-    if _count(rng, "Fields") or any(_info(e, WD_IN_FIELD_CODE) or _info(e, WD_IN_FIELD_RESULT) for e in edges):
+    if _strict(rng, "Fields") or any(_info(e, WD_IN_FIELD_CODE) or _info(e, WD_IN_FIELD_RESULT) for e in edges):
         return "field", "a field"
-    if _count(rng, "ContentControls") or any(_info(e, WD_IN_CONTENT_CONTROL) for e in edges):
+    if _strict(rng, "ContentControls") or any(_info(e, WD_IN_CONTENT_CONTROL) for e in edges):
         return "content_control", "a content control (a form box)"
     for coll, what in (("Comments", "a comment"), ("Footnotes", "a footnote"), ("Endnotes", "an endnote"),
                        ("InlineShapes", "a picture"), ("ShapeRange", "a picture or a shape")):
-        if _count(rng, coll):
+        if _strict(rng, coll):
             return "not_plain", what
-    if revisions and _count(rng, "Revisions"):
+    if revisions and _strict(rng, "Revisions"):
         return "tracked", "tracked changes"
     if _count(rng, "Cells") > 1:
         return "cells", "more than one table cell"
@@ -737,6 +767,7 @@ def _replace(cx: Cx, rng: Any, new: str, n: int, op: str, where: str) -> dict:
     before = norm_text(rng.Text)
     paras = max(1, _count(rng, "Paragraphs")) if end > start else 0
     summary = f"{where}: {_describe(before)} -> {_describe(norm_text(new))}"
+    _beside_tracked(cx, start, end, n, op)
     if cx.planning:
         cx.paragraphs += paras
         return {"op": op, "summary": summary, "start": start, "end": end, "paragraphs": paras}
@@ -752,7 +783,9 @@ def _replace(cx: Cx, rng: Any, new: str, n: int, op: str, where: str) -> dict:
         if got not in (before + norm_text(new), norm_text(new) + before):
             span_end, span = int(rng.End), rng
             got = norm_text(span.Text)
-        cx.after({"start": start, "end": span_end, "text": got, **_context(cx.doc, start, span_end)})
+        # The tracked changes the change made: Undo rejects these and no others.
+        cx.after({"start": start, "end": span_end, "text": got, "revisions": _revs(cx.doc, start, span_end),
+                  **_context(cx.doc, start, span_end)})
     else:
         rng.Text = new
         new_end = start + word_len(new)
@@ -795,13 +828,15 @@ def h_insert_after(cx: Cx, op: dict) -> dict:
     pos = int(para.Range.End) - 1  # just before that paragraph's mark
     new = "\r" + word_text(op["text"])
     where = f"after the paragraph ending at {pos}"
+    _beside_tracked(cx, pos, pos, n, "insert_after")
     if cx.planning:
         return {"op": "insert_after", "summary": f"{where}: add {_describe(norm_text(new))}", "start": pos, "end": pos}
     cx.undo({"kind": "inserted", "start": pos, "end": pos, "text": "", "track": cx.track, **_context(cx.doc, pos, pos)})
     cx.doc.Range(pos, pos).InsertAfter(new)
     end = pos + word_len(new)
     got = norm_text(cx.doc.Range(pos, end).Text)
-    cx.after({"start": pos, "end": end, "text": got, **_context(cx.doc, pos, end)})
+    cx.after({"start": pos, "end": end, "text": got, **({"revisions": _revs(cx.doc, pos, end)} if cx.track else {}),
+              **_context(cx.doc, pos, end)})
     cx.changes.append({"where": where, "before": "", "after": norm_text(new).lstrip("\n")[:400]})
     return {"op": "insert_after", "summary": f"{where}: add {_describe(norm_text(new))}"}
 
@@ -913,7 +948,7 @@ def _restylable(cx: Cx, p: Any, n: int) -> "tuple[Any, bool]":
     if listed:
         raise Refusal(f"step {n} (set_style): that paragraph is in a numbered or bulleted list, and Word takes its "
                       "numbering away with a new style in a way Jarvis cannot put back exactly. Change its style in Word.", "list")
-    if _count(r, "Revisions"):
+    if _strict(r, "Revisions"):
         raise Refusal(f"step {n} (set_style): that paragraph holds tracked changes. Accept or reject them in Word first.", "tracked")
     try:
         _plain_only(cx.doc, body, n, "set_style")
@@ -957,7 +992,8 @@ def h_set_style(cx: Cx, op: dict) -> dict:
     whole = cx.doc.Range(held[0]["start"], held[-1]["end"])
     whole.Style = style
     cx.after({"paragraphs": [{"start": h["start"], "end": h["end"], "text": norm_text(cx.doc.Range(h["start"], h["end"]).Text),
-                              "look": _look(cx.doc, cx.doc.Range(h["start"], h["start"]).Paragraphs(1))} for h in held]})
+                              "look": _look(cx.doc, cx.doc.Range(h["start"], h["start"]).Paragraphs(1)),
+                              **({"revisions": _revs(cx.doc, h["start"], h["end"])} if cx.track else {})} for h in held]})
     cx.changes.append({"where": where, "before": ", ".join(sorted({h["style"] for h in held}))[:200], "after": str(op["style"])[:200], "style": True})
     return {"op": "set_style", "summary": f"{where}: style {op['style']}"}
 
@@ -1110,7 +1146,24 @@ def _holds(doc: Any, after: dict) -> bool:
         return False
 
 
+def _tracked_since(doc: Any, start: int, end: int, made: Any) -> "str | None":
+    """Under Track Changes, Undo rejects the tracked changes in the place. It
+    does so only while they are exactly the ones the change made: a tracked
+    edit the user made there since (a deletion leaves the words in place and
+    the look as it was) is never rejected with it."""
+    if made is None:
+        return "Word could not say which tracked changes the change made there"
+    now = _revs(doc, start, end)
+    if now is None:
+        return "Word could not say which tracked changes are there now"
+    if now != made:
+        return "another tracked change was made there since"
+    return None
+
+
 def _reject_in(doc: Any, start: int, end: int) -> None:
+    """Reject the tracked changes in a place (checked by _tracked_since to be
+    exactly the ones the change made)."""
     for rev in list(doc.Range(start, end).Revisions):
         rev.Reject()
 
@@ -1126,6 +1179,9 @@ def _unstyle(doc: Any, i: int, held: dict, now: dict, track: bool) -> "tuple[int
         return 0, [f"step {i}: a paragraph's look was changed again since, so its style was left as it is"]
     kept_out = None
     if track:
+        why = _tracked_since(doc, start, end, now.get("revisions"))
+        if why:
+            return 0, [f"step {i}: {why}, so that paragraph's style was left as it is"]
         _reject_in(doc, start, end)
     else:
         r.Style = held["style"]
@@ -1179,7 +1235,14 @@ def _undo_step(doc: Any, step: dict, forgiving: bool) -> "tuple[int, list[str]]"
     if added:
         return 0, [f"step {i}: {added} was added to that text since, so it was left as it is"]
     if inv.get("track"):
+        why = _tracked_since(doc, start, end, after.get("revisions"))
+        if why:
+            return 0, [f"step {i}: {why}, so it was left as it is"]
         _reject_in(doc, start, end)
+        if kind == "range":
+            want = str(inv.get("text") or "")
+            if norm_text(doc.Range(start, start + word_len(word_text(want))).Text) != want:
+                return 1, [f"step {i}: put back, but its words read differently now; look at it in Word"]
         return 1, []
     if kind == "inserted":
         doc.Range(start, end).Delete()

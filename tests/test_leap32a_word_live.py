@@ -109,6 +109,35 @@ class _Coll:
         return iter([])
 
 
+class FakeRev:
+    """One tracked change, as Word lists it: its kind, its place, Reject."""
+
+    def __init__(self, doc: "FakeDoc", entry: list) -> None:
+        self.doc, self.entry = doc, entry
+
+    @property
+    def Type(self) -> int:  # noqa: N802
+        return self.entry[2]
+
+    @property
+    def Range(self) -> "FakeRange":  # noqa: N802
+        return FakeRange(self.doc, self.entry[0], self.entry[1])
+
+    def Reject(self) -> None:  # noqa: N802
+        self.doc.revisions = [e for e in self.doc.revisions if e is not self.entry]
+        if self.entry[3] is not None:
+            self.entry[3](self.entry)
+
+
+class _Revs(_Coll):
+    def __init__(self, revs: list) -> None:
+        super().__init__(len(revs))
+        self.revs = revs
+
+    def __iter__(self):
+        return iter(self.revs)
+
+
 class _Paras:
     """The paragraphs a range touches, as Word counts them."""
 
@@ -152,6 +181,9 @@ class FakeRange:
     def Text(self, v: str) -> None:  # noqa: N802
         if self.doc.refuse_writes:
             raise RuntimeError("Word refused")
+        if self.doc.TrackRevisions:
+            self.doc.tracked_write(self, v)
+            return
         self.doc.text = self.doc.text[: self.Start] + v + self.doc.text[self.End:]
         self.doc.bold[self.Start:self.End] = [False] * len(v)
         if self.End > self.Start:  # as Word does: a comment on words written over goes with them
@@ -180,6 +212,9 @@ class FakeRange:
         for k in range(1, self.Paragraphs.Count + 1):
             a, b = self.Paragraphs.items[k - 1]
             index = self.doc.text[:a].count("\r")
+            if self.doc.TrackRevisions:  # as Word does: a tracked change of the paragraph's style
+                was = self.doc.styles.get(index, "Normal")
+                self.doc.revisions.append([a, b, 10, lambda _e, i=index, w=was: self.doc.styles.__setitem__(i, w)])
             self.doc.styles[index] = name
             self.doc.listed.discard(index)
             if sum(self.doc.bold[a:b - 1]) * 2 > (b - 1 - a):
@@ -229,7 +264,12 @@ class FakeRange:
 
     @property
     def Revisions(self):  # noqa: N802
-        return _Coll(sum(1 for a, b in self.doc.revisions if a < max(self.End, self.Start + 1) and self.Start < b))
+        if self.doc.revisions_fail:
+            raise RuntimeError("Word did not answer")
+        # A tracked change set by a test as (start, end) is someone's own edit.
+        self.doc.revisions = [e if isinstance(e, list) else [e[0], e[1], 2, None] for e in self.doc.revisions]
+        return _Revs([FakeRev(self.doc, e) for e in self.doc.revisions
+                      if e[0] < max(self.End, self.Start + 1) and self.Start < e[1]])
 
     def __getattr__(self, name: str):
         if name in ("ContentControls", "Footnotes", "Endnotes", "InlineShapes", "ShapeRange"):
@@ -247,12 +287,41 @@ class FakeDoc:
         self.ReadOnly, self.ProtectionType, self.TrackRevisions, self.Saved = False, -1, False, True
         self.fields: list[tuple[int, int]] = []
         self.comments: list[tuple[int, int]] = []  # the places comments are on
-        self.revisions: list[tuple[int, int]] = []  # the places tracked changes are in
-        self.refuse_writes = False
+        self.revisions: list = []  # the tracked changes: (start, end), or [start, end, kind, on_reject]
+        self.refuse_writes = self.revisions_fail = False
         self.Application = SimpleNamespace(UndoRecord=FakeUndoRecord())
 
     def Range(self, start: int, end: int) -> FakeRange:  # noqa: N802
         return FakeRange(self, start, end)
+
+    def tracked_write(self, rng: FakeRange, v: str) -> None:
+        """As Word does with Track Changes on: the new words go in as an
+        insertion, the old ones stay in the document as a deletion after them."""
+        start, old = rng.Start, self.text[rng.Start:rng.End]
+        self.revisions = [e if isinstance(e, list) else [e[0], e[1], 2, None] for e in self.revisions]
+        for e in self.revisions:
+            if e[0] >= start:
+                e[0] += len(v)
+            if e[1] > start:
+                e[1] += len(v)
+        self.text = self.text[:start] + v + self.text[start:]
+        self.bold[start:start] = [False] * len(v)
+        if v:
+            self.revisions.append([start, start + len(v), 1, self._cut])
+        if old:
+            self.revisions.append([start + len(v), start + len(v) + len(old), 2, None])
+        rng.End = start + len(v)
+
+    def _cut(self, entry: list) -> None:
+        """A tracked insertion rejected: its words leave the document."""
+        a, b = entry[0], entry[1]
+        self.text = self.text[:a] + self.text[b:]
+        del self.bold[a:b]
+        for e in self.revisions:
+            if e[0] >= b:
+                e[0] -= b - a
+            if e[1] >= b:
+                e[1] -= b - a
 
     @property
     def Content(self) -> FakeRange:  # noqa: N802
@@ -514,6 +583,78 @@ def test_a_new_style_on_a_paragraph_holding_tracked_changes_is_refused(doc, tmp_
         _apply(tmp_path, [STYLE_P2])
     assert err.value.code == "tracked" and "tracked changes" in err.value.words
     assert doc.style_of(P2[0]) == "Normal" and doc.text == TEXT
+
+
+REPLACE_P3 = {"op": "replace_range", "start": P3[0], "end": P3[1], "expect": "Please send the forms by Friday.", "text": "Forms by Friday."}
+
+
+def test_undo_under_track_changes_rejects_only_the_tracked_changes_the_change_made(doc, tmp_path):
+    """Track Changes on: the change shows as tracked changes, and Undo rejects
+    exactly those, so the words and the style are as they were."""
+    doc.TrackRevisions = True
+    out = _apply(tmp_path, [REPLACE_P3])
+    assert out["ok"] and out["track_changes"] is True and len(doc.revisions) == 2, doc.revisions
+    assert "Forms by Friday.Please send the forms by Friday." in doc.text, "the old words stay as a tracked deletion"
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and back["left"] == [] and doc.text == TEXT and doc.revisions == [], back
+    out = _apply(tmp_path, [STYLE_P2, {"op": "insert_after", "start": P3[0], "end": P3[1],
+                                       "expect": "Please send the forms by Friday.", "text": "A new line."}])
+    assert out["ok"] and doc.style_of(P2[0]) == "Heading 2" and "A new line." in doc.text and len(doc.revisions) == 2
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 2 and back["left"] == [] and doc.text == TEXT and doc.revisions == [], back
+    assert doc.style_of(P2[0]) == "Normal" and doc.TrackRevisions is True
+
+
+def test_undo_of_a_tracked_style_never_rejects_a_tracked_edit_the_user_made_since(doc, tmp_path):
+    """A tracked deletion leaves the words in the document and the look as it
+    was: Undo still sees it, keeps it, and says it left that paragraph."""
+    doc.TrackRevisions = True
+    out = _apply(tmp_path, [STYLE_P2])
+    assert out["ok"] and doc.style_of(P2[0]) == "Heading 2"
+    at = doc.text.index("writing")
+    doc.revisions.append([at, at + len("writing"), 2, None])  # the user deleted "writing", tracked
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and len(back["left"]) == 1, back
+    assert "another tracked change was made there since" in back["left"][0] and "style was left as it is" in back["left"][0], back
+    assert [at, at + len("writing"), 2, None] in doc.revisions and doc.style_of(P2[0]) == "Heading 2" and doc.text == TEXT
+
+
+def test_undo_of_tracked_words_never_rejects_a_tracked_edit_the_user_made_there_since(doc, tmp_path):
+    doc.TrackRevisions = True
+    out = _apply(tmp_path, [REPLACE_P3])
+    assert out["ok"]
+    changed = doc.text
+    doc.revisions.append([P3[0], P3[0] + 5, 2, None])  # the user deleted "Forms", tracked
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and "another tracked change was made there since" in back["left"][0], back
+    assert doc.text == changed and [P3[0], P3[0] + 5, 2, None] in doc.revisions and len(doc.revisions) == 3
+
+
+def test_a_change_right_beside_a_tracked_change_is_refused_under_track_changes(doc, tmp_path):
+    """Word joins a new tracked change to one right beside it: Undo would
+    reject both, so the change is refused before anything is written."""
+    doc.TrackRevisions = True
+    doc.revisions = [(P3[1], P3[1] + 1)]  # the paragraph mark after "Friday." is a tracked change
+    for step in (REPLACE_P3, {"op": "insert_after", "start": P3[0], "end": P3[1],
+                              "expect": "Please send the forms by Friday.", "text": "A new line."}):
+        with pytest.raises(W.Refusal) as err:
+            _apply(tmp_path, [step])
+        assert err.value.code == "tracked" and "right beside tracked changes" in err.value.words, err.value.words
+        assert doc.text == TEXT and len(doc.revisions) == 1
+    doc.TrackRevisions = False
+    assert _apply(tmp_path, [REPLACE_P3])["ok"], "without Track Changes nothing is joined: the change goes ahead"
+
+
+def test_undo_writes_nothing_where_word_cannot_say_what_is_there(doc, tmp_path):
+    """Word not answering is never read as "nothing there": Undo leaves the
+    place and says so."""
+    out = _apply(tmp_path, [REPLACE_P3])
+    assert out["ok"]
+    changed = doc.text
+    doc.revisions_fail = True
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and "something Word could not describe" in back["left"][0], back
+    assert doc.text == changed
 
 
 def test_undo_writes_only_into_the_document_open_from_the_recorded_place(monkeypatch, tmp_path):
