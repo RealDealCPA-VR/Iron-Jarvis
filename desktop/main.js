@@ -37,6 +37,7 @@ const {
   Notification,
   ipcMain,
   clipboard,
+  desktopCapturer,
   powerMonitor,
   powerSaveBlocker,
 } = require("electron");
@@ -3332,7 +3333,8 @@ function createSpotlightWindow() {
   const w = 620;
   spotlightWin = new BrowserWindow({
     width: w,
-    height: 150,
+    // 36-b: room for the three presses and the chips under the box.
+    height: 220,
     x: Math.round((width - w) / 2),
     y: 180,
     frame: false,
@@ -3354,9 +3356,17 @@ function createSpotlightWindow() {
   installSpellcheckMenu(spotlightWin);
   spotlightWin.setAlwaysOnTop(true, "screen-saver");
   spotlightWin.loadFile(path.join(__dirname, "spotlight.html"));
-  // Close it if it loses focus (feels like a real spotlight).
+  // 36-b: a file dropped on the box is added by the page (spotlight.html
+  // prevents the drop's default); the box's page is never replaced.
+  spotlightWin.webContents.on("will-navigate", (event) => event.preventDefault());
+  // Close it if it loses focus (feels like a real spotlight). 36-b: not while
+  // it holds something the user put there (typed words, a chip), so a click
+  // away to start dragging a file in keeps it, and not while its own press
+  // works (the screen picture hides it; the file picker takes the focus).
   spotlightWin.on("blur", () => {
-    if (spotlightWin && !spotlightWin.isDestroyed()) spotlightWin.hide();
+    if (!spotlightWin || spotlightWin.isDestroyed()) return;
+    if (spotlightKeepsOnBlur()) return;
+    spotlightWin.hide();
   });
   // v1.333.0: a hidden overlay kept its whole renderer process alive for the
   // life of the app, used once a day or never again. After
@@ -3395,11 +3405,18 @@ function toggleSpotlight() {
   // 36-a: while Quick Ask's answer window is on screen the hotkey goes back
   // to it (one at a time), with the cursor in its box.
   if (focusQuickAnswer()) return;
+  // 36-b (D-36.2): which of OUR windows was in front, and where the pointer
+  // was, before the box takes the focus. No content is read here: "My
+  // screen" uses it only if pressed.
+  const front = rememberQuickFront();
   const win = createSpotlightWindow();
   if (win.isVisible()) {
     win.hide();
     return;
   }
+  quickFront = front;
+  // A fresh box starts empty: what an earlier box added is not this question's.
+  quickResetStage();
   win.show();
   win.focus();
   win.webContents.send("spotlight:show"); // clear + focus the input
@@ -3426,14 +3443,19 @@ function quickAskUrl(base) {
   return `${base}/chat?new=1&quick=1`;
 }
 
-// One-shot: the waiting words, or "" (none, or older than the hold). Cleared
-// whatever the answer, so a reload never sends them twice.
+// One-shot: the waiting words and the files added in the box (36-b), or
+// `{text: "", attachments: []}` (none, or older than the hold). Cleared
+// whatever the answer, so a reload never sends them twice. The files are
+// paths Iron Jarvis gave back for what main uploaded (`quickAttach`).
 function takeQuickAsk(now) {
   const p = pendingQuickAsk;
   pendingQuickAsk = null;
-  if (!p || typeof p.text !== "string" || !p.text) return "";
+  const none = { text: "", attachments: [] };
+  if (!p || typeof p.text !== "string" || !p.text) return none;
   const age = now - p.at;
-  return age >= 0 && age <= QUICK_ASK_TTL_MS ? p.text : "";
+  if (!(age >= 0 && age <= QUICK_ASK_TTL_MS)) return none;
+  const files = Array.isArray(p.attachments) ? p.attachments.slice(0, QUICK_ATTACH_MAX) : [];
+  return { text: p.text, attachments: files };
 }
 
 // Send the quick window's words to chat. Iron Jarvis is asked first whether
@@ -3442,9 +3464,15 @@ function takeQuickAsk(now) {
 // 36-a: the answer appears right there. The words wait as before, and the
 // small answer window opens where the box was (openQuickAnswer); the main
 // window is not touched.
+// 36-b: what the box added (`quickStaged`) goes with the words, and the box
+// starts empty next time. An Enter pressed while a press is still adding
+// waits for it, in words, so a file is never left behind.
 async function runSpotlightTask(task) {
+  if (quickAttachInFlight > 0) return { ok: false, error: "Still adding. Press Enter again in a moment." };
   await daemonRequest("GET", "/health", null);
-  pendingQuickAsk = { text: task, at: Date.now() };
+  const attachments = quickStaged.map((s) => ({ name: s.name, path: s.path, bytes: s.bytes }));
+  quickResetStage();
+  pendingQuickAsk = { text: task, attachments, at: Date.now() };
   openQuickAnswer();
   return { ok: true, opened: "answer" };
 }
@@ -3867,6 +3895,349 @@ function quickAskTake(event) {
   return takeQuickAsk(Date.now());
 }
 
+// --- Quick Ask: add what you copied, your screen, or a file (36-b) --------
+// Three presses under the box ("What I copied", "My screen", "Add a file")
+// and a file dropped on it each add a CHIP that goes with the question.
+// THE BOX NEVER SEES WHAT WAS ADDED: it is a local file page with no
+// clipboard bridge. A press asks the MAIN process (`spotlight:attach`,
+// answered only to the box itself: isFromSpotlight), which reads the
+// clipboard, takes the picture or reads the file HERE, uploads it to Iron
+// Jarvis on this PC (`POST /documents/upload`, as the chat's own attach does)
+// and keeps only the returned path in `quickStaged`. The box gets back
+// labels ("Copied text, 1,240 characters", "Screen picture", a file's name).
+// Enter moves the staged files into `pendingQuickAsk` with the words
+// (runSpotlightTask); the answer window's chat page takes both once
+// (`quick-ask:take`) and sends the files as the turn's attachments, where the
+// existing rules apply: they are data, read as an attachment is; a picture
+// reaches only a model that can see, and in Local only only one on this
+// network. Nothing is read until a press, and a screen picture is taken only
+// by "My screen" (captureScreen has one caller).
+// Copied text ALWAYS goes as a file ("Copied text.txt"), whatever its
+// length, never inside the words: what was copied is data, and the message is
+// the user's own words (the plan's 20,000-character line is where a copy
+// would otherwise have ridden the message; it never does).
+const QUICK_ATTACH_MAX = 4; // the chat's MAX_ATTACHMENTS (dashboard/app/chat/page.tsx)
+const QUICK_ATTACH_MAX_BYTES = 20 * 1024 * 1024; // the chat's MAX_FILE_BYTES
+// How long the box is out of sight before the picture (a frame or two for
+// the compositor to draw what was under it).
+const QUICK_CAPTURE_SETTLE_MS = 120;
+let quickStaged = [];
+// Bumped whenever the box starts over (a fresh box, an Enter): a press still
+// on its way when that happened is not the new question's.
+let quickStageGen = 0;
+let quickStageSeq = 0;
+let quickAttachInFlight = 0;
+// Remembered at the key press (rememberQuickFront): our own window that was
+// in front, if any, and where the pointer was. D-36.2.
+let quickFront = null;
+// While > 0 the box's own press is working (it is hidden for the picture, or
+// the file picker has the focus): a blur then must not hide it.
+let spotlightHolding = 0;
+// The box holds typed words (the page says so: `spotlight:draft`, a yes/no).
+let spotlightHasDraft = false;
+
+// Did this IPC message come from the box itself?
+function isFromSpotlight(event) {
+  const win = spotlightWin && !spotlightWin.isDestroyed() ? spotlightWin : null;
+  const own = win && win.webContents;
+  const sender = event && event.sender;
+  if (!sender || !own) return false;
+  return sender === own || (sender.id !== undefined && sender.id === own.id);
+}
+
+// What the box is told: an id and a label per chip. Never a path, never what
+// was copied.
+function quickChips() {
+  return quickStaged.map((s) => ({ id: s.id, label: s.label }));
+}
+
+function quickCopiedLabel(n) {
+  return `Copied text, ${Number(n).toLocaleString("en-US")} character${n === 1 ? "" : "s"}`;
+}
+
+// The box starts over: nothing staged, no words, a new generation.
+function quickResetStage() {
+  quickStaged = [];
+  quickStageGen += 1;
+  spotlightHasDraft = false;
+}
+
+// Does the box stay on screen when it loses the focus?
+function spotlightKeepsOnBlur() {
+  return spotlightHolding > 0 || spotlightHasDraft || quickStaged.length > 0;
+}
+
+// What an attach failure says in the box (the raw text goes to the log).
+function quickAttachErrorWords(raw) {
+  const m = String(raw || "");
+  if (/ECONNREFUSED|ECONNRESET|EPIPE|socket hang up|ENOTFOUND|EADDRNOTAVAIL/i.test(m)) {
+    return "Iron Jarvis isn't running yet. Open the main window.";
+  }
+  if (/did not answer in time|ETIMEDOUT/i.test(m)) return "Iron Jarvis didn't answer in time. Try again.";
+  return "That could not be added. Try again.";
+}
+
+// Hand the bytes to Iron Jarvis on this PC; its answer is where they are.
+async function quickUpload(filename, data) {
+  const res = await daemonRequest("POST", "/documents/upload", {
+    filename,
+    content_b64: data.toString("base64"),
+  });
+  if (!res || typeof res.path !== "string" || !res.path) throw new Error("the upload gave back no path");
+  return {
+    name: typeof res.name === "string" && res.name ? res.name : filename,
+    path: res.path,
+    bytes: Number.isFinite(res.bytes) ? res.bytes : data.length,
+  };
+}
+
+// A file on this PC, by its full path: only a file, at most the chat's size.
+async function quickReadFile(p) {
+  if (typeof p !== "string" || !p || p.length > 4096 || !path.isAbsolute(p)) {
+    return { error: "That can't be added. Drop a file from a folder." };
+  }
+  let st;
+  try {
+    st = await fs.promises.stat(p);
+  } catch {
+    return { error: "That file could not be read." };
+  }
+  if (!st.isFile()) return { error: "Only a file can be added, not a folder." };
+  const name = path.basename(p);
+  if (st.size > QUICK_ATTACH_MAX_BYTES) return { error: `${name} is too large (max 20 MB).` };
+  try {
+    return { filename: name, data: await fs.promises.readFile(p), label: name };
+  } catch {
+    return { error: "That file could not be read." };
+  }
+}
+
+// Read what one press adds, HERE in main: `{filename, data, label}`, or
+// `{error}` in words, or `{cancelled: true}` (the picker was closed).
+async function quickReadForAttach(kind, raw) {
+  if (kind === "copied") {
+    const text = clipboard.readText() || "";
+    if (text.trim()) {
+      const data = Buffer.from(text, "utf8");
+      if (data.length > QUICK_ATTACH_MAX_BYTES) return { error: "What you copied is too large to add (max 20 MB)." };
+      return { filename: "Copied text.txt", data, label: quickCopiedLabel(text.length) };
+    }
+    // A snip (Win+Shift+S) is a picture on the clipboard.
+    const img = clipboard.readImage();
+    if (img && !img.isEmpty()) {
+      const png = img.toPNG();
+      if (!png || !png.length) return { error: "The copied picture could not be read." };
+      if (png.length > QUICK_ATTACH_MAX_BYTES) return { error: "The copied picture is too large to add (max 20 MB)." };
+      return { filename: "Copied picture.png", data: png, label: "Copied picture" };
+    }
+    return { error: "Nothing is copied right now. Copy something, then press What I copied." };
+  }
+  if (kind === "screen") {
+    const png = await captureScreen();
+    if (!png) return { error: "The screen picture could not be taken." };
+    if (png.length > QUICK_ATTACH_MAX_BYTES) return { error: "The screen picture is too large to add (max 20 MB)." };
+    return { filename: "Screen picture.png", data: png, label: "Screen picture" };
+  }
+  if (kind === "file") {
+    // Windows' own picker, over the box; the path comes from main's dialog.
+    const box = spotlightWin && !spotlightWin.isDestroyed() ? spotlightWin : null;
+    let res;
+    spotlightHolding += 1;
+    try {
+      const opts = { title: "Add a file", properties: ["openFile"] };
+      res = box ? await dialog.showOpenDialog(box, opts) : await dialog.showOpenDialog(opts);
+    } catch {
+      res = null;
+    } finally {
+      spotlightHolding -= 1;
+      if (box && !box.isDestroyed()) box.focus();
+    }
+    const first = res && !res.canceled && Array.isArray(res.filePaths) ? res.filePaths[0] : "";
+    if (!first) return { cancelled: true };
+    return quickReadFile(first);
+  }
+  if (kind === "drop") return quickReadFile(raw && raw.path);
+  return { error: "That can't be added." };
+}
+
+// `spotlight:attach {kind}`: one press of the box. Answers `{ok, chips,
+// error?}`; the chips are labels only. "My screen" is one picture per
+// question: a second press replaces the first.
+async function quickAttach(event, raw) {
+  if (!isFromSpotlight(event)) return { ok: false, error: "", chips: [] };
+  const kind = raw && typeof raw === "object" ? raw.kind : "";
+  const full = () => kind !== "screen" || !quickStaged.some((s) => s.kind === "screen");
+  if (quickStaged.length >= QUICK_ATTACH_MAX && full()) {
+    return { ok: false, error: `Up to ${QUICK_ATTACH_MAX} things per question.`, chips: quickChips() };
+  }
+  const gen = quickStageGen;
+  quickAttachInFlight += 1;
+  try {
+    const item = await quickReadForAttach(kind, raw);
+    if (item.cancelled) return { ok: true, chips: quickChips() };
+    if (item.error) return { ok: false, error: item.error, chips: quickChips() };
+    const up = await quickUpload(item.filename, item.data);
+    // The box started over meanwhile: this press is not the new question's.
+    if (gen !== quickStageGen) return { ok: false, error: "", chips: quickChips() };
+    if (kind === "screen") quickStaged = quickStaged.filter((s) => s.kind !== "screen");
+    if (quickStaged.length >= QUICK_ATTACH_MAX) {
+      return { ok: false, error: `Up to ${QUICK_ATTACH_MAX} things per question.`, chips: quickChips() };
+    }
+    quickStageSeq += 1;
+    quickStaged.push({ id: `a${quickStageSeq}`, kind, label: item.label, name: up.name, path: up.path, bytes: up.bytes });
+    return { ok: true, chips: quickChips() };
+  } catch (err) {
+    const why = (err && err.message) || String(err);
+    desktopLog("warn", `[spotlight] could not add (${String(kind).slice(0, 12)}): ${why}`);
+    return { ok: false, error: quickAttachErrorWords(why), chips: quickChips() };
+  } finally {
+    quickAttachInFlight -= 1;
+  }
+}
+
+// `spotlight:detach {id}`: a chip's remove press. The box's own only.
+function quickDetach(event, raw) {
+  if (!isFromSpotlight(event)) return { ok: false, chips: [] };
+  const id = raw && typeof raw === "object" && typeof raw.id === "string" ? raw.id : "";
+  quickStaged = quickStaged.filter((s) => s.id !== id);
+  return { ok: true, chips: quickChips() };
+}
+
+// At the key press, before the box shows (D-36.2: "My screen" is the window
+// that was in front). Electron can name the focused window only when it is
+// one of OURS (the main window, a pop-out); for another program the window
+// list's own front-to-back order says it (pickFrontWindowSource). The pointer
+// is where the screen fallback looks. Reads no content.
+function rememberQuickFront() {
+  let sourceId = "";
+  let cursor = null;
+  try {
+    const f = BrowserWindow.getFocusedWindow();
+    if (f && !f.isDestroyed() && f !== spotlightWin && f !== quickAnswerWin) sourceId = String(f.getMediaSourceId() || "");
+  } catch {
+    sourceId = "";
+  }
+  try {
+    cursor = screen.getCursorScreenPoint();
+  } catch {
+    cursor = null;
+  }
+  return { sourceId, cursor };
+}
+
+function quickWait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// The display the pointer was on at the key press (else the primary one).
+function quickCaptureDisplay(front) {
+  try {
+    if (front && front.cursor) return screen.getDisplayNearestPoint(front.cursor);
+  } catch {
+    /* falls through */
+  }
+  try {
+    return screen.getPrimaryDisplay();
+  } catch {
+    return null;
+  }
+}
+
+// The picture's size: the display's, in its real pixels.
+function quickThumbSize(display) {
+  const size = display && display.size ? display.size : { width: 1920, height: 1080 };
+  const scale = display && Number.isFinite(display.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1;
+  return { width: Math.round(size.width * scale), height: Math.round(size.height * scale) };
+}
+
+// The window part of a capture id ("window:<handle>:0" → "<handle>").
+function sourceWindowOf(id) {
+  return String(id || "").split(":")[1] || "";
+}
+
+// Our own Quick Ask windows, which are never the picture.
+function quickOwnSourceIds() {
+  const own = new Set();
+  for (const w of [spotlightWin, quickAnswerWin]) {
+    try {
+      if (w && !w.isDestroyed()) own.add(sourceWindowOf(w.getMediaSourceId()));
+    } catch {
+      /* gone */
+    }
+  }
+  return own;
+}
+
+// Which window is the picture (pure): the remembered one of ours if listed,
+// else the frontmost window that is not Quick Ask's own.
+function pickFrontWindowSource(sources, remembered, own) {
+  const list = Array.isArray(sources) ? sources.filter((s) => s && typeof s.id === "string") : [];
+  const want = sourceWindowOf(remembered);
+  if (want) {
+    const hit = list.find((s) => sourceWindowOf(s.id) === want);
+    if (hit) return hit;
+  }
+  return list.find((s) => !own.has(sourceWindowOf(s.id))) || null;
+}
+
+// A picture that is all black (pure, over a BGRA bitmap): what a window
+// drawn with hardware overlays gives back.
+function bitmapLooksBlank(buf) {
+  if (!buf || !buf.length) return true;
+  for (let i = 0; i + 2 < buf.length; i += 4) {
+    if (buf[i] > 8 || buf[i + 1] > 8 || buf[i + 2] > 8) return false;
+  }
+  return true;
+}
+
+function imageLooksBlank(img) {
+  try {
+    if (!img || img.isEmpty()) return true;
+    return bitmapLooksBlank(img.resize({ width: 32 }).toBitmap());
+  } catch {
+    return true;
+  }
+}
+
+// "My screen": a PNG of the window that was in front when the key was
+// pressed, at its display's size, with the box out of the picture (hidden
+// for the shot, then shown again). A window that comes back empty or black
+// falls back to the whole screen under the pointer. Called ONLY from the
+// press (quickReadForAttach), never on its own.
+async function captureScreen() {
+  const box = spotlightWin && !spotlightWin.isDestroyed() ? spotlightWin : null;
+  const front = quickFront || {};
+  spotlightHolding += 1;
+  try {
+    if (box && box.isVisible()) box.hide();
+    await quickWait(QUICK_CAPTURE_SETTLE_MS);
+    const display = quickCaptureDisplay(front);
+    const thumbnailSize = quickThumbSize(display);
+    let png = null;
+    try {
+      const wins = await desktopCapturer.getSources({ types: ["window"], thumbnailSize, fetchWindowIcons: false });
+      const pick = pickFrontWindowSource(wins, front.sourceId || "", quickOwnSourceIds());
+      if (pick && !imageLooksBlank(pick.thumbnail)) png = pick.thumbnail.toPNG();
+    } catch {
+      png = null;
+    }
+    if (!png || !png.length) {
+      const screens = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize });
+      const list = Array.isArray(screens) ? screens : [];
+      const mine = display ? list.find((s) => String(s.display_id) === String(display.id)) : null;
+      const s = mine || list[0];
+      if (s && s.thumbnail && !s.thumbnail.isEmpty()) png = s.thumbnail.toPNG();
+    }
+    return png && png.length ? png : null;
+  } finally {
+    spotlightHolding -= 1;
+    if (box && !box.isDestroyed()) {
+      box.show();
+      box.focus();
+    }
+  }
+}
+
 // v1.450.0 (Wave D, item 39): what Spotlight says when its task did not
 // start — "connect ECONNREFUSED 127.0.0.1:8787" told the user nothing. A
 // connection that never opened means Iron Jarvis is not running (or still
@@ -3899,7 +4270,8 @@ function spotlightErrorWords(raw) {
 }
 
 function installSpotlightIpc() {
-  ipcMain.handle("spotlight:submit", async (_e, task) => {
+  ipcMain.handle("spotlight:submit", async (event, task) => {
+    if (!isFromSpotlight(event)) return { ok: false, error: "" };
     const t = String(task || "").trim();
     if (!t) return { ok: false, error: "Type a task first." };
     try {
@@ -3912,6 +4284,16 @@ function installSpotlightIpc() {
   });
   ipcMain.on("spotlight:close", () => {
     if (spotlightWin && !spotlightWin.isDestroyed()) spotlightWin.hide();
+  });
+  // 36-b: the box's presses ("What I copied", "My screen", "Add a file", a
+  // dropped file) and a chip's remove. Answered only to the box itself; main
+  // reads, uploads and keeps the path, the box gets labels (quickAttach).
+  ipcMain.handle("spotlight:attach", (event, raw) => quickAttach(event, raw));
+  ipcMain.handle("spotlight:detach", (event, raw) => quickDetach(event, raw));
+  // Whether the box holds typed words (a yes/no, never the words): a box
+  // that holds something stays on screen when it loses the focus.
+  ipcMain.on("spotlight:draft", (event, has) => {
+    if (isFromSpotlight(event)) spotlightHasDraft = has === true;
   });
   // v1.506.0 (north-star 6.5): the chat page takes the quick window's words,
   // once (`takeQuickAsk`). Only the dashboard may ask: the words are the

@@ -18,6 +18,7 @@
     backdrop-filter: blur(14px);
     padding: 14px 16px;
   }
+  .card.drop { border-color: rgba(34, 211, 238, 0.8); }
   .row { display: flex; align-items: center; gap: 12px; }
   .orb {
     width: 26px; height: 26px; flex: 0 0 auto; border-radius: 50%;
@@ -25,12 +26,34 @@
     box-shadow: 0 0 14px 2px rgba(34,211,238,0.55);
   }
   input {
-    flex: 1 1 auto; background: transparent; border: none; outline: none;
+    flex: 1 1 auto; min-width: 0; background: transparent; border: none; outline: none;
     color: #e5e7eb; font-size: 17px; letter-spacing: 0.1px;
   }
   input::placeholder { color: #64748b; }
+  /* 36-b: three quiet presses under the box; the chips they add. */
+  .adds { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .add {
+    font: inherit; font-size: 12px; color: #94a3b8; cursor: pointer;
+    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 999px; padding: 3px 10px;
+  }
+  .add:hover:not(:disabled), .add:focus-visible { color: #e5e7eb; border-color: rgba(34,211,238,0.45); outline: none; }
+  .add:disabled { opacity: 0.5; cursor: default; }
+  .chips { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips:empty { display: none; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; max-width: calc(50% - 3px); box-sizing: border-box;
+    font-size: 12px; color: #cffafe; background: rgba(34,211,238,0.10);
+    border: 1px solid rgba(34,211,238,0.30); border-radius: 8px; padding: 2px 4px 2px 8px;
+  }
+  .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip button {
+    font: inherit; color: #94a3b8; background: transparent; border: none; cursor: pointer;
+    padding: 0 4px; border-radius: 4px; line-height: 1;
+  }
+  .chip button:hover, .chip button:focus-visible { color: #e5e7eb; outline: none; background: rgba(255,255,255,0.06); }
   .hint {
-    margin-top: 8px; display: flex; justify-content: space-between;
+    margin-top: 8px; display: flex; justify-content: space-between; gap: 8px;
     font-size: 11px; color: #64748b;
   }
   kbd {
@@ -41,11 +64,17 @@
   .status { color: #22d3ee; }
   .status.err { color: #fb7185; }
 </style>
-<div class="card">
+<div class="card" id="card">
   <div class="row">
     <div class="orb" id="orb"></div>
     <input id="task" autofocus placeholder="Tell Iron Jarvis what to do…" autocomplete="off" spellcheck="false" />
   </div>
+  <div class="adds" role="group" aria-label="Add to your question">
+    <button type="button" class="add" data-kind="copied">What I copied</button>
+    <button type="button" class="add" data-kind="screen">My screen</button>
+    <button type="button" class="add" data-kind="file">Add a file</button>
+  </div>
+  <div class="chips" id="chips" aria-live="polite"></div>
   <div class="hint">
     <span id="status">The answer opens here.</span>
     <span><kbd>Enter</kbd> send &nbsp; <kbd>Esc</kbd> close</span>
@@ -54,10 +83,91 @@
 <script>
   const input = document.getElementById("task");
   const status = document.getElementById("status");
+  const card = document.getElementById("card");
+  const chipsEl = document.getElementById("chips");
+  const addButtons = Array.from(document.querySelectorAll(".add"));
+  const HINT = "The answer opens here.";
+  // 36-b: how many presses are still adding (Enter waits for them).
+  let adding = 0;
   function setStatus(text, err) {
     status.textContent = text;
     status.className = "status" + (err ? " err" : "");
   }
+  // The chips are LABELS the main process sent back (never what was copied,
+  // never a path). Drawn as text, never as markup: a file's name is data.
+  function renderChips(chips) {
+    chipsEl.replaceChildren();
+    for (const c of Array.isArray(chips) ? chips : []) {
+      if (!c || typeof c.id !== "string" || typeof c.label !== "string") continue;
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      const label = document.createElement("span");
+      label.textContent = c.label;
+      label.title = c.label;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", "Remove " + c.label);
+      remove.addEventListener("click", async () => {
+        try {
+          const res = await window.spotlight.remove(c.id);
+          if (res && Array.isArray(res.chips)) renderChips(res.chips);
+        } catch {
+          /* the box is closing */
+        }
+        input.focus();
+      });
+      chip.append(label, remove);
+      chipsEl.append(chip);
+    }
+  }
+  function setAdding(on) {
+    adding = Math.max(0, adding + (on ? 1 : -1));
+    for (const b of addButtons) b.disabled = adding > 0;
+  }
+  // One press: the main process reads and keeps it; the box shows the label.
+  async function add(call) {
+    setAdding(true);
+    setStatus("Adding…");
+    try {
+      const res = await call();
+      if (res && Array.isArray(res.chips)) renderChips(res.chips);
+      if (res && !res.ok && res.error) setStatus(res.error, true);
+      else setStatus(HINT);
+    } catch {
+      setStatus("That could not be added. Try again.", true);
+    } finally {
+      setAdding(false);
+      setTimeout(() => input.focus(), 30);
+    }
+  }
+  for (const b of addButtons) {
+    b.addEventListener("click", () => {
+      if (!window.spotlight || typeof window.spotlight.attach !== "function") return;
+      void add(() => window.spotlight.attach(b.dataset.kind));
+    });
+  }
+  // A file dropped on the box is added. The default is always prevented: a
+  // drop must never open the file in place of the box.
+  window.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    card.classList.add("drop");
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (e.relatedTarget === null) card.classList.remove("drop");
+  });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    card.classList.remove("drop");
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    if (!files.length || !window.spotlight || typeof window.spotlight.addDropped !== "function") return;
+    void (async () => {
+      for (const f of files) await add(() => window.spotlight.addDropped(f));
+    })();
+  });
+  input.addEventListener("input", () => {
+    window.spotlight?.draft?.(input.value.trim().length > 0);
+  });
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { window.spotlight?.close(); }
   });
@@ -65,12 +175,17 @@
     if (e.key !== "Enter") return;
     const task = input.value.trim();
     if (!task) return;
+    if (adding > 0) {
+      setStatus("Still adding. Press Enter again in a moment.");
+      return;
+    }
     input.disabled = true;
     setStatus("Sending…");
     try {
       // v1.506.0 (north-star 6.5): the words go to CHAT, not to a background
       // run. 36-a: in Quick Ask's small answer window, opened where this box
       // is (desktop/main.js runSpotlightTask); the main window is not touched.
+      // 36-b: what was added goes with them (main holds it, not this page).
       const res = await window.spotlight.submit(task);
       if (res && res.ok) {
         setStatus("✓ Opening the answer…");
@@ -86,10 +201,14 @@
       input.disabled = false;
     }
   });
-  // Clear + refocus each time the overlay is shown.
+  // Clear + refocus each time the overlay is shown (the chips too: a fresh
+  // box is a new question, and main has let go of the last one's).
   window.spotlight?.onShow(() => {
     input.disabled = false; input.value = "";
-    setStatus("The answer opens here.");
+    renderChips([]);
+    adding = 0;
+    for (const b of addButtons) b.disabled = false;
+    setStatus(HINT);
     setTimeout(() => input.focus(), 30);
   });
 </script>

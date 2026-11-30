@@ -285,6 +285,13 @@ def _window_lifted() -> str:
             _decl("QUICK_THREAD_RX"),
             _decl("quickAnswerWin"),
             _decl("_quickAnswerDestroyTimer"),
+            # 36-b (moved on purpose): what the box added waits with the words.
+            _decl("QUICK_ATTACH_MAX"),
+            _decl("quickStaged"),
+            _decl("quickStageGen"),
+            _decl("quickAttachInFlight"),
+            _decl("spotlightHasDraft"),
+            _lift("function quickResetStage("),
             _lift("function quickAskUrl("),
             _lift("function quickAnswerUrl("),
             _lift("function takeQuickAsk("),
@@ -335,7 +342,9 @@ def test_a_quick_ask_opens_one_small_answer_window_and_leaves_the_main_window_al
     assert "plain" not in out["loaded"][0]
     assert out["visibleBeforeLoad"] is False and out["visibleAfterLoad"] is True
     assert out["focused"] >= 1
-    assert out["first"] == "plain English?" and out["second"] == ""
+    # 36-b (moved on purpose): the take is {text, attachments}.
+    assert out["first"] == {"text": "plain English?", "attachments": []}
+    assert out["second"] == {"text": "", "attachments": []}
     # D-36.1: clicking into another program leaves it on screen.
     assert out["visibleAfterBlur"] is True
     # The guards: another site goes to the system browser; another page of the
@@ -433,6 +442,7 @@ def _ipc_lifted() -> str:
             _decl("QUICK_CARRY_FILE_KEY"),
             _decl("QUICK_CARRY_MAX_CHARS"),
             _decl("pendingMainCarry"),
+            _decl("QUICK_ATTACH_MAX"),
             _lift("function takeQuickAsk("),
             _lift("function quickAnswerMainPath("),
             _lift("function liveQuickAnswer("),
@@ -461,7 +471,8 @@ def test_continue_in_the_main_window_refuses_any_frame_but_the_answer_windows_ow
     assert out["hideOther"] is False and out["hideOff"] is False and out["hideOwn"] is True
     assert out["hiddenAtEnd"] == 2
     # The words were typed for the answer window: no other window takes them.
-    assert out["takeOther"] is None and out["takeOwn"] == "plain English?"
+    assert out["takeOther"] is None
+    assert out["takeOwn"] == {"text": "plain English?", "attachments": []}
 
 
 def test_the_handlers_are_wired_and_the_preload_exposes_them():

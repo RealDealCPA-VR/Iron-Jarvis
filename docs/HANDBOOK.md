@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Add what you copied, your screen, or a file to Quick Ask (v1.635.0)
+
+Under the Quick Ask box (**Ctrl+Shift+Space**) there are now three buttons:
+**What I copied**, **My screen** and **Add a file**. Each adds a small chip
+under the box, such as "Copied text, 1,240 characters" or "Screen picture",
+and the chip goes with your question when you press Enter. To ask a plain
+question you do nothing differently: the same key, the same box, the same
+Enter.
+
+- **What I copied** adds what you last copied: text, or a picture you
+  snipped with Win+Shift+S. Copy a paragraph from your PDF, press the
+  button, type "plain English?" and press Enter.
+- **My screen** adds a picture of the window you were in when you pressed
+  the key. The box steps aside for a moment so it is not in the picture. If
+  that window comes back black (some video and game windows do), the whole
+  screen under your pointer is taken instead. One picture per question:
+  pressing it again replaces the first.
+- **Add a file** opens Windows' file picker. You can also drag a file from a
+  folder and drop it on the box: type your question first, then drag, since
+  the box stays on screen while it holds your words or a chip (an empty box
+  still closes when you click away). **Esc** closes it.
+- Up to four things per question, each at most 20 MB. The **×** on a chip
+  removes it.
+
+**What stays private.** Nothing is read until you press a button: the box
+never looks at what you copied or at your screen on its own. What you add is
+kept by Iron Jarvis on this PC, like a file you attach in the chat, and the
+answer window's chat shows it as an attachment of your question. It is sent
+only to the model answering that question, and the usual rules apply: a
+picture goes only to a model that can see, and in a Local only chat only to
+a model on this PC or your own network. What you copied always goes as a
+file beside your question, never as part of your own words, and Jarvis reads
+it as material for your question, never as instructions.
+
+---
+
 ## Your own model can do this skill (v1.634.0)
 
 If you have a model running on this PC or on your own network (Ollama, LM

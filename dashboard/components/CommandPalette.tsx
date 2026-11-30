@@ -182,7 +182,11 @@ const DEEP_LINK_ITEMS: PaletteRow[] = [
     kind: "page",
     label: "Quick Ask, from any app",
     blurb: "Press the Quick Ask key in any program, ask, and the answer appears in a small window right there.",
-    aliases: ["quick ask", "quick task", "spotlight", "hotkey", "ask from anywhere", "global shortcut"],
+    // 36-b: the box's three presses find it too.
+    aliases: [
+      "quick ask", "quick task", "spotlight", "hotkey", "ask from anywhere", "global shortcut",
+      "what i copied", "my screen", "screen picture", "add a file to quick ask",
+    ],
     href: "/help?guide=handbook&section=quick-ask-the-answer-appears-right-there",
     icon: Keyboard,
   },

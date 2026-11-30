@@ -624,7 +624,7 @@ import { phaseLabel } from "@/lib/stepWords";
 import { OFFLINE_WORDS } from "@/lib/offlineWords";
 import { PACK_OFF_IN_CHAT_LINE, PACK_OFF_WORD } from "@/lib/extensionWords";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
-import { QUICK_ASK_PARAM, takeQuickAsk } from "@/lib/chatAsk";
+import { QUICK_ASK_PARAM, takeQuickAskTurn, type QuickAskTurn } from "@/lib/chatAsk";
 import { CompactChatContext, doorToMainWindow, takeMainWindowFile, toMainWindow, useAnswerWindow } from "@/lib/quickAnswer";
 import { QuickAskHeader } from "@/components/chat/QuickAskHeader";
 import { ModuleTitle } from "@/components/PageHeader";
@@ -5849,9 +5849,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // Enter the user pressed in the quick window. lib/chatAsk says why.
       const quick = params.get(QUICK_ASK_PARAM) === "1";
       if (quick) {
-        void takeQuickAsk(params.toString()).then((words) => {
-          if (words) sendRef.current(words);
-        });
+        // 36-b: with the files the box added ("What I copied", "My screen",
+        // "Add a file"), sent as this turn's attachments (sendQuickTurn).
+        void takeQuickAskTurn(params.toString()).then((turn) => sendQuickTurnRef.current(turn));
       }
       if (skill) {
         // Arm, don't validate: an unknown name just yields a chip the user can
@@ -8147,6 +8147,54 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // Stable handle for the once-registered window drag listeners below.
   const addFilesRef = useRef(addFiles);
   addFilesRef.current = addFiles;
+
+  /**
+   * Next leaps 36-b: A QUICK ASK'S FILES GO WITH ITS WORDS. The desktop's main
+   * process read and uploaded what the box's presses added (desktop/main.js
+   * quickAttach) and hands over the paths with the words, once
+   * (lib/chatAsk.takeQuickAskTurn). They are attached exactly as a file added
+   * here is: placed in the chat's folder (placeInWorkfolder), then the send
+   * is queued behind them, so it fires from the effect above with the
+   * attachments committed, and the turn carries them as `attachments`
+   * (files, data, read as any attachment is; never inside the words). Words
+   * alone send at once, as before. Offline, the words and the chips stay in
+   * the box: nothing the user chose is lost.
+   */
+  async function sendQuickTurn(turn: QuickAskTurn) {
+    if (!turn.text) return;
+    if (!turn.attachments.length) {
+      sendRef.current(turn.text);
+      return;
+    }
+    const convGen = convGenRef.current;
+    composer.setText(turn.text);
+    queuedSendRef.current = true;
+    setUploading(true);
+    uploadingRef.current = true;
+    try {
+      const files: UploadedFile[] = turn.attachments.slice(0, MAX_ATTACHMENTS);
+      let placed: UploadedFile[];
+      try {
+        placed = await placeInWorkfolder(files);
+      } catch (e) {
+        // Offline (placeInWorkfolder's one throw): the chips wait in the box
+        // with the words; the send waits for the user.
+        queuedSendRef.current = false;
+        if (e instanceof ApiError && e.status === 0) setOffline(true);
+        placed = files;
+      }
+      if (convGen !== convGenRef.current) {
+        queuedSendRef.current = false;
+        return;
+      }
+      setAttachments((prev) => [...prev, ...placed].slice(0, MAX_ATTACHMENTS));
+    } finally {
+      uploadingRef.current = false;
+      setUploading(false);
+    }
+  }
+  const sendQuickTurnRef = useRef(sendQuickTurn);
+  sendQuickTurnRef.current = sendQuickTurn;
 
   function onPickFiles(e: React.ChangeEvent<HTMLInputElement>) {
     const files = e.target.files ? Array.from(e.target.files) : [];

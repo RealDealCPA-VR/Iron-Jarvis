@@ -19,7 +19,10 @@ Moved on purpose in next leaps 36-a (Quick Ask, the answer appears right
 there): the chat page that opens is Quick Ask's small answer window
 (``openQuickAnswer``, ``tests/test_leap36a_answer_window.py``), not the main
 window, which a quick ask no longer loads or brings forward; and only that
-window's page takes the words (``quickAskTake``).
+window's page takes the words (``quickAskTake``). Moved on purpose again in
+36-b (what you copied, your screen, or a file): the take is
+``{text, attachments}``, the files the box added going with the words
+(``tests/test_leap36b_quick_chips.py``).
 
 House idiom (``test_desktop_idle_v1333.py``): the shipped functions are LIFTED
 out of ``desktop/main.js`` and run under node against stubs.
@@ -86,6 +89,13 @@ def _lifted() -> str:
         [
             _decl("QUICK_ASK_TTL_MS"),
             _decl("pendingQuickAsk"),
+            # 36-b: what the box added waits with the words.
+            _decl("QUICK_ATTACH_MAX"),
+            _decl("quickStaged"),
+            _decl("quickStageGen"),
+            _decl("quickAttachInFlight"),
+            _decl("spotlightHasDraft"),
+            _lift("function quickResetStage("),
             _lift("function quickAskUrl("),
             _lift("function takeQuickAsk("),
             _lift("async function runSpotlightTask("),
@@ -106,11 +116,13 @@ def test_the_quick_window_opens_chat_with_the_words_and_starts_no_agent_run(tmp_
     assert out["url"] == "http://localhost:8788/chat?new=1&quick=1"
     assert "dark" not in out["url"]
     assert out["result"] == {"ok": True, "opened": "answer"}
-    # The page takes the words ONCE.
-    assert out["first"] == "switch to dark mode"
-    assert out["second"] == ""
-    assert out["stale"] == "" and out["staleAfter"] is None
-    assert out["fresh"] == "fresh words"
+    # The page takes the words ONCE (36-b: with the files the box added,
+    # none here).
+    none = {"text": "", "attachments": []}
+    assert out["first"] == {"text": "switch to dark mode", "attachments": []}
+    assert out["second"] == none
+    assert out["stale"] == none and out["staleAfter"] is None
+    assert out["fresh"] == {"text": "fresh words", "attachments": []}
 
 
 @requires_node
@@ -131,7 +143,7 @@ def test_when_iron_jarvis_is_not_answering_nothing_opens_and_nothing_waits(tmp_p
     # "Iron Jarvis isn't running yet. Open the main window.").
     assert "ECONNREFUSED" in out["error"]
     assert out["loaded"] == [] and out["shown"] == 0 and out["answered"] == 0
-    assert out["first"] == ""
+    assert out["first"] == {"text": "", "attachments": []}
 
 
 def test_the_old_agent_route_and_its_done_toast_are_gone():

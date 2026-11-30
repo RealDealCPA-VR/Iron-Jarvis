@@ -113,7 +113,7 @@ vi.mock("react-markdown", () => ({ default: ({ children }: { children?: string }
 vi.mock("remark-gfm", () => ({ default: () => {} }));
 
 import ChatPage from "@/app/chat/page";
-import { QUICK_ASK_PARAM, takeQuickAsk } from "@/lib/chatAsk";
+import { QUICK_ASK_PARAM, takeQuickAskTurn } from "@/lib/chatAsk";
 
 type Bridge = { isDesktop: boolean; quickAsk?: { take: () => Promise<unknown> } };
 const W = window as unknown as { ironjarvis?: Bridge };
@@ -199,18 +199,22 @@ describe("the quick window's words are sent in chat (north-star 6.5)", () => {
   });
 });
 
-describe("takeQuickAsk (the bridge reader)", () => {
-  it("reads the bridge only for ?quick=1, and only a non-empty string", async () => {
-    expect(await takeQuickAsk("?new=1")).toBe("");
+// 36-b (moved on purpose): the one reader is `takeQuickAskTurn`, which keeps
+// the files the box added too (leap-36b-quick-attachments pins those); the
+// words are its `text`.
+describe("takeQuickAskTurn (the bridge reader)", () => {
+  it("reads the bridge only for ?quick=1, and only non-empty words", async () => {
+    const words = async (q: string) => (await takeQuickAskTurn(q)).text;
+    expect(await words("?new=1")).toBe("");
     expect(take).not.toHaveBeenCalled();
-    expect(await takeQuickAsk(`?${QUICK_ASK_PARAM}=1`)).toBe("switch to dark mode");
+    expect(await words(`?${QUICK_ASK_PARAM}=1`)).toBe("switch to dark mode");
     take.mockImplementation(async () => ({ not: "a string" }));
-    expect(await takeQuickAsk(`?${QUICK_ASK_PARAM}=1`)).toBe("");
+    expect(await words(`?${QUICK_ASK_PARAM}=1`)).toBe("");
     take.mockImplementation(async () => {
       throw new Error("refused");
     });
-    expect(await takeQuickAsk(`?${QUICK_ASK_PARAM}=1`)).toBe("");
+    expect(await words(`?${QUICK_ASK_PARAM}=1`)).toBe("");
     delete W.ironjarvis;
-    expect(await takeQuickAsk(`?${QUICK_ASK_PARAM}=1`)).toBe("");
+    expect(await words(`?${QUICK_ASK_PARAM}=1`)).toBe("");
   });
 });
