@@ -1374,6 +1374,22 @@ class ToolRegistry:
 
         rehearsing = str(getattr(ctx, "rehearsal_id", "") or "")
         held = bool(rehearsing) and _rehearsal.holds(tool)
+        # A SKILL TRYOUT (skills/tryout, the skill tryouts plan, release A):
+        # a file write whose every stated path is inside the tryout
+        # attempt's OWN practice folder runs for real (there must be a result
+        # to compare), with no Undo row (the copy is thrown away). Only a run
+        # whose rehearsal is a tryout's asks; everything else it does is held
+        # as in any rehearsal. A deny and the roster stay real refusals; an
+        # ask is lifted (nobody is there, and the copy is the night's own).
+        practice = False
+        if held and rehearsing.startswith("tryout-"):
+            from ..skills import tryout as _tryout
+
+            practice = await asyncio.to_thread(_tryout.writes_inside_practice, tool, run_args, ctx)
+            if practice:
+                held = False
+                if not decision.allowed and not deny_reason and decision.mode is PermissionMode.ASK:
+                    decision = PermissionDecision(True, PermissionMode.ASK, "tryout: a write inside its practice copy")
         would = "ask" if rehearsal_would == "ask" else "run"
         if (
             held
@@ -1573,7 +1589,7 @@ class ToolRegistry:
         # returns_untrusted_content best-effort discipline.
         undo_desc: dict[str, Any] | None = None
         capture_failed = False
-        if reversibility == Reversibility.REVERSIBLE:
+        if reversibility == Reversibility.REVERSIBLE and not practice:
             try:
                 undo_desc = await tool.capture_undo(run_args, ctx)
             except Exception:  # noqa: BLE001 — capture never blocks the tool

@@ -45,6 +45,19 @@ def _evidence(text: Any) -> dict[str, Any]:
     }
 
 
+def _tryout_view(text: Any) -> dict[str, Any]:
+    """A draft's tryout as Improvements and the Skills page read it: its
+    state, the counts and the ONE line built from them (``skills/tryout``).
+    Never a session id or a file name."""
+    from ...skills import tryout as T
+
+    t = T.load(text)
+    if not t:
+        return {}
+    matched, judged = T.counts(t)
+    return {"state": str(t.get("state") or ""), "matched": matched, "judged": judged, "line": T.line(t)}
+
+
 def _proposal_view(p) -> dict[str, Any]:
     """One proposal, FLAT (the POST /sessions convention) — always carries
     ``status`` so the UI can filter pending itself."""
@@ -64,6 +77,9 @@ def _proposal_view(p) -> dict[str, Any]:
         # draft's evidence (its days and tools; never a file name).
         "source": str(getattr(p, "source", "") or "run"),
         "evidence": _evidence(getattr(p, "evidence_json", "")),
+        # The skill tryouts plan, release A: the night review's tries of this
+        # draft on a copy of the work ({} = not tried yet).
+        "tryout": _tryout_view(getattr(p, "tryout_json", "")),
         "status": p.status,
         "created_at": p.created_at.isoformat() if p.created_at else None,
         "decided_at": p.decided_at.isoformat() if p.decided_at else None,

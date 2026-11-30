@@ -1292,8 +1292,49 @@ class SkillLearningEngine:
             db.commit()
             return 1 if row.status == "dismissed" else 0
 
+    def waits_for_tryout(self, proposal: SkillProposalRecord) -> bool:
+        """Will the night review try this draft (``skills/tryout``)? A NEW
+        skill written from repeated work (its evidence names the times), with
+        the night review on (it is what tries it)."""
+        if str(getattr(proposal, "kind", "") or "") != "create":
+            return False
+        if getattr(self._config(), "night_review", None) is not True:
+            return False
+        from ..learning import repeats
+
+        return bool(repeats.load_evidence(getattr(proposal, "evidence_json", "")).get("units"))
+
+    def keep_after_tryout(self, proposal_id: str) -> bool:
+        """The night review's tryout is done with a draft that waited for it
+        (:meth:`waits_for_tryout`): it did the job every time, or it could
+        not be tried. A draft from repeated RUNS now follows "Approve learned
+        skills automatically", as it did at mint; never a chat's, never one
+        whose work was Local only (any task of it, or one that does not say).
+        True when it was kept. BLOCKING."""
+        if not bool(getattr(self._config(), "skill_learning_auto_approve", False)):
+            return False
+        from ..learning import repeats
+
+        with session_scope(self.engine) as db:
+            row = db.get(SkillProposalRecord, proposal_id)
+            if row is None:
+                return False
+            db.expunge(row)
+        if row.status != "pending" or str(row.source or SOURCE_RUN) == "chat":
+            return False
+        units = [u for u in repeats.load_evidence(row.evidence_json).get("units") or [] if isinstance(u, dict)]
+        if not units or any(bool(u.get("local_only", True)) for u in units):
+            return False
+        self.approve(proposal_id)
+        return True
+
     def _maybe_auto_approve(self, proposal: SkillProposalRecord) -> SkillProposalRecord:
         if not bool(getattr(self._config(), "skill_learning_auto_approve", False)):
+            return proposal
+        if self.waits_for_tryout(proposal):
+            # The skill tryouts plan (D4): a new draft from repeated work is
+            # kept unasked only once the night review's tryout did the job
+            # every time (``improve/night_review._run_tryout``).
             return proposal
         try:
             return self.approve(proposal.id)

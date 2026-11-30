@@ -174,6 +174,11 @@ PROPOSERS: tuple[tuple[str, str], ...] = (
     # different days (``learning/repeats``, no model) becomes one draft,
     # written on the model of the newest of those chats.
     ("repeat", "a skill draft from the same kind of task asked for on three different days, in chat or as a task"),
+    # The skill tryouts plan, release A (``skills/tryout``): right after the
+    # draft is written, it is tried three times on a copy of the work, so the
+    # owner sees it already tried. Picked when it runs (tonight's new draft
+    # included), on the reference's own model.
+    ("tryout", "a new skill draft tried three times on a copy of the work before you see it"),
     # Next leaps 19-b: when those three times fell on a rhythm (the same
     # weekday each week), an offer to run the task by itself on it, beside
     # the draft. No model, no schedule, no rehearsal: the owner's Accept
@@ -196,6 +201,9 @@ _CATEGORY_WORDS: dict[str, Callable[[int], str]] = {
 
 #: ``True`` while this process runs a pass (one at a time).
 _IN_PASS = False
+#: The clock the running pass reads (a test's fixed ``now`` stays fixed for
+#: the tryout's own between-attempt check too).
+_PASS_CLOCK: Callable[[], datetime] = lambda: now_local()
 
 
 def _times(n: int) -> str:
@@ -533,6 +541,10 @@ def match(platform: Any, start: datetime, end: datetime, night: str = "") -> lis
     jobs += _skill_jobs(platform, night)
     jobs += _repeat_jobs(platform, end, night)
     if getattr(platform, "skill_learning", None) is not None:
+        # The skill tryouts plan: its draft is picked when the job runs, so
+        # a draft the ``repeat`` row writes tonight is tried tonight.
+        jobs.append({"key": "tryout", "proposer": "tryout", "target": ""})
+    if getattr(platform, "skill_learning", None) is not None:
         # 19-b: after the repeat drafts, so tonight's draft gets its offer.
         jobs.append({"key": "schedule_offer", "proposer": "schedule_offer", "target": ""})
     return jobs
@@ -656,12 +668,13 @@ def _entry(job: dict[str, Any], result: str, reason: str = "") -> dict[str, Any]
             "reason": reason, "key": job["key"]}
 
 
-async def _bounded(platform: Any, work: Awaitable[Any]) -> Any:
-    """``work`` with :data:`CALL_TIMEOUT_S`, cancelled at once when Emergency
-    stop is turned on. RAISES ``TimeoutError`` / ``_Stopped``."""
+async def _bounded(platform: Any, work: Awaitable[Any], *, timeout: "float | None" = None) -> Any:
+    """``work`` with :data:`CALL_TIMEOUT_S` (or ``timeout``: the tryout's
+    own), cancelled at once when Emergency stop is turned on. RAISES
+    ``TimeoutError`` / ``_Stopped``."""
     task = asyncio.ensure_future(work)
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + CALL_TIMEOUT_S
+    deadline = loop.time() + (CALL_TIMEOUT_S if timeout is None else float(timeout))
     try:
         while True:
             done, _pending = await asyncio.wait({task}, timeout=1.0)
@@ -836,6 +849,311 @@ async def _run_skill(platform: Any, job: dict[str, Any], night: str) -> tuple[di
     return _entry(job, NOTHING, reason), []
 
 
+# --------------------------------------------------------------------------- #
+# the skill tryout (the skill tryouts plan, release A)
+# --------------------------------------------------------------------------- #
+WHY_NO_TRYOUT = "no new skill draft was waiting to be tried"
+WHY_TRYOUT_CUT = "the night window closed before every try ran"
+#: The tryout's own time limit: every try, its copy and its judging.
+TRYOUT_TIMEOUT_S = 3 * (600.0 + 120.0 + 120.0) + 120.0
+#: Waiting drafts looked at to find one the budget allows (as ``SKILL_LOOK``).
+TRYOUT_LOOK = 5
+
+
+def _tryout_drafts(platform: Any) -> tuple[list[Any], list[Any]]:
+    """``(to try, waited too long)``: the waiting NEW skill drafts written
+    from repeated work whose tryout is not finished (``tryout_json`` empty or
+    ``trying``), oldest first: the first :data:`TRYOUT_LOOK` made in the last
+    ``tryout.FRESH_DAYS`` days, and those older than that. Removes the copies
+    of drafts that no longer wait. BLOCKING."""
+    from ..learning import repeats
+    from ..skills import tryout as T
+    from ..skills.learning_models import SkillProposalRecord as P
+
+    since = _naive(utcnow()) - timedelta(days=T.FRESH_DAYS)
+    with session_scope(platform.engine) as db:
+        rows = list(db.exec(
+            select(P).where(P.status == "pending", P.kind == "create")
+            .order_by(P.created_at.asc())  # type: ignore[attr-defined]
+        ))
+        for r in rows:
+            db.expunge(r)
+    keep = {str(r.id) for r in rows if T.load(r.tryout_json).get("state") == T.TRYING}
+    home = getattr(getattr(platform, "config", None), "home", None)
+    if home is not None:
+        T.sweep(home, keep)
+    open_ = [r for r in rows if str(T.load(r.tryout_json).get("state") or "") in ("", T.TRYING)
+             and repeats.load_evidence(r.evidence_json).get("units")]
+    fresh = [r for r in open_ if r.created_at is not None and _naive(r.created_at) >= since]
+    stale = [r for r in open_ if r not in fresh]
+    return fresh[:TRYOUT_LOOK], stale
+
+
+def _save_tryout(engine: Any, proposal_id: str, tryout: dict[str, Any]) -> bool:
+    """Keep the tryout on its draft while the draft still waits. BLOCKING."""
+    from ..skills.learning_models import SkillProposalRecord as P
+
+    with session_scope(engine) as db:
+        row = db.get(P, proposal_id)
+        if row is None or row.status != "pending":
+            return False
+        row.tryout_json = json.dumps(tryout)
+        db.add(row)
+        db.commit()
+        return True
+
+
+def _keep_unasked(learning: Any, proposal_id: str) -> bool:
+    """After its tryout, a run draft follows "Approve learned skills
+    automatically" (``SkillLearningEngine.keep_after_tryout``: the setting,
+    and never a draft from Local only work). True when it was kept: it is
+    then no longer one of the night's suggestions. BLOCKING; never raises."""
+    try:
+        return bool(learning.keep_after_tryout(proposal_id))
+    except Exception:  # noqa: BLE001 - it stays waiting, reviewable
+        log.warning("night review: a tried draft could not be kept", exc_info=True)
+        return False
+
+
+def _not_tried(engine: Any, learning: Any, prop: Any, why: str) -> bool:
+    """Mark a draft NOT tried (``why``: a key of ``tryout.NOT_TRIED_WORDS``);
+    a run draft then follows the auto-approve setting as before (there is no
+    tryout to wait for). True when it was kept unasked. BLOCKING."""
+    from ..skills import tryout as T
+
+    kept = _save_tryout(engine, prop.id, {"state": T.NOT_TRIED, "why": why, "at": utcnow().isoformat()})
+    return bool(kept and str(prop.source or "run") != "chat" and _keep_unasked(learning, prop.id))
+
+
+def _tryout_stop(platform: Any) -> str:
+    """Why the tryout must stop before its next try: Emergency stop (it
+    raises, the pass stops), the setting off, the window closed."""
+    from ..harness import night as N
+
+    config = getattr(platform, "config", None)
+    if _stopped(config):
+        raise _Stopped(SKIP_STOPPED)
+    if not enabled(config):
+        return STOP_OFF
+    if not N.window_open(config, _PASS_CLOCK()):
+        return WHY_TRYOUT_CUT
+    return ""
+
+
+async def _tryout_attempt(platform: Any, ref: Any, prop: Any, n: int, words: str, folder: Any,
+                          job: dict[str, Any], max_steps: int) -> tuple[str, bool, str, int]:
+    """ONE try: an agent run of the owner's words with the draft, in the
+    practice copy, rehearsed (``tools/rehearsal``), on the reference's own
+    model and account, at most ``max_steps`` model steps (what the night's
+    limit has left). ``(session id, finished, final reply, steps used)``.
+    Bounded by ``tryout.ATTEMPT_TIMEOUT_S``; Emergency stop cancels it (and
+    raises), and so does a cancel of the night review itself: a try never
+    runs on after the review stopped waiting for it. RAISES ``_Refused`` when
+    the work's account cannot be used now."""
+    from ..core.models import AgentRun, AgentType, Session, SessionStatus
+    from ..skills import tryout as T
+    from ..tools.rehearsal import REHEARSAL_OPTION
+
+    orch = getattr(platform, "orchestrator", None)
+    if orch is None:
+        return "", False, "", 0
+    try:
+        atype = AgentType(ref.agent_type) if ref.agent_type else AgentType.BUILDER
+    except ValueError:
+        atype = AgentType.BUILDER
+    options: dict[str, Any] = {REHEARSAL_OPTION: T.rehearsal_id(prop.id, n), "skip_memory": True,
+                               T.SKILL_OPTION: str(prop.body_md or "")}
+    if job.get("local_only"):
+        options["local_only"] = True
+    if job.get("account"):
+        # The run arms the account it was handed (``_arm_handed_account``)
+        # even when it starts after this pin is reset (a queued run).
+        options["account"] = str(job["account"])
+    token = await _arm_account(platform, job)
+    try:
+        sess = await orch.create_session(
+            words, atype, provider=job["provider"] or None, model=job["model"] or None,
+            workspace_root=str(folder), origin=f"{T.ORIGIN}{prop.id}", options=options,
+            max_steps=max(1, int(max_steps)),
+        )
+        task = asyncio.ensure_future(orch.run_session(sess.id))
+    finally:
+        _disarm(token)
+    register = getattr(orch, "register_running", None)
+    if callable(register):
+        register(sess.id, task)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + T.ATTEMPT_TIMEOUT_S
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=1.0)
+            if task.done():
+                break
+            if _stopped(getattr(platform, "config", None)) or loop.time() >= deadline:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                if _stopped(getattr(platform, "config", None)):
+                    raise _Stopped(SKIP_STOPPED)
+                break
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+    if task.done() and not task.cancelled():
+        task.exception()  # a run that raised is a failed try, read below
+
+    def read() -> tuple[bool, str, int]:
+        with session_scope(platform.engine) as db:
+            row = db.get(Session, sess.id)
+            steps = sum(int(r.steps or 0) for r in db.exec(select(AgentRun).where(AgentRun.session_id == sess.id)))
+            if row is None:
+                return False, "", steps
+            return row.status == SessionStatus.COMPLETED, str(row.summary or ""), steps
+
+    finished, reply, steps = await asyncio.to_thread(read)
+    return str(sess.id), finished, reply, steps
+
+
+async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
+    """The ``tryout`` row: try the oldest untried new draft the budget allows
+    ``ATTEMPTS`` times (``skills/tryout``), keeping each try on the draft as it
+    is judged, so a night cut off midway carries on the next night. A draft
+    the budget refuses never holds up the newer ones behind it (as
+    :func:`_skill_jobs`); one that waited past ``FRESH_DAYS`` is not tried.
+    EVERY model step counts against the night's limit: the judging call is
+    counted before the try starts, the try's run may use only what is left
+    (``max_steps``) and its steps are counted after it; a try the limit cut
+    short is counted neither way and is run again the next night. Makes no
+    suggestion of its own (the draft is the suggestion)."""
+    from ..providers import egress as _egress
+    from ..providers.adapters.base import LLMMessage
+    from ..skills import tryout as T
+
+    learning = getattr(platform, "skill_learning", None)
+    router = getattr(platform, "router", None)
+    if learning is None or router is None or getattr(platform, "orchestrator", None) is None:
+        return {**_entry(job, NOTHING, WHY_NO_SKILLS), "asked": False}, []
+    engine = platform.engine
+    home = platform.config.home
+    fresh, stale = await asyncio.to_thread(_tryout_drafts, platform)
+    kept_ids: list[str] = []
+    for old in stale:
+        if await asyncio.to_thread(_not_tried, engine, learning, old, "waited"):
+            kept_ids.append(str(old.id))
+    prop = ref = None
+    refusal = ""
+    for cand in fresh:
+        got = await asyncio.to_thread(T.reference_of, engine, cand)
+        if isinstance(got, str):
+            if await asyncio.to_thread(_not_tried, engine, learning, cand, got):
+                kept_ids.append(str(cand.id))
+            continue
+        why = await asyncio.to_thread(
+            B.may_spend, platform, provider=got.provider, model=got.model, account=got.account,
+            local_only=bool(got.local_only), night=night,
+        )
+        if why:
+            refusal = refusal or why
+            continue
+        prop, ref = cand, got
+        break
+    extra: dict[str, Any] = {"kept": kept_ids} if kept_ids else {}
+    if prop is None or ref is None:
+        if refusal:
+            return {**_entry(job, REFUSED, refusal), **extra}, []
+        return {**_entry(job, NOTHING, WHY_NO_TRYOUT), "asked": False, **extra}, []
+    job = {**job, "target": str(prop.id), "provider": ref.provider, "model": ref.model,
+           "account": ref.account, "local_only": bool(ref.local_only)}
+    name = _one_line(prop.skill_name, 60)
+    check = _gate(platform, job, night)
+    cap = B.cap_of(platform.config)
+
+    async def complete(system: str, prompt: str) -> str:
+        # The judging call: the reference's own model and account, inside
+        # Local only when the work was; counted before its try started.
+        token = await _arm_account(platform, job)
+        try:
+            with _egress.local_only_scope(bool(job.get("local_only")) or _egress.current_scope().on):
+                route = await router.complete(
+                    provider=job["provider"], model=job["model"] or None, system=system,
+                    messages=[LLMMessage(role="user", content=prompt)], tools=[], session_id=None, pin=True,
+                )
+        finally:
+            _disarm(token)
+        return str(getattr(getattr(route, "response", route), "text", "") or "")
+
+    tryout = T.load(prop.tryout_json)
+    attempts: list[dict[str, Any]] = [a for a in tryout.get("attempts") or [] if isinstance(a, dict)]
+    tryout.update(state=T.TRYING, model=ref.model, attempts=attempts)
+    while len(attempts) < T.ATTEMPTS:
+        n = len(attempts) + 1
+        stop = _tryout_stop(platform)
+        if stop:
+            await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+            return {**_entry(job, NOTHING, stop), **extra}, []
+        refused = await check()  # the judging call, counted first
+        left = cap - await asyncio.to_thread(B.requests_tonight, home, night)
+        if not refused and left < 1:
+            refused = B.WHY_CAP.format(cap=cap)
+        if refused:
+            await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+            return {**_entry(job, REFUSED, refused), **extra}, []
+        folder = T.attempt_folder(home, prop.id, n)
+        try:
+            words, _mapping = await asyncio.to_thread(T.practice_copy, ref, folder)
+            before = await asyncio.to_thread(T.snapshot, folder)
+            try:
+                sid, finished, reply, steps = await _tryout_attempt(
+                    platform, ref, prop, n, words, folder, job, left)
+            except _Refused as exc:
+                await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+                return {**_entry(job, REFUSED, str(exc)), **extra}, []
+            for _ in range(max(0, steps)):  # every model step the run made
+                await asyncio.to_thread(B.count, home, night)
+            if not finished and steps >= left:
+                # The night's limit cut the try short: not the draft's
+                # fault, so it is counted neither way and runs again.
+                await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+                return {**_entry(job, REFUSED, B.WHY_CAP.format(cap=cap)), **extra}, []
+            written = await asyncio.to_thread(T.changed_files, folder, before)
+            ok, short = T.code_checks(ref, finished=finished, written=written)
+            row: dict[str, Any] = {"n": n, "session": sid, "finished": finished, "code_ok": ok,
+                                   "matched": False, "missed": short, "judged": True}
+            if not ok and await asyncio.to_thread(T.held_inside, engine, sid, folder):
+                # A file write the copy could not let through was held: the
+                # copy cannot show whether the skill works, so the try
+                # counts neither way (never blamed on the skill).
+                row.update(judged=False, held=True, missed="")
+            if ok:
+                prompt = await asyncio.to_thread(T.judge_prompt, ref, ref.words, reply, written, folder)
+                try:
+                    row["matched"], row["missed"] = await asyncio.wait_for(T.judge(complete, prompt),
+                                                                           T.JUDGE_TIMEOUT_S)
+                except (asyncio.TimeoutError, TimeoutError):
+                    row["judged"] = False  # never a guess: not counted either way
+                except (_Stopped, _Refused):
+                    raise
+                except Exception:  # noqa: BLE001 - a judge that failed decides nothing
+                    log.info("night review: a tryout's judging failed", exc_info=True)
+                    row["judged"] = False
+        finally:
+            await asyncio.to_thread(T.remove, home, prop.id, n)
+        attempts.append(row)
+        await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+    tryout.update(state=T.TRIED, at=utcnow().isoformat())
+    kept = await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+    await asyncio.to_thread(T.remove, home, prop.id)
+    matched, judged = T.counts(tryout)
+    if (kept and T.passed_every_time(tryout) and str(prop.source or "run") != "chat"
+            # D4: a draft from repeated RUNS is kept unasked (the owner's
+            # setting) only once it did the job every time.
+            and await asyncio.to_thread(_keep_unasked, learning, prop.id)):
+        kept_ids.append(str(prop.id))
+    entry = _entry(job, NOTHING, f"tried the skill draft “{name}”: {matched} of {judged}")
+    return ({**entry, "kept": kept_ids} if kept_ids else entry), []
+
+
 #: 19-b: why the review made an offer to run a task by itself (the item's
 #: own lines say the days, the tools and the rhythm).
 OFFER_WHY = "Offered beside the skill draft written from the same chats."
@@ -891,6 +1209,8 @@ _RUNNERS: dict[str, Callable[[Any, dict[str, Any], str], Awaitable[tuple[dict[st
     # 19-a: a chat candidate is drafted by the same runner (the skill
     # learner reads its chats; the job carries the newest chat's model).
     "repeat": _run_skill,
+    # The skill tryouts plan, release A.
+    "tryout": _run_tryout,
     # 19-b: no model.
     "schedule_offer": _run_schedule_offer,
 }
@@ -907,7 +1227,8 @@ async def _run(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str
         return _entry(job, NOTHING), []
     try:
         with background("night_review"):
-            return await _bounded(platform, runner(platform, job, night))
+            return await _bounded(platform, runner(platform, job, night),
+                                  timeout=TRYOUT_TIMEOUT_S if job["proposer"] == "tryout" else None)
     except (asyncio.CancelledError, _Stopped):
         raise
     except TimeoutError:
@@ -1031,7 +1352,7 @@ async def _stop_reason(d: Any, at: datetime) -> str:
 #: The suggestion makers that send a model request, and the answers of
 #: theirs that mean no request was ever going to be sent (the maker is not
 #: there at all).
-_ASKS_A_MODEL = frozenset({"coach", "skill", "repeat"})
+_ASKS_A_MODEL = frozenset({"coach", "skill", "repeat", "tryout"})
 _UNAVAILABLE = frozenset({WHY_NO_COACH, WHY_NO_SKILLS})
 
 
@@ -1040,6 +1361,8 @@ def _would_ask(entry: dict[str, Any]) -> bool:
     or remote agent only named, the tool-failure scan and a maker that is not
     there send none.)"""
     if str(entry.get("proposer") or "") not in _ASKS_A_MODEL:
+        return False
+    if entry.get("asked") is False:  # a tryout with nothing to try sent nothing
         return False
     if entry.get("result") not in (MADE, NOTHING, REFUSED):
         return False
@@ -1090,7 +1413,7 @@ async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, An
     and stopped before it finished: the next pass carries on), or ``{"state",
     "night", "made", "requests"}``. A suggestion maker's own failure never
     raises; a record that cannot be READ does (the loop's health row)."""
-    global _IN_PASS
+    global _IN_PASS, _PASS_CLOCK
     platform = d.platform
     config = platform.config
     if not enabled(config):
@@ -1100,6 +1423,7 @@ async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, An
     # The clock is read again before each suggestion maker (the window may
     # close mid-pass); a test's fixed ``now`` stays fixed.
     clock: Callable[[], datetime] = (lambda: now) if now is not None else now_local
+    _PASS_CLOCK = clock
     at = clock()
     from ..harness import night as N
 
@@ -1159,6 +1483,11 @@ async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, An
                 return {"stopped": stop, "night": night, "made": len(made), "requests": spent}
             ran.append(entry)
             made += new
+            if entry.get("kept"):
+                # Drafts the tryout kept unasked (the owner's setting) are no
+                # longer suggestions: tonight's notice does not count them.
+                gone = {str(k) for k in entry["kept"]}
+                made = [m for m in made if not (m.get("kind") == "skill" and str(m.get("ref")) in gone)]
             done_keys.add(job["key"])
             spent = await asyncio.to_thread(B.requests_tonight, home, night)
             await asyncio.to_thread(_save, engine, night, state=RUNNING, ran=ran, made=made, requests=spent)
