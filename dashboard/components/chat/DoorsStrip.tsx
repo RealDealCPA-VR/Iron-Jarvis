@@ -38,6 +38,7 @@
  */
 
 import Link from "next/link";
+import { useState } from "react";
 import { DoorOpen, Play } from "lucide-react";
 import { recordDoorOpen } from "@/lib/appTiles";
 import { subscriptionCliFor } from "@/lib/cliSignIn";
@@ -103,13 +104,19 @@ export interface DoorsStripProps {
   onOpen?: (door: Door) => boolean;
   /** Idea 39 (39-b): "Start it here" was pressed on a door that carries
    *  `start`. Absent (an earlier message, a read-only row): no button, the
-   *  link alone. */
-  onStart?: (door: Door) => void;
+   *  link alone. When it answers a promise (the host's start on its way),
+   *  the button waits, disabled and busy, until it settles: a press never
+   *  looks like it did nothing. */
+  onStart?: (door: Door) => void | Promise<unknown>;
   /** A start is on its way: the button waits. */
   starting?: boolean;
 }
 
 export function DoorsStrip({ doors, onOpen, onStart, starting = false }: DoorsStripProps) {
+  // 39-b review: the press in flight (the host's promise), so the main
+  // button waits while the run is being made and the chat read again.
+  const [pending, setPending] = useState(false);
+  const waiting = starting || pending;
   if (!doors || doors.length === 0) return null;
   // Degenerate persisted shapes only (the props cross a JSON boundary): a
   // door without an href cannot be a link. This is shape-checking, never
@@ -168,8 +175,19 @@ export function DoorsStrip({ doors, onOpen, onStart, starting = false }: DoorsSt
               type="button"
               data-testid="door-start-here"
               data-start-kind={d.start.kind}
-              disabled={starting}
-              onClick={() => onStart(d)}
+              disabled={waiting}
+              aria-busy={waiting || undefined}
+              onClick={() => {
+                if (waiting) return;
+                const on = onStart(d);
+                if (on && typeof (on as Promise<unknown>).then === "function") {
+                  setPending(true);
+                  (on as Promise<unknown>).then(
+                    () => setPending(false),
+                    () => setPending(false),
+                  );
+                }
+              }}
               className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-accent px-3 text-[12px] font-medium text-ink-950 transition-opacity disabled:opacity-40"
             >
               <Play size={11} className="shrink-0" aria-hidden="true" />

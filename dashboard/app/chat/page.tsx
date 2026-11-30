@@ -214,7 +214,13 @@ import { isCodingOffer, requestBefore, stageCodingStart, startCodingFromDoor } f
 import { startMissionFromDoor } from "@/lib/missionStart";
 // Idea 39 (39-b): "Start it here" and the live card it leaves in the chat.
 import { LiveRunCard } from "@/components/chat/LiveRunCard";
-import { codingStartBody, decodeLiveRun, objectiveStartBody } from "@/lib/liveRun";
+import {
+  codingStartBody,
+  decodeLiveRun,
+  liveResultBelow,
+  objectiveStartBody,
+  reportKeysOf,
+} from "@/lib/liveRun";
 import { LocalOnlyOffer } from "@/components/chat/LocalOnlyOffer";
 import { InFrontStrip } from "@/components/chat/InFrontStrip";
 import { excelNowForSend } from "@/lib/excelNow";
@@ -3294,8 +3300,9 @@ export interface RowHandlers {
   openDoor: (index: number, door: Door) => boolean;
   /** Idea 39 (39-b): "Start it here" on a door under reply `index` — the
    *  request that reply answers (the user's own words) starts the work in
-   *  this chat; the daemon writes its live card here. */
-  startHere: (index: number, door: Door) => void;
+   *  this chat; the daemon writes its live card here. Answers the press in
+   *  flight, so the button waits until it settles (39-b review). */
+  startHere: (index: number, door: Door) => Promise<void> | void;
   /** v1.320.0: the user rated reply `index` — store it on the message, save. */
   rateReply: (index: number, rating: ReplyRatingValue) => void;
   /** v1.455.0 (Wave F, item 16): Try again under a failed media line —
@@ -3359,6 +3366,7 @@ const MessageRow = memo(function MessageRow({
   readOnly = false,
   memoryPop = false,
   startedHere = false,
+  resultBelow = false,
   h,
 }: {
   m: ChatMessage;
@@ -3370,6 +3378,9 @@ const MessageRow = memo(function MessageRow({
   /** Idea 39 (39-b): this reply's request was already started here (its
    *  live card is in the chat): the doors row draws no "Start it here". */
   startedHere?: boolean;
+  /** 39-b review: this row is a live card whose report already came home
+   *  in the chat, so its words may say the reply is below. */
+  resultBelow?: boolean;
   prevUser: string;
   /** v1.328.0 (W3-2): when the question before this reply was sent (ISO) —
    *  the start of the turn's window when the reply carries no `timing`. */
@@ -3422,7 +3433,7 @@ const MessageRow = memo(function MessageRow({
   if (liveRun)
     return (
       <div className="group/msg">
-        <LiveRunCard run={liveRun} readOnly={readOnly} />
+        <LiveRunCard run={liveRun} readOnly={readOnly} resultBelow={resultBelow} />
       </div>
     );
   const when = messageTime(m.at);
@@ -13331,7 +13342,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             folder: workspaceDir,
             projectId: projectIdRef.current,
           });
-      void post(coding ? "/build/sessions" : "/missions", body)
+      return post(coding ? "/build/sessions" : "/missions", body)
         .then(() => rereadOpenThread())
         .catch((e) => setNotice(e instanceof ApiError ? e.message : "That could not start."));
     },
@@ -13385,6 +13396,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     }
     return out;
   }, [messages]);
+  // 39-b review: the reports that came home in this chat, so a coding card
+  // says its reply is "below" only when it is.
+  const reportKeys = useMemo(() => reportKeysOf(messages), [messages]);
   // Readiness 12B (G15): the app the NEWEST reply offered to connect (its
   // Connect door, or an app's key card not saved here) — and, once the
   // Directory's own list reads it "connected" (connected on the Directory,
@@ -14799,6 +14813,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           panelWaits={m.panelWho ? panelFacts.waiting[i] : false}
                           underRow={runPairs.underRow[i] === true}
                           startedHere={!!m.turnId && startedTurns.has(m.turnId)}
+                          resultBelow={liveResultBelow(m.liveRun, reportKeys)}
                           rowActivity={m.escalated ? runPairs.activityFor[i] : undefined}
                           connectedNow={connectedNow?.index === i ? connectedNow : null}
                           memoryPop={

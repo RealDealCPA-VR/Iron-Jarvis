@@ -154,12 +154,19 @@ def write_card(platform: Any, thread_id: str, line: dict[str, Any]) -> dict[str,
         return {"ok": False, "why": f"could not write: {type(exc).__name__}"}
 
 
-def coding_report(session_id: str, name: str, turn_id: str, status: str, frames: Any) -> dict[str, Any]:
+def coding_report(
+    session_id: str, name: str, turn_id: str, status: str, frames: Any, *, words_home: bool = False,
+) -> dict[str, Any]:
     """The report a coding session started from a chat writes there when its
     first reply ends (``chat_delivery.report_to_chat``'s shape). The words
     are the reply's own (``durable_turns.reply_line`` from the turn's frames,
     fenced in the next turn's history as a report); the ending is the turn's
-    RECORDED status. Pure; never raises."""
+    RECORDED status. ``words_home``: the reply ran Local only and the chat is
+    not Local only (any more), so the report keeps its badge, reason and link
+    but says ``chat_delivery.LOCAL_ONLY_RUN_WORDS`` instead of the reply's
+    words and names no files (the rule of a Local only rule run or night
+    task reporting into such a chat). Pure; never raises."""
+    from ..agents.chat_delivery import LOCAL_ONLY_RUN_WORDS
     from .durable_turns import reply_line
 
     said, reason = CODING_ENDINGS.get(str(status or ""), ("Stopped", "The reply did not finish."))
@@ -172,27 +179,69 @@ def coding_report(session_id: str, name: str, turn_id: str, status: str, frames:
         "href": f"/chat?view=code&session={session_id}",
         "outcome": said,
         "reason": reason,
-        "words": words,
+        "words": LOCAL_ONLY_RUN_WORDS if words_home else words,
         "key": f"coding:{turn_id}",
     }
     docs = line.get("documents")
-    if isinstance(docs, list) and docs:
+    if not words_home and isinstance(docs, list) and docs:
         report["documents"] = [str(p) for p in docs if p]
     return report
 
 
-def coding_reply_hook(platform: Any, thread_id: str, session_id: str, name: str, turn_id: str, log_of: Any) -> Any:
+def turn_ran_local_only(engine: Any, session_id: str, turn_id: str) -> bool:
+    """Did the coding session's turn ``turn_id`` run Local only: its question
+    line says so (``localOnly``, written BEFORE the turn starts, whatever
+    switched it on), or the session is Local only now? BLOCKING; never
+    raises (False when the session cannot be read; the caller also passes
+    what it knew when it started the turn)."""
+    sid = str(session_id or "").strip()
+    if not sid or engine is None:
+        return False
+    try:
+        from ..core.db import session_scope
+        from ..core.models import ChatThreadRecord
+
+        with session_scope(engine) as db:
+            row = db.get(ChatThreadRecord, sid)
+            raw_msgs = getattr(row, "messages_json", "") if row is not None else ""
+            raw_setup = getattr(row, "setup_json", "") if row is not None else ""
+        setup = json.loads(raw_setup or "{}")
+        if isinstance(setup, dict) and setup.get("local_only") is True:
+            return True
+        msgs = json.loads(raw_msgs or "[]")
+        for m in msgs if isinstance(msgs, list) else []:
+            if isinstance(m, dict) and m.get("role") == "user" and m.get("turnId") == turn_id:
+                return m.get("localOnly") is True
+    except Exception:  # noqa: BLE001 — unread: the caller's own knowledge decides
+        log.debug("could not read coding session %s for Local only", sid, exc_info=True)
+    return False
+
+
+def coding_reply_hook(
+    platform: Any, thread_id: str, session_id: str, name: str, turn_id: str, log_of: Any, *,
+    local_only: bool = False,
+) -> Any:
     """The end hook (``durable_turns.after_turn``) that writes a coding
     session's first reply home into the chat that started it. ``log_of`` is
     the turn's ``TurnLog`` (its frames are read when the turn has ended).
-    Runs on a worker thread; never raises."""
+    ``local_only``: the session was made Local only when the turn started.
+
+    Local only stays local: a reply that ran Local only
+    (:func:`turn_ran_local_only`, or ``local_only``) reports into a chat that
+    is not Local only AT REPORT TIME (the chat's switch may have been turned
+    off while it ran) without its words or files (:func:`coding_report`'s
+    ``words_home``). Runs on a worker thread; never raises."""
 
     def _hook(status: str, _looked: bool) -> None:
         try:
             from ..agents.chat_delivery import report_to_chat
+            from ..providers.egress import thread_local_only
 
+            engine = getattr(platform, "engine", None)
+            ran_local = bool(local_only) or turn_ran_local_only(engine, session_id, turn_id)
+            words_home = ran_local and not thread_local_only(engine, thread_id)
             frames = getattr(log_of, "frames", None)
-            report = coding_report(session_id, name, turn_id, status, frames)
+            report = coding_report(session_id, name, turn_id, status, frames, words_home=words_home)
             out = report_to_chat(platform, thread_id, report)
             if not out.get("ok"):
                 log.warning("coding session %s could not report to chat %s: %s",
@@ -217,5 +266,6 @@ __all__ = [
     "coding_report",
     "live_run_of",
     "offer_start",
+    "turn_ran_local_only",
     "write_card",
 ]

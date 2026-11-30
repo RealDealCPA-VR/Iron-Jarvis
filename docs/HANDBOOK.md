@@ -140,7 +140,9 @@ and what is sent is your own message, never Jarvis's reply.
 
 **The card.** A card appears in the chat and follows the work: what each
 teammate is doing, the newest steps, a box to **Add a note** while it works
-(the team reads it at its next step), **Stop**, and **Open the full page**.
+(Jarvis, who leads the team, reads it at its next step; while a teammate is
+busy on a piece, the note waits until that piece comes back), **Stop**, and
+**Open the full page**.
 It updates while you can see it; scrolled away, or with the window in the
 background, it waits. When the work ends, the card says how it ended from
 Iron Jarvis's own record (Done, Stopped, Failed, or "Finished, but part of it
@@ -151,12 +153,17 @@ needs your OK for something on the way, the question appears in this chat.
 here**. It opens a coding session in this chat's folder (or in a folder of its
 own when the chat has none), starts it with your words, and its card shows
 the reply being written, with the same note box and Stop, and **Open in Chat ›
-Code**. When the reply ends, it appears in this chat.
+Code**. When the reply ends, it appears in this chat, and the card says so.
+If it could not be written here (Iron Jarvis restarted meanwhile, for
+example), the card says the reply is in Chat › Code instead. A reply that ran
+Local only appears here with its words only while this chat is Local only
+too; otherwise the card's report says it stays with its session on this PC.
 
 **Where it is not offered.** A Local only chat has no Start it here for the
 team, because the team works on your default model; a coding session started
 from a Local only chat is Local only too. It is not offered on your phone.
-Pressing it in two windows starts the work once.
+Pressing it in two windows starts the work once; while a press is on its way,
+the button waits.
 
 ---
 

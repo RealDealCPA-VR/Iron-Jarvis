@@ -58,6 +58,10 @@ export const LIVE_RUN_WORDS = {
   codingWorking: "Writing the reply",
   codingDone: "Reply finished. It is below.",
   codingUnfinished: "The reply did not finish. What it wrote is below.",
+  /** No report of it is in this chat (it ended across a restart, was
+   *  carried on under a new turn, or could not be written here). */
+  codingDoneElsewhere: "Reply finished. Open it in Chat › Code to read it.",
+  codingUnfinishedElsewhere: "The reply did not finish. Open it in Chat › Code to see where it stopped.",
   noteLabel: "Add a note",
   notePlaceholder: "Add a note while it works",
   noteSend: "Send note",
@@ -163,9 +167,26 @@ export interface CodingCardView {
   state: "working" | "done" | "unfinished";
 }
 
+/** The turns that carry the card's turn on: the turn itself, and every turn
+ *  whose line says it resumed or continued one of them (`resumedFrom`,
+ *  `continuedFrom`: a restart's pass, a "Continue from where it stopped"). */
+function carriedTurns(msgs: unknown[], turn: string): Set<string> {
+  const out = new Set<string>([turn]);
+  for (const m of msgs) {
+    if (!m || typeof m !== "object") continue;
+    const x = m as Record<string, unknown>;
+    const from = str(x.resumedFrom) || str(x.continuedFrom);
+    const id = str(x.turnId);
+    if (from && id && out.has(from)) out.add(id);
+  }
+  return out;
+}
+
 /** Read the card's state off a coding session's view. The turn's saved
  *  reply says how it ended (`interrupted` = stopped or cut short); a turn
- *  still running is "working". Never throws. */
+ *  still running is "working". A turn carried on under a new turn id (a
+ *  restart's pass) is read from the newest reply of that chain. Never
+ *  throws. */
 export function decodeCodingView(raw: unknown, turn: string | undefined): CodingCardView | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -173,10 +194,11 @@ export function decodeCodingView(raw: unknown, turn: string | undefined): Coding
   const msgs = Array.isArray(r.messages) ? (r.messages as unknown[]) : [];
   let state: CodingCardView["state"] = running ? "working" : "unfinished";
   if (!running) {
+    const chain = turn ? carriedTurns(msgs, turn) : null;
     const reply = [...msgs].reverse().find((m) => {
       if (!m || typeof m !== "object") return false;
       const x = m as Record<string, unknown>;
-      return x.role === "assistant" && (!turn || x.turnId === turn);
+      return x.role === "assistant" && (!chain || chain.has(str(x.turnId)));
     }) as Record<string, unknown> | undefined;
     if (reply) state = reply.interrupted === true || !!reply.error ? "unfinished" : "done";
   }
@@ -186,4 +208,37 @@ export function decodeCodingView(raw: unknown, turn: string | undefined): Coding
     running,
     state,
   };
+}
+
+/** The `reportKey` a coding card's reply comes home under
+ *  (`start_here.coding_report`'s key). */
+export function codingReportKey(turn: string): string {
+  return `coding:${turn}`;
+}
+
+/** Every `reportKey` among a chat's lines (what has come home there). */
+export function reportKeysOf(messages: readonly unknown[]): Set<string> {
+  const out = new Set<string>();
+  for (const m of messages) {
+    if (!m || typeof m !== "object") continue;
+    const k = str((m as Record<string, unknown>).reportKey);
+    if (k) out.add(k);
+  }
+  return out;
+}
+
+/** Is a card line's result already in the chat below it? Only a coding
+ *  card's report is looked for (an objective's headline never says
+ *  "below"). False when it is not known. */
+export function liveResultBelow(rawLive: unknown, keys: ReadonlySet<string>): boolean {
+  const live = decodeLiveRun(rawLive);
+  return !!live && live.kind === "coding" && !!live.turn && keys.has(codingReportKey(live.turn));
+}
+
+/** A coding card's headline once its reply ended. It says the reply is
+ *  "below" ONLY when its report is in the chat (`resultBelow`); otherwise
+ *  it points at Chat › Code, where the session keeps the reply. */
+export function codingEndedWords(state: "done" | "unfinished", resultBelow: boolean): string {
+  if (state === "done") return resultBelow ? LIVE_RUN_WORDS.codingDone : LIVE_RUN_WORDS.codingDoneElsewhere;
+  return resultBelow ? LIVE_RUN_WORDS.codingUnfinished : LIVE_RUN_WORDS.codingUnfinishedElsewhere;
 }

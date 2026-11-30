@@ -5620,7 +5620,8 @@ def register(app: FastAPI, d: Any) -> None:
                 if line is not None:
                     await asyncio.to_thread(_start.write_card, d.platform, chat, line)
                 name = str(view.get("folder_name") or view.get("title") or "")
-                hook = _start.coding_reply_hook(d.platform, chat, sid, name, turn_id, lg)
+                hook = _start.coding_reply_hook(d.platform, chat, sid, name, turn_id, lg,
+                                                local_only=body.local_only is True)
                 # Off the loop: a turn that already ended calls it at once.
                 await asyncio.to_thread(lg.on_end, hook)
         view = await asyncio.to_thread(_full_view, await asyncio.to_thread(_session_or_404, sid))

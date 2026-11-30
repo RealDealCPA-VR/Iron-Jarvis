@@ -62,11 +62,14 @@ import {
   LIVE_RUN_WORDS,
   START_CODING_HERE_LABEL,
   START_HERE_LABEL,
+  codingEndedWords,
   codingStartBody,
   decodeCodingView,
   decodeDoorStart,
   decodeLiveRun,
+  liveResultBelow,
   objectiveStartBody,
+  reportKeysOf,
 } from "@/lib/liveRun";
 
 const DASH = join(__dirname, "..");
@@ -142,6 +145,35 @@ describe("the decoders", () => {
     expect(decodeCodingView({ running: false, messages: [{ role: "assistant", turnId: "bt_1", content: "half", interrupted: true }] }, "bt_1")?.state).toBe("unfinished");
     expect(decodeCodingView({ running: false, messages: [] }, "bt_1")?.state).toBe("unfinished");
   });
+
+  it("follow a reply carried on under a new turn (a restart's pass)", () => {
+    // 39-b review. MUTATION (red): drop `carriedTurns` (match the card's turn only).
+    const msgs = [
+      { role: "user", turnId: "bt_1", content: "build it" },
+      { role: "assistant", turnId: "bt_1", content: "half", interrupted: true },
+      { role: "user", turnId: "bt_2", resumedFrom: "bt_1", content: "" },
+      { role: "assistant", turnId: "bt_2", resumedFrom: "bt_1", content: "Built it." },
+    ];
+    expect(decodeCodingView({ running: false, messages: msgs }, "bt_1")?.state).toBe("done");
+    // Another reply of the session is not the card's.
+    const other = [...msgs.slice(0, 2), { role: "assistant", turnId: "bt_9", content: "Something else." }];
+    expect(decodeCodingView({ running: false, messages: other }, "bt_1")?.state).toBe("unfinished");
+  });
+
+  it("say the reply is below only when its report came home in the chat", () => {
+    // 39-b review. MUTATION (red): make `codingEndedWords` ignore `resultBelow`.
+    const keys = reportKeysOf([{ role: "assistant", content: "x", reportKey: "coding:bt_1" }, { role: "user", content: "y" }]);
+    expect(liveResultBelow({ kind: "coding", id: "s1", turn: "bt_1" }, keys)).toBe(true);
+    expect(liveResultBelow({ kind: "coding", id: "s1", turn: "bt_2" }, keys)).toBe(false);
+    expect(liveResultBelow({ kind: "objective", id: "run_1" }, keys)).toBe(false);
+    expect(codingEndedWords("done", true)).toBe(LIVE_RUN_WORDS.codingDone);
+    expect(codingEndedWords("done", false)).toBe(LIVE_RUN_WORDS.codingDoneElsewhere);
+    expect(codingEndedWords("unfinished", true)).toBe(LIVE_RUN_WORDS.codingUnfinished);
+    expect(codingEndedWords("unfinished", false)).toBe(LIVE_RUN_WORDS.codingUnfinishedElsewhere);
+    for (const w of [LIVE_RUN_WORDS.codingDoneElsewhere, LIVE_RUN_WORDS.codingUnfinishedElsewhere]) {
+      expect(w).not.toContain("below");
+    }
+  });
 });
 
 describe("Start it here on the doors row", () => {
@@ -158,6 +190,23 @@ describe("Start it here on the doors row", () => {
     fireEvent.click(presses[0]);
     expect(onStart).toHaveBeenCalledWith(team);
     expect(H.posts).toEqual([]);
+  });
+
+  it("waits, disabled and busy, while the host's start is on its way", async () => {
+    // 39-b review. MUTATION (red): drop `setPending(true)` (the press looks like nothing).
+    let settle: () => void = () => {};
+    const onStart = vi.fn(() => new Promise<void>((r) => { settle = r; }));
+    render(<DoorsStrip doors={[team]} onStart={onStart} />);
+    const press = screen.getByTestId("door-start-here") as HTMLButtonElement;
+    expect(press.disabled).toBe(false);
+    fireEvent.click(press);
+    await waitFor(() => expect(press.disabled).toBe(true));
+    expect(press.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(press);
+    expect(onStart).toHaveBeenCalledTimes(1);
+    await act(async () => { settle(); });
+    await waitFor(() => expect(press.disabled).toBe(false));
+    expect(press.getAttribute("aria-busy")).toBeNull();
   });
 
   it("is absent without a host press (an earlier message, a started request)", () => {
@@ -268,17 +317,32 @@ describe("LiveRunCard: a coding session", () => {
     };
     fireEvent.click(screen.getByTestId("live-run-stop"));
     await waitFor(() => expect(H.posts.map((p) => p.path)).toContain("/chat/turns/bt_1/stop"));
-    await waitFor(() => expect(screen.getByTestId("live-run-headline").textContent).toContain(LIVE_RUN_WORDS.codingDone));
+    // No report of it in the chat: the card never says it is below.
+    await waitFor(() => expect(screen.getByTestId("live-run-headline").textContent).toContain(LIVE_RUN_WORDS.codingDoneElsewhere));
     expect(screen.queryByTestId("live-run-stop")).toBeNull();
+  });
+
+  it("says the reply is below once its report is in the chat", async () => {
+    H.answers["/build/sessions/s1"] = {
+      running: false, title: "t", folder_name: "todo",
+      messages: [{ role: "assistant", turnId: "bt_1", content: "half", interrupted: true }],
+    };
+    const run = { kind: "coding" as const, id: "s1", turn: "bt_1" };
+    const { rerender } = render(<LiveRunCard run={run} />);
+    await waitFor(() => expect(screen.getByTestId("live-run-headline").textContent).toContain(LIVE_RUN_WORDS.codingUnfinishedElsewhere));
+    rerender(<LiveRunCard run={run} resultBelow />);
+    await waitFor(() => expect(screen.getByTestId("live-run-headline").textContent).toContain(LIVE_RUN_WORDS.codingUnfinished));
   });
 });
 
 describe("the chat page and the words", () => {
   const page = read("app/chat/page.tsx");
   it("draws a liveRun line as the card and starts from the user's own request", () => {
-    expect(page).toContain("<LiveRunCard run={liveRun} readOnly={readOnly} />");
+    expect(page).toContain("<LiveRunCard run={liveRun} readOnly={readOnly} resultBelow={resultBelow} />");
+    expect(page).toContain("resultBelow={liveResultBelow(m.liveRun, reportKeys)}");
     expect(page).toContain("const request = requestBefore(messagesRef.current, index);");
-    expect(page).toContain('void post(coding ? "/build/sessions" : "/missions", body)');
+    // The press answers its post, so the button waits until it settles.
+    expect(page).toContain('return post(coding ? "/build/sessions" : "/missions", body)');
     expect(page).toContain("onStart={startedHere ? undefined : (d) => h.startHere(i, d)}");
   });
   it("puts every new word in VOCABULARY.md", () => {

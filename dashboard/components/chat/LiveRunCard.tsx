@@ -36,6 +36,7 @@ import { buildSessionHref } from "@/lib/buildLinks";
 import {
   LIVE_RUN_REFRESH_MS,
   LIVE_RUN_WORDS as W,
+  codingEndedWords,
   decodeCodingView,
   type CodingCardView,
   type LiveRun,
@@ -275,13 +276,14 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
   );
 }
 
-function codingHeadline(view: CodingCardView | null, gone: boolean): string {
+function codingHeadline(view: CodingCardView | null, gone: boolean, resultBelow: boolean): string {
   if (gone) return W.gone;
   if (!view || view.state === "working") return W.codingWorking;
-  return view.state === "done" ? W.codingDone : W.codingUnfinished;
+  // 39-b review: "below" only when the report is in the chat.
+  return codingEndedWords(view.state, resultBelow);
 }
 
-function CodingCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
+function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: boolean; resultBelow: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<CodingCardView | null>(null);
   const [gone, setGone] = useState(false);
@@ -312,7 +314,7 @@ function CodingCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
           </span>
         ) : null}
         <span data-testid="live-run-headline" className="min-w-0 text-zinc-400">
-          · {codingHeadline(view, gone)}
+          · {codingHeadline(view, gone, resultBelow)}
         </span>
       </div>
       {error ? (
@@ -358,10 +360,20 @@ function CodingCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
 }
 
 /** The card for one `liveRun` line. `readOnly`: an earlier message (no
- *  note, no Stop; the link stays). */
-export function LiveRunCard({ run, readOnly = false }: { run: LiveRun; readOnly?: boolean }) {
+ *  note, no Stop; the link stays). `resultBelow`: the run's report is in
+ *  the chat (lib/liveRun `liveResultBelow`); unknown is false, and the card
+ *  then never says the reply is below. */
+export function LiveRunCard({
+  run,
+  readOnly = false,
+  resultBelow = false,
+}: {
+  run: LiveRun;
+  readOnly?: boolean;
+  resultBelow?: boolean;
+}) {
   return run.kind === "coding" ? (
-    <CodingCard run={run} readOnly={readOnly} />
+    <CodingCard run={run} readOnly={readOnly} resultBelow={resultBelow} />
   ) : (
     <ObjectiveCard run={run} readOnly={readOnly} />
   );

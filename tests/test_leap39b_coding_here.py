@@ -150,3 +150,81 @@ def test_a_stopped_or_failed_reply_says_so_from_its_record():
     assert rep["words"] == "half of it" and rep["key"] == "coding:bt_1"
     rep = SH.coding_report("s1", "work", "bt_1", "error", [])
     assert rep["outcome"] == "Failed" and rep["words"] == ""
+
+
+def _set_chat_local_only(app, chat: str, on: bool) -> None:
+    with session_scope(app.state.platform.engine) as db:
+        row = db.get(ChatThreadRecord, chat)
+        row.setup_json = json.dumps({"local_only": True} if on else {})
+        db.add(row)
+        db.commit()
+
+
+def _report_of(app, chat: str) -> dict:
+    reports = [m for m in messages_of(app, chat) if m.get("reportFrom")]
+    assert len(reports) == 1, reports
+    return reports[0]
+
+
+async def _end_with(app, chat: str, sid: str, turn: str, status: str, frames, **kw) -> dict:
+    import asyncio
+
+    hook = SH.coding_reply_hook(app.state.platform, chat, sid, "work", turn, type("L", (), {"frames": frames})(), **kw)
+    await asyncio.to_thread(hook, status, False)
+    return _report_of(app, chat)
+
+
+async def test_a_local_only_reply_keeps_its_words_home_when_the_chat_is_no_longer_local_only(app, work):
+    """Review (39-b): Local only stays local. A coding session started from a
+    Local only chat is Local only; when the chat's switch is turned off while
+    the reply runs, the report there keeps its badge and link but not the
+    reply's words or files. A chat still Local only gets the words.
+
+    MUTATION (red): drop ``words_home`` in ``coding_report`` (the words leak);
+    drop ``and not thread_local_only(...)`` in the hook (a Local only chat
+    loses them); drop the question line's ``localOnly`` read in
+    ``turn_ran_local_only`` (a session switched off mid-reply leaks them)."""
+    from iron_jarvis.agents.chat_delivery import LOCAL_ONLY_RUN_WORDS
+
+    words = [["token", json.dumps({"text": REPLY})]]
+    kept = [["error", json.dumps({"kept_note": "Kept a draft of the plan.", "documents": [str(work / "plan.docx")]})]]
+
+    # The session is Local only (its setup); the chat was switched off since.
+    chat = _chat(app, setup_json=json.dumps({"local_only": True}))
+    status, view = await asgi(app, "POST", "/build/sessions",
+                              {"folder": str(work), "provider": CLAUDE[0], "model": CLAUDE[1], "branch": False,
+                               "local_only": True})
+    assert status == 201, view
+    sid = view["id"]
+    _set_chat_local_only(app, chat, False)
+    rep = await _end_with(app, chat, sid, "bt_a", "done", words)
+    assert rep["reportFrom"]["outcome"] == "Done" and rep["reportFrom"]["href"] == f"/chat?view=code&session={sid}"
+    assert REPLY not in rep["content"] and LOCAL_ONLY_RUN_WORDS in rep["content"], rep["content"]
+
+    # A kept draft's words and files stay home too.
+    chat2 = _chat(app)
+    rep = await _end_with(app, chat2, sid, "bt_b", "error", kept)
+    assert "Kept a draft" not in rep["content"] and not rep.get("documents"), rep
+
+    # The chat is still Local only: the words are the reply's own.
+    chat3 = _chat(app, setup_json=json.dumps({"local_only": True}))
+    rep = await _end_with(app, chat3, sid, "bt_c", "done", words)
+    assert REPLY in rep["content"] and LOCAL_ONLY_RUN_WORDS not in rep["content"]
+
+    # The session was switched off mid-reply: its question line still says
+    # the turn ran Local only (written before it started).
+    status, _ = await asgi(app, "PATCH", f"/build/sessions/{sid}", {"local_only": False})
+    assert status == 200 and setup_of(app, sid).get("local_only") is not True
+    with session_scope(app.state.platform.engine) as db:
+        row = db.get(ChatThreadRecord, sid)
+        row.messages_json = json.dumps([{"role": "user", "content": ASK, "turnId": "bt_d", "localOnly": True}])
+        db.add(row)
+        db.commit()
+    chat4 = _chat(app)
+    rep = await _end_with(app, chat4, sid, "bt_d", "done", words)
+    assert REPLY not in rep["content"] and LOCAL_ONLY_RUN_WORDS in rep["content"]
+
+    # A reply that did not run Local only keeps its words in any chat.
+    chat5 = _chat(app)
+    rep = await _end_with(app, chat5, sid, "bt_e", "done", words)
+    assert REPLY in rep["content"]
