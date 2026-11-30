@@ -212,7 +212,7 @@ class FakeRange:
         paragraph, and rejecting it puts them all back."""
         name = style if isinstance(style, str) else style.NameLocal
         spans = list(self.Paragraphs.items)
-        if self.doc.TrackRevisions and spans:
+        if self.doc.TrackRevisions and self.doc.TrackFormatting and spans:
             was = {self.doc.text[:a].count("\r"): self.doc.styles.get(self.doc.text[:a].count("\r"), "Normal") for a, _b in spans}
             self.doc.revisions.append([spans[0][0], spans[-1][1], 10, lambda _e, w=was: self.doc.styles.update(w)])
         for a, b in spans:
@@ -287,6 +287,7 @@ class FakeDoc:
         self.listed: set[int] = set()
         self.Name, self.FullName = "Letter.docx", full_name
         self.ReadOnly, self.ProtectionType, self.TrackRevisions, self.Saved = False, -1, False, True
+        self.TrackFormatting = True  # Word's "Track formatting": off, a new style leaves no tracked change
         self.fields: list[tuple[int, int]] = []
         self.comments: list[tuple[int, int]] = []  # the places comments are on
         self.revisions: list = []  # the tracked changes: (start, end), or [start, end, kind, on_reject]
@@ -700,6 +701,49 @@ def test_undo_of_tracked_words_never_rejects_a_tracked_edit_the_user_made_there_
     back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
     assert back["restored"] == 0 and "another tracked change was made there since" in back["left"][0], back
     assert doc.text == changed and [P3[0], P3[0] + 5, 2, None] in doc.revisions and len(doc.revisions) == 3
+
+
+def test_undo_of_a_style_word_did_not_track_puts_it_back_itself(doc, tmp_path):
+    """Track Changes on and Word's "Track formatting" off: a new style leaves
+    no tracked change, so rejecting puts nothing back. Undo writes the old
+    style back itself, and never says "put back" over a style that is not."""
+    doc.TrackRevisions, doc.TrackFormatting = True, False
+    out = _apply(tmp_path, [STYLE_P2_P3])
+    assert out["ok"] and doc.style_of(P2[0]) == doc.style_of(P3[0]) == "Heading 2" and doc.revisions == [], doc.revisions
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 1 and back["left"] == [], back
+    assert doc.style_of(P2[0]) == doc.style_of(P3[0]) == "Normal" and doc.revisions == [] and doc.text == TEXT
+    out = _apply(tmp_path, [STYLE_P2])
+    assert out["ok"] and doc.style_of(P2[0]) == "Heading 2"
+    at = doc.text.index("writing")
+    doc.revisions.append([at, at + len("writing"), 2, None])  # the user's own tracked deletion since
+    back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+    assert back["restored"] == 0 and "another tracked change was made there since" in back["left"][0], back
+    assert doc.style_of(P2[0]) == "Heading 2" and [at, at + len("writing"), 2, None] in doc.revisions
+
+
+def test_undo_of_words_word_did_not_track_never_says_back(doc, tmp_path, monkeypatch):
+    """The same shape for words: had Word recorded no tracked change for a
+    write, a reject would take nothing back, so Undo says it left it."""
+    def untracked(self, rng, v):
+        self.TrackRevisions = False
+        try:
+            rng.Text = v
+        finally:
+            self.TrackRevisions = True
+
+    monkeypatch.setattr(FakeDoc, "tracked_write", untracked)
+    doc.TrackRevisions = True
+    for step in (REPLACE_P3, {"op": "insert_after", "start": P3[0], "end": P3[1],
+                              "expect": "Please send the forms by Friday.", "text": "A new line."}):
+        out = _apply(tmp_path, [step])
+        assert out["ok"] and doc.revisions == [] and doc.text != TEXT, doc.text
+        changed = doc.text
+        back = W.op_restore({"op": "restore", "undo_path": out["_undo"]})
+        assert back["restored"] == 0 and len(back["left"]) == 1, back
+        assert "Word did not record it as a tracked change" in back["left"][0], back
+        assert doc.text == changed
+        doc.text, doc.bold = TEXT, [False] * len(TEXT)
 
 
 def test_a_change_right_beside_a_tracked_change_is_refused_under_track_changes(doc, tmp_path):

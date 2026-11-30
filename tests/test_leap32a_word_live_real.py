@@ -356,3 +356,18 @@ def test_one_tracked_style_over_two_paragraphs_is_undone_whole_and_said_so(doc, 
     assert back["ok"] and back["restored"] == 0 and len(back["left"]) == 1, back
     assert "accepted or rejected in Word since" in back["left"][0], back
     assert _para(d, 3)[1] == _para(d, 4)[1] == "Heading 2"
+
+
+def test_a_new_style_word_did_not_track_is_put_back_by_undo(doc, tmp_path):
+    """Track Changes on and Track formatting off (this scratch document's own
+    setting): Word records no tracked change for a new style, so Undo writes
+    the old style back itself, and says "back" only when it is."""
+    d, path = doc
+    d.TrackRevisions = True
+    d.TrackFormatting = False
+    t3, s3, a3, b3 = _para(d, 3)
+    out = _apply(path, [{"op": "set_style", "start": a3, "end": b3, "expect": t3, "style": "Heading 2"}], tmp_path)
+    assert out["ok"] and _para(d, 3)[1] == "Heading 2" and int(d.Revisions.Count) == 0, out
+    back = ask({"op": "restore", "undo_path": out["_undo"]})
+    assert back["ok"] and back["restored"] == 1 and back["left"] == [], back
+    assert _para(d, 3)[1] == s3 and _para(d, 3)[0] == t3 and int(d.Revisions.Count) == 0

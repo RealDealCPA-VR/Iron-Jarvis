@@ -1192,6 +1192,17 @@ def _unstyle_tracked(doc: Any, i: int, pairs: list, after: dict) -> "tuple[int, 
     why = _tracked_since(doc, start, end, after.get("revisions"))
     if why:
         return 0, [f"step {i}: {why}, so {left}"]
+    if not after.get("revisions"):
+        # Word recorded no tracked change for the new style (its "Track
+        # formatting" is off), so a reject would put nothing back: the old
+        # style is written back directly. _restylable refused, under Track
+        # Changes, every paragraph with a look of its own, so nothing is lost.
+        back, notes = 0, []
+        for held, now in pairs:
+            n, why_not = _unstyle(doc, i, held, now)
+            back += n
+            notes.extend(why_not)
+        return (1 if back else 0), notes
     _reject_in(doc, start, end)
     notes = []
     for held, now in pairs:
@@ -1272,6 +1283,9 @@ def _undo_step(doc: Any, step: dict, forgiving: bool) -> "tuple[int, list[str]]"
         why = _tracked_since(doc, start, end, after.get("revisions"))
         if why:
             return 0, [f"step {i}: {why}, so it was left as it is"]
+        if not after.get("revisions") and str(after.get("text") or "") != (str(inv.get("text") or "") if kind == "range" else ""):
+            # Word recorded no tracked change for it: a reject would take nothing back.
+            return 0, [f"step {i}: Word did not record it as a tracked change, so Undo could not take it back and it was left as it is"]
         _reject_in(doc, start, end)
         if kind == "range":
             want = str(inv.get("text") or "")
