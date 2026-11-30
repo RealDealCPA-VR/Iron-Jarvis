@@ -151,7 +151,14 @@ async def test_the_reader_says_the_comments_with_every_github_word_inside_the_fe
     assert all(ln.startswith(CC.QUOTE_PREFIX) or ln == "---" for ln in data_lines)
     assert KEYISH not in out
     assert "Answer these works on the new ones" in tail
+    assert "Push and reply" not in out, "no reply waits yet"
     assert [c["state"] for c in res.data["comments"]] == [PC.NEW, PC.ANSWERED]
+    # 26-b: a reply drafted from the record waits for the card's ONE press;
+    # chat says where it is and that it cannot send it.
+    PC.record_answer(app.state.platform.engine, sid, f"{sid}:r21", commit_sha="a1b2c3d4e5f6", reason="Because.")
+    res = await tool.execute({"session": "parser"}, SimpleNamespace(thread_id=""))
+    tail = res.output.split(FENCE_BOTTOM, 1)[1]
+    assert "1 reply waits on the session's card: Push and reply" in tail and "chat cannot" in tail
     # In the coding session itself, no name is needed.
     res = await tool.execute({}, SimpleNamespace(thread_id=sid))
     assert res.ok and res.data["session"] == sid

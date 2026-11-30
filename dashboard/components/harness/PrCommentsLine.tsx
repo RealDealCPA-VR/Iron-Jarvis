@@ -23,15 +23,32 @@
  * sent to GitHub). A card with nothing left to answer is its sentence and
  * the quiet stop. A comment's words are plain text, never Markdown: a person
  * wrote them on GitHub.
+ *
+ * 26-b (R3.10): Answer these answers each comment in a turn of its own and
+ * commits each answer on the session's branch; while it works the card reads
+ * again every few seconds (only while it is on screen), and Iron Jarvis's
+ * closing line ("Answered 3 review comments: 3 commits…") carries the card
+ * from then on. The card then lists each answered comment's commit and its
+ * reply, which the user can edit; the model's one-line reason sits under it,
+ * marked as the model's, and is sent only while its tick is left on. ONE
+ * press, Push and reply, pushes the branch and posts exactly the text shown.
+ * Nothing leaves the PC without it. A reply GitHub did not take says so and
+ * waits for the next press.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import {
+  PR_COMMENTS_ADD_REASON,
   PR_COMMENTS_BRING_BACK,
+  PR_COMMENTS_MODEL_REASON,
   PR_COMMENTS_NOTHING_SENT,
   PR_COMMENTS_OPEN,
+  PR_COMMENTS_PUSH_AND_REPLY,
   PR_COMMENTS_QUIET_NOTE,
+  PR_COMMENTS_REPLIED,
+  PR_COMMENTS_SEND_NOTE,
+  PR_COMMENTS_SEND_THIS,
   PR_COMMENTS_SET_ASIDE,
   PR_COMMENTS_STOP,
   PR_COMMENTS_TELL_AGAIN,
@@ -40,17 +57,27 @@ import {
   arrivedWords,
   authorLabel,
   capWords,
+  commitWords,
   decodePrCommentsLine,
   firstTicks,
   getPrComments,
+  notPostedWords,
   openComments,
   putAwayComments,
   putAwayWords,
+  pushButtonWords,
+  repliesSent,
+  repliesToSend,
+  replyText,
+  sendPrReplies,
   setAsidePrComment,
   setPrCommentsQuiet,
   stateWords,
   type PrCommentsView,
 } from "@/lib/prComments";
+
+/** 26-b: how often the card reads again while Answer these still works. */
+export const ANSWER_RUN_READ_MS = 3_000;
 
 const QUIET =
   "inline-flex h-7 items-center rounded-lg px-2 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40";
@@ -87,6 +114,11 @@ export function PrCommentsLine({
   const [working, setWorking] = useState("");
   const [error, setError] = useState("");
   const [showAway, setShowAway] = useState(false);
+  // 26-b: the card's own text for each reply (absent = the draft), which
+  // replies are left unticked, and which drop the model's reason.
+  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [unsent, setUnsent] = useState<Set<string>>(() => new Set());
+  const [noReason, setNoReason] = useState<Set<string>>(() => new Set());
   const seq = useRef(0);
   const stopped = !line || line.stopped || line.ids.length === 0;
   const drawn = card && !stopped;
@@ -108,6 +140,18 @@ export function PrCommentsLine({
     if (drawn && !busy) void load();
   }, [drawn, busy, load]);
 
+  // 26-b: while Answer these still works through its comments (one turn and
+  // one commit each), read again every few seconds — only while the card is
+  // on screen — so its commits and replies appear as they are made.
+  const running = !!view?.answeringRun;
+  useEffect(() => {
+    if (!drawn || !running) return;
+    const t = setTimeout(() => {
+      if (typeof document === "undefined" || document.visibilityState !== "hidden") void load();
+    }, ANSWER_RUN_READ_MS);
+    return () => clearTimeout(t);
+  }, [drawn, running, view, load]);
+
   if (!line) return null;
   if (stopped) {
     return (
@@ -116,10 +160,12 @@ export function PrCommentsLine({
       </p>
     );
   }
+  // 26-b: Iron Jarvis's closing line of an Answer these run is its own words.
+  const heading = line.answered ? content : arrivedWords(line.n, line.authors);
   if (!drawn) {
     return (
       <p data-testid="pr-comments-line" className="text-[13px] text-zinc-400">
-        {arrivedWords(line.n, line.authors)}
+        {heading}
       </p>
     );
   }
@@ -133,6 +179,21 @@ export function PrCommentsLine({
   const full = chosen.length >= max;
   const fresh = open.filter((c) => c.state === "new").length;
   const locked = archived || busy || working !== "";
+  // 26-b: Push and reply.
+  const toSend = repliesToSend(view);
+  const sent = repliesSent(view);
+  const sending = toSend.filter((c) => !unsent.has(c.id));
+  const cardText = (id: string, draft: string) => texts[id] ?? draft;
+  const finalText = (c: (typeof toSend)[number]) =>
+    replyText(cardText(c.id, c.replyDraft), c.reason, !noReason.has(c.id));
+  const emptyReply = sending.some((c) => !cardText(c.id, c.replyDraft).trim());
+
+  function flip(set: Set<string>, id: string, on: boolean): Set<string> {
+    const next = new Set(set);
+    if (on) next.add(id);
+    else next.delete(id);
+    return next;
+  }
 
   function toggle(id: string, on: boolean) {
     // A full card takes no further tick (the box is disabled too).
@@ -158,7 +219,7 @@ export function PrCommentsLine({
 
   return (
     <div data-testid="pr-comments-line" className="min-w-0 space-y-2 text-[13px]">
-      <p className="text-zinc-300">{arrivedWords(line.n, line.authors)}</p>
+      <p className="text-zinc-300">{heading}</p>
       {open.length > 0 ? (
         <ul data-testid="pr-comments-list" className="min-w-0 space-y-1.5">
           {open.map((c) => {
@@ -263,6 +324,113 @@ export function PrCommentsLine({
             </ul>
           ) : null}
         </div>
+      ) : null}
+      {toSend.length > 0 ? (
+        <div data-testid="pr-replies" className="min-w-0 space-y-1.5">
+          <ul className="min-w-0 space-y-1.5">
+            {toSend.map((c) => {
+              const on = !unsent.has(c.id);
+              const withReason = !noReason.has(c.id);
+              return (
+                <li
+                  key={c.id}
+                  data-testid="pr-reply"
+                  data-id={c.id}
+                  className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] px-2 py-1.5"
+                >
+                  <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[12px] text-zinc-500">
+                    <input
+                      type="checkbox"
+                      data-testid="pr-reply-tick"
+                      className="h-3.5 w-3.5 shrink-0 self-center accent-accent"
+                      checked={on}
+                      disabled={locked || running}
+                      onChange={(e) => setUnsent(flip(unsent, c.id, !e.target.checked))}
+                      aria-label={`${PR_COMMENTS_SEND_THIS} to ${c.author}`}
+                    />
+                    <span className="text-zinc-300">{c.author}</span>
+                    <span className="min-w-0 break-all font-mono">{c.place}</span>
+                    <span data-testid="pr-reply-commit" className="font-mono">
+                      {commitWords(c)}
+                    </span>
+                  </p>
+                  <textarea
+                    data-testid="pr-reply-text"
+                    aria-label={`The reply to ${c.author}`}
+                    className="block min-h-[2.5rem] w-full min-w-0 resize-y rounded-md border border-white/[0.08] bg-transparent px-2 py-1 text-[13px] text-zinc-200 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-50"
+                    value={cardText(c.id, c.replyDraft)}
+                    disabled={locked || running || !on}
+                    maxLength={4000}
+                    onChange={(e) => setTexts({ ...texts, [c.id]: e.target.value })}
+                  />
+                  {c.reason ? (
+                    <label className="flex min-w-0 items-start gap-2 text-[12px] text-zinc-500">
+                      <input
+                        type="checkbox"
+                        data-testid="pr-reply-reason-tick"
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
+                        checked={withReason}
+                        disabled={locked || running || !on}
+                        onChange={(e) => setNoReason(flip(noReason, c.id, !e.target.checked))}
+                        aria-label={PR_COMMENTS_ADD_REASON}
+                      />
+                      <span className="min-w-0">
+                        {PR_COMMENTS_MODEL_REASON}{" "}
+                        <span
+                          data-testid="pr-reply-reason"
+                          className="whitespace-pre-wrap break-words italic text-zinc-400"
+                        >
+                          {c.reason}
+                        </span>
+                      </span>
+                    </label>
+                  ) : null}
+                  {c.replyError ? (
+                    <p data-testid="pr-reply-error" className="text-[12px] text-tone-warn">
+                      {notPostedWords(c.replyError)}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button
+              variant={open.length > 0 ? "secondary" : "primary"}
+              size="sm"
+              data-testid="pr-replies-send"
+              disabled={locked || running || sending.length === 0 || emptyReply}
+              onClick={() =>
+                void act(
+                  "send",
+                  async () => {
+                    const got = await sendPrReplies(
+                      threadId,
+                      sending.map((c) => ({ id: c.id, body: finalText(c) })),
+                    );
+                    setTexts({});
+                    if (got.failed.length > 0) {
+                      const n = got.failed.length;
+                      throw new Error(
+                        `The branch was pushed, but ${n} ${n === 1 ? "reply was" : "replies were"} not posted. ` +
+                          `Each says why; press ${PR_COMMENTS_PUSH_AND_REPLY} again to send ${n === 1 ? "it" : "them"}.`,
+                      );
+                    }
+                  },
+                  "Nothing was pushed or posted.",
+                )
+              }
+            >
+              {pushButtonWords(sending.length)}
+            </Button>
+            <span className="text-[12px] text-zinc-500">{PR_COMMENTS_SEND_NOTE}</span>
+          </div>
+        </div>
+      ) : null}
+      {sent.length > 0 ? (
+        <p data-testid="pr-replies-sent" className="text-[12px] text-zinc-500">
+          {PR_COMMENTS_REPLIED} ({sent.length})
+        </p>
       ) : null}
       {view?.quiet ? (
         <p data-testid="pr-comments-quiet-note" className="text-[12px] text-zinc-500">

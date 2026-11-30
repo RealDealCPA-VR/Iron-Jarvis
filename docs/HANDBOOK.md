@@ -129,6 +129,48 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Review comments answered one commit each, then one press to push and reply (v1.622.0)
+
+When people comment on a pull request a coding session (Chat › Code) opened,
+**Answer these** now leaves your branch tidy: each comment you ticked is
+answered on its own, and each answer is a small commit of its own. When they
+are done, one press sends the branch and your replies to GitHub.
+
+- **One comment at a time.** The session answers the first comment, then the
+  next, each as its own reply. When a reply changed something, Iron Jarvis
+  commits it with a message like *Answer review comment on app.py:12*. A file
+  that looks like a secret (a key, a `.env`) is left out of the commit, stays
+  in the folder, and the session names it.
+- **It stops when it should.** If an answer reads something that looks like
+  an instruction to the AI (low trust), says its own work is not finished, or
+  you stop it or write to the session meanwhile, that answer is not
+  committed and the rest wait on the card to be answered again. Its change
+  stays in the folder for you to look at.
+- **Start with a clean folder.** Answer these asks you to commit or undo any
+  change not committed yet first, so nothing of yours rides in an answer's
+  commit.
+- **Push and reply.** Under the session's line *Answered 3 review comments:
+  3 commits on ij/fix, not pushed*, the card lists each answered comment
+  with its commit and a short reply written from Iron Jarvis's own record:
+  **Changed in abc1234.** or **No change made.** You can edit each reply,
+  untick one to leave it out, and keep or drop **The model's reason:** —
+  the model's own one line about what it did, marked as the model's and sent
+  only while its tick is on. **Push and reply** pushes the branch and posts
+  each ticked reply on GitHub, exactly as the card shows it, with your own
+  GitHub sign-in.
+- **Nothing leaves this PC until you press it.** Answer these never pushes
+  and never posts. If the pull request was closed, or a commit a reply names
+  is no longer on the branch, Push and reply says so and sends nothing. If
+  GitHub does not take one reply after the push, that reply says
+  **Not posted** and why, and waits for your next press; it is never sent
+  again by itself. A reply to a comment goes in that comment's thread; a
+  reply to a review's own words goes in the pull request's conversation.
+  Marking a thread resolved stays the reviewer's.
+- **In chat.** Asking about the review comments says how many replies wait
+  on the card. Chat cannot push or post them: that is the card's press.
+
+---
+
 ## A local model no longer starts its own cloud review (v1.621.0)
 
 With **Hand work to my team first** on, a model is told which kinds of work

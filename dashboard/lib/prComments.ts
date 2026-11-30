@@ -15,9 +15,17 @@
  *    Bring back (`aside: false`; it also brings back a comment answered with
  *    no change to its file, to be answered again);
  *  - `POST …/pr-comments/quiet {quiet}` — "Stop telling me about comments
- *    here" with its Undo.
+ *    here" with its Undo;
+ *  - 26-b (R3.10): `POST …/pr-comments/send {replies}` — PUSH AND REPLY, the
+ *    user's ONE press that pushes the session's branch and posts each ticked
+ *    reply exactly as the card shows it (D-26.1).
  *
- * Nothing here sends anything to GitHub. A comment's words are what a person
+ * 26-b: Answer these answers ONE comment per turn and commits each answer on
+ * the session's branch; each answered comment brings a reply drafted from
+ * Iron Jarvis's record ("Changed in abc1234." / "No change made.") and the
+ * model's one-line reason, marked as the model's, posted only if left ticked.
+ *
+ * Nothing but Push and reply sends anything to GitHub. A comment's words are what a person
  * wrote on GitHub: the screen draws them as plain text, never as Markdown or
  * a link it made up.
  */
@@ -52,6 +60,17 @@ export interface PrComment {
   answerFiles: string[];
   /** Where it sits, in the daemon's words. */
   place: string;
+  /** 26-b: the commit that answered it ("" = none was made). */
+  commitSha: string;
+  /** 26-b: the reply drafted from the record ("" = not answered by a run). */
+  replyDraft: string;
+  /** 26-b: the MODEL's one-line reason (shown marked as the model's). */
+  reason: string;
+  /** 26-b: exactly what was posted on GitHub ("" = nothing yet). */
+  replySent: string;
+  replyPosted: boolean;
+  /** 26-b: why the last Push and reply could not post it ("" = none). */
+  replyError: string;
 }
 
 export interface PrCommentsView {
@@ -62,6 +81,10 @@ export interface PrCommentsView {
   /** Why reading ended ("" = it goes on): merged | closed | quiet | failed. */
   done: string;
   maxAnswer: number;
+  /** 26-b: Answer these is still working through its comments. */
+  answeringRun: boolean;
+  /** 26-b: the session's branch, which Push and reply pushes. */
+  branch: string;
 }
 
 // ------------------------------------------------------------------ words
@@ -78,6 +101,13 @@ export const PR_COMMENTS_NOTHING_SENT = "Nothing is sent to GitHub.";
 export const PR_COMMENTS_QUIET_NOTE =
   "The bell will not tell you about new review comments here. They still arrive in this session.";
 export const PR_COMMENTS_NOT_PINNED = "From GitHub, not on a line shown here";
+/** 26-b: the card's one press that sends anything to GitHub. */
+export const PR_COMMENTS_PUSH_AND_REPLY = "Push and reply";
+export const PR_COMMENTS_SEND_THIS = "Send this reply";
+export const PR_COMMENTS_ADD_REASON = "Add the model's reason";
+export const PR_COMMENTS_MODEL_REASON = "The model's reason:";
+export const PR_COMMENTS_REPLIED = "Replied on GitHub";
+export const PR_COMMENTS_SEND_NOTE = "Nothing leaves this PC until you press Push and reply.";
 
 const AUTHOR_LABELS: Record<PrAuthorKind, string> = {
   owner: "owner",
@@ -177,6 +207,12 @@ export function decodeComment(raw: unknown): PrComment | null {
       ? r.answer_files.filter((f): f is string => typeof f === "string").slice(0, 20)
       : [],
     place: str(r.place, 1200),
+    commitSha: /^[0-9a-f]{7,64}$/i.test(str(r.commit_sha, 64)) ? str(r.commit_sha, 64) : "",
+    replyDraft: str(r.reply_draft, 200),
+    reason: str(r.reason, 400),
+    replySent: str(r.reply_sent, 4200),
+    replyPosted: typeof r.reply_posted_at === "string" && r.reply_posted_at !== "",
+    replyError: str(r.reply_error, 500),
   };
 }
 
@@ -193,15 +229,21 @@ export function decodePrCommentsView(raw: unknown): PrCommentsView {
     quiet: r.quiet === true,
     done: str(r.done, 20),
     maxAnswer: num(r.max_answer) || 20,
+    answeringRun: r.answering_run === true,
+    branch: str(r.branch, 300),
   };
 }
 
-/** The `prComments` field of a session line ({ids, n, authors, stopped}). */
+/** The `prComments` field of a session line ({ids, n, authors, stopped,
+ *  answered}). */
 export interface PrCommentsLine {
   ids: string[];
   n: number;
   authors: string[];
   stopped: boolean;
+  /** 26-b: Iron Jarvis's closing line of an Answer these run (its words are
+   *  the line's own content). */
+  answered: boolean;
 }
 
 export function decodePrCommentsLine(raw: unknown): PrCommentsLine | null {
@@ -211,7 +253,7 @@ export function decodePrCommentsLine(raw: unknown): PrCommentsLine | null {
   const authors = Array.isArray(r.authors)
     ? r.authors.filter((x): x is string => typeof x === "string").map((a) => a.slice(0, 60)).slice(0, 10)
     : [];
-  return { ids, n: num(r.n) || ids.length, authors, stopped: r.stopped === true };
+  return { ids, n: num(r.n) || ids.length, authors, stopped: r.stopped === true, answered: r.answered === true };
 }
 
 // ------------------------------------------------------------------ the card
@@ -274,6 +316,42 @@ export function capWords(max: number, waiting: number): string {
   return `One press answers at most ${max}: ${waiting} more wait${waiting === 1 ? "s" : ""} for the next one.`;
 }
 
+// ------------------------------------------------------------------ push and reply (26-b)
+
+/** The replies Push and reply can send: answered by an Answer these run (a
+ *  draft from the record), not posted yet; oldest first. */
+export function repliesToSend(view: PrCommentsView | null): PrComment[] {
+  if (!view) return [];
+  return view.comments.filter(
+    (c) => (c.state === "answered" || c.state === "unchanged") && c.replyDraft !== "" && !c.replyPosted,
+  );
+}
+
+/** The replies already posted. */
+export function repliesSent(view: PrCommentsView | null): PrComment[] {
+  return view ? view.comments.filter((c) => c.replyPosted) : [];
+}
+
+/** EXACTLY what is posted for one reply: the card's text, and the model's
+ *  reason after it only while its tick is left on. */
+export function replyText(text: string, reason: string, withReason: boolean): string {
+  return withReason && reason.trim() ? `${text}\n\n${reason}` : text;
+}
+
+/** "Commit abc1234" / "No change made" — what the answer left on the branch. */
+export function commitWords(c: Pick<PrComment, "commitSha">): string {
+  return c.commitSha ? `Commit ${c.commitSha.slice(0, 7)}` : "No change made";
+}
+
+export function pushButtonWords(n: number): string {
+  return n > 0 ? `${PR_COMMENTS_PUSH_AND_REPLY} (${n})` : PR_COMMENTS_PUSH_AND_REPLY;
+}
+
+/** "Not posted: GitHub did not take the reply." */
+export function notPostedWords(why: string): string {
+  return `Not posted: ${why}`;
+}
+
 // ------------------------------------------------------------------ the Changes tab
 
 function norm(path: string): string {
@@ -310,6 +388,27 @@ export async function answerPrComments(sessionId: string, ids: readonly string[]
 
 export async function setAsidePrComment(sessionId: string, id: string, aside: boolean): Promise<void> {
   await post<unknown>(`${base(sessionId)}/${encodeURIComponent(id)}/set-aside`, { aside });
+}
+
+export interface SendResult {
+  posted: string[];
+  failed: { id: string; words: string }[];
+}
+
+/** Push and reply: the branch pushed, then each reply posted exactly as
+ *  given. A reply GitHub did not take is named in `failed`. */
+export async function sendPrReplies(
+  sessionId: string,
+  replies: readonly { id: string; body: string }[],
+): Promise<SendResult> {
+  const got = rec(await post<unknown>(`${base(sessionId)}/send`, { replies: replies.map((r) => ({ ...r })) }));
+  const posted = Array.isArray(got?.posted) ? got!.posted.filter((x): x is string => typeof x === "string") : [];
+  const failed: SendResult["failed"] = [];
+  for (const f of Array.isArray(got?.failed) ? got!.failed : []) {
+    const r = rec(f);
+    if (r) failed.push({ id: str(r.id, 200), words: str(r.words, 500) });
+  }
+  return { posted, failed };
 }
 
 export async function setPrCommentsQuiet(sessionId: string, quiet: boolean): Promise<boolean> {

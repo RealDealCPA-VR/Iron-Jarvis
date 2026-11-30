@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.622.0
+
+**Review comments answered one commit each, then one press to push and reply.** When people comment on a pull request a coding session (Chat › Code) opened, **Answer these** now leaves your branch tidy: each comment you ticked is answered on its own, and each answer is a small commit of its own.
+
 ## v1.621.0
 
 **A local model no longer starts its own cloud review.** With **Hand work to my team first** on, a model is told which kinds of work to hand to your team, reviews among them.
@@ -77,7 +81,3 @@
 ## v1.603.0
 
 **Every piece of coding work on one board.** The board you already had (**Agent runs › Board**) is now called **Board**, and it has two views: **Coding** and **Agent runs**.
-
-## v1.602.0
-
-**Small models get shorter instructions.** You will not see anything change.

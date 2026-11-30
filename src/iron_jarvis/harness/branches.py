@@ -1548,7 +1548,11 @@ def gh_env() -> dict[str, str]:
     })
 
 
-def _gh(args: list[str], cwd: Path, *, timeout: float = GH_S) -> Any:
+def _gh(args: list[str], cwd: Path, *, timeout: float = GH_S, input: "bytes | None" = None) -> Any:
+    """One bounded call of the user's own GitHub CLI (``core/procs``).
+    ``input`` (26-b): bytes handed to it on stdin — a reply's words go there
+    (``-F body=@-``), never in an argument, so nothing a person typed is ever
+    read by cmd.exe as syntax."""
     from ..core import procs
     from ..git.integration import GitRun
 
@@ -1561,7 +1565,7 @@ def _gh(args: list[str], cwd: Path, *, timeout: float = GH_S) -> Any:
         # pull request title `x" & del … & "` RAN them. A title that cannot
         # be handed over safely is refused; nothing runs.
         raise GitRefused(GH_BATCH_UNSAFE, 400)
-    res = procs.run([exe, *args], cwd=cwd, timeout=timeout, env=gh_env())
+    res = procs.run([exe, *args], cwd=cwd, timeout=timeout, env=gh_env(), input=input)
     return GitRun(
         code=-1 if res.timed_out else res.returncode,
         out=procs.text(res.stdout, "utf-8"), err=procs.text(res.stderr, "utf-8"),
