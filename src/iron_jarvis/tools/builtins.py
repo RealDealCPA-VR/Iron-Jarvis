@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from ..harness.textedit import EditError, TextFileError, apply_exact_edit, load_text
+from ..harness.textedit import EditError, TextFileError, apply_request, load_text
 from ..harness.verify import check_line as _code_check
 from ..harness.verify import with_check as _with_check
 from .base import (
@@ -1132,6 +1132,45 @@ def _strict_edit(args: dict[str, Any]) -> "tuple[str, str, bool]":
     return str(args.get("old", "")), str(args.get("new", "")), replace_all
 
 
+#: v1.632.0: what an edit that names neither says.
+NO_EDIT_TARGET = (
+    "give `old` (the exact text to replace), or `start` and `end` (the first and the last line "
+    "of the block to replace)"
+)
+
+
+def edit_request(args: dict[str, Any], label: str = "") -> "Any":
+    """An edit call's arguments as a ``textedit.EditRequest`` (v1.632.0):
+    ``old`` -> ``new``, or the block from the line ``start`` through the line
+    ``end`` -> ``new``. ValueError in words for a call that names neither, or
+    a bad ``replace_all`` / ``near_line``. ``label`` prefixes the argument
+    names (``edits[2].``) for ``multi_edit``."""
+    from ..harness.textedit import EditRequest
+
+    replace_all = False
+    if args.get("replace_all") is not None:
+        replace_all = _bool_arg(args["replace_all"], f"{label}replace_all")
+    near = 0
+    if args.get("near_line") is not None:
+        near = _int_arg(args["near_line"], f"{label}near_line", minimum=1)
+    old = "" if args.get("old") is None else str(args.get("old"))
+    start = "" if args.get("start") is None else str(args.get("start"))
+    end = "" if args.get("end") is None else str(args.get("end"))
+    if args.get("old") is None and not start.strip():
+        # (An `old` that was given EMPTY is the engine's own refusal.)
+        raise ValueError(NO_EDIT_TARGET)
+    return EditRequest(old=old, new="" if args.get("new") is None else str(args.get("new")),
+                       replace_all=replace_all, start=start, end=end, near_line=near)
+
+
+def edit_output(output: str, note: str) -> str:
+    """An edit's answer with how it matched (v1.632.0): a span's lines in
+    brackets, a spacing-only match as a sentence the model must read."""
+    if not note:
+        return output
+    return f"{output} ({note})" if note.endswith("replaced") else f"{output}. {note}"
+
+
 class EditFileTool(Tool):
     """Replace text in one workspace file — STRICTLY (v1.364.0).
 
@@ -1153,7 +1192,10 @@ class EditFileTool(Tool):
         "the file EXACTLY ONCE (copy it with its indentation): the edit is "
         "refused when the text is not there or appears more than once — add "
         "surrounding lines to make it unique, or pass replace_all: true to "
-        "change every occurrence. Line endings are kept. Reversible."
+        "change every occurrence. To replace a block of several lines without "
+        "retyping it, give `start` and `end` instead of `old`: the block's "
+        "first and last line (one line each); every line from one through the "
+        "other is replaced by `new`. Line endings are kept. Reversible."
     )
     reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes are captured
     input_schema = {
@@ -1166,8 +1208,20 @@ class EditFileTool(Tool):
                 "type": "boolean",
                 "description": "Replace every occurrence of `old` (default false: it must occur exactly once).",
             },
+            "start": {
+                "type": "string",
+                "description": "Instead of `old`: the first line of the block to replace (that one line only).",
+            },
+            "end": {
+                "type": "string",
+                "description": "With `start`: the last line of the block (omit to replace the `start` line alone).",
+            },
+            "near_line": {
+                "type": "integer",
+                "description": "With `start`: the block's line number, when the file holds several like it.",
+            },
         },
-        "required": ["path", "old", "new"],
+        "required": ["path", "new"],
     }
 
     async def capture_undo(
@@ -1182,7 +1236,7 @@ class EditFileTool(Tool):
         into CRLF on Windows)."""
         try:
             target = safe_path(ctx.workspace, args["path"])
-            old, new, replace_all = _strict_edit(args)
+            req = edit_request(args)
         except Exception:
             return None
 
@@ -1194,7 +1248,7 @@ class EditFileTool(Tool):
                 return None
             try:
                 tf = load_text(target, str(args["path"]))
-                new_text, _n = apply_exact_edit(tf.text, old, new, replace_all=replace_all)
+                new_text = apply_request(tf.text, req).text
             except (TextFileError, EditError):
                 return None
             return make_file_descriptor(
@@ -1223,9 +1277,10 @@ class EditFileTool(Tool):
         if reason is not None:
             return ToolResult(ok=False, error=reason)
         try:
-            old, new, replace_all = _strict_edit(args)
+            req = edit_request(args)
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
+        replace_all = req.replace_all
         where = str(args["path"])
         from ..harness import edit_memory
 
@@ -1235,14 +1290,22 @@ class EditFileTool(Tool):
         if gated:
             return ToolResult(ok=False, error=gated, data={"path": where, "gated": True})
 
-        def _edit() -> int:
+        if req.is_span:
+            # v1.632.0: a span edit does not compare the lines between its
+            # first and last line, so the session's view must be current.
+            stale = await asyncio.to_thread(edit_memory.stale_view, ctx, path, where)
+            if stale:
+                return ToolResult(ok=False, error=stale, data={"path": where, "stale": True})
+
+        def _edit() -> Any:
             tf = load_text(path, where)
-            new_text, count = apply_exact_edit(tf.text, old, new, replace_all=replace_all, where=where)
-            atomic_write_bytes(path, tf.encode(new_text))  # v1.504.0 (4.4)
-            return count
+            done = apply_request(tf.text, req, where=where)
+            atomic_write_bytes(path, tf.encode(done.text))  # v1.504.0 (4.4)
+            return done
 
         try:
-            count = await asyncio.to_thread(_edit)
+            done = await asyncio.to_thread(_edit)
+            count = done.count
         except EditError as exc:
             # v1.508.0: say whether this session's text can be current.
             note = await asyncio.to_thread(edit_memory.note_failed_edit, ctx, path, where)
@@ -1268,6 +1331,10 @@ class EditFileTool(Tool):
             # output and data it always had.
             data["replacements"] = count
             output += f" ({count} replacement{'s' if count != 1 else ''})"
+        if done.note:
+            # v1.632.0: how it matched (a span's lines, a spacing-only match).
+            data["matched"] = "span" if req.is_span else "spacing"
+            output = edit_output(output, done.note)
         check = await _code_check(path)
         if check:
             data["check"] = check

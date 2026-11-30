@@ -45,7 +45,7 @@ from ..tools.base import (
     safe_path,
     unwritable_workspace_error,
 )
-from ..tools.builtins import _bool_arg, _int_arg, missing_file_reason
+from ..tools.builtins import _int_arg, missing_file_reason
 from ..tools.undo import (
     INLINE_MAX_BYTES,
     PATCH_UNDO_KIND,
@@ -66,7 +66,7 @@ from .textedit import (
     EditError,
     TextFile,
     TextFileError,
-    apply_exact_edit,
+    apply_request,
     decode_text,
     encode_text,
     load_text,
@@ -99,27 +99,27 @@ def _list_arg(value: Any, name: str) -> list:
 # =========================================================================== #
 
 
-def _multi_plan(path: Path, label: str, edits: list[dict[str, Any]]) -> tuple[TextFile, str, int]:
+def _multi_plan(path: Path, label: str, edits: list[Any],
+                notes: "list[str] | None" = None) -> tuple[TextFile, str, int]:
     """``(file, new text, replacements)`` — every edit applied in order to the
     text in memory, or :class:`EditError` naming the edit that failed.
-    BLOCKING."""
+    v1.632.0: each edit is a ``textedit.EditRequest`` (``old`` -> ``new``, or
+    a block by its first and last line); how an edit matched, when that is
+    worth saying, is appended to ``notes`` as "edit N: ...". BLOCKING."""
     tf = load_text(path, label)
     text = tf.text
     total = 0
     for n, edit in enumerate(edits, 1):
         try:
-            text, count = apply_exact_edit(
-                text,
-                str(edit.get("old", "")),
-                str(edit.get("new", "")),
-                replace_all=bool(edit.get("replace_all", False)),
-                where=label,
-            )
+            done = apply_request(text, edit, where=label)
         except EditError as exc:
             raise EditError(
                 f"edit {n} of {len(edits)}: {exc} Nothing was changed — no edit was applied."
             ) from None
-        total += count
+        text = done.text
+        total += done.count
+        if done.note and notes is not None:
+            notes.append(f"edit {n}: {done.note}")
     return tf, text, total
 
 
@@ -129,14 +129,17 @@ def _parse_edits(args: dict[str, Any]) -> list[dict[str, Any]]:
         raise ValueError("`edits` is empty — give at least one {old, new}")
     if len(edits) > MAX_MULTI_EDITS:
         raise ValueError(f"`edits` has {len(edits)} entries — at most {MAX_MULTI_EDITS} per call")
-    out: list[dict[str, Any]] = []
+    from ..tools.builtins import edit_request
+
+    out: list[Any] = []
     for n, edit in enumerate(edits, 1):
-        if not isinstance(edit, dict) or "old" not in edit or "new" not in edit:
-            raise ValueError(f"edit {n} must be an object with `old` and `new`")
-        replace_all = False
-        if edit.get("replace_all") is not None:
-            replace_all = _bool_arg(edit["replace_all"], f"edits[{n}].replace_all")
-        out.append({"old": str(edit["old"]), "new": str(edit["new"]), "replace_all": replace_all})
+        if not isinstance(edit, dict) or "new" not in edit or not ("old" in edit or "start" in edit):
+            raise ValueError(
+                f"edit {n} must be an object with `old` and `new` (or `start`, `end` and `new`)")
+        try:
+            out.append(edit_request(edit, f"edits[{n}]."))
+        except ValueError as exc:
+            raise ValueError(f"edit {n}: {exc}") from None
     return out
 
 
@@ -148,8 +151,10 @@ class MultiEditTool(Tool):
         "Make several exact edits to ONE workspace text file in a single call. "
         "`edits` is an ordered list of {old, new, replace_all?}; each is applied "
         "to the result of the ones before it, with edit_file's rule (`old` must "
-        "match exactly once unless replace_all). All or nothing: if any edit "
-        "fails, the file is not changed and the reply names that edit. One undo."
+        "match exactly once unless replace_all). An edit may name a block by "
+        "{start, end, new} instead of `old`: its first and last line (one line "
+        "each). All or nothing: if any edit fails, the file is not changed and "
+        "the reply names that edit. One undo."
     )
     reversibility = Reversibility.REVERSIBLE
     risk_class = RiskClass.PAGE_ACTION
@@ -165,8 +170,11 @@ class MultiEditTool(Tool):
                         "old": {"type": "string"},
                         "new": {"type": "string"},
                         "replace_all": {"type": "boolean"},
+                        "start": {"type": "string"},
+                        "end": {"type": "string"},
+                        "near_line": {"type": "integer"},
                     },
-                    "required": ["old", "new"],
+                    "required": ["new"],
                 },
             },
         },
@@ -220,8 +228,16 @@ class MultiEditTool(Tool):
         if gated:
             return ToolResult(ok=False, error=gated, data={"path": label, "gated": True})
 
+        if any(e.is_span for e in edits):
+            # v1.632.0: a block named by its first and last line is replaced
+            # without comparing the lines between: the view must be current.
+            stale = await asyncio.to_thread(edit_memory.stale_view, ctx, path, label)
+            if stale:
+                return ToolResult(ok=False, error=stale, data={"path": label, "stale": True})
+        notes: list[str] = []
+
         def _apply() -> int:
-            tf, new_text, total = _multi_plan(path, label, edits)
+            tf, new_text, total = _multi_plan(path, label, edits, notes)
             atomic_write_bytes(path, tf.encode(new_text))  # v1.504.0 (4.4)
             return total
 
@@ -246,6 +262,8 @@ class MultiEditTool(Tool):
             data["check"] = check
         n = len(edits)
         output = f"edited {label} ({n} edit{'s' if n != 1 else ''}, {total} replacement{'s' if total != 1 else ''})"
+        if notes:
+            output += "\n" + "\n".join(notes)  # v1.632.0: how each such edit matched
         return ToolResult(ok=True, output=with_check(output, check), data=data)
 
 

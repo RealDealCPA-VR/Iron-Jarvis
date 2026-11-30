@@ -350,3 +350,219 @@ def apply_exact_edit(text: str, old: str, new: str, *, replace_all: bool = False
     if replace_all:
         return text.replace(old_n, new_n), count
     return text.replace(old_n, new_n, 1), 1
+
+
+# =========================================================================== #
+# v1.632.0 — EDITS THAT LAND
+# =========================================================================== #
+#
+# A real-model run (2026-11-30: a local model, 614 edits, 38 refused) showed
+# what the exact engine above still refuses that it could do safely:
+#
+# * 18 refusals: ``old`` was a block of several lines, retyped from memory,
+#   that differed from the file somewhere in the middle. The model knew WHICH
+#   block it meant and could not reproduce it. A SPAN EDIT names the block by
+#   its first and last line (:func:`apply_span_edit`) and retypes nothing
+#   between them.
+# * 4 refusals: ``old`` matched exactly one place once each line's leading
+#   and trailing spacing was ignored. The refusal showed the model the exact
+#   text and asked for the same call again. :func:`apply_request` now makes
+#   that edit, with ``new`` moved to the file's indentation, and SAYS SO.
+#
+# Both keep the engine's rule: one place or none. Anything ambiguous is still
+# refused, with the lines.
+
+#: A span is at most this many lines (a wrong ``end`` far below is refused).
+MAX_SPAN_LINES = 400
+
+
+@dataclass(frozen=True)
+class EditRequest:
+    """One edit as a tool was asked for it: ``old`` -> ``new`` (exact), or the
+    span from the line ``start`` through the line ``end`` -> ``new``."""
+
+    old: str = ""
+    new: str = ""
+    replace_all: bool = False
+    start: str = ""
+    end: str = ""
+    near_line: int = 0
+
+    @property
+    def is_span(self) -> bool:
+        return bool(self.start.strip())
+
+
+@dataclass(frozen=True)
+class Applied:
+    """An edit that was made: the new text, how many replacements, and what
+    the tool says about HOW it matched ("" for a plain exact edit)."""
+
+    text: str
+    count: int = 1
+    note: str = ""
+
+
+def _span_words(first: int, last: int) -> str:
+    return f"line {first}" if first == last else f"lines {first}-{last}"
+
+
+def apply_span_edit(text: str, start: str, end: str, new: str, *, near_line: int = 0,
+                    where: str = "the file") -> tuple[str, int, int]:
+    """Replace every line from the line ``start`` through the line ``end``
+    (both included) with ``new``: ``(new_text, first, last)`` (1-based lines
+    of the span that was replaced), or :class:`EditError` in one sentence.
+
+    ``start`` and ``end`` are ONE line each and are compared with the file's
+    lines ignoring spacing at either end. ``end`` is the first line equal to
+    it at or below ``start``, at most :data:`MAX_SPAN_LINES` lines down (no
+    ``end``: the span is the ``start`` line alone). The span must be the only
+    one in the file; when several match, ``near_line`` picks the one whose
+    first line is nearest it. ``new`` is written as given."""
+    s = normalize_newlines(start).strip("\n")
+    e = normalize_newlines(end if end.strip() else start).strip("\n")
+    if "\n" in s or "\n" in e:
+        raise EditError(
+            "`start` and `end` are ONE line each: the first and the last line of the block to "
+            "replace. Do not put the lines between them in either."
+        )
+    s, e = s.strip(), e.strip()
+    if not s:
+        raise EditError("`start` is empty — give the exact text of the block's first line")
+    lines = text.split("\n")
+    if len(lines) > _HINT_MAX_LINES:
+        raise EditError(f"{where} is too long for a span edit — use `old` with the exact text")
+    stripped = [ln.strip() for ln in lines]
+    starts = [i for i, ln in enumerate(stripped) if ln == s]
+    if not starts:
+        hint = nearest_line_hint(text, s)
+        no = _nearest_line_no(hint)
+        shown = f" Lines around it now:\n{numbered_window(text, no)}" if no else ""
+        raise EditError(f"`start` line was not found in {where}. {hint}{shown}".rstrip())
+    spans: list[tuple[int, int]] = []
+    for i in starts:
+        stop = min(len(lines), i + MAX_SPAN_LINES)
+        j = next((k for k in range(i, stop) if stripped[k] == e), None)
+        if j is not None:
+            spans.append((i, j))
+    # Several start lines that reach the SAME end line name one block: the
+    # innermost (the last start above that end).
+    by_end: dict[int, int] = {}
+    for i, j in spans:
+        by_end[j] = max(i, by_end.get(j, -1))
+    spans = sorted((i, j) for j, i in by_end.items())
+    if not spans:
+        at = _lines_words([i + 1 for i in starts[:5]])
+        raise EditError(
+            f"`end` line was not found in {where} within {MAX_SPAN_LINES} lines below `start` "
+            f"({at}). Lines from `start` now:\n{numbered_window(text, starts[0] + 1, before=0, after=8)}"
+        )
+    if len(spans) > 1:
+        near = int(near_line or 0)
+        if near > 0:
+            ranked = sorted(spans, key=lambda sp: abs(sp[0] + 1 - near))
+            if abs(ranked[0][0] + 1 - near) != abs(ranked[1][0] + 1 - near):
+                spans = [ranked[0]]
+        if len(spans) > 1:
+            listed = ", ".join(_span_words(a + 1, b + 1) for a, b in spans[:5])
+            more = "" if len(spans) <= 5 else " and more"
+            raise EditError(
+                f"`start` and `end` match {len(spans)} blocks in {where} ({listed}{more}) — pass "
+                "`near_line` with the line number of the one you mean"
+            )
+    i, j = spans[0]
+    new_n = normalize_newlines(new)
+    if new_n.endswith("\n"):
+        new_n = new_n[:-1]
+    put = new_n.split("\n") if new_n != "" else []
+    if put == lines[i:j + 1]:
+        raise EditError("the block already holds exactly `new` — there is nothing to change")
+    return "\n".join(lines[:i] + put + lines[j + 1:]), i + 1, j + 1
+
+
+def _lead(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _moved_indent(new: str, old_lead: str, file_lead: str) -> "str | None":
+    """``new`` with every non-blank line's indentation moved from the level
+    ``old`` was written at to the level the file holds, or None when that
+    cannot be done exactly (mixed tabs and spaces, a line that is not
+    indented as far as the move takes away)."""
+    if old_lead == file_lead:
+        return new
+    out: list[str] = []
+    if file_lead.startswith(old_lead):
+        add = file_lead[len(old_lead):]
+        for ln in new.split("\n"):
+            out.append(add + ln if ln.strip() else ln)
+        return "\n".join(out)
+    if old_lead.startswith(file_lead):
+        cut = old_lead[len(file_lead):]
+        for ln in new.split("\n"):
+            if not ln.strip():
+                out.append(ln)
+            elif ln.startswith(cut):
+                out.append(ln[len(cut):])
+            else:
+                return None
+        return "\n".join(out)
+    return None
+
+
+def _apply_loose(text: str, old_n: str, new_n: str) -> "Applied | None":
+    """The edit when ``old`` matches EXACTLY ONE place once each line's
+    leading and trailing spacing is ignored: that place is replaced by
+    ``new``, moved to the file's indentation. None when it does not apply."""
+    loose = loose_matches(text, old_n, limit=2)
+    if len(loose) != 1:
+        return None
+    first, last = loose[0]
+    lines = text.split("\n")
+    old_lines = old_n.split("\n")
+    new_lines = new_n.split("\n")
+    # The blank lines at either end of `old` were not compared: the same
+    # number, when blank, come off `new` (they frame the block, they are not
+    # part of the change).
+    head = next((k for k, ln in enumerate(old_lines) if ln.strip()), 0)
+    tail = next((k for k, ln in enumerate(reversed(old_lines)) if ln.strip()), 0)
+    first_old = old_lines[head]
+    while head and new_lines and not new_lines[0].strip():
+        new_lines.pop(0)
+        head -= 1
+    while tail and new_lines and not new_lines[-1].strip():
+        new_lines.pop()
+        tail -= 1
+    moved = _moved_indent("\n".join(new_lines), _lead(first_old), _lead(lines[first - 1]))
+    if moved is None:
+        return None
+    put = moved.split("\n") if moved != "" else []
+    if put == lines[first - 1:last]:
+        return None
+    note = (f"`old` matched {_span_words(first, last)} once the spacing at the start and end of "
+            "each line was ignored, so the change was made there at the file's own indentation. "
+            "Read the lines again before the next edit of them.")
+    return Applied("\n".join(lines[:first - 1] + put + lines[last:]), 1, note)
+
+
+def apply_request(text: str, req: EditRequest, *, where: str = "the file") -> Applied:
+    """Make one edit as asked (:class:`EditRequest`): a span edit, or the
+    exact edit, or (v1.632.0) the edit at the ONE place ``old`` matches when
+    only spacing differs. :class:`EditError` in one sentence otherwise."""
+    if req.is_span:
+        if req.old:
+            raise EditError("give `old`, or `start` and `end` — not both")
+        new_text, first, last = apply_span_edit(
+            text, req.start, req.end, req.new, near_line=req.near_line, where=where)
+        return Applied(new_text, 1, f"{_span_words(first, last)} replaced")
+    try:
+        new_text, count = apply_exact_edit(text, req.old, req.new, replace_all=req.replace_all, where=where)
+        return Applied(new_text, count)
+    except EditError:
+        old_n, new_n = normalize_newlines(req.old), normalize_newlines(req.new)
+        if not old_n or old_n == new_n or req.replace_all or text.count(old_n):
+            raise
+        loose = _apply_loose(text, old_n, new_n)
+        if loose is None:
+            raise
+        return loose

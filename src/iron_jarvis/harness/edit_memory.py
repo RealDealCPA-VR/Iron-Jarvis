@@ -156,6 +156,41 @@ def note_failed_edit(ctx: Any, path: Any, name: str) -> str:
     return ""
 
 
+#: v1.632.0: a SPAN edit (``textedit.apply_span_edit``) replaces the lines
+#: between its first and last line WITHOUT comparing them, so it is only made
+#: on a file this session has read or written and that has not changed since.
+SPAN_NOT_READ = (
+    "NOT RUN: this session has not read {name}. Replacing a block by its first and last line "
+    "(`start`, `end`) does not check the lines between them, so read the file first."
+)
+SPAN_CHANGED = (
+    "NOT RUN: {name} changed after this session last read it (another step, helper or program "
+    "wrote it). Replacing a block by its first and last line (`start`, `end`) does not check "
+    "the lines between them, so read the file again first."
+)
+
+
+def stale_view(ctx: Any, path: Any, name: str) -> str:
+    """Why a span edit of ``path`` is not made now ("" when this session's
+    view of the file is current, or when there is no session to remember
+    for). BLOCKING (one stat). Never raises."""
+    try:
+        key = _key(ctx, path)
+        if key is None:
+            return ""
+        now = stamp(path)
+        with _LOCK:
+            seen = _FILES.get(key)
+            had = seen.stamp if seen is not None else None
+        if had is None:
+            return SPAN_NOT_READ.format(name=name)
+        if now is not None and now != had:
+            return SPAN_CHANGED.format(name=name)
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
 def with_note(error: str, note: str) -> str:
     """The refusal with the session's note on its own line."""
     return f"{error}\n{note}" if note else error
@@ -169,5 +204,5 @@ def forget_all() -> None:
 
 __all__ = [
     "CHANGED", "EDIT_FAIL_GATE", "GATED", "NOT_READ", "forget_all", "gate", "note_failed_edit",
-    "note_seen", "stamp", "with_note",
+    "note_seen", "stale_view", "stamp", "with_note",
 ]

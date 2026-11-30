@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.632.0
+
+**Edits that land.** When a model changes a file, it has to say exactly which text to replace.
+
 ## v1.631.0
 
 **A new skill that fell short is fixed and tried again.** When the night review tries a new skill on a copy of your files and it falls short, the night review now **fixes the one step where the try went differently from your own work**, then tries the skill three more times.
@@ -77,7 +81,3 @@
 ## v1.612.0
 
 **Your reviewer reads the plan before the work goes on.** When you have a reviewer on your model team, it now helps at the start of a coding job as well as at the end.
-
-## v1.611.0
-
-**Night tasks in a sealed room.** On a PC with Docker or Podman, a night task can now run its commands in a **sealed room**: a small machine that holds only that task's own copy of the folder.

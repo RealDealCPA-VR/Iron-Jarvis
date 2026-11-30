@@ -63,6 +63,13 @@ descriptions losing what names a tool the turn cannot reach (read_document,
 image_resize, rename_file, message_agent); and process_start's words on when
 a program stops.
 
+REGENERATED AGAIN, v1.632.0 (edits that land, ``tests/test_edits_that_land_*``): the
+generic dialect's edit hint gains one sentence ("To replace a block of several
+lines, give edit_file start and end ..."), and the ``edit_file`` and
+``multi_edit`` specs gain ``start`` / ``end`` / ``near_line`` (``old`` is no longer
+required). Checked in the diff of the capture: nothing else moved, and the
+claude, gpt and qwen keys differ only where they show those two registry specs.
+
 REGENERATED AGAIN (the care lines, ``tests/test_harness_prompt_care.py``).
 Checked before it was written, by taking the additions back out of the new
 capture and comparing with the v1.425.0 one: every key's system prompt

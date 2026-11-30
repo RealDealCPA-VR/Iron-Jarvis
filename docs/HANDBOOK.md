@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.631.0 (2026-11-19).*
+holds itself to. Current as of v1.632.0 (2026-11-19).*
 
 ---
 
@@ -129,6 +129,41 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Edits that land (v1.632.0)
+
+When a model changes a file, it has to say exactly which text to replace. A
+small model often gets that slightly wrong: it retypes a block of twenty
+lines from memory and one line in the middle is off, or it writes the block
+one level of indentation too deep. Until now each of those was refused and
+the model had to try again. In a real run of 614 edits by a local model, 38
+were refused, and most were one of these two.
+
+Two things change. There is nothing to set up.
+
+**A block can be named by its first and last line.** Instead of retyping the
+whole block, the model gives its first line, its last line and the new text.
+Everything from one line through the other is replaced. The model retypes two
+lines instead of twenty, so there is far less to get wrong, and it writes
+less.
+
+**An edit that is right except for its indentation is made.** When the text
+to replace matches exactly one place in the file once the spacing at the
+start and end of each line is ignored, Iron Jarvis makes the change there, at
+the file's own indentation, and tells the model that is what it did.
+
+**What keeps it safe.**
+
+- One place or none. If two blocks match, the edit is still refused, with
+  their line numbers, and the model says which one it means.
+- A block named by its first and last line is only replaced in a file the
+  session has read and that has not changed since. Otherwise the model is
+  told to read it again first, because the lines in between are not compared.
+- Every edit can still be undone, and puts back the exact bytes.
+- An edit with exact text works exactly as before.
+
+**What it does not do yet.** It has not been measured on real models: the
+next trial will show how many refused edits remain. It does not help when the
+model's idea of the file is simply wrong, which was 7 of the 38.
 ## A new skill that fell short is fixed and tried again (v1.631.0)
 
 When the night review tries a new skill on a copy of your files and it falls
