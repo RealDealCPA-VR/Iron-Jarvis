@@ -129,6 +129,54 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Change what you selected in Word, in place (v1.625.0)
+
+Select a paragraph in a document that is open in Word, say "half as long and
+friendlier" in Chat, and Jarvis changes it right there in Word. The chat
+lists the change with **Undo**.
+
+**The line above the message box** now names the Word document too: "Word is
+open: Letter.docx". Press **Use it in this chat** and it reads "Working with
+Word: 6 words selected in Letter.docx". It is the same switch as Excel's: one
+press covers what is open in Excel and in Word, and **Stop** turns both off.
+The line shows names only (the document's name and how many words you
+selected), it is read when you come back to the Jarvis window or press the
+small refresh button, and nothing runs on a timer. You can also just say "the
+letter I have open in Word" or, while Word is open, "this paragraph".
+
+**What a change does.**
+
+- Jarvis reads what you selected and the paragraphs around it, then asks
+  before it changes anything, like any other change. A change of more than
+  three paragraphs always shows its card first, even when you allowed
+  changes for the chat.
+- It changes the text in place and keeps its look: the paragraph's style and
+  its formatting stay. It can also add a paragraph after one, set a heading
+  style, or change one table cell.
+- The change is all or nothing: if one part cannot be made, the parts before
+  it are put back and you are told that nothing was changed.
+- **Nothing is saved.** The document now has unsaved changes; you save it in
+  Word when you are happy with it.
+- **Track Changes** is the document's own setting: when it is on, the change
+  shows as tracked changes. Jarvis never turns it on or off.
+
+**Undo.** Press Undo on the change in the chat (or in Activity). It puts the
+text back with its look, but only where the text is still exactly what the
+change left. If you have typed over it since, that part is left as you made
+it, and you are told which. In Word itself, one Ctrl+Z also takes the whole
+change back.
+
+**What it will not change.** Fields (page numbers, dates, links), form boxes,
+comments, footnotes, pictures, text that already holds tracked changes, a
+protected document, a document open read-only, and one in Protected View
+(press Enable Editing in Word first). It says so in plain words, and you can
+choose the text around them. A document open from a folder Jarvis may not
+read is named only.
+
+Jarvis never starts Word and never opens, saves or closes a document: it works
+only with what you have open, on this PC, in the Windows app with Word
+installed. PowerPoint is next.
+
 ## Chat beside any page (v1.626.0)
 
 A small chat can now sit on the right of any page, and it knows the page you

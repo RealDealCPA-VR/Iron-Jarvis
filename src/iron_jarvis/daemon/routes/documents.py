@@ -774,6 +774,17 @@ def register(app: FastAPI, d) -> None:
 
         return await _xl.now()
 
+    @app.get("/office/live/now")
+    async def office_live_now() -> dict[str, Any]:
+        """What is in front in Excel, Word and PowerPoint (idea 32-a), for the
+        chat's "In front" line: NAMES ONLY, never a word or a cell of what is
+        open, and nothing here reaches a model (only a chat the user switched
+        on sends the names with a message). One short-lived child answers for
+        all three; none is started while none of them runs."""
+        from ...documents import office_live as _ol
+
+        return await _ol.now()
+
     @app.post("/excel/live/goto")
     async def excel_live_goto(body: ExcelGotoBody) -> dict[str, Any]:
         """Show one cell of a workbook that is OPEN in Excel (v1.467.0): the

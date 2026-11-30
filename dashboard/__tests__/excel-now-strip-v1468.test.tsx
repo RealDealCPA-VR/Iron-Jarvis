@@ -20,7 +20,9 @@ const H = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({ get: H.get }));
 vi.mock("@/lib/daemon", () => ({ useDaemon: () => ({ health: H.health }) }));
 
-import { ExcelNowStrip } from "@/components/chat/ExcelNowStrip";
+// Idea 32-a: the line became the "In front" line (Excel and Word); these
+// Excel tests run unchanged on it.
+import { InFrontStrip as ExcelNowStrip } from "@/components/chat/InFrontStrip";
 import {
   decodeExcelNow,
   EXCEL_NOW_MIN_GAP_MS,
@@ -70,7 +72,7 @@ describe("the line above the message box", () => {
     render(<ExcelNowStrip />);
     await act(async () => {});
     expect(H.get).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("excel-now-strip")).toBeNull();
+    expect(screen.queryByTestId("in-front-strip")).toBeNull();
     cleanup();
     H.health = {}; // an older daemon says nothing about Excel
     render(<ExcelNowStrip />);
@@ -83,25 +85,25 @@ describe("the line above the message box", () => {
     render(<ExcelNowStrip />);
     await waitFor(() => expect(H.get).toHaveBeenCalledWith("/excel/live/now"));
     await act(async () => {});
-    expect(screen.queryByTestId("excel-now-strip")).toBeNull();
+    expect(screen.queryByTestId("in-front-strip")).toBeNull();
   });
 
   it("names the workbook, and sends nothing until the user switches it on", async () => {
     render(<ExcelNowStrip />);
-    const strip = await screen.findByTestId("excel-now-strip");
+    const strip = await screen.findByTestId("in-front-strip");
     expect(strip).toHaveAttribute("data-on", "false");
     expect(strip).toHaveTextContent("Excel is open: Budget.xlsx");
     expect(strip).not.toHaveTextContent("B4:B9");
     expect(excelNowForSend()).toBeNull();
 
     fireEvent.click(screen.getByTestId("excel-now-use"));
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
-    expect(screen.getByTestId("excel-now-strip")).toHaveTextContent("Working with Excel: Sales!B4:B9 in Budget.xlsx");
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
+    expect(screen.getByTestId("in-front-strip")).toHaveTextContent("Working with Excel: Sales!B4:B9 in Budget.xlsx");
     expect(excelNowForSend()).toEqual({ workbook: "Budget.xlsx", sheet: "Sales", selection: "B4:B9" });
     expect(window.sessionStorage.getItem(EXCEL_USE_KEY)).toBe("1");
 
     fireEvent.click(screen.getByTestId("excel-now-stop"));
-    expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "false");
+    expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "false");
     expect(excelNowForSend()).toBeNull();
     // v1.469.0 review: a Stop is kept ("0"), so it holds in the window beside Excel.
     expect(window.sessionStorage.getItem(EXCEL_USE_KEY)).toBe("0");
@@ -110,11 +112,11 @@ describe("the line above the message box", () => {
   it("keeps the switch for this window, and stops sending when Excel closes", async () => {
     window.sessionStorage.setItem(EXCEL_USE_KEY, "1");
     const view = render(<ExcelNowStrip />);
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     expect(excelNowForSend()).not.toBeNull();
     H.health = { excel_open: false };
     view.rerender(<ExcelNowStrip />);
-    await waitFor(() => expect(screen.queryByTestId("excel-now-strip")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("in-front-strip")).toBeNull());
     expect(excelNowForSend()).toBeNull();
   });
 
@@ -123,7 +125,7 @@ describe("the line above the message box", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(t0);
     window.sessionStorage.setItem(EXCEL_USE_KEY, "1");
     render(<ExcelNowStrip />);
-    await screen.findByTestId("excel-now-strip");
+    await screen.findByTestId("in-front-strip");
     expect(H.get).toHaveBeenCalledTimes(1);
 
     fireEvent.focus(window); // straight away: too soon to ask again
@@ -133,12 +135,12 @@ describe("the line above the message box", () => {
     clock.mockReturnValue(t0 + EXCEL_NOW_MIN_GAP_MS + 1);
     H.get.mockResolvedValue({ ...NOW, selection: "D2" });
     fireEvent.focus(window);
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveTextContent("Sales!D2 in Budget.xlsx"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveTextContent("Sales!D2 in Budget.xlsx"));
     expect(excelNowForSend()).toEqual({ workbook: "Budget.xlsx", sheet: "Sales", selection: "D2" });
 
     H.get.mockResolvedValue({ ...NOW, selection: "E7" });
     fireEvent.click(screen.getByTestId("excel-now-refresh")); // the press reads at once
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveTextContent("Sales!E7"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveTextContent("Sales!E7"));
     clock.mockRestore();
   });
 
@@ -148,7 +150,7 @@ describe("the line above the message box", () => {
     render(<ExcelNowStrip />);
     await waitFor(() => expect(H.get).toHaveBeenCalled());
     await act(async () => {});
-    expect(screen.queryByTestId("excel-now-strip")).toBeNull();
+    expect(screen.queryByTestId("in-front-strip")).toBeNull();
     expect(excelNowForSend()).toBeNull();
   });
 });
@@ -156,7 +158,7 @@ describe("the line above the message box", () => {
 describe("the window beside Excel", () => {
   it("offers to open it only in the desktop app, and opens it on the press", async () => {
     render(<ExcelNowStrip />);
-    await screen.findByTestId("excel-now-strip");
+    await screen.findByTestId("in-front-strip");
     expect(screen.queryByTestId("excel-now-beside")).toBeNull();
     cleanup();
 
@@ -180,10 +182,10 @@ describe("the window beside Excel", () => {
     };
     setShell(shell);
     render(<ExcelNowStrip />);
-    const strip = await screen.findByTestId("excel-now-strip");
+    const strip = await screen.findByTestId("in-front-strip");
     expect(strip).toHaveAttribute("data-on", "false");
     await act(async () => tell?.(true));
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     expect(screen.queryByTestId("excel-now-beside")).toBeNull();
     expect(excelNowForSend()).toEqual({ workbook: "Budget.xlsx", sheet: "Sales", selection: "B4:B9" });
   });

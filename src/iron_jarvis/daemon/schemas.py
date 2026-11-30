@@ -405,6 +405,29 @@ EXCEL_NOW_NAME_CHARS = 120
 EXCEL_NOW_SELECTION_CHARS = 60
 
 
+class OfficeDocNow(BaseModel):
+    """One Office document in front (idea 32-a): its name, and how much of it is
+    selected in words ("40 words selected"), never the words themselves."""
+
+    document: str = ""
+    selection: str = ""
+
+    @field_validator("document", "selection", mode="before")
+    @classmethod
+    def _none_is_empty(cls, v: Any) -> Any:
+        return "" if v is None else str(v)
+
+
+class OfficeNow(BaseModel):
+    """What the user has in front of them in Word (idea 32-a), as the chat's
+    "In front" line showed it when the message was sent, sent only while the
+    user switched "Use it in this chat" on. NAMES ONLY. BOTH lanes arm the look
+    at the open document for that turn and say the name to the model, scanned,
+    as data (``chat_turn._office_now_section``). PowerPoint joins in 32-b."""
+
+    word: OfficeDocNow | None = None
+
+
 class ExcelNow(BaseModel):
     """What the user has in front of them in Excel (v1.468.0): the workbook,
     the sheet and the selected range, as the chat's "Working with Excel"
@@ -665,6 +688,10 @@ class ChatBody(BaseModel):
     #: they switched "use Excel in this chat" on (names only). BOTH lanes arm
     #: the look at the open workbook and say the names as data. No receipt.
     excel_now: ExcelNow | None = None
+    #: Idea 32-a: what the user has in front of them in Word, sent only while
+    #: they switched "Use it in this chat" on (names only). BOTH lanes arm the
+    #: look at the open document and say its name as data. No receipt.
+    office_now: OfficeNow | None = None
     #: v1.326.0: saved chats the user pointed to with "@" (thread ids). BOTH
     #: lanes read at most 3 of them (``chat_refs.read_thread_refs``) at the
     #: attachments seam as fenced reference material; extras, unknown ids and

@@ -4401,6 +4401,8 @@ const TOOL_WORDS = {
   write_document: "create a document",
   excel_edit: "edit a workbook",
   excel_live_edit: "change a workbook that is open in Excel",
+  // Idea 32-a: a change to the document open in Word.
+  word_live_edit: "change a document that is open in Word",
   // v1.564.0 (idea 31-a): the sorting plan's Confirm (lib/toolWords twin).
   stack_apply: "save the documents sorted from a scan",
   generate_media: "make an image, video or sound",
@@ -4482,6 +4484,7 @@ const TOOL_WORDS_MANY = {
   write_document: "create {n} documents",
   excel_edit: "edit {n} workbooks",
   excel_live_edit: "make {n} changes in a workbook that is open in Excel",
+  word_live_edit: "make {n} changes in a document that is open in Word",
   shell: "run {n} commands",
   approve_plan: "follow {n} plans",
 };
@@ -4770,6 +4773,8 @@ const TOOL_WORDS_BUILTIN = {
   webhook_add: "add a webhook",
   webhook_delete: "remove a webhook",
   webhook_update: "change a webhook",
+  word_live_edit: "change a document that is open in Word",
+  word_live_look: "look at the document open in Word",
   work_history: "look up earlier work",
   work_search: "look up earlier work",
   workflow_create: "save a workflow",

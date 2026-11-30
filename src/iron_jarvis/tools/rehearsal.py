@@ -265,6 +265,7 @@ _WRITES = frozenset({
 _CHANGES = frozenset({
     "edit_file", "multi_edit", "apply_patch", "apply_changes", "notebook_edit",
     "excel_edit", "excel_live_edit", "excel_reconcile", "excel_apply_spec", "docx_edit",
+    "word_live_edit",  # idea 32-a: the document open in Word
 })
 _SENDS = frozenset({
     "notify", "message_agent", "rest_call", "blackboard_post",

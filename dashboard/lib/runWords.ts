@@ -163,6 +163,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   checks_list: { did: "Looked up what Iron Jarvis checked", noun: "check lookup" },
   excel_live_look: { did: "Looked at the workbook open in Excel", noun: "look at Excel", nouns: "looks at Excel" },
   excel_live_edit: { did: "Changed the workbook open in Excel", noun: "change in Excel", nouns: "changes in Excel" },
+  // Idea 32-a (twin: agents/mission.py _RUN_TOOL_WORDS).
+  word_live_look: { did: "Looked at the document open in Word", noun: "look at Word", nouns: "looks at Word" },
+  word_live_edit: { did: "Changed the document open in Word", noun: "change in Word", nouns: "changes in Word" },
   excel_sheet_spec: { did: "Captured a sheet's layout", noun: "sheet layout capture" },
   goal_add: { did: "Added a goal", noun: "goal addition" },
   goal_delete: { did: "Dropped a goal", noun: "goal removal" },

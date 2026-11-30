@@ -306,6 +306,8 @@ ASK_WORDS: dict[str, str] = {
     "write_document": "create a document",
     "excel_edit": "edit a workbook",
     "excel_live_edit": "change a workbook that is open in Excel",
+    # Idea 32-a: a change to the document open in Word.
+    "word_live_edit": "change a document that is open in Word",
     # v1.564.0 (idea 31-a): the card's Confirm answers this ask.
     "stack_apply": "save the documents sorted from a scan",
     "generate_media": "make an image, video or sound",
@@ -587,6 +589,9 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "transcribe_recording": ("made a transcript and notes from a recording", "recording transcript"),
     "excel_live_look": ("looked at the workbook open in Excel", "look at Excel"),
     "excel_live_edit": ("changed the workbook open in Excel", "change in Excel"),
+    # Idea 32-a: the document open in Word.
+    "word_live_look": ("looked at the document open in Word", "look at Word"),
+    "word_live_edit": ("changed the document open in Word", "change in Word"),
     "excel_sheet_spec": ("captured a sheet's layout", "sheet layout capture"),
     "goal_add": ("added a goal", "goal addition"),
     "goal_delete": ("dropped a goal", "goal removal"),

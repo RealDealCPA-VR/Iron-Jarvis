@@ -5370,6 +5370,16 @@ async def chat_stream(
                 and d.platform.registry.get("excel_live_edit") is not None
             ):
                 ask_armed.append("excel_live_edit")
+            # LIVE WORD (idea 32-a): the same for the document open in Word.
+            # VISIBLE, never granted (the tool's own check cards a change of
+            # more than three paragraphs every time). THIS LANE ONLY.
+            if (
+                "word_live_look" in armed
+                and "word_live_edit" not in armed
+                and "word_live_edit" not in ask_armed
+                and d.platform.registry.get("word_live_edit") is not None
+            ):
+                ask_armed.append("word_live_edit")
             # A BATCH OF CHANGES (v1.473.0): a turn that has the script tool
             # AND a file tool a batch may hold (rename, write, edit…) can ask
             # to make many changes at once. VISIBLE, never granted: ONE card
@@ -5443,6 +5453,16 @@ async def chat_stream(
             and d.platform.registry.get("excel_live_edit") is not None
         ):
             ask_armed.append("excel_live_edit")
+        # "Use it in this chat" for Word (idea 32-a): the same, for the
+        # document open in Word. VISIBLE, never granted.
+        if (
+            "word" in (_chat_turn.office_now_of(body) or {})
+            and "word_live_look" in armed
+            and "word_live_edit" not in armed
+            and "word_live_edit" not in ask_armed
+            and d.platform.registry.get("word_live_edit") is not None
+        ):
+            ask_armed.append("word_live_edit")
         # NO MEDIA SERVICE, KEY UP FRONT (v1.353.0, G40): a sentence that
         # ask-armed `generate_media` on an install with no media service gets
         # `app_connect` in its place — its pixio branch answers with the
@@ -9136,6 +9156,11 @@ async def chat_stream(
                 from ...documents.excel_live import unchanged_note as _xl_unchanged
 
                 reply += _xl_unchanged(getattr(body, "turn_id", ""), tools_used)
+                # Idea 32-a: and the same for the document open in Word.
+                # MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
+                from ...documents.office_live import unchanged_note as _wd_unchanged
+
+                reply += _wd_unchanged(getattr(body, "turn_id", ""), tools_used)
         # v1.473.0: a file this turn wrote that STILL holds a figure no
         # script or calculator worked out is named for the user, whatever
         # the reply says. MIRROR NOTE (lock-step): chat_turn.run_chat_turn

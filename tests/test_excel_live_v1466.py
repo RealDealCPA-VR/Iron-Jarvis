@@ -130,8 +130,9 @@ def test_the_child_never_raises_and_refuses_what_it_does_not_know():
 def test_only_the_child_imports_the_windows_bridge():
     """A call into Excel can wait forever; it must never run in the daemon."""
     rx = re.compile(r"^\s*(?:import|from)\s+(?:pythoncom|win32com|pywintypes)\b", re.M)
-    hits = [p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py") if rx.search(_text(p))]
-    assert hits == ["excel_worker.py"], hits
+    hits = sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py") if rx.search(_text(p)))
+    # Idea 32-a: the second COM child (Word) is the only other one.
+    assert hits == ["excel_worker.py", "office_worker.py"], hits
     top = _text(SRC / "excel_worker.py").split("def _com()")[0]
     assert not rx.search(top), "the bridge is imported inside functions, so the pure helpers load anywhere"
 

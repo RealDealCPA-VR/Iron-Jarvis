@@ -109,29 +109,17 @@ async def ask(request: dict, timeout: float) -> dict:
     return await asyncio.to_thread(_ask_worker, request, timeout)
 
 
-_RUNNING: "tuple[float, bool]" = (0.0, False)
-
-
 def excel_running() -> bool:
     """Whether an Excel process is running on this PC (remembered 3 s).
-    BLOCKING (a process listing); never raises."""
-    global _RUNNING
-    now = time.monotonic()
-    if now - _RUNNING[0] < 3.0:
-        return _RUNNING[1]
-    found = False
-    if sys.platform == "win32":
-        try:
-            import psutil  # noqa: PLC0415
+    BLOCKING (a process listing); never raises. Idea 32-a: ONE listing
+    answers Excel, Word and PowerPoint (``office_live.apps_running``), so the
+    "In front" line costs no second listing."""
+    try:
+        from .office_live import apps_running  # noqa: PLC0415
 
-            for p in psutil.process_iter(["name"]):
-                if str(p.info.get("name") or "").lower() == "excel.exe":
-                    found = True
-                    break
-        except Exception:  # noqa: BLE001
-            found = False
-    _RUNNING = (now, found)
-    return found
+        return bool(apps_running().get("excel"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 #: "off" = never start the child (the test suite: a test must not look into
@@ -935,8 +923,15 @@ async def now() -> dict:
     Excel is there but taking no requests."""
     if not await asyncio.to_thread(excel_running):
         return {"open": False}
-    out = await ask({"op": "look"}, LOOK_S)
-    if not out.get("ok"):
+    return await now_of_look(await ask({"op": "look"}, LOOK_S))
+
+
+async def now_of_look(out: dict) -> dict:
+    """:func:`now`'s answer from a look a child gave: this module's own, or
+    the Office child's, which answers Excel, Word and PowerPoint at once for
+    the "In front" line (idea 32-a, ``documents/office_live.now``)."""
+    if not isinstance(out, dict) or not out.get("ok"):
+        out = out if isinstance(out, dict) else {}
         return {"open": False, "busy": str(out.get("error") or NO_ANSWER)[:300]}
     # A workbook open from a folder Jarvis may not read is left out, exactly
     # as a look leaves it out: its sheet and selection are not said either.

@@ -298,6 +298,9 @@ LETS_RUN: dict[str, str] = {
         "moves Excel to a range (SIDE_DOORS excel_show, test_excel_live_look_never_moves_excel_in_a_rehearsal)"
     ),
     "excel_profile": _DOCS,
+    # Idea 32-a: reads what is selected in Word; it never moves Word, selects
+    # nothing and types nothing (its child never changes a document).
+    "word_live_look": "looks at Word as it is open on this PC: what is selected and around it; it changes nothing",
     "excel_query": _DOCS,
     "excel_read": _DOCS,
     "excel_sheet_spec": _DOCS,

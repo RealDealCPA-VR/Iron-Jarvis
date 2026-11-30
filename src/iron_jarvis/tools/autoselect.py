@@ -3593,6 +3593,57 @@ def wants_live_excel(text: str, excel_open: bool, has_files: bool = False) -> bo
     )
 
 
+#: LIVE WORD (idea 32-a). Words that mean "the document I have open in Word",
+#: said outright: these arm ``word_live_look`` whether or not Word is running
+#: (the tool then says Word is not open).
+_LIVE_WORD_RX = re.compile(
+    r"(?i)\b(?:"
+    r"open\s+in\s+(?:ms\s+|microsoft\s+)?word|in\s+my\s+(?:open\s+)?word\b|live\s+word|word\s+(?:window|right\s+now)"
+    r"|(?:open|active|current)\s+word\s+(?:document|doc|file)"
+    r"|(?:document|doc|file|letter|memo|report|draft)\s+(?:i|we)(?:\s+have|'ve\s+got|\s+got)\s+open"
+    r"|(?:document|doc|file|letter|memo|report|draft)\s+(?:that\s+is|that's|which\s+is|i\s+have)\s+open\s+in\s+word"
+    r"|(?:selected|highlighted)\s+(?:text|words|paragraphs?|sentences?)\s+in\s+word"
+    r")\b"
+)
+#: Document talk that means the open document only WHILE Word is running and
+#: the message brings no file of its own.
+_DOC_TALK_RX = re.compile(
+    r"(?i)\b(?:"
+    r"this\s+(?:paragraph|sentence|section|heading|clause|bullet|wording|letter|memo|document|doc|draft|page)"
+    r"|the\s+(?:selected|highlighted)\s+(?:text|paragraphs?|part|words|sentences?|section)"
+    r"|(?:text|paragraphs?|words|part|sentences?|section)\s+i(?:'ve|\s+have)?\s+(?:selected|highlighted)"
+    r"|what\s+i(?:'ve|\s+have)?\s+(?:selected|highlighted)"
+    r"|my\s+(?:selection|document|draft|letter)"
+    r"|the\s+(?:paragraph|sentence|heading|section)\s+i(?:'m|\s+am)\s+on"
+    r"|track(?:ed)?\s+changes"
+    r"|in\s+word(?!\s+(?:order|for|count|form))"
+    r"|word\s+(?:document|doc|file)"
+    r")\b"
+)
+_NAMES_A_DOC_RX = re.compile(r"(?i)\.(?:docx|docm|doc|rtf|odt|pdf)\b")
+#: A request for a NEW document is the file tools' work, never the open one's.
+_NEW_DOCUMENT_RX = re.compile(
+    r"(?i)\b(?:"
+    r"(?:make|create|build|generate|write|draft|prepare|start|give)\s+(?:me\s+|us\s+)?(?:an?|one|another)\s+"
+    r"(?:new\s+|blank\s+|fresh\s+|quick\s+|short\s+|simple\s+|separate\s+)?(?:word\s+)?(?:document|doc|file|letter|memo|docx)"
+    r"|(?:export|convert|save|download|turn)\s+(?:\S+\s+){0,6}?(?:to|as|into)\s+(?:an?\s+)?(?:new\s+)?(?:word|docx|document)"
+    r")\b"
+)
+
+
+def wants_live_word(text: str, word_open: bool, has_files: bool = False) -> bool:
+    """True when the message is about a document the user has OPEN in Word
+    (idea 32-a): it says so outright, or Word is running, the message talks
+    about the document or what is selected in it, and it brings no file of its
+    own (an attached or named file is what a file tool reads). Pure, linear."""
+    msg = (text or "")[:4000]
+    if _LIVE_WORD_RX.search(msg):
+        return True
+    if not word_open or has_files or _NAMES_A_DOC_RX.search(msg) or _NEW_DOCUMENT_RX.search(msg):
+        return False
+    return bool(_DOC_TALK_RX.search(msg))
+
+
 #: TRACING (v1.467.0): words that ask how a figure is built, what uses it,
 #: or what would change it. They arm ``excel_trace`` only beside a
 #: spreadsheet tool the turn already has (``_TRACE_CARRIERS``): on their own

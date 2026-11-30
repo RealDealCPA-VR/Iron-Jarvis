@@ -144,7 +144,7 @@ EXTRA_READERS: frozenset[str] = frozenset({
 NOT_FROM_A_SCRIPT: frozenset[str] = frozenset({
     "ask_user", "exit_plan_mode", "consult", "ask_lead", "tell_team", "config_secret", "plan_update",
     "page_open", "page_read", "page_screenshot", "web_look", "pane_wait",
-    "view_image", "excel_live_look",
+    "view_image", "excel_live_look", "word_live_look",
     # v1.479.0: a lookup brings tools into the reply; a script must not make
     # them (its nested calls are not the turn's own).
     "find_capability",

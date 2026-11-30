@@ -144,6 +144,20 @@ def excel_worker() -> None:
     excel_main()
 
 
+@app.command("office-worker", hidden=True)
+def office_worker() -> None:
+    """Answer ONE live-Office request on stdin/stdout (idea 32-a, internal).
+
+    ``documents/office_live`` starts this as a short-lived child and kills it
+    at its deadline: a call into Word can wait forever (a dialog box is open).
+    The frozen exe serves it from ``packaging/ironjarvis_entry._fast_path``
+    without importing this CLI; keep the two identical (same module, same
+    ``main()``)."""
+    from ..office_worker import main as office_main
+
+    office_main()
+
+
 @app.command("audio-worker", hidden=True)
 def audio_worker() -> None:
     """Decode or hear ONE phone voice note on stdin/stdout (10-a, internal).

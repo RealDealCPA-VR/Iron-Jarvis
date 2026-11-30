@@ -373,6 +373,10 @@ def default_permissions() -> dict[str, str]:
         # that cannot be put back asks every time (the tool's own check).
         "excel_live_look": "allow",
         "excel_live_edit": "ask",
+        # Idea 32-a: the document open in Word. Looking reads what is selected;
+        # a change asks (all or nothing, listed, one Undo, never saved).
+        "word_live_look": "allow",
+        "word_live_edit": "ask",
         "excel_trace": "allow",  # v1.467.0: reads and works out; changes nothing
         # v1.469.0: reads two lists; writes only a NEW result file in the
         # workspace when asked to (like convert_document).

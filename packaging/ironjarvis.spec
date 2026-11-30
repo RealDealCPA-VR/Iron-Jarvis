@@ -179,7 +179,8 @@ if sys.platform == "win32":
     _collect("winrt")
     hiddenimports += collect_submodules("winrt")
 
-# pywin32 (v1.466.0) -- the bridge iron_jarvis/excel_worker.py uses to reach an
+# pywin32 (v1.466.0) -- the bridge iron_jarvis/excel_worker.py (and, since idea
+# 32-a, iron_jarvis/office_worker.py, for Word) uses to reach an
 # Excel the user has open. Imported lazily inside the worker's functions, so
 # the analysis cannot see it. Native (pythoncom/pywintypes DLLs): its absence
 # is survivable (the live-Excel tools say the bridge is missing), which is why

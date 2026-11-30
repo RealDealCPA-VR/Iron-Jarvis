@@ -908,6 +908,14 @@
       "ok": "changed a webhook",
       "failed": "tried a webhook change and it failed"
     },
+    "word_live_edit": {
+      "ok": "changed the document open in Word",
+      "failed": "tried a change in Word and it failed"
+    },
+    "word_live_look": {
+      "ok": "looked at the document open in Word",
+      "failed": "tried a look at Word and it failed"
+    },
     "work_history": {
       "ok": "looked up earlier work",
       "failed": "tried a work lookup and it failed"

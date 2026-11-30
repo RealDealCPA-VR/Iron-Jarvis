@@ -64,7 +64,7 @@ PACKAGE_AREAS: dict[str, list[str]] = {
     "context": ["context", "repl"],
     "daemon": ["__init__.py", "core", "daemon", "maintenance.py", "platform.py"],
     "dashboard": ["backgrounds", "onboarding"],
-    "documents": ["creative", "documents", "excel_worker.py", "filesearch", "media",
+    "documents": ["creative", "documents", "excel_worker.py", "office_worker.py", "filesearch", "media",
                   "ocr_worker.py"],
     "memory": ["brain", "capability", "guide", "improve", "inbox", "learning", "ltm", "memory",
                "personas", "profile", "projects", "skills", "workmap"],

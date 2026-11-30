@@ -175,6 +175,9 @@ def create_backup(
     # v1.466.0: undo records, before-copies and reading copies of workbooks
     # open in Excel (documents/excel_live.py): transient, swept by age.
     excel_live_dir = (home / "excel-live").resolve()
+    # Idea 32-a: undo records of changes made in a document open in Word
+    # (documents/office_live.py): the client's words, swept after 30 days.
+    office_live_dir = (home / "office-live").resolve()
     # v1.538.0 (fourth review group 29): the connected apps' bridge program,
     # copied from the installed app at every start (mcpserver/apps.ensure_bridge):
     # a program, not the user's state, and held open while an app runs it.
@@ -244,6 +247,7 @@ def create_backup(
                     or backgrounds_dir in rp.parents
                     or packages_dir in rp.parents
                     or excel_live_dir in rp.parents
+                    or office_live_dir in rp.parents
                     or bridge_dir in rp.parents
                     or kept_results_dir in rp.parents
                 ):

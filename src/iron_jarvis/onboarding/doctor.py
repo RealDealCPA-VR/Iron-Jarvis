@@ -709,6 +709,50 @@ def check_live_excel() -> dict:
     )
 
 
+_LIVE_WORD_OK: dict = {}
+
+
+def check_live_word() -> dict:
+    """Jarvis can work in a document that is open in Word (idea 32-a).
+
+    RECOMMENDED, and only where Word is installed. It really asks the Office
+    child (``documents/office_live``) what is in front in Word, names only: "the
+    module imports" is the claim a packaged build can satisfy while the Windows
+    bridge is missing. A good answer is remembered for the process; it never
+    starts Word."""
+    import sys as _sys
+
+    name = "live_word"
+    if _sys.platform != "win32":
+        return _result(name, True, "Working in an open Word document is for Windows only.", level=RECOMMENDED)
+    try:
+        import winreg
+
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "Word.Application"))
+    except OSError:
+        return _result(name, True, "Word is not installed on this PC (it is only needed to work in an open document).", level=RECOMMENDED)
+    if _LIVE_WORD_OK.get("ok"):
+        return _result(name, True, _LIVE_WORD_OK["words"], level=RECOMMENDED)
+    import os as _os
+
+    from ..documents.office_live import OFF_ENV, _ask_worker
+
+    if _os.environ.get(OFF_ENV) == "off":
+        return _result(name, True, "Working in an open Word document is turned off here.", level=RECOMMENDED)
+    out = _ask_worker({"op": "now", "apps": ["word"]}, 20)
+    if out.get("ok"):
+        words = "Jarvis can work in a document that is open in Word."
+        _LIVE_WORD_OK.update(ok=True, words=words)
+        return _result(name, True, words, level=RECOMMENDED)
+    return _result(
+        name, False,
+        f"Jarvis cannot reach Word on this PC ({out.get('error') or 'no answer'}).",
+        fix="Close any dialog box that is open in Word and try again. If this is the packaged app and "
+        "it keeps failing, its Windows bridge is missing from the build.",
+        level=RECOMMENDED,
+    )
+
+
 def check_local_ocr() -> dict:
     """Scanned pages can be read ON THIS PC (C-05).
 
@@ -958,6 +1002,7 @@ CHECKS = [
     check_local_ocr,
     check_phone_voice_notes,
     check_live_excel,
+    check_live_word,
     check_legacy_office,
     check_guide_docs,
     check_browser_addon,

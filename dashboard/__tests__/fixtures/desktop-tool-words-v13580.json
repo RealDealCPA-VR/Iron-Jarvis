@@ -410,6 +410,12 @@
       "desktop": "change a workbook that is open in Excel"
     },
     {
+      "tool": "word_live_edit",
+      "kind": "table",
+      "card": "change a document that is open in Word",
+      "desktop": "change a document that is open in Word"
+    },
+    {
       "tool": "stack_apply",
       "kind": "table",
       "card": "save the documents sorted from a scan",

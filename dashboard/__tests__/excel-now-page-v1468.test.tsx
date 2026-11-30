@@ -216,7 +216,7 @@ describe("what is in front in Excel rides a message only when switched on", () =
     H.stream.replies.push("first answer", "second answer", "third answer");
     render(<ChatPage />);
     const el = await box();
-    const strip = await screen.findByTestId("excel-now-strip");
+    const strip = await screen.findByTestId("in-front-strip");
     expect(strip).toHaveAttribute("data-on", "false");
 
     await send(el, "what is this?");
@@ -224,7 +224,7 @@ describe("what is in front in Excel rides a message only when switched on", () =
     expect("excel_now" in H.stream.bodies[0]).toBe(false);
 
     fireEvent.click(screen.getByTestId("excel-now-use"));
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     await send(el, "fix this");
     await answered("second answer");
     expect(H.stream.bodies[1].excel_now).toEqual({ workbook: "Budget.xlsx", sheet: "Sales", selection: "B4:B9" });
@@ -243,7 +243,7 @@ describe("what is in front in Excel rides a message only when switched on", () =
     const el = await box();
     await send(el, "hello");
     await answered("plain answer");
-    expect(screen.queryByTestId("excel-now-strip")).toBeNull();
+    expect(screen.queryByTestId("in-front-strip")).toBeNull();
     expect("excel_now" in H.stream.bodies[0]).toBe(false);
   });
 });

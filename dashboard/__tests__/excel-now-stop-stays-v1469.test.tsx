@@ -16,7 +16,9 @@ const H = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/lib/api", () => ({ get: H.get }));
 vi.mock("@/lib/daemon", () => ({ useDaemon: () => ({ health: { excel_open: true } }) }));
 
-import { ExcelNowStrip } from "@/components/chat/ExcelNowStrip";
+// Idea 32-a: the line became the "In front" line (Excel and Word); these
+// Excel tests run unchanged on it.
+import { InFrontStrip as ExcelNowStrip } from "@/components/chat/InFrontStrip";
 import { parseExcelCellHref } from "@/lib/excelCellLink";
 import { EXCEL_USE_KEY, excelNowForSend, resetExcelNowForTests } from "@/lib/excelNow";
 
@@ -55,17 +57,17 @@ afterEach(() => {
 describe("the window beside Excel", () => {
   it("starts on, and a Stop holds when the line is drawn again", async () => {
     render(<ExcelNowStrip />);
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     expect(excelNowForSend()).not.toBeNull();
 
     fireEvent.click(screen.getByTestId("excel-now-stop"));
-    expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "false");
+    expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "false");
     expect(excelNowForSend()).toBeNull();
 
     // The user goes to another page of this window and comes back.
     cleanup();
     render(<ExcelNowStrip />);
-    const strip = await screen.findByTestId("excel-now-strip");
+    const strip = await screen.findByTestId("in-front-strip");
     await act(async () => {});
     expect(strip).toHaveAttribute("data-on", "false");
     expect(excelNowForSend()).toBeNull();
@@ -74,9 +76,9 @@ describe("the window beside Excel", () => {
     cleanup();
     resetExcelNowForTests();
     render(<ExcelNowStrip />);
-    await screen.findByTestId("excel-now-strip");
+    await screen.findByTestId("in-front-strip");
     await act(async () => {});
-    expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "false");
+    expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "false");
     expect(excelNowForSend()).toBeNull();
     expect(window.sessionStorage.getItem(EXCEL_USE_KEY)).toBe("0");
   });
@@ -94,28 +96,28 @@ describe("the window beside Excel", () => {
       },
     };
     render(<ExcelNowStrip />);
-    await screen.findByTestId("excel-now-strip");
+    await screen.findByTestId("in-front-strip");
     await act(async () => tell?.(true));
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     fireEvent.click(screen.getByTestId("excel-now-stop"));
     await act(async () => tell?.(true)); // the app says it again after every page load
-    expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "false");
+    expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "false");
     expect(excelNowForSend()).toBeNull();
   });
 
   it("starts on again in a window that never chose", async () => {
     render(<ExcelNowStrip />);
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     fireEvent.click(screen.getByTestId("excel-now-stop"));
     cleanup();
     window.sessionStorage.clear(); // a new window
     resetExcelNowForTests();
     render(<ExcelNowStrip />);
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     // A press of "Use it in this chat" after a Stop turns it on as before.
     fireEvent.click(screen.getByTestId("excel-now-stop"));
     fireEvent.click(screen.getByTestId("excel-now-use"));
-    await waitFor(() => expect(screen.getByTestId("excel-now-strip")).toHaveAttribute("data-on", "true"));
+    await waitFor(() => expect(screen.getByTestId("in-front-strip")).toHaveAttribute("data-on", "true"));
     expect(window.sessionStorage.getItem(EXCEL_USE_KEY)).toBe("1");
   });
 });

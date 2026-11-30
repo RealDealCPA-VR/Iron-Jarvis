@@ -213,8 +213,9 @@ import { DoorsStrip, decodeDoors, type Door } from "@/components/chat/DoorsStrip
 import { isCodingOffer, requestBefore, stageCodingStart, startCodingFromDoor } from "@/lib/codingStart";
 import { startMissionFromDoor } from "@/lib/missionStart";
 import { LocalOnlyOffer } from "@/components/chat/LocalOnlyOffer";
-import { ExcelNowStrip } from "@/components/chat/ExcelNowStrip";
+import { InFrontStrip } from "@/components/chat/InFrontStrip";
 import { excelNowForSend } from "@/lib/excelNow";
+import { officeNowForSend } from "@/lib/officeNow";
 import { PreferenceSuggestion } from "@/components/chat/PreferenceSuggestion";
 // Next leaps 15-a: "From memory" — what the reply was given from memory.
 import { MemoryUsed, MemoryUsedHidden } from "@/components/chat/MemoryUsed";
@@ -1126,6 +1127,7 @@ type ChatRequestBody = {
   page_context?: { title: string; path: string; text: string }; // v1.325.0: "Ask Jarvis about this page"
   pick_up_item?: string; // next leaps 04-b: the open item a per-item Continue picked
   excel_now?: { workbook: string; sheet: string; selection: string }; // v1.468.0: "Use Excel in this chat"
+  office_now?: { word: { document: string; selection: string } }; // idea 32-a: the document open in Word, same switch
   thread_refs?: string[]; // v1.328.0: "@" → saved chats read as reference material (≤ 3 ids)
   local_only?: boolean; // v1.332.0: this chat is "local only" (sent every turn)
   account?: string; // v1.424.0 (D6): the Iron-Proxy account this chat runs on
@@ -10120,6 +10122,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // "Use it in this chat" on (read from the strip's store at send time).
     const excelNow = excelNowForSend();
     if (excelNow) body.excel_now = excelNow;
+    // Idea 32-a: and the document open in Word, under the same switch.
+    const officeNow = officeNowForSend();
+    if (officeNow) body.office_now = officeNow;
     // v1.328.0: the saved chats this question pointed at with "@" — read
     // from the message too, and the same body goes to both lanes.
     const turnRefs = chatRefIds(asked?.role === "user" ? asked.chatRefs : undefined);
@@ -15893,7 +15898,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         (lib/localOnlyOffer). Its press is the chip's own toggle. */}
                     {/* v1.468.0: what is in front in Excel, and the switch that
                         lets this chat use it. Nothing while Excel is not open. */}
-                    <ExcelNowStrip />
+                    <InFrontStrip />
                     <LocalOnlyOffer
                       attachedCount={attachments.length}
                       localOnly={localOnly}

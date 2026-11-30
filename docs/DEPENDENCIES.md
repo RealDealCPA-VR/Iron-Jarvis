@@ -150,7 +150,7 @@ function runs.
 | `__init__` | daemon | 1 | **15**: agents, backgrounds, codehost, daemon, guide, harness, harness_bench, hosted, improve, iron_proxy, mcpserver, onboarding, providers, reflex, tools | none | none |
 | `settings` | settings | 27 | **15**: capability_search, core, daemon, guide, inbox, learning, motivation, platform, scheduling, sentinels, skills, tools, webhooks, workflows, workmap | core, fleet, peers, providers, tools, workmap | agents, brain, checks, comm, computeruse, connectors, daemon, detections, envelope, eval, goals, harness, history, hosted, inbox, integrations, iron_proxy, learning, ltm, maintenance, mcp, memory, motivation, personas, profile, reflex, sandbox, scheduling, sentinels, triggers, webhooks, workflows |
 | `learning` | memory | 8 | **14**: agents, coach, daemon, improve, improvement, inbox, memory, onboarding, platform, profile, scheduling, settings, skills, workmap | core, tools | agents, assignments, detections, eval, history, memory, profile, providers, scheduling, settings, skills, templates, workmap |
-| `documents` | documents | 40 | **13**: agents, checks, comm, daemon, filesearch, hosted, ltm, onboarding, platform, search, skills, tools, workmap | core, tools | agents, comm, computeruse, daemon, detections, excel_worker, providers, voice |
+| `documents` | documents | 41 | **13**: agents, checks, comm, daemon, filesearch, hosted, ltm, onboarding, platform, search, skills, tools, workmap | core, tools | agents, comm, computeruse, daemon, detections, excel_worker, providers, voice |
 | `hosted` | build | 46 | **13**: agents, codehost, daemon, harness, iron_proxy, mcp, mcpserver, platform, projects, providers, settings, terminals, workmap | __init__, codehost, core, detections, harness, providers, tools | agents, browser, checks, computeruse, context, daemon, documents, git, history, iron_proxy, mcp, mcpserver, projects, sandbox, terminals |
 | `mcp` | connections | 15 | **13**: agents, connectors, daemon, harness, hosted, ltm, mcpserver, onboarding, platform, providers, settings, tools, workflows | connectors, core, detections, tools | capability_search, context, hosted, projects, providers, sandbox, terminals |
 | `sandbox` | tools | 10 | **13**: agents, daemon, harness, hosted, iron_proxy, mcp, onboarding, platform, providers, repl, scheduling, settings, tools | core, tools | detections, git, harness |
@@ -195,6 +195,7 @@ function runs.
 | `artifacts` | agents | 3 | **3**: creative, daemon, platform | core | none |
 | `capability` | memory | 5 | **3**: daemon, inbox, platform | core, tools | none |
 | `creative` | documents | 2 | **3**: daemon, media, tools | core | artifacts |
+| `excel_worker` | documents | 1 | **3**: daemon, documents, office_worker | none | none |
 | `improve` | memory | 9 | **3**: daemon, improvement, inbox | core, harness | __init__, agents, coach, daemon, eval, improvement, iron_proxy, learning, motivation, providers, scheduling, skills, tools |
 | `inbox` | memory | 3 | **3**: daemon, platform, settings | core, tools | capability, capability_search, coach, daemon, goals, harness, improve, improvement, learning, memory, motivation, providers, scheduling, settings, skills, workmap |
 | `integrations` | connections | 7 | **3**: daemon, platform, settings | core, tools | detections, webhooks |
@@ -207,7 +208,6 @@ function runs.
 | `codehost` | build | 1 | **2**: daemon, hosted | none | __init__, core, hosted |
 | `codelab` | agents | 5 | **2**: daemon, platform | core, tools | none |
 | `connections` | connections | 7 | **2**: daemon, platform | core | providers |
-| `excel_worker` | documents | 1 | **2**: daemon, documents | none | none |
 | `filesearch` | documents | 4 | **2**: daemon, platform | core, tools | documents, memory |
 | `onboarding` | dashboard | 4 | **2**: daemon, tools | core | __init__, browser, comm, connectors, daemon, documents, fleet, guide, harness, learning, maintenance, mcp, mcpserver, providers, sandbox, terminals, voice |
 | `secrets` | tools | 4 | **2**: core, platform | core, tools | none |
@@ -217,6 +217,7 @@ function runs.
 | `fsbrowser` | build | 2 | **1**: daemon | none | none |
 | `harness_bench` | build | 410 | **1**: daemon | __init__, core | agents, daemon, detections, eval, harness, iron_proxy, personas, platform, providers, terminals, tools |
 | `ocr_worker` | documents | 1 | **1**: daemon | none | none |
+| `office_worker` | documents | 1 | **1**: daemon | none | __init__, excel_worker |
 
 ## Packages that import each other at load time
 
@@ -229,7 +230,7 @@ import inside the function instead.
 2. (3) `daemon`, `peers`, `settings`
 3. (2) `connectors`, `mcp`
 
-Counting imports inside functions too, 73 of the 79 packages
+Counting imports inside functions too, 73 of the 80 packages
 reach one another, so at run time almost any change can reach almost
 anything. That is why `--impact` lists the direct importers by file and
 the tests that import them.
@@ -264,7 +265,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | pypdf | `pypdf>=6.14.2` | checks, documents |
 | python-docx | `python-docx>=1.2.0` | checks, documents |
 | python-pptx | `python-pptx>=1.0.2` | documents |
-| pywin32 | `pywin32>=306` | excel_worker |
+| pywin32 | `pywin32>=306` | excel_worker, office_worker |
 | pywinpty | `pywinpty>=3.0.5` | terminals |
 | pyyaml | `pyyaml>=6.0.3` | detections, documents, harness, skills |
 | rich | `rich>=13` | daemon |
@@ -343,6 +344,7 @@ path assembled from pieces, so search before you delete a route.
 | `/missions` | `daemon/routes/sessions.py` | components/agents |
 | `/models` | `daemon/routes/connections.py` | app/terminals, lib |
 | `/oauth` | `daemon/routes/connections.py` | components/settings |
+| `/office` | `daemon/routes/documents.py` | components/chat |
 | `/onboarding` | `daemon/routes/settings.py` | app/chat, components, components/overview, components/settings, lib |
 | `/peers` | `daemon/routes/peers.py` | components/settings |
 | `/problem-reports` | `daemon/routes/problem_reports.py` | lib |

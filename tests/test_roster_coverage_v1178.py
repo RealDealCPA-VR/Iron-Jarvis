@@ -181,6 +181,8 @@ _OFF_ROSTER_BY_DESIGN = {
     # They act on whatever workbook is open on the user's screen, outside any
     # run's work folder, so no agent roster carries them.
     "excel_live_look", "excel_live_edit",
+    # LIVE WORD (idea 32-a): the same, for the document open in Word.
+    "word_live_look", "word_live_edit",
     # HAND OFF (v1.474.0): served ONLY over a Build › Code session's own MCP
     # link while its "Hand off" box is ticked (mcpserver CAPABILITY_TOOLS);
     # an agent run is never a Code session, so no roster carries them.

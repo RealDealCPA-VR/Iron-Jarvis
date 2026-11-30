@@ -396,6 +396,16 @@ def register(app: FastAPI, d) -> None:
         except Exception:  # noqa: BLE001 - a status read never fails on this
             return False
 
+    def _word_open() -> bool:
+        # Idea 32-a: Word running, never waiting (the "In front" line reads
+        # the document's name only while this says so).
+        try:
+            from ...documents.office_live import word_seen
+
+            return bool(word_seen())
+        except Exception:  # noqa: BLE001 - a status read never fails on this
+            return False
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         # The ACTIVE project (context spine) rides along so the UI can show
@@ -446,6 +456,7 @@ def register(app: FastAPI, d) -> None:
             # process check that never waits). The chat reads it to decide
             # whether to ask what is in front in Excel at all.
             "excel_open": _excel_open(),
+            "word_open": _word_open(),
         }
 
     @app.get("/system/activity")

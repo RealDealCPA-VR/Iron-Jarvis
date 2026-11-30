@@ -107,6 +107,8 @@ const WORDS: Record<string, string> = {
   write_document: "create a document",
   excel_edit: "edit a workbook",
   excel_live_edit: "change a workbook that is open in Excel",
+  // Idea 32-a: a change to the document open in Word.
+  word_live_edit: "change a document that is open in Word",
   // v1.564.0 (idea 31-a): the plan card's Confirm answers this ask.
   stack_apply: "save the documents sorted from a scan",
   generate_media: "make an image, video or sound",

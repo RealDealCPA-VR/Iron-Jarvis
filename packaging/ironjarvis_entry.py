@@ -28,6 +28,9 @@ INERT_MCP_SUBCOMMAND = "claude-inert-mcp"
 OCR_WORKER_SUBCOMMAND = "ocr-worker"
 #: v1.466.0: the live-Excel child (iron_jarvis/excel_worker.py).
 EXCEL_WORKER_SUBCOMMAND = "excel-worker"
+#: Idea 32-a: the live-Office child (iron_jarvis/office_worker.py): Word, and
+#: the "In front" names of Excel, Word and PowerPoint.
+OFFICE_WORKER_SUBCOMMAND = "office-worker"
 #: v1.516.0: the search child (iron_jarvis/harness/search.py): a pattern that
 #: can backtrack is matched there and killed at the time limit.
 SEARCH_WORKER_SUBCOMMAND = "search-worker"
@@ -74,6 +77,12 @@ def _fast_path(argv: list[str]) -> int | None:
         from iron_jarvis.excel_worker import main as excel_main
 
         return excel_main()
+    if argv == [OFFICE_WORKER_SUBCOMMAND]:
+        # Idea 32-a: every question to an open Word is one short-lived child,
+        # like Excel's (a call into another program can wait forever).
+        from iron_jarvis.office_worker import main as office_main
+
+        return office_main()
     if argv == [AUDIO_WORKER_SUBCOMMAND]:
         # 10-a: one phone voice note, decoded and heard in its own process.
         from iron_jarvis.audio_worker import main as audio_main

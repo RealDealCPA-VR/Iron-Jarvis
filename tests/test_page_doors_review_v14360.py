@@ -157,7 +157,7 @@ WEB_ONLY = {
 #: v1.466.0: the one tool that "looks" at a desktop program. It reads the
 #: workbook open in Excel through Excel itself (no mouse, no keyboard, no
 #: screen), and the desktop line says that way in.
-EXCEL_ITSELF = {"excel_live_look"}
+EXCEL_ITSELF = {"excel_live_look", "word_live_look"}  # idea 32-a: Word, through Word itself
 
 
 def test_no_built_in_tool_controls_the_desktop(tmp_path):
@@ -185,6 +185,7 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     assert "a workbook that is open in Excel" in line and "through Excel itself" in line
     assert "when the tools for the open workbook are in your list" in line
     assert "never by clicking or typing in Excel's window" in line
+    assert "a document that is open in Word" in line and "through Word itself" in line
 
 
 def test_the_local_model_line_names_the_place_that_offers_the_starter_model():

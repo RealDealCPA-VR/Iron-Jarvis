@@ -351,6 +351,16 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
         if not _ok:
             raise HTTPException(status_code=409, detail=_words)
         result_output = _words
+    elif journal_kind == "office_live_restore":
+        # Idea 32-a: a change made in a document open in Word. As for Excel,
+        # no tool permission is asked: an Undo puts back what the user had,
+        # and only where the text is still what the change left.
+        from ...documents import office_live as _office
+
+        _words, _ok = await _office.restore(desc)
+        if not _ok:
+            raise HTTPException(status_code=409, detail=_words)
+        result_output = _words
     else:
         # 4) Tool-backed revert: same tool, same PermissionEngine + fs policy.
         # A person's press answers the tool's ask (PG4, K4); a never stays.
