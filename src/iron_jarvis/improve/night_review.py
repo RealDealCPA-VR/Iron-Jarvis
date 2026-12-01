@@ -99,6 +99,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
@@ -902,6 +903,9 @@ def _tryout_drafts(platform: Any) -> tuple[list[Any], list[Any]]:
                                      and T.load(r.tryout_json).get("why") in ("no_room", "no_image")))
              and repeats.load_evidence(r.evidence_json).get("units")]
     fresh = [r for r in open_ if r.created_at is not None and _naive(r.created_at) >= since]
+    # Release D2: drafts waiting for a sealed room are looked at after every other one.
+    waiting = [r for r in fresh if T.load(r.tryout_json).get("state") == T.NOT_TRIED]
+    fresh = [r for r in fresh if r not in waiting] + waiting
     stale = [r for r in open_ if r not in fresh]
     return fresh[:TRYOUT_LOOK], stale
 
@@ -940,19 +944,61 @@ def _keep_unasked(learning: Any, proposal_id: str) -> bool:
         return False
 
 
-def _room_for_try(ref: Any) -> tuple[str, str]:
+#: Nights a taught try's image download is tried before it is left alone.
+ROOM_PULLS = 3
+
+
+async def _baseline_check(platform: Any, prop: Any, ref: Any, tryout: dict[str, Any]) -> None:
+    """Release D2: the work's own last command is a check only if it
+    succeeds in the room on an UNTOUCHED copy first (else nothing could pass
+    it: a test needing packages, a file never read). Decided once per draft
+    (``tryout["check_baseline"]``); a room that failed decides nothing
+    tonight (the check is left out). BLOCKING parts off the loop."""
+    from ..skills import tryout as T
+
+    known = tryout.get("check_baseline")
+    if isinstance(known, bool):
+        if not known:
+            ref.check = ""
+        return
+    home = platform.config.home
+    folder = T.attempt_folder(home, prop.id, 0)
+    try:
+        await asyncio.to_thread(T.practice_copy, ref, folder)
+        ok, _short, broke = await asyncio.to_thread(T.run_check, ref, folder)
+    finally:
+        await asyncio.to_thread(T.remove, home, prop.id, 0)
+    if broke:
+        ref.check = ""
+        return
+    tryout["check_baseline"] = bool(ok)
+    if not ok:
+        ref.check = ""
+
+
+def _room_for_try(ref: Any, prop: Any) -> tuple[str, str]:
     """Release D2: ``(image, why not)`` of the sealed room a taught try's
-    commands run in. The image is the one the room would use for the work's
-    own folder (``harness/night_room.guess``, read only); a missing image is
-    downloaded once (the owner's Teach press said so). BLOCKING."""
-    from ..harness import night_room as NRm
+    commands run in: the image named to the owner when they pressed Teach
+    (``teach`` stores it; the Teach answer named it and said it is
+    downloaded once). Downloaded only when it is THAT image, at most
+    :data:`ROOM_PULLS` nights. BLOCKING."""
+    from ..learning import repeats
     from ..sandbox import room as R
+    from ..skills import teach as TT
+    from ..skills import tryout as T
 
     try:
         if not R.status().ready:
             return "", "no_room"
-        image = str(NRm.guess(ref.folder or ".").get("image") or NRm.PLAIN_IMAGE) if ref.folder else NRm.PLAIN_IMAGE
+        image = str(TT.taught_of(repeats.load_evidence(getattr(prop, "evidence_json", ""))).get("image") or "")
+        if not image:
+            return "", "no_image"
         if not R.image_present(image):
+            t = T.load(getattr(prop, "tryout_json", ""))
+            pulls = int(t.get("pulls") or 0)
+            if pulls >= ROOM_PULLS:
+                return image, "no_image"
+            ref._pulls = pulls + 1  # kept on the draft with its "not tried" (or its tries)
             try:
                 R.pull(image, timeout=600.0)
             except Exception:  # noqa: BLE001 - said, never guessed
@@ -1134,15 +1180,6 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
     refusal = ""
     for cand in fresh:
         got = await asyncio.to_thread(T.reference_of, engine, cand)
-        if not isinstance(got, str) and got.commands:
-            # Release D2: taught work that ran commands is tried in the
-            # sealed room; without one it is not tried tonight, and says why.
-            image, no_room = await asyncio.to_thread(_room_for_try, got)
-            if no_room:
-                if await asyncio.to_thread(_not_tried, engine, learning, cand, no_room, {"image": image}):
-                    kept_ids.append(str(cand.id))
-                continue
-            got.room = image
         if isinstance(got, str):
             if await asyncio.to_thread(_not_tried, engine, learning, cand, got):
                 kept_ids.append(str(cand.id))
@@ -1154,6 +1191,17 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
         if why:
             refusal = refusal or why
             continue
+        if got.commands:
+            # Release D2: taught work that ran commands is tried in the
+            # sealed room; without one it is not tried tonight, and says why.
+            image, no_room = await asyncio.to_thread(_room_for_try, got, cand)
+            if no_room:
+                more = {"image": image, **({"pulls": got._pulls} if getattr(got, "_pulls", 0) else {})}
+                if await asyncio.to_thread(_not_tried, engine, learning, cand, no_room, more):
+                    kept_ids.append(str(cand.id))
+                continue
+            got.room = image
+            got._pid = str(cand.id)
         prop, ref = cand, got
         break
     extra: dict[str, Any] = {"kept": kept_ids} if kept_ids else {}
@@ -1185,6 +1233,8 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
     attempts: list[dict[str, Any]] = [a for a in tryout.get("attempts") or [] if isinstance(a, dict)]
     tryout.update(state=T.TRYING, model=ref.model, attempts=attempts)
     try_job = await _taught_try_job(platform, job, prop, ref, tryout)
+    if getattr(ref, "room", "") and getattr(ref, "check", ""):
+        await _baseline_check(platform, prop, ref, tryout)
     while True:
         attempts, early = await _tryout_version(platform, job, prop, ref, tryout, attempts, check, complete,
                                                 cap, night, extra, try_job=try_job)
@@ -1488,13 +1538,24 @@ async def _judge_try(engine: Any, ref: Any, n: int, sid: str, finished: bool, re
     owner's own model's (release C)."""
     from ..skills import tryout as T
 
+    room_broke = False
+    if getattr(ref, "room", ""):
+        # Release D2: nothing the room left in the copy is followed out of it.
+        await asyncio.to_thread(T.strip_links, Path(folder))
+        room_broke = T.room_failed(T.rehearsal_id(str(getattr(ref, "_pid", "") or ""), n)) if \
+            getattr(ref, "_pid", "") else False
     written = await asyncio.to_thread(T.changed_files, folder, before)
     ok, short = T.code_checks(ref, finished=finished, written=written)
-    if ok and getattr(ref, "room", "") and getattr(ref, "check", ""):
+    if ok and getattr(ref, "room", "") and getattr(ref, "check", "") and not room_broke:
         # Release D2: the work's own last command, again, in the room.
-        ok, short = await asyncio.to_thread(T.run_check, ref, folder)
+        ok, short, room_broke = await asyncio.to_thread(T.run_check, ref, folder)
     row: dict[str, Any] = {"n": n, "session": sid, "finished": finished, "code_ok": ok,
                            "matched": False, "missed": short, "judged": True}
+    if room_broke:
+        # The sealed room itself failed (the engine stopped mid-night): never
+        # blamed on the skill; the try counts neither way.
+        row.update(judged=False, room_failed=True, missed="")
+        return row
     if not ok and await asyncio.to_thread(T.held_inside, engine, sid, folder):
         # A file write the copy could not let through was held: the copy
         # cannot show whether the skill works, so the try counts neither way

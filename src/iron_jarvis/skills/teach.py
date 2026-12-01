@@ -245,7 +245,8 @@ def _evidence_outside(tool: str, chat_id: str) -> tuple[dict[str, Any], str]:
         "kinds_out": sorted({k for k in (kind_of(p) for p in wrote) if k}),
         "days": [started[:10]] if started else [],
         "taught": {"tool": tool, "id": chat_id, "title": title,
-                   "model": seen_model(summary.get("file"), tool), "commands": ran_commands(events)},
+                   "model": seen_model(summary.get("file"), tool), "commands": ran_commands(events),
+                   **({"image": room_image_for(str(summary.get("project") or ""))} if ran_commands(events) else {})},
     }
     return evidence, title
 
@@ -280,9 +281,12 @@ def _evidence_chat(engine: Any, thread_id: str) -> tuple[dict[str, Any], str]:
     evidence = repeats.evidence_of(repeats.group_of([newest]), words=False)
     from .tryout import COMMAND_TOOLS
 
+    from .tryout import _chat_folder
+
+    commands = any(t in COMMAND_TOOLS for t in newest.tools)
     evidence["taught"] = {"tool": CHAT, "id": thread_id, "title": (title or newest.words)[:120],
-                          "model": str(newest.model or ""),
-                          "commands": any(t in COMMAND_TOOLS for t in newest.tools)}
+                          "model": str(newest.model or ""), "commands": commands,
+                          **({"image": room_image_for(_chat_folder(engine, thread_id))} if commands else {})}
     return evidence, (title or newest.words)[:120]
 
 
@@ -340,7 +344,7 @@ def _request(platform: Any, tool: str, chat_id: str) -> dict[str, Any]:
     else:
         evidence, title = _evidence_outside(tool, chat_id)
     if evidence.get("taught", {}).get("commands"):
-        note = f"{note} {room_note()}"
+        note = f"{note} {room_note(str(evidence['taught'].get('image') or ''))}"
     with session_scope(platform.engine) as db:
         db.add(C(session_id=chat_id if tool == CHAT else f"{tool}:{chat_id}", task=title, kind="create",
                  signature=signature(tool, chat_id), status="pending", source=SOURCE_TAUGHT,
@@ -349,8 +353,22 @@ def _request(platform: Any, tool: str, chat_id: str) -> dict[str, Any]:
     return {"ok": True, "state": "waiting", "note": note, "night_review": on}
 
 
-def room_note() -> str:
-    """Release D2: what a chat that ran commands needs to be tried."""
+def room_image_for(folder: str) -> str:
+    """Release D2: the sealed room's Linux image for the work's folder (the
+    room's own guess from the folder's files, read only)."""
+    from ..harness import night_room as NRm
+
+    try:
+        if folder and Path(folder).is_dir():
+            return str(NRm.guess(folder).get("image") or NRm.PLAIN_IMAGE)
+    except Exception:  # noqa: BLE001
+        pass
+    return NRm.PLAIN_IMAGE
+
+
+def room_note(image: str = "") -> str:
+    """Release D2: what a chat that ran commands needs to be tried, naming
+    the image that is downloaded once (the owner's yes is this press)."""
     try:
         from ..sandbox import room as R
 
@@ -358,9 +376,9 @@ def room_note() -> str:
     except Exception:  # noqa: BLE001
         ready = False
     if ready:
+        named = f" ({image}, downloaded once if it is not on this PC yet)" if image else ""
         return ("It ran commands, so its tries run them in the sealed room: a throwaway Linux room on this PC "
-                "with no network, holding only a copy of the files (its Linux image is downloaded once if it "
-                "is not here yet).")
+                f"with no network, holding only a copy of the files. It uses a Linux image{named}.")
     return ("It ran commands, and its tries run them only in the sealed room, which needs Docker or Podman "
             "running on this PC: until then it is taught but not tried.")
 

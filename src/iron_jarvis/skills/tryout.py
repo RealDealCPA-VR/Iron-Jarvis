@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import os
 import shutil
 import threading
 from dataclasses import dataclass, field
@@ -115,6 +116,7 @@ NOT_TRIED_WORDS = {
     "no_room": "trying work that runs commands needs Docker or Podman running on this PC",
     "no_image": "the sealed room's Linux image could not be got",
     "windows": "its commands only run on Windows, and the sealed room is Linux",
+    "not_shell": "it ran code through a tool the sealed room cannot run yet",
 }
 
 #: Release D2: the card's line for a taught draft that ran commands and was
@@ -123,6 +125,7 @@ ROOM_LINES = {
     "no_room": "Not tried yet: trying work that runs commands needs Docker or Podman running on this PC.",
     "no_image": "Not tried yet: the sealed room's Linux image {image} could not be downloaded.",
     "windows": "Not tried: its commands only run on Windows, and the sealed room where tries run commands is Linux.",
+    "not_shell": "Not tried: its work ran code through a tool the sealed room cannot run yet.",
 }
 
 #: Release B: why a fix was not made (the night's record; no line on the card).
@@ -390,7 +393,9 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
             if not repeats.load_evidence(getattr(proposal, "evidence_json", "")).get("taught"):
                 return "commands"
             ran = _commands_of(rows)
-            if windows_only(ran) or any(t != "shell" and t in COMMAND_TOOLS for t in tools):
+            if any(t != "shell" and t in COMMAND_TOOLS for t in tools):
+                return "not_shell"
+            if windows_only(ran):
                 return "windows"
         read, wrote = _paths_of(rows)
         inputs = [p for p in read if Path(p).is_file()]
@@ -459,8 +464,11 @@ def _outside_reference(newest: dict, units: list) -> "Reference | str":
 
 #: A command that only runs on Windows: PowerShell, cmd, a .exe, a cmdlet,
 #: or a drive-letter path (the sealed room is Linux and holds only the copy).
-_WINDOWS = re.compile(r"(?i)\bpowershell\b|\bpwsh\b|\bcmd(\.exe)?\s+/[ck]\b|\.exe\b|\b(get|set|new|remove)-[a-z]+"
-                      r"|(^|[\s\"'=(])[a-z]:[\\/]|(^|\s)/[a-z]/(users|program)")
+_WINDOWS = re.compile(
+    r"(?i)\bpowershell\b|\bpwsh\b|\bcmd(\.exe)?\s+/[ck]\b|\.exe\b|\.ps1\b|\.bat\b|\.cmd\b"
+    r"|(^|[;&|(]\s*)(get|set|new|remove|invoke|start|stop|test|out|write|select|copy|move)-[a-z]+"
+    r"|(^|[;&|]\s*)(type|copy|del|erase|dir|where|findstr|xcopy|move|ren|rd|md|cls|py)(\s|$)"
+    r"|(^|[\s\"'=(])[a-z]:[\\/]|(^|\s)/[a-z]/(users|program)|[a-z0-9_]\\[a-z0-9_.]")
 
 
 def windows_only(commands: list[str]) -> bool:
@@ -715,20 +723,73 @@ def command_in_room(tool: Any, args: Any, ctx: Any) -> bool:
         return False
 
 
-def run_check(ref: "Reference", folder: Path) -> tuple[bool, str]:
+_ROOM_FAILED: set[str] = set()
+
+
+def note_room_failure(rehearsal: str) -> None:
+    """The room itself failed during this try (the engine stopped, the image
+    went): the try counts neither way (:func:`room_failed`)."""
+    with _ROOM_LOCK:
+        _ROOM_FAILED.add(str(rehearsal))
+
+
+def room_failed(rehearsal: str) -> bool:
+    """Did the room fail during this try? Read once (then forgotten)."""
+    with _ROOM_LOCK:
+        if str(rehearsal) in _ROOM_FAILED:
+            _ROOM_FAILED.discard(str(rehearsal))
+            return True
+        return False
+
+
+def is_room_failure(result: Any) -> bool:
+    """Did the room itself fail (not the command)? Pure."""
+    from ..sandbox.docker_runtime import NOT_STARTED
+
+    return str(getattr(result, "stderr", "") or "").startswith(NOT_STARTED)
+
+
+def run_check(ref: "Reference", folder: Path) -> tuple[bool, str, bool]:
     """After a try: the work's own last command (``Reference.check``) run
-    again in the sealed room on the try's copy. ``(passed, what fell
-    short)``; passed when there is no check. BLOCKING."""
+    again in the sealed room on the try's copy. ``(passed, what fell short,
+    the room itself failed)``; passed when there is no check. BLOCKING."""
     if not ref.check or not ref.room:
-        return True, ""
+        return True, "", False
     from ..sandbox.docker_runtime import DockerSandbox
     from ..sandbox.policy import SandboxPolicy
 
     got = DockerSandbox(SandboxPolicy(internet="deny", timeout_s=ATTEMPT_TIMEOUT_S / 2), image=ref.room).run(
         ref.check, cwd=folder)
+    if is_room_failure(got):
+        return False, "", True
     if got.returncode == 0 and not got.timed_out:
-        return True, ""
-    return False, "the last command your work ran did not succeed on its copy."
+        return True, "", False
+    return False, "the last command your work ran did not succeed on its copy.", False
+
+
+def strip_links(folder: Path) -> int:
+    """Remove every link (symlink, junction) inside a try's copy BEFORE
+    anything of the PC reads it: a command in the room could plant one
+    pointing at the owner's files. The count removed. BLOCKING; never
+    raises."""
+    gone = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+            for name in [*dirnames, *filenames]:
+                p = Path(dirpath) / name
+                try:
+                    junction = bool(getattr(p, "is_junction", lambda: False)())
+                    if p.is_symlink() or junction:
+                        if junction or (p.is_dir() and not p.is_symlink()):
+                            os.rmdir(p)
+                        else:
+                            p.unlink()
+                        gone += 1
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return gone
 
 
 # --------------------------------------------------------------------------- #

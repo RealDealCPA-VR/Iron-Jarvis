@@ -654,8 +654,37 @@ class SandboxedShellTool(Tool):
             return ToolResult(ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED}, error=str(exc))
         rel_s = str(rel or "").replace("\\", "/").strip("/")
         line = f"cd {shlex.quote(rel_s)} && {command}" if rel_s and rel_s != "." else command
-        got = await asyncio.to_thread(DockerSandbox(policy, image=image).run, line, cwd=Path(ctx.workspace),
-                                      timeout=timeout)
+        _lock = threading.Lock()
+        _box: dict[str, Any] = {"proc": None, "cancelled": False}
+
+        def _published(proc: Any) -> bool:
+            with _lock:
+                _box["proc"] = proc
+                return bool(_box["cancelled"])
+
+        def _was_cancelled() -> bool:
+            with _lock:
+                return bool(_box["cancelled"])
+
+        box = DockerSandbox(policy, image=image)
+        try:
+            with procs.owned_by(ctx.session_id):
+                got = await asyncio.to_thread(box.run, line, cwd=Path(ctx.workspace), timeout=timeout,
+                                              on_spawn=_published, cancelled=_was_cancelled)
+        except asyncio.CancelledError:
+            with _lock:
+                _box["cancelled"] = True
+                proc = _box["proc"]
+            if proc is not None:
+                try:
+                    await asyncio.shield(asyncio.to_thread(procs.kill_tree, proc))
+                except asyncio.CancelledError:
+                    pass
+            raise
+        from ..skills import tryout as _tryout
+
+        if _tryout.is_room_failure(got):
+            _tryout.note_room_failure(str(getattr(ctx, "rehearsal_id", "") or ""))
         ok = got.returncode == 0 and not got.timed_out
         error = "command timed out" if got.timed_out else (None if ok else f"exit {got.returncode}")
         return ToolResult(

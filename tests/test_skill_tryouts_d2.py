@@ -58,13 +58,19 @@ def room(monkeypatch):
     """A sealed room that is running: every command it is given is recorded,
     and the work's script writes the summary into the folder it was given."""
     calls: list[dict] = []
-    state = {"ready": True, "fail_check": False, "image": True, "pulls": 0}
+    state = {"ready": True, "fail_check": False, "image": True, "pulls": 0, "baseline_fail": False,
+             "room_breaks": False}
 
     def run(self, command, *, cwd, timeout=None, on_spawn=None, cancelled=None):
         calls.append({"command": command, "cwd": str(Path(cwd).resolve()), "image": self.image,
                       "internet": self.policy.internet})
+        if state["room_breaks"]:
+            return SandboxResult(stderr="docker unavailable: Docker Desktop is not running", returncode=127)
         if SCRIPT in command:
-            if state["fail_check"] and len([c for c in calls if SCRIPT in c["command"]]) % 2 == 0:
+            baseline = Path(cwd).name == "0"
+            if baseline and state["baseline_fail"]:
+                return SandboxResult(stderr="ModuleNotFoundError: pandas", returncode=1)
+            if state["fail_check"] and (Path(cwd) / "summary.md").exists():
                 return SandboxResult(stderr="Traceback: boom", returncode=1)
             (Path(cwd) / "summary.md").write_text("# Summary\n\nrent 1000\nfood 250\n", encoding="utf-8")
             return SandboxResult(stdout="wrote summary.md", returncode=0)
@@ -114,8 +120,11 @@ def test_taught_work_that_ran_commands_is_tried_in_the_sealed_room(desk, claude,
     assert tryout["state"] == T.TRIED and T.counts(tryout) == (3, 3)
     assert "Tried 3 times on a copy of your files. It did the job the way you did, 3 of 3." in _skill_lines(desk)
     # Every command ran in the room: the try's own copy, the network off.
-    folders = {str(T.attempt_folder(desk.home, prop.id, n).resolve()) for n in (1, 2, 3)}
-    assert len(room["calls"]) == 6  # each try's command, then the work's own last command again
+    folders = {str(T.attempt_folder(desk.home, prop.id, n).resolve()) for n in (0, 1, 2, 3)}
+    # Once on an untouched copy (the check works there), then each try's
+    # command, then the work's own last command again on the try's copy.
+    assert len(room["calls"]) == 7
+    assert tryout["check_baseline"] is True
     assert all(c["cwd"] in folders and c["internet"] != "allow" for c in room["calls"])
     assert all(c["image"] == "debian:bookworm-slim" for c in room["calls"])
     # The try's command is a real ledger row that RAN (not held), said to be in the room.
@@ -253,3 +262,79 @@ def test_a_command_runs_in_the_room_only_from_that_try_s_own_copy(tmp_path):
     finally:
         T.close_room(rid)
     assert T.command_in_room(shell, {"command": "ls"}, mine) is False
+
+
+def test_a_check_that_fails_on_an_untouched_copy_is_left_out(desk, claude, room):
+    _with(desk, [MATCH] * 3)
+    _tries_run_the_script(desk)
+    room["state"]["baseline_fail"] = True
+    room["state"]["fail_check"] = True  # it would fail after each try too
+    _command_session(claude, desk)
+    _teach(desk)
+    _pass(desk)
+    tryout = T.load(_proposal(desk).tryout_json)
+    assert tryout["check_baseline"] is False and T.counts(tryout) == (3, 3)
+
+
+def test_a_room_that_breaks_mid_night_is_never_blamed_on_the_skill(desk, claude, room):
+    _with(desk, [MATCH] * 3)
+    _tries_run_the_script(desk)
+    _command_session(claude, desk)
+    _teach(desk)
+    room["state"]["room_breaks"] = True
+    _pass(desk)
+    tryout = T.load(_proposal(desk).tryout_json)
+    assert tryout.get("attempts") and all(a.get("judged") is False for a in tryout["attempts"])
+    assert T.counts(tryout) == (0, 0)
+    assert not tryout.get("versions"), "a broken room led to a fix of the skill"
+
+
+def test_the_teach_answer_names_the_image_and_only_that_one_is_downloaded(desk, claude, room, monkeypatch):
+    from iron_jarvis.skills import teach as TT
+
+    _with(desk, [MATCH] * 3)
+    _command_session(claude, desk)
+    res = _teach(desk)
+    assert "debian:bookworm-slim" in res.json()["note"]
+    with session_scope(desk.engine) as db:
+        from iron_jarvis.skills.learning_models import SkillCandidateRecord as C
+
+        cand = db.exec(select(C)).first()
+        ev = json.loads(cand.evidence_json)
+        ev["taught"]["image"] = ""  # an older press that named no image
+        cand.evidence_json = json.dumps(ev)
+        db.add(cand)
+        db.commit()
+    room["state"]["image"] = False
+    _pass(desk)
+    assert room["state"]["pulls"] == 0, "an image the owner was never told about was downloaded"
+    assert TT  # noqa: B018
+
+
+def test_a_command_run_through_another_tool_says_so_honestly(desk, room):
+    from tests.test_next_leaps_19a_repeats import WORDS, _monday, seed_chat
+
+    _with(desk, [MATCH] * 3)
+    files = (str(desk.work / "bank-export.csv"), str(desk.work / "summary.md"))
+    tid = seed_chat(desk.engine, _monday(0), words=WORDS, tools=("read_file", "run_code", "write_file"),
+                    files=files, setup={"workspace_dir": str(desk.work)})
+    assert _teach(desk, tool="chat", chat_id=tid).status_code == 200
+    _pass(desk)
+    assert "Not tried: its work ran code through a tool the sealed room cannot run yet." in _skill_lines(desk)
+
+
+def test_a_link_planted_in_a_try_s_copy_is_removed_before_anything_reads_it(tmp_path):
+    import os
+
+    secret = tmp_path / "token.txt"
+    secret.write_text("not for the judge", encoding="utf-8")
+    copy = tmp_path / "copy"
+    (copy / "out").mkdir(parents=True)
+    (copy / "summary.md").write_text("# fine", encoding="utf-8")
+    try:
+        os.symlink(secret, copy / "out" / "stolen.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("this PC does not let a test make a link")
+    assert T.strip_links(copy) == 1
+    assert not (copy / "out" / "stolen.txt").exists() and secret.exists()
+    assert (copy / "summary.md").exists()

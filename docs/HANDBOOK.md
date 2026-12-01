@@ -129,6 +129,28 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Taught work that runs commands is tried too, in the sealed room (v1.639.0)
+
+When you **Teach this to Iron Jarvis** on a chat that ran commands (a script,
+a report program, tests), the night review now tries that skill too. Each
+try's commands run in **the sealed room**: a throwaway Linux room on this PC
+that holds only a copy of your files and has no network. Nothing a try runs
+ever touches your PC or your real folder. After each try, the last command
+your own work ran is run again on the try's copy, to check it still works,
+before the result is compared with yours.
+
+This needs Docker or Podman running on this PC. The first time, the room's
+Linux image (a small download) is fetched; the Teach answer says so when you
+press it. The suggestion says plainly when a skill could not be tried yet:
+
+- **Not tried yet: trying work that runs commands needs Docker or Podman
+  running on this PC.** Start Docker, and the next night tries it.
+- **Not tried: its commands only run on Windows.** The sealed room is Linux,
+  so work that ran PowerShell, a Windows program or a Windows path (C:\…)
+  can be taught but not tried.
+
+---
+
 ## Agent runs leave a recap (v1.638.0)
 
 Chats already leave a short recap when they go quiet: what was done, what
