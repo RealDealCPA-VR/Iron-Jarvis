@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.637.0
+
+**Teach Iron Jarvis from one chat.** Did a job well once, in Claude Code, in Codex or in an Iron Jarvis chat?
+
 ## v1.636.0
 
 **A local model's long job no longer stops mid-file.** If you run a model on your own PC or network, long coding jobs could end in the middle: the model would read your files, say "Now I'll write the answer", and stop, with nothing written.
@@ -77,7 +81,3 @@
 ## v1.616.0
 
 **A search result opens the chat at the message it found.** When a search finds words said far back in a long chat, opening the result now takes you to that message, with the messages around it, instead of to the bottom of the chat.
-
-## v1.615.0
-
-**Send a problem to the Iron Jarvis team.** When something keeps going wrong inside Iron Jarvis, **Improvements** now offers a card: *Something is broken inside “read document”*, with how often it happened.
