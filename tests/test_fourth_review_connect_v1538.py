@@ -185,7 +185,7 @@ def test_a_disconnect_that_cannot_change_the_settings_says_what_changed_and_can_
     assert r.status_code == 409
     assert r.json()["detail"] == (
         "Claude desktop can no longer reach Iron Jarvis, but its settings still list it "
-        "(the file is in use). Close Claude desktop, then press Remove.")
+        "(the file is in use). Quit Claude desktop fully, then press Remove.")
     assert "nothing was changed" not in r.json()["detail"]
     assert _initialize(scene, token).status_code == 401  # the key is refused
     row = _status(scene, "claude-desktop")
@@ -197,6 +197,48 @@ def test_a_disconnect_that_cannot_change_the_settings_says_what_changed_and_can_
     assert r.json()["entry_left"] is False
 
 
+def _windows_in_use(monkeypatch, path: Path) -> None:
+    """What Windows really raises when Iron Jarvis swaps a new copy in over a
+    file another program holds open: ``[WinError 5] Access is denied``."""
+    real = apps._atomic_write
+
+    def write(p, text):
+        if Path(p) == path:
+            exc = PermissionError(13, "Access is denied")
+            exc.winerror = 5  # set by hand: on Linux the constructor drops it
+            raise exc
+        return real(p, text)
+
+    monkeypatch.setattr(apps, "_atomic_write", write)
+
+
+def test_a_connect_while_claude_desktop_holds_its_file_says_to_quit_it(scene, monkeypatch):
+    path = _install("claude-desktop")
+    before = {"mcpServers": {"other": {"command": "x"}}, "preferences": {"a": 1}}
+    path.write_text(json.dumps(before), encoding="utf-8")
+    _windows_in_use(monkeypatch, path)
+    r = _connect(scene, "claude-desktop")
+    assert r.status_code == 409
+    assert r.json()["detail"] == (
+        "Claude desktop is using its settings file, so nothing was changed. Quit Claude desktop fully "
+        "(closing its window is not enough), press Connect again, then open Claude desktop.")
+    assert "Access is denied" not in r.json()["detail"]
+    assert json.loads(path.read_text(encoding="utf-8")) == before
+    assert not scene.platform.app_connections.key_path("claude-desktop").exists()  # no key left behind
+
+
+def test_a_disconnect_while_claude_desktop_holds_its_file_says_to_quit_it(scene, monkeypatch):
+    path = _install("claude-desktop")
+    path.write_text("{}", encoding="utf-8")
+    assert _connect(scene, "claude-desktop").status_code == 200
+    _windows_in_use(monkeypatch, path)
+    r = _disconnect(scene, "claude-desktop")
+    assert r.status_code == 409
+    assert r.json()["detail"] == (
+        "Claude desktop can no longer reach Iron Jarvis, but its settings still list it "
+        "(Claude desktop is using it). Quit Claude desktop fully, then press Remove.")
+
+
 def test_a_codex_disconnect_keeps_the_reason_it_was_given(scene, monkeypatch):
     path = _install("codex")
     path.write_text(CODEX_CONFIG, encoding="utf-8")
@@ -205,7 +247,7 @@ def test_a_codex_disconnect_keeps_the_reason_it_was_given(scene, monkeypatch):
     r = _disconnect(scene, "codex")
     assert r.status_code == 409
     assert r.json()["detail"].startswith("Codex can no longer reach Iron Jarvis, but its settings still list it (")
-    assert r.json()["detail"].endswith("Close Codex, then press Remove.")
+    assert r.json()["detail"].endswith("Quit Codex fully, then press Remove.")
     err = apps.AppConnectError("x", why="the file is in use")
     assert err.why == "the file is in use" and str(err) == "x"
 

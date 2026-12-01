@@ -136,6 +136,13 @@ NOT_INSTALLED = "{label} is not set up on this PC, so there is nothing to connec
 NOT_ANOTHER = "{label} already has a tool named \"iron-jarvis\" that Iron Jarvis did not add, so it was left as it is."
 UNREADABLE = "{label}'s settings file could not be read, so nothing was changed: {why}"
 NOT_WRITTEN = "{label}'s settings file could not be changed, so nothing was changed: {why}"
+#: v1.639.1: Windows answers "Access is denied" (WinError 5) when Iron Jarvis
+#: swaps a new copy in over a file Claude desktop holds open. Closing its
+#: window is not enough: Claude desktop keeps running by the clock.
+CLAUDE_IN_USE_WHY = "Claude desktop is using it"
+CLAUDE_IN_USE = (
+    "Claude desktop is using its settings file, so nothing was changed. Quit Claude desktop fully "
+    "(closing its window is not enough), press Connect again, then open Claude desktop.")
 UNKNOWN_APP = "Iron Jarvis connects to Claude desktop, Claude Code or Codex."
 CLI_FAILED = "Claude Code did not take the change, so nothing was changed: {why}"
 NO_CLI_IN_TESTS = "A test never runs the real claude program."
@@ -144,7 +151,7 @@ NO_CLI_IN_TESTS = "A test never runs the real claude program."
 #: the change failed (kept on :class:`AppConnectError`).
 CUT_OFF_ENTRY_LEFT = (
     "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). "
-    "Close {label}, then press Remove.")
+    "Quit {label} fully, then press Remove.")
 CUT_OFF_CLI_LEFT = (
     "Claude Code can no longer reach Iron Jarvis, but Claude Code did not take it off its list ({why}). "
     "Press Remove to try again.")
@@ -188,6 +195,21 @@ def _os_why(exc: OSError) -> str:
     if getattr(exc, "winerror", None) in (32, 33):  # sharing / lock violation
         return "the file is in use"
     return exc.strerror or "it is locked"
+
+
+def _in_use(exc: OSError) -> bool:
+    """Another program holds the file: a sharing or lock violation, or the
+    "Access is denied" Windows gives when a file held open is replaced."""
+    return getattr(exc, "winerror", None) in (5, 32, 33)
+
+
+def _claude_write_failed(label: str, exc: OSError, *, connecting: bool) -> AppConnectError:
+    """Claude desktop's settings file could not be changed, in plain words."""
+    if _in_use(exc):
+        message = CLAUDE_IN_USE if connecting else NOT_WRITTEN.format(label=label, why=CLAUDE_IN_USE_WHY)
+        return AppConnectError(message, why=CLAUDE_IN_USE_WHY)
+    why = _os_why(exc)
+    return AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why)
 
 
 def _now() -> str:
@@ -1065,8 +1087,7 @@ def _add_entry(app: str, entry: dict[str, Any], home: Path) -> None:
             _keep_copy(path, home)
             _write_other(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         except OSError as exc:
-            why = _os_why(exc)
-            raise AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why) from exc
+            raise _claude_write_failed(label, exc, connecting=True) from exc
         return
     import tomllib
 
@@ -1117,8 +1138,7 @@ def _remove_entry(app: str, home: Path) -> None:
             _keep_copy(path, home)
             _write_other(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         except OSError as exc:
-            why = _os_why(exc)
-            raise AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why) from exc
+            raise _claude_write_failed(label, exc, connecting=False) from exc
         return
     text = _codex_text()
     if not _BLOCK.search(text):

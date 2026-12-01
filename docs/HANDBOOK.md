@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.639.0 (2026-11-19).*
+holds itself to. Current as of v1.639.1 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,17 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Connect Claude desktop says when Claude desktop is in the way (v1.639.1)
+
+When Claude desktop is using its own settings file, **Connect Claude desktop**
+now says what to do: quit Claude desktop fully (closing its window is not
+enough, it keeps running by the clock), press **Connect** again, then open
+Claude desktop. Before, on Windows, it said only "Access is denied". Nothing
+is changed when this happens. **Remove** says the same when it meets a busy
+file.
 
 ---
 
