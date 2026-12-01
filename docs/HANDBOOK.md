@@ -129,6 +129,31 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Choose where taught work moves to (v1.641.0)
+
+A new setting, **Move taught work to** (Settings › Memory & you › Night
+review), says which model the skills you teach should run on. Write it as
+service:model, for example `ollama:qwen3:8b` for a model on this PC, or
+`codex-cli:gpt-5` to move Claude Code work to your Codex plan. You can also
+ask in chat: "move my taught skills to my local model".
+
+- The night review tries every skill you teach **on that model**, and the
+  suggestion says so: "Tried 3 times on a copy of your files with gpt-5. …
+  3 of 3."
+- Once you add the skill, Improvements asks **Use gpt-5 for the skill?** Yes
+  moves that kind of task, in chat and in tasks, to that model. Undo is in
+  Activity › Your day.
+- Left empty, it works as before: your own model on this PC or network when
+  one is connected, otherwise the subscription the chat came from. When you
+  name a model, it is used even if you also have a model on this PC.
+- A model that isn't on your network is only ever one you named here, and
+  its tries count toward the night review's limit like any other request.
+- Work you kept **Local only** never moves to a model off your network.
+- If you change or clear the setting later, skills that were moved to the
+  old model stop moving work off your network.
+
+---
+
 ## Claude listed once, and an old Claude Code says so (v1.640.0)
 
 When you are signed in to Claude but have no Anthropic key of your own, the

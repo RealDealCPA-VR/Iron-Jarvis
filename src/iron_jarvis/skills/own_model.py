@@ -80,7 +80,7 @@ def chosen(platform: Any) -> "tuple[str, str] | None":
     (``config.taught_model``, "provider:model"), or None."""
     raw = str(getattr(getattr(platform, "config", None), "taught_model", "") or "").strip()
     provider, sep, model = raw.partition(":")
-    return (provider.strip(), model.strip()) if sep and provider.strip() and model.strip() else None
+    return (provider.strip().lower(), model.strip()) if sep and provider.strip() and model.strip() else None
 
 
 def stays_here(platform: Any, provider: str, model: str) -> bool:
@@ -107,7 +107,9 @@ def target(platform: Any, *, not_this: tuple[str, str] = ("", ""), local_only: b
     try:
         mgr = getattr(platform, "providers", None)
         named = chosen(platform)
-        if named is not None and named != tuple(not_this):
+        same_work = named is not None and (named == tuple(not_this) or (
+            not not_this[1] and named[0] == str(not_this[0] or "").lower()))
+        if named is not None and not same_work:
             available = getattr(mgr, "available", None)
             if not callable(available) or available(named[0]):
                 local = stays_here(platform, *named)
@@ -294,6 +296,10 @@ def choose(platform: Any, proposal_id: str) -> dict[str, Any]:
     if row.status != "approved":
         raise OwnModelRefused("Add the skill first; then your own model can be used for it.")
     provider, model = str(own.get("provider") or ""), str(own.get("model") or "")
+    local = own.get("local") is not False
+    if not local and chosen(platform) != (provider, model):
+        raise OwnModelRefused(f"{model} is no longer the model in Move taught work to, so nothing was changed. "
+                              "Name it there again to use it for this skill.")
     registry = getattr(platform, "skills", None)
     skill = registry.get(row.skill_name) if registry is not None else None
     home = Path(platform.config.home)
@@ -319,7 +325,8 @@ def choose(platform: Any, proposal_id: str) -> dict[str, Any]:
                 id=change_id, session_id=IMPROVEMENTS_SOURCE, agent_run_id="", tool=SKILL_CHANGE_TOOL,
                 args_json=json.dumps({"name": row.skill_name, "provider": provider, "model": model}),
                 verdict=PermissionMode.ALLOW, ok=True,
-                output=f"the skill {row.skill_name} now uses your own model {model}",
+                output=(f"the skill {row.skill_name} now uses your own model {model}" if local
+                        else f"the skill {row.skill_name} now uses {model}, the model you chose for taught work"),
                 reversibility=Reversibility.REVERSIBLE.value,
             ))
             db.add(UndoJournal(

@@ -1430,6 +1430,15 @@ def _evidence_of(engine: Any, proposal_id: str) -> str:
         return str(getattr(row, "evidence_json", "") or "")
 
 
+def _clear_attempts(tryout: dict[str, Any]) -> None:
+    """Drop a version's tries IN PLACE (the caller holds the same list)."""
+    got = tryout.get("attempts")
+    if isinstance(got, list):
+        got.clear()
+    else:
+        tryout["attempts"] = []
+
+
 async def _taught_try_job(platform: Any, job: dict[str, Any], prop: Any, ref: Any,
                           tryout: dict[str, Any], night: str = "") -> "dict[str, Any] | None":
     """Release D1 (T1): a draft the owner TAUGHT is tried on their own model
@@ -1444,6 +1453,20 @@ async def _taught_try_job(platform: Any, job: dict[str, Any], prop: Any, ref: An
     if not TT.taught_of(repeats.load_evidence(getattr(prop, "evidence_json", ""))):
         return None
     on = tryout.get("on") if isinstance(tryout.get("on"), dict) else None
+    if on is not None and on.get("local") is False:
+        # Release D3 review: a model off the owner's network is used only
+        # while it is STILL the one they name and the night's budget allows
+        # it; otherwise its tries are dropped (never a mixed count) and the
+        # draft is tried afresh below.
+        still = OM.chosen(platform) == (str(on.get("provider") or ""), str(on.get("model") or ""))
+        refused = "" if not still else await asyncio.to_thread(
+            B.may_spend, platform, provider=str(on.get("provider") or ""), model=str(on.get("model") or ""),
+            account="", local_only=False, night=night)
+        if not still or refused:
+            tryout.pop("on", None)
+            tryout.pop("on_words", None)
+            _clear_attempts(tryout)
+            on = None
     if on is None:
         from ..providers.local import is_local_provider
 
@@ -1459,12 +1482,20 @@ async def _taught_try_job(platform: Any, job: dict[str, Any], prop: Any, ref: An
             return None
         if not got["local"]:
             # Not on the owner's network: its steps are counted like any
-            # model's, and the night's budget must allow it.
+            # model's, and the night's budget must allow it; refused, the
+            # owner's own model is still tried (D1), never skipped.
             refused = await asyncio.to_thread(
                 B.may_spend, platform, provider=got["provider"], model=got["model"], account="",
                 local_only=False, night=night)
             if refused:
-                return None
+                own = await asyncio.to_thread(OM.pick, platform, not_this=(ref.provider, ref.model))
+                if own is None:
+                    return None
+                got = {"provider": own[0], "model": own[1], "local": True,
+                       "place": await asyncio.to_thread(OM.place_words, platform, *own)}
+        # Every try of this draft from now on is on this model: earlier tries
+        # (on the work's own model, a night it could not be used) are dropped.
+        _clear_attempts(tryout)
         on = {"provider": got["provider"], "model": got["model"], "place": got["place"], "local": got["local"],
               "match": OM.match_tokens(ref.words)}
         tryout["on"] = on

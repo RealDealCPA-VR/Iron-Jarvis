@@ -1630,7 +1630,7 @@ class Config(BaseModel):
         # Release D3: tolerant; anything that is not "provider:model" is unset.
         text = str(v or "").strip()
         provider, sep, model = text.partition(":")
-        return f"{provider.strip()}:{model.strip()}" if sep and provider.strip() and model.strip() else ""
+        return f"{provider.strip().lower()}:{model.strip()}" if sep and provider.strip() and model.strip() else ""
 
     @field_validator("night_review_requests", mode="before")
     @classmethod

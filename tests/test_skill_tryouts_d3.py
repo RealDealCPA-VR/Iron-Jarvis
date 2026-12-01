@@ -171,3 +171,80 @@ def test_a_local_only_chat_never_moves_to_a_model_off_the_network(desk, claude, 
 
     assert asyncio.run(CT.own_model_turn(desk.d, body(False), None)) is not None
     assert asyncio.run(CT.own_model_turn(desk.d, body(True), None)) is None
+
+
+# --------------------------------------------------------------------------- #
+# the independent review's findings
+# --------------------------------------------------------------------------- #
+def test_clearing_the_setting_mid_tryout_drops_the_named_model_s_tries(desk, claude, codex_plan):
+    _with(desk, [MATCH] * 6)
+    desk.platform.config.taught_model = "codex-cli:gpt-5"
+    desk.platform.config.night_review_requests = 5  # night 1 fits one try on gpt-5
+    _session(claude, desk)
+    _teach(desk)
+    _pass(desk)
+    first = T.load(_proposal(desk).tryout_json)
+    assert first["on"]["model"] == "gpt-5" and len(first["attempts"]) == 1
+    desk.platform.config.taught_model = ""  # the owner changes their mind
+    desk.platform.config.night_review_requests = 20
+    _pass(desk, days=1)
+    tryout = T.load(_proposal(desk).tryout_json)
+    assert "on" not in tryout and T.counts(tryout) == (3, 3)
+    later = sorted(_tryout_sessions(desk), key=lambda s: s.created_at)[1:]
+    assert [s.provider for s in later] == ["claude-cli"] * 3
+    assert "gpt-5" not in " ".join(_skill_lines(desk))
+
+
+def test_a_named_model_the_budget_refuses_still_leaves_your_own_model(desk, claude, own, monkeypatch):
+    mgr = desk.platform.providers
+    real = mgr.available
+    monkeypatch.setattr(mgr, "available", lambda p, *a, **k: True if p in (MOVE[0], OWN[0]) else real(p, *a, **k))
+    monkeypatch.setattr(B, "_pays", lambda platform, p, m: p == MOVE[0])  # billed per use
+    _with(desk, [MATCH] * 3)
+    desk.platform.config.taught_model = "codex-cli:gpt-5"
+    _session(claude, desk)
+    _teach(desk)
+    _pass(desk)
+    assert [(s.provider, s.model) for s in _tryout_sessions(desk)] == [OWN] * 3
+
+
+def test_yes_is_refused_once_the_named_model_is_no_longer_chosen(desk, claude, codex_plan):
+    _with(desk, [MATCH] * 3)
+    desk.platform.config.taught_model = "codex-cli:gpt-5"
+    _session(claude, desk)
+    _teach(desk)
+    _pass(desk)
+    prop = _proposal(desk)
+    desk.client.post(f"/skills/proposals/{prop.id}/approve", json={})
+    (offer,) = _items(desk, "own_model")
+    desk.platform.config.taught_model = "ollama:qwen3:8b"
+    res = desk.client.request(offer["accept"]["method"], offer["accept"]["path"], json=offer["accept"]["body"])
+    assert res.status_code == 409 and "no longer the model" in res.text
+
+
+def test_the_service_name_is_kept_in_lower_case(desk):
+    assert _set(desk, "Codex-CLI:gpt-5").status_code == 200
+    assert desk.platform.config.taught_model == "codex-cli:gpt-5"
+
+
+def test_the_offer_s_count_is_only_the_named_model_s_own_tries(desk, claude, codex_plan, monkeypatch):
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import Session
+
+    paid = {"now": True}
+    monkeypatch.setattr(B, "_pays", lambda platform, p, m: p == MOVE[0] and paid["now"])
+    _with(desk, [MATCH] * 6)
+    desk.platform.config.taught_model = "codex-cli:gpt-5"
+    desk.platform.config.night_review_requests = 5  # night 1: one try, on the chat's own model
+    _session(claude, desk)
+    _teach(desk)
+    _pass(desk)
+    assert len(T.load(_proposal(desk).tryout_json)["attempts"]) == 1
+    paid["now"] = False  # night 2: the named model may be used
+    desk.platform.config.night_review_requests = 20
+    _pass(desk, days=1)
+    tryout = T.load(_proposal(desk).tryout_json)
+    ids = [a["session"] for a in tryout["own"]["attempts"]]
+    with session_scope(desk.engine) as db:
+        providers = [db.get(Session, i).provider for i in ids]
+    assert providers == [MOVE[0]] * 3, "the count mixes tries of two models"
