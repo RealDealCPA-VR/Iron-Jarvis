@@ -781,11 +781,13 @@ def _owner_key(cmap: Any, folder: str, words: str, paths: list[str]) -> str:
     return ",".join(sorted(got))
 
 
-def units(engine: Any, since: datetime, *, cmap: Any = None) -> list[Unit]:
+def units(engine: Any, since: datetime, *, cmap: Any = None,
+          thread_ids: "list[str] | None" = None) -> list[Unit]:
     """The owner's chat tasks since ``since`` as units (module docstring).
     BLOCKING; RAISES when the chats or the ledger cannot be read. ``cmap``
     the client map (``workmap/clients/store.load_map``); None = no client
-    is known (tests of the rule alone)."""
+    is known (tests of the rule alone). ``thread_ids``: only these chats
+    (the skill tryouts plan, D1: one chat the owner taught)."""
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -793,10 +795,12 @@ def units(engine: Any, since: datetime, *, cmap: Any = None) -> list[Unit]:
 
     lo = _naive(since)
     with session_scope(engine) as db:
+        query = select(T.id, T.messages_json, T.setup_json, T.owner, T.created_at).where(
+            T.updated_at >= lo, chat_surface_only())
+        if thread_ids is not None:
+            query = query.where(T.id.in_(list(thread_ids)))  # type: ignore[attr-defined]
         rows = list(db.exec(
-            select(T.id, T.messages_json, T.setup_json, T.owner, T.created_at)
-            .where(T.updated_at >= lo, chat_surface_only())
-            .order_by(T.updated_at.desc()).limit(THREADS_MAX)  # type: ignore[attr-defined]
+            query.order_by(T.updated_at.desc()).limit(THREADS_MAX)  # type: ignore[attr-defined]
         ))
     ids = [str(r[0]) for r in rows]
     ledger = _read_ledger(engine, since, ids)

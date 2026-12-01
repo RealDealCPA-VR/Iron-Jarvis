@@ -129,6 +129,47 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Teach Iron Jarvis from one chat (v1.637.0)
+
+Did a job well once, in Claude Code, in Codex or in an Iron Jarvis chat? You
+can now teach it to Iron Jarvis with one press, without waiting for the same
+task on three different days:
+
+- **A Claude Code or Codex chat:** in **Chat › Code**, open the chat under
+  its app and press **Teach this to Iron Jarvis**. Iron Jarvis only reads
+  those apps' files; it never changes them.
+- **An Iron Jarvis chat:** open the chat's **⋯** menu and choose **Teach this
+  to Iron Jarvis**.
+
+That night the night review writes a skill from that chat and tries it three
+times on a throwaway copy of your files, as it does for any new skill. If you
+have a model of your own connected (on this PC or your network), **the tries
+run on that model**, free and on your own network, so the work can move off
+your Claude or OpenAI subscription. The skill itself is written, and each try
+checked, by the subscription the chat came from (Claude for a Claude Code
+chat), a few short requests per skill. The next morning the suggestion is in
+**Improvements**:
+
+> Taught from your Claude Code chat “Monthly bank summary”.
+> Tried 3 times on a copy of your files with qwen3:8b on this PC. It did the job the way you did, 3 of 3.
+
+Approve it, and once it is added Improvements offers to use your own model for
+that kind of task from now on. A taught skill always waits for you, even when
+**Approve learned skills automatically** is on.
+
+Some chats can't be taught or tried:
+
+- A chat that read web pages or other outside text is not taught: what a page
+  says is never turned into a skill. That includes a chat that used an add-on
+  tool (a browser, a mailbox, any connector) or ran a command that fetched
+  something from the internet, and a chat too long to read whole.
+- A chat that ran commands (a script, tests, a build) is taught, but not tried
+  yet; trying those safely comes in a later release.
+- The night review writes the skill, so it must be on. If it is off, the
+  Teach press keeps the chat and says how to turn the night review on.
+
+---
+
 ## A local model's long job no longer stops mid-file (v1.636.0)
 
 If you run a model on your own PC or network, long coding jobs could end in

@@ -356,6 +356,22 @@ def map_events(
                             ref=ref,
                         )
                     )
+        elif kind == "web_search_call":
+            # Codex's built-in web search (skill tryouts D1 review): what it
+            # read came from outside, like a fetch.
+            action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
+            out.append(
+                event(
+                    "network.request",
+                    session_id,
+                    HARNESS,
+                    ts=ts,
+                    tool="web_search",
+                    command=first_str(action, "query"),
+                    url=first_str(action, "url"),
+                    ref=ref,
+                )
+            )
         elif kind in ("function_call", "custom_tool_call", "local_shell_call"):
             evs = _tool_events(payload, session_id, ts, ref)
             out.extend(evs)

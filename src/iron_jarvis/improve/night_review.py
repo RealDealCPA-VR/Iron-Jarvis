@@ -863,6 +863,8 @@ WHY_NO_TRYOUT = "no new skill draft was waiting to be tried"
 WHY_TRYOUT_CUT = "the night window closed before every try ran"
 WHY_TRYOUT_ANSWERED = "the skill draft was answered while it was being tried"
 WHY_TRYOUT_NO_ANSWER = "the work's model did not answer, so the try will run again another night"
+WHY_OWN_TRY_NO_ANSWER = ("your own model did not answer, so the taught skill will be tried on the model its "
+                         "chat came from another night")
 #: The tryout's own time limit: every try, its copy and its judging.
 #: Release B: every version (the first and each fix) and each fixing call.
 TRYOUT_TIMEOUT_S = 3 * 3 * (600.0 + 120.0 + 120.0) + 2 * 120.0 + 120.0
@@ -1339,6 +1341,8 @@ async def _taught_try_job(platform: Any, job: dict[str, Any], prop: Any, ref: An
 
         if is_local_provider(ref.provider):
             return None  # the work already runs on the owner's own model
+        if tryout.get("on_failed"):
+            return None  # it did not answer before: tried on the work's own model
         got = await asyncio.to_thread(OM.pick, platform, not_this=(ref.provider, ref.model))
         if got is None:
             return None
@@ -1399,11 +1403,13 @@ async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: An
                 # D1: the owner's own model did not answer, so a taught
                 # draft's tries go back to the work's own model (and say so).
                 if free:
-                    tryout.pop("on", None)
+                    failed = tryout.pop("on", None)
                     tryout.pop("on_words", None)
+                    tryout["on_failed"] = {k: (failed or {}).get(k, "") for k in ("provider", "model")}
                     attempts.clear()  # never a count mixed from two models
                 await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
-                return attempts, {**_entry(job, REFUSED, WHY_TRYOUT_NO_ANSWER), **extra}
+                return attempts, {**_entry(job, REFUSED, WHY_OWN_TRY_NO_ANSWER if free else WHY_TRYOUT_NO_ANSWER),
+                                  **extra}
             if not finished and steps >= left and not free:
                 # The night's limit cut the try short: not the draft's
                 # fault, so it is counted neither way and runs again.

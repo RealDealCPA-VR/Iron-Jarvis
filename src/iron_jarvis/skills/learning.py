@@ -1073,7 +1073,7 @@ class SkillLearningEngine:
         else:
             context2 = await asyncio.to_thread(self._outside_context, taught)
             if context2 is None:
-                return "dismiss"  # the chat is gone from this PC
+                return None  # unreadable now (or gone): a bounded retry, then dismissed
             record, raw = context2
         prompt = (
             "The owner chose this one chat to teach Iron Jarvis a task they will ask for again. "
@@ -1109,16 +1109,18 @@ class SkillLearningEngine:
         from . import teach as TT
 
         try:
-            _summary, events = TT.outside(str(taught.get("tool") or ""), str(taught.get("id") or ""))
+            summary, events = TT.outside(str(taught.get("tool") or ""), str(taught.get("id") or ""))
         except TT.TeachRefused:
             return None
+        if summary.get("truncated") or TT.read_outside(events):
+            return None  # read in part, or it reads outside text now: never drafted
         asks = [ev for ev in events if ev.get("action") == "prompt.submitted" and not ev.get("subagent")]
         chunk = [f"A {TT.tool_words(str(taught.get('tool') or ''))} chat:"]
         for ev in asks[:_CHAT_OWNER_LINES]:
             line = _scanned_line(ev.get("text"), _CHAT_LINE, "chat")
             if line:
                 chunk.append(f"- The owner: {line}")
-        steps = TT.trace(events)
+        steps = [line for line in (_scanned_line(s, _CHAT_LINE, "chat") for s in TT.trace(events)) if line]
         chunk.append("- Steps, in order:\n" + ("\n".join(f"  {s}" for s in steps) or "  (none recorded)"))
         reply = _scanned_line(TT.final_reply(events), _CHAT_REPLY, "chat")
         if reply:

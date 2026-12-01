@@ -262,3 +262,79 @@ def test_an_iron_jarvis_chat_can_be_taught_too(desk):
     lines = _skill_lines(desk)
     assert lines[0].startswith("Taught from your Iron Jarvis chat")
     assert "Tried 3 times on a copy of your files. It did the job the way you did, 3 of 3." in lines
+
+
+# --------------------------------------------------------------------------- #
+# the independent review's findings
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("extra", [
+    ("mcp__claude-in-chrome__get_page_text", {"tabId": 1}),
+    ("mcp__gmail__get_thread", {"id": "t1"}),
+    ("Bash", {"command": "curl -s https://example.com/rates.csv -o rates.csv"}),
+], ids=["a-browser-add-on", "a-mailbox-add-on", "a-command-that-fetches"])
+def test_outside_text_through_an_add_on_or_a_command_is_not_taught(desk, claude, extra):
+    _session(claude, desk, extra_tools=[extra])
+    res = _teach(desk)
+    assert res.status_code == 409 and "outside text" in res.text
+
+
+def test_codex_s_own_web_search_is_outside_text(desk, tmp_path, monkeypatch):
+    from iron_jarvis.history import index
+
+    home = tmp_path / "codex-home"
+    day = home / "sessions" / "2026" / "11" / "20"
+    day.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(index, "_listing", {})
+    sid = "c0dec0de-1111-4222-8333-444455556666"
+    stamp = "2026-11-20T09:00:00.000Z"
+    lines = [
+        {"timestamp": stamp, "type": "session_meta", "payload": {"id": sid, "cwd": str(desk.work), "timestamp": stamp}},
+        {"timestamp": stamp, "type": "response_item",
+         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": WORDS}]}},
+        {"timestamp": stamp, "type": "response_item",
+         "payload": {"type": "web_search_call", "status": "completed",
+                     "action": {"type": "search", "query": "bank export categories"}}},
+    ]
+    (day / f"rollout-2026-11-20T09-00-00-{sid}.jsonl").write_text(
+        "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    res = _teach(desk, tool="codex", chat_id=sid)
+    assert res.status_code == 409 and "outside text" in res.text
+
+
+def test_a_chat_read_only_in_part_is_not_taught(desk, claude, monkeypatch):
+    from iron_jarvis.history import index
+
+    _session(claude, desk)
+    monkeypatch.setattr(index, "MAX_READ_BYTES", 600)
+    res = _teach(desk)
+    assert res.status_code == 409 and "too long" in res.text
+
+
+def test_an_own_model_that_does_not_answer_hands_the_tries_back_to_the_chat_s_model(desk, claude, own):
+    from iron_jarvis.providers.adapters.base import ProviderError
+
+    router = _with(desk, [MATCH] * 3)
+    real = router.complete
+
+    async def down(**kw):
+        if kw.get("tools") and kw.get("provider") == OWN[0]:
+            raise ProviderError("the model server is not connected")
+        return await real(**kw)
+
+    router.complete = down
+    _session(claude, desk)
+    _teach(desk)
+    got = _pass(desk)
+    tryout = T.load(_proposal(desk).tryout_json)
+    assert tryout["on_failed"]["provider"] == OWN[0] and tryout.get("attempts") == []
+    entry = [e for e in json.loads(json.dumps(got)).get("ran", []) if isinstance(e, dict)
+             and e.get("proposer") == "tryout"]
+    assert not entry or "your own model did not answer" in entry[0].get("why", "")
+    # The next night: tried on the chat's own subscription, never the dead model again.
+    _pass(desk, days=1)
+    tryout = T.load(_proposal(desk).tryout_json)
+    assert tryout["state"] == T.TRIED and T.counts(tryout) == (3, 3)
+    later = [s for s in _tryout_sessions(desk) if s.provider == "claude-cli"]
+    assert len(later) == 3
+    assert "with qwen3:8b" not in " ".join(_skill_lines(desk))

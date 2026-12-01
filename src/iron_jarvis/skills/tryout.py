@@ -397,6 +397,8 @@ def _outside_reference(newest: dict, units: list) -> "Reference | str":
         summary, events = TT.outside(tool, chat_id)
     except TT.TeachRefused:
         return "unreadable"
+    if summary.get("truncated"):
+        return "unreadable"
     if TT.ran_commands(events):
         return "commands"
     if TT.read_outside(events):

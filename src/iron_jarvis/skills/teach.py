@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -131,9 +133,32 @@ def ran_commands(events: list[dict[str, Any]]) -> bool:
     return any(ev.get("action") == "command.executed" for ev in events)
 
 
+#: Tools that work only on this PC's files or on the chat itself (Claude
+#: Code and Codex): anything else that is not a file read, write or command
+#: (an MCP tool, a connector, a browser) may bring in outside text.
+LOCAL_TOOLS = frozenset({
+    "todowrite", "task", "agent", "exitplanmode", "ls", "bashoutput", "killshell", "killbash",
+    "update_plan", "view_image", "apply_patch", "shell", "local_shell", "exec_command", "write_stdin",
+})
+#: A command that reaches the network.
+_NET_COMMAND = re.compile(r"\b(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|ssh|scp|ftp|"
+                          r"git\s+(clone|fetch|pull)|pip\s+install|npm\s+(install|i)\b|https?://)", re.I)
+
+
 def read_outside(events: list[dict[str, Any]]) -> bool:
-    """Did the chat read web pages or other outside text?"""
-    return any(ev.get("action") == "network.request" for ev in events)
+    """Did the chat read web pages or other outside text? A web fetch or
+    search; any tool not known to work only on this PC (an MCP tool, a
+    connector, a browser); a command that reaches the network. Fail safe:
+    an unknown tool counts as outside."""
+    for ev in events:
+        action = ev.get("action")
+        if action == "network.request":
+            return True
+        if action == "tool.called" and str(ev.get("tool") or "").lower() not in LOCAL_TOOLS:
+            return True
+        if action == "command.executed" and _NET_COMMAND.search(str(ev.get("command") or "")):
+            return True
+    return False
 
 
 def paths(events: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -200,6 +225,8 @@ def _evidence_outside(tool: str, chat_id: str) -> tuple[dict[str, Any], str]:
     from ..learning.repeats import _kind as kind_of
 
     summary, events = outside(tool, chat_id)
+    if summary.get("truncated"):
+        raise TeachRefused(f"That {tool_words(tool)} chat is too long to read whole, so it is not taught.")
     words = request_words(events)
     if not words:
         raise TeachRefused(f"That {tool_words(tool)} chat has no request to learn from.")
@@ -241,7 +268,10 @@ def _evidence_chat(engine: Any, thread_id: str) -> tuple[dict[str, Any], str]:
         raise TeachRefused("That chat is gone.", 404)
     # Read only from the day the chat was made (not every chat ever).
     since = (made.replace(tzinfo=None) if isinstance(made, datetime) else datetime.utcnow()) - timedelta(days=1)
-    found = [u for u in repeats.units(engine, since) if u.ref == thread_id]
+    try:
+        found = [u for u in repeats.units(engine, since, thread_ids=[thread_id]) if u.ref == thread_id]
+    except Exception as exc:  # noqa: BLE001
+        raise TeachRefused(f"That chat could not be read just now ({type(exc).__name__}). Try again.") from exc
     found = [u for u in found if repeats.eligible(u)]
     if not found:
         raise TeachRefused("That chat has no finished task Iron Jarvis can learn from (a task that read web pages "
@@ -277,9 +307,18 @@ def _night_review_note(platform: Any) -> tuple[str, bool]:
             "› Night review, and the skill is written the next night."), False
 
 
+_REQUEST_LOCK = threading.Lock()
+
+
 def request(platform: Any, tool: str, chat_id: str) -> dict[str, Any]:
-    """Teach this chat: keep ONE candidate for it (pressing again changes
-    nothing). RAISES ``TeachRefused`` in words. BLOCKING."""
+    """Teach this chat: keep ONE candidate for it (pressing again, from
+    either button, changes nothing). RAISES ``TeachRefused`` in words.
+    BLOCKING."""
+    with _REQUEST_LOCK:
+        return _request(platform, tool, chat_id)
+
+
+def _request(platform: Any, tool: str, chat_id: str) -> dict[str, Any]:
     from ..core.db import session_scope
     from .learning_models import SkillCandidateRecord as C
 
