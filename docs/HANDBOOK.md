@@ -140,7 +140,9 @@ Enter.
 
 - **What I copied** adds what you last copied: text, or a picture you
   snipped with Win+Shift+S. Copy a paragraph from your PDF, press the
-  button, type "plain English?" and press Enter.
+  button, type "plain English?" and press Enter. A file you copied in File
+  Explorer is not added this way: the box says so, and **Add a file** (or
+  dropping the file on the box) adds it.
 - **My screen** adds a picture of the window you were in when you pressed
   the key. The box steps aside for a moment so it is not in the picture. If
   that window comes back black (some video and game windows do), the whole

@@ -4047,6 +4047,18 @@ async function quickReadForAttach(kind, raw) {
       if (png.length > QUICK_ATTACH_MAX_BYTES) return { error: "The copied picture is too large to add (max 20 MB)." };
       return { filename: "Copied picture.png", data: png, label: "Copied picture" };
     }
+    if (text) return { error: "What you copied is only blank space. Copy some words, then press What I copied." };
+    // Something else is copied (a file copied in File Explorer puts only file
+    // formats there): say what it is not, never that nothing is copied.
+    let formats = [];
+    try {
+      formats = clipboard.availableFormats() || [];
+    } catch {
+      formats = [];
+    }
+    if (formats.length) {
+      return { error: "What you copied isn't text or a picture. To add a file, press Add a file or drop it here." };
+    }
     return { error: "Nothing is copied right now. Copy something, then press What I copied." };
   }
   if (kind === "screen") {

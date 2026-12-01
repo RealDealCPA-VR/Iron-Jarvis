@@ -95,9 +95,11 @@ const calls = [];
 const reads = { text: 0, image: 0, sources: [], dialogs: 0 };
 let CLIP_TEXT = "";
 let CLIP_IMAGE = null;
+let CLIP_FORMATS = [];
 const clipboard = {
   readText() { reads.text += 1; return CLIP_TEXT; },
   readImage() { reads.image += 1; return CLIP_IMAGE || { isEmpty() { return true; } }; },
+  availableFormats() { return CLIP_FORMATS; },
 };
 function fakeImage(tag, blank) {
   return {
@@ -209,6 +211,16 @@ __LIFTED__
   const before = uploads.length;
   out.nothing = await quickAttach(fromBox, { kind: "copied" });
   out.nothingUploaded = uploads.length - before;
+  // A FILE copied in File Explorer: only file formats on the clipboard, no
+  // text and no picture. Something IS copied, so the box never says it is not.
+  CLIP_FORMATS = ["text/uri-list"];
+  out.copiedFile = await quickAttach(fromBox, { kind: "copied" });
+  out.copiedFileUploaded = uploads.length - before;
+  // Only blank space copied: said as such, nothing uploaded.
+  CLIP_FORMATS = ["text/plain"];
+  CLIP_TEXT = "   \n\t ";
+  out.blank = await quickAttach(fromBox, { kind: "copied" });
+  out.blankUploaded = uploads.length - before;
   console.log(JSON.stringify(out));
 })();
 """
@@ -249,6 +261,15 @@ def test_what_i_copied_is_read_and_uploaded_by_main_and_the_box_gets_a_label_onl
     # Nothing copied: a sentence, nothing uploaded.
     assert out["nothing"]["ok"] is False and out["nothingUploaded"] == 0
     assert out["nothing"]["error"].startswith("Nothing is copied")
+    # A file copied in File Explorer is something copied: the box says what
+    # it is not and where a file goes, and uploads nothing.
+    cf = out["copiedFile"]
+    assert cf["ok"] is False and out["copiedFileUploaded"] == 0
+    assert not cf["error"].startswith("Nothing is copied")
+    assert cf["error"] == "What you copied isn't text or a picture. To add a file, press Add a file or drop it here."
+    # Only blank space copied: said plainly, nothing uploaded.
+    assert out["blank"]["ok"] is False and out["blankUploaded"] == 0
+    assert out["blank"]["error"] == "What you copied is only blank space. Copy some words, then press What I copied."
 
 
 # ---------------------------------------------------------------------------
