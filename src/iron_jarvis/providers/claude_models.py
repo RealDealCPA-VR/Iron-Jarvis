@@ -49,7 +49,9 @@ ONE_M = 1_000_000
 #: names. Order is the fallback picker's order.
 PINNED: dict[str, tuple[str, int]] = {
     "claude-opus-5-5": ("Opus 5.5", ONE_M),
+    "claude-fable-5-2": ("Fable 5.2", ONE_M),
     "claude-sonnet-5-5": ("Sonnet 5.5", ONE_M),
+    "claude-haiku-5-5": ("Haiku 5.5", 200_000),
     "claude-haiku-4-5-20251001": ("Haiku 4.5", 200_000),
     "claude-fable-5-1": ("Fable 5.1", ONE_M),
     "claude-opus-5": ("Opus 5", ONE_M),
@@ -66,6 +68,49 @@ PINNED_ALIASES: dict[str, str] = {
     "fable": "claude-fable-5-1",
     "claude-haiku-4-5": "claude-haiku-4-5-20251001",
 }
+
+_FAMILY_VERSION = re.compile(r"^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$")
+
+
+def _family_version(model_id: str) -> tuple[str, tuple[int, int]] | None:
+    """``("opus", (4, 8))`` for ``claude-opus-4-8`` (a ``[1m]`` suffix and a
+    date stamp ignored); None for an id that is not one family's version."""
+    m = _FAMILY_VERSION.match(_strip_1m((model_id or "").strip()).lower())
+    if not m:
+        return None
+    return m.group(1), (int(m.group(2)), int(m.group(3) or 0))
+
+
+def newer_than_offered(cat: dict) -> list[str]:
+    """v1.640.0: the newest model of each family Iron Jarvis knows (the
+    :data:`PINNED` table) that the CLI's LIVE picker offers only an older
+    version of — ["Opus 5.5", "Sonnet 5.5"] when this PC's Claude Code still
+    names Opus 4.8 and Sonnet 5. A Claude Code that is out of date keeps its
+    old built-in model list (measured on a second PC: "Opus 4.8 with 1M
+    context", Sonnet 5, Haiku 4.5 beside a current Fable 5.2), so the menu
+    can say so and offer the update. A family the picker does not offer at
+    all says nothing (the plan may not include it), and the pinned fallback
+    (``error`` set: no live picker read) says nothing either. Pure."""
+    if not isinstance(cat, dict) or cat.get("error"):
+        return []
+    offered: dict[str, tuple[int, int]] = {}
+    for r in cat.get("models") or []:
+        if not isinstance(r, dict):
+            continue
+        fv = _family_version(str(r.get("id") or ""))
+        if fv and fv[1] > offered.get(fv[0], (-1, -1)):
+            offered[fv[0]] = fv[1]
+    newest: dict[str, tuple[tuple[int, int], str]] = {}
+    for mid, (label, _win) in PINNED.items():
+        fv = _family_version(mid)
+        if fv and (fv[0] not in newest or fv[1] > newest[fv[0]][0]):
+            newest[fv[0]] = (fv[1], label)
+    return [
+        label
+        for fam, (ver, label) in newest.items()
+        if fam in offered and offered[fam] < ver
+    ]
+
 
 #: Ids meaning "the CLI's own default" — no ``--model`` is sent.
 DEFAULT_IDS = frozenset({"", "subscription", "default", "auto"})

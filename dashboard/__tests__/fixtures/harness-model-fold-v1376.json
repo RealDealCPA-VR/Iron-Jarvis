@@ -11,6 +11,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": true,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "available": true,
       "kind": "api",
       "on_this_network": false,
@@ -34,6 +38,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": false,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "available": true,
       "kind": "api",
       "on_this_network": false,
@@ -57,6 +65,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": false,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "available": true,
       "kind": "api",
       "on_this_network": false,
@@ -80,6 +92,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": false,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "aliases": [
         "claude-haiku-4-5"
       ],
@@ -203,6 +219,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": true,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "available": true,
       "kind": "cli",
       "on_this_network": false,
@@ -226,6 +246,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": false,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "available": true,
       "kind": "cli",
       "on_this_network": false,
@@ -249,6 +273,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": false,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "available": true,
       "kind": "cli",
       "on_this_network": false,
@@ -272,6 +300,10 @@
       "usage_credits": false,
       "pinned": true,
       "cli_default": false,
+      "cli_newer": [
+        "Fable 5.2",
+        "Haiku 5.5"
+      ],
       "available": true,
       "kind": "cli",
       "on_this_network": false,
@@ -522,6 +554,8 @@
     "account_wait": null,
     "compaction": null,
     "branched_from": null,
+    "takes_comments": true,
+    "older": 0,
     "queued": [],
     "turn_id": "",
     "compacting": false,
@@ -568,6 +602,8 @@
     "account_wait": null,
     "compaction": null,
     "branched_from": null,
+    "takes_comments": true,
+    "older": 0,
     "queued": [],
     "turn_id": "",
     "compacting": false,

@@ -129,6 +129,25 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Claude listed once, and an old Claude Code says so (v1.640.0)
+
+When you are signed in to Claude but have no Anthropic key of your own, the
+model menu used to show **Anthropic** and **Claude Code** as two groups with
+the same models: both ran through the same Claude sign-in. Now there is one
+group, **Claude Code**. A chat you started on an "Anthropic" model still works
+and is marked on the same model under Claude Code. An Anthropic key of your
+own still gets its own group.
+
+Which Claude models you see comes from the Claude Code program on this PC.
+An older Claude Code keeps an older list (for example Opus 4.8 and Sonnet 5
+when Opus 5.5 and Sonnet 5.5 are out). When that happens, the Claude Code
+group says **Claude Code on this PC is out of date, so it doesn't offer
+Opus 5.5 and Sonnet 5.5 yet**, with an **Update Claude Code** button. It runs
+Claude Code's own installer in a Build terminal where you can watch every
+step. The newer models show within 10 minutes after it finishes.
+
+---
+
 ## Connect Claude desktop says when Claude desktop is in the way (v1.639.1)
 
 When Claude desktop is using its own settings file, **Connect Claude desktop**

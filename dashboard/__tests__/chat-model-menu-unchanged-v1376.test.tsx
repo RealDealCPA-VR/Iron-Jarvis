@@ -11,8 +11,14 @@
  *
  * The catalog holds exactly what the harness now folds: Claude Code beside a
  * keyless Anthropic it serves (inherited_from), Codex beside an OpenAI key,
- * a local model, a cloud endpoint and an offline provider. The chat must keep
- * listing every one of them as its own provider row.
+ * a local model, a cloud endpoint and an offline provider.
+ *
+ * v1.640.0 (an INTENDED change, fixture regenerated): the owner saw
+ * "Anthropic" and "Claude Code" as two groups listing the same models through
+ * one login, which "makes no sense". The chat now lists a keyless API its CLI
+ * serves once, under the CLI (lib/onboarding `foldServedApis`); an OpenAI
+ * with its OWN key is still its own row. And an out-of-date Claude Code
+ * (rows carrying `cli_newer`) says so under its models, with an update press.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -161,7 +167,8 @@ async function drawEverything(): Promise<Record<string, string>> {
   fireEvent.click(c);
   const menu = await screen.findByTestId("model-menu");
   // Wait for the catalog's rows (the tree is drawn from GET /models).
-  await within(menu).findByText("Claude Code");
+  // v1.640.0: Recent's keyless Anthropic pick now reads "Claude Code" too.
+  await within(menu).findAllByText("Claude Code");
   out.tree = menu.outerHTML;
   const rows = within(menu)
     .getAllByRole("button")
@@ -206,7 +213,7 @@ async function drawEverything(): Promise<Record<string, string>> {
   return out;
 }
 
-describe("the chat page's model menu is exactly as before (v1.376.0)", () => {
+describe("the chat page's model menu (v1.376.0, v1.640.0)", () => {
   it("draws the same chip, tree, panels, filter and Recent — byte for byte", async () => {
     window.localStorage.setItem(
       RECENT_MODELS_KEY,
@@ -223,15 +230,45 @@ describe("the chat page's model menu is exactly as before (v1.376.0)", () => {
     for (const key of Object.keys(before)) expect(now[key], key).toBe(before[key]);
   });
 
-  it("keeps Anthropic and Claude Code as two rows, and OpenAI beside Codex, with no account rows", async () => {
+  it("lists a keyless Anthropic once, under Claude Code; OpenAI with its own key beside Codex; no account rows", async () => {
     render(<ChatPage />);
     fireEvent.click(await chip());
     const menu = await screen.findByTestId("model-menu");
     await within(menu).findByText("Claude Code");
-    expect(within(menu).getByText("Anthropic")).toBeTruthy();
+    expect(within(menu).queryByText("Anthropic")).toBeNull();
     expect(within(menu).getByText("Codex")).toBeTruthy();
     expect(within(menu).getByText("OpenAI")).toBeTruthy();
     expect(within(menu).queryByTestId("model-company")).toBeNull();
     expect(within(menu).queryByTestId(/^model-account-/)).toBeNull();
+    // No out-of-date note when Claude Code names no newer model.
+    const claude = within(menu)
+      .getAllByRole("button")
+      .find((b) => b.getAttribute("aria-expanded") !== null && b.textContent?.startsWith("Claude Code"));
+    fireEvent.click(claude as HTMLElement);
+    await screen.findByTestId("model-sub");
+    expect(screen.queryByTestId("claude-code-outdated")).toBeNull();
+  });
+
+  it("says an out-of-date Claude Code lacks the newer models, and its press runs Claude Code's own installer", async () => {
+    H.api.getResponses["/models"] = {
+      models: CHAT_CATALOG.models.map((m) =>
+        m.provider === "claude-cli" ? { ...m, cli_newer: ["Opus 5.5", "Sonnet 5.5"] } : m,
+      ),
+    };
+    render(<ChatPage />);
+    fireEvent.click(await chip());
+    const menu = await screen.findByTestId("model-menu");
+    await within(menu).findByText("Claude Code");
+    const claude = within(menu)
+      .getAllByRole("button")
+      .find((b) => b.getAttribute("aria-expanded") !== null && b.textContent?.startsWith("Claude Code"));
+    fireEvent.click(claude as HTMLElement);
+    const note = await screen.findByTestId("claude-code-outdated");
+    expect(note.textContent).toContain(
+      "Claude Code on this PC is out of date, so it doesn't offer Opus 5.5 and Sonnet 5.5 yet.",
+    );
+    fireEvent.click(within(note).getByText("Update Claude Code"));
+    await within(note).findByText(/A Build terminal opened and is updating Claude Code/);
+    expect(H.api.posts).toContainEqual({ path: "/terminals/launch", body: { cli: "claude-code-install" } });
   });
 });

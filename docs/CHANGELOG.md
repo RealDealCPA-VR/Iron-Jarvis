@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.640.0
+
+**Claude listed once, and an old Claude Code says so.** When you are signed in to Claude but have no Anthropic key of your own, the model menu used to show **Anthropic** and **Claude Code** as two groups with the same models: both ran through the same Claude sign-in.
+
 ## v1.639.1
 
 **Connect Claude desktop says when Claude desktop is in the way.** When Claude desktop is using its own settings file, **Connect Claude desktop** now says what to do: quit Claude desktop fully (closing its window is not enough, it keeps running by the clock), press **Connect** again, then open Claude desktop.
@@ -77,7 +81,3 @@
 ## v1.621.0
 
 **A local model no longer starts its own cloud review.** With **Hand work to my team first** on, a model is told which kinds of work to hand to your team, reviews among them.
-
-## v1.620.0
-
-**Problems in chats and coding sessions can be sent too.** **Send to the Iron Jarvis team** cards on Improvements now also come from problems in your chats and coding sessions, not only from agent runs.

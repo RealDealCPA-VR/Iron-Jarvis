@@ -352,6 +352,43 @@ export function foldPlanRows<T extends { provider: string; model: string }>(
   return { models: out, alias };
 }
 
+/** v1.640.0: the chat menu lists a keyless API that a signed-in CLI serves
+ *  (`inherited_from`: "Anthropic" through Claude Code, "OpenAI" through
+ *  Codex) ONCE, under the CLI. Both groups ran the same login and listed the
+ *  same models, so "Anthropic" beside "Claude Code" read as two choices when
+ *  there was one. The API's rows go; `alias` maps a saved pick of one onto
+ *  the CLI's row for the same model so the menu still marks it. A keyless
+ *  API whose CLI lists nothing keeps its rows. Pure. */
+export function foldServedApis<T extends { provider: string; model: string; inherited_from?: string | null }>(
+  models: readonly T[],
+): { models: T[]; alias: Record<string, string> } {
+  const cliModels = new Map<string, Set<string>>();
+  for (const m of models) {
+    const set = cliModels.get(m.provider) ?? new Set<string>();
+    set.add(m.model);
+    cliModels.set(m.provider, set);
+  }
+  const out: T[] = [];
+  const alias: Record<string, string> = {};
+  for (const m of models) {
+    const via = m.inherited_from;
+    if (via && via !== m.provider && cliModels.has(via)) {
+      if (cliModels.get(via)?.has(m.model)) alias[`${m.provider}::${m.model}`] = `${via}::${m.model}`;
+      continue;
+    }
+    out.push(m);
+  }
+  return { models: out, alias };
+}
+
+/** v1.640.0: what the Claude Code panel says when this PC's Claude Code is
+ *  out of date and so lists older models ("Opus 4.8" with Opus 5.5 out). */
+export function cliOutdatedLine(newer: readonly string[]): string {
+  const names =
+    newer.length <= 1 ? (newer[0] ?? "") : `${newer.slice(0, -1).join(", ")} and ${newer[newer.length - 1]}`;
+  return `Claude Code on this PC is out of date, so it doesn't offer ${names} yet.`;
+}
+
 /** The alias docs/LOCAL-MODELS.md tells a model-server owner to keep in
  *  front of their servers ("fleet"; OpenCode writes it "<its server>/fleet").
  *  It means "whatever my own servers run", so a row says that. */

@@ -56,7 +56,8 @@ import type { CompanyMenu, MenuAccount, MenuMatch, MenuWay } from "@/lib/harness
 import { ModelRowChips, modelText, modelTitle } from "@/components/ModelRowBits";
 import { composerChipClass, iconOnlyTitle } from "@/lib/composerChips";
 import { friendlyModelName } from "@/lib/friendlyModelName";
-import { foldPlanRows, modelGroupName, providerDisplay } from "@/lib/onboarding";
+import { cliOutdatedLine, foldPlanRows, foldServedApis, modelGroupName, providerDisplay } from "@/lib/onboarding";
+import { launchInstall } from "@/lib/cliInstall";
 // v1.445.0 (ease-of-use review item 2): the menu's way out of the demo.
 import { CONNECT_A_MODEL_ROW, CONNECTIONS_HREF, NOT_CONNECTED_YET } from "@/lib/demoExit";
 import { matchModels, readRecentModels, rememberRecentModel } from "@/lib/recentModels";
@@ -620,18 +621,25 @@ export function ModelMenu({
   // model it runs ("Your Claude plan" was Opus 5.5 under a second name); a
   // saved pick of it is marked on that model (`plan.alias`).
   const plan = useMemo(() => foldPlanRows(models), [models]);
-  const matches = useMemo(() => matchModels(plan.models, filter, MODEL_FILTER_MAX), [plan, filter]);
-  const providers = useMemo(() => modelProvidersOf(models), [models]);
+  // v1.640.0: a keyless "Anthropic" served by Claude Code is listed once,
+  // under Claude Code (the harness folds it the same way, companyMenu).
+  const served = useMemo(() => foldServedApis(plan.models), [plan]);
+  const matches = useMemo(() => matchModels(served.models, filter, MODEL_FILTER_MAX), [served, filter]);
+  const providers = useMemo(() => modelProvidersOf(foldServedApis(models).models), [models]);
+  /** v1.640.0: Claude Code's update press: idle, opened, or its error. */
+  const [cliUpdate, setCliUpdate] = useState<"" | "busy" | "opened" | string>("");
   // v1.376.0 (IJ harness): the rows listed (a keyless API folded into the
   // CLI that serves it), the pick as that list spells it, and the filter and
   // Recent rows, each on the account it runs on. The chat: its own catalog
   // and pick, untouched.
-  const listed = companies ? companies.models : plan.models;
-  const chosen = companies ? companies.choice : (plan.alias[choice] ?? choice);
+  const listed = companies ? companies.models : served.models;
+  const planChoice = plan.alias[choice] ?? choice;
+  const chosen = companies ? companies.choice : (served.alias[planChoice] ?? planChoice);
   /** The chat's Recent picks as the folded list spells them, each once. */
   const chatRecent = useMemo(
-    () => [...new Set(recent.map((v) => plan.alias[v] ?? v))],
-    [recent, plan],
+    () =>
+      [...new Set(recent.map((v) => plan.alias[v] ?? v).map((v) => served.alias[v] ?? v))],
+    [recent, plan, served],
   );
   const companyMatches = useMemo(
     () => (companies ? companies.match(filter, MODEL_FILTER_MAX) : []),
@@ -879,8 +887,50 @@ export function ModelMenu({
       refitKey={place}
     >
       {modelRows(provider, account, anyAccount)}
+      {provider === "claude-cli" && !companies && cliUpdateNote()}
     </FitPanel>
   );
+
+  /** v1.640.0: an out-of-date Claude Code keeps its old model list (Opus 4.8
+   *  while Opus 5.5 is out). Say so under its models and offer the update:
+   *  the press runs Claude Code's own installer in a Build terminal the user
+   *  watches (lib/cliInstall); the new models show once the list is read
+   *  again (every 10 minutes). */
+  const cliUpdateNote = () => {
+    const newer = listed.find((m) => m.provider === "claude-cli" && m.cli_newer?.length)?.cli_newer;
+    if (!newer?.length) return null;
+    const start = async () => {
+      setCliUpdate("busy");
+      try {
+        await launchInstall("claude");
+        setCliUpdate("opened");
+      } catch (e) {
+        setCliUpdate(e instanceof Error ? e.message : String(e));
+      }
+    };
+    return (
+      <div data-testid="claude-code-outdated" className="mt-1 border-t border-white/[0.06] px-2.5 pb-1 pt-2 text-[11px] leading-snug text-zinc-400">
+        <p>{cliOutdatedLine(newer)}</p>
+        {cliUpdate === "opened" ? (
+          <p className="mt-1 text-zinc-300">
+            A Build terminal opened and is updating Claude Code. The new models show here within 10 minutes of it finishing.
+          </p>
+        ) : (
+          <button
+            type="button"
+            onClick={start}
+            disabled={cliUpdate === "busy"}
+            className="mt-1.5 rounded-md bg-white/[0.08] px-2 py-1 text-[11px] text-zinc-200 hover:bg-white/[0.12] disabled:opacity-60"
+          >
+            Update Claude Code
+          </button>
+        )}
+        {cliUpdate && cliUpdate !== "busy" && cliUpdate !== "opened" && (
+          <p className="mt-1 text-tone-danger">{cliUpdate}</p>
+        )}
+      </div>
+    );
+  };
 
   /** One provider's row and its panel (the chat's tree; in the harness every
    *  provider that is not a company's). */

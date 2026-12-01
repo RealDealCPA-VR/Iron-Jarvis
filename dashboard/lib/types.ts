@@ -708,6 +708,9 @@ export interface ModelOption {
   native?: string;
   /** The account pinned this model in its picker. */
   pinned?: boolean;
+  /** v1.640.0: newer models ("Opus 5.5") this PC's Claude Code does not offer
+   *  yet because it is out of date. On claude-cli rows; absent = up to date. */
+  cli_newer?: string[];
 }
 
 /* ---- Turn usage (v1.300.0) ----------------------------------------------- */

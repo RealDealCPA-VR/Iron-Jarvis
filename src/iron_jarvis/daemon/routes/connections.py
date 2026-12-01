@@ -597,6 +597,11 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
 
 
 def _claude_rows(provider: str, cat: dict) -> list[dict[str, Any]]:
+    from ...providers.claude_models import newer_than_offered
+
+    # v1.640.0: newer models this PC's Claude Code does not offer yet (it is
+    # out of date). Each row carries it so the menu can offer the update.
+    newer = newer_than_offered(cat)
     rows: list[dict[str, Any]] = []
     for r in cat.get("models") or []:
         if not isinstance(r, dict) or not r.get("id"):
@@ -613,6 +618,7 @@ def _claude_rows(provider: str, cat: dict) -> list[dict[str, Any]]:
                 "usage_credits": bool(r.get("usage_credits")),
                 "pinned": bool(r.get("pinned")),
                 "cli_default": bool(r.get("default")),
+                **({"cli_newer": list(newer)} if newer else {}),
             }
         )
     return rows
