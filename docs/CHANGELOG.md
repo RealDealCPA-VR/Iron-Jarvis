@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.634.0
+
+**Your own model can do this skill.** If you have a model running on this PC or on your own network (Ollama, LM Studio or a similar model server), the night review now does one more thing for a new skill that did the job all three times: it **tries the skill three times on your own model too**, on the same throwaway copy of your files.
+
 ## v1.633.0
 
 **Change one part of a document, beside the chat.** A Word document or a markdown file that a chat made or was given now opens beside the chat on the **canvas**: the document as a page you can select in.
@@ -77,7 +81,3 @@
 ## v1.613.1
 
 **Your own model server's reuse is recorded.** Some model servers keep what they have already read, and say how much of a request they took from that saved copy.
-
-## v1.613.0
-
-**Only suggestions you can act on.** When a tool kept failing, Iron Jarvis used to suggest "Find out why it keeps failing", a task that changes Iron Jarvis's own code.
