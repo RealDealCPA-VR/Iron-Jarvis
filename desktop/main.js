@@ -3411,6 +3411,15 @@ function toggleSpotlight() {
   const front = rememberQuickFront();
   const win = createSpotlightWindow();
   if (win.isVisible()) {
+    // 36-b: a box kept on screen after a click away (it holds words or a
+    // chip) is brought back with what it holds, never emptied; this press
+    // is the one "My screen" uses. Only a box that has the focus is closed.
+    if (!win.isFocused()) {
+      quickFront = front;
+      win.show();
+      win.focus();
+      return;
+    }
     win.hide();
     return;
   }
@@ -3921,6 +3930,14 @@ const QUICK_ATTACH_MAX_BYTES = 20 * 1024 * 1024; // the chat's MAX_FILE_BYTES
 // How long the box is out of sight before the picture (a frame or two for
 // the compositor to draw what was under it).
 const QUICK_CAPTURE_SETTLE_MS = 120;
+// The screen picture's size. Windows hands back a picture of EVERY window
+// at the size asked for, all held at once in this process, so: the long
+// side at most QUICK_SHOT_MAX_SIDE (more than a model reads), and all of them
+// together within QUICK_SHOT_BUDGET_BYTES, but never below
+// QUICK_SHOT_MIN_SIDE on the long side (still readable).
+const QUICK_SHOT_MAX_SIDE = 2560;
+const QUICK_SHOT_MIN_SIDE = 1280;
+const QUICK_SHOT_BUDGET_BYTES = 192 * 1024 * 1024;
 let quickStaged = [];
 // Bumped whenever the box starts over (a fresh box, an Enter): a press still
 // on its way when that happened is not the new question's.
@@ -4143,11 +4160,24 @@ function quickCaptureDisplay(front) {
   }
 }
 
-// The picture's size: the display's, in its real pixels.
-function quickThumbSize(display) {
+// The picture's size (pure): the display's, in its real pixels, with the
+// long side at most QUICK_SHOT_MAX_SIDE, and smaller still when `count`
+// pictures of that size (one per window listed) would pass
+// QUICK_SHOT_BUDGET_BYTES, down to QUICK_SHOT_MIN_SIDE on the long side.
+function quickThumbSize(display, count) {
   const size = display && display.size ? display.size : { width: 1920, height: 1080 };
   const scale = display && Number.isFinite(display.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1;
-  return { width: Math.round(size.width * scale), height: Math.round(size.height * scale) };
+  const w = size.width * scale;
+  const h = size.height * scale;
+  const long = Math.max(w, h, 1);
+  let k = long > QUICK_SHOT_MAX_SIDE ? QUICK_SHOT_MAX_SIDE / long : 1;
+  const n = Number.isFinite(count) && count > 1 ? Math.floor(count) : 1;
+  const bytes = w * k * h * k * 4 * n;
+  if (bytes > QUICK_SHOT_BUDGET_BYTES) {
+    const fit = k * Math.sqrt(QUICK_SHOT_BUDGET_BYTES / bytes);
+    k = Math.max(fit, Math.min(k, QUICK_SHOT_MIN_SIDE / long));
+  }
+  return { width: Math.round(w * k), height: Math.round(h * k) };
 }
 
 // The window part of a capture id ("window:<handle>:0" → "<handle>").
@@ -4224,7 +4254,11 @@ async function captureScreen() {
     const thumbnailSize = quickThumbSize(display);
     let png = null;
     try {
-      const wins = await desktopCapturer.getSources({ types: ["window"], thumbnailSize, fetchWindowIcons: false });
+      // The list alone first (a 0x0 size takes no pictures), so the pictures
+      // of every window together stay within QUICK_SHOT_BUDGET_BYTES.
+      const listed = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false });
+      const windowSize = quickThumbSize(display, Array.isArray(listed) ? listed.length : 1);
+      const wins = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: windowSize, fetchWindowIcons: false });
       const pick = pickFrontWindowSource(wins, front.sourceId || "", quickOwnSourceIds());
       if (pick && !imageLooksBlank(pick.thumbnail)) png = pick.thumbnail.toPNG();
     } catch {

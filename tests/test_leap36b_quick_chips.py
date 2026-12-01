@@ -38,6 +38,9 @@ _DECLS = (
     "pendingQuickAsk",
     "QUICK_ATTACH_MAX",
     "QUICK_CAPTURE_SETTLE_MS",
+    "QUICK_SHOT_MAX_SIDE",
+    "QUICK_SHOT_MIN_SIDE",
+    "QUICK_SHOT_BUDGET_BYTES",
     "quickStaged",
     "quickStageGen",
     "quickStageSeq",
@@ -125,16 +128,19 @@ const BrowserWindow = {
   getFocusedWindow() { return FOCUSED; },
   getAllWindows() { return [spotlightWin, ...OTHER_WINDOWS]; },
 };
-const boxContents = { id: 7 };
+const sent = [];
+const boxContents = { id: 7, send(ch) { sent.push(ch); } };
 const spotlightWin = {
   visible: true,
+  focused: true,
   shows: 0,
   webContents: boxContents,
   isDestroyed() { return false; },
   isVisible() { return this.visible; },
-  hide() { this.visible = false; },
+  isFocused() { return this.visible && this.focused; },
+  hide() { this.visible = false; this.focused = false; },
   show() { this.visible = true; this.shows += 1; },
-  focus() {},
+  focus() { this.focused = true; },
   getMediaSourceId() { return "window:777:0"; },
 };
 let quickAnswerWin = null;
@@ -290,7 +296,12 @@ __LIFTED__
   ];
   await quickAttach(fromBox, { kind: "screen" });
   out.mainPicture = Buffer.from(uploads[uploads.length - 1].content_b64, "base64").toString();
-  out.sources = reads.sources;
+  out.sources = reads.sources.slice();
+  // Forty windows open: their pictures are taken smaller, sized by the count.
+  quickFront = { sourceId: "", cursor: { x: 2500, y: 300 } };
+  WINDOW_SOURCES = Array.from({ length: 40 }, (_, i) => ({ id: "window:" + (9000 + i) + ":0", thumbnail: fakeImage("w" + i, false) }));
+  await quickAttach(fromBox, { kind: "screen" });
+  out.manySize = reads.sources[reads.sources.length - 1].size;
   out.chips = quickChips();
   console.log(JSON.stringify(out));
 })();
@@ -309,8 +320,10 @@ def test_my_screen_takes_the_window_in_front_with_the_box_out_of_the_picture(tmp
     assert out["firstPicture"] == "PNG:pdf"
     assert all(s["boxVisible"] is False for s in out["sources"])
     assert out["boxShownAgain"] is True and out["holdingAfter"] == 0
-    # At the size of the display the pointer was on (1280x720 at 150 %).
-    assert out["sources"][0]["size"] == {"width": 1920, "height": 1080}
+    # The windows are listed first with no pictures (0x0), then taken at the
+    # size of the display the pointer was on (1280x720 at 150 %).
+    assert out["sources"][0] == {"types": ["window"], "size": {"width": 0, "height": 0}, "boxVisible": False}
+    assert out["sources"][1]["size"] == {"width": 1920, "height": 1080}
     # One per question: the second press replaced the first.
     assert [c["label"] for c in out["again"]["chips"]] == ["Screen picture"]
     assert out["again"]["chips"][0]["id"] != out["shot"]["chips"][0]["id"]
@@ -318,7 +331,45 @@ def test_my_screen_takes_the_window_in_front_with_the_box_out_of_the_picture(tmp
     assert out["blackPicture"] == "PNG:screen2"
     # Our own main window in front is the one taken.
     assert out["mainPicture"] == "PNG:main"
+    # Forty windows: smaller pictures, all forty within the budget.
+    many = out["manySize"]
+    assert 1280 < many["width"] < 1920 and 40 * many["width"] * many["height"] * 4 <= 192 * 1024 * 1024 * 1.001
     assert [c["label"] for c in out["chips"]] == ["Screen picture"]
+
+
+_SIZES = _STUBS + r"""
+__LIFTED__
+const uhd = { id: 3, size: { width: 3840, height: 2160 }, scaleFactor: 1 };
+const out = {
+  fullHd: quickThumbSize({ id: 1, size: { width: 1920, height: 1080 }, scaleFactor: 1 }, 4),
+  uhdOne: quickThumbSize(uhd, 1),
+  uhdTwenty: quickThumbSize(uhd, 20),
+  uhdMany: quickThumbSize(uhd, 400),
+  scaled: quickThumbSize({ id: 4, size: { width: 2560, height: 1440 }, scaleFactor: 1.5 }),
+  none: quickThumbSize(null),
+  budget: QUICK_SHOT_BUDGET_BYTES,
+};
+console.log(JSON.stringify(out));
+"""
+
+
+@requires_node
+def test_my_screen_bounds_the_pictures_windows_hands_back_at_once(tmp_path):
+    out = _run(_SIZES.replace("__LIFTED__", _lifted()), tmp_path, "sizes")
+    # A full HD display with a few windows: its own size, untouched.
+    assert out["fullHd"] == {"width": 1920, "height": 1080}
+    assert out["none"] == {"width": 1920, "height": 1080}
+    # A 4K display: the long side at most 2560 (more than a model reads).
+    assert out["uhdOne"] == {"width": 2560, "height": 1440}
+    assert out["scaled"] == {"width": 2560, "height": 1440}
+    # Twenty windows on 4K: all twenty pictures together within the budget
+    # (about 192 MB, not the 663 MB of twenty full 4K pictures).
+    w, h = out["uhdTwenty"]["width"], out["uhdTwenty"]["height"]
+    assert w < 2560 and abs(w / h - 16 / 9) < 0.01
+    assert 20 * w * h * 4 <= out["budget"] * 1.001
+    assert 20 * w * h * 4 >= out["budget"] * 0.95
+    # Hundreds of windows: never smaller than 1280 on the long side.
+    assert out["uhdMany"] == {"width": 1280, "height": 720}
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +496,59 @@ def test_a_reset_box_drops_a_late_press_and_an_early_enter_waits(tmp_path):
     assert out["keepsEmpty"] is False
     assert out["keepsDraft"] is True and out["keepsChip"] is True
     assert out["keepsAfterReset"] is False
+
+
+# ---------------------------------------------------------------------------
+# The hotkey brings back a kept box with what it holds; it closes only a
+# box that has the focus
+# ---------------------------------------------------------------------------
+
+_TOGGLE = _STUBS + r"""
+__LIFTED__
+function focusQuickAnswer() { return false; }
+function createSpotlightWindow() { return spotlightWin; }
+__TOGGLE__
+(async () => {
+  const out = {};
+  // The user typed words, added what they copied, then clicked into the
+  // PDF: the box stays on screen (it holds something) without the focus.
+  CLIP_TEXT = "a paragraph";
+  await quickAttach(fromBox, { kind: "copied" });
+  spotlightHasDraft = true;
+  spotlightWin.focused = false;
+  out.keptOnBlur = spotlightKeepsOnBlur();
+  // The key brings it back: on screen, focused, nothing thrown away, the
+  // page not told to start over.
+  toggleSpotlight();
+  out.back = {
+    visible: spotlightWin.isVisible(),
+    focused: spotlightWin.isFocused(),
+    staged: quickStaged.length,
+    draft: spotlightHasDraft,
+    sent: sent.slice(),
+  };
+  out.front = quickFront;
+  // The key again, now that the box has the focus: it closes.
+  toggleSpotlight();
+  out.closed = { visible: spotlightWin.isVisible(), staged: quickStaged.length };
+  // And again: a fresh box, empty, the page told to start over.
+  toggleSpotlight();
+  out.fresh = { visible: spotlightWin.isVisible(), staged: quickStaged.length, draft: spotlightHasDraft, sent: sent.slice() };
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@requires_node
+def test_the_hotkey_brings_back_a_kept_box_and_closes_only_a_focused_one(tmp_path):
+    script = _TOGGLE.replace("__LIFTED__", _lifted()).replace("__TOGGLE__", _lift("function toggleSpotlight("))
+    out = _run(script, tmp_path, "toggle")
+    assert out["keptOnBlur"] is True
+    assert out["back"] == {"visible": True, "focused": True, "staged": 1, "draft": True, "sent": []}
+    # The key press over the other program is the one "My screen" uses.
+    assert out["front"] == {"sourceId": "", "cursor": {"x": 2500, "y": 300}}
+    assert out["closed"] == {"visible": False, "staged": 1}
+    assert out["fresh"] == {"visible": True, "staged": 0, "draft": False, "sent": ["spotlight:show"]}
 
 
 # ---------------------------------------------------------------------------

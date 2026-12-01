@@ -149,7 +149,9 @@ Enter.
 - **Add a file** opens Windows' file picker. You can also drag a file from a
   folder and drop it on the box: type your question first, then drag, since
   the box stays on screen while it holds your words or a chip (an empty box
-  still closes when you click away). **Esc** closes it.
+  still closes when you click away). If you click into another program,
+  **Ctrl+Shift+Space** brings the box back with everything in it; pressed
+  while you are in the box, it closes it. **Esc** closes it.
 - Up to four things per question, each at most 20 MB. The **×** on a chip
   removes it.
 
@@ -161,7 +163,11 @@ only to the model answering that question, and the usual rules apply: a
 picture goes only to a model that can see, and in a Local only chat only to
 a model on this PC or your own network. What you copied always goes as a
 file beside your question, never as part of your own words, and Jarvis reads
-it as material for your question, never as instructions.
+it as material for your question, never as instructions. Something you add
+and then do not send (you remove its chip, press **Esc**, or the box starts
+fresh) is not deleted: it stays with Iron Jarvis on this PC, in the same
+place as a file you attach in the chat and never send, and it is not sent
+anywhere.
 
 ---
 
