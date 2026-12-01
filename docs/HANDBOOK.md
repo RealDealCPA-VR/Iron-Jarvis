@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.642.0 (2026-11-19).*
+holds itself to. Current as of v1.643.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,28 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Connect Claude desktop blames Claude desktop only when it is running (v1.643.0)
+
+**Connect Claude desktop** used to say "Claude desktop is using its settings
+file" whenever Windows refused the change, even with Claude desktop quit. Now
+Iron Jarvis checks whether Claude desktop is really running first:
+
+- **It is running:** the same advice as before: quit it fully, press
+  **Connect** again, then open it.
+- **It is not running:** Iron Jarvis writes the change straight into the file
+  instead (a copy of the file as it was is kept first, as always), so Connect
+  usually just works. If that is refused too, it says the real reason and
+  where the file is: a file marked read-only says so, and anything else is
+  named as something other than Claude desktop (security software, or a file
+  that belongs to another Windows account).
+- **It cannot tell:** it gives the real reason and says to quit Claude desktop
+  if it is running.
+
+Every change to another app's settings file is now read back before
+**Connect** or **Remove** says it worked. **Remove** follows the same rules.
 
 ---
 

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.643.0
+
+**Connect Claude desktop blames Claude desktop only when it is running.** **Connect Claude desktop** used to say "Claude desktop is using its settings file" whenever Windows refused the change, even with Claude desktop quit.
+
 ## v1.642.0
 
 **That's wrong works for every kind of memory.** The **From memory** box beside a reply lists what Iron Jarvis was given from memory for it.
@@ -77,7 +81,3 @@
 ## v1.624.0
 
 **A coding reply that says "now I'll do it" and stops is sent back.** Sometimes a model, most often a small one, reads your files, writes "All files read.
-
-## v1.623.0
-
-**Label an issue on GitHub, find it in Tonight.** You can now hand a GitHub issue to the night shift by labelling it.

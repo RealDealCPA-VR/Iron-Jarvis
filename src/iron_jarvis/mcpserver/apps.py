@@ -39,6 +39,10 @@ and safely:
 * A copy of the file as it was is kept in ``<home>/backups/other-apps/``
   before every change (the newest 3 per file, OT10).
 * A busy file is tried 3 times over about 3 s (C-OT-1).
+* v1.643.0: a refused change says Claude desktop is using the file ONLY when
+  Claude desktop is running. When it is not, a swap Windows refuses ("Access
+  is denied") is written into the file in place instead, and every write is
+  read back before the press says it worked.
 * A connector of the same name that Iron Jarvis did not write is never
   overwritten or removed (the press is refused and says so).
 
@@ -143,6 +147,21 @@ CLAUDE_IN_USE_WHY = "Claude desktop is using it"
 CLAUDE_IN_USE = (
     "Claude desktop is using its settings file, so nothing was changed. Quit Claude desktop fully "
     "(closing its window is not enough), press Connect again, then open Claude desktop.")
+#: v1.643.0: the refusal is blamed on Claude desktop only when it is running.
+#: Seen on an office PC: Claude desktop quit, and the swap still refused.
+READ_ONLY_WHY = "the file is marked read-only"
+CLAUDE_READ_ONLY = (
+    "Claude desktop's settings file is marked read-only, so nothing was changed. Claude desktop is not "
+    "running. Untick Read-only in the file's Properties, then press Connect again. The file is {path}")
+CLAUDE_BLOCKED = (
+    "Claude desktop's settings file could not be changed, so nothing was changed: {why}. Claude desktop "
+    "is not running, so something else is stopping the change, such as security software or a file that "
+    "belongs to another Windows account. The file is {path}")
+CLAUDE_MAYBE_IN_USE = (
+    "Claude desktop's settings file could not be changed, so nothing was changed: {why}. If Claude "
+    "desktop is running, quit it fully (closing its window is not enough), then press Connect again.")
+#: The write went through but the file read back different.
+NOT_KEPT_WHY = "the file did not keep the change"
 UNKNOWN_APP = "Iron Jarvis connects to Claude desktop, Claude Code or Codex."
 CLI_FAILED = "Claude Code did not take the change, so nothing was changed: {why}"
 NO_CLI_IN_TESTS = "A test never runs the real claude program."
@@ -152,6 +171,10 @@ NO_CLI_IN_TESTS = "A test never runs the real claude program."
 CUT_OFF_ENTRY_LEFT = (
     "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). "
     "Quit {label} fully, then press Remove.")
+#: v1.643.0: the same, when Claude desktop is known not to be running.
+CUT_OFF_ENTRY_BLOCKED = (
+    "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). {label} is not "
+    "running, so something else is stopping the change. Press Remove once that is fixed. The file is {path}")
 CUT_OFF_CLI_LEFT = (
     "Claude Code can no longer reach Iron Jarvis, but Claude Code did not take it off its list ({why}). "
     "Press Remove to try again.")
@@ -183,11 +206,15 @@ class AppConnectError(Exception):
     """A connect or disconnect that failed, in a plain sentence. ``why`` keeps
     the plain reason it was raised with (OT4), so a caller can re-word it."""
 
-    def __init__(self, message: str, *, why: str = "", whole: bool = False) -> None:
+    def __init__(self, message: str, *, why: str = "", whole: bool = False,
+                 not_running: bool = False) -> None:
         super().__init__(message)
         self.why = why or message
         #: The sentence already says everything (OT6): never wrapped again.
         self.whole = whole
+        #: v1.643.0: the app was checked and is not running, so a re-worded
+        #: sentence must not tell the owner to quit it.
+        self.not_running = not_running
 
 
 def _os_why(exc: OSError) -> str:
@@ -203,12 +230,68 @@ def _in_use(exc: OSError) -> bool:
     return getattr(exc, "winerror", None) in (5, 32, 33)
 
 
-def _claude_write_failed(label: str, exc: OSError, *, connecting: bool) -> AppConnectError:
-    """Claude desktop's settings file could not be changed, in plain words."""
-    if _in_use(exc):
+#: Where Claude desktop's own program lives on Windows (lower case): the
+#: Squirrel install and any Microsoft Store (MSIX) package. Claude Code's
+#: program is also ``claude.exe``, so the name alone proves nothing: one in a
+#: Claude Code folder is skipped, one anywhere else makes it "cannot tell".
+_CLAUDE_DESKTOP_DIRS = ("\\anthropicclaude\\", "\\windowsapps\\")
+_CLAUDE_CODE_DIRS = ("\\.local\\bin\\", "\\claude-code\\", "\\npm\\", "\\node_modules\\", "\\.claude\\")
+
+
+def _claude_running() -> "bool | None":
+    """Is Claude desktop running on this PC? ``None`` when it cannot be told
+    (not Windows, the process list cannot be read, a ``claude.exe`` whose
+    folder cannot be read, or a test run). Tests replace this function."""
+    if TEST_ROOT or sys.platform != "win32":
+        return None
+    try:
+        import psutil  # noqa: PLC0415
+
+        unsure = False
+        for proc in psutil.process_iter(["name", "exe"]):
+            name = (proc.info.get("name") or "").lower()
+            if name != "claude.exe":
+                continue
+            exe = (proc.info.get("exe") or "").lower()
+            if not exe:
+                unsure = True
+            elif any(d in exe for d in _CLAUDE_DESKTOP_DIRS):
+                return True
+            elif not any(d in exe for d in _CLAUDE_CODE_DIRS):
+                unsure = True
+        return None if unsure else False
+    except Exception:  # noqa: BLE001 - any failure is "cannot tell"
+        logger.debug("could not read the process list", exc_info=True)
+        return None
+
+
+def _read_only(path: Path) -> bool:
+    try:
+        return path.is_file() and not os.access(path, os.W_OK)
+    except OSError:
+        return False
+
+
+def _claude_write_failed(label: str, exc: OSError, *, connecting: bool,
+                         running: "bool | None") -> AppConnectError:
+    """Claude desktop's settings file could not be changed, in plain words.
+    Claude desktop is named as the cause only when it is running."""
+    path = claude_config_path()
+    logger.info("Claude desktop's settings file was not changed (winerror %s, running %s)",
+                getattr(exc, "winerror", None), running)
+    if running is True and _in_use(exc):
         message = CLAUDE_IN_USE if connecting else NOT_WRITTEN.format(label=label, why=CLAUDE_IN_USE_WHY)
         return AppConnectError(message, why=CLAUDE_IN_USE_WHY)
+    if running is False:
+        why = READ_ONLY_WHY if _read_only(path) else _os_why(exc)
+        if not connecting:
+            return AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why, not_running=True)
+        if why == READ_ONLY_WHY:
+            return AppConnectError(CLAUDE_READ_ONLY.format(path=path), why=why, not_running=True)
+        return AppConnectError(CLAUDE_BLOCKED.format(why=why, path=path), why=why, not_running=True)
     why = _os_why(exc)
+    if connecting and _in_use(exc):
+        return AppConnectError(CLAUDE_MAYBE_IN_USE.format(why=why), why=why)
     return AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why)
 
 
@@ -698,6 +781,10 @@ class AppConnections:
                         raise AppConnectError(CUT_OFF_CODEX_CANNOT_UNDO, why=exc.why) from exc
                     if app == APP_CLAUDE_CODE:
                         raise AppConnectError(CUT_OFF_CLI_LEFT.format(why=exc.why), why=exc.why) from exc
+                    if exc.not_running:
+                        raise AppConnectError(
+                            CUT_OFF_ENTRY_BLOCKED.format(label=LABELS[app], why=exc.why, path=config_path(app)),
+                            why=exc.why, not_running=True) from exc
                     raise AppConnectError(
                         CUT_OFF_ENTRY_LEFT.format(label=LABELS[app], why=exc.why), why=exc.why) from exc
         logger.info("disconnected %s from Iron Jarvis", LABELS[app])
@@ -789,18 +876,64 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
-def _write_other(path: Path, text: str) -> None:
+def _write_in_place(path: Path, text: str) -> None:
+    """Write ``text`` into the EXISTING file (no swap). Used only when Windows
+    refused the swap and the app is not running: replacing a file needs the
+    right to delete it, which a file owned by another account or guarded by
+    security software may refuse while writing it is still allowed. On a
+    failure part way, the file is put back as it was."""
+    before = path.read_bytes()
+    try:
+        with open(path, "r+b") as fh:
+            fh.write(text.encode("utf-8"))
+            fh.truncate()
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        try:
+            with open(path, "r+b") as fh:
+                fh.write(before)
+                fh.truncate()
+        except OSError:
+            logger.warning("could not put %s back after a failed write; a copy is in the backups folder",
+                           path.name)
+        raise
+
+
+def _check_kept(path: Path, text: str) -> None:
+    """Read the file back: the press says it worked only if it did."""
+    try:
+        kept = path.read_bytes()
+    except OSError as exc:
+        raise OSError(exc.errno, NOT_KEPT_WHY) from exc
+    if kept != text.encode("utf-8"):
+        raise OSError(0, NOT_KEPT_WHY)
+
+
+def _write_other(path: Path, text: str, *, in_place: bool = False) -> None:
     """C-OT-1: write ANOTHER app's settings file, tried :data:`WRITE_TRIES`
     times over about 3 s when it is busy (the app writing its own settings at
-    that moment). Iron Jarvis's own files go through :func:`_atomic_write`."""
+    that moment). Iron Jarvis's own files go through :func:`_atomic_write`.
+
+    v1.643.0: with ``in_place`` (the app is not running, or it is Codex), a
+    swap Windows refuses with "Access is denied" is written into the file in
+    place instead. Either way the file is read back before returning."""
     for attempt in range(WRITE_TRIES):
         try:
             _atomic_write(path, text)
-            return
-        except OSError:
+            break
+        except OSError as exc:
             if attempt + 1 >= WRITE_TRIES:
+                if in_place and getattr(exc, "winerror", None) == 5 and path.is_file() and not _read_only(path):
+                    logger.info("the swap of %s was refused; writing it in place", path.name)
+                    try:
+                        _write_in_place(path, text)
+                    except OSError:
+                        raise exc from None  # the swap's reason is the one to give
+                    break
                 raise
             _sleep(WRITE_PAUSE_S)
+    _check_kept(path, text)
 
 
 _COPY_STAMP = re.compile(r"\d{8}-\d{6}")
@@ -1055,6 +1188,32 @@ def _cli_change(argv_tail: list[str]) -> None:
     _cc_cache.clear()
 
 
+def _change_claude(label: str, path: Path, data: dict[str, Any], home: Path, *, connecting: bool) -> None:
+    """Write Claude desktop's settings. Whether Claude desktop is running is
+    asked only when the plain swap fails (most presses never ask)."""
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    try:
+        _keep_copy(path, home)
+        _write_other(path, text)
+        return
+    except OSError as exc:
+        first = exc  # the name ``exc`` is cleared when the block ends
+        running = _claude_running()
+        if running is not False or getattr(first, "winerror", None) != 5:
+            raise _claude_write_failed(label, first, connecting=connecting, running=running) from first
+    # Not running and Windows refused the swap: write into the file in place
+    # (the busy-file retries already ran), then read it back.
+    if _read_only(path) or not path.is_file():
+        raise _claude_write_failed(label, first, connecting=connecting, running=False) from first
+    logger.info("the swap of %s was refused and Claude desktop is not running; writing it in place", path.name)
+    try:
+        _write_in_place(path, text)
+        _check_kept(path, text)
+    except OSError as exc:
+        logger.info("writing %s in place failed too: %s", path.name, exc.strerror)
+        raise _claude_write_failed(label, first, connecting=connecting, running=False) from exc
+
+
 def _add_entry(app: str, entry: dict[str, Any], home: Path) -> None:
     label = LABELS[app]
     if app == APP_CLAUDE_CODE:
@@ -1083,11 +1242,7 @@ def _add_entry(app: str, entry: dict[str, Any], home: Path) -> None:
         servers[SERVER_NAME] = entry
         data["mcpServers"] = servers
         path = claude_config_path()
-        try:
-            _keep_copy(path, home)
-            _write_other(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-        except OSError as exc:
-            raise _claude_write_failed(label, exc, connecting=True) from exc
+        _change_claude(label, path, data, home, connecting=True)
         return
     import tomllib
 
@@ -1106,7 +1261,7 @@ def _add_entry(app: str, entry: dict[str, Any], home: Path) -> None:
     path = codex_config_path()
     try:
         _keep_copy(path, home)
-        _write_other(path, new)
+        _write_other(path, new, in_place=True)
     except OSError as exc:
         why = _os_why(exc)
         raise AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why) from exc
@@ -1134,11 +1289,7 @@ def _remove_entry(app: str, home: Path) -> None:
             # Connect may have made the list; an empty one goes with our entry.
             data.pop("mcpServers", None)
         path = claude_config_path()
-        try:
-            _keep_copy(path, home)
-            _write_other(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-        except OSError as exc:
-            raise _claude_write_failed(label, exc, connecting=False) from exc
+        _change_claude(label, path, data, home, connecting=False)
         return
     text = _codex_text()
     if not _BLOCK.search(text):
@@ -1147,7 +1298,7 @@ def _remove_entry(app: str, home: Path) -> None:
     path = codex_config_path()
     try:
         _keep_copy(path, home)
-        _write_other(path, new)
+        _write_other(path, new, in_place=True)
     except OSError as exc:
         why = _os_why(exc)
         raise AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why) from exc

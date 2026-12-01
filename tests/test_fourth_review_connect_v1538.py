@@ -213,6 +213,7 @@ def _windows_in_use(monkeypatch, path: Path) -> None:
 
 
 def test_a_connect_while_claude_desktop_holds_its_file_says_to_quit_it(scene, monkeypatch):
+    monkeypatch.setattr(apps, "_claude_running", lambda: True)  # v1.643.0: only when it runs
     path = _install("claude-desktop")
     before = {"mcpServers": {"other": {"command": "x"}}, "preferences": {"a": 1}}
     path.write_text(json.dumps(before), encoding="utf-8")
@@ -228,6 +229,7 @@ def test_a_connect_while_claude_desktop_holds_its_file_says_to_quit_it(scene, mo
 
 
 def test_a_disconnect_while_claude_desktop_holds_its_file_says_to_quit_it(scene, monkeypatch):
+    monkeypatch.setattr(apps, "_claude_running", lambda: True)  # v1.643.0: only when it runs
     path = _install("claude-desktop")
     path.write_text("{}", encoding="utf-8")
     assert _connect(scene, "claude-desktop").status_code == 200
