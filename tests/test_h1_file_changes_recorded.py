@@ -14,14 +14,16 @@ all ("the one in front").
 And the test that catches the next one: every registered tool that says, in
 any of the app's own words, that it writes a file (the rehearsal's reading of
 what a call would do, the arguments a tool declares it writes, the task's
-write rules, the honesty notes' list of file changers) is recorded as a
-file.write, is a command (recorded as ``command.executed``), or is named
-below with its one reason.
+write rules, the honesty notes' list of file changers) or in its own code (it
+reports files it made, or keeps a file's Undo; or its class is a writer's)
+is recorded as a file.write, is a command (recorded as
+``command.executed``), or is named below with its one reason.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from pathlib import Path
 
@@ -64,7 +66,23 @@ EXEMPT = {
                       "it changes no file a call names",
     "pixio_status": "saves a finished job's NEW file under a name it picks (its created_paths); it changes "
                     "no file a call names",
+    # H-1 review: found by the code signals below.
+    "stack_apply": "makes NEW PDFs in the chat's folder from the plan the user confirmed on its card (its "
+                   "created_paths, kept for Undo); it changes no file, the scan included",
+    "transcribe_recording": "saves the transcript and notes as NEW files in the chat's folder under names it "
+                            "picks (its created_paths, kept for Undo); it changes no file a call names",
+    "browser_screenshot": "saves the picture as a NEW file under a name it picks (its created_paths); it "
+                          "changes no file a call names",
+    "delegate_remote": "saves the files another computer sent back as NEW files in the chat's folder (its "
+                       "created_paths); it changes no file a call names",
+    "brain_save": "adds a note to the person's memory base, as ltm_append (its family) does, at a place the "
+                  "call does not name",
 }
+
+#: H-1 review: what in a tool's OWN code says it writes a file: it reports
+#: files it made (``created_paths``) or keeps a file's Undo (a file descriptor,
+#: a files delete), in the ``execute`` or ``capture_undo`` its class defines.
+_CODE_SIGNALS = ("created_paths=", "files_delete", "make_file_descriptor", "capture_file_inverse")
 
 
 @pytest.fixture(scope="module")
@@ -87,13 +105,37 @@ def _says_it_writes_a_file(name: str, tool: object) -> list[str]:
         why.append("the task's write rules list what it writes")
     if name in CT._FILE_CHANGING_TOOLS or name in CT._CHANGES_A_FILE_UNNAMED:
         why.append("the honesty notes count it as changing a file")
+    own = ""
+    for method in ("execute", "capture_undo"):
+        fn = vars(type(tool)).get(method)
+        try:
+            own += inspect.getsource(fn) if fn is not None else ""
+        except (OSError, TypeError):  # no source to read (a built tool)
+            pass
+    if any(signal in own for signal in _CODE_SIGNALS):
+        why.append("its own code reports a file it made or keeps a file's Undo")
     return why
+
+
+def _writers(registry) -> dict[str, list[str]]:
+    """Every registered tool the app says writes a file, and (H-1 review) a
+    tool of the same kind as one of them (its class is a writer's class)."""
+    writers = {n: why for n in sorted(registry.names()) if (why := _says_it_writes_a_file(n, registry.get(n)))}
+    kinds = {type(registry.get(n)): n for n in writers}
+    for n in sorted(registry.names()):
+        if n not in writers:
+            family = [kinds[c] for c in type(registry.get(n)).__mro__[1:] if c in kinds]
+            if family:
+                writers[n] = [f"it is a kind of {family[0]}"]
+    return writers
 
 
 def test_every_registered_tool_that_writes_a_file_is_recorded_as_one_or_named_with_its_reason(registry):
     """MUTATION (red): take ``word_live_edit`` or ``restore_document_version``
-    out of ``FILE_WRITE_TOOLS``."""
-    writers = {n: why for n in sorted(registry.names()) if (why := _says_it_writes_a_file(n, registry.get(n)))}
+    out of ``FILE_WRITE_TOOLS``; drop the code signals (``stack_apply`` and
+    ``transcribe_recording`` are then exemptions for tools the walk does not
+    see) or the family signal (``brain_save`` the same)."""
+    writers = _writers(registry)
     missing = {n: why for n, why in writers.items()
                if n not in L.FILE_WRITE_TOOLS and n not in L.COMMAND_TOOLS and n not in EXEMPT}
     assert missing == {}, f"tools that write a file and are not recorded as a file change: {missing}"
@@ -215,11 +257,37 @@ def test_a_failed_call_never_names_a_file_it_did_not_write():
     assert _wrote_of(boom, {}, ToolResult(ok=True)) == ""
 
 
-def test_matching_two_lists_is_a_file_change_only_when_it_saved_one():
-    row = ToolInvocation(session_id="s", agent_run_id="r", tool="excel_reconcile",
-                         args_json=json.dumps({"a": {"path": "a.xlsx"}, "b": {"path": "b.xlsx"}}))
-    assert L.to_event(row)["action"] == "tool.called"
-    saved = str(Path.cwd().resolve() / "result.xlsx")
-    row.wrote = saved
-    event = L.to_event(row)
-    assert event["action"] == "file.write" and event["path"] == saved
+def test_matching_two_lists_is_a_file_change_only_when_it_saved_one(desk):
+    """Through the real registry and the real ledger (H-1 review: a row built
+    by hand proved nothing). MUTATION (red): ``ExcelReconcileTool.wrote_path``
+    returns "" -> the saved workbook is recorded as a plain call."""
+    from tests.test_excel_reconcile_v1469 import BANK, GL, _books
+
+    p, ctx, ws = desk
+    _books(ws)
+    plain = _invoke(p, ctx, "excel_reconcile", {"a": dict(BANK), "b": dict(GL)})
+    assert plain.ok, plain.error
+    saved = _invoke(p, ctx, "excel_reconcile", {"a": dict(BANK), "b": dict(GL), "save_as": "out/October rec"})
+    assert saved.ok, saved.error
+    target = (ws / "out" / "October rec.xlsx").resolve()
+    assert target.is_file()
+    first, second = _events(p, "excel_reconcile")
+    assert first["action"] == "tool.called" and "path" not in first, first
+    assert second["action"] == "file.write" and second["path"] == str(target), second
+
+
+def test_a_download_renamed_is_recorded_as_a_change_to_the_file_by_its_absolute_path(desk, tmp_path):
+    """The call names the download by its id and the new name alone. MUTATION
+    (red): ``DownloadManageTool.wrote_path`` returns "" -> no path."""
+    from tests.test_browser_downloads_v14430 import _download
+
+    p, ctx, _ws = desk
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    entry, original = _download(p.registry.get("download_manage").ledger, downloads)
+    res = _invoke(p, ctx, "download_manage", {"download": entry["id"], "action": "rename", "to": "Oct 2026.pdf"})
+    assert res.ok, res.error
+    assert not original.exists()
+    (event,) = _events(p, "download_manage")
+    renamed = downloads / "Oct 2026.pdf"
+    assert event["action"] == "file.write" and event["path"] == str(renamed) and renamed.is_file(), event

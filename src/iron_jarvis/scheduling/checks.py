@@ -65,6 +65,64 @@ def _fire_model(platform: Any, payload: dict) -> "tuple[str, str]":
     return default, model or str(getattr(cfg, "default_model", "") or "")
 
 
+#: H-1 review: what a schedule set up INSIDE Local only work answers when its
+#: runs would leave this network (every one would be refused by name): a
+#: schedule that could never run is never made (19-b's rule), at the door,
+#: in words that fit the door. ``{model}`` is the model a run would use.
+LOCAL_ONLY_SCHEDULE = (
+    "This work is Local only, so a schedule it sets up may run only on a model on this PC or your own "
+    "network, and {model} is not one, so every run would be refused. {nothing}"
+)
+#: H-1 review: the way out, for a task schedule and for a workflow's.
+LOCAL_ONLY_SCHEDULE_FIX_TASK = (
+    " Name a model on this PC or your network for it, or set it up from a chat that is not Local only."
+)
+LOCAL_ONLY_SCHEDULE_FIX_WORKFLOW = (
+    " Its steps run on the default model: make a model on this PC or your network the default, or set it "
+    "up from a chat that is not Local only."
+)
+#: H-1 review: what a fire's model and words are read from. An edit that
+#: changes none of them (a pause, a new time) lands nothing new to judge.
+_FIRE_KEYS = ("task", "provider", "model", "agent_type")
+
+
+def local_only_problem(platform: Any, kind: str, payload: Any, *, nothing: str = "Nothing was made.") -> str:
+    """H-1 review: the refusal of a Local only ``payload`` (one a door just
+    stamped, ``scheduling/tools.stamp_local_only``) whose runs would leave
+    this network, "" when it is not Local only or its runs stay home. A task
+    schedule is judged by the model its fire would use (``_fire_model``); a
+    workflow schedule by the default model, its agent steps' (none when its
+    steps ask no model, ``fixed_steps.uses_no_model``); an event schedule
+    runs no model. BLOCKING (a saved workflow's steps are read); never
+    raises."""
+    if not isinstance(payload, dict) or payload.get("local_only") is not True:
+        return ""
+    try:
+        if kind == "task":
+            provider, model = _fire_model(platform, payload)
+            fix = LOCAL_ONLY_SCHEDULE_FIX_TASK
+        elif kind == "workflow":
+            from .fixed_steps import uses_no_model
+
+            inputs = payload.get("inputs")
+            if uses_no_model(_workflow_steps(platform, payload), [inputs] if isinstance(inputs, dict) else None):
+                return ""
+            provider, model = _fire_model(platform, {})
+            fix = LOCAL_ONLY_SCHEDULE_FIX_WORKFLOW
+        else:
+            return ""
+        from ..providers.egress import friendly_name
+        from .offers import _model_stays_home
+
+        if _model_stays_home(platform, provider, model):
+            return ""
+        name = friendly_name(provider, getattr(platform, "providers", None)) if provider else "the default model"
+        shown = f"{name} ({model})" if model else name
+    except Exception:  # noqa: BLE001 - unsure: it does not stay home
+        shown, fix = "the model it would use", ""
+    return LOCAL_ONLY_SCHEDULE.format(model=shown, nothing=nothing) + fix
+
+
 def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_user: bool = True) -> None:
     """The add-time rules, shared by POST and PATCH (v1.299.0) so an edit
     can never land a payload the add would have refused. Fail NOW, not at
@@ -166,10 +224,16 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
             stored = row.decoded_payload() if row is not None else {}
         except Exception:  # noqa: BLE001 - unreadable: this payload decides
             stored = {}
-        if payload.get("local_only") is True or (isinstance(stored, dict) and stored.get("local_only") is True):
+        was_home = isinstance(stored, dict) and stored.get("local_only") is True
+        if payload.get("local_only") is True or was_home:
             from .offers import LOCAL_ONLY_OFF_NETWORK, _model_stays_home
 
-            if not _model_stays_home(platform, *_fire_model(platform, payload)):
+            # H-1 review: an edit of a schedule that already runs Local only
+            # and changes neither its words nor its model (a pause, a new
+            # time, "report here") lands nothing new, so it is never refused
+            # here: a pause always works. Its fire still refuses by name.
+            same = was_home and all(payload.get(k) == stored.get(k) for k in _FIRE_KEYS)
+            if not same and not _model_stays_home(platform, *_fire_model(platform, payload)):
                 raise ScheduleRefused(status_code=409, detail=LOCAL_ONLY_OFF_NETWORK)
     # v1.299.0: the knobs, ONE rule set (scheduling/knobs.validate_knobs)
     # for POST, PATCH and the agent-made tool. A route is the user.

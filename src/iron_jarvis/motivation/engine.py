@@ -73,6 +73,14 @@ async def _off_loop(fn: Any, *args: Any) -> Any:
     return await off_loop_settled(fn, *args)
 
 
+def _local_only_now() -> bool:
+    """H-1 review: is this pulse Local only (``deliberate`` runs it inside
+    the scope when it reads a Local only goal)? Lazy import."""
+    from ..providers.egress import local_only_now
+
+    return local_only_now()
+
+
 class NoticeDoor:
     """What :meth:`IntentEngine.approve` answers for a suggestion whose Yes
     starts nothing (next leaps 03-a): the in-app address the page opens, a
@@ -588,8 +596,11 @@ class IntentEngine:
             agent_type=decision["agent_type"],
             task=decision["task"],
             risk=decision["risk"],
-            # H-1: a Local only goal's proposal quotes its words.
-            local_only=goal.local_only is True,
+            # H-1: a Local only goal's proposal quotes its words, and (H-1
+            # review) ANY proposal a Local only pulse writes may: that pulse
+            # read a Local only goal's words. So the work on it is Local only
+            # whether it runs now or on an Approve later (``_execute``).
+            local_only=goal.local_only is True or _local_only_now(),
         )
         return rec, True
 
@@ -779,8 +790,12 @@ class IntentEngine:
             **({"workspace_root": workspace_root} if workspace_root else {}),
             # H-1: work on a goal recorded inside Local only work is Local
             # only (refused by name when its model leaves this network), an
-            # Approve pressed later included. Passed only then.
-            **({"options": {"local_only": True}} if getattr(goal, "local_only", False) is True else {}),
+            # Approve pressed later included; and (H-1 review) so is work on
+            # any proposal a Local only pulse wrote, the same whether it runs
+            # in that pulse or on an Approve later. Passed only then.
+            **({"options": {"local_only": True}}
+               if getattr(goal, "local_only", False) is True or getattr(proposal, "local_only", False) is True
+               else {}),
         )
         # Book the action against the budget NOW (before the run finishes) so a
         # concurrent tick can't double-spend; mark the proposal executed durably.

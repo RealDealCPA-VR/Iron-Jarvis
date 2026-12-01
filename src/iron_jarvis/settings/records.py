@@ -2560,21 +2560,32 @@ class ScheduleUpdateTool(_RecordTool):
             if isinstance(payload, dict):
                 # The add-time rules every schedule door applies
                 # (``scheduling/checks``; next leaps 19-b review).
-                from ..scheduling.checks import ScheduleRefused, check_payload
+                from ..providers.egress import local_only_now
+                from ..scheduling.checks import ScheduleRefused, check_payload, local_only_problem
+                from ..scheduling.tools import stamp_local_only
 
-                try:
-                    await asyncio.to_thread(
-                        lambda: check_payload(self.platform, name, before["kind"], payload, from_user=False)
-                    )
-                except ScheduleRefused as exc:
-                    return ToolResult(ok=False, error=exc.detail)
                 # H-1: a new payload written INSIDE Local only work holds that
                 # work's words, so the schedule runs Local only from now on
                 # (the knob ``schedule_create`` stamps). A change of timing,
                 # a pause or "report here" writes no words and stamps nothing.
-                from ..scheduling.tools import stamp_local_only
-
+                # Stamped BEFORE the check (H-1 review): one whose runs would
+                # leave this network is refused here, in words.
+                stamped = local_only_now()
                 payload = stamp_local_only(payload)
+
+                def _check() -> str:
+                    problem = (local_only_problem(self.platform, before["kind"], payload,
+                                                  nothing="Nothing was changed.") if stamped else "")
+                    if not problem:
+                        check_payload(self.platform, name, before["kind"], payload, from_user=False)
+                    return problem
+
+                try:
+                    problem = await asyncio.to_thread(_check)
+                except ScheduleRefused as exc:
+                    return ToolResult(ok=False, error=exc.detail)
+                if problem:
+                    return ToolResult(ok=False, error=problem)
             # 38-a: the "until" rides only when asked (left out, the
             # scheduler keeps or ends it by its own rule).
             until_kw = {"resume_at": resume_at} if resume_at is not None else {}
@@ -2857,9 +2868,15 @@ class WorkflowScheduleTool(_RecordTool):
         if await asyncio.to_thread(snap_workflow, self.platform, wf) is None:
             return ToolResult(ok=False, error=f"There is no workflow called {wf!r}.")
         # H-1: made inside Local only work, the schedule's runs are Local only
-        # (the knob ``schedule_create`` stamps; the fire reads it).
+        # (the knob ``schedule_create`` stamps; the fire reads it). H-1
+        # review: one whose steps would leave this network is never made.
+        from ..scheduling.checks import local_only_problem
         from ..scheduling.tools import stamp_local_only
 
+        payload = stamp_local_only({"workflow": wf})
+        problem = await asyncio.to_thread(local_only_problem, self.platform, "workflow", payload)
+        if problem:
+            return ToolResult(ok=False, error=problem)
         try:
             await asyncio.to_thread(
                 self.platform.scheduler.add_task,
@@ -2868,7 +2885,7 @@ class WorkflowScheduleTool(_RecordTool):
                 run_at=args.get("run_at"),
                 interval_seconds=args.get("interval_seconds"),
                 kind="workflow",
-                payload=stamp_local_only({"workflow": wf}),
+                payload=payload,
             )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))

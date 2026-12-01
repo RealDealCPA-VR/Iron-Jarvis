@@ -91,28 +91,37 @@ class ScheduleCreateTool(Tool):
         # is what keeps it the user's).
         if isinstance(payload, dict) and payload.get("script") not in (None, {}):
             return ToolResult(ok=False, error=_knobs.SCRIPT_FROM_AGENT_REFUSAL)
-        from .checks import ScheduleRefused, check_payload
+        from ..providers.egress import local_only_now
+        from .checks import ScheduleRefused, check_payload, local_only_problem
 
-        try:
-            # The add-time rules the routes apply (``scheduling/checks``: the
-            # agent, the account, the destinations, the knobs with
-            # ``from_user=False``); the folder probe inside is blocking, so
-            # off the loop.
-            await asyncio.to_thread(
-                lambda: check_payload(self.platform, str(args.get("name") or ""), str(kind),
-                                      payload if isinstance(payload, dict) else {}, from_user=False)
-            )
-        except ScheduleRefused as exc:
-            return ToolResult(ok=False, error=exc.detail)
         # H-1 (north star 2): a schedule made INSIDE Local only work carries
         # Local only itself, on the knob a fire reads whatever becomes of its
         # chat (19-b's ``payload.local_only``; ``platform._dispatch_scheduled``
         # only ever turns it on, ``Scheduler.update_task`` never takes it off).
         # Its chat alone is not enough: a Local only rule's run reports to a
-        # chat that is not Local only (05-b). Stamped AFTER the add-time check,
-        # so a schedule a Local only chat could make before is made the same
-        # way; a fire whose model leaves this network is refused by name.
+        # chat that is not Local only (05-b). Stamped BEFORE the add-time
+        # check (H-1 review), so a Local only schedule whose runs would leave
+        # this network is refused here in words, never made to fail each fire.
+        # An event schedule's event carries it too (the bus's own mark).
+        stamped = local_only_now()
         payload = stamp_local_only(payload)
+        try:
+            # The add-time rules the routes apply (``scheduling/checks``: the
+            # agent, the account, the destinations, the knobs with
+            # ``from_user=False``); the folder probe inside is blocking, so
+            # off the loop.
+            def _check() -> str:
+                body = payload if isinstance(payload, dict) else {}
+                problem = local_only_problem(self.platform, str(kind), body) if stamped else ""
+                if not problem:
+                    check_payload(self.platform, str(args.get("name") or ""), str(kind), body, from_user=False)
+                return problem
+
+            problem = await asyncio.to_thread(_check)
+        except ScheduleRefused as exc:
+            return ToolResult(ok=False, error=exc.detail)
+        if problem:
+            return ToolResult(ok=False, error=problem)
         from ..agents.chat_delivery import report_chat_for, stamp_when_linked
 
         # Review: a NEW chat's first turn reads its chat through the turn.

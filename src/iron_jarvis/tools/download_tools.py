@@ -417,6 +417,12 @@ class DownloadManageTool(Tool):
         plan = self._plan(args, ctx)
         return str(plan.get("error") or "")
 
+    def wrote_path(self, args: dict[str, Any], result: ToolResult) -> str:
+        """H-1 review: the file the download now is (renamed, moved) or its
+        copy, by its absolute path, for the record of file changes: the call
+        names the download by its id and the place by a folder."""
+        return str((result.data or {}).get("abs_path") or "")
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         plan = await asyncio.to_thread(self._plan, args, ctx)
         if "error" in plan:

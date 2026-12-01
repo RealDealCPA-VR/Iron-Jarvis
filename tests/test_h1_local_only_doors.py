@@ -137,17 +137,20 @@ def _chat_lines(desk, tid: str = PLAIN) -> list[dict]:
 
 
 def test_a_schedule_a_local_only_run_makes_runs_local_only_and_a_cloud_model_is_refused_by_name(desk, monkeypatch):
-    """THE 05-b CASE. MUTATION (red): drop ``stamp_local_only`` in
-    ``ScheduleCreateTool.execute`` -> no ``local_only`` on the payload, the
-    fire's options say nothing, and the cloud model is asked."""
+    """THE 05-b CASE. Made while the model it would use stays home (the door
+    refuses one that does not, below); the default model then moves to the
+    cloud, and the fire refuses it by name. MUTATION (red): drop
+    ``stamp_local_only`` in ``ScheduleCreateTool.execute`` -> no
+    ``local_only`` on the payload, the fire's options say nothing, and the
+    cloud model is asked."""
     res = call(desk, "schedule_create", {
-        "name": "hartley-reminder", "run_at": "2099-01-01T09:00:00",
-        "task": TASK, "payload": {"provider": "anthropic", "model": "claude-sonnet-4-6"},
+        "name": "hartley-reminder", "run_at": "2099-01-01T09:00:00", "task": TASK,
     }, local_only=True)
     assert res.ok, res.error
     payload = _schedule_payload(desk, "hartley-reminder")
     assert payload["local_only"] is True and payload["task"] == TASK
     assert desk.p.scheduler.get("hartley-reminder").chat_thread_id == PLAIN, "it still reports where it was made"
+    desk.p.config.default_provider, desk.p.config.default_model = "anthropic", "claude-sonnet-4-6"
     seen = spy_sessions(desk, monkeypatch)
     sent: list[str] = []
     monkeypatch.setattr(desk.p.notifier, "notify", lambda message, channels=None, **kw: sent.append(message) or {})
@@ -183,6 +186,78 @@ def test_a_schedule_made_outside_local_only_work_is_not_marked(desk, monkeypatch
     seen = spy_sessions(desk, monkeypatch)
     asyncio.run(desk.p.scheduler.run_now("plain-reminder"))
     assert seen and "local_only" not in seen[0]["options"]
+
+
+def _never_runs(model: str, nothing: str, fix: str) -> str:
+    from iron_jarvis.scheduling import checks
+
+    return checks.LOCAL_ONLY_SCHEDULE.format(model=model, nothing=nothing) + fix
+
+
+def test_a_schedule_local_only_work_sets_up_that_could_never_run_is_never_made(desk):
+    """H-1 review (19-b's rule, "a schedule that could never run is never
+    made"): stamped BEFORE the add-time check, so inside Local only work a
+    schedule whose runs would leave this network is refused at the door, in
+    words; one that names a model that stays home is made; outside Local
+    only work nothing changes. MUTATION (red): stamp after the check (or
+    drop ``local_only_problem``) in ``schedule_create``, ``schedule_update``
+    or ``workflow_schedule`` -> it is made, and every fire is refused."""
+    from iron_jarvis.scheduling import checks
+
+    desk.p.config.default_provider, desk.p.config.default_model = "openai", "gpt-5"
+    cloud = f"{egress.friendly_name('openai')} (gpt-5)"
+    res = call(desk, "schedule_create", {"name": "away", "run_at": "2099-01-01T09:00:00", "task": TASK},
+               local_only=True)
+    assert not res.ok and res.error == _never_runs(cloud, "Nothing was made.", checks.LOCAL_ONLY_SCHEDULE_FIX_TASK)
+    assert desk.p.scheduler.get("away") is None
+    home = call(desk, "schedule_create", {"name": "home", "run_at": "2099-01-01T09:00:00", "task": TASK,
+                                          "payload": {"provider": "mock"}}, local_only=True)
+    assert home.ok, home.error
+    assert _schedule_payload(desk, "home")["local_only"] is True
+    plain = call(desk, "schedule_create", {"name": "plain", "run_at": "2099-01-01T09:00:00", "task": TASK},
+                 local_only=False)
+    assert plain.ok and "local_only" not in _schedule_payload(desk, "plain")
+    # schedule_update: new words written inside Local only work, the same.
+    upd = call(desk, "schedule_update", {"name": "plain", "payload": {"task": "Water the plants"}}, local_only=True)
+    assert not upd.ok
+    assert upd.error == _never_runs(cloud, "Nothing was changed.", checks.LOCAL_ONLY_SCHEDULE_FIX_TASK)
+    assert _schedule_payload(desk, "plain") == {"task": TASK}
+    # workflow_schedule: its agent steps run on the default model.
+    _save_workflow(desk, "books")
+    wf = call(desk, "workflow_schedule", {"workflow": "books", "cron": "0 9 * * 1"}, local_only=True)
+    assert not wf.ok
+    assert wf.error == _never_runs(cloud, "Nothing was made.", checks.LOCAL_ONLY_SCHEDULE_FIX_WORKFLOW)
+    assert desk.p.scheduler.get("books") is None
+    assert call(desk, "workflow_schedule", {"workflow": "books", "cron": "0 9 * * 1"}, local_only=False).ok
+
+
+def test_a_local_only_schedule_can_always_be_paused_from_the_schedules_page(desk):
+    """H-1 review: the default model moved to the cloud after a Local only
+    run made the schedule; the page's pause and a new time land nothing new,
+    so they are never refused (they were 409, "Nothing was made"); an edit
+    of its words is still judged (19-b). Through the REAL route. MUTATION
+    (red): drop ``same`` in ``checks.check_payload``."""
+    import httpx
+
+    from iron_jarvis.scheduling import offers
+
+    assert call(desk, "schedule_create", {"name": "kept", "run_at": "2099-01-01T09:00:00", "task": TASK},
+                local_only=True).ok
+    desk.p.config.default_provider, desk.p.config.default_model = "openai", "gpt-5"
+
+    async def patch(body: dict) -> httpx.Response:
+        transport = httpx.ASGITransport(app=desk.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.patch("/schedules/kept", json=body)
+
+    paused = asyncio.run(patch({"enabled": False}))
+    assert paused.status_code == 200, paused.text
+    assert desk.p.scheduler.get("kept").enabled is False
+    moved = asyncio.run(patch({"run_at": "2099-02-01T09:00:00"}))
+    assert moved.status_code == 200, moved.text
+    reworded = asyncio.run(patch({"payload_set": {"task": "Something else"}}))
+    assert reworded.status_code == 409 and reworded.json()["detail"] == offers.LOCAL_ONLY_OFF_NETWORK
+    assert _schedule_payload(desk, "kept") == {"task": TASK, "local_only": True}
 
 
 def test_a_local_only_schedules_words_stay_off_the_phone_and_out_of_a_chat_that_is_not_local_only(desk, monkeypatch):
@@ -400,6 +475,51 @@ def test_a_goal_recorded_outside_local_only_work_is_deliberated_as_before(desk):
     desk.p.config.autonomy_enabled = True
     assert asyncio.run(desk.p.intent.deliberate())["ran"]
     assert scopes == [False]
+
+
+def test_a_pulse_that_reads_a_local_only_goal_keeps_every_proposal_it_writes_local_only(desk, monkeypatch):
+    """H-1 review: one goal of each kind. The pulse read the Local only
+    goal's words, so the proposal it writes for the PLAIN goal is Local only
+    too, and its work is Local only the same way whether it runs in the pulse
+    (act_low) or on an Approve later (it was not, the review found). The
+    plain goal itself stays as it was. MUTATION (red): drop
+    ``_local_only_now()`` in ``_find_or_create_proposal``, or
+    ``proposal.local_only`` in ``_execute``."""
+    from iron_jarvis.motivation.models import ProposalRecord
+
+    home = call(desk, "goal_add", {"text": TASK}, local_only=True)
+    assert home.ok, home.error
+    plain = desk.p.intent.add_goal("Keep the inbox under 20", autonomy_level="act_low", priority=5)
+    assert plain.local_only is False
+    picks = iter([("Tidy it", "high"), ("Tidy it again", "low")])
+
+    def decide(context):
+        title, risk = next(picks)
+        return {"goal_id": plain.id, "title": title, "rationale": "r", "agent_type": "builder",
+                "task": "Tidy the inbox", "risk": risk}
+
+    desk.p.intent._deliberator = decide
+    desk.p.config.autonomy_enabled = True
+    desk.p.config.autonomy_level, desk.p.config.autonomy_dry_run = "act_low", False
+    desk.p.intent.orchestrator = desk.p.orchestrator
+    desk.p.config.default_provider, desk.p.config.default_model = "openai", "gpt-5"
+    seen = spy_sessions(desk, monkeypatch)
+    # A suggestion (high risk: never run unasked), approved later.
+    out = asyncio.run(desk.p.intent.deliberate())
+    assert out["ran"] and out["goal_id"] == plain.id and not out["executed"], out
+    later = desk.p.intent.get_proposal(out["proposal_id"])
+    assert later.local_only is True
+    with pytest.raises(egress.LocalOnlyRefused) as refused:
+        asyncio.run(desk.p.intent.approve(later.id))
+    assert refused.value.provider == "openai" and seen[-1]["options"]["local_only"] is True
+    # The same work run in the pulse (low risk, act_low) is Local only too.
+    with pytest.raises(egress.LocalOnlyRefused):
+        asyncio.run(desk.p.intent.deliberate())
+    assert seen[-1]["options"]["local_only"] is True
+    with session_scope(desk.p.engine) as db:
+        made = {r.title: r.local_only for r in db.exec(select(ProposalRecord))}
+    assert made == {"Tidy it": True, "Tidy it again": True}, made
+    assert desk.p.intent.get_goal(plain.id).local_only is False, "the plain goal is left as it was"
 
 
 def test_goal_update_stamps_new_words_only(desk):

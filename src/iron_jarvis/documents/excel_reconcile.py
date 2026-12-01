@@ -683,6 +683,14 @@ class ExcelReconcileTool(Tool):
 
         return await revert_workspace_file(undo, ctx)
 
+    def wrote_path(self, args: dict[str, Any], result: ToolResult) -> str:
+        """H-1 review: the workbook ``save_as`` wrote, by its absolute path,
+        for the record of file changes; "" when the call saved nothing (a
+        match with no ``save_as`` is recorded as a plain call)."""
+        if not str(args.get("save_as") or "").strip():
+            return ""
+        return str((result.data or {}).get("abs_path") or "")
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .excel_tools import _open_error, _read_target
 
