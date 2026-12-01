@@ -465,12 +465,13 @@ describe("G57 — names, not provider ids", () => {
     await screen.findByPlaceholderText(/Message Iron Jarvis/);
     fireEvent.click(await screen.findByTitle("Switch model"));
     const menu = await screen.findByTestId("model-menu");
-    await waitFor(() => expect(within(menu).getAllByTestId("model-kind-badge").length).toBe(7));
+    // v1.640.0: the keyless Anthropic (served by Claude Code) is listed once, as Claude Code.
+    await waitFor(() => expect(within(menu).getAllByTestId("model-kind-badge").length).toBe(6));
     const names = within(menu)
       .getAllByTestId("model-kind-badge")
       .map((b) => b.closest("button")!.querySelector("span")!.textContent);
     expect(new Set(names)).toEqual(
-      new Set(["Anthropic", "Claude Code", "Codex", "Your model server", "OpenCode", "DGX Spark", "Ollama"]),
+      new Set(["Claude Code", "Codex", "Your model server", "OpenCode", "DGX Spark", "Ollama"]),
     );
     expect(menu.textContent).not.toMatch(/\bclaude-cli\b|\bcodex-cli\b|\bopencode-cli\b|\bcustom\b|\bfleet-dgx\b/);
   });
