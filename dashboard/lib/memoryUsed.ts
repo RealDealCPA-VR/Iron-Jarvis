@@ -40,6 +40,10 @@ export const SHOWN_MAX = 5;
 /** The most items one reply carries (the daemon's cap; what it was given
  *  past it is COUNTED as `used_more`, never dropped without a word). */
 export const USED_MAX = 24;
+/** 15-b: the most lines of a recap an item carries, and the longest one
+ *  (the daemon's `RECAP_LINES` and `LINE_CHARS`). */
+export const RECAP_LINES = 12;
+export const LINE_CHARS = 400;
 
 export type MemoryKind =
   | "preference"
@@ -70,6 +74,9 @@ export interface MemoryUsedItem {
   client?: string;
   /** A note: the https address it lives at (15-b, D-15.2: opened there). */
   where?: string;
+  /** A recap: its lines as the reply was told them (15-b: That's wrong
+   *  withdraws the ONE line the owner picks, never the whole recap). */
+  lines?: string[];
 }
 
 const KINDS: readonly MemoryKind[] = [
@@ -116,6 +123,9 @@ export const WITHDRAW = "Withdraw it";
 export const EXCLUDE = "Don't bring this up again";
 /** 15-b: what is said once it is done. */
 export const WITHDRAWN = "Withdrawn.";
+/** 15-b: a recap is fixed one line at a time. */
+export const WHICH_LINE = "Which line is wrong?";
+export const LINE_STAYS_OUT = "That line won't come back in a later recap.";
 export const EXCLUDED = "Won't be brought up again.";
 export const KEPT_AS_PREFERENCE = "Your words are kept as a preference.";
 export const NOT_EDITED = "It is not changed where it is kept.";
@@ -186,6 +196,14 @@ export function decodeMemoryUsed(raw: unknown): MemoryUsedItem[] {
     // 15-b: only a note carries where it lives, and only an https address.
     const where = str(o.where, 300);
     if (kind === "note" && /^https:\/\/[^\s]+$/.test(where)) item.where = where;
+    // 15-b: only a recap carries its lines (at most RECAP_LINES).
+    if (kind === "recap" && Array.isArray(o.lines)) {
+      const lines = o.lines
+        .map((l) => str(l, LINE_CHARS).trim())
+        .filter(Boolean)
+        .slice(0, RECAP_LINES);
+      if (lines.length) item.lines = lines;
+    }
     if (kind === "client_preference") {
       const client = str(o.client, 40);
       if (/^client_[0-9a-f]{12}$/.test(client) && isClientPrefId(id)) item.client = client;
@@ -306,11 +324,24 @@ export function fixBody(
   turnId: string,
   threadId = "",
   text = "",
+  line = "",
 ): Record<string, string> {
   const body: Record<string, string> = { turn_id: turnId, kind: it.kind, item_id: it.id, action };
   if (threadId) body.thread_id = threadId;
   if (action === "correct") body.text = text;
+  if (it.kind === "recap" && line) body.line = line;
   return body;
+}
+
+/** 15-b: the line a recap fix starts with: its only line, else none (the
+ *  owner picks one). "" for every other kind. */
+export function firstLine(it: MemoryUsedItem): string {
+  return it.kind === "recap" && it.lines?.length === 1 ? it.lines[0] : "";
+}
+
+/** 15-b: must the owner pick a line before a recap fix can go? */
+export function needsLine(it: MemoryUsedItem, line: string): boolean {
+  return it.kind === "recap" && (it.lines?.length ?? 0) > 0 && !line;
 }
 
 /** 15-b: the second press of an item (the first is Save with the right

@@ -756,6 +756,7 @@ def _note_rows(rows: "list[tuple[dict[str, Any], bool]]") -> None:
                 when=row.get("updated"), href=link_for(str(row.get("kind") or ""), str(row.get("ref") or "")),
                 text=f"{title} {files} {extra}",
                 fix=_used.CHANGE_FIXES if with_recap else _used.EXCLUDE_FIXES,
+                lines=[str(x) for x in (row.get("recap") or [])] if with_recap else (),
             )
     except Exception:  # noqa: BLE001 — the list is extra; the block is not
         log.debug("work record: the rows told could not be listed", exc_info=True)

@@ -18,7 +18,7 @@ import { useCallback, useEffect, useState } from "react";
 import { EyeOff, Loader2 } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { Card } from "@/components/ui";
-import { KIND_WORDS, whenWords, type MemoryKind } from "@/lib/memoryUsed";
+import { KIND_WORDS, NO_UNDO, whenWords, type MemoryKind } from "@/lib/memoryUsed";
 
 export const TITLE = "Not brought up again";
 export const NOTE =
@@ -153,7 +153,7 @@ export function NotBroughtUp() {
                 {isBack ? (
                   <>
                     <span className="text-accent-soft">{BACK}</span>
-                    {back[row.id] && (
+                    {back[row.id] ? (
                       <button
                         type="button"
                         data-testid="not-brought-up-undo"
@@ -163,6 +163,11 @@ export function NotBroughtUp() {
                       >
                         {UNDO}
                       </button>
+                    ) : (
+                      // Nothing could be recorded: said plainly (as the From memory box does).
+                      <span data-testid="not-brought-up-no-undo" className="text-zinc-500">
+                        {NO_UNDO}
+                      </span>
                     )}
                   </>
                 ) : (

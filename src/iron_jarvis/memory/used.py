@@ -54,7 +54,9 @@ recap; ``correct`` / ``exclude`` (don't bring it up again) on what is kept
 elsewhere (:data:`EXCLUDE_FIXES`: a note, an earlier chat, an agent run, a
 file, earlier work, project knowledge). A note in a memory base may also carry
 ``where``: the https address it lives at, so the page can open it there
-(D-15.2: it is never edited for the owner). At most :data:`MAX_ITEMS` items,
+(D-15.2: it is never edited for the owner). A recap carries ``lines``: its
+lines as they were told (masked, at most :data:`RECAP_LINES`), so That's
+wrong withdraws only the line the owner picks. At most :data:`MAX_ITEMS` items,
 in hop order.
 
 THE TURNS (15-b). :func:`remember_turn` keeps each chat turn's finished list
@@ -96,6 +98,9 @@ KINDS: tuple[str, ...] = (
 MAX_ITEMS = 24
 #: The longest label.
 LABEL_CHARS = 80
+#: 15-b: the most lines of a recap an item carries, and the longest one.
+RECAP_LINES = 12
+LINE_CHARS = 400
 #: The fixes an item may offer.
 FIX_CORRECT = "correct"
 FIX_FORGET = "forget"
@@ -229,7 +234,7 @@ def where_of(value: object) -> str:
 
 def make(kind: str, ref: object, label: object, *, when: Any = None, href: object = "",
          fix: Iterable[str] = (), text: object = "", client: object = "",
-         where: object = "") -> "dict[str, Any] | None":
+         where: object = "", lines: Iterable[object] = ()) -> "dict[str, Any] | None":
     """One item, or None when it cannot be said safely: an unknown kind, no
     id, a label that is empty or cannot be masked (fail closed). The item's
     own words (``text``, else the label) are kept as ``_words`` for
@@ -259,6 +264,14 @@ def make(kind: str, ref: object, label: object, *, when: Any = None, href: objec
     at = where_of(where) if kind == "note" else ""
     if at:
         item["where"] = at
+    # 15-b: a recap's lines as they were told, so That's wrong withdraws the
+    # ONE line the owner means (``memory/fix.pick_line``). Masked like the
+    # label (RAISES when it cannot mask: dropped).
+    if kind == "recap":
+        told = [clean_line(str(x), LINE_CHARS) for x in list(lines or ())[:RECAP_LINES]]
+        told = [t for t in told if t.strip()]
+        if told:
+            item["lines"] = told
     cid = str(client or "")
     if kind == "client_preference":
         if not _CLIENT_ID.fullmatch(cid):

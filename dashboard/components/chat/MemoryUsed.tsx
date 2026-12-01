@@ -51,6 +51,7 @@ import {
   HEADING,
   HEADING_NOTE,
   KEPT_AS_PREFERENCE,
+  LINE_STAYS_OUT,
   NOT_EDITED,
   NO_UNDO,
   OPEN,
@@ -59,16 +60,19 @@ import {
   SAVE,
   SHOW_MS,
   UNDO,
+  WHICH_LINE,
   WRONG,
   actionIdOf,
   canFix,
   doneWords,
   fixBody,
+  firstLine,
   fixPath,
   itemKey,
   itemWords,
   lineWords,
   moreWords,
+  needsLine,
   notListedWords,
   otherFix,
   ownRoute,
@@ -91,7 +95,7 @@ const EDGE = 16;
 /** The last part of SHOW_MS, in which the pop-up fades out. */
 export const FADE_MS = 400;
 
-type Done = { state: FixState | "undone"; actionId: string; kept?: boolean };
+type Done = { state: FixState | "undone"; actionId: string; kept?: boolean; line?: string };
 
 /** True while the chat this line sits in is mounted but hidden (the chat
  *  page's Code view is in front). The chat page provides it. */
@@ -247,7 +251,7 @@ export function MemoryUsed({
   const [open, setOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [fixing, setFixing] = useState<{ key: string; draft: string } | null>(null);
+  const [fixing, setFixing] = useState<{ key: string; draft: string; line: string } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [done, setDone] = useState<Record<string, Done>>({});
   const [error, setError] = useState<{ key: string; text: string } | null>(null);
@@ -365,7 +369,9 @@ export function MemoryUsed({
     const key = itemKey(it);
     if (pending) return;
     const text = (fixing?.key === key ? fixing.draft : "").trim();
+    const line = fixing?.key === key ? fixing.line : "";
     if (how === "correct" && !text) return;
+    if (needsLine(it, line)) return;
     setPending(key);
     setError(null);
     try {
@@ -377,12 +383,15 @@ export function MemoryUsed({
         const path = fixPath(it);
         res = how === "correct" ? await patch<unknown>(path, { text }) : await del<unknown>(path);
       } else {
-        res = await post<unknown>(FIX_ROUTE, fixBody(it, how, turnId, threadId, text));
+        res = await post<unknown>(FIX_ROUTE, fixBody(it, how, turnId, threadId, text, line));
       }
       // The owner's right words are kept as a preference wherever the item's
       // own store cannot hold them (everything but a memory entry).
       const kept = !ownRoute(it) && it.kind !== "memory" && how === "correct";
-      setDone((d) => ({ ...d, [key]: { state: stateOf(res, asked), actionId: actionIdOf(res), kept } }));
+      setDone((d) => ({
+        ...d,
+        [key]: { state: stateOf(res, asked), actionId: actionIdOf(res), kept, line: it.kind === "recap" ? line : "" },
+      }));
       setFixing(null);
     } catch (e) {
       setError({ key, text: messageOf(e) });
@@ -472,7 +481,11 @@ export function MemoryUsed({
                 return (
                   <li key={key} data-testid="memory-used-item" data-kind={it.kind} className="min-w-0 leading-5">
                     <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
-                      <span className={`min-w-0 break-words ${d && d.state !== "undone" ? "text-zinc-500 line-through" : ""}`}>
+                      <span
+                        className={`min-w-0 break-words ${
+                          d && d.state !== "undone" && it.kind !== "recap" ? "text-zinc-500 line-through" : ""
+                        }`}
+                      >
                         {itemWords(it)}
                         {when ? <span className="text-zinc-500"> · {when}</span> : null}
                       </span>
@@ -490,13 +503,37 @@ export function MemoryUsed({
                         <button
                           type="button"
                           data-testid="memory-used-wrong"
-                          onClick={() => setFixing({ key, draft: "" })}
+                          onClick={() => setFixing({ key, draft: "", line: firstLine(it) })}
                           className={TEXT_BTN}
                         >
                           {WRONG}
                         </button>
                       )}
                     </div>
+                    {editing && it.kind === "recap" && (it.lines?.length ?? 0) > 0 && (
+                      <div role="group" aria-label={WHICH_LINE} data-testid="memory-used-lines" className="mt-1 min-w-0">
+                        <p className="text-[11px] text-zinc-500">{WHICH_LINE}</p>
+                        <ul className="mt-0.5 space-y-0.5">
+                          {(it.lines ?? []).map((ln, n) => (
+                            <li key={`${n}:${ln}`} className="min-w-0">
+                              <button
+                                type="button"
+                                data-testid="memory-used-line-pick"
+                                aria-pressed={fixing.line === ln}
+                                onClick={() => setFixing({ ...fixing, line: ln })}
+                                className={`w-full min-w-0 break-words rounded px-1.5 py-0.5 text-left text-[12px] transition-colors ${
+                                  fixing.line === ln
+                                    ? "bg-white/[0.08] text-zinc-100 ring-1 ring-accent/50"
+                                    : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                                }`}
+                              >
+                                {ln}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     {editing && (
                       <form
                         className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5"
@@ -514,13 +551,13 @@ export function MemoryUsed({
                           placeholder={rightPlaceholder(it)}
                           value={fixing.draft}
                           maxLength={280}
-                          onChange={(e) => setFixing({ key, draft: e.target.value })}
+                          onChange={(e) => setFixing({ ...fixing, draft: e.target.value })}
                           className="min-w-0 flex-1 basis-40 rounded-md border border-white/[0.1] bg-black/30 px-2 py-1 text-[12px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-accent/50"
                         />
                         <button
                           type="submit"
                           data-testid="memory-used-save"
-                          disabled={!fixing.draft.trim() || pending !== null}
+                          disabled={!fixing.draft.trim() || pending !== null || needsLine(it, fixing.line)}
                           className={TEXT_BTN}
                         >
                           {SAVE}
@@ -530,7 +567,7 @@ export function MemoryUsed({
                             type="button"
                             data-testid="memory-used-forget"
                             data-action={other.action}
-                            disabled={pending !== null}
+                            disabled={pending !== null || needsLine(it, fixing.line)}
                             onClick={() => void fix(it, other.action)}
                             className={TEXT_BTN}
                           >
@@ -550,6 +587,12 @@ export function MemoryUsed({
                         ) : (
                           <>
                             <span className="text-accent-soft">{doneWords(d.state)}</span>
+                            {d.line && (
+                              <>
+                                <span className="min-w-0 break-words text-zinc-500 line-through">{d.line}</span>
+                                <span className="text-zinc-400">{LINE_STAYS_OUT}</span>
+                              </>
+                            )}
                             {d.kept && <span className="text-zinc-400">{KEPT_AS_PREFERENCE}</span>}
                             {it.kind === "note" && <span className="text-zinc-500">{NOT_EDITED}</span>}
                             {d.actionId ? (

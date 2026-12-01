@@ -273,10 +273,11 @@ class Reader:
         self.phone = phone
         # Next leaps 15-b: the work the owner said not to bring up again
         # ("That's wrong" under a reply, ``memory/excluded.py``), read once
-        # per read; a list that cannot be read leaves nothing out.
+        # per read; a list that cannot be read leaves nothing out. An excluded
+        # earlier chat is its piece of work too (``excluded.is_excluded``).
         from ..memory.excluded import refs as _excluded_refs
 
-        self.excluded = _excluded_refs(engine, ("work",))
+        self.excluded = _excluded_refs(engine, ("work", "chat"))
 
     @classmethod
     def open(cls, platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "",

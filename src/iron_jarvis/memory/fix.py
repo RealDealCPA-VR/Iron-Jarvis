@@ -14,9 +14,10 @@ kind           what "That's wrong" does
 preference     ``correct``: the owner's words replace it; ``forget``: it is forgotten
 client_pref.   the same, through the client record (``workmap/clients/store``)
 memory         ``correct``: the entry holds the owner's words; ``forget``: removed
-recap          ``forget``: its lines are WITHDRAWN (``workmap/recap.withdraw``),
-               never rewritten for the owner, and no later rewrite brings them back;
-               ``correct``: withdrawn, and the owner's words kept as a preference
+recap          ``forget``: the ONE wrong line is WITHDRAWN (``workmap/recap.withdraw``,
+               :func:`pick_line`), never rewritten for the owner, and no later
+               rewrite brings it back; the other lines stay; ``correct``: that
+               line withdrawn, and the owner's words kept as a preference
 note, chat,    ``exclude``: not brought up again (``memory/excluded.py``); a note is
 run, file,     never edited for the owner (D-15.2): the box opens it where it lives;
 work, project  ``correct``: not brought up again, and the owner's words kept as a
@@ -299,20 +300,67 @@ def _fix_memory(platform: Any, item: dict[str, Any], action: str, text: Any) -> 
     return Fixed(STATE_FORGOTTEN, [step], f"Forgot the memory “{_said(row.text)}”.")
 
 
-def _fix_recap(platform: Any, item: dict[str, Any], action: str, text: Any) -> Fixed:
+#: 15-b: a recap's lines are fixed one at a time; with more than one and no
+#: way to tell which, nothing is changed and the lines are named.
+WHICH_LINE = "Say which line of the recap is wrong, so only that one is withdrawn:"
+LINE_GONE = "That line is no longer in the recap, so nothing was changed."
+
+
+def _told_lines(item: dict[str, Any]) -> list[str]:
+    raw = item.get("lines")
+    return [str(x) for x in raw if isinstance(x, str) and x.strip()] if isinstance(raw, list) else []
+
+
+def pick_line(item: dict[str, Any], now: list[str], line: Any = None, text: Any = None) -> str:
+    """Which ONE line of a recap the owner means. ``now``: the recap's lines
+    as kept now (``recap.kept_lines``); the item's ``lines``: the lines the
+    reply was told. A named ``line`` must be one the reply was told (when the
+    item lists them) and still in the recap. With none named: the only line
+    the reply was told that is still there, else the one line whose words
+    the owner's ``text`` shares most with (a tie is no answer). RAISES
+    :class:`FixRefused` (nothing changed), naming the lines when it cannot
+    tell. Pure but for the stems."""
+    from ..workmap import recap as R
+
+    told = _told_lines(item)
+    want = " ".join(str(line or "").split())
+    if want:
+        if told and not any(R.same_recap_line(want, t) or R.same_recap_line(t, want) for t in told):
+            raise FixRefused(NOT_IN_REPLY, 404)
+        if not any(R.same_recap_line(want, ln) for ln in now):
+            raise FixRefused(LINE_GONE, 409)
+        return want
+    here = [ln for ln in now if not told or any(R.same_recap_line(t, ln) for t in told)]
+    if not here:
+        raise FixRefused(LINE_GONE, 409)
+    if len(here) == 1:
+        return here[0]
+    said = _used.stems(text or "")
+    if said:
+        scored = sorted(((len(_used.stems(ln) & said), ln) for ln in here), key=lambda p: -p[0])
+        if scored[0][0] > 0 and scored[0][0] > scored[1][0]:
+            return scored[0][1]
+    raise FixRefused(" ".join([WHICH_LINE, *(f"“{_said(ln, 160)}”" for ln in here)]))
+
+
+def _fix_recap(platform: Any, item: dict[str, Any], action: str, text: Any, line: Any = None) -> Fixed:
     from ..workmap import recap as R
 
     clean = _clean(text) if action == _used.FIX_CORRECT else ""
     wid = str(item.get("id") or "")
-    prior = R.withdraw(_engine(platform), wid)
-    if prior is None:
+    now = R.kept_lines(_engine(platform), wid)
+    if not now:
         raise FixRefused("That recap has no lines left to withdraw.", 409)
+    chosen = pick_line(item, now, line, text)
+    prior = R.withdraw(_engine(platform), wid, chosen)
+    if prior is None:
+        raise FixRefused(LINE_GONE, 409)
     steps: list[dict[str, Any]] = [{"do": "recap", "id": wid, "prior": prior}]
-    label = _said(item.get("label"))
+    gone = _said(prior.get("line"))
     if not clean:
-        return Fixed(STATE_WITHDRAWN, steps, f"Withdrew the recap of “{label}”.")
+        return Fixed(STATE_WITHDRAWN, steps, f"Withdrew “{gone}” from the recap; it will not come back.")
     steps.append(_keep_sentence(platform, clean))
-    return Fixed(STATE_FIXED, steps, f"Withdrew the recap of “{label}” and kept “{_said(clean)}” as your preference.",
+    return Fixed(STATE_FIXED, steps, f"Withdrew “{gone}” from the recap and kept “{_said(clean)}” as your preference.",
                  kept=clean)
 
 
@@ -334,8 +382,9 @@ def _fix_excluded(platform: Any, item: dict[str, Any], action: str, text: Any) -
                  kept=clean)
 
 
-def apply(platform: Any, item: dict[str, Any], action: str, text: Any = None) -> Fixed:
+def apply(platform: Any, item: dict[str, Any], action: str, text: Any = None, line: Any = None) -> Fixed:
     """Fix ``item`` (an item of a reply's ``used`` list) with ``action``.
+    ``line``: on a recap, the one line that is wrong (:func:`pick_line`).
     RAISES :class:`FixRefused` (nothing changed) for an action the item does
     not offer, an empty or refused sentence, or a source that is gone.
     BLOCKING."""
@@ -350,7 +399,7 @@ def apply(platform: Any, item: dict[str, Any], action: str, text: Any = None) ->
     if kind == "memory":
         return _fix_memory(platform, item, action, text)
     if kind == "recap":
-        return _fix_recap(platform, item, action, text)
+        return _fix_recap(platform, item, action, text, line)
     if kind in EXCLUDE_KINDS:
         return _fix_excluded(platform, item, action, text)
     raise FixRefused(CANT_THAT)
@@ -474,7 +523,7 @@ def restore(platform: Any, name: str, prior: Any, desc: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CANT_THAT", "EXCLUDE_KINDS", "FixRefused", "Fixed", "NOT_IN_REPLY", "PAGE_TOOL", "RECORD", "REPLY_GONE",
+    "CANT_THAT", "EXCLUDE_KINDS", "LINE_GONE", "WHICH_LINE", "FixRefused", "Fixed", "NOT_IN_REPLY", "PAGE_TOOL", "RECORD", "REPLY_GONE",
     "STATE_EXCLUDED", "STATE_FIXED", "STATE_FORGOTTEN", "STATE_WITHDRAWN", "apply", "find_item", "journal",
-    "last_list", "restore", "turn_list", "use_again",
+    "last_list", "pick_line", "restore", "turn_list", "use_again",
 ]

@@ -138,13 +138,16 @@ kept:
 
 - **A memory entry**: type what is right and press **Save**, and the entry
   holds your words; or press **Forget it**.
-- **A recap of earlier work**: press **Withdraw it**. Its lines are taken out
-  of the recap and are never written back for you: when that conversation is
-  recapped again later, those lines are left out. Its open items are closed
+- **A recap of earlier work**: the box asks **Which line is wrong?** and
+  lists the recap's lines. Pick the wrong one and press **Withdraw it**.
+  Only that line is taken out of the recap, and it is never written back
+  for you: when that conversation is recapped again later, that line is left
+  out. The other lines stay. If it was an open item, that item is closed
   with it.
 - **A note, an earlier chat, an agent run, a file, earlier work or project
   knowledge**: press **Don't bring this up again**. Iron Jarvis stops using
-  it in every later chat and agent run. Nothing is deleted, and a note in
+  it in every later chat and agent run (an earlier chat and its earlier
+  work are one conversation: both are left out). Nothing is deleted, and a note in
   Notion, Obsidian or another memory base is never edited for you: **Open
   where it is kept** opens it there, if you want to change it yourself.
 

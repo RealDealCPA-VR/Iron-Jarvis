@@ -79,14 +79,17 @@ import {
   EXCLUDED,
   FIX_ROUTE,
   KEPT_AS_PREFERENCE,
+  LINE_STAYS_OUT,
   NOT_EDITED,
   NO_UNDO,
   OPEN_WHERE,
   WITHDRAW,
   WITHDRAWN,
+  WHICH_LINE,
   WRONG,
   canFix,
   decodeMemoryUsed,
+  fixBody,
   otherFix,
   type MemoryUsedItem,
 } from "@/lib/memoryUsed";
@@ -121,23 +124,62 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("That's wrong for every kind", () => {
-  it("withdraws a recap through the one door, naming the reply's turn, then offers Undo", async () => {
+  it("withdraws ONE recap line the owner picks, through the one door, then offers Undo", async () => {
     H.postResponses[FIX_ROUTE] = { ok: true, state: "withdrawn", action_id: "act-1" };
-    const recap = item("recap", "chat:abc", "March reconciliation", ["correct", "forget"]);
+    const recap = item("recap", "chat:abc", "March reconciliation", ["correct", "forget"], {
+      lines: ["Done: Reconciled the March statement", "Decided: The 310.40 deposit is a refund"],
+    });
     const box = openBox({ items: [recap] });
     const li = row(box, "recap");
     fireEvent.click(within(li).getByTestId("memory-used-wrong"));
-    const second = within(li).getByTestId("memory-used-forget");
+    expect(within(li).getByTestId("memory-used-lines").getAttribute("aria-label")).toBe(WHICH_LINE);
+    const second = within(li).getByTestId("memory-used-forget") as HTMLButtonElement;
     expect(second.textContent).toBe(WITHDRAW);
+    // No line picked yet: nothing can be withdrawn.
+    expect(second.disabled).toBe(true);
     fireEvent.click(second);
-    await waitFor(() => expect(within(li).getByTestId("memory-used-done").textContent).toContain(WITHDRAWN));
+    expect(H.posts).toEqual([]);
+    const picks = within(li).getAllByTestId("memory-used-line-pick");
+    expect(picks.map((b) => b.textContent)).toEqual(recap.lines);
+    fireEvent.click(picks[1]);
+    expect(picks[1].getAttribute("aria-pressed")).toBe("true");
+    expect(second.disabled).toBe(false);
+    fireEvent.click(second);
+    const done = await within(li).findByTestId("memory-used-done");
+    expect(done.textContent).toContain(WITHDRAWN);
+    expect(done.textContent).toContain("Decided: The 310.40 deposit is a refund");
+    expect(done.textContent).toContain(LINE_STAYS_OUT);
     expect(H.posts).toEqual([
-      { path: FIX_ROUTE, body: { turn_id: "turn-1", thread_id: "chat-1", kind: "recap", item_id: "chat:abc", action: "forget" } },
+      {
+        path: FIX_ROUTE,
+        body: {
+          turn_id: "turn-1",
+          thread_id: "chat-1",
+          kind: "recap",
+          item_id: "chat:abc",
+          action: "forget",
+          line: "Decided: The 310.40 deposit is a refund",
+        },
+      },
     ]);
     expect(H.dels).toEqual([]);
     expect(within(li).getByTestId("memory-used-undo")).toBeTruthy();
     fireEvent.click(within(li).getByTestId("memory-used-undo"));
     await waitFor(() => expect(H.posts.map((p) => p.path)).toContain("/undo/act-1"));
+  });
+
+  it("starts a one-line recap on its only line", async () => {
+    H.postResponses[FIX_ROUTE] = { ok: true, state: "withdrawn", action_id: "act-1" };
+    const recap = item("recap", "chat:abc", "March reconciliation", ["correct", "forget"], {
+      lines: ["Done: Reconciled the March statement"],
+    });
+    const li = row(openBox({ items: [recap] }), "recap");
+    fireEvent.click(within(li).getByTestId("memory-used-wrong"));
+    expect(within(li).getByTestId("memory-used-line-pick").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(li).getByTestId("memory-used-forget"));
+    await within(li).findByTestId("memory-used-done");
+    expect(H.posts[0].body.line).toBe("Done: Reconciled the March statement");
+    expect(fixBody(item("chat", "c1", "x", ["exclude"]), "exclude", "t", "", "", "a line")).not.toHaveProperty("line");
   });
 
   it("does not bring an earlier chat up again, and keeps the right words as a preference", async () => {
@@ -226,6 +268,13 @@ describe("That's wrong for every kind", () => {
     expect(a.fix).toEqual(["exclude", "correct"]);
     expect(a.where).toBeUndefined();
     expect(b.where).toBeUndefined();
+    // Only a recap carries its lines, and only strings.
+    const [r, c] = decodeMemoryUsed([
+      { kind: "recap", id: "r1", label: "R", fix: ["forget"], lines: ["Done: a", 7, "", "Open: b"] },
+      { kind: "chat", id: "c2", label: "C", fix: ["exclude"], lines: ["Done: a"] },
+    ]);
+    expect(r.lines).toEqual(["Done: a", "Open: b"]);
+    expect(c.lines).toBeUndefined();
     expect(otherFix(item("memory", "m1", "x", ["correct", "forget"]))?.action).toBe("forget");
     expect(otherFix(item("recap", "r1", "x", ["correct", "forget"]))?.words).toBe(WITHDRAW);
     expect(otherFix(item("file", "f1", "x", ["correct", "exclude"]))?.words).toBe(EXCLUDE);
@@ -262,6 +311,18 @@ describe("the Memory page's list of what is not brought up again", () => {
     expect(screen.getByTestId("not-brought-up-count").textContent).toBe("1");
     fireEvent.click(undo);
     await waitFor(() => expect(H.posts.map((p) => p.path)).toContain("/undo/act-9"));
+  });
+
+  it("says plainly when Use again cannot be undone here", async () => {
+    H.getResponses["/memory/excluded"] = {
+      count: 1,
+      items: [{ id: "excl_1", kind: "chat", ref: "c1", label: "Office move", href: "", created_at: "" }],
+    };
+    H.postResponses["/memory/excluded/excl_1/use-again"] = { ok: true, action_id: "" };
+    render(<NotBroughtUp />);
+    fireEvent.click(await screen.findByTestId("not-brought-up-use-again"));
+    expect((await screen.findByTestId("not-brought-up-no-undo")).textContent).toBe(NO_UNDO);
+    expect(screen.queryByTestId("not-brought-up-undo")).toBeNull();
   });
 
   it("decodes only known kinds and safe links", () => {

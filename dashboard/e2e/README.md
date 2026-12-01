@@ -31,6 +31,14 @@ same window the bell lists it and pings once, a `/` ⇄ `/chat` remount with a
 held (2.5 s) rejoin and a reload never ping, and a second window showing the
 same chat keeps every bell quiet until it closes.
 
+`e2e/memory-used-fix-fit.spec.ts` (next leaps 15-b) opens the "From memory"
+box of a saved reply (a recap of three long lines, an earlier chat, a note)
+at 390 × 844 and 1280 × 900: the box, a recap's "Which line is wrong?" picks
+and every press and done row stay inside the box and the window; the chat
+and the note are fixed through the real daemon, the recap fix is stubbed;
+then the Memory page's "Not brought up again" card with Use again.
+`IJ_MEMFIX_OUT=<folder>` writes a screenshot per step and the console errors.
+
 `e2e/model-menu-fit.spec.ts` (the model menu fits the window, 2026-10-24) opens
 the composer's model menu with a `/models` answer as tall as the user's (15
 providers, stubbed in the browser) from a new chat, a chat with messages and

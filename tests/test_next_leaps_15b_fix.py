@@ -338,25 +338,17 @@ def test_the_saved_reply_is_read_when_the_process_no_longer_holds_the_turn(scene
 # --------------------------------------------------------------------------- #
 # 3. a withdrawn recap line never comes back
 # --------------------------------------------------------------------------- #
-def test_a_withdrawn_recap_line_does_not_return_when_the_conversation_is_recapped_again(scene, monkeypatch):
-    ref = _talk(scene)
-    assert _pass(scene)["wrote"]["state"] == RECAP_KEPT
-    wid = f"chat:{ref}"
-    lines = _recap(scene, wid).text.split("\n")
-    assert len(lines) == 3, lines
+DECIDED_LINE = "Decided: The 310.40 deposit is treated as a customer refund"
+OPEN_LINE = "Open: The 1,250.00 deposit is waiting on the user"
+
+
+def _open_items(scene) -> list[tuple[str, str]]:
     with session_scope(scene.engine) as db:
-        opened = [i.text for i in db.query(WorkOpenItem).all() if i.status == "open"]
-    assert opened, "the recap's Open line is an open item"
-    item = _item("recap", wid, "March reconciliation", U.CHANGE_FIXES)
-    _given("t1", "chat-b", item)
-    r = _fix(scene, "t1", item, "forget")
-    assert r.status_code == 200 and r.json()["state"] == "withdrawn", r.text
-    assert _recap(scene, wid).text == ""
-    with session_scope(scene.engine) as db:
-        assert [i for i in db.query(WorkOpenItem).all() if i.status == "open"] == [], "its open item is settled"
-    # The conversation goes on and is recapped again: the model says the same
-    # three lines (one under another label) and one new one; only the new one
-    # is kept.
+        return sorted((i.text, i.status) for i in db.query(WorkOpenItem).all())
+
+
+def _talk_on(scene, ref, minutes_ago=20.0):
+    """The conversation goes on (so the next pass recaps it again)."""
     with session_scope(scene.engine) as db:
         rec = db.get(ChatThreadRecord, ref)
         rec.messages_json = json.dumps(json.loads(rec.messages_json) + [
@@ -364,9 +356,44 @@ def test_a_withdrawn_recap_line_does_not_return_when_the_conversation_is_recappe
             {"role": "assistant", "content": "Sent the summary to Pat.",
              "route": {"provider": "claude-cli", "model": "sonnet", "reason": "default"}},
         ])
-        rec.updated_at = utcnow() - timedelta(minutes=20)
+        rec.updated_at = utcnow() - timedelta(minutes=minutes_ago)
         db.add(rec)
         db.commit()
+
+
+def _recapped_item(scene, turn="t1"):
+    ref = _talk(scene)
+    assert _pass(scene)["wrote"]["state"] == RECAP_KEPT
+    wid = f"chat:{ref}"
+    lines = _recap(scene, wid).text.split("\n")
+    assert len(lines) == 3, lines
+    item = _item("recap", wid, "March reconciliation", U.CHANGE_FIXES, lines=lines)
+    assert item["lines"] == lines, "the reply carries the recap's lines as they were told"
+    _given(turn, "chat-b", item)
+    return ref, wid, lines, item
+
+
+def test_a_withdrawn_recap_line_does_not_return_when_the_conversation_is_recapped_again(scene, monkeypatch):
+    ref, wid, lines, item = _recapped_item(scene)
+    assert _open_items(scene) == [("The 1,250.00 deposit is waiting on the user", "open")]
+    # More than one line and no way to tell which: nothing changes, the lines are named.
+    r = _fix(scene, "t1", item, "forget")
+    assert r.status_code == 400, r.text
+    assert "Say which line" in r.json()["detail"] and "310.40" in r.json()["detail"]
+    assert _recap(scene, wid).text.split("\n") == lines
+    # A line the reply was not told is refused.
+    assert _fix(scene, "t1", item, "forget", line="Decided: Something nobody said").status_code == 404
+    # ONLY the wrong line is withdrawn: the true Done and Open lines stay,
+    # and the open item stays open.
+    r = _fix(scene, "t1", item, "forget", line=DECIDED_LINE)
+    assert r.status_code == 200 and r.json()["state"] == "withdrawn", r.text
+    assert _recap(scene, wid).text.split("\n") == [lines[0], OPEN_LINE]
+    assert R.withdrawn_of(_recap(scene, wid).withdrawn_json) == [R.line_key(DECIDED_LINE)]
+    assert _open_items(scene) == [("The 1,250.00 deposit is waiting on the user", "open")]
+    # The conversation goes on and is recapped again: the model says the same
+    # three lines (the withdrawn one under another label) and one new one;
+    # every line but the withdrawn one is kept.
+    _talk_on(scene, ref)
     scene.recap_answer = (
         "DONE: Reconciled the March bank statement and saved recon_march.xlsx\n"
         "DONE: The 310.40 deposit is treated as a customer refund\n"
@@ -377,15 +404,37 @@ def test_a_withdrawn_recap_line_does_not_return_when_the_conversation_is_recappe
     R._WAITING.clear()  # the hour since the last recap is up
     stats = _pass(scene)
     assert stats["wrote"]["state"] == RECAP_KEPT, stats
-    assert _recap(scene, wid).text == "Done: Sent the summary to Pat"
+    assert _recap(scene, wid).text.split("\n") == [lines[0], OPEN_LINE, "Done: Sent the summary to Pat"]
     # Undo after a rewrite refuses, saying why, and keeps the new recap.
     u = scene.client.post(f"/undo/{r.json()['action_id']}")
     assert u.status_code == 409, u.text
-    assert _recap(scene, wid).text == "Done: Sent the summary to Pat"
+    assert _recap(scene, wid).text.split("\n") == [lines[0], OPEN_LINE, "Done: Sent the summary to Pat"]
+
+
+def test_undo_never_claims_a_recap_line_back_after_a_rewrite_that_kept_nothing(scene, monkeypatch):
+    """Review of 15-b: a rewrite that keeps nothing leaves the row with no
+    text; Undo must refuse (the recap is not told again either way), never
+    answer "back" and reopen the open item under a recap no one is told."""
+    ref, wid, lines, item = _recapped_item(scene)
+    r = _fix(scene, "t1", item, "forget", line=OPEN_LINE)
+    assert r.status_code == 200, r.text
+    assert _open_items(scene) == [("The 1,250.00 deposit is waiting on the user", "settled")]
+    _talk_on(scene, ref)
+    scene.recap_answer = "DONE: Wrote the payroll for June to payroll_june.xlsx"  # not in the record: dropped
+    monkeypatch.setattr(R, "REWRITE_GAP_S", 0.0)
+    R._WAITING.clear()
+    stats = _pass(scene)
+    assert stats["wrote"]["state"] == R.RECAP_NONE, stats
+    before = _recap(scene, wid)
+    u = scene.client.post(f"/undo/{r.json()['action_id']}")
+    assert u.status_code == 409, u.text
+    after = _recap(scene, wid)
+    assert (after.state, after.text, after.withdrawn_json) == (before.state, before.text, before.withdrawn_json)
+    assert _open_items(scene) == [("The 1,250.00 deposit is waiting on the user", "settled")]
 
 
 def test_the_check_refuses_a_withdrawn_line_under_any_label_and_the_store_keeps_the_list(scene):
-    keys = frozenset({R.line_key("Decided: The 310.40 deposit is treated as a customer refund")})
+    keys = frozenset({R.line_key(DECIDED_LINE)})
     shown = "\n".join(t for _r, t in TALK)
     got = R.check("DONE: The 310.40 deposit is treated as a customer refund\n"
                   "DONE: Reconciled the March bank statement", shown=shown, withdrawn=keys)
@@ -393,32 +442,46 @@ def test_the_check_refuses_a_withdrawn_line_under_any_label_and_the_store_keeps_
     ref = _talk(scene)
     _pass(scene)
     wid = f"chat:{ref}"
-    R.withdraw(scene.engine, wid)
+    assert R.withdraw(scene.engine, wid, "Done: The 310.40 deposit is treated as a customer refund") is not None
     # Any later write of the row (here the store itself, as the writer calls
     # it) keeps the withdrawn list and never keeps a withdrawn line.
     R._store(scene.engine, id=wid, kind="chat", ref=ref, state=RECAP_KEPT,
-             text="Done: Reconciled the March bank statement and saved recon_march.xlsx\nDone: Something new")
+             text="Done: The 310.40 deposit is treated as a customer refund\nDone: Something new")
     row = _recap(scene, wid)
     assert row.text == "Done: Something new"
-    assert len(R.withdrawn_of(row.withdrawn_json)) == 3
+    assert R.withdrawn_of(row.withdrawn_json) == [R.line_key(DECIDED_LINE)], "one line withdrawn, one key"
 
 
-def test_undo_of_a_withdrawal_puts_the_lines_and_the_open_item_back(scene):
-    ref = _talk(scene)
-    _pass(scene)
-    wid = f"chat:{ref}"
+def test_undo_of_a_withdrawal_puts_the_line_and_the_open_item_back(scene):
+    ref, wid, lines, item = _recapped_item(scene)
     before = _recap(scene, wid).text
-    item = _item("recap", wid, "March reconciliation", U.CHANGE_FIXES)
-    _given("t1", "chat-b", item)
+    # No line named: the owner's words pick the one line they correct.
     r = _fix(scene, "t1", item, "correct", "The 1,250.00 deposit was a loan from Pat")
     assert r.status_code == 200, r.text
+    assert _recap(scene, wid).text.split("\n") == lines[:2]
+    assert _open_items(scene) == [("The 1,250.00 deposit is waiting on the user", "settled")]
     assert _prefs(scene) == ["The 1,250.00 deposit was a loan from Pat"]
-    _undo(scene, r.json()["action_id"])
+    u = _undo(scene, r.json()["action_id"])
+    assert "back" in u.json()["output"]
     row = _recap(scene, wid)
     assert row.text == before and R.withdrawn_of(row.withdrawn_json) == []
     assert _prefs(scene) == []
-    with session_scope(scene.engine) as db:
-        assert [i.status for i in db.query(WorkOpenItem).all()] == ["open"]
+    assert _open_items(scene) == [("The 1,250.00 deposit is waiting on the user", "open")]
+
+
+def test_memory_fix_in_chat_names_the_recaps_lines_and_withdraws_only_the_one_given(scene):
+    ref, wid, lines, item = _recapped_item(scene, turn="t-chat")
+    used = scene.platform.registry.get("memory_used")
+    out = asyncio.run(used.execute({}, _tool_ctx(scene.platform, "chat-b")))
+    assert f"    line: {DECIDED_LINE}" in out.output and out.data["items"][0]["lines"] == lines
+    tool = scene.platform.registry.get("memory_fix")
+    asked = asyncio.run(tool.execute({"item": f"recap:{wid}", "action": "forget"}, _tool_ctx(scene.platform, "chat-b")))
+    assert asked.ok is False and "Say which line" in asked.error
+    assert _recap(scene, wid).text.split("\n") == lines
+    done = asyncio.run(tool.execute({"item": f"recap:{wid}", "action": "forget", "line": DECIDED_LINE},
+                                    _tool_ctx(scene.platform, "chat-b")))
+    assert done.ok, done.error
+    assert _recap(scene, wid).text.split("\n") == [lines[0], OPEN_LINE]
 
 
 # --------------------------------------------------------------------------- #
@@ -485,6 +548,14 @@ def test_excluded_work_is_left_out_of_every_read_of_the_work_record(scene):
     X.add(scene.engine, "work", f"chat:{ref}", "Payroll for June")
     found = lookup(scene.platform, turn=turn, folder=str(scene.folder))
     assert found.rows == []
+    # An earlier chat and its piece of work are one conversation (review of
+    # 15-b): either one on the list leaves out both.
+    assert X.is_excluded(X.refs(scene.engine), "chat", ref)
+    X.remove(scene.engine, "work", f"chat:{ref}")
+    assert [r["id"] for r in lookup(scene.platform, turn=turn, folder=str(scene.folder)).rows] == [f"chat:{ref}"]
+    X.add(scene.engine, "chat", ref, "Payroll for June")
+    assert lookup(scene.platform, turn=turn, folder=str(scene.folder)).rows == [], "the chat's own work row"
+    assert not X.is_excluded(X.refs(scene.engine), "work", "run:other")
 
 
 def test_an_excluded_note_from_a_memory_base_is_left_out_and_never_edited(scene, monkeypatch):
@@ -542,6 +613,9 @@ def test_memory_used_lists_what_the_last_reply_was_given_and_nothing_more(scene)
     assert memory_tools_for("what did you use for that?") == ["memory_used"]
     assert memory_tools_for("that address is wrong, it is 12 High Street") == ["memory_used", "memory_fix"]
     assert memory_tools_for("is that wrong?") == [], "a question changes nothing"
+    # A question that carries the fix words still changes nothing: only the reader.
+    assert memory_tools_for("why did you say that's wrong?") == ["memory_used"]
+    assert memory_tools_for("that's out of date, is it 12 High Street?") == ["memory_used"]
 
 
 def test_memory_fix_refuses_an_item_the_last_reply_was_not_given(scene):

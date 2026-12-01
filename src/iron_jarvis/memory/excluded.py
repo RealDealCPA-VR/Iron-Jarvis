@@ -98,16 +98,35 @@ def refs(engine: Any, kinds: "tuple[str, ...] | None" = None) -> "dict[str, froz
         return {}
 
 
+#: An earlier chat and its piece of earlier work (``workmap`` id ``chat:<id>``,
+#: with its recap) are ONE conversation: "Don't bring this up again" on either
+#: leaves out both (review of 15-b).
+_CHAT_WORK = "chat:"
+
+
+def _twin(kind: str, ref: str) -> "tuple[str, str] | None":
+    if kind == "chat" and ref:
+        return "work", _CHAT_WORK + ref
+    if kind == "work" and ref.startswith(_CHAT_WORK) and len(ref) > len(_CHAT_WORK):
+        return "chat", ref[len(_CHAT_WORK):]
+    return None
+
+
 def is_excluded(table: "dict[str, frozenset[str]]", kind: str, ref: object) -> bool:
     """Is ``ref`` (a source's own ref, masked here the way the reply masked
-    it) of ``kind`` in ``table`` (:func:`refs`)? Pure; never raises."""
-    got = table.get(kind) if table else None
-    if not got:
+    it) of ``kind`` in ``table`` (:func:`refs`)? An earlier chat and its
+    piece of work (``chat:<id>``) are one conversation: either one on the
+    list leaves out both. Pure; never raises."""
+    if not table:
         return False
     try:
         from .used import item_ref
 
-        return item_ref(ref) in got
+        rid = item_ref(ref)
+        if rid in (table.get(kind) or ()):
+            return True
+        twin = _twin(kind, rid)
+        return bool(twin) and twin[1] in (table.get(twin[0]) or ())
     except Exception:  # noqa: BLE001 — a ref that cannot be masked is not excluded
         return False
 

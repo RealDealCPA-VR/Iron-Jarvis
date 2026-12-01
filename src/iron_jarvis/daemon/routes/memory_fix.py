@@ -1,11 +1,12 @@
 """That's wrong for every kind of memory — the routes (next leaps 15-b, R3.20).
 
-* ``POST /memory/used/fix {turn_id, kind, item_id, action, text?, thread_id?}``
+* ``POST /memory/used/fix {turn_id, kind, item_id, action, text?, thread_id?, line?}``
   → ``{ok, state, summary, action_id, kept}``: one item of a reply's ``used``
   list fixed where it is kept (``memory/fix.apply``). The item must be in THAT
   reply's list (the list this process kept for ``turn_id``, else the reply
   saved in chat ``thread_id`` with that ``turnId``) and offer ``action``;
-  anything else is refused and nothing changes. ``action_id`` is the ledger
+  anything else is refused and nothing changes. On a recap, ``line`` is the
+  ONE line that is wrong (``memory/fix.pick_line``). ``action_id`` is the ledger
   row whose ``POST /undo/{id}`` puts it back ("" when there was nothing to
   record or it could not be: the box then says it can't be undone here).
 * ``GET /memory/excluded`` → ``{count, items}``: what the owner said not to
@@ -33,6 +34,8 @@ class FixBody(BaseModel):
     action: str = ""
     text: str | None = None
     thread_id: str = ""
+    #: A recap: the one line that is wrong, as the reply carried it.
+    line: str | None = None
 
 
 def register(app: FastAPI, d) -> None:
@@ -50,7 +53,7 @@ def register(app: FastAPI, d) -> None:
             item = F.find_item(items, body.kind[:40], body.item_id[:200])
             if item is None:
                 raise F.FixRefused(F.NOT_IN_REPLY, 404)
-            fixed = F.apply(d.platform, item, body.action[:20], body.text)
+            fixed = F.apply(d.platform, item, body.action[:20], body.text, (body.line or "")[:800])
             action_id = F.journal(d.platform, item, fixed)
             return {"ok": True, "state": fixed.state, "summary": fixed.summary, "action_id": action_id,
                     "kept": fixed.kept}

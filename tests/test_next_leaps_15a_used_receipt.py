@@ -468,6 +468,8 @@ def test_a_recap_told_under_its_work_is_listed_as_a_recap(scene, monkeypatch):
         recaps = _by_kind(done["used"], "recap")
         assert [r["label"] for r in recaps] == ["Supplier review"], f"{lane}: {done['used']}"
         assert recaps[0]["shaped"] is True, "the reply carries words from the recap line"
+        # 15-b: the lines as they were told, so That's wrong withdraws one line.
+        assert recaps[0]["lines"] == ["Decided: order the oak shelves from Larsen"], f"{lane}: {recaps[0]}"
         assert not _by_kind(done["used"], "work"), "the same piece of work is one item"
         assert "order the oak shelves from Larsen" in seen["systems"][-1]
 

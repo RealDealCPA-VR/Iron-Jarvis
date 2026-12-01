@@ -70,7 +70,8 @@ NOTHING = "The replies in this chat were not given anything from memory that is 
 NO_CHAT = "This chat is not saved yet, so there is no earlier reply to look at."
 HOW_TO_FIX = (
     "To fix one, call memory_fix with its item (the text in brackets), the action and, to correct it, "
-    "the right words in the user's own words."
+    "the right words in the user's own words. A recap is fixed one line at a time: pass the wrong line "
+    "as `line`."
 )
 
 _CARD_TITLES = {
@@ -107,7 +108,10 @@ def _line(item: dict[str, Any]) -> str:
     kind = str(item.get("kind") or "")
     fixes = [FIX_WORDS[f] for f in item.get("fix") or [] if f in FIX_WORDS]
     can = f"; can be fixed: {', '.join(fixes)}" if fixes else "; cannot be fixed from chat"
-    return f"- {KIND_WORDS.get(kind, kind)}: {item.get('label')} [{item_key(item)}]{can}"
+    head = f"- {KIND_WORDS.get(kind, kind)}: {item.get('label')} [{item_key(item)}]{can}"
+    # A recap is fixed one line at a time: its lines, for memory_fix's `line`.
+    told = [str(x) for x in item.get("lines") or [] if isinstance(x, str)] if kind == "recap" else []
+    return "\n".join([head, *(f"    line: {t}" for t in told)])
 
 
 def resolve(items: list[dict[str, Any]], ref: str) -> "tuple[dict[str, Any] | None, str]":
@@ -165,7 +169,9 @@ class MemoryUsedTool(Tool):
         turn, items = got
         lines = [LEAD, *(_line(it) for it in items), HOW_TO_FIX]
         public = [{"kind": it.get("kind"), "id": it.get("id"), "label": it.get("label"),
-                   "fix": list(it.get("fix") or [])} for it in items]
+                   "fix": list(it.get("fix") or []),
+                   **({"lines": list(it["lines"])} if isinstance(it.get("lines"), list) else {})}
+                  for it in items]
         return ToolResult(ok=True, output="\n".join(lines), data={"items": public, "turn": turn, "door": HREF})
 
 
@@ -177,7 +183,7 @@ class MemoryFixTool(R._RecordTool):  # noqa: SLF001 — the records module's own
         "Fix one thing Iron Jarvis was given from memory for its last reply in this chat (That's wrong): "
         "`item` = the text in brackets memory_used gives (kind:id); `action` = `correct` (give the right "
         "words in `text`: the user's own sentence, at most 280 characters), `forget` (a preference, a "
-        "client's preference, a memory entry; on a recap it withdraws the recap's lines) or `exclude` "
+        "client's preference, a memory entry; on a recap it withdraws the ONE wrong line, given in `line`) or `exclude` "
         "(a note, an earlier chat, an agent run, a file, earlier work or project knowledge is not brought "
         "up again; a note is never edited, it stays where it is kept). Correcting what is kept elsewhere "
         "also keeps the user's words as a preference. The user approves on a card; the fix has an Undo."
@@ -188,6 +194,7 @@ class MemoryFixTool(R._RecordTool):  # noqa: SLF001 — the records module's own
             "item": {"type": "string", "description": "The item, as memory_used gives it (kind:id)."},
             "action": {"type": "string", "enum": ["correct", "forget", "exclude"]},
             "text": {"type": "string", "description": "The right words (for correct)."},
+            "line": {"type": "string", "description": "A recap: the one wrong line, as memory_used lists it."},
         },
         "required": ["item", "action"],
     }
@@ -215,7 +222,8 @@ class MemoryFixTool(R._RecordTool):  # noqa: SLF001 — the records module's own
             return ToolResult(ok=False, error=why)
         action = str(args.get("action") or "").strip()
         try:
-            fixed = await asyncio.to_thread(F.apply, self.platform, item, action, args.get("text"))
+            fixed = await asyncio.to_thread(F.apply, self.platform, item, action, args.get("text"),
+                                            str(args.get("line") or "")[:800])
         except F.FixRefused as exc:
             _DESC.set(None)
             return ToolResult(ok=False, error=exc.sentence)

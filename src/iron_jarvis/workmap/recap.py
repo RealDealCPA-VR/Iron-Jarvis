@@ -982,15 +982,45 @@ class WithdrawConflict(Exception):
     """The recap changed since it was withdrawn: Undo would take that with it."""
 
 
-def withdraw(engine: Any, wid: str) -> "dict[str, Any] | None":
-    """Next leaps 15-b: the owner said the recap of ``wid`` was wrong. Its
-    kept lines are taken out of the recap (never rewritten for the owner:
-    the conversation's own later recap is written and checked as before)
-    and each line's key is kept (``withdrawn_json``), so no rewrite brings
-    it back (:func:`check`, :func:`_store`). Its open items are settled in
-    the same write (``open_items.sync`` with what is left: none). Answers
-    what Undo needs ``{text, withdrawn, lines}``, or None when there is no
-    kept recap with lines. BLOCKING."""
+def kept_lines(engine: Any, wid: str) -> list[str]:
+    """The lines of the KEPT recap of ``wid`` as they are now ([] for none).
+    BLOCKING."""
+    with session_scope(engine) as db:
+        row = db.get(WorkRecap, wid)
+        if row is None or row.state != RECAP_KEPT:
+            return []
+        return [ln for ln in str(row.text or "").split("\n") if ln.strip()]
+
+
+def same_recap_line(a: Any, b: Any) -> bool:
+    """Are ``a`` and ``b`` the same recap line (their words, the label left
+    off: :func:`line_key`)? A line as the reply carried it was masked
+    (``workmap.keys.clean_line``), so the stored line is compared masked too.
+    Pure."""
+    want = line_key(a)
+    if not want:
+        return False
+    if line_key(b) == want:
+        return True
+    try:
+        from .keys import mask_line
+
+        return line_key(mask_line(b)) == want
+    except Exception:  # noqa: BLE001 — a line that cannot be masked is not that line
+        return False
+
+
+def withdraw(engine: Any, wid: str, chosen: Any) -> "dict[str, Any] | None":
+    """Next leaps 15-b: the owner said ONE line of the recap of ``wid`` was
+    wrong (``chosen``: the line's words, as the reply carried it). That line
+    is taken out of the recap (never rewritten for the owner: the
+    conversation's own later recap is written and checked as before) and its
+    key is kept (``withdrawn_json``), so no rewrite brings it back
+    (:func:`check`, :func:`_store`). Every other line stays, Open lines
+    included. An Open line's open item is settled in the same write
+    (``open_items.sync`` with the Open lines left). Answers what Undo needs
+    ``{text, after, withdrawn, line, covers, source_updated}``, or None when
+    there is no kept recap holding that line. BLOCKING."""
     from . import open_items
 
     with open_items.WRITING, session_scope(engine) as db:
@@ -998,47 +1028,62 @@ def withdraw(engine: Any, wid: str) -> "dict[str, Any] | None":
         if row is None or row.state != RECAP_KEPT:
             return None
         lines = [ln for ln in str(row.text or "").split("\n") if ln.strip()]
-        if not lines:
+        gone = [ln for ln in lines if same_recap_line(chosen, ln)]
+        if not gone:
             return None
+        left = [ln for ln in lines if ln not in gone]
         before = withdrawn_of(row.withdrawn_json)
         keys_now = list(before)
-        for ln in lines:
+        for ln in gone:
             k = line_key(ln)
             if k and k not in keys_now:
                 keys_now.append(k)
-        prior = {"text": row.text, "withdrawn": before, "lines": len(lines)}
-        row.text = ""
+        after = "\n".join(left)
+        prior = {"text": row.text, "after": after, "withdrawn": before, "line": gone[0],
+                 "covers": str(row.covers or ""), "source_updated": str(row.source_updated or "")}
+        row.text = after
         row.withdrawn_json = json.dumps(keys_now[-WITHDRAWN_MAX:])
         db.add(row)
-        # Only Open lines settle items; no Done line asks anything again.
-        open_items.sync(db, wid, [], now=_now())
+        # Only Open lines are items: the ones left stay open, the withdrawn
+        # one is settled. Done lines are not passed (no "Mark it done?" again).
+        open_items.sync(db, wid, [ln for ln in left if _OPEN_LINE_RX.match(ln)], now=_now())
         db.commit()
         return prior
 
 
 def put_back(engine: Any, wid: str, prior: "dict[str, Any]") -> str:
-    """Undo :func:`withdraw`: the lines and the withdrawn list as they were,
-    and the recap's open items open again (``open_items.sync``). Refuses
-    (:class:`WithdrawConflict`) when the recap was written again since.
-    BLOCKING."""
+    """Undo :func:`withdraw`: the recap's lines and the withdrawn list as
+    they were, and the recap's open items open again (``open_items.sync``).
+    Refuses (:class:`WithdrawConflict`) unless the recap is exactly as the
+    withdrawal left it: still kept, the same lines, written from the same
+    conversation. A rewrite since (one that kept lines, one that kept
+    nothing, or a try that failed) is never undone over, and never claimed
+    as put back. BLOCKING."""
     from . import open_items
 
-    text = str((prior or {}).get("text") or "")
+    prior = prior if isinstance(prior, dict) else {}
+    text = str(prior.get("text") or "")
     with open_items.WRITING, session_scope(engine) as db:
         row = db.get(WorkRecap, wid)
         if row is None:
             raise WithdrawConflict("That recap is no longer on record, so there is nothing to put back.")
-        if str(row.text or "").strip():
+        same = (
+            row.state == RECAP_KEPT
+            and str(row.text or "") == str(prior.get("after") or "")
+            and str(row.covers or "") == str(prior.get("covers") or "")
+            and str(row.source_updated or "") == str(prior.get("source_updated") or "")
+        )
+        if not same or not text.strip():
             raise WithdrawConflict(
-                "That work was recapped again since, so Undo would overwrite the new recap."
+                "That work was recapped again since, so Undo would overwrite the new recap. Nothing was changed."
             )
         row.text = text
-        row.withdrawn_json = json.dumps(list((prior or {}).get("withdrawn") or []))
+        row.withdrawn_json = json.dumps(list(prior.get("withdrawn") or []))
         db.add(row)
         opens = [ln for ln in text.split("\n") if _OPEN_LINE_RX.match(ln)]
         open_items.sync(db, wid, opens, now=_now())
         db.commit()
-    return "the recap's lines are back"
+    return "the recap line is back"
 
 
 def _window_chars(platform: Any, provider: str, model: str) -> int:
