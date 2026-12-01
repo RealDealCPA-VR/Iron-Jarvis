@@ -456,6 +456,30 @@ def _tree(pid: int) -> list[str]:
     return [p.name().lower()] + [ch.name().lower() for ch in p.children(recursive=True)]
 
 
+def _process_gone(pid: int) -> bool:
+    """True once the server process has exited (or is a zombie).
+
+    Checking ``pid_exists`` and then ``status()`` raced: a process that was
+    exiting between the two raised ``NoSuchProcess`` (CI, 2026-12-01). A
+    process that has gone at ANY point counts as gone, and one still exiting
+    is given a bounded wait for its own exit, never a sleep. A server that
+    was not stopped is still running after the wait, so this stays red.
+    """
+    import psutil
+
+    try:
+        proc = psutil.Process(pid)
+        proc.wait(timeout=10)
+        return True
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.TimeoutExpired:
+        try:
+            return proc.status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return True
+
+
 def _whoami(client: MCPClient) -> dict:
     import asyncio
 
@@ -497,9 +521,7 @@ def test_a_real_direct_start_has_no_launcher_in_its_tree(tmp_path, state):
         mcp_tools_mod.close_tools_clients(tools)
         mcp_tools_mod.forget_load_record("directpack")
         mcp_tools_mod.forget_live_client("directpack")
-    import psutil
-
-    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == "zombie"
+    assert _process_gone(pid)
 
 
 @needs_node
@@ -579,7 +601,6 @@ def test_a_direct_start_that_does_not_answer_falls_back_to_npx_once(
 def test_a_start_shut_down_during_the_direct_handshake_starts_nothing_else(
     tmp_path, state, monkeypatch
 ):
-    import psutil
 
     monkeypatch.setattr(dl, "DIRECT_INIT_TIMEOUT_S", 60.0)
     c = make_npx_cache(tmp_path, "pkg", "pkg", sources={"dist/index.js": HANGS})
@@ -607,7 +628,7 @@ def test_a_start_shut_down_during_the_direct_handshake_starts_nothing_else(
     assert not th.is_alive() and "err" in box
     assert transport.spawn_count == 1  # the launcher was never started
     assert not (tmp_path / "npx.log").exists()
-    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == "zombie"
+    assert _process_gone(pid)
 
 
 def test_the_connect_timeout_shuts_the_transport_down(monkeypatch):
