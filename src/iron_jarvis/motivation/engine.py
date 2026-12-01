@@ -120,9 +120,11 @@ class IntentEngine:
         category: str = "general",
         priority: int = 3,
         autonomy_level: str = "suggest",
+        local_only: bool = False,
     ) -> GoalRecord:
         """Record a standing goal. Recording NEVER acts — acting is gated later by
-        the goal's dial + budget + ``config.autonomy_enabled``."""
+        the goal's dial + budget + ``config.autonomy_enabled``. H-1:
+        ``local_only`` for a goal recorded inside Local only work."""
         text = (text or "").strip()
         if not text:
             raise ValueError("goal text is required")
@@ -136,6 +138,7 @@ class IntentEngine:
             category=(category or "general").strip() or "general",
             priority=max(1, min(5, int(priority))),
             autonomy_level=autonomy_level,
+            local_only=local_only is True,
         )
         with session_scope(self.p.engine) as db:
             db.add(rec)
@@ -166,6 +169,12 @@ class IntentEngine:
             if rec is None:
                 return None
             for key, value in fields.items():
+                if key == "local_only":
+                    # H-1: only ever turned ON (its words were changed inside
+                    # Local only work); nothing turns it off.
+                    if value is True:
+                        rec.local_only = True
+                    continue
                 if key not in allowed or value is None:
                     continue
                 if key == "autonomy_level" and value not in AUTONOMY_LEVELS:
@@ -481,7 +490,20 @@ class IntentEngine:
         # daily driver where suggestions accumulate faster than they're reviewed.
         if self._all_backlogs_full(goals):
             return {"ran": False, "reason": "backlog_full"}
+        # H-1: a goal recorded inside Local only work is read by this call,
+        # so the WHOLE pulse runs Local only: the one decision call (the
+        # router refuses a planner off this network; the heuristic then
+        # decides), the proposal's notice (the bus stamps it, so the phone
+        # gets no words) and a run it starts (``create_session``).
+        if any(g.local_only is True for g in goals):
+            from ..providers.egress import local_only_scope
 
+            with local_only_scope(True):
+                return await self._deliberate_on(goals, cfg, wait=wait)
+        return await self._deliberate_on(goals, cfg, wait=wait)
+
+    async def _deliberate_on(self, goals: list[GoalRecord], cfg: Any, *, wait: bool) -> dict:
+        """The body of :meth:`deliberate` once there is something to decide."""
         context = self._gather_context(goals)
         decision = await self._decide(context, goals)
         goal = self._resolve_goal(decision.get("goal_id"), goals)
@@ -566,6 +588,8 @@ class IntentEngine:
             agent_type=decision["agent_type"],
             task=decision["task"],
             risk=decision["risk"],
+            # H-1: a Local only goal's proposal quotes its words.
+            local_only=goal.local_only is True,
         )
         return rec, True
 
@@ -573,7 +597,15 @@ class IntentEngine:
         # 03-a review: a suggestion from the owner's record (``source``
         # "notice") is not this engine's backlog, and its title can quote a
         # Local only chat's words: it never reaches the deliberation model.
-        pending = [p for p in self.list_proposals(status="pending") if p.source != "notice"]
+        # H-1: nor does a Local only goal's proposal, unless this pulse is
+        # itself Local only (``deliberate``).
+        from ..providers.egress import local_only_now
+
+        home = local_only_now()
+        pending = [
+            p for p in self.list_proposals(status="pending")
+            if p.source != "notice" and (home or p.local_only is not True)
+        ]
         events = [
             {"type": e.type, "ts": e.ts}
             for e in list(self.p.event_bus.history)[-_RECENT_EVENTS:]
@@ -745,6 +777,10 @@ class IntentEngine:
             self_dev=is_self_dev,
             origin="autonomy",
             **({"workspace_root": workspace_root} if workspace_root else {}),
+            # H-1: work on a goal recorded inside Local only work is Local
+            # only (refused by name when its model leaves this network), an
+            # Approve pressed later included. Passed only then.
+            **({"options": {"local_only": True}} if getattr(goal, "local_only", False) is True else {}),
         )
         # Book the action against the budget NOW (before the run finishes) so a
         # concurrent tick can't double-spend; mark the proposal executed durably.

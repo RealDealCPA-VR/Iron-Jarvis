@@ -2418,13 +2418,24 @@ def build_platform(
             _run_outcome.STATUS_DID_NOTHING: _oc.WORD_DID_NOTHING,
             _run_outcome.STATUS_SKIPPED: "Skipped",
         }.get(status, _oc.WORD_FAILED)
+        words = detail
+        if fired.get("local_only") and fired.get("workflow_run"):
+            # H-1: a Local only schedule's workflow RAN, and this line may
+            # quote its steps (the step that stopped it, the ones it went on
+            # past): into a chat that is not Local only it says the fixed
+            # words instead, as a Local only run's own report does (05-b
+            # review 5). A chat that cannot be read is not Local only.
+            from .providers.egress import thread_local_only
+
+            if not await asyncio.to_thread(thread_local_only, platform.engine, chat):
+                words = _cd.LOCAL_ONLY_RUN_WORDS
         report = {
             "kind": "schedule",
             "name": task.name,
             "id": task.id,
             "href": "/schedules",
             "outcome": word,
-            "words": detail,
+            "words": words,
             "key": f"schedule:{task.id}:{fire_key}",
         }
         try:
@@ -2591,6 +2602,15 @@ def build_platform(
                 # Local only on every fire, whatever its chat says now. Only
                 # ever turns it on.
                 fire_options["local_only"] = True
+                # H-1: and its report keeps the run's words home unless the
+                # chat it reports to is Local only when it reports (05-b
+                # review 5's mark, read by ``chat_delivery``): a schedule a
+                # Local only rule's run made reports to that rule's chat.
+                from .agents import chat_delivery as _cd_home
+
+                _report = fire_options.get(_cd_home.REPORT_OPTION)
+                if isinstance(_report, dict):
+                    fire_options[_cd_home.REPORT_OPTION] = {**_report, _cd_home.REPORT_WORDS_HOME: True}
             if rehearsal_id:
                 # Leap 06-a: the run carries its rehearsal; the person who
                 # pressed Rehearse started it (passed only then).
@@ -2771,9 +2791,21 @@ def build_platform(
                 detail = "; ".join(knob_notes) + " — " + detail
             return detail
         if task.kind == "workflow":
-            result = _run_scheduled_workflow(payload)
-            if inspect.isawaitable(result):
-                result = await result
+            # H-1: a workflow schedule made inside Local only work (its
+            # ``payload.local_only``, the knob a task fire reads above) runs
+            # its workflow inside a Local only scope, so every run its steps
+            # create is Local only (``orchestrator.create_session``: refused
+            # by name when its model leaves this network). Only ever on: an
+            # outer Local only scope (a rule's "once more") is never turned off.
+            import contextlib as _ctxlib
+
+            from .providers import egress as _egress_wf
+
+            with (_egress_wf.local_only_scope(True) if payload.get("local_only") is True
+                  else _ctxlib.nullcontext()):
+                result = _run_scheduled_workflow(payload)
+                if inspect.isawaitable(result):
+                    result = await result
             ref = payload.get("workflow") or payload.get("name") or "inline"
             # Leap 05-b (review): the run this fire ran, for the rules that
             # hear its end (its steps' posture: Local only, careful).
@@ -2951,10 +2983,27 @@ def build_platform(
         except Exception:  # noqa: BLE001 — the row is the record either way
             _log.warning("schedule %r: its end could not reach the rules", task.name, exc_info=True)
 
+    def _phone_words(kept_home: bool, fired: dict, detail: str) -> str:
+        """H-1: what a fire's phone and desktop line may quote. A Local only
+        schedule's fire whose run (or workflow run) existed quotes nothing of
+        it; one refused before any run quotes Iron Jarvis's own reason (the
+        model it refused by name). Pure."""
+        if kept_home and (fired.get("session_id") or fired.get("workflow_run")):
+            return ""
+        return detail
+
     def _run_scheduled(task):
         async def _fire():
             payload = json.loads(task.payload_json or "{}")
             fired: dict = {"session_id": "", "outcome": ""}
+            # H-1: a Local only schedule (19-b's knob, stamped by every door
+            # a Local only run can use) keeps what its run said off every
+            # destination that leaves this PC or reaches a chat that is not
+            # Local only: the phone and desktop line says how it ended, never
+            # its words; its chat report keeps them home (``_schedule_report``).
+            kept_home = isinstance(payload, dict) and payload.get("local_only") is True
+            if kept_home:
+                fired["local_only"] = True
             # Idea 39 (39-a): this fire's name in its chat report's repeat key.
             from .core.ids import utcnow as _utcnow
 
@@ -3048,7 +3097,8 @@ def build_platform(
                 _record_outcome(task.name, "error", detail, fired["session_id"])
                 await _tell_rules_it_ended(task, "error", detail, fired)
                 _deliver_outcome(
-                    task, payload, "error", detail, bell_says=_bell_says(fired, "error")
+                    task, payload, "error", _phone_words(kept_home, fired, detail),
+                    bell_says=_bell_says(fired, "error"),
                 )
                 await _schedule_report(task, "error", detail, fired, fire_key)
                 return
@@ -3057,7 +3107,8 @@ def build_platform(
             await _tell_rules_it_ended(task, status, detail, fired)
             if status != _run_outcome.STATUS_CANCELLED:
                 _deliver_outcome(
-                    task, payload, status, detail, bell_says=_bell_says(fired, status),
+                    task, payload, status, _phone_words(kept_home, fired, detail),
+                    bell_says=_bell_says(fired, status),
                     asked=str(fired.get("asked") or ""),
                 )
                 await _schedule_report(task, status, detail, fired, fire_key)
@@ -3090,6 +3141,8 @@ def build_platform(
                 # Release 11: and its own folder, and the schedule's inputs.
                 "folder": rec.folder or "",
                 **({"inputs": payload["inputs"]} if isinstance(payload.get("inputs"), dict) else {}),
+                # H-1: a Local only workflow runs Local only from a schedule too.
+                "local_only": rec.local_only is True,
             }
         # Never silently "complete" a zero-step workflow — that masked every
         # mis-configured schedule as a success.

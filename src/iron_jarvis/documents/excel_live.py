@@ -763,6 +763,12 @@ class ExcelLiveEditTool(Tool):
         words, ok = await restore(undo)
         return ToolResult(ok=ok, output=words if ok else "", error=None if ok else words)
 
+    def wrote_path(self, args: dict[str, Any], result: ToolResult) -> str:
+        """H-1: the workbook Excel changed, by its full path as Excel names
+        it (the call may name it by its file name, or not at all), for the
+        record of file changes. "" for a workbook not saved anywhere yet."""
+        return str((result.data or {}).get("path") or "")
+
     @staticmethod
     def _unchanged(ctx: ToolContext, why: str) -> ToolResult:
         """A refusal that left the workbook exactly as it was, said FIRST: in

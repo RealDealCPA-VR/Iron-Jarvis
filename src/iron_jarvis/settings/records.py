@@ -2568,6 +2568,13 @@ class ScheduleUpdateTool(_RecordTool):
                     )
                 except ScheduleRefused as exc:
                     return ToolResult(ok=False, error=exc.detail)
+                # H-1: a new payload written INSIDE Local only work holds that
+                # work's words, so the schedule runs Local only from now on
+                # (the knob ``schedule_create`` stamps). A change of timing,
+                # a pause or "report here" writes no words and stamps nothing.
+                from ..scheduling.tools import stamp_local_only
+
+                payload = stamp_local_only(payload)
             # 38-a: the "until" rides only when asked (left out, the
             # scheduler keeps or ends it by its own rule).
             until_kw = {"resume_at": resume_at} if resume_at is not None else {}
@@ -2675,7 +2682,14 @@ class WorkflowUpdateTool(_RecordTool):
                 cur = await asyncio.to_thread(snap_workflow, self.platform, target)
                 steps = args["steps"] if isinstance(args.get("steps"), list) else (cur or {}).get("steps") or []
                 desc = args["description"] if isinstance(args.get("description"), str) else (cur or {}).get("description") or ""
-                await asyncio.to_thread(store.save, target, steps, desc)
+                # H-1: new steps written inside Local only work are that
+                # work's words, so every run of it is Local only from now on.
+                # A rename or a new description alone writes no step and keeps
+                # its mark as it is.
+                from ..providers.egress import local_only_now
+
+                local = isinstance(args.get("steps"), list) and local_only_now()
+                await asyncio.to_thread(lambda: store.save(target, steps, desc, local_only=local))
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
         after = await asyncio.to_thread(snap_workflow, self.platform, new_name or name)
@@ -2842,6 +2856,10 @@ class WorkflowScheduleTool(_RecordTool):
         name = self._target(args)
         if await asyncio.to_thread(snap_workflow, self.platform, wf) is None:
             return ToolResult(ok=False, error=f"There is no workflow called {wf!r}.")
+        # H-1: made inside Local only work, the schedule's runs are Local only
+        # (the knob ``schedule_create`` stamps; the fire reads it).
+        from ..scheduling.tools import stamp_local_only
+
         try:
             await asyncio.to_thread(
                 self.platform.scheduler.add_task,
@@ -2850,7 +2868,7 @@ class WorkflowScheduleTool(_RecordTool):
                 run_at=args.get("run_at"),
                 interval_seconds=args.get("interval_seconds"),
                 kind="workflow",
-                payload={"workflow": wf},
+                payload=stamp_local_only({"workflow": wf}),
             )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
@@ -4024,6 +4042,13 @@ class GoalUpdateTool(_GoalTool):
                     fields[k] = int(fields[k])
         except (TypeError, ValueError):
             return ToolResult(ok=False, error="priority and the budgets are whole numbers.")
+        # H-1: new words written inside Local only work are that work's, so
+        # the goal is Local only from now on (``GoalRecord.local_only``). A
+        # status, a dial or a budget writes no words and stamps nothing.
+        from ..providers.egress import local_only_now
+
+        if "text" in fields and local_only_now():
+            fields["local_only"] = True
         await asyncio.to_thread(self.platform.intent.update_goal, gid, **fields)
         after = await asyncio.to_thread(snap_goal, self.platform, gid)
         if after and after["text"] != before["text"]:
@@ -4210,8 +4235,14 @@ class ReflexCreateTool(_ReflexTool):
 
         # Idea 39: made in a chat, each run reports there.
         report_chat = await asyncio.to_thread(report_chat_for, self.platform, ctx)
+        # H-1: made inside Local only work, every run it starts is Local only
+        # whatever becomes of its chat (``ReflexRule.local_only``).
+        from ..providers.egress import local_only_now
+
+        local_only = local_only_now()
         rule = await asyncio.to_thread(
             lambda: self.platform.reflex.add(
+                local_only=local_only,
                 name=str(args.get("name") or ""),
                 source=source,
                 match=match,
@@ -4424,6 +4455,13 @@ class ReflexUpdateTool(_ReflexTool):
                 if problem:
                     await asyncio.to_thread(restore_reflex, self.platform, rid, before)
                     return ToolResult(ok=False, error=problem)
+            # H-1: task words written INSIDE Local only work are that work's,
+            # so every run of the rule is Local only from now on. A switch,
+            # a project, a folder or a limit writes no words and stamps nothing.
+            from ..providers.egress import local_only_now
+
+            if "task_template" in edits and local_only_now():
+                await asyncio.to_thread(self.platform.reflex.keep_local_only, rid)
         if enabled is True:
             # Leap 05-a: on is on — a rule that paused itself resumes too.
             await asyncio.to_thread(self.platform.reflex.resume, rid)

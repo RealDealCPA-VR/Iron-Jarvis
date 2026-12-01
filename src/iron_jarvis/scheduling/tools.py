@@ -104,6 +104,15 @@ class ScheduleCreateTool(Tool):
             )
         except ScheduleRefused as exc:
             return ToolResult(ok=False, error=exc.detail)
+        # H-1 (north star 2): a schedule made INSIDE Local only work carries
+        # Local only itself, on the knob a fire reads whatever becomes of its
+        # chat (19-b's ``payload.local_only``; ``platform._dispatch_scheduled``
+        # only ever turns it on, ``Scheduler.update_task`` never takes it off).
+        # Its chat alone is not enough: a Local only rule's run reports to a
+        # chat that is not Local only (05-b). Stamped AFTER the add-time check,
+        # so a schedule a Local only chat could make before is made the same
+        # way; a fire whose model leaves this network is refused by name.
+        payload = stamp_local_only(payload)
         from ..agents.chat_delivery import report_chat_for, stamp_when_linked
 
         # Review: a NEW chat's first turn reads its chat through the turn.
@@ -298,6 +307,20 @@ class ScheduleListTool(Tool):
             output=f"{total} scheduled task{'' if total == 1 else 's'}:\n" + "\n".join(shown) + more,
             data={"schedules": results[:LIST_MAX]},
         )
+
+
+def stamp_local_only(payload: Any) -> Any:
+    """H-1: ``payload`` with ``local_only: True`` when the call runs inside
+    Local only work (``egress.local_only_now``), else ``payload`` unchanged
+    (never a ``local_only`` written False: a stored True stays, see
+    ``Scheduler.update_task``). The one stamp every schedule door a run can
+    use applies (``schedule_create``, ``schedule_update``'s new payload,
+    ``workflow_schedule``). A COPY; never raises."""
+    from ..providers.egress import local_only_now
+
+    if not local_only_now():
+        return payload
+    return {**(payload if isinstance(payload, dict) else {}), "local_only": True}
 
 
 #: Idea 39 (39-a): the words on a create card when the record reports here.

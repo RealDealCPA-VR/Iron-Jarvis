@@ -49,6 +49,22 @@ def _workflow_steps(platform: Any, payload: dict) -> Any:
         return None
 
 
+def _fire_model(platform: Any, payload: dict) -> "tuple[str, str]":
+    """H-1: ``(provider, model)`` a task fire of ``payload`` would run on, as
+    the fire's own door judges it (``orchestrator.create_session``): the
+    payload's pair, else the app's default provider with its default model.
+    A schedule a Local only run made names no model, so its edit is judged by
+    the model it would really use, never refused for naming none. BLOCKING-
+    free; never raises."""
+    provider = str(payload.get("provider") or "").strip()
+    model = str(payload.get("model") or "").strip()
+    if provider:
+        return provider, model
+    cfg = getattr(platform, "config", None)
+    default = str(getattr(cfg, "default_provider", "") or "")
+    return default, model or str(getattr(cfg, "default_model", "") or "")
+
+
 def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_user: bool = True) -> None:
     """The add-time rules, shared by POST and PATCH (v1.299.0) so an edit
     can never land a payload the add would have refused. Fail NOW, not at
@@ -153,7 +169,7 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
         if payload.get("local_only") is True or (isinstance(stored, dict) and stored.get("local_only") is True):
             from .offers import LOCAL_ONLY_OFF_NETWORK, _model_stays_home
 
-            if not _model_stays_home(platform, str(payload.get("provider") or ""), str(payload.get("model") or "")):
+            if not _model_stays_home(platform, *_fire_model(platform, payload)):
                 raise ScheduleRefused(status_code=409, detail=LOCAL_ONLY_OFF_NETWORK)
     # v1.299.0: the knobs, ONE rule set (scheduling/knobs.validate_knobs)
     # for POST, PATCH and the agent-made tool. A route is the user.

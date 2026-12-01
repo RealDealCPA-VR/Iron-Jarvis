@@ -795,6 +795,15 @@ class ReflexRouter:
         # (which used to run project-agnostic even when the rule knew better).
         if wf.project_id is None and rule.project_id:
             wf.project_id = rule.project_id
+        # Leap 05-b (review 2) / H-1: a Local only task's end, or a rule made
+        # inside Local only work, starts a Local only run, kept on its record
+        # (``WorkflowEngine.create_record``), so a resume after its question
+        # is Local only too.
+        local = (rule.source == "run_ended" and bool(str((context or {}).get("local_only") or ""))) or (
+            rule_is_local_only(rule)
+        )
+        if local:
+            wf.local_only = True
         engine = WorkflowEngine(self.p, self.orch)
         # Persists the run record now — off the loop (v1.505.0, north-star
         # 5.4), and awaited, so the record exists before its run is launched.
@@ -834,7 +843,6 @@ class ReflexRouter:
         # workflow this rule starts runs Local only too (every run its steps
         # create is, ``orchestrator.create_session``), as the card's Limits
         # line says.
-        local = rule.source == "run_ended" and bool(str((context or {}).get("local_only") or ""))
         self._launch(_kept_local(work, True) if local else work, run.id)
         return {"ok": True, "kind": "workflow", "workflow": wf.name, "run_id": run.id}
 
@@ -951,10 +959,11 @@ class ReflexRouter:
                 options[LIMITS_OPTION] = kept
             if getattr(rule, "limits_stop_json", "") and getattr(self, "store", None) is not None:
                 await _off_loop(functools.partial(self.store.clear_stop, rule.id))
-        if rule.source == "run_ended" and str((context or {}).get("local_only") or ""):
+        if (rule.source == "run_ended" and str((context or {}).get("local_only") or "")) or rule_is_local_only(rule):
             # Leap 05-b (review): the task that ended was Local only, and its
             # words are in this task, so this run is Local only too (refused
             # by name, at create_session, when its model leaves this network).
+            # H-1: so is every run of a rule made inside Local only work.
             options["local_only"] = True
             # Review 5: and its report keeps those words home unless the chat
             # it reports to is Local only (read when it reports).
@@ -1033,6 +1042,8 @@ class ReflexRouter:
         wf = await _off_loop(functools.partial(WorkflowStore(self.p.engine).load_def, name))
         if wf is None:
             return f"The workflow “{name}” is no longer saved, so it was not run once more."
+        if local_only:
+            wf.local_only = True  # H-1: kept on the run's record (a resume stays Local only)
         engine = WorkflowEngine(self.p, self.orch)
         run = await _off_loop(functools.partial(engine.create_record, wf, started_by=rule_started_by(rule)))
         work = engine.run_record(run, wf)
@@ -1189,21 +1200,31 @@ def _kept_here(rule: ReflexRule, context: dict[str, str]) -> dict[str, str]:
     return context
 
 
+def rule_is_local_only(rule: Any) -> bool:
+    """H-1: was ``rule`` made (or its task words changed) inside Local only
+    work (``ReflexRule.local_only``)? Pure; a junk value reads off."""
+    return getattr(rule, "local_only", False) is True
+
+
 def local_only_hand_off_words(rule: ReflexRule, context: dict[str, str]) -> str:
     """Leap 05-b (review 2): the row's words when a ``run_ended`` rule would
     hand a Local only task's end to a REMOTE AGENT, else "". A remote agent
     runs on another computer, so its work can never be Local only: nothing of
     that task (its name, what it does, how it ended, what it said) is handed
-    on. Pure."""
-    if (
-        str(getattr(rule, "source", "") or "") != "run_ended"
-        or str(getattr(rule, "action", "") or "") != "remote_agent"
-        or not str((context or {}).get("local_only") or "")
-    ):
+    on. H-1: nor anything of a rule made inside Local only work (its task
+    words are that work's). Pure."""
+    if str(getattr(rule, "action", "") or "") != "remote_agent":
         return ""
     agent = _short(str(getattr(rule, "target", "") or ""))[:80]
     which = f"the remote agent “{agent}”" if agent else "a remote agent"
-    return f"The task that ended was Local only, so it was not handed to {which}."
+    if (
+        str(getattr(rule, "source", "") or "") == "run_ended"
+        and str((context or {}).get("local_only") or "")
+    ):
+        return f"The task that ended was Local only, so it was not handed to {which}."
+    if rule_is_local_only(rule):
+        return f"This rule was made in Local only work, so it was not handed to {which}."
+    return ""
 
 
 def once_more_schedule_words(name: str) -> str:

@@ -1052,6 +1052,19 @@ async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[s
     return True
 
 
+def night_setup(task: dict[str, Any]) -> dict[str, Any]:
+    """The coding session's first setup for night task ``task``: its model
+    when it names one, and (H-1) ``local_only`` when it was queued inside
+    Local only work, so every turn of its session is Local only
+    (``egress.effective_local_only`` reads the session's own setup): a model
+    off this network is refused by name, the internet tools are not armed.
+    Pure."""
+    setup = {k: v for k, v in {"provider": task.get("provider"), "model": task.get("model")}.items() if v}
+    if task.get("local_only") is True:
+        setup["local_only"] = True
+    return setup
+
+
 async def start_task(d: Any, task: dict[str, Any]) -> bool:
     """Start ONE queued task: its session on a NEW branch (the one create
     path), then its first turn (or its attempts), as Iron Jarvis's own
@@ -1089,7 +1102,7 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
                 why = await asyncio.to_thread(pay_problem, platform, *_night_pair(platform, task))
                 if why:
                     raise CreateRefused(why)
-            setup = {k: v for k, v in {"provider": task["provider"], "model": task["model"]}.items() if v}
+            setup = night_setup(task)
             # v1.424.0 (D6): the account the user chose for this task — checked
             # again now (removed or turned off since, Iron-Proxy off, another
             # vendor's account): refused in words, the task FAILED with the
@@ -1438,12 +1451,14 @@ def _picks(raw: "list[TryOnBody] | None") -> list[dict[str, str]]:
     return [{"provider": p.provider.strip(), "model": (p.model or "").strip()} for p in (raw or [])]
 
 
-async def add_night_task(d: Any, body: NightTaskBody) -> dict[str, Any]:
+async def add_night_task(d: Any, body: NightTaskBody, *, local_only: bool = False) -> dict[str, Any]:
     """``POST /build/night``'s body, lifted (v1.438.0, chat-first plan Wave 4
     group A) so chat's ``night_task_add`` queues a task through THE same
     checks: the folder (``fs_policy.root_problem`` and a repository that can
     branch), the models, the account. Queues it LAST and wakes the loop.
-    Raises :class:`~iron_jarvis.harness.night.NightRefused` in words."""
+    H-1: ``local_only`` (chat's tool, inside Local only work) is kept on the
+    task, so its session runs Local only. Raises
+    :class:`~iron_jarvis.harness.night.NightRefused` in words."""
     folder = await _check_folder(body.folder)
     picks = _picks(body.try_on)
     if body.issue and picks:
@@ -1457,12 +1472,13 @@ async def add_night_task(d: Any, body: NightTaskBody) -> dict[str, Any]:
         task = await asyncio.to_thread(functools.partial(
             queue_issue, d.platform.engine, folder, int(body.issue), body.words,
             provider=body.provider.strip(), model=body.model.strip(), team=body.team, account=account,
+            **({"local_only": True} if local_only is True else {}),
         ))
     else:
         task = await asyncio.to_thread(
             N.add_task, d.platform.engine, folder=folder, words=body.words,
             provider=body.provider.strip(), model=body.model.strip(), team=body.team, try_on=picks,
-            account=account,
+            account=account, local_only=local_only is True,
         )
     wake_night_loop()
     return task

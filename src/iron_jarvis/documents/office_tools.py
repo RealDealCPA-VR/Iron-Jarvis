@@ -586,6 +586,12 @@ class RestoreDocumentVersionTool(Tool):
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return await revert_workspace_file(undo, ctx)
 
+    def wrote_path(self, args: dict[str, Any], result: ToolResult) -> str:
+        """H-1: the file the version was written back over, by its absolute
+        path (the call may name it relative to the chat's folder), for the
+        record of file changes."""
+        return str((result.data or {}).get("abs_path") or "")
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from . import versions
 

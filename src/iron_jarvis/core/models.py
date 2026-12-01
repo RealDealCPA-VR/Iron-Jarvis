@@ -437,6 +437,13 @@ class ToolInvocation(SQLModel, table=True):
     #: (``agents/outcome``). False / "" on every other row. Additive.
     rehearsed: bool = False
     would: str = ""
+    #: H-1: the ABSOLUTE path a file-changing call really wrote, when the tool
+    #: says it (``Tool.wrote_path``: the document open in Word or Excel, a
+    #: version put back over a file), so the record of file changes
+    #: (``detections/ledger``) names the file and not what the call was given
+    #: (a bare name, a relative path, or nothing for "the one in front").
+    #: "" for every other row. Additive.
+    wrote: str = ""
     created_at: datetime = Field(default_factory=utcnow)
 
 

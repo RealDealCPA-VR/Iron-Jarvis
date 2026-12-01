@@ -463,6 +463,15 @@ class Tool(ABC):
                 return str(exc) or f"{self.name} cannot use {raw}"
         return ""
 
+    def wrote_path(self, args: dict[str, Any], result: "ToolResult") -> str:
+        """H-1: the ABSOLUTE path of the file this SUCCESSFUL call really
+        wrote, when the call's arguments may not say it (a bare name, a
+        relative path, "the one in front"); "" = the arguments say it, or no
+        file. The registry keeps it on the call's row (``ToolInvocation.wrote``)
+        and the record of file changes reads it first. Must not raise or
+        block. Default: ""."""
+        return ""
+
     def redact_args(self, args: dict[str, Any]) -> dict[str, Any]:
         """Return a copy of ``args`` safe to PERSIST/return — the tool-invocation
         transcript is written to the DB at rest, returned by session export, and

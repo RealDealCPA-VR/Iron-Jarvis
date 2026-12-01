@@ -215,8 +215,13 @@ class WorkflowCreateTool(Tool):
         # a project-less caller no longer silently unpins it.
         _store = WorkflowStore(self.platform.engine)
         existed = _store.get(name) is not None
+        # H-1: saved inside Local only work, every run of it is Local only,
+        # whoever starts it later (a schedule, a rule, the Run button).
+        from ..providers.egress import local_only_now
+
         rec = _store.save(
-            name, steps, args.get("description", ""), project_id=pid
+            name, steps, args.get("description", ""), project_id=pid,
+            local_only=local_only_now(),
         )
         data: dict[str, Any] = {"name": rec.name, "steps": len(steps), "id": rec.id}
         try:

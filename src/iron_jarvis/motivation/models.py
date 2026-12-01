@@ -63,6 +63,12 @@ class GoalRecord(SQLModel, table=True):
     tokens_spent: int = 0
     last_acted_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
+    #: H-1: recorded (or its words changed) INSIDE Local only work. Its words
+    #: reach a model only inside a Local only scope: a deliberation that reads
+    #: it, the proposal it leads to and the run that works on it are Local
+    #: only (``IntentEngine.deliberate`` / ``_execute``). Never turned off.
+    #: Additive; NULL on an older table reads as off.
+    local_only: bool | None = Field(default=False)
 
 
 class ProposalRecord(SQLModel, table=True):

@@ -129,6 +129,12 @@ class ReflexRule(SQLModel, table=True):
     #: href, at}``), shown on the row as "Needs you"; cleared by the next
     #: start and by a new Keep it. "" = none.
     limits_stop_json: str = ""
+    #: H-1: made (or its task words changed) INSIDE Local only work, so every
+    #: run it starts is Local only whatever becomes of its chat, and nothing
+    #: of it is handed to a remote agent (``reflex/router``). Only ever turned
+    #: on (``ReflexStore.keep_local_only``); removing the rule is the way out.
+    #: Additive; NULL on an older table reads as off.
+    local_only: bool | None = Field(default=False)
 
     def decoded_start(self) -> dict:
         """``start_json`` as a dict (junk reads ``{}``)."""

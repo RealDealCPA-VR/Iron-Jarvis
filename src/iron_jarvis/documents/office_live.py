@@ -446,6 +446,13 @@ class WordLiveEditTool(Tool):
         words, ok = await restore(undo)
         return ToolResult(ok=ok, output=words if ok else "", error=None if ok else words)
 
+    def wrote_path(self, args: dict[str, Any], result: ToolResult) -> str:
+        """H-1: the document Word changed, by its full path as Word names it
+        (the call may name it by its file name, or not at all: "the one in
+        front"), for the record of file changes. "" for a document Word has
+        not saved anywhere yet."""
+        return str((result.data or {}).get("path") or "")
+
     @staticmethod
     def _unchanged(ctx: ToolContext, why: str) -> ToolResult:
         """A refusal that left the document exactly as it was, said FIRST."""

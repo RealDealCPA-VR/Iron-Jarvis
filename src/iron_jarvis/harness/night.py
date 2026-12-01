@@ -228,6 +228,11 @@ class NightTaskRecord(SQLModel, table=True):
     source_ref: str = ""
     source_url: str = ""
     outside_json: str = ""
+    #: H-1: queued INSIDE Local only work (a Local only chat, a Local only
+    #: run), so its coding session runs Local only (``setup.local_only``,
+    #: ``routes/night.start_task``) whatever becomes of its chat or the
+    #: default model by night. Never turned off. Additive; NULL reads off.
+    local_only: bool | None = Field(default=False)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     started_at: datetime | None = None
@@ -312,6 +317,8 @@ def view(row: Any) -> dict[str, Any]:
         # 26-c: a task made from a GitHub issue says so ("From issue #12");
         # its words for the model stay off every page but the title.
         **_source_view(row),
+        # H-1: queued inside Local only work; its session runs Local only.
+        "local_only": getattr(row, "local_only", False) is True,
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
         "started_at": _iso(row.started_at),
@@ -366,13 +373,14 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
              team: bool = False, try_on: "list[dict[str, str]] | None" = None,
              account: str = "", start_now: bool = False, asked_from: str = "",
              report_json: str = "", source: str = "", source_ref: str = "", source_url: str = "",
-             outside_json: str = "") -> dict[str, Any]:
+             outside_json: str = "", local_only: bool = False) -> dict[str, Any]:
     """Queue one task LAST. The caller checked the folder and the models
     (the route). ``start_now`` / ``asked_from`` / ``report_json``: next leaps
     12-a, a task the phone's Start made (``harness/phone_code``).
     ``source`` / ``source_ref`` / ``source_url`` / ``outside_json``: 26-c, a
     task made from a GitHub issue (``harness/github_issues.queue``); a second
-    one for an issue that is still queued or running is refused. BLOCKING."""
+    one for an issue that is still queued or running is refused. H-1:
+    ``local_only`` for a task queued inside Local only work. BLOCKING."""
     text = str(words or "").strip()
     if not text:
         raise NightRefused(NO_WORDS)
@@ -401,6 +409,7 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
             start_now=bool(start_now), asked_from=str(asked_from or ""), report_json=str(report_json or ""),
             source=str(source or ""), source_ref=str(source_ref or "") if source else "",
             source_url=str(source_url or "") if source else "", outside_json=str(outside_json or "") if source else "",
+            local_only=local_only is True,
         )
         db.add(row)
         db.commit()

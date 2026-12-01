@@ -76,8 +76,12 @@ class WorkflowStore:
         description: str = "",
         project_id: str | None = None,
         folder: str | None = None,
+        local_only: bool = False,
     ) -> WorkflowRecord:
         """Upsert the workflow named ``name`` with ``steps`` (JSON) + ``description``.
+
+        H-1: ``local_only`` True (a save made inside Local only work) marks
+        it Local only; False KEEPS whatever it was (no save turns it off).
 
         Release 11 (the intelligence plan): ``folder`` is the folder its tool
         steps work in (None = KEEP it, "" = none), and a save that changes
@@ -121,6 +125,8 @@ class WorkflowStore:
                 row.steps_json = steps_json
                 row.folder = new_folder
                 row.updated_at = utcnow()
+            if local_only is True:
+                row.local_only = True
             db.add(row)
             if project_id is not None:  # None = caller said nothing = KEEP
                 pin = project_id.strip()
@@ -324,6 +330,8 @@ class WorkflowStore:
         rec = self.get(name)
         if rec is None:
             return None
+        # H-1: steps put back are steps it held before (no new words), so a
+        # restore keeps the workflow's Local only mark as it is (``save``).
         return self.save(name, json.loads(v.steps_json or "[]"), v.description, folder=v.folder or "")
 
     def load_def(self, name: str) -> WorkflowDef | None:
@@ -340,6 +348,8 @@ class WorkflowStore:
                 "steps": json.loads(rec.steps_json or "[]"),
                 "project_id": self.get_project_id(rec.name),
                 "folder": rec.folder or "",
+                # H-1: a Local only workflow's every run is Local only.
+                "local_only": rec.local_only is True,
             }
         )
 

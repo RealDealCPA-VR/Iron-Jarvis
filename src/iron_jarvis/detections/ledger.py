@@ -8,8 +8,12 @@ Maps ``ToolInvocation`` rows onto the shared EVENT shape (source
   ``DynamicToolRecord`` name) -> ``command.executed`` with the command text;
 * the file readers / writers -> ``file.read`` / ``file.write`` with the path
   (a tool that reads TWO files — ``compare_documents``,
-  ``excel_accounts_diff`` — yields one event per file). No registered tool
-  deletes a file, so nothing maps to ``file.delete`` today;
+  ``excel_accounts_diff`` — yields one event per file). A writer whose row
+  says the absolute path it really wrote (``ToolInvocation.wrote``, H-1: a
+  document open in Word or Excel, a version put back) is recorded with that
+  path. Every registered tool that writes a file is a writer here, or is
+  named with its reason in ``tests/test_h1_file_changes_recorded.py``. No
+  registered tool deletes a file, so nothing maps to ``file.delete`` today;
 * the web tools (``web_fetch``, ``browse``, ``web_extract``, ``web_look``,
   ``browser_navigate``, ``browser_create_tab``) and ``pixio_upload`` (which
   sends a local file out) -> ``network.request`` with the url (and path);
@@ -133,8 +137,25 @@ FILE_WRITE_TOOLS = frozenset(
         "multi_edit",
         "notebook_edit",
         "apply_patch",
+        # H-1: a change to a document or workbook OPEN in Word or Excel (the
+        # file the app has open is changed; the user saves it), a version
+        # put back over a file, and a download renamed, moved or copied. Each
+        # names the file by the absolute path it really wrote
+        # (``ToolInvocation.wrote``): the call may give a bare name, a
+        # relative path, a download's id, or nothing ("the one in front").
+        "word_live_edit",
+        "excel_live_edit",
+        "restore_document_version",
+        "download_manage",
+        # H-1: matching two lists writes a file only with ``save_as``: a
+        # file.write then (its row names the file), else what it was.
+        "excel_reconcile",
     }
 )
+#: H-1: file writers whose call writes a file only sometimes: recorded as a
+#: file.write only when their row names the file they wrote
+#: (``ToolInvocation.wrote``), else as a plain ``tool.called``.
+WRITES_ONLY_WHEN_SAID = frozenset({"excel_reconcile"})
 
 #: The file headers of an ``apply_patch`` patch (harness/patch.py), read for
 #: the paths it writes; at most :data:`_PATCH_PATHS_MAX` events per call.
@@ -159,6 +180,10 @@ _PATH_KEYS = (
     "folder", "root", "dir", "directory",
 )
 _WRITE_PATH_KEYS = ("new_path", "output_path", "out_path", "dest", "destination")
+#: H-1: how a call names the document or workbook OPEN in Word or Excel (a
+#: file name or a full path), read last, for a row that does not say where it
+#: wrote (one from before ``ToolInvocation.wrote``, a document never saved).
+_OPEN_FILE_KEYS = ("document", "workbook")
 
 #: The registry's own refusal sentences (tools/permissions.py + registry.py),
 #: for an ``ask`` row whose ``tool.denied`` event has been pruned.
@@ -246,6 +271,7 @@ def to_events(
     """One ledger row -> its normalized EVENT(s) (two for a two-file read)."""
     args = _args(row)
     name = row.tool or ""
+    wrote = str(getattr(row, "wrote", "") or "").strip()
     event: dict[str, Any] = {
         "session_id": session_id or row.session_id,
         "source": SOURCE,
@@ -272,8 +298,10 @@ def to_events(
     elif name in FILE_READ_TOOLS:
         event["path"] = _first(args, _PATH_KEYS)
         action = "file.read"
-    elif name in FILE_WRITE_TOOLS:
-        event["path"] = _first(args, _WRITE_PATH_KEYS + _PATH_KEYS)
+    elif name in FILE_WRITE_TOOLS and (wrote or name not in WRITES_ONLY_WHEN_SAID):
+        # H-1: the file the call really wrote, when its row says it (the
+        # absolute path), else what the call was given.
+        event["path"] = wrote or _first(args, _WRITE_PATH_KEYS + _PATH_KEYS + _OPEN_FILE_KEYS)
         action = "file.write"
     elif name in NETWORK_TOOLS:
         event["url"] = _first(args, ("url",))

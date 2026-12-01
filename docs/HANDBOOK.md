@@ -129,6 +129,19 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## What Local only work sets up stays Local only (v1.645.1)
+
+A schedule, rule, saved workflow, goal or night task made by **Local only**
+work now stays **Local only** itself, whatever becomes of the chat it reports
+to: it runs only on a model on your PC or network (any other model is refused
+by name), and its words stay out of a chat that is not Local only and out of
+your phone's messages. A change Iron Jarvis makes to a document open in Word
+or a workbook open in Excel, and a version put back over a file, now show as
+file changes in Activity › **Safety checks**, named by the file's full
+location.
+
+---
+
 ## Have Jarvis do it from Claude desktop, Claude Code or Codex (v1.647.0)
 
 In Claude desktop, Claude Code or Codex you can now say "have Jarvis tidy the

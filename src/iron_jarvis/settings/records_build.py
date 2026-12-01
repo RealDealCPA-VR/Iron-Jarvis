@@ -1004,8 +1004,13 @@ class NightTaskAddTool(_BuildTool):
             )
         except ValidationError:
             return ToolResult(ok=False, error="That task could not be read: its words, model or account are too long.")
+        # H-1: queued inside Local only work, its session runs Local only
+        # (the check above judged its models NOW; the mark keeps it so by
+        # night, whatever becomes of its chat or the default model).
+        from ..providers.egress import local_only_now
+
         try:
-            task = await add_night_task(d, body)
+            task = await add_night_task(d, body, local_only=local_only_now())
         except N.NightRefused as exc:
             return ToolResult(ok=False, error=_refusal_words(exc))
         R.bind_created(task["id"])

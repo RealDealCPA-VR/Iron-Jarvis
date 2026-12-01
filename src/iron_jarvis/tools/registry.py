@@ -852,6 +852,22 @@ def _source_map_of(result: "ToolResult | None") -> "dict[str, Any] | None":
     return smap if isinstance(smap, dict) else None
 
 
+def _wrote_of(tool: Any, args: Any, result: "ToolResult | None") -> str:
+    """H-1: the absolute path a SUCCESSFUL call really wrote, as its tool
+    says it (``Tool.wrote_path``); "" for anything else (a failed call, a
+    tool that says nothing, a relative answer). Never raises."""
+    if tool is None or result is None or not result.ok:
+        return ""
+    try:
+        path = str(tool.wrote_path(args if isinstance(args, dict) else {}, result) or "").strip()
+    except Exception:  # noqa: BLE001 — the row still lands, with the call's own arguments
+        _log.warning("could not read where %s wrote", getattr(tool, "name", "?"), exc_info=True)
+        return ""
+    import os
+
+    return path if path and os.path.isabs(path) else ""
+
+
 CACHEABLE_READ_TOOLS: frozenset[str] = frozenset(
     {"read_file", "read_document", "extract_pdf"}
 )
@@ -1866,6 +1882,8 @@ class ToolRegistry:
                 inv_id=inv_id,
                 # v1.549.0 (idea 30-a): a reader's map of its own answer.
                 source_map=_source_map_of(result),
+                # H-1: the file this call really wrote, when the tool says it.
+                wrote=_wrote_of(tool, args, result),
             )
         )
         self._interrupt_jobs.add(job)
@@ -2005,6 +2023,7 @@ class ToolRegistry:
         undo_settle: str | None = None,
         replace_undo: bool = False,
         source_map: "dict[str, Any] | None" = None,
+        wrote: str = "",
     ) -> None:
         """The terminal row + ``tool.executed`` for a call that FINISHED.
 
@@ -2030,6 +2049,7 @@ class ToolRegistry:
             undo_settle=undo_settle,
             replace_undo=replace_undo,
             source_map=source_map,
+            wrote=wrote,
         )
         await ctx.event_bus.publish(
             EventType.TOOL_EXECUTED,
@@ -2573,9 +2593,13 @@ class ToolRegistry:
         source_map: "dict[str, Any] | None" = None,
         rehearsed: bool = False,
         would: str = "",
+        wrote: str = "",
     ) -> str:
         """Persist the ToolInvocation (+ an UndoJournal row when an inverse was
         captured) and return the invocation id so the caller can tag its event.
+
+        ``wrote`` (H-1): the absolute path the call really wrote, when the
+        tool says it (``Tool.wrote_path``), for the record of file changes.
 
         v1.549.0 (idea 30-a): ``source_map`` — a reader's own map of its
         answer (``ToolResult.data["source_map"]``). After the row is written,
@@ -2648,6 +2672,7 @@ class ToolRegistry:
             ),
             rehearsed=bool(rehearsed),
             would=str(would or ""),
+            wrote=str(wrote or "")[:1000],
         )
         journal: "dict[str, Any] | None" = None
         if undo:

@@ -349,6 +349,9 @@ class WorkflowDef:
     #: (``WorkflowRecord.folder``). None = the project pin's folder, else a
     #: scratch folder, as before. A pinned project's folder wins.
     folder: str | None = None
+    #: H-1: every run of it is Local only (``WorkflowRecord.local_only``, or a
+    #: Local only schedule's inline steps), kept on the run's record.
+    local_only: bool = False
 
 
 def _agent_type(name: str) -> AgentType:
@@ -448,6 +451,8 @@ def load_workflow(data: dict) -> WorkflowDef:
         project_id=(str(data.get("project_id") or "").strip() or None),
         # Release 11: the folder its tool steps work in; absent = none.
         folder=(str(data.get("folder") or "").strip() or None),
+        # H-1: Local only only when it says so outright.
+        local_only=data.get("local_only") is True,
     )
 
 
@@ -1214,6 +1219,8 @@ class WorkflowEngine:
         found = _problems(steps_meta, structure_only=True)
         if found:
             raise BlockRefused(f"This workflow cannot run: {found[0]}.")
+        from ..providers.egress import local_only_now as _local_only_now
+
         record = WorkflowRunRecord(
             workflow_name=workflow.name,
             status="running",
@@ -1236,6 +1243,11 @@ class WorkflowEngine:
             # Idea 39 (39-a): run from a chat, its end is reported there.
             chat_thread_id=str(chat_thread_id or "").strip(),
             rehearsal_id=str(rehearsal_id or "").strip(),
+            # H-1: a Local only workflow, or a run started inside Local only
+            # work (a Local only chat's ``workflow_run``, a Local only
+            # schedule's fire), is Local only for its whole life, a resume
+            # after its question included (``run_record`` reads this).
+            local_only=workflow.local_only is True or _local_only_now(),
         )
         with session_scope(self.platform.engine) as db:
             db.add(record)
@@ -1294,14 +1306,25 @@ class WorkflowEngine:
         rehearsal = str(getattr(record, "rehearsal_id", "") or "").strip()
         if rehearsal:
             self._rehearsals[record.id] = rehearsal
+        # H-1: a Local only run (its record says so, ``create_record``) is
+        # driven inside a Local only scope, so every run its steps create is
+        # Local only (``orchestrator.create_session``, refused by name off
+        # this network) and every model a step calls is gated, a resume after
+        # its question included. Only ever ON: an outer scope stays as it is.
+        import contextlib
+
+        from ..providers.egress import local_only_scope
+
+        local = getattr(record, "local_only", False) is True or getattr(workflow, "local_only", False) is True
         try:
-            return await self._settled_on_raise(
-                record.id,
-                workflow.name,
-                self._drive_record(
-                    record, workflow, start_index, outputs, session_ids, inputs
-                ),
-            )
+            with local_only_scope(True) if local else contextlib.nullcontext():
+                return await self._settled_on_raise(
+                    record.id,
+                    workflow.name,
+                    self._drive_record(
+                        record, workflow, start_index, outputs, session_ids, inputs
+                    ),
+                )
         finally:
             if rehearsal:
                 self._rehearsals.pop(record.id, None)

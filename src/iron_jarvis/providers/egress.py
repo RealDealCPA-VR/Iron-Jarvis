@@ -484,6 +484,16 @@ def current_scope() -> LocalOnlyScope:
         return _OFF
 
 
+def local_only_now() -> bool:
+    """Is the work in flight in THIS context Local only (a Local only chat's
+    turn, a Local only run's tool call)? A turn sent with the one-message OK
+    still is: the OK covers that message's model call, never a record the
+    turn leaves behind. H-1: every door that makes a record which later runs
+    a model by itself reads this, and stamps the record Local only. Never
+    raises."""
+    return bool(current_scope().on)
+
+
 async def scoped_frames(frames: AsyncIterator[Any], scope: LocalOnlyScope) -> AsyncIterator[Any]:
     """*frames* iterated with *scope* set in the iterating task's context.
 

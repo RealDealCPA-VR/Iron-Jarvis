@@ -122,10 +122,12 @@ class ReflexStore:
         workspace_root: str = "",
         chat_thread_id: str = "",
         max_fires_per_hour: int | None = None,
+        local_only: bool = False,
     ) -> ReflexRule:
         """Leap 05-a: ``start`` (a file rule's folder, a download rule's site),
         ``agent_name``, ``workspace_root``, ``chat_thread_id`` and
-        ``max_fires_per_hour`` (12 when not given, D-05.3)."""
+        ``max_fires_per_hour`` (12 when not given, D-05.3). H-1:
+        ``local_only`` for a rule made inside Local only work."""
         rule = ReflexRule(
             name=name.strip() or match.strip() or "reflex",
             source=source,
@@ -142,12 +144,27 @@ class ReflexStore:
             workspace_root=str(workspace_root or "").strip(),
             chat_thread_id=str(chat_thread_id or "").strip(),
             max_fires_per_hour=_limit(max_fires_per_hour),
+            local_only=local_only is True,
         )
         with session_scope(self.engine) as db:
             db.add(rule)
             db.commit()
             db.refresh(rule)
         return rule
+
+    def keep_local_only(self, rule_id: str) -> bool:
+        """H-1: mark the rule Local only (its task words were changed inside
+        Local only work). Only ever ON: no edit and no door turns it off.
+        False when the rule is gone."""
+        with session_scope(self.engine) as db:
+            row = db.get(ReflexRule, rule_id)
+            if row is None:
+                return False
+            if row.local_only is not True:
+                row.local_only = True
+                db.add(row)
+                db.commit()
+        return True
 
     def remove(self, rule_id: str) -> bool:
         with session_scope(self.engine) as db:

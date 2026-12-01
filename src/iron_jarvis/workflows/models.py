@@ -74,6 +74,11 @@ class WorkflowRunRecord(SQLModel, table=True):
     #: event, and is left out of the Workflows page's run history. Additive;
     #: NULL on an older table reads as "".
     rehearsal_id: str = ""
+    #: H-1: this run is Local only (its saved workflow is, or it was started
+    #: inside Local only work), so ``WorkflowEngine.run_record`` drives it,
+    #: and a resume after its question, inside a Local only scope. Set only by
+    #: ``create_record``. Additive; NULL on an older table reads as off.
+    local_only: bool | None = Field(default=False)
     started_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
 
@@ -138,6 +143,11 @@ class WorkflowRecord(SQLModel, table=True):
     #: the project pin's folder, else a scratch folder, as before. A project
     #: pin with a folder wins. Additive column (auto-reconciled).
     folder: str = ""
+    #: H-1: saved (or its steps changed) INSIDE Local only work, so every run
+    #: of it is Local only, whoever starts it (``WorkflowEngine.create_record``
+    #: keeps it on the run). Only ever turned on (``WorkflowStore.save``).
+    #: Additive; NULL on an older table reads as off.
+    local_only: bool | None = Field(default=False)
 
 
 #: Release 11: the earlier versions one workflow keeps, at most.

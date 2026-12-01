@@ -56,12 +56,17 @@ class GoalAddTool(Tool):
         return await capture_create_undo(self.platform, "goal", "", pending=True)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # H-1: recorded inside Local only work, its words reach a model only
+        # inside a Local only scope (``IntentEngine.deliberate`` / ``_execute``).
+        from ..providers.egress import local_only_now
+
         try:
             rec = self.platform.intent.add_goal(
                 args.get("text") or "",
                 source="inferred",  # an agent recorded it on the user's behalf
                 category=args.get("category", "general"),
                 priority=int(args.get("priority", 3)),
+                **({"local_only": True} if local_only_now() else {}),
             )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))

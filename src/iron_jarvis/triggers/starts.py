@@ -880,6 +880,8 @@ def _workflow_run_facts(engine: Any, run_id: str) -> dict[str, Any]:
             "sessions": [str(s) for s in sessions if s] if isinstance(sessions, list) else [],
             "chat": str(getattr(rec, "chat_thread_id", "") or ""),
             "current": str(rec.current_session_id or ""),
+            # H-1: the run itself is Local only (``WorkflowEngine.create_record``).
+            "local_only": getattr(rec, "local_only", False) is True,
         }
 
 
@@ -895,7 +897,8 @@ def _workflow_posture(engine: Any, facts: dict[str, Any], payload: dict | None =
     local_only, careful = _posture_of_runs(
         engine, list(facts.get("sessions") or []) + steps + [str(facts.get("current") or "")]
     )
-    local_only = local_only or (payload or {}).get("local_only") is True or _chat_local_only(engine, facts.get("chat"))
+    local_only = (local_only or facts.get("local_only") is True or (payload or {}).get("local_only") is True
+                  or _chat_local_only(engine, facts.get("chat")))
     trigger = outputs.get("Trigger") if isinstance(outputs.get("Trigger"), dict) else {}
     careful = careful or str((trigger or {}).get("trust") or "") == "low"
     return local_only, careful
@@ -959,6 +962,16 @@ def ending_of_workflow(engine: Any, payload: dict | None) -> dict | None:
         return None
 
 
+def _schedule_kept_home(task: Any) -> bool:
+    """H-1: is the schedule itself Local only (19-b's ``payload.local_only``,
+    stamped by every door a Local only run can use)? Its own words are then
+    Local only work's, even for a fire refused before any run existed.
+    RAISES on a payload that cannot be read (the caller reads a fault as
+    Local only, review 3)."""
+    payload = task.decoded_payload() if hasattr(task, "decoded_payload") else {}
+    return isinstance(payload, dict) and payload.get("local_only") is True
+
+
 def _schedule_does(task: Any) -> str:
     """What a schedule does, in one line from its own record (a task's
     words, the workflow it runs): the rule's work is told it."""
@@ -998,7 +1011,9 @@ def ending_of_schedule(
             facts = _workflow_run_facts(engine, rid) if rid else {}
             wf_local, wf_careful = _workflow_posture(engine, facts) if facts else (False, False)
             s_local, s_careful = _posture_of_runs(engine, [sid])
-            local_only = wf_local or s_local or _chat_local_only(engine, getattr(task, "chat_thread_id", ""))
+            local_only = wf_local or s_local or _schedule_kept_home(task) or _chat_local_only(
+                engine, getattr(task, "chat_thread_id", "")
+            )
             careful = wf_careful or s_careful
         except Exception:  # noqa: BLE001 — unreadable: read as Local only, careful
             # Review 3: every read above raises on a fault (none answers
