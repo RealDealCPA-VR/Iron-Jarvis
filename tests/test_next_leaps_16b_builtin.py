@@ -563,14 +563,53 @@ def test_a_search_model_set_up_before_that_is_late_at_this_start_is_never_replac
     _never_on_by_itself(s)
 
 
+def _live_ollama(s, monkeypatch_ctx, choice: str) -> None:
+    """Ollama's search model answers at this start: the live base says so."""
+    from iron_jarvis.memory.embeddings import OllamaEmbedder
+
+    _kind, model, where = M.parse_choice(choice)
+    base = OllamaEmbedder(base_url=where, model=model)
+    monkeypatch_ctx.setattr(M.switch_of(s.p), "current", lambda: base)
+    monkeypatch_ctx.setattr(M, "reread_pass", lambda _p: {})  # no text reaches any Ollama here
+
+
 def test_a_live_search_model_set_up_before_is_remembered_for_a_late_start(scene, monkeypatch):
+    """Review 2: noted by the REAL path. A pass while Ollama's model is live
+    (state ON, so the negligible rule is never called) notes it; a later pass
+    where Ollama is late (no tagged rows, nothing found) never replaces it."""
     s = scene
     live = M.choice_id(M.KIND_OLLAMA, "nomic-embed-text", "http://127.0.0.1:11434")
     with monkeypatch.context() as m:
-        m.setattr(M, "_live_choice", lambda platform: live)  # Ollama answered at this start
-        assert M.negligible_on(s.d) is None
-    assert M.read(s.p.config.home)["earlier_setup"] == live
-    _never_on_by_itself(s)  # a later start where Ollama is late: still never replaced
+        _live_ollama(s, m, live)
+        assert M.setting_value(s.p) == live and M.state(s.p) == M.ON
+        assert "noticed" not in M.one_pass(s.d)
+    assert M.read(s.p.config.home).get("earlier_setup") == live
+    assert M.setting_value(s.p) is None and M._earlier_setup(s.p, M.read(s.p.config.home)) == "seen"
+    _never_on_by_itself(s)  # a later pass where Ollama is late: still never replaced
+
+
+def test_a_start_where_it_answers_notes_the_set_up_before(scene):
+    """Start-up sees it first (the loop's first pass is minutes later)."""
+    s = scene
+    cfg = SimpleNamespace(home=s.p.config.home, embedder_provider="auto", embedder_model="nomic-embed-text",
+                          ollama_base_url="http://127.0.0.1:11434")
+    live = M.choice_id(M.KIND_OLLAMA, "nomic-embed-text", "http://127.0.0.1:11434")
+    assert M.boot_embedder(cfg, reachable=lambda _u: True).model == "nomic-embed-text"
+    assert M.read(s.p.config.home).get("earlier_setup") == live
+    _never_on_by_itself(s)  # this daemon's own start found Ollama late
+
+
+def test_its_own_search_model_and_an_answer_are_never_noted_as_a_set_up_before(scene, monkeypatch):
+    s = scene
+    assert M.remember_live(s.p) == ""  # the stand-in
+    with monkeypatch.context() as m:  # the search model that comes with Iron Jarvis: the rule's own switch
+        m.setattr(M.switch_of(s.p), "current", lambda: s.built[-1] if s.built else BE.build())
+        assert M.remember_live(s.p) == ""
+    M.update(s.p.config.home, value="")  # Not now is an answer: nothing is noted after it
+    with monkeypatch.context() as m:
+        _live_ollama(s, m, M.choice_id(M.KIND_OLLAMA, "nomic-embed-text", "http://127.0.0.1:11434"))
+        assert M.remember_live(s.p) == ""
+    assert "earlier_setup" not in M.read(s.p.config.home)
 
 
 def test_with_no_earlier_set_up_the_stand_ins_own_rows_do_not_count(scene):

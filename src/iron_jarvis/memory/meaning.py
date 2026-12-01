@@ -436,7 +436,11 @@ def switch_of(platform: Any) -> Any:
 def _live_choice(platform: Any) -> str:
     """The choice the live base answers for ("" for the stand-in)."""
     sw = switch_of(platform)
-    base = sw.current() if sw is not None else None
+    return _choice_of(sw.current() if sw is not None else None)
+
+
+def _choice_of(base: Any) -> str:
+    """The choice *base* answers for ("" for the stand-in or none)."""
     model = str(getattr(base, "model", "") or "")
     where = str(getattr(base, "base_url", "") or "")
     if not base or model in ("", "mock") or not where:
@@ -510,7 +514,8 @@ def boot_embedder(config: Any, engine: Any = None, *, http: Any = None, reachabl
     * Never answered (also once the offer was only shown): the earlier
       behaviour (``embeddings.build_embedder``'s probe of Ollama's model),
       except that "auto" never uses a server off this network. Nothing is
-      written.
+      written but, once, the note that a search model set up before this
+      version answered (``earlier_setup``, :func:`_remember_setup`).
 
     A start never restarts the project knowledge walk: only a knowledge row
     the stand-in really writes does (``projects/knowledge``)."""
@@ -562,6 +567,7 @@ def boot_embedder(config: Any, engine: Any = None, *, http: Any = None, reachabl
         if provider == "auto" and url and not _private(str(url)):
             url = None  # "auto" never sends text off this network
         base = _build_base_embedder(provider, url, model, http=http, reachable=reachable)
+        _remember_setup(home, data, base)
     sw = SwitchableEmbedder(base if base is not None else MockEmbedder(), held=held, held_why=why)
     return CachingEmbedder(sw, engine) if engine is not None else sw
 
@@ -1496,6 +1502,7 @@ def one_pass(d: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"reattached": reattach(d)}
     st = state(platform)
     if st == ON:
+        remember_live(platform)
         out.update(reread_pass(platform))
     elif st in (OFF, OFFERED):
         if look_is_due(read(platform.config.home), FIND_DAILY_S):
@@ -1527,12 +1534,10 @@ def negligible_on(d: Any, *, total_ram: "int | None" = None) -> "dict[str, Any] 
     try:
         platform = d.platform
         home = platform.config.home
+        if remember_live(platform):
+            return None
         data = read(home)
         value = setting_value(platform)
-        if value and not answered(data) and not data.get("earlier_setup"):
-            # A search model set up before this version is live: remembered,
-            # so a later start where it is late never counts as "none".
-            update(home, earlier_setup=str(value))
         if answered(data) or data.get("negligible_at") or value is not None:
             return None
         if _earlier_setup(platform, data):
@@ -1560,6 +1565,39 @@ def negligible_on(d: Any, *, total_ram: "int | None" = None) -> "dict[str, Any] 
     except Exception:  # noqa: BLE001 — never kills the pass; it asks instead
         log.warning("search by meaning: the negligible rule could not turn it on", exc_info=True)
         return None
+
+
+def remember_live(platform: Any) -> str:
+    """16-b: a search model set up before this version (never answered) is
+    live now: note it once in the file (``earlier_setup``), so a later start
+    where it is late never counts as "no search model" for the negligible
+    rule (:func:`_earlier_setup`). Called where a live one is SEEN: at start
+    (:func:`boot_embedder`) and by every pass while it is on
+    (:func:`one_pass`). The search model that comes with Iron Jarvis is never
+    noted (it is the rule's own switch). Returns the noted choice, else "".
+    Never raises."""
+    try:
+        home = platform.config.home
+        sw = switch_of(platform)
+        return _remember_setup(home, read(home), sw.current() if sw is not None else None)
+    except Exception:  # noqa: BLE001
+        log.warning("search by meaning: a search model set up before could not be noted", exc_info=True)
+        return ""
+
+
+def _remember_setup(home: Any, data: dict[str, Any], base: Any) -> str:
+    try:
+        if answered(data) or data.get("earlier_setup"):
+            return ""
+        live = _choice_of(base)
+        parsed = parse_choice(live)
+        if parsed is None or parsed[0] == KIND_BUILTIN:
+            return ""
+        update(home, earlier_setup=live)
+        return live
+    except Exception:  # noqa: BLE001
+        log.warning("search by meaning: a search model set up before could not be noted", exc_info=True)
+        return ""
 
 
 def _bare_model(name: Any) -> str:
