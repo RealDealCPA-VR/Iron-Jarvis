@@ -151,7 +151,7 @@ that folder's open items.
 the run's own account, so on a Claude Code or Codex plan it counts toward
 that plan's limits. It shares Work recaps' limit of 30 a day, and only runs
 that finish after you say yes are recapped. Work that repeats by itself (a
-schedule, a workflow on a timer, a rule, a goal) with the same result every
+schedule, a workflow on a timer, a rule) with the same result every
 night is asked about once, not every night: a new request is sent only when
 the run's result or the files it changed are different.
 

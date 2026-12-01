@@ -134,9 +134,11 @@ RUN_SETTLE_S = 60.0
 #: 14-b: one tool's answer as the model is shown it.
 TOOL_CHARS = 1_200
 #: 14-b: runs that REPEAT by themselves: a schedule, a rule, a workflow's
-#: step (its cron trigger), a goal's iteration and autonomy. Asked about only
-#: when the result differs from the last one asked about.
-REPEAT_ORIGINS = ("schedule:", "reflex:", "workflow:", "goal:", "autonomy")
+#: step (its cron trigger) and autonomy. Asked about only when the result
+#: differs from the last one asked about. A goal's iterations are NOT here:
+#: each one carries the same goal on, so each is recapped (its Done lines
+#: are what mark an earlier iteration's Open lines "may be done").
+REPEAT_ORIGINS = ("schedule:", "reflex:", "workflow:", "autonomy")
 _RUN_ENDED = ("completed", "failed", "cancelled")
 #: 14-b: how a run ended, in the words its recap model is told, from Iron
 #: Jarvis's own record (the run's status, then ``Session.outcome``), never

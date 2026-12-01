@@ -513,7 +513,7 @@ def test_a_repeat_whose_files_or_outcome_differ_is_asked_about(scene):
     assert len(scene.calls) == 3
 
 
-@pytest.mark.parametrize("origin", ["goal:g1", "autonomy", "reflex:new invoice"])
+@pytest.mark.parametrize("origin", ["autonomy", "reflex:new invoice"])
 def test_other_runs_that_repeat_by_themselves_are_asked_about_once(scene, origin):
     for i in range(4):
         _run(scene, origin=origin, minutes_ago=5.0 + i)
@@ -528,6 +528,17 @@ def test_a_run_the_owner_started_twice_is_asked_about_each_time(scene):
     _run(scene, minutes_ago=10.0)
     _pass(scene)
     assert len(scene.calls) == 2
+
+
+def test_each_iteration_of_a_goal_is_asked_about(scene):
+    # A goal's iterations carry one job on (same task title, often the same
+    # file and outcome): a later iteration's Done lines are what mark an
+    # earlier one's Open lines "may be done", so none is skipped as a repeat.
+    sids = [_run(scene, origin="goal:g1", minutes_ago=5.0 + i) for i in range(3)]
+    for _ in range(5):
+        _pass(scene)
+    assert len(scene.calls) == 3
+    assert not any((r := _recap(scene, sid)) and r.reason == R.WHY_REPEAT for sid in sids)
 
 
 # --------------------------------------------------------------------------- #
