@@ -10,7 +10,7 @@ desktop is using its settings file". v1.639.1 read every "Access is denied"
   running, quit it".
 * A read-only file says so; anything else names the real reason and where
   the file is, never "quit Claude desktop".
-* v1.645.0: every one of these ends with ONE plain step ("To fix it: ..."),
+* v1.646.0: every one of these ends with ONE plain step ("To fix it: ..."),
   naming the button to press again (Connect, or Remove for Remove).
 * Every write is read back before the press says it worked.
 """

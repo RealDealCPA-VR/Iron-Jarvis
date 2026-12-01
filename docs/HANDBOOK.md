@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.645.0 (2026-11-19).*
+holds itself to. Current as of v1.646.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,44 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## Your reviewer checks your own models' coding work, by default (v1.646.0)
+
+If you run a model on your own PC or network and have a reviewer on your
+model team that is a cloud model, that reviewer now checks the local model's
+coding work without you turning anything on.
+
+**What happens.** In a coding session on your own model, the member of your
+model team with the **Reviewing a change** role does two short reads:
+
+- as the work starts, it reads the model's plan against what you asked for;
+- before the reply ends, it reads the finished change.
+
+Each is one short call. It tells the model what it missed and the model
+fixes it. You see a line under the reply saying who read the plan, and the
+usual review section with the verdict.
+
+**Why it is on by default.** On a set of 144 coding jobs, a local model
+working alone finished 128. With these two reads it finished 139, using
+about 6,000 tokens of the reviewer's account a job, where the cloud model
+doing the whole job itself uses about 141,000. Until now the reads sat behind
+**Hand work to my team first**, which is off unless you turn it on and does
+a good deal more, so most people never got them.
+
+**What it uses.** The reviewer's own account, on the model you set for that
+member. Nothing else answers in its place.
+
+**When it does not happen.** The job is done by a cloud model. The reviewer
+runs on your own network. No member holds the Review role. **Local only** is
+on. The reply is in low trust. The folder turned reviews off. In each case
+nothing is read and nothing is said.
+
+**To turn it off.** Settings, under your model team: **Have my reviewer
+check my own models' coding work**. Or ask in chat.
+
+**What it does not change.** **Hand work to my team first** works as
+before, and is still what hands reading, tests and drafts to your team and
+gives a cloud model's work a full review with tools.
 
 ## Connect Claude desktop says how to fix it (v1.645.0)
 

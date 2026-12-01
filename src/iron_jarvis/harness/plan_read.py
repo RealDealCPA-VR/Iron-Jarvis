@@ -241,7 +241,8 @@ class PlanRead:
         c = self.check
         return bool(
             c.platform is not None and not c.off and not c.checked_before
-            and c.team_review and c.config.enabled and c.config.review
+            and (c.team_review or getattr(c, "reviewer_reads", False))
+            and c.config.enabled and c.config.review
         )
 
     def _descriptions(self) -> list[tuple[str, str]]:
@@ -294,6 +295,18 @@ class PlanRead:
             names, words = [reviewer], TEAM_WORDS
         if not c._reviewer_exists():
             return None
+        # v1.646.0: with "Hand work to my team first" off the read is the
+        # reads' own switch (``Config.reviewer_reads``): only a model on this
+        # network is read, only by a reviewer that is not on it, and never
+        # for a coding session's team.
+        own_switch = not c.team_review
+        if own_switch:
+            from ..providers.egress import stays_on_this_network
+
+            if team_turn is not None or not stays_on_this_network(
+                    provider, getattr(c.platform, "providers", None),
+                    getattr(c.platform, "config", None), model):
+                return None
 
         def _own(rec: Any) -> bool:
             # A member that runs on the session's own model: its read of its
@@ -317,6 +330,8 @@ class PlanRead:
             piece=PLAN_PIECE, team=names, team_words=words,
         )
         record = getattr(pick, "record", None)
+        if own_switch and (record is None or not MT.leaves_network(c.platform, record)):
+            return None  # nothing to say: the switch is on for everyone
         if record is None:
             return {"why": str(getattr(pick, "refusal", "") or getattr(pick, "reason", "") or
                                "no reviewer could take it now")}
@@ -350,6 +365,8 @@ class PlanRead:
             picked = await asyncio.to_thread(self._pick, provider, model, pin, local_only)
             if picked is None:
                 return ""
+            if low_trust and not self.check.team_review:
+                return ""  # v1.646.0: the reads' own switch says nothing in low trust
             if low_trust:
                 self.result = {"state": STATE_NOT_RUN, "member": "", "model": "", "notes": 0,
                                "why": "this reply is in low trust, so its plan was not handed to a reviewer"}

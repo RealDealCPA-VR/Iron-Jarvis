@@ -534,6 +534,19 @@ SETTINGS: tuple[SettingDef, ...] = (
     # (no grant lifts it); turning it off applies at once. Read live.
     # v1.401.0: it also makes Iron Jarvis ITSELF hand each coding reply that
     # changed files to the team's reviewer at the finish (harness/finish).
+    # v1.646.0: the reviewer's two short reads of a LOCAL model's coding work
+    # (config.reviewer_reads). On by default; turning it ON again uses the
+    # reviewer's account, so from chat that asks (the team_first rule).
+    S("reviewer_reads", "Have my reviewer check my own models' coding work", "models", "bool",
+      "When a model on your own PC or network does coding work, the member of your model team "
+      "with the Review role reads its plan as the work starts and its finished change before the "
+      "reply ends, one short call each, and tells the model what it missed. This happens only "
+      "when that reviewer is a model in the cloud; it uses that member's own account, about "
+      "6,000 tokens each time. The reviewer has no tools and changes nothing. Off, your own models "
+      "work unchecked unless \"Hand work to my team first\" is on.",
+      tier="allow", floor_when=(True,), section="Model team",
+      aliases=("reviewer reads", "review my local model", "check my local model's work",
+               "reviewer checks my models")),
     S("team_first", "Hand work to my team first", "models", "bool",
       "When this is on, a coding session is asked to hand reading, test runs, first drafts and "
       "reviews to your model team by role, and to keep the planning and the final check on its own "

@@ -140,6 +140,7 @@ async def test_every_other_pairing_keeps_the_helper_review(world, session, rev):
 async def test_with_no_review_wanted_nothing_is_called(world):
     reviewer(world.p, "codex", who=CLOUD)
     world.p.config.team_first = False
+    world.p.config.reviewer_reads = False  # v1.646.0: the reads have a switch of their own, on by default
     work(world)
     out = await stream(world.p, body(world.ws, who=LOCAL))
     assert not change_calls(world) and "review" not in out["done"]["finish"]

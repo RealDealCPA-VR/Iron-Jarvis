@@ -3025,6 +3025,17 @@ class FinishCheck:
         from .change_read import ChangeRead
 
         self.change_read = ChangeRead(self)
+        #: v1.646.0 (``Config.reviewer_reads``, on by default, read as the
+        #: reply begins): the reviewer's two short reads apply to a LOCAL
+        #: model's work with a CLOUD reviewer even with "Hand work to my team
+        #: first" off. ``_reads_only``: this reply's review was asked for by
+        #: that switch alone, so it is the one-call read or nothing — never
+        #: a helper.
+        try:
+            self.reviewer_reads = getattr(getattr(platform, "config", None), "reviewer_reads", False) is True
+        except Exception:  # noqa: BLE001 - unreadable: off
+            self.reviewer_reads = False
+        self._reads_only = False
         self._lane_model: tuple[str, str] = ("", "")
 
     # -- what the lane tells it -------------------------------------------- #
@@ -3549,7 +3560,15 @@ class FinishCheck:
         # v1.618.0 (``harness/change_read``): the review is ONE fresh call
         # made as the note is written (after the tests settled), not a helper
         # of this round, when that read applies to this reply.
-        review = None if await self.change_read.takes_the_review() else self._review_call()
+        _fresh = await self.change_read.takes_the_review()
+        if self._reads_only and not _fresh:
+            # v1.646.0: asked for by the reads' own switch and the pairing
+            # does not fit (the session's model is in the cloud, or the
+            # reviewer is on this network): nothing is reviewed, as before.
+            self._review_wanted = False
+        # (With ``_review_wanted`` cleared above, ``_review_call`` is None: the
+        # switch alone never starts a helper.)
+        review = None if _fresh else self._review_call()
         if review is not None:
             # AFTER the test calls: a round runs them in order, so the tests
             # are done (and a failing one said) before the reviewer starts.
@@ -4022,7 +4041,24 @@ class FinishCheck:
         holds the Review role. Then it RUNS unless the reply is in low trust
         (said on the record: a low-trust reply hands nothing out). Cheap: no
         routing, no network — the team router decides at the call."""
-        if not (self.team_review and self.config.review) or REVIEW_TOOL not in self.gate:
+        if not self.config.review:
+            return
+        if not self.team_review:
+            # v1.646.0: "Hand work to my team first" is off, but the
+            # reviewer's reads have their own switch (see ``__init__``). It
+            # never applies to a coding session's team (its reviewer is
+            # reached through team_review), never in low trust, and it needs
+            # no helper door in the gate: no helper is started. Whether the
+            # pairing fits (a local model's work, a cloud reviewer) is decided
+            # by ``change_read.takes_the_review`` in :meth:`prepare`.
+            if not self.reviewer_reads or self.team is not None or low_trust:
+                return
+            if not await asyncio.to_thread(self._reviewer_exists):
+                return
+            self._review_wanted = True
+            self._reads_only = True
+            return
+        if REVIEW_TOOL not in self.gate:
             return
         if not await asyncio.to_thread(self._reviewer_exists):
             return

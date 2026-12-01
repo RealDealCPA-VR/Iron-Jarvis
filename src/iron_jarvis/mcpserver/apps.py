@@ -144,7 +144,7 @@ NOT_WRITTEN = "{label}'s settings file could not be changed, so nothing was chan
 #: swaps a new copy in over a file Claude desktop holds open. Closing its
 #: window is not enough: Claude desktop keeps running by the clock.
 CLAUDE_IN_USE_WHY = "Claude desktop is still running"
-#: v1.645.0: every Claude desktop failure ends with ONE plain step that fixes
+#: v1.646.0: every Claude desktop failure ends with ONE plain step that fixes
 #: it. ``{press}`` is the button to press again (Connect or Remove).
 FIX_QUIT_CLAUDE = (
     "To fix it: right-click the Claude icon by the clock (it may be under the ^ arrow) and choose Quit, "
@@ -183,7 +183,7 @@ NO_CLI_IN_TESTS = "A test never runs the real claude program."
 CUT_OFF_ENTRY_LEFT = (
     "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). "
     "Quit {label} fully, then press Remove.")
-#: v1.645.0: the same for Claude desktop, ending with the step that fixes it.
+#: v1.646.0: the same for Claude desktop, ending with the step that fixes it.
 CUT_OFF_ENTRY_FIX = "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). {fix}"
 CUT_OFF_CLI_LEFT = (
     "Claude Code can no longer reach Iron Jarvis, but Claude Code did not take it off its list ({why}). "
@@ -222,7 +222,7 @@ class AppConnectError(Exception):
         self.why = why or message
         #: The sentence already says everything (OT6): never wrapped again.
         self.whole = whole
-        #: v1.645.0: the one plain step that fixes it ("To fix it: ...") with
+        #: v1.646.0: the one plain step that fixes it ("To fix it: ...") with
         #: ``{press}`` left for the button the owner presses again, so Remove
         #: can re-word a failure and keep the step.
         self.fix = fix

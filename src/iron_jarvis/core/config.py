@@ -1369,6 +1369,16 @@ class Config(BaseModel):
     #: told — never the team router, its floors, account groups or pay limit.
     #: Read live; saved only through the settings writer.
     team_first: bool = False
+    #: v1.646.0: a model on the user's own network that does a coding job has
+    #: its PLAN and its FINISHED CHANGE read by the model team's reviewer, one
+    #: short call each (``harness/plan_read``, ``harness/change_read``), when
+    #: that reviewer is a model that is not on the network. ON by default (the
+    #: owner's decision, 2026-12-01): the reads were measured at about 6,000
+    #: tokens a job and took a local model from 128 to 139 of 144 jobs, and
+    #: behind "Hand work to my team first" nobody got them. It never starts a
+    #: review HELPER and tells the model nothing about the team: those stay
+    #: ``team_first``'s. Read as the reply begins.
+    reviewer_reads: bool = True
     #: v1.423.0 (Team notes, Phase 2): a model team member's CONFIRMED review
     #: findings are distilled into working habits the owner accepts or
     #: declines on its coach card (``agents/team_notes``); accepted habits
