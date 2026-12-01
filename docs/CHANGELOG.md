@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.642.0
+
+**That's wrong works for every kind of memory.** The **From memory** box beside a reply lists what Iron Jarvis was given from memory for it.
+
 ## v1.641.0
 
 **Choose where taught work moves to.** A new setting, **Move taught work to** (Settings › Memory & you › Night review), says which model the skills you teach should run on.
@@ -77,7 +81,3 @@
 ## v1.623.0
 
 **Label an issue on GitHub, find it in Tonight.** You can now hand a GitHub issue to the night shift by labelling it.
-
-## v1.622.0
-
-**Review comments answered one commit each, then one press to push and reply.** When people comment on a pull request a coding session (Chat › Code) opened, **Answer these** now leaves your branch tidy: each comment you ticked is answered on its own, and each answer is a small commit of its own.
