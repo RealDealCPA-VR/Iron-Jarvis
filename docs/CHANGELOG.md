@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.639.0
+
+**Taught work that runs commands is tried too, in the sealed room.** When you **Teach this to Iron Jarvis** on a chat that ran commands (a script, a report program, tests), the night review now tries that skill too.
+
 ## v1.638.0
 
 **Agent runs leave a recap.** Chats already leave a short recap when they go quiet: what was done, what was decided and what is still open, so the next chat in that folder starts knowing.
@@ -77,7 +81,3 @@
 ## v1.619.0
 
 **Told when a problem you sent is fixed.** When you sent a problem to the Iron Jarvis team (with **Send to the Iron Jarvis team** on Improvements) and a later version fixes it, the first time you open **Improvements** after updating you see one line:
-
-## v1.618.0
-
-**A cloud reviewer checks a local model's work in one short call.** When a model on your own PC or network does a coding job and your reviewer is a model in the cloud, the review of the finished change is now one short call instead of a long run with tools.
