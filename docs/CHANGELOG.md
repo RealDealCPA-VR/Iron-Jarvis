@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.636.0
+
+**A local model's long job no longer stops mid-file.** If you run a model on your own PC or network, long coding jobs could end in the middle: the model would read your files, say "Now I'll write the answer", and stop, with nothing written.
+
 ## v1.635.0
 
 **Add what you copied, your screen, or a file to Quick Ask.** Under the Quick Ask box (**Ctrl+Shift+Space**) there are now three buttons: **What I copied**, **My screen** and **Add a file**.
@@ -77,7 +81,3 @@
 ## v1.615.0
 
 **Send a problem to the Iron Jarvis team.** When something keeps going wrong inside Iron Jarvis, **Improvements** now offers a card: *Something is broken inside “read document”*, with how often it happened.
-
-## v1.614.0
-
-**The fix request says why each call failed.** **Copy as a fix request** (the report you paste to whoever works on Iron Jarvis) now names each failed call by its cause:

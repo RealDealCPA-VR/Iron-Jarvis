@@ -1066,6 +1066,7 @@
  "tests/test_list_folder.py": 0.04,
  "tests/test_livedoc_schedule_v1292.py": 4.83,
  "tests/test_liveness_memo_v1332.py": 0.0,
+ "tests/test_local_output_cap_v1636.py": 14.0,
  "tests/test_local_endpoint_refusal.py": 0.0,
  "tests/test_local_first_routing_v1148.py": 13.19,
  "tests/test_local_model_fit_v1573.py": 10.52,

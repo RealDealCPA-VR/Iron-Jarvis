@@ -152,8 +152,8 @@ class MultiEditTool(Tool):
         "`edits` is an ordered list of {old, new, replace_all?}; each is applied "
         "to the result of the ones before it, with edit_file's rule (`old` must "
         "match exactly once unless replace_all). An edit may name a block by "
-        "{start, end, new} instead of `old`: its first and last line (one line "
-        "each). All or nothing: if any edit fails, the file is not changed and "
+        "{start, end, new} instead of `old`: its first and last line (a line or "
+        "two each). All or nothing: if any edit fails, the file is not changed and "
         "the reply names that edit. One undo."
     )
     reversibility = Reversibility.REVERSIBLE

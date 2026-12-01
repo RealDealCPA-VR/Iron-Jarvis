@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.635.0 (2026-11-19).*
+holds itself to. Current as of v1.636.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,39 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## A local model's long job no longer stops mid-file (v1.636.0)
+
+If you run a model on your own PC or network, long coding jobs could end in
+the middle: the model would read your files, say "Now I'll write the
+answer", and stop, with nothing written. It looked like the model giving up.
+It was Iron Jarvis cutting it off.
+
+**What was wrong.** Iron Jarvis fits the length of each reply to the model's
+context size. When a model server does not say how big that is, Iron Jarvis
+assumed a small one. So once a job had read enough files, every reply was
+limited to about three pages of output, however large the model really is. A
+file longer than that was cut off part-way through being written, the
+unfinished step was thrown away, and the reply ended on its opening words.
+In two real runs of 144 coding jobs each, this hit 29 jobs.
+
+**What changes.** Nothing to set up.
+
+- When the job has plainly outgrown the size Iron Jarvis assumed, and the
+  model is still answering, the assumption is dropped and the reply gets the
+  normal, full length.
+- If a step is still cut off part-way, Iron Jarvis now notices even when the
+  model wrote a sentence first, tells the model its step was cut and to write
+  the file in parts, and the job carries on.
+
+**What keeps it safe.** A model whose context really is small says so when a
+request does not fit; Iron Jarvis reads that, remembers it, and fits every
+later reply to it, as before. Cloud models are untouched.
+
+Also in this release: when a model names a block of code by its first and
+last line (v1.632.0), it may give a couple of lines for each. In the first
+real run, the model gave two lines for the end in 7 of 9 tries and each was
+refused.
 
 ## Add what you copied, your screen, or a file to Quick Ask (v1.635.0)
 

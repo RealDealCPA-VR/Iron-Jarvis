@@ -193,6 +193,18 @@ def ask_for(cap: int, window: int | None, prompt_tokens: int) -> int:
         floor = min(cap, MIN_ASK, reserve_for(win, cap))
     else:
         floor = min(cap, REPLY_FLOOR)
+        if room < floor:
+            # v1.636.0: the prompt has OUTGROWN the window we only assumed
+            # (``DEFAULT_WINDOW``), and the server is still answering it: the
+            # assumption is wrong, so nothing is known that should shrink the
+            # reply. Ask the cap. (Read off a real run, 2026-12-01: a local
+            # model with a million-token window whose proxy states no window
+            # got 4,096 tokens for every reply once a coding session passed
+            # about 28,000 tokens of context; a file write of any size was cut
+            # mid-call and the reply ended. 29 of 284 jobs.) A server whose
+            # window really is that small refuses the request in words
+            # :meth:`ReplyBudget.retry_ask` reads, learns from, and retries.
+            return int(cap)
     return int(max(floor, min(cap, room)))
 
 
@@ -603,6 +615,31 @@ def leaked_call(text: Any) -> "tuple[str, int] | None":
         return None
 
 
+#: v1.636.0: a reply stopped at the output limit that shows far fewer words
+#: than the tokens it used spent the rest where nobody can see it: on a tool
+#: call the server's parser never handed back because its arguments never
+#: closed. Below this many output tokens the count is too small to judge.
+UNSEEN_MIN_TOKENS = 1_024
+
+
+def spent_unseen(response: Any, text: str) -> bool:
+    """Did a reply that stopped at the output limit spend most of its tokens
+    on something it does not show? True when the server COUNTED at least
+    :data:`UNSEEN_MIN_TOKENS` output tokens and the reply's words and
+    thinking together are fewer CHARACTERS than that count (about a quarter
+    of what those tokens could hold). A long text answer shows its tokens,
+    and stays the ``truncated`` + Continue case. Never raises."""
+    try:
+        usage = getattr(response, "usage", None) or {}
+        out = int(usage.get("output_tokens", 0) or 0)
+        if out < UNSEEN_MIN_TOKENS:
+            return False
+        shown = len(str(text or "")) + len(str(getattr(response, "thinking", "") or ""))
+        return shown < out
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def cut_off_round(
     response: Any, *, has_tools: bool, tool_names: Any = None,
 ) -> "list[str] | None":
@@ -628,9 +665,13 @@ def cut_off_round(
         text = getattr(response, "text", "") or ""
         if text.strip():
             leak = leaked_call(text)
-            if leak is None or not leak[0] or leak[0] not in set(tool_names or ()):
-                return None
-            return [leak[0]]
+            if leak is not None and leak[0] and leak[0] in set(tool_names or ()):
+                return [leak[0]]
+            if spent_unseen(response, text):
+                # v1.636.0: a call the server never handed back, after some
+                # words (see :func:`spent_unseen`): a cut call with no name.
+                return [""]
+            return None
         return []
     except Exception:  # noqa: BLE001 — not a cut, the old path
         return None

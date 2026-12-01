@@ -687,7 +687,7 @@
     "name": "write_file"
    },
    {
-    "description": "Replace `old` with `new` in a workspace text file. `old` must match the file EXACTLY ONCE (copy it with its indentation): the edit is refused when the text is not there or appears more than once — add surrounding lines to make it unique, or pass replace_all: true to change every occurrence. To replace a block of several lines without retyping it, give `start` and `end` instead of `old`: the block's first and last line (one line each); every line from one through the other is replaced by `new`. Line endings are kept. Reversible.",
+    "description": "Replace `old` with `new` in a workspace text file. `old` must match the file EXACTLY ONCE (copy it with its indentation): the edit is refused when the text is not there or appears more than once — add surrounding lines to make it unique, or pass replace_all: true to change every occurrence. To replace a block of several lines without retyping it, give `start` and `end` instead of `old`: the block's first and last line (a line or two each); every line from one through the other is replaced by `new`. Line endings are kept. Reversible.",
     "input_schema": {
      "properties": {
       "end": {
@@ -714,7 +714,7 @@
        "type": "boolean"
       },
       "start": {
-       "description": "Instead of `old`: the first line of the block to replace (that one line only).",
+       "description": "Instead of `old`: the first line of the block to replace (a line or two, not the block).",
        "type": "string"
       }
      },
@@ -828,7 +828,7 @@
     "name": "shell"
    },
    {
-    "description": "Make several exact edits to ONE workspace text file in a single call. `edits` is an ordered list of {old, new, replace_all?}; each is applied to the result of the ones before it, with edit_file's rule (`old` must match exactly once unless replace_all). An edit may name a block by {start, end, new} instead of `old`: its first and last line (one line each). All or nothing: if any edit fails, the file is not changed and the reply names that edit. One undo.",
+    "description": "Make several exact edits to ONE workspace text file in a single call. `edits` is an ordered list of {old, new, replace_all?}; each is applied to the result of the ones before it, with edit_file's rule (`old` must match exactly once unless replace_all). An edit may name a block by {start, end, new} instead of `old`: its first and last line (a line or two each). All or nothing: if any edit fails, the file is not changed and the reply names that edit. One undo.",
     "input_schema": {
      "properties": {
       "edits": {
@@ -2155,7 +2155,7 @@
     "name": "web_fetch"
    },
    {
-    "description": "Make several exact edits to ONE workspace text file in a single call. `edits` is an ordered list of {old, new, replace_all?}; each is applied to the result of the ones before it, with edit_file's rule (`old` must match exactly once unless replace_all). An edit may name a block by {start, end, new} instead of `old`: its first and last line (one line each). All or nothing: if any edit fails, the file is not changed and the reply names that edit. One undo.",
+    "description": "Make several exact edits to ONE workspace text file in a single call. `edits` is an ordered list of {old, new, replace_all?}; each is applied to the result of the ones before it, with edit_file's rule (`old` must match exactly once unless replace_all). An edit may name a block by {start, end, new} instead of `old`: its first and last line (a line or two each). All or nothing: if any edit fails, the file is not changed and the reply names that edit. One undo.",
     "input_schema": {
      "properties": {
       "edits": {

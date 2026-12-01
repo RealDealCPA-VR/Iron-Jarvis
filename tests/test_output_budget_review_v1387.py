@@ -810,8 +810,13 @@ def test_a_stated_limit_is_taken_up_to_the_ceiling_and_an_unknown_window_never_a
     assert cap_for(200_000) == REPLY_CEILING == 65_536
     assert cap_for(16_384) == 16_384
     assert cap_for(200_000, learned=12_000) == 12_000
-    # an UNKNOWN window with a prompt that would leave little room: the old 4,096
-    assert ask_for(32_768, None, 30_000) == 4_096
+    # an UNKNOWN window never asks below the old 4,096: with room left it is
+    # fitted, and (v1.636.0, tests/test_local_output_cap_v1636.py) a prompt
+    # that has OUTGROWN the window we only assumed asks the cap, because the
+    # assumption is plainly wrong (it asked 4,096 here, and a local model with
+    # a million-token window was cut mid-call on every long job).
+    assert ask_for(32_768, None, 25_000) == 4_500
+    assert ask_for(32_768, None, 30_000) == 32_768
     # a KNOWN window is honoured below it (down to 1,024)
     assert ask_for(32_768, 32_000, 29_000) == 1_024
 

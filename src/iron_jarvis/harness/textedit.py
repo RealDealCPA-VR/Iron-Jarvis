@@ -374,6 +374,9 @@ def apply_exact_edit(text: str, old: str, new: str, *, replace_all: bool = False
 
 #: A span is at most this many lines (a wrong ``end`` far below is refused).
 MAX_SPAN_LINES = 400
+#: ``start`` / ``end`` are the block's first / last line; a few lines are
+#: taken (v1.636.0), a whole block is `old`'s job.
+MAX_ANCHOR_LINES = 6
 
 
 @dataclass(frozen=True)
@@ -413,36 +416,51 @@ def apply_span_edit(text: str, start: str, end: str, new: str, *, near_line: int
     (both included) with ``new``: ``(new_text, first, last)`` (1-based lines
     of the span that was replaced), or :class:`EditError` in one sentence.
 
-    ``start`` and ``end`` are ONE line each and are compared with the file's
-    lines ignoring spacing at either end. ``end`` is the first line equal to
-    it at or below ``start``, at most :data:`MAX_SPAN_LINES` lines down (no
-    ``end``: the span is the ``start`` line alone). The span must be the only
-    one in the file; when several match, ``near_line`` picks the one whose
-    first line is nearest it. ``new`` is written as given."""
-    s = normalize_newlines(start).strip("\n")
-    e = normalize_newlines(end if end.strip() else start).strip("\n")
-    if "\n" in s or "\n" in e:
-        raise EditError(
-            "`start` and `end` are ONE line each: the first and the last line of the block to "
-            "replace. Do not put the lines between them in either."
-        )
-    s, e = s.strip(), e.strip()
+    ``start`` is the block's first line and ``end`` its last line; either
+    may be a FEW lines (the block's first lines, its last lines: a model that
+    was asked for "the last line" gave the last two in 7 of its first 9 span
+    edits, v1.636.0). They are compared with the file's lines ignoring
+    spacing at either end, blank lines at their own ends dropped. ``end`` is
+    the first match at or below ``start`` that does not end before ``start``
+    does, at most :data:`MAX_SPAN_LINES` lines down (no ``end``: the span is
+    the ``start`` lines alone). The span must be the only one in the file;
+    when several match, ``near_line`` picks the one whose first line is
+    nearest it. ``new`` is written as given."""
+
+    def _anchor(raw: str) -> list[str]:
+        got = [ln.strip() for ln in normalize_newlines(raw).split("\n")]
+        while got and not got[0]:
+            got.pop(0)
+        while got and not got[-1]:
+            got.pop()
+        return got
+
+    s = _anchor(start)
+    e = _anchor(end) or list(s)
     if not s:
         raise EditError("`start` is empty — give the exact text of the block's first line")
+    if len(s) > MAX_ANCHOR_LINES or len(e) > MAX_ANCHOR_LINES:
+        raise EditError(
+            f"`start` and `end` name the block's first and last line (at most {MAX_ANCHOR_LINES} "
+            "lines each). Do not put the lines between them in either; to give the whole text, "
+            "use `old`."
+        )
     lines = text.split("\n")
     if len(lines) > _HINT_MAX_LINES:
         raise EditError(f"{where} is too long for a span edit — use `old` with the exact text")
     stripped = [ln.strip() for ln in lines]
-    starts = [i for i, ln in enumerate(stripped) if ln == s]
+    starts = [i for i in range(len(stripped) - len(s) + 1) if stripped[i:i + len(s)] == s]
     if not starts:
-        hint = nearest_line_hint(text, s)
+        hint = nearest_line_hint(text, s[0])
         no = _nearest_line_no(hint)
         shown = f" Lines around it now:\n{numbered_window(text, no)}" if no else ""
         raise EditError(f"`start` line was not found in {where}. {hint}{shown}".rstrip())
     spans: list[tuple[int, int]] = []
     for i in starts:
         stop = min(len(lines), i + MAX_SPAN_LINES)
-        j = next((k for k in range(i, stop) if stripped[k] == e), None)
+        # (the end may overlap the start, but never ends before it does)
+        j = next((k + len(e) - 1 for k in range(i, stop)
+                  if stripped[k:k + len(e)] == e and k + len(e) >= i + len(s)), None)
         if j is not None:
             spans.append((i, j))
     # Several start lines that reach the SAME end line name one block: the

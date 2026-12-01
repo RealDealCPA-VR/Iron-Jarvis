@@ -107,13 +107,33 @@ def test_what_is_refused_says_what_the_file_holds():
         T.apply_span_edit(SRC, "def f():", "return nothing", "x", where="m.py")
     assert "`end` line was not found in m.py" in str(err.value) and "1| def f():" in str(err.value)
     with pytest.raises(T.EditError) as err:
-        T.apply_span_edit(SRC, "def f():\n    a = 1", "return a + b", "x")
-    assert "ONE line each" in str(err.value)
+        T.apply_span_edit(SRC, SRC, "return a", "x")
+    assert f"at most {T.MAX_ANCHOR_LINES} lines each" in str(err.value) and "use `old`" in str(err.value)
     with pytest.raises(T.EditError) as err:
         T.apply_span_edit(SRC, "b = 2", "return a + b", "    b = 2\n    return a + b")
     assert "nothing to change" in str(err.value)
     with pytest.raises(T.EditError):
         T.apply_span_edit(SRC, "   ", "x", "y")
+
+
+def test_the_first_and_last_line_may_be_a_few_lines_each():
+    """v1.636.0, read off a real run: asked for the block's last line, a local
+    model gave its last TWO in 7 of its first 9 span edits, and every one was
+    refused for it. A few lines at either end name the block just as well."""
+    text, first, last = T.apply_span_edit(SRC, "def f():\n    a = 1", "    b = 2\n    return a + b", "def f():\n    return 3")
+    assert (first, last) == (1, 4) and text.startswith("def f():\n    return 3\n\ndef g():")
+    # Two lines of `end` tell two blocks apart that one line would not.
+    twice = "x = 1\nlog()\ndone()\n\nx = 1\nsave()\ndone()\n"
+    text, first, last = T.apply_span_edit(twice, "x = 1", "save()\ndone()", "y = 2")
+    assert (first, last) == (5, 7) and text == "x = 1\nlog()\ndone()\n\ny = 2\n"
+    # ...and two lines of start do the same from the top.
+    assert T.apply_span_edit(twice, "x = 1\nsave()", "done()", "y = 2")[1:] == (5, 7)
+    # Blank lines around an anchor are not part of it; spacing still is not compared.
+    assert T.apply_span_edit(SRC, "\n  def g():\n", "\n return a \n\n", "pass")[1:] == (6, 8)
+    # An `end` that overlaps `start` but does not end before it is one block.
+    assert T.apply_span_edit(SRC, "a = 1\nb = 2", "b = 2", "    c = 3")[1:] == (2, 3)
+    # An `end` that would end before `start` does is not that block's end.
+    assert T.apply_span_edit("a\nb\nc\nb\n", "a\nb\nc", "b", "z")[1:] == (1, 4)
 
 
 def test_an_end_too_far_below_is_not_reached():

@@ -1194,7 +1194,7 @@ class EditFileTool(Tool):
         "surrounding lines to make it unique, or pass replace_all: true to "
         "change every occurrence. To replace a block of several lines without "
         "retyping it, give `start` and `end` instead of `old`: the block's "
-        "first and last line (one line each); every line from one through the "
+        "first and last line (a line or two each); every line from one through the "
         "other is replaced by `new`. Line endings are kept. Reversible."
     )
     reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes are captured
@@ -1210,7 +1210,7 @@ class EditFileTool(Tool):
             },
             "start": {
                 "type": "string",
-                "description": "Instead of `old`: the first line of the block to replace (that one line only).",
+                "description": "Instead of `old`: the first line of the block to replace (a line or two, not the block).",
             },
             "end": {
                 "type": "string",

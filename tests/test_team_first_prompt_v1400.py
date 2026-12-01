@@ -70,6 +70,10 @@ lines, give edit_file start and end ..."), and the ``edit_file`` and
 required). Checked in the diff of the capture: nothing else moved, and the
 claude, gpt and qwen keys differ only where they show those two registry specs.
 
+REGENERATED AGAIN, v1.636.0: the ``edit_file`` and ``multi_edit`` descriptions say a
+block's first and last line may be "a line or two each" (they said "one line
+each"). Checked in the diff of the capture: those words only.
+
 REGENERATED AGAIN (the care lines, ``tests/test_harness_prompt_care.py``).
 Checked before it was written, by taking the additions back out of the new
 capture and comparing with the v1.425.0 one: every key's system prompt
