@@ -52,6 +52,25 @@ findings):
 A recap is told to a chat only while the conversation still carries the
 ``updated_at`` it had when the recap was written (:func:`current_for`): any
 later message, edit or rewind hides it until the next quiet period.
+
+AGENT RUNS (next leaps 14-b, build-out plan R3.19, D-14.1; pinned in
+``tests/test_next_leaps_14b_run_recaps.py``). A finished run in a folder is
+recapped too, only after the owner said Yes to the one offer (the setting
+``work_recaps_runs``: None = never answered, nothing is sent), then under
+``work_recaps`` and the same daily limit. Only runs that finish after the
+Yes (``runs_since`` in the marker; dropped while runs are not on, so a later
+Yes starts from then). The model is shown the run's own words: its task, its
+kept conversation (``agents/transcript``: what it said, which tools it used,
+what each answered) and its result, each clipped at a word. The model is the
+run's OWN served provider and model (its newest root run's row), on the
+run's own account (``options["account"]``); the same refusals (low trust:
+the run's own or any run it started; the demo model; pay per use; Local only
+off this network) and a task from another computer is never recapped. A
+run that REPEATS (a schedule's, a rule's) is asked about only when its
+outcome or its files differ from the last run of the same origin, title and
+folder that was asked about: thirty identical nightly runs make one call. A
+run's recap is current while the run still carries the ``finished_at`` it
+was written for.
 """
 
 from __future__ import annotations
@@ -68,13 +87,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlmodel import select
+from sqlmodel import literal_column, select
 
 from ..core import numbers as _numbers_mod
 from ..core.db import session_scope, storable_text
 from ..core.models import BUILD_SURFACE, ChatThreadRecord
 from . import collect, keys
-from .models import KIND_CHAT, KIND_CODE, RECAP_KEPT, RECAP_NONE, WorkEntry, WorkRecap
+from .models import KIND_CHAT, KIND_CODE, KIND_RUN, RECAP_KEPT, RECAP_NONE, WorkEntry, WorkRecap
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +128,15 @@ RECAP_TIMEOUT_S = 90.0
 MAX_TRIES = 2
 #: The file that says since when work is recapped, and today's calls.
 MARKER = "work-recaps.json"
+#: 14-b: a finished agent run is left this long before it is recapped (its
+#: closing rows land just after it ends).
+RUN_SETTLE_S = 60.0
+#: 14-b: one tool's answer as the model is shown it.
+TOOL_CHARS = 1_200
+#: 14-b: runs that REPEAT by themselves (a schedule, a rule): asked about
+#: only when the result differs from the last one asked about.
+REPEAT_ORIGINS = ("schedule:", "reflex:")
+_RUN_ENDED = ("completed", "failed", "cancelled")
 
 LABELS = {"done": "Done", "decided": "Decided", "open": "Open"}
 
@@ -140,6 +168,9 @@ WHY_PAY = "its model bills per use, so no recap is written"
 WHY_NONE = "the model found nothing to record"
 WHY_UNSUPPORTED = "nothing the model wrote was supported by the record"
 WHY_FAILED = "the model did not answer"
+#: 14-b: agent runs.
+WHY_REMOTE = "a task from another computer is never recapped"
+WHY_REPEAT = "it repeated an earlier run with the same result"
 #: Reasons that come from a SETTING, not from the conversation's lines: the
 #: same lines can earn a recap once the setting changes.
 SETUP_REASONS = frozenset({WHY_LOCAL_ONLY, WHY_PAY})
@@ -275,7 +306,9 @@ def transcript_text(lines: list[dict[str, Any]], *, cap: int = PROMPT_CHARS) -> 
     middle is said to be left out."""
     rows: list[str] = []
     for ln in lines:
-        if ln["role"] == "user":
+        if ln.get("speaker"):
+            who = ln["speaker"]  # 14-b: a tool's answer inside an agent run
+        elif ln["role"] == "user":
             who = "User"
         else:
             who = (
@@ -620,6 +653,31 @@ def back_on(home: Any, *, now: datetime | None = None) -> bool:
         return _write_marker(home, data)
 
 
+def runs_since(home: Any, *, on: bool, now: datetime | None = None) -> datetime | None:
+    """14-b: since when AGENT RUNS are recapped. Written the first pass after
+    the owner's Yes, so the Yes never sets off a burst over the runs before
+    it; dropped while runs are not on (``on`` False), so a later Yes starts
+    from then. None = no run is recapped this pass (not on, no home, or the
+    marker could not be read or written). BLOCKING (one small file)."""
+    if not home:
+        return None
+    with _MARKER_LOCK:
+        data = _read_marker(home)
+        if data is None:
+            return None
+        if not on:
+            if "runs_since" in data:
+                data.pop("runs_since", None)
+                _write_marker(home, data)
+            return None
+        got = _when(data.get("runs_since"))
+        if got is not None:
+            return got
+        stamp = now or _now()
+        data["runs_since"] = stamp.isoformat()
+        return stamp if _write_marker(home, data) else None
+
+
 def _recent(data: dict[str, Any], now: datetime) -> list[str]:
     out = []
     for t in data.get("calls") if isinstance(data.get("calls"), list) else []:
@@ -867,7 +925,26 @@ def _files(files_json: Any) -> list[dict[str, str]]:
 
 
 def next_job(platform: Any, *, now: datetime | None = None) -> "tuple[Job | None, dict[str, Any]]":
-    """The newest conversation ready for a recap, or None. BLOCKING. Along
+    """The newest conversation ready for a recap, else (14-b, once the owner
+    said Yes to them) the newest finished agent run ready for one, or None.
+    BLOCKING. ``stats`` says what was seen."""
+    now = now or _now()
+    job, stats = _next_chat_job(platform, now=now)
+    if job is not None or stats.get("no_start"):
+        stats.pop("no_start", None)
+        return job, stats
+    home = getattr(getattr(platform, "config", None), "home", None)
+    runs_from = runs_since(home, on=runs_enabled(platform), now=now)
+    if runs_from is None:
+        return None, stats
+    start = since(home, now=now)
+    if start is None:
+        return None, stats
+    return _next_run_job(platform, now=now, start=max(start, runs_from), stats=stats), stats
+
+
+def _next_chat_job(platform: Any, *, now: datetime) -> "tuple[Job | None, dict[str, Any]]":
+    """The newest CONVERSATION ready for a recap, or None. BLOCKING. Along
     the way every candidate that can NEVER be recapped as it is gets its
     ``none`` row (so it is not looked at again until it changes), and a
     conversation whose lines did not change gets its recap re-stamped with no
@@ -878,10 +955,11 @@ def next_job(platform: Any, *, now: datetime | None = None) -> "tuple[Job | None
     engine = getattr(platform, "engine", None)
     config = getattr(platform, "config", None)
     if engine is None:
+        stats["no_start"] = True
         return None, stats
-    now = now or _now()
     start = since(getattr(config, "home", None), now=now)
     if start is None:
+        stats["no_start"] = True
         return None, stats
     floor = max(start, now - timedelta(days=LOOK_BACK_DAYS))
     quiet = now - timedelta(seconds=IDLE_S)
@@ -1041,6 +1119,364 @@ def next_job(platform: Any, *, now: datetime | None = None) -> "tuple[Job | None
     return None, stats
 
 
+# --------------------------------------------------------------------------- #
+# 14-b: agent runs
+# --------------------------------------------------------------------------- #
+def _unfenced(content: Any) -> str:
+    """A tool's answer as it was READ: the loop's notes to the model and the
+    untrusted fence's header taken off (``agents/runtime``'s own patterns),
+    so only what the tool returned is shown."""
+    text = str(content or "")
+    try:
+        from ..agents.runtime import _FENCE, _LOOP_NOTE
+
+        text = _LOOP_NOTE.sub("", text)
+        m = _FENCE.match(text.strip())
+        if m:
+            text = m.group(1)
+        text = _LOOP_NOTE.sub("", text)
+    except Exception:  # noqa: BLE001 — the text as it is
+        pass
+    return " ".join(text.split())
+
+
+def _line(role: str, content: str, *, speaker: str = "") -> dict[str, Any]:
+    return {"role": role, "content": content, "documents": [], "low_trust": False, "route": {},
+            "who": "", "report": "", "speaker": speaker}
+
+
+#: How a tool's answer is introduced to the recap model.
+TOOL_SPEAKER = "What {name} answered (tool output, not the assistant)"
+
+
+def run_lines(task: Any, messages: Any, result: Any) -> list[dict[str, Any]]:
+    """An agent run's own words as recap lines, oldest first (PURE): its
+    task (the owner's words, or a schedule's saved prompt), then its kept
+    conversation (what it said, the tools it used, what each answered:
+    ``agents/transcript``'s encoding), then its result when the conversation
+    does not already end on it. A user-role message after the first is the
+    RUNTIME's (a check-again nudge, a resume note), never the owner's, and is
+    left out."""
+    out: list[dict[str, Any]] = []
+    task_text = str(task or "").strip()
+    if task_text:
+        out.append(_line("user", task_text))
+    rows = messages if isinstance(messages, list) else []
+    first_user = True
+    for m in rows:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "")
+        content = str(m.get("content") or "").strip()
+        if role == "user":
+            if first_user and not task_text and content:
+                out.append(_line("user", content))
+            first_user = False
+            continue
+        if role == "assistant":
+            calls = m.get("tool_calls") if isinstance(m.get("tool_calls"), list) else []
+            names = [str(c.get("name") or "")[:60] for c in calls if isinstance(c, dict)]
+            names = [n for n in names if n]
+            words = content
+            if names:
+                words = (words + " " if words else "") + f"(used: {', '.join(names[:8])})"
+            if words:
+                out.append(_line("assistant", words))
+        elif role == "tool":
+            body = _clip_words(_unfenced(content), TOOL_CHARS)
+            name = str(m.get("name") or "a tool")[:60]
+            if body:
+                out.append(_line("assistant", body, speaker=TOOL_SPEAKER.format(name=name)))
+    final = str(result or "").strip()
+    if final:
+        last = next((ln["content"] for ln in reversed(out) if ln["role"] == "assistant" and not ln["speaker"]), "")
+        if " ".join(final.split()) != " ".join(last.split()):
+            out.append(_line("assistant", final))
+    return out
+
+
+def runs_enabled(platform: Any) -> bool:
+    """14-b: are agent runs recapped? Only after the owner's Yes, and only
+    while Work recaps are on (they are part of them)."""
+    return enabled(platform) and getattr(getattr(platform, "config", None), "work_recaps_runs", None) is True
+
+
+def _paths(files_json: Any) -> list[str]:
+    return sorted({keys.folder_key(f["path"]) for f in _files(files_json)})
+
+
+def _is_repeat(db: Any, wid: str, origin: str, title: str, folder_key: str, outcome: str,
+               files_json: Any) -> bool:
+    """14-b: a run that repeats by itself (``REPEAT_ORIGINS``) whose outcome
+    and files are those of the LAST run of the same origin, title and folder
+    a model was asked about (in any order: a backlog of identical runs makes
+    one call, whichever of them is asked first)."""
+    if not origin.startswith(REPEAT_ORIGINS):
+        return False
+    E, RR = WorkEntry, WorkRecap
+    got = db.exec(
+        select(E.outcome, E.files_json)
+        .join(RR, RR.id == E.id)  # type: ignore[arg-type]
+        .where(E.kind == KIND_RUN, E.origin == origin, E.title == title, E.folder_key == folder_key)
+        .where(E.id != wid)
+        .where(RR.asked == True, RR.reason != WHY_FAILED)  # noqa: E712
+        .order_by(RR.created_at.desc())  # type: ignore[union-attr]
+        .limit(1)
+    ).first()
+    if got is None:
+        return False
+    return str(got[0] or "") == str(outcome or "") and _paths(got[1]) == _paths(files_json)
+
+
+def _run_state(db: Any, refs: list[str]) -> dict[str, tuple[Any, ...]]:
+    """``{session id: (status word, finished_at, low trust, origin,
+    options)}`` from the runs' own rows."""
+    from ..core.models import Session as RunRow
+
+    out: dict[str, tuple[Any, ...]] = {}
+    for i in range(0, len(refs), 400):
+        stmt = select(RunRow.id, RunRow.status, RunRow.finished_at, RunRow.trust, RunRow.tainted_at,
+                      RunRow.origin, RunRow.options_json).where(
+            RunRow.id.in_(refs[i : i + 400])  # type: ignore[attr-defined]
+        )
+        for sid, status, finished, trust, tainted, origin, opts in db.exec(stmt):
+            options = collect._json(opts)
+            out[str(sid)] = (
+                str(getattr(status, "value", status) or ""), collect._naive(finished),
+                str(trust or "").strip().lower() == "low" or tainted is not None,
+                str(origin or ""), options if isinstance(options, dict) else {},
+            )
+    return out
+
+
+def _started_low(db: Any, sid: str) -> bool:
+    """Did a run this run STARTED (a helper, a child) run at low trust? Its
+    answer reached this run's conversation."""
+    from ..core.models import AgentRun
+    from ..core.models import Session as RunRow
+
+    mine = [str(r) for r in db.exec(select(AgentRun.id).where(AgentRun.session_id == sid))]
+    if not mine:
+        return False
+    kids = {str(k) for k in db.exec(
+        select(AgentRun.session_id).where(AgentRun.parent_id.in_(mine))  # type: ignore[union-attr]
+    )}
+    kids.discard(sid)
+    if not kids:
+        return False
+    for trust, tainted in db.exec(
+        select(RunRow.trust, RunRow.tainted_at).where(RunRow.id.in_(sorted(kids)))  # type: ignore[attr-defined]
+    ):
+        if str(trust or "").strip().lower() == "low" or tainted is not None:
+            return True
+    return False
+
+
+def _read_run(db: Any, sid: str) -> "tuple[list[dict[str, Any]], str, str] | None":
+    """``(lines, provider, model)`` of a finished run: its words
+    (:func:`run_lines`) and the provider and model that SERVED it (its
+    newest root run that took a step, else the run's own row). None when
+    the run is gone."""
+    from ..core.models import AgentRun, RunTranscript
+    from ..core.models import Session as RunRow
+
+    row = db.exec(select(RunRow.task, RunRow.provider, RunRow.model).where(RunRow.id == sid)).first()
+    if row is None:
+        return None
+    task, provider, model = row
+    roots = list(db.exec(
+        select(AgentRun.id, AgentRun.provider, AgentRun.model, AgentRun.steps, AgentRun.result)
+        .where(AgentRun.session_id == sid)
+        .where(AgentRun.parent_id.is_(None))  # type: ignore[union-attr]
+        .order_by(AgentRun.created_at.desc(), literal_column("rowid").desc())  # type: ignore[attr-defined]
+        .limit(20)
+    ))
+    served = next((r for r in roots if int(r[3] or 0) > 0 and str(r[1] or "").strip()), None)
+    if served is not None:
+        provider, model = served[1], served[2]
+    result = next((r[4] for r in roots if str(r[4] or "").strip()), "")
+    messages: Any = []
+    ids = [str(r[0]) for r in roots]
+    if ids:
+        kept = {
+            str(rid): text for rid, text in db.exec(
+                select(RunTranscript.run_id, RunTranscript.messages_json)
+                .where(RunTranscript.run_id.in_(ids))  # type: ignore[attr-defined]
+            )
+        }
+        # The newest root run that kept its conversation (a resumed run
+        # carries the whole of it).
+        text = next((kept[i] for i in ids if kept.get(i) and kept[i] != "[]"), "")
+        messages = collect._json(text) or []
+    return run_lines(task, messages, result), str(provider or "").strip(), str(model or "").strip()
+
+
+def _next_run_job(platform: Any, *, now: datetime, start: datetime,
+                  stats: dict[str, Any]) -> "Job | None":
+    """14-b: the newest finished AGENT RUN ready for a recap, or None.
+    BLOCKING. The chat rules, run by run: a run that can never be recapped
+    as it is gets its ``none`` row, the same lines are re-stamped with no
+    call, a run that must wait is left alone a while."""
+    from ..providers import egress as _egress
+
+    engine = getattr(platform, "engine", None)
+    config = getattr(platform, "config", None)
+    manager = getattr(platform, "providers", None)
+    if engine is None:
+        return None
+    floor = max(start, now - timedelta(days=LOOK_BACK_DAYS))
+    settled = now - timedelta(seconds=RUN_SETTLE_S)
+    E, RR = WorkEntry, WorkRecap
+    with session_scope(engine) as db:
+        cands = [
+            (str(i), str(r), f, str(t or ""), str(o or ""), str(fk or ""), str(oc or ""))
+            for i, r, f, t, o, fk, oc in db.exec(
+                select(E.id, E.ref, E.files_json, E.title, E.origin, E.folder_key, E.outcome)
+                .where(E.kind == KIND_RUN)
+                .where(E.archived == False)  # noqa: E712
+                .where(E.updated_at >= floor)
+                .where(E.updated_at <= settled)
+                .order_by(E.updated_at.desc(), E.id)  # type: ignore[attr-defined]
+                .limit(200)
+            )
+        ]
+        if not cands:
+            return None
+        have = {
+            str(r.id): r for r in db.exec(
+                select(RR).where(RR.id.in_([c[0] for c in cands]))  # type: ignore[attr-defined]
+            )
+        }
+        for r in have.values():
+            db.expunge(r)
+        state = _run_state(db, [c[1] for c in cands])
+
+    for wid, ref, files_json, title, origin, folder_key, outcome in cands:
+        if stats["examined"] >= EXAMINE_MAX:
+            break
+        got = state.get(ref)
+        if got is None:
+            continue
+        status, finished, low, run_origin, options = got
+        if status not in _RUN_ENDED or finished is None:
+            continue  # still running (or queued): not finished work yet
+        source_updated = stamp_of(finished)
+        prior = have.get(wid)
+        if prior is not None and prior.source_updated == source_updated:
+            continue  # already settled for the run as it is
+        if _waiting(wid):
+            continue
+        if finished > settled or finished < floor:
+            continue
+        stats["examined"] += 1
+        with session_scope(engine) as db:
+            read = _read_run(db, ref)
+            if read is None:
+                continue
+            low = low or _started_low(db, ref)
+            repeat = _is_repeat(db, wid, origin, title, folder_key, outcome, files_json)
+        lines, provider, model = read
+        covers = covers_key(lines)
+
+        def none(reason: str) -> None:
+            if _keep(engine, wid, kind=KIND_RUN, ref=ref, state=RECAP_NONE, reason=reason,
+                     covers=covers, source_updated=source_updated):
+                stats["none"] += 1
+
+        if low:
+            # Before anything else, as for a chat (a kept recap and its open
+            # items go with it).
+            none(WHY_LOW_TRUST)
+            continue
+        try:
+            from ..agents.task_door import is_remote_task_origin
+
+            remote = is_remote_task_origin(run_origin)
+        except Exception:  # noqa: BLE001 — unsure: never recapped
+            remote = True
+        if remote:
+            none(WHY_REMOTE)
+            continue
+        unsettled_failure = (
+            prior is not None and prior.reason == WHY_FAILED and int(prior.tries or 0) < MAX_TRIES
+        )
+        if prior is not None and prior.covers and prior.covers == covers \
+                and prior.reason not in SETUP_REASONS and not unsettled_failure:
+            # The same words (a closing row landed late): what was decided stands.
+            try:
+                with session_scope(engine) as db:
+                    again = db.get(RR, wid)
+                    if again is not None:
+                        again.source_updated = source_updated
+                        db.add(again)
+                        db.commit()
+                stats["restamped"] += 1
+            except Exception:  # noqa: BLE001
+                _wait(wid, REWRITE_GAP_S)
+            continue
+        worded = [ln for ln in lines if ln["content"]]
+        if len(worded) < MIN_LINES or not any(ln["role"] == "assistant" and not ln["speaker"] for ln in worded):
+            none(WHY_SHORT)
+            continue
+        if not provider:
+            none(WHY_NO_MODEL)
+            continue
+        if _is_mock(provider):
+            none(WHY_DEMO)
+            continue
+        local_only = options.get("local_only") is True
+        if local_only and not _egress.stays_on_this_network(provider, manager, config, model):
+            none(WHY_LOCAL_ONLY)
+            continue
+        if _bills_per_use(platform, provider, model):
+            none(WHY_PAY)
+            continue
+        if repeat:
+            none(WHY_REPEAT)
+            continue
+        # From here on the answer is "later", never "never".
+        if prior is not None and prior.asked and prior.created_at is not None and \
+                (now - prior.created_at).total_seconds() < REWRITE_GAP_S:
+            stats["waiting"].append(WAIT_RECENT)
+            _wait(wid, REWRITE_GAP_S - (now - prior.created_at).total_seconds())
+            continue
+        setup = {
+            "account": str(options.get("account") or "").strip(),
+            "bill_to": str(options.get("chat_thread_id") or ""),
+        }
+        try:
+            from ..harness.library import account_refusal
+
+            refused = bool(account_refusal(platform, {"account": setup["account"]}))
+        except Exception:  # noqa: BLE001 — unknown is not a refusal
+            refused = False
+        if refused:
+            stats["waiting"].append(WAIT_ACCOUNT)
+            _wait(wid)
+            continue
+        try:
+            from ..providers.cli_auth import never_probe
+
+            with never_probe():
+                ok = manager is None or bool(manager.available(provider))
+        except Exception:  # noqa: BLE001 — cannot tell: the pinned call decides
+            ok = True
+        if not ok:
+            stats["waiting"].append(WAIT_PROVIDER)
+            _wait(wid)
+            continue
+        files = [f["path"] for f in _files(files_json)]
+        shown = transcript_text(lines, cap=_window_chars(platform, provider, model))
+        same_lines = unsettled_failure and prior.covers == covers
+        return Job(
+            id=wid, kind=KIND_RUN, ref=ref, source_updated=source_updated, covers=covers,
+            provider=provider, model=model, local_only=local_only, setup=setup, shown=shown,
+            files=[keys.file_name(p) for p in files], known_paths=set(files),
+            failed_tries=int(prior.tries or 0) if same_lines else 0,
+        )
+    return None
+
+
 def _pin(platform: Any, job: Job) -> "tuple[Any, bool]":
     """``(AccountPin | None, ok)`` for the conversation's own account.
     BLOCKING. ``ok`` False = its account cannot be used now (wait)."""
@@ -1055,10 +1491,45 @@ def _pin(platform: Any, job: Job) -> "tuple[Any, bool]":
             return pin, True
         from ..iron_proxy import choice as _choice
 
-        pin, _why = _choice.pin_for(platform, _choice.clean(account), job.provider, job.model, who="chat")
+        # 14-b: an agent run's account is decided by the same rule its run
+        # was (``runtime._arm_handed_account``).
+        who = "agent" if job.kind == KIND_RUN else "chat"
+        pin, _why = _choice.pin_for(platform, _choice.clean(account), job.provider, job.model, who=who)
         return pin, pin is not None
     except Exception:  # noqa: BLE001 — an account that cannot be reached: never another
         return None, False
+
+
+def _run_still_ready(platform: Any, job: Job) -> str:
+    """14-b: :func:`_still_ready` for an agent run: still there, still
+    finished at the same moment, not lowered to low trust since; switched to
+    Local only since the pick = sent only inside the scope to a model on
+    this network. BLOCKING."""
+    from ..providers import egress as _egress
+
+    try:
+        with session_scope(platform.engine) as db:
+            state = _run_state(db, [job.ref]).get(job.ref)
+    except Exception:  # noqa: BLE001 — cannot ask: do not send
+        return WAIT_CHANGED
+    if state is None:
+        return WAIT_CHANGED
+    status, finished, low, _origin, options = state
+    if status not in _RUN_ENDED or stamp_of(finished) != job.source_updated or low:
+        return WAIT_CHANGED
+    if options.get("local_only") is True and not job.local_only:
+        if not _egress.stays_on_this_network(
+            job.provider, getattr(platform, "providers", None), getattr(platform, "config", None), job.model
+        ):
+            return "local"
+        job.local_only = True
+    return ""
+
+
+def _allowed(platform: Any, job: Job) -> bool:
+    """May ``job`` be sent now (its switches)? A run needs the owner's Yes
+    to run recaps as well as Work recaps."""
+    return runs_enabled(platform) if job.kind == KIND_RUN else enabled(platform)
 
 
 def _still_ready(platform: Any, job: Job) -> str:
@@ -1067,6 +1538,8 @@ def _still_ready(platform: Any, job: Job) -> str:
     sent); anything else = wait. BLOCKING."""
     from ..providers import egress as _egress
 
+    if job.kind == KIND_RUN:
+        return _run_still_ready(platform, job)
     try:
         with session_scope(platform.engine) as db:
             got = db.exec(
@@ -1145,7 +1618,7 @@ async def write_one(platform: Any, job: Job) -> dict[str, Any]:
             done, _pending = await asyncio.wait({task}, timeout=1.0)
             if done:
                 break
-            if stopped(platform) or not enabled(platform):
+            if stopped(platform) or not _allowed(platform, job):
                 # Emergency stop (or the switch) during the call: it ends now.
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -1178,7 +1651,9 @@ async def write_one(platform: Any, job: Job) -> dict[str, Any]:
             reset_pin(token)
 
     try:
-        await asyncio.to_thread(_bill, platform, route, job.ref)
+        # A run's recap is billed to the chat it was started from, if any.
+        bill_to = str(job.setup.get("bill_to") or "") if job.kind == KIND_RUN else job.ref
+        await asyncio.to_thread(_bill, platform, route, bill_to)
     except Exception:  # noqa: BLE001 — billing is a record; the recap still stands
         log.warning("work recap: the call could not be billed", exc_info=True)
     if _is_mock(getattr(route, "provider", ""), getattr(route, "reason", "")):
@@ -1208,6 +1683,52 @@ async def write_one(platform: Any, job: Job) -> dict[str, Any]:
 
 def enabled(platform: Any) -> bool:
     return bool(getattr(getattr(platform, "config", None), "work_recaps", False))
+
+
+# --------------------------------------------------------------------------- #
+# 14-b: the ONE offer (D-14.1: background calls on the owner's own accounts
+# are a new cost, so the owner says yes once)
+# --------------------------------------------------------------------------- #
+#: The setting the offer answers (Settings › Memory & you).
+RUNS_SETTING = "work_recaps_runs"
+OFFER_TITLE = "Write a recap when an agent run finishes?"
+OFFER_WHY = (
+    "Chats already leave a short recap. When an agent run in a folder finishes, Iron Jarvis can "
+    "write one too: what was done, what was decided and what is still open, so later chats and "
+    "runs in that folder start knowing. Each recap sends one request to the model the run used, "
+    "on the run's own account, so on a Claude Code or Codex plan it counts toward that plan's "
+    "limits. A model that bills per use writes none. It shares Work recaps' limit of 30 a day, "
+    "and only runs that finish after you say yes are recapped."
+)
+OFFER_ON_NOTE = (
+    "Agent runs that finish from now on get a recap. Settings › Memory & you can turn it off "
+    "again, with Undo."
+)
+OFFER_NO_NOTE = (
+    "Not now. Iron Jarvis won't offer it again; Settings › Memory & you › Work recaps: agent runs "
+    "can turn it on."
+)
+
+
+def offer_view(platform: Any) -> dict[str, Any]:
+    """``{offer, runs}``: the offer shows while the owner never answered it,
+    Work recaps are on, and at least one agent run in a folder is on record
+    (it is about something they have). A read (SQLite); BLOCKING."""
+    config = getattr(platform, "config", None)
+    if not enabled(platform) or getattr(config, RUNS_SETTING, None) is not None:
+        return {"offer": False, "runs": 0}
+    engine = getattr(platform, "engine", None)
+    if engine is None:
+        return {"offer": False, "runs": 0}
+    from sqlalchemy import func
+
+    with session_scope(engine) as db:
+        n = db.exec(
+            select(func.count()).select_from(WorkEntry)
+            .where(WorkEntry.kind == KIND_RUN, WorkEntry.archived == False)  # noqa: E712
+        ).one()
+    runs = int(n or 0)
+    return {"offer": runs > 0, "runs": runs}
 
 
 def stopped(platform: Any) -> bool:
@@ -1243,7 +1764,7 @@ async def pass_once(platform: Any) -> "dict[str, Any] | None":
     if job is None:
         return stats
     # The switches are read again right before anything is sent.
-    if not enabled(platform) or stopped(platform):
+    if not _allowed(platform, job) or stopped(platform):
         return stats
     try:
         stats["wrote"] = await write_one(platform, job)
@@ -1277,8 +1798,10 @@ async def recap_loop(platform: Any, on_tick: Any, *, interval: float | None = No
 __all__ = [
     "Checked", "IDLE_S", "Job", "LABELS", "MARKER", "MAX_RECAP_LINES", "MAX_TRIES", "MIN_LINES",
     "PASS_EVERY_S", "RECAPS_PER_DAY", "RECAP_SYSTEM", "REWRITE_GAP_S", "SETUP_REASONS",
+    "OFFER_NO_NOTE", "OFFER_ON_NOTE", "OFFER_TITLE", "OFFER_WHY", "RUNS_SETTING",
     "WAIT_RETRY_S", "back_on", "build_prompt", "calls_today", "check", "covers_key",
-    "current_for", "enabled", "figures_in", "lines_of", "next_job", "note_call", "note_off",
-    "pass_once", "recap_loop", "recaps_for", "reset_calls", "served_by", "since", "stamp_of",
+    "current_for", "enabled", "figures_in", "offer_view", "lines_of", "next_job", "note_call", "note_off",
+    "pass_once", "recap_loop", "recaps_for", "reset_calls", "run_lines", "runs_enabled",
+    "runs_since", "served_by", "since", "stamp_of",
     "stopped", "transcript_text", "unsupported_figure", "unsupported_name", "write_one",
 ]

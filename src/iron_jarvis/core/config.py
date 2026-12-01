@@ -787,6 +787,13 @@ class Config(BaseModel):
     #: Local only work only on a model on this network; at most 30 a day;
     #: never for work from before this was first switched on.
     work_recaps: bool = True
+    #: Next leaps 14-b (build-out plan R3.19, D-14.1): a finished AGENT RUN
+    #: in a folder gets a recap too, on the run's own served model and its
+    #: own account, under ``work_recaps`` and its limit of 30 a day.
+    #: ``None`` = NOT ANSWERED YET: offered once on Improvements and nothing
+    #: is sent for a run until the owner says yes; True = on; False = off
+    #: (the offer is not shown again).
+    work_recaps_runs: bool | None = None
     #: v1.499.0 (vision plan leap 3, Phase 3): notice names in the work
     #: record's own folder names that look like clients (no model call, no
     #: file read; ``workmap/clients/detect``) and ask about each ONCE, under
@@ -1585,6 +1592,13 @@ class Config(BaseModel):
         if len(parts) == 3 and all(p.strip() for p in parts) and len(text) <= 400:
             return "|".join(p.strip() for p in parts)
         return ""
+
+    @field_validator("work_recaps_runs", mode="before")
+    @classmethod
+    def _clean_work_recaps_runs(cls, v: Any) -> "bool | None":
+        # 14-b: only a real true/false is an answer; anything else is "not
+        # answered yet" (the offer shows, and nothing is sent for a run).
+        return v if isinstance(v, bool) else None
 
     @field_validator("night_review", mode="before")
     @classmethod

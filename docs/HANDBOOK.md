@@ -129,6 +129,47 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Agent runs leave a recap (v1.637.0)
+
+Chats already leave a short recap when they go quiet: what was done, what
+was decided and what is still open, so the next chat in that folder starts
+knowing. Agent runs left only their one result line. Now a finished agent
+run in a folder can leave a recap too.
+
+**The one step you take.** Iron Jarvis asks once, on Improvements: **Write a
+recap when an agent run finishes?** It asks only once an agent run of yours
+is on record. **Turn it on** starts it; **Not now** is final, and Settings ›
+Memory & you › **Work recaps: agent runs** can turn it on later, with Undo.
+You can also say it in chat ("recap my agent runs too").
+
+**What you see.** On the Memory page, under "Your work, by folder", a finished
+agent run shows its Done, Decided and Open lines under its result. A later
+chat or agent run in the same folder is told them, and an Open line joins
+that folder's open items.
+
+**What it costs.** Each recap is one request to the model the run used, on
+the run's own account, so on a Claude Code or Codex plan it counts toward
+that plan's limits. It shares Work recaps' limit of 30 a day, and only runs
+that finish after you say yes are recapped. A schedule that repeats the same
+result every night is asked about once, not every night: a new request is
+sent only when the run's result or the files it changed are different.
+
+**What keeps it safe.** The same rules as chat recaps:
+
+- Every line is checked against what the run actually said, did and wrote;
+  a line with a figure, a file or a quote the run's record does not hold is
+  dropped.
+- A model that bills per use writes none, and the demo model writes none.
+- A run that read content flagged as unsafe, or that started a helper which
+  did, gets no recap.
+- A run you kept Local only is recapped only by a model on this PC or your
+  own network.
+- A task sent by another computer is never recapped.
+- A run's recap is told only to work in the run's own folder.
+- Turning off Work recaps turns these off too.
+
+---
+
 ## Teach Iron Jarvis from one chat (v1.637.0)
 
 Did a job well once, in Claude Code, in Codex or in an Iron Jarvis chat? You

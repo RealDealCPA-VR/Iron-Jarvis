@@ -4831,6 +4831,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         "write a recap once we've gone quiet",
         'show what got done and what is still open',
     ),
+    'work_recaps_runs': (
+        'summarize what my agent runs did',
+        'keep a recap after each agent job',
+        'remember what the agent finished',
+        'note what an agent left undone',
+        'write up agent work when it ends',
+        'save a summary of each agent task',
+        'tell me what agents decided before',
+        'let later chats know what agents did',
+    ),
     'work_search': (
         'what did we already do in this folder',
         'look up my earlier work on this',

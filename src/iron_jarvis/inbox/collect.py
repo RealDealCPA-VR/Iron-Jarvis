@@ -85,6 +85,9 @@ KIND_CLIENT = "client"
 #: (``memory/meaning``: its own file, read; the look that finds and measures
 #: the model runs elsewhere, on its own pacing).
 KIND_MEANING = "meaning_search"
+#: Next leaps 14-b (D-14.1): recaps of agent runs, offered once
+#: (``workmap/recap.offer_view``; the setting ``work_recaps_runs``).
+KIND_RUN_RECAPS = "run_recaps"
 KIND_WANTS = "wants"
 #: Next leaps 03-a: a suggestion Iron Jarvis made from its OWN record of the
 #: owner's work (``motivation/notices``: ``ProposalRecord`` source
@@ -111,6 +114,7 @@ KINDS: tuple[tuple[str, str], ...] = (
     (KIND_PREFERENCE, "Preferences Iron Jarvis noticed"),
     (KIND_CLIENT, "Clients Iron Jarvis noticed"),
     (KIND_MEANING, "Search by meaning"),
+    (KIND_RUN_RECAPS, "Recaps of agent runs"),
     (KIND_SKILL, "Skill drafts"),
     (KIND_SCHEDULE_OFFER, "Tasks Iron Jarvis could run on a schedule"),
     (KIND_OWN_MODEL, "Skills your own model can do"),
@@ -810,6 +814,27 @@ def meaning_item(view: dict[str, Any]) -> dict[str, Any]:
     return it
 
 
+RUN_RECAPS_HOME = "/settings?focus=work_recaps_runs"
+
+
+def run_recaps_item(view: dict[str, Any]) -> dict[str, Any]:
+    """14-b: the ONE offer of recaps for agent runs, while it was never
+    answered (``workmap/recap.offer_view``). Turn it on / Not now press its
+    own routes, which change the setting through the settings writer (one
+    ledger row, with Undo)."""
+    from ..workmap import recap as R
+
+    runs = int(view.get("runs") or 0)
+    return item(
+        KIND_RUN_RECAPS, "offer", title=R.OFFER_TITLE, why=R.OFFER_WHY,
+        evidence=[f"Agent runs in your folders so far: {runs}."],
+        accept=action("Turn it on", "/work-record/run-recaps/on", note=R.OFFER_ON_NOTE),
+        decline=action("Not now", "/work-record/run-recaps/decline",
+                       note="Iron Jarvis won't offer it again."),
+        home=RUN_RECAPS_HOME,
+    )
+
+
 _RISK_WORDS = {"low": "Low risk", "med": "Medium risk", "high": "High risk"}
 _SOURCE_WORDS = {
     "sentinel": "A watcher noticed a change",
@@ -1089,6 +1114,17 @@ def _meaning(d: Any) -> Read:
     if not view.get("offer"):
         return Read({KIND_MEANING: ([], 0)})
     return Read({KIND_MEANING: ([meaning_item(view)], 1)})
+
+
+def _run_recaps(d: Any) -> Read:
+    """14-b: the offer of recaps for agent runs (a count of the record's own
+    rows; no model, no network)."""
+    from ..workmap import recap as R
+
+    view = R.offer_view(d.platform)
+    if not view.get("offer"):
+        return Read({KIND_RUN_RECAPS: ([], 0)})
+    return Read({KIND_RUN_RECAPS: ([run_recaps_item(view)], 1)})
 
 
 def _skills(d: Any) -> Read:
@@ -1402,6 +1438,7 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_PREFERENCE,), _preferences),
     ((KIND_CLIENT,), _clients),
     ((KIND_MEANING,), _meaning),
+    ((KIND_RUN_RECAPS,), _run_recaps),
     ((KIND_SKILL,), _skills),
     ((KIND_SCHEDULE_OFFER,), _schedule_offers),
     ((KIND_OWN_MODEL,), _own_models),

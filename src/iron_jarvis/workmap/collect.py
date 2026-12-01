@@ -532,7 +532,8 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
     """What each ``(kind, ref)`` looks like in its SOURCE right now:
     ``{(kind, ref): {"local_only": bool, "archived": bool}}``, and for a
     conversation also ``"updated"`` (its ``updated_at``, the way a recap
-    remembers it: a recap written before the latest change is not told). A source row
+    remembers it: a recap written before the latest change is not told; 14-b:
+    an agent run's is its ``finished_at``). A source row
     that is gone is simply absent. Read by primary key, so a chat deleted or
     switched to Local only a moment ago is never told to another chat from a
     work row that has not been rebuilt yet. Raises when a source cannot be
@@ -556,12 +557,16 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
                 }
     refs = by_kind.get(KIND_RUN) or []
     for i in range(0, len(refs), _IN_CHUNK):
-        stmt = select(RunRow.id, RunRow.options_json).where(RunRow.id.in_(refs[i : i + _IN_CHUNK]))  # type: ignore[attr-defined]
-        for sid, opts in db.exec(stmt):
+        stmt = select(RunRow.id, RunRow.options_json, RunRow.finished_at).where(  # type: ignore[attr-defined]
+            RunRow.id.in_(refs[i : i + _IN_CHUNK])  # type: ignore[attr-defined]
+        )
+        for sid, opts, finished in db.exec(stmt):
             options = _json(opts)
             out[(KIND_RUN, str(sid))] = {
                 "local_only": isinstance(options, dict) and options.get("local_only") is True,
                 "archived": False,
+                # 14-b: a run's recap is about the run as it FINISHED.
+                "updated": _iso(finished),
             }
     refs = by_kind.get(KIND_TOOL_CODE) or []
     if refs:

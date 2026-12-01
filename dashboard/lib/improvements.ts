@@ -133,6 +133,8 @@ const ACCEPTED_WORDS: Record<string, string> = {
   client: "It is a client now. Its page is on Clients, and chats are told about it only in its own folders.",
   // Next leaps 16-a (the route's own note, the status line, wins when it has one).
   meaning_search: "Search by meaning is on.",
+  // Next leaps 14-b (the route's own note wins when it has one).
+  run_recaps: "Agent runs that finish from now on get a recap.",
   // Next leaps 20-a: something you asked for that Iron Jarvis can't do yet.
   missing: "Kept on this PC as a note for the next version. Nothing was sent anywhere.",
   // Next leaps 19-b (the route's own note, which names the schedule, wins).
@@ -202,6 +204,8 @@ const DECISION_PATHS: RegExp[] = [
   new RegExp(`^/proposals/${ID}/(approve|reject)$`),
   // Next leaps 16-a: search by meaning's own routes (no id: there is one).
   /^\/memory\/meaning\/(choose|decline)$/,
+  // Next leaps 14-b: recaps of agent runs, offered once (no id: there is one).
+  /^\/work-record\/run-recaps\/(on|decline)$/,
   // Next leaps 20-a: a thing you asked for that Iron Jarvis can't do yet.
   new RegExp(`^/capability/misses/${ID}/(note|decline)$`),
   // Next leaps 19-b: an offer to run a repeated task by itself.

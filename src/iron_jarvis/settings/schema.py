@@ -1062,6 +1062,17 @@ SETTINGS: tuple[SettingDef, ...] = (
       "or your own network. Every line is checked against the conversation before it is kept. "
       "At most 30 a day, and never for work from before this was last switched on.",
       tier="allow", aliases=("recaps of finished work",)),
+    # Next leaps 14-b (D-14.1): agent runs too, offered once on Improvements.
+    S("work_recaps_runs", "Work recaps: agent runs", "memory", "bool",
+      "When an agent run in a folder finishes, Iron Jarvis writes a short recap of it too: what "
+      "was done, what was decided and what is still open. It sends one request to the model the "
+      "run used, on the run's own account, so on a Claude Code or Codex plan it counts toward "
+      "that plan's limits. A model that bills per use writes none, a run that read flagged "
+      "content gets none, and a schedule that repeats the same result is asked about once. It "
+      "is part of Work recaps and its limit of 30 a day, and only runs that finish after you "
+      "turn it on are recapped. Not set: Iron Jarvis asks you once on Improvements.",
+      tier="allow", unset_ok=True,
+      aliases=("recaps of agent runs", "agent run recaps")),
     # v1.499.0 (vision plan leap 3, Phase 3): clients noticed in folder names.
     S("notice_clients", "Notice clients in your folders", "memory", "bool",
       "Iron Jarvis looks at the names of the folders your work is in, and when a name keeps coming "

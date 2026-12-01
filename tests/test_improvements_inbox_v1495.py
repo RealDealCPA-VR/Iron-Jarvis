@@ -272,6 +272,18 @@ def seed_meaning(desk) -> str:
     return choice
 
 
+def seed_run_recaps(desk) -> str:
+    """Next leaps 14-b: one agent run on record, and recaps for runs never
+    answered (the one offer)."""
+    from iron_jarvis.workmap.models import WorkEntry
+
+    with session_scope(desk.engine) as db:
+        db.add(WorkEntry(id="run:session_14b", kind="run", ref="session_14b", title="Update the price list",
+                         folder=str(desk.tmp / "Baker"), folder_key="baker"))
+        db.commit()
+    return "offer"
+
+
 def seed_missing(desk) -> str:
     """Next leaps 20-a: two asks for one thing Iron Jarvis has no feature for
     (the kind is listed from two asks in 30 days)."""
@@ -317,6 +329,7 @@ def seed_schedule_offer(desk) -> str:
 def seed_everything(desk):
     return {
         "preference": seed_preference(desk), "client": seed_client(desk), "meaning_search": seed_meaning(desk),
+        "run_recaps": seed_run_recaps(desk),
         "skill": seed_skill(desk),
         "schedule_offer": seed_schedule_offer(desk),
         "own_model": seed_own_model(desk),
@@ -511,6 +524,8 @@ def test_every_home_link_is_the_screen_the_suggestion_lives_on(desk):
         "preference": "/memory#prefs-suggested",
         "client": "/clients#waiting",
         "meaning_search": "/settings?focus=meaning_search",
+        # 14-b: the setting the offer answers.
+        "run_recaps": "/settings?focus=work_recaps_runs",
         "skill": "/skills",
         # 19-b: the schedule does not exist until Accept.
         "schedule_offer": None,

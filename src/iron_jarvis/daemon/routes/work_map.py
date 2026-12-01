@@ -38,6 +38,11 @@
   entry}``: where one piece of work is, and the piece itself, for the
   Memory page's ``?work=<id>`` (the Decisions link under a chat reply's
   rows). 404 when it is not on record.
+* Next leaps 14-b (D-14.1): ``POST /work-record/run-recaps/on`` and
+  ``POST /work-record/run-recaps/decline`` → ``{ok, note, action_id}``: the
+  answer to the ONE offer of recaps for agent runs (Improvements), written
+  through THE settings writer (``work_recaps_runs`` true / false: one ledger
+  row, with Undo). A refusal is a 400 with the sentence the owner reads.
 * v1.499.0: each ``/work-record/folders`` row also carries ``client:
   {id, name} | null``, the confirmed client whose folder it is (computed
   here from ``workmap/clients/store.load_map``; the dashboard never works
@@ -381,6 +386,31 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=404, detail=NO_SUCH_ITEM)
         _item_changed(d, got)
         return {"ok": True, "item": got}
+
+    def _run_recaps_answer(value: bool, note: str) -> dict[str, Any]:
+        from ...settings.writer import SettingError
+        from ...workmap import recap as R
+        from .settings import config_writer
+
+        try:
+            change = config_writer(d).apply({R.RUNS_SETTING: value}, actor="settings_page")
+        except SettingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, "note": note, "action_id": change.action_id}
+
+    @app.post("/work-record/run-recaps/on")
+    def work_run_recaps_on() -> dict[str, Any]:
+        """14-b: Turn it on (the offer's Yes)."""
+        from ...workmap import recap as R
+
+        return _run_recaps_answer(True, R.OFFER_ON_NOTE)
+
+    @app.post("/work-record/run-recaps/decline")
+    def work_run_recaps_decline() -> dict[str, Any]:
+        """14-b: Not now: answered, never offered again."""
+        from ...workmap import recap as R
+
+        return _run_recaps_answer(False, R.OFFER_NO_NOTE)
 
     @app.post("/work-record/forget")
     def work_forget(body: FolderBody) -> dict[str, Any]:
