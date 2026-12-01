@@ -1323,6 +1323,11 @@ def status_words(platform: Any, data: "dict[str, Any] | None" = None) -> str:
             # Not tried yet: never "did not answer" (nothing was asked).
             return (f"Search by meaning: on, with {choice_words(value)}. Iron Jarvis connects to it "
                     "shortly after it starts, and matches words until then.")
+        if why == HELD_UNUSABLE and parsed[0] == KIND_BUILTIN:
+            # Its files are missing or changed in this copy: a retry cannot
+            # bring them back, a reinstall does.
+            return (f"Search by meaning is on, but {model} could not be used, so it matches words for now. "
+                    "Reinstalling Iron Jarvis brings it back.")
         if why == HELD_UNUSABLE:
             return (f"Search by meaning is on, but {model} could not be used, so it matches words for now. "
                     "Iron Jarvis tries it again by itself.")
@@ -1523,8 +1528,15 @@ def negligible_on(d: Any, *, total_ram: "int | None" = None) -> "dict[str, Any] 
         platform = d.platform
         home = platform.config.home
         data = read(home)
-        if answered(data) or data.get("negligible_at") or setting_value(platform) is not None:
+        value = setting_value(platform)
+        if value and not answered(data) and not data.get("earlier_setup"):
+            # A search model set up before this version is live: remembered,
+            # so a later start where it is late never counts as "none".
+            update(home, earlier_setup=str(value))
+        if answered(data) or data.get("negligible_at") or value is not None:
             return None
+        if _earlier_setup(platform, data):
+            return None  # it may only be late this start: the offer asks instead
         own = BUILTIN()
         if own is None:
             return None
@@ -1548,6 +1560,65 @@ def negligible_on(d: Any, *, total_ram: "int | None" = None) -> "dict[str, Any] 
     except Exception:  # noqa: BLE001 — never kills the pass; it asks instead
         log.warning("search by meaning: the negligible rule could not turn it on", exc_info=True)
         return None
+
+
+def _bare_model(name: Any) -> str:
+    text = str(name or "").strip().lower()
+    return text[: -len(":latest")] if text.endswith(":latest") else text
+
+
+def _earlier_setup(platform: Any, data: dict[str, Any]) -> str:
+    """16-b: why a search model set up before this version may exist although
+    it is not live at this start (Ollama late at the start's probe), else "".
+    The negligible rule never acts then: the offer asks. Any one of:
+
+    * one was seen live at an earlier pass (``earlier_setup`` in the file);
+    * config.toml names Ollama as the search model's provider;
+    * "auto" with an Ollama address on this network, and the last look found
+      the configured search model there;
+    * a stored memory row was read by a search model other than the
+      stand-in and the one that comes with Iron Jarvis.
+
+    Never raises (an error counts as a set-up: it asks)."""
+    try:
+        if data.get("earlier_setup"):
+            return "seen"
+        cfg = platform.config
+        provider = str(getattr(cfg, "embedder_provider", "auto") or "auto")
+        if provider == "ollama":
+            return "config"
+        url = str(getattr(cfg, "ollama_base_url", "") or "").rstrip("/")
+        want = _bare_model(getattr(cfg, "embedder_model", "nomic-embed-text"))
+        if provider == "auto" and url and _private(url):
+            for c in data.get("found") or []:
+                if (isinstance(c, dict) and c.get("kind") == KIND_OLLAMA and _bare_model(c.get("model")) == want
+                        and (str(c.get("where") or "").rstrip("/") == url or c.get("this_pc"))):
+                    return "found"
+        from sqlalchemy import and_, not_
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from .models import MemoryRecord
+
+        col = MemoryRecord.embedding_json
+        with session_scope(platform.engine) as db:
+            row = db.exec(
+                select(MemoryRecord.id).where(and_(
+                    col.startswith('{"model": "'),  # type: ignore[union-attr]
+                    not_(col.startswith('{"model": ' + json.dumps("mock"))),  # type: ignore[union-attr]
+                    not_(col.startswith('{"model": ' + json.dumps(_builtin_model_name()))),  # type: ignore[union-attr]
+                )).limit(1)
+            ).first()
+        return "rows" if row is not None else ""
+    except Exception:  # noqa: BLE001
+        log.warning("search by meaning: an earlier set-up could not be checked", exc_info=True)
+        return "unknown"
+
+
+def _builtin_model_name() -> str:
+    from .. import meaning_model as mm
+
+    return mm.MODEL_NAME
 
 
 async def meaning_loop(

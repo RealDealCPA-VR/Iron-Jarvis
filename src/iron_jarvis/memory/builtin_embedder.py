@@ -58,6 +58,9 @@ WHY_MISSING = "its files are missing from this copy"
 WHY_DAMAGED = "its files are not the ones Iron Jarvis shipped"
 WHY_SLOW = "the check did not finish within a minute"
 WHY_NO_ANSWER = "it did not answer"
+#: Failures that hold for this copy's files until it is reinstalled: kept for
+#: the process like an answer that worked. Any other failure is asked again.
+KEPT_FAILURES = frozenset({WHY_MISSING, WHY_DAMAGED, "the program that runs it is missing from this copy"})
 
 
 def app_version() -> str:
@@ -234,6 +237,8 @@ RUN: Callable[[list[str], float], Any] = _run_child
 
 _KEPT: dict[str, dict[str, Any]] = {}
 _MISSED: dict[str, float] = {}
+#: Why the last missed probe failed (said again until it is asked again).
+_MISSED_WHY: dict[str, str] = {}
 _PROBE_LOCK = threading.Lock()
 
 
@@ -249,7 +254,7 @@ def run_probe(folder: "Path | str", *, timeout: float = PROBE_S, fresh: bool = F
             return dict(_KEPT[key])
         missed = _MISSED.get(key)
         if missed is not None and not fresh and clock() - missed < PROBE_RETRY_S:
-            return {"ok": False, "why": WHY_SLOW, "kept_miss": True}
+            return {"ok": False, "why": _MISSED_WHY.get(key) or WHY_SLOW, "kept_miss": True}
         try:
             res = RUN(probe_argv(folder), timeout)
         except Exception as exc:  # noqa: BLE001 — the program could not start
@@ -257,6 +262,7 @@ def run_probe(folder: "Path | str", *, timeout: float = PROBE_S, fresh: bool = F
             return {"ok": False, "why": WHY_NO_ANSWER}
         if getattr(res, "timed_out", False):
             _MISSED[key] = clock()
+            _MISSED_WHY[key] = WHY_SLOW
             return {"ok": False, "why": WHY_SLOW}
         out: dict[str, Any] = {}
         raw = getattr(res, "stdout", b"") or b""
@@ -274,9 +280,16 @@ def run_probe(folder: "Path | str", *, timeout: float = PROBE_S, fresh: bool = F
         if not out:
             log.info("the search model's check gave no answer (exit %s)", getattr(res, "returncode", None))
             _MISSED[key] = clock()
+            _MISSED_WHY[key] = WHY_NO_ANSWER
             return {"ok": False, "why": WHY_NO_ANSWER}
         out["ok"] = bool(out.get("ok"))
         out["why"] = str(out.get("why") or "")[:200]
+        if not out["ok"] and out["why"] not in KEPT_FAILURES:
+            # A failure that may pass (memory was short, a load failed): asked
+            # again after PROBE_RETRY_S, never kept until a restart.
+            _MISSED[key] = clock()
+            _MISSED_WHY[key] = out["why"] or WHY_NO_ANSWER
+            return out
         _MISSED.pop(key, None)
         _KEPT[key] = dict(out)
         return out

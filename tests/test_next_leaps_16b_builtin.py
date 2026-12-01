@@ -305,6 +305,32 @@ def test_a_probe_that_does_not_finish_is_not_kept_and_waits_before_the_next(monk
     assert len(calls) == 2
 
 
+def test_a_failed_load_is_asked_again_but_changed_files_are_kept(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+    said = {"why": "it could not be loaded"}
+    monkeypatch.setattr(BE, "_KEPT", {})
+    monkeypatch.setattr(BE, "_MISSED", {})
+    monkeypatch.setattr(BE, "_MISSED_WHY", {})
+    monkeypatch.setattr(BE, "RUN", lambda argv, timeout: calls.append(argv) or SimpleNamespace(
+        timed_out=False, returncode=1, stdout=json.dumps({"ok": False, "why": said["why"]}).encode()))
+    now = [1000.0]
+    clock = lambda: now[0]  # noqa: E731
+    assert BE.run_probe(tmp_path, clock=clock) == {"ok": False, "why": "it could not be loaded"}
+    # Within the wait: the same words, no second child.
+    again = BE.run_probe(tmp_path, clock=clock)
+    assert again["why"] == "it could not be loaded" and again["kept_miss"] is True and len(calls) == 1
+    now[0] += BE.PROBE_RETRY_S
+    BE.run_probe(tmp_path, clock=clock)
+    assert len(calls) == 2  # memory may be free now: asked again, no restart needed
+    # Files that are not the ones shipped stay so until a reinstall: kept.
+    said["why"] = BE.WHY_DAMAGED
+    now[0] += BE.PROBE_RETRY_S
+    assert BE.run_probe(tmp_path, clock=clock)["why"] == BE.WHY_DAMAGED
+    now[0] += BE.PROBE_RETRY_S
+    BE.run_probe(tmp_path, clock=clock)
+    assert len(calls) == 3
+
+
 def test_the_measured_cost_is_the_childs_figure_and_the_folders_size(monkeypatch, model_dir):
     monkeypatch.setattr(BE, "find", lambda: model_dir)
     monkeypatch.setattr(BE, "run_probe", lambda folder, timeout=BE.PROBE_S: {"ok": True, "memory_bytes": 58 * MB})
@@ -500,6 +526,69 @@ def test_negligible_turns_it_on_once_with_one_bell_line_and_an_undo(scene):
     assert M.view(s.d)["offer"] is True  # it is still offered, with its cost
 
 
+def _never_on_by_itself(s) -> None:
+    out = M.one_pass(s.d)
+    assert "noticed" not in out and M.negligible_on(s.d) is None
+    assert M.state(s.p) in (M.OFF, M.OFFERED) and s.p.embedder.model == "mock"
+    assert not [r for r in _ledger_rows(s) if r.get("actor") == M.NEGLIGIBLE_ACTOR]
+    assert M.view(s.d)["offer"] is True  # the offer asks instead
+
+
+@pytest.mark.parametrize("how", ["ollama in config", "auto finds it", "rows it read", "seen live before"])
+def test_a_search_model_set_up_before_that_is_late_at_this_start_is_never_replaced(scene, monkeypatch, how):
+    """The start's 2-second Ollama probe missed, so the stand-in serves: the
+    negligible rule must not take that start for "no search model" (it would
+    replace the owner's earlier set-up for good)."""
+    from iron_jarvis.memory.models import MemoryRecord
+    from iron_jarvis.memory.retrieval import encode_embedding
+
+    s = scene
+    ollama = "http://127.0.0.1:11434"
+    assert M.setting_value(s.p) is None  # the probe missed: nothing live
+    if how == "ollama in config":
+        monkeypatch.setattr(s.p.config, "embedder_provider", "ollama")
+        monkeypatch.setattr(s.p.config, "ollama_base_url", ollama)
+    elif how == "auto finds it":
+        monkeypatch.setattr(s.p.config, "ollama_base_url", ollama)
+        monkeypatch.setattr(M, "TARGETS", lambda _d: [SimpleNamespace(
+            id="ollama", label="Ollama on this PC", kind="ollama", base_url=ollama, this_pc=True, listed=())])
+        monkeypatch.setattr(M, "MODELS_ON", lambda _d, t: ([{"id": "nomic-embed-text:latest", "size_bytes": 1}], ""))
+    elif how == "rows it read":
+        with session_scope(s.p.engine) as db:
+            db.add(MemoryRecord(layer="semantic", key="k", text="the lease",
+                                embedding_json=encode_embedding([0.1, 0.2], "nomic-embed-text")))
+            db.commit()
+    else:
+        M.update(s.p.config.home, earlier_setup=M.choice_id(M.KIND_OLLAMA, "nomic-embed-text", ollama))
+    _never_on_by_itself(s)
+
+
+def test_a_live_search_model_set_up_before_is_remembered_for_a_late_start(scene, monkeypatch):
+    s = scene
+    live = M.choice_id(M.KIND_OLLAMA, "nomic-embed-text", "http://127.0.0.1:11434")
+    with monkeypatch.context() as m:
+        m.setattr(M, "_live_choice", lambda platform: live)  # Ollama answered at this start
+        assert M.negligible_on(s.d) is None
+    assert M.read(s.p.config.home)["earlier_setup"] == live
+    _never_on_by_itself(s)  # a later start where Ollama is late: still never replaced
+
+
+def test_with_no_earlier_set_up_the_stand_ins_own_rows_do_not_count(scene):
+    from iron_jarvis.memory.models import MemoryRecord
+    from iron_jarvis.memory.retrieval import encode_embedding
+
+    s = scene
+    with session_scope(s.p.engine) as db:
+        db.add(MemoryRecord(layer="semantic", key="k", text="the lease",
+                            embedding_json=encode_embedding([0.1, 0.2], "mock")))
+        db.add(MemoryRecord(layer="semantic", key="j", text="old", embedding_json="[0.1, 0.2]"))
+        db.add(MemoryRecord(layer="semantic", key="b", text="read by it",
+                            embedding_json=encode_embedding([0.1, 0.2], mm.MODEL_NAME)))
+        db.commit()
+    assert M._earlier_setup(s.p, M.read(s.p.config.home)) == ""
+    assert M.one_pass(s.d)["noticed"]["title"].startswith("Search by meaning is on.")
+
+
 def test_never_on_by_itself_after_not_now_off_or_an_unmeasured_cost(scene):
     s = scene
     s.cost["mem"] = None  # the child gave no figure: never negligible
@@ -570,7 +659,7 @@ def test_a_start_loads_nothing_and_keeps_the_choice(tmp_path, monkeypatch):
     platform = SimpleNamespace(config=SimpleNamespace(home=home, embedder_provider="auto"), embedder=held)
     assert M.status_words(platform) == (
         "Search by meaning is on, but the search model that comes with Iron Jarvis could not be used, so it "
-        "matches words for now. Iron Jarvis tries it again by itself.")
+        "matches words for now. Reinstalling Iron Jarvis brings it back.")
 
 
 # ---- the doctor and the frozen entry --------------------------------------------
