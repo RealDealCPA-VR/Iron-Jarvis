@@ -213,7 +213,7 @@ export const WORK_BUILDING = "Still reading your earlier work. This list will gr
 
 // v1.492.0: recaps and forgetting a folder.
 export const RECAP_ABOUT =
-  "When a chat or coding session here goes quiet for 10 minutes, Iron Jarvis writes a short recap of it and checks every line against that conversation before keeping it. Later chats in this same folder are told the recap; chats in other folders never are. You can turn this off in Settings › Memory & you, under Work recaps.";
+  "When a chat or coding session here goes quiet for 10 minutes, Iron Jarvis writes a short recap of it and checks every line against that conversation before keeping it. Once you say yes to recaps of agent runs, an agent run here gets one too when it finishes. Later chats in this same folder are told the recap; chats in other folders never are. You can turn this off in Settings › Memory & you, under Work recaps.";
 export const RECAP_STALE = "Written before the latest messages. It is not told to chats until it is written again.";
 export const FORGET_LABEL = "Forget this folder";
 export const FORGET_CONFIRM = "Forget it?";

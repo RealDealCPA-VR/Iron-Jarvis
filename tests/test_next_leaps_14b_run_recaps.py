@@ -57,7 +57,7 @@ from iron_jarvis.providers.router import RouteResult
 from iron_jarvis.workmap import block as B
 from iron_jarvis.workmap import recap as R
 from iron_jarvis.workmap.index import work_map
-from iron_jarvis.workmap.models import RECAP_KEPT, RECAP_NONE, WorkRecap
+from iron_jarvis.workmap.models import RECAP_KEPT, WorkRecap
 
 TASK = "Update the spring price list for Baker Supplies and write the summary."
 ANSWER = (
@@ -426,6 +426,14 @@ def test_a_no_drops_the_start_so_a_later_yes_starts_from_then(scene):
     assert "runs_since" not in json.loads((scene.home / R.MARKER).read_text())
 
 
+def test_a_no_drops_the_start_even_while_every_pass_finds_a_chat(scene, monkeypatch):
+    # Every pass finds a chat to recap, so no pass reaches the runs.
+    monkeypatch.setattr(R, "_next_chat_job", lambda platform, now: (object(), {"examined": 1}))
+    scene.platform.config.work_recaps_runs = False
+    R.next_job(scene.platform)
+    assert "runs_since" not in json.loads((scene.home / R.MARKER).read_text())
+
+
 def _offer(scene):
     items = scene.client.get("/improvements").json()["items"]
     return [it for it in items if it["kind"] == "run_recaps"]
@@ -478,9 +486,12 @@ def test_the_setting_is_a_schema_row_chat_can_change():
 # --------------------------------------------------------------------------- #
 # 4. a schedule's repeat makes one call, not one per run
 # --------------------------------------------------------------------------- #
-def test_thirty_identical_nightly_runs_make_one_call(scene):
+@pytest.mark.parametrize("origin", ["schedule:nightly prices", "workflow:nightly prices"])
+def test_thirty_identical_nightly_runs_make_one_call(scene, origin):
+    # A schedule's own run, or a workflow's step on its cron trigger: both
+    # repeat by themselves.
     sids = [
-        _run(scene, origin="schedule:nightly prices", minutes_ago=5.0 + i)
+        _run(scene, origin=origin, minutes_ago=5.0 + i)
         for i in range(30)
     ]
     for _ in range(35):
@@ -502,9 +513,75 @@ def test_a_repeat_whose_files_or_outcome_differ_is_asked_about(scene):
     assert len(scene.calls) == 3
 
 
+@pytest.mark.parametrize("origin", ["goal:g1", "autonomy", "reflex:new invoice"])
+def test_other_runs_that_repeat_by_themselves_are_asked_about_once(scene, origin):
+    for i in range(4):
+        _run(scene, origin=origin, minutes_ago=5.0 + i)
+    for _ in range(6):
+        _pass(scene)
+    assert len(scene.calls) == 1
+
+
 def test_a_run_the_owner_started_twice_is_asked_about_each_time(scene):
     _run(scene, minutes_ago=30.0)
     _pass(scene)
     _run(scene, minutes_ago=10.0)
     _pass(scene)
     assert len(scene.calls) == 2
+
+
+# --------------------------------------------------------------------------- #
+# 5. how the run ended comes from Iron Jarvis's own record, never its words
+# --------------------------------------------------------------------------- #
+CLAIM = "DONE: Updated the price list for Baker Supplies"
+
+
+def test_a_finished_run_is_told_it_finished_and_keeps_its_done_lines(scene):
+    sid = _run(scene)
+    scene.answer = GOOD + "\n" + CLAIM
+    _pass(scene)
+    said = scene.calls[0]["messages"][0].content
+    assert "How this run ended, from Iron Jarvis's own record: it finished." in said
+    assert "Done: Updated the price list for Baker Supplies" in _recap(scene, sid).text
+
+
+@pytest.mark.parametrize("status,outcome,words", [
+    (SessionStatus.FAILED, None, "it failed before it finished"),
+    (SessionStatus.CANCELLED, None, "it was stopped before it finished"),
+    (SessionStatus.COMPLETED, "completed_with_failures", "some of its changes did not land"),
+    (SessionStatus.COMPLETED, "did_nothing", "without running a single tool"),
+])
+def test_a_run_that_did_not_finish_keeps_only_done_lines_for_files_on_record(scene, status, outcome, words):
+    # The run's own model said "Done"; the record says it did not finish.
+    sid = _run(scene, status=status, outcome=outcome)
+    scene.answer = GOOD + "\n" + CLAIM
+    _pass(scene)
+    said = scene.calls[0]["messages"][0].content
+    assert "How this run ended, from Iron Jarvis's own record: " in said and words in said
+    row = _recap(scene, sid)
+    assert row.state == RECAP_KEPT and row.dropped == 1
+    assert row.text.split("\n") == [
+        "Done: Raised 14 prices by 3 percent in prices_spring.xlsx",
+        "Done: Wrote summary_spring.md",
+        "Open: The oak shelf and the pine desk have no supplier price yet",
+    ]
+
+
+def test_a_failed_run_with_no_files_on_record_keeps_no_done_line(scene):
+    sid = _run(scene, status=SessionStatus.FAILED, outcome=None, files=())
+    scene.answer = GOOD + "\n" + CLAIM
+    _pass(scene)
+    row = _recap(scene, sid)
+    assert row.state == RECAP_KEPT
+    assert row.text == "Open: The oak shelf and the pine desk have no supplier price yet"
+
+
+def test_how_a_run_ended_reads_its_status_before_its_outcome():
+    # A run that failed or was stopped never reads as finished, whatever
+    # its outcome column says.
+    assert R.run_ending("failed", "completed") == ("it failed before it finished", False)
+    assert R.run_ending("cancelled", "completed") == ("it was stopped before it finished", False)
+    assert R.run_ending("completed", "completed") == ("it finished", True)
+    assert R.run_ending("completed", "") == ("it finished", True)
+    assert R.run_ending("completed", "rehearsed") == ("it was a rehearsal, so nothing was changed", False)
+    assert R.run_ending("completed", "needs_you")[1] is False

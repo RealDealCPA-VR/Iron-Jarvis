@@ -61,6 +61,7 @@ vi.mock("next/link", () => ({
 import type React from "react";
 import { ImprovementsInbox } from "@/components/improvements/ImprovementsInbox";
 import { acceptedWords, decodeInbox, isDecisionPath } from "@/lib/improvements";
+import { RECAP_ABOUT } from "@/lib/workRecord";
 
 const WHY =
   "Chats already leave a short recap. When an agent run in a folder finishes, Iron Jarvis can write one too: " +
@@ -145,6 +146,12 @@ describe("recaps of agent runs, offered once", () => {
     fireEvent.click(no);
     await waitFor(() => expect(H.posts).toEqual(["/work-record/run-recaps/decline"]));
     await waitFor(() => expect(screen.queryByTestId("improvements-group-run_recaps")).toBeNull());
+  });
+});
+
+describe("the Memory page's words about recaps", () => {
+  it("name agent runs too, after the yes", () => {
+    expect(RECAP_ABOUT).toContain("Once you say yes to recaps of agent runs, an agent run here gets one too");
   });
 });
 

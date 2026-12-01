@@ -150,9 +150,10 @@ that folder's open items.
 **What it costs.** Each recap is one request to the model the run used, on
 the run's own account, so on a Claude Code or Codex plan it counts toward
 that plan's limits. It shares Work recaps' limit of 30 a day, and only runs
-that finish after you say yes are recapped. A schedule that repeats the same
-result every night is asked about once, not every night: a new request is
-sent only when the run's result or the files it changed are different.
+that finish after you say yes are recapped. Work that repeats by itself (a
+schedule, a workflow on a timer, a rule, a goal) with the same result every
+night is asked about once, not every night: a new request is sent only when
+the run's result or the files it changed are different.
 
 **What keeps it safe.** The same rules as chat recaps:
 
@@ -165,6 +166,9 @@ sent only when the run's result or the files it changed are different.
 - A run you kept Local only is recapped only by a model on this PC or your
   own network.
 - A task sent by another computer is never recapped.
+- How the run ended comes from Iron Jarvis's own record, not from what the
+  run said at the end. A run that failed or was stopped keeps a Done line
+  only for a file it actually wrote.
 - A run's recap is told only to work in the run's own folder.
 - Turning off Work recaps turns these off too.
 
