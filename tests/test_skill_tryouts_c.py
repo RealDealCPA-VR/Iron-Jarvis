@@ -166,20 +166,28 @@ def test_your_own_model_did_it_3_of_3_yes_uses_it_and_undo_puts_it_back(desk, ow
     named = asyncio.run(desk.platform.orchestrator.create_session(WORDS, provider="claude-cli",
                                                                     model="claude-sonnet-4-6"))
     assert named.provider == "claude-cli"
-    # A CHAT message the skill fits runs on it too, in both lanes.
+    # A CHAT message of the same task, in a chat that names no model of its
+    # own, runs on it too, in both lanes.
     router.chatting = True
     for path in ("/chat", "/chat/stream"):
         before = len(router.calls)
-        r = desk.client.post(path, json={"messages": [{"role": "user", "content": WORDS}], "auto_tools": False,
-                                         "provider": "claude-cli", "model": "claude-sonnet-4-6"})
+        r = desk.client.post(path, json={"messages": [{"role": "user", "content": WORDS}], "auto_tools": False})
         assert r.status_code == 200, (path, r.text[:300])
         sent = router.calls[before:]
         assert sent and sent[0]["provider"] == OWN[0], (path, sent[:1])
-    # A message the skill does not fit keeps the chat's model.
-    before = len(router.calls)
-    desk.client.post("/chat", json={"messages": [{"role": "user", "content": "what is the capital of peru"}],
-                                    "auto_tools": False, "provider": "claude-cli", "model": "claude-sonnet-4-6"})
-    assert router.calls[before]["provider"] == "claude-cli"
+    # The user's own pick for a turn is never switched ("Try again with …",
+    # the picker), nor a turn on a chosen account, in either lane.
+    for path in ("/chat", "/chat/stream"):
+        for extra in ({"provider": "claude-cli", "model": "claude-sonnet-4-6"}, {"model": "claude-sonnet-4-6"}):
+            before = len(router.calls)
+            desk.client.post(path, json={"messages": [{"role": "user", "content": WORDS}], "auto_tools": False,
+                                         **extra})
+            assert router.calls[before]["provider"] != OWN[0], (path, extra)
+    assert OM.preferred(desk.platform, WORDS) is not None
+    # One shared word is not the same task (the repeat rule decides).
+    for other in ("can you tell me something about summary please", "what is the capital of peru",
+                  "write a summary of this contract for the bank"):
+        assert OM.preferred(desk.platform, other) is None, other
     # Undo puts the skill back: the next task keeps its own model.
     assert desk.client.post(f"/undo/{change_id}").status_code == 200
     meta, _body = read_skill_md(skill.dir)
@@ -280,3 +288,91 @@ def test_a_chosen_model_that_is_not_connected_now_is_never_used(desk, own, monke
     assert OM.preferred(desk.platform, WORDS) is None
     sess = asyncio.run(desk.platform.orchestrator.create_session(WORDS))
     assert sess.provider != OWN[0]
+
+
+# --------------------------------------------------------------------------- #
+# the independent review's findings
+# --------------------------------------------------------------------------- #
+def _chosen(desk):
+    _with(desk, [MATCH] * 6)
+    _chats(desk)
+    _pass(desk)
+    pid = _add_skill(desk)
+    return pid
+
+
+def test_a_turn_on_a_chosen_account_or_in_a_project_with_a_model_is_never_switched(desk, own):
+    from iron_jarvis.daemon import chat_turn as CT
+
+    pid = _chosen(desk)
+    OM.choose(desk.platform, pid)
+
+    def body(**kw):
+        return SimpleNamespace(messages=[SimpleNamespace(role="user", content=WORDS)], skill="", provider="",
+                               model="", account="", **{k: v for k, v in kw.items() if k != "account"}) \
+            if "account" not in kw else SimpleNamespace(messages=[SimpleNamespace(role="user", content=WORDS)],
+                                                        skill="", provider="", model="", account=kw["account"])
+
+    assert asyncio.run(CT.own_model_turn(desk.d, body(), None)) is not None
+    assert asyncio.run(CT.own_model_turn(desk.d, body(account="acct_1"), None)) is None
+    proj = SimpleNamespace(default_provider="claude-cli", default_model="")
+    assert asyncio.run(CT.own_model_turn(desk.d, body(), None, project=proj)) is None
+    assert asyncio.run(CT.own_model_turn(desk.d, body(), None, sidebar=True)) is None
+    assert asyncio.run(CT.own_model_turn(desk.d, body(), object())) is None  # a coding session
+
+
+def test_a_second_yes_is_refused_and_changes_nothing_twice(desk, own):
+    from iron_jarvis.core.models import UndoJournal
+
+    pid = _chosen(desk)
+    OM.choose(desk.platform, pid)
+    skill = desk.platform.skills.get(_proposal(desk).skill_name)
+    after_first = (skill.dir / "SKILL.md").read_bytes()
+    with pytest.raises(OM.OwnModelRefused, match="already answered"):
+        OM.choose(desk.platform, pid)
+    assert (skill.dir / "SKILL.md").read_bytes() == after_first
+    with session_scope(desk.engine) as db:
+        assert len([u for u in db.exec(select(UndoJournal)) if u.tool == "skill_update"]) == 1
+
+
+def test_own_tries_stop_once_the_draft_is_rejected(desk, own):
+    router = _with(desk, [MATCH] * 6)
+    real = router.complete
+    rejected = {"done": False}
+
+    async def rejecting(**kw):
+        if kw.get("tools") and kw.get("provider") == OWN[0] and not rejected["done"]:
+            rejected["done"] = True
+            desk.platform.skill_learning.reject(_proposal(desk).id)  # the owner, meanwhile
+        return await real(**kw)
+
+    router.complete = rejecting
+    _chats(desk)
+    _pass(desk)
+    own_sessions = [s for s in _tryout_sessions(desk) if s.provider == OWN[0]]
+    assert len(own_sessions) == 1, "own tries ran on for a rejected draft"
+
+
+def test_a_yes_made_meanwhile_wins_and_the_file_is_put_back(desk, own, monkeypatch):
+    from iron_jarvis.skills import loader
+    from iron_jarvis.skills.learning_models import SkillProposalRecord
+
+    pid = _chosen(desk)
+    skill = desk.platform.skills.get(_proposal(desk).skill_name)
+    before = (skill.dir / "SKILL.md").read_bytes()
+    real = loader.update_frontmatter
+
+    def other_press_first(skill_dir, **changes):
+        with session_scope(desk.engine) as db:  # another press lands between the read and the write
+            row = db.get(SkillProposalRecord, pid)
+            t = T.load(row.tryout_json)
+            t["own"]["answer"] = OM.NO
+            row.tryout_json = json.dumps(t)
+            db.add(row)
+            db.commit()
+        return real(skill_dir, **changes)
+
+    monkeypatch.setattr(loader, "update_frontmatter", other_press_first)
+    with pytest.raises(OM.OwnModelRefused, match="already answered"):
+        OM.choose(desk.platform, pid)
+    assert (skill.dir / "SKILL.md").read_bytes() == before

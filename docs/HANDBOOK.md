@@ -129,6 +129,35 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Your own model can do this skill (v1.634.0)
+
+If you have a model running on this PC or on your own network (Ollama, LM
+Studio or a similar model server), the night review now does one more thing
+for a new skill that did the job all three times: it **tries the skill three
+times on your own model too**, on the same throwaway copy of your files. Those
+tries are free and never leave your network. The suggestion then says how
+your model did, for example:
+
+> Tried 3 times on a copy of your files. It did the job the way you did, 3 of 3. Your own model (qwen3:8b on this PC) did it 3 of 3.
+
+Once you add the skill, and only if your model did it all three times,
+**Improvements** asks: **Use your own model for the skill?** with **Yes, use
+it** and **Not now**.
+
+- **Yes, use it:** from then on, a chat message or a task that this skill fits
+  best runs on your own model instead of the chat's or task's usual model.
+  The reply shows which model answered. A task where you chose a model
+  yourself keeps your choice, and so does a coding session.
+- If your model is switched off or disconnected, the message simply uses
+  its usual model, as before.
+- **Undo** is in **Activity › Your day**, like any other change to a skill.
+- **Not now** is final for that skill.
+
+Nothing to set up: this runs when the night review is on and a model of
+your own is connected. Without one, nothing changes.
+
+---
+
 ## Change one part of a document, beside the chat (v1.633.0)
 
 A Word document or a markdown file that a chat made or was given now opens

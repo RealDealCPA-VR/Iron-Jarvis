@@ -182,6 +182,20 @@ One release at a time, each shipped and checked before the next starts
 - **Done when:** with a scripted local provider at 3 of 3 the offer shows, and
   Yes changes which model the next matching task uses; at 2 of 3 there is no
   offer. Mutation: offer on 2 of 3.
+- **As built (v1.633.0), calls made while building:**
+  1. **The owner chose "Chat and tasks"**: Yes applies to a chat message and
+     to a task the skill fits BEST (the same matcher that names skills to the
+     model), in both chat paths. A coding session, a "/" pick and a task that
+     names its own model are never switched.
+  2. The offer shows **once the skill is added** (a model choice for a skill
+     that does not exist yet means nothing); the draft card carries the
+     "Your own model … did it k of n." sentence before that.
+  3. The judging of the own model's tries stays on the work's own model
+     (D3) and is counted; the own model's own steps are free and not counted.
+  4. The choice is two keys in the skill's own file, so Undo is the same
+     "put the skill back" every skill change has.
+  5. A model that is switched off when a message arrives is simply not used:
+     the turn keeps its usual model.
 
 ### Release D (later, needs a yes): teach from Claude Code and Codex sessions
 

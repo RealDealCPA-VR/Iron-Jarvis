@@ -103,28 +103,62 @@ def recorded(skill: Any) -> "tuple[str, str] | None":
         return None
 
 
+def match_tokens(words: str) -> list[str]:
+    """The words of the owner's request the switch compares a new message
+    with (``templates.task_tokens`` of the masked words: the repeat rule's own
+    words, never a figure or an identifier). Pure."""
+    from ..detections.redact import mask
+    from ..templates import task_tokens
+
+    return sorted(task_tokens(mask(str(words or ""))))
+
+
 def preferred(platform: Any, text: str) -> "dict[str, str] | None":
-    """The model the owner chose for the skill that fits ``text`` BEST, when
-    it records one and that model is a local one that is connected and stays
-    on the owner's network now: ``{"provider", "model", "skill"}``; None
-    otherwise (the turn keeps its own model). BLOCKING; never raises."""
+    """The model the owner chose (Yes, use it) for a skill whose task ``text``
+    IS: the same kind of task by the repeat rule that found the work in the
+    first place (``templates.similarity`` of the words >= ``SAME_TASK``,
+    against the request the skill was tried on), the skill still added and
+    still recording the model (Undo removes it), and that model local,
+    connected and on the owner's network now. ``{"provider", "model",
+    "skill"}``; None otherwise (the turn keeps its own model). A skill file
+    that carries the keys but whose model the owner never chose here never
+    switches anything. BLOCKING; never raises."""
     try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
         from ..providers import egress
         from ..providers.local import is_local_provider
-        from .offer import fitting_skills
+        from ..skills.learning_models import SkillProposalRecord as P
+        from ..templates import MIN_TOKENS, SAME_TASK, similarity, task_tokens
+        from . import tryout as T
 
         registry = getattr(platform, "skills", None)
-        if registry is None or not str(text or "").strip():
+        said = task_tokens(str(text or ""))
+        if registry is None or len(said) < MIN_TOKENS:
             return None
-        cfg = getattr(platform, "config", None)
-        fit = fitting_skills(registry, text, getattr(cfg, "home", None), k=1)
-        if not fit:
+        with session_scope(platform.engine) as db:
+            rows = list(db.exec(select(P).where(P.status == "approved",
+                                                P.tryout_json.like('%"answer": "yes"%'))))  # type: ignore[union-attr]
+            for r in rows:
+                db.expunge(r)
+        best: "tuple[float, Any, dict[str, Any]] | None" = None
+        for row in rows:
+            own = T.load(row.tryout_json).get("own")
+            if not isinstance(own, dict) or own.get("answer") != YES:
+                continue
+            score = similarity(said, frozenset(str(w) for w in own.get("match") or []))
+            if score >= SAME_TASK and (best is None or score > best[0]):
+                best = (score, row, own)
+        if best is None:
             return None
-        skill = fit[0]
-        got = recorded(skill)
-        if got is None:
+        _score, row, own = best
+        skill = registry.get(row.skill_name)
+        got = recorded(skill) if skill is not None else None
+        if got is None or got != (str(own.get("provider") or ""), str(own.get("model") or "")):
             return None
         p, m = got
+        cfg = getattr(platform, "config", None)
         mgr = getattr(platform, "providers", None)
         if not is_local_provider(p) or not egress.stays_on_this_network(p, mgr, cfg, m):
             return None
@@ -164,8 +198,6 @@ def _answer(platform: Any, proposal_id: str, answer: str) -> tuple[Any, dict[str
         own = offered(row)
         if own is None:
             raise OwnModelRefused("That suggestion was already answered.")
-        if answer == YES and row.status != "approved":
-            raise OwnModelRefused("Add the skill first; then your own model can be used for it.")
         t = T.load(row.tryout_json)
         t["own"] = {**own, "answer": answer}
         row.tryout_json = json.dumps(t)
@@ -176,23 +208,6 @@ def _answer(platform: Any, proposal_id: str, answer: str) -> tuple[Any, dict[str
         return row, t["own"]
 
 
-def _reopen(platform: Any, proposal_id: str) -> None:
-    from ..core.db import session_scope
-    from ..skills.learning_models import SkillProposalRecord as P
-    from . import tryout as T
-
-    with session_scope(platform.engine) as db:
-        row = db.get(P, proposal_id)
-        if row is None:
-            return
-        t = T.load(row.tryout_json)
-        if isinstance(t.get("own"), dict):
-            t["own"].pop("answer", None)
-            row.tryout_json = json.dumps(t)
-            db.add(row)
-            db.commit()
-
-
 def decline(platform: Any, proposal_id: str) -> dict[str, Any]:
     """Not now: the offer is not made again for this draft."""
     _answer(platform, proposal_id, NO)
@@ -201,33 +216,54 @@ def decline(platform: Any, proposal_id: str) -> dict[str, Any]:
 
 def choose(platform: Any, proposal_id: str) -> dict[str, Any]:
     """Yes, use it: the skill records the owner's own model, as ONE change
-    record with Undo. Refused in words when the skill is not added yet, is
-    gone, or the change could not be kept (then nothing is changed and the
-    offer stays)."""
+    record with Undo. The file is written first; the answer and the record
+    are then kept in ONE write that checks the offer is still open (a second
+    press, or one made meanwhile, puts the file back and is refused). Refused
+    in words when the skill is not added yet, is gone, or the change could
+    not be kept: then nothing is changed and the offer stays."""
     from ..core.db import session_scope
     from ..core.ids import new_id
     from ..core.models import PermissionMode, ToolInvocation, UndoJournal
+    from ..skills.learning_models import SkillProposalRecord as P
     from ..tools import undo as U
     from ..tools.base import Reversibility
+    from . import tryout as T
     from .learning import IMPROVEMENTS_SOURCE, SKILL_CHANGE_TOOL, SKILL_RESTORE
     from .loader import SKILL_FILE, update_frontmatter
 
-    row, own = _answer(platform, proposal_id, YES)
+    with session_scope(platform.engine) as db:
+        row = db.get(P, proposal_id)
+        if row is not None:
+            db.expunge(row)
+    if row is None:
+        raise OwnModelRefused("That suggestion is gone.", 404)
+    own = offered(row)
+    if own is None:
+        raise OwnModelRefused("That suggestion was already answered.")
+    if row.status != "approved":
+        raise OwnModelRefused("Add the skill first; then your own model can be used for it.")
     provider, model = str(own.get("provider") or ""), str(own.get("model") or "")
     registry = getattr(platform, "skills", None)
     skill = registry.get(row.skill_name) if registry is not None else None
     home = Path(platform.config.home)
     target = Path(getattr(skill, "dir", "")) / SKILL_FILE if skill is not None else None
     if target is None or not target.is_file() or target.parent.parent != home / "skills":
-        _reopen(platform, proposal_id)
         raise OwnModelRefused(f"The skill {row.skill_name} is not in your skills any more, so nothing was changed.")
     change_id = new_id("tool")
+    before = b""
     try:
         before = target.read_bytes()
         ref = U.save_preimage(home, change_id, before)
         update_frontmatter(target.parent, **{PROVIDER_KEY: provider, MODEL_KEY: model})
         after = target.read_bytes()
         with session_scope(platform.engine) as db:
+            live = db.get(P, proposal_id)
+            if live is None or live.status != "approved" or offered(live) is None:
+                raise OwnModelRefused("That suggestion was already answered.")
+            t = T.load(live.tryout_json)
+            t["own"] = {**t["own"], "answer": YES}
+            live.tryout_json = json.dumps(t)
+            db.add(live)
             db.add(ToolInvocation(
                 id=change_id, session_id=IMPROVEMENTS_SOURCE, agent_run_id="", tool=SKILL_CHANGE_TOOL,
                 args_json=json.dumps({"name": row.skill_name, "provider": provider, "model": model}),
@@ -244,11 +280,12 @@ def choose(platform: Any, proposal_id: str) -> dict[str, Any]:
             db.commit()
     except Exception as exc:  # noqa: BLE001 — nothing half-done: the file back, the offer open
         try:
-            if "before" in locals():
+            if before:
                 target.write_bytes(before)
         except OSError:
             pass
-        _reopen(platform, proposal_id)
+        if isinstance(exc, OwnModelRefused):
+            raise
         log.warning("own model: the choice could not be kept", exc_info=True)
         raise OwnModelRefused(f"Nothing was changed: the choice could not be kept ({type(exc).__name__}).") from exc
     if registry is not None:
@@ -256,6 +293,6 @@ def choose(platform: Any, proposal_id: str) -> dict[str, Any]:
             registry.repopulate(platform.config.home, getattr(platform.config, "extra_skill_paths", None))
         except Exception:  # noqa: BLE001
             log.warning("own model: the skills could not be read again", exc_info=True)
+    where = " ".join(x for x in (model, place_words(platform, provider, model)) if x)
     return {"ok": True, "change_id": change_id,
-            "note": f"The skill {row.skill_name} now uses {model} {place_words(platform, provider, model)}. "
-                     "Undo is in Activity › Your day.".replace("  ", " ")}
+            "note": f"The skill {row.skill_name} now uses {where}. Undo is in Activity › Your day."}

@@ -2598,18 +2598,26 @@ def model_where_line(platform: Any, provider: str, model: str = "") -> str:
     )
 
 
-async def own_model_turn(d: Any, body: Any, harness: Any) -> "dict[str, str] | None":
+async def own_model_turn(d: Any, body: Any, harness: Any, *, project: Any = None,
+                         sidebar: bool = False) -> "dict[str, str] | None":
     """YOUR OWN MODEL FOR A SKILL (the skill tryouts plan, release C): when
     the owner chose their own model for the skill this message fits BEST
     (``skills/own_model.preferred``: still connected, still on their
     network), the turn runs on it: ``body.provider``/``body.model`` are set
     to it BEFORE anything reads them, so every later part of the turn (the
     Environment line, the budgets, the reply's record) names the model that
-    answers. Never a coding session or a "/" skill pick. The chosen model,
-    or None (the turn keeps its own). Called by BOTH lanes at the same seam
-    (MIRROR NOTE, lock-step). Never raises."""
+    answers. ONLY a turn that names no model of its own: never one whose body
+    names a provider or model (the picker set, "Try again with …"), whose
+    project has a default model, that runs on a chosen account, a coding
+    session, the browser sidebar or a "/" skill pick: those are the user's
+    own picks. The chosen model, or None (the turn keeps its own). Called by
+    BOTH lanes at the same seam (MIRROR NOTE, lock-step). Never raises."""
     try:
-        if harness is not None or (getattr(body, "skill", "") or "").strip():
+        if (harness is not None or sidebar or (getattr(body, "skill", "") or "").strip()
+                or (getattr(body, "provider", "") or "").strip() or (getattr(body, "model", "") or "").strip()
+                or (getattr(body, "account", "") or "").strip()
+                or (project is not None and ((getattr(project, "default_provider", "") or "").strip()
+                                             or (getattr(project, "default_model", "") or "").strip()))):
             return None
         text = next((m.content or "" for m in reversed(body.messages or []) if m.role == "user"), "")
         if not isinstance(text, str) or not text.strip():
@@ -14592,7 +14600,7 @@ async def run_chat_turn(
     # routes/chat.py's stream lane builds the same line the same way.
     # YOUR OWN MODEL FOR A SKILL (release C), before anything reads the
     # model. MIRROR NOTE (lock-step): routes/chat.py at the same seam.
-    await own_model_turn(d, body, harness)
+    await own_model_turn(d, body, harness, project=resolved_proj)
     _where_provider = (body.provider or "").strip() or (
         (resolved_proj.default_provider or "").strip() if resolved_proj else ""
     ) or str(getattr(getattr(platform, "config", None), "default_provider", "") or "")

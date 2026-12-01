@@ -1103,14 +1103,23 @@ def _own_models(d: Any) -> Read:
 
     if getattr(d.platform, "skill_learning", None) is None:
         return Read()
-    rows, _total = _pending(d.platform.engine, P, P.status == "approved", P.tryout_json.like('%"own"%'))
-    rows = [r for r in rows if OM.offered(r) is not None]
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+
+    with session_scope(d.platform.engine) as db:
+        every = list(db.exec(select(P).where(P.status == "approved", P.tryout_json.like('%"own"%'))
+                             .order_by(P.created_at.desc())))  # type: ignore[attr-defined]
+        for r in every:
+            db.expunge(r)
+    waiting = [r for r in every if OM.offered(r) is not None]
+    rows, total = waiting[:PER_KIND], len(waiting)
 
     def build(r: Any) -> dict[str, Any]:
         own = OM.offered(r) or {}
         return own_model_item(r, str(own.get("place") or ""))
 
-    return Read({KIND_OWN_MODEL: (_built(rows, build, "own model offer"), len(rows))})
+    return Read({KIND_OWN_MODEL: (_built(rows, build, "own model offer"), total)})
 
 
 def _schedule_offers(d: Any) -> Read:

@@ -1062,6 +1062,14 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
     fresh, stale = await asyncio.to_thread(_tryout_drafts, platform)
     kept_ids: list[str] = []
     for old in stale:
+        if str(old.status) == "approved":
+            # An added skill whose own-model tries waited too long: they end
+            # (no offer), and it is not looked at again.
+            t_old = T.load(old.tryout_json)
+            if isinstance(t_old.get("own"), dict):
+                t_old["own"].update(state=T.NOT_TRIED, why="waited")
+                await asyncio.to_thread(_save_own, engine, old.id, t_old)
+            continue
         if await asyncio.to_thread(_not_tried, engine, learning, old, "waited"):
             kept_ids.append(str(old.id))
     prop = ref = None
@@ -1431,7 +1439,9 @@ async def _tryout_own(platform: Any, job: dict[str, Any], prop: Any, ref: Any, t
         if got is None:
             return None
         place = await asyncio.to_thread(OM.place_words, platform, got[0], got[1])
-        own = {"provider": got[0], "model": got[1], "place": place, "attempts": [], "state": T.TRYING}
+        own = {"provider": got[0], "model": got[1], "place": place, "attempts": [], "state": T.TRYING,
+               # The words a later message is compared with (the repeat rule).
+               "match": OM.match_tokens(ref.words)}
         tryout["own"] = own
     if str(own.get("state") or "") != T.TRYING:
         return None
@@ -1445,6 +1455,8 @@ async def _tryout_own(platform: Any, job: dict[str, Any], prop: Any, ref: Any, t
         if stop:
             await asyncio.to_thread(_save_own, engine, prop.id, tryout)
             return {**_entry(job, NOTHING, stop), **extra}
+        if await asyncio.to_thread(_status_of, engine, prop.id) not in ("pending", "approved"):
+            return {**_entry(job, NOTHING, WHY_TRYOUT_ANSWERED), **extra}  # rejected: nothing more
         refused = await check()  # the judging call on the work's model, counted first
         if refused:
             await asyncio.to_thread(_save_own, engine, prop.id, tryout)
@@ -1453,8 +1465,14 @@ async def _tryout_own(platform: Any, job: dict[str, Any], prop: Any, ref: Any, t
         try:
             words, _mapping = await asyncio.to_thread(T.practice_copy, ref, folder)
             before = await asyncio.to_thread(T.snapshot, folder)
-            sid, finished, reply, steps = await _tryout_attempt(
-                platform, ref, prop, n, words, folder, ojob, OWN_MAX_STEPS)
+            try:
+                sid, finished, reply, steps = await _tryout_attempt(
+                    platform, ref, prop, n, words, folder, ojob, OWN_MAX_STEPS)
+            except _Stopped:
+                raise
+            except Exception:  # noqa: BLE001 - e.g. Local only refused it: no offer, nothing blamed
+                log.info("night review: a try on the owner's own model could not start", exc_info=True)
+                sid, finished, reply, steps = "", False, "", 0
             if not finished and steps == 0:
                 # The owner's model did not answer: no offer, nothing blamed.
                 own.update(state=T.NOT_TRIED, why=WHY_OWN_NO_ANSWER)
