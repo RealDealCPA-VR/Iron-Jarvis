@@ -190,6 +190,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # CONNECTED APPS (v1.528.0): served ONLY over the connector to an app the
     # owner connected (Claude desktop, Codex), through its one "record" box.
     "chat_record", "work_search",
+    # Next leaps 44-a: served ONLY over the connector to an app the owner
+    # connected, through its "work" box while the owner's switch for that app
+    # is on (mcpserver/app_work); no roster carries them.
+    "jarvis_task_start", "jarvis_task_check", "jarvis_task_stop",
     # Reached through `with_worklist`, not through a roster — asserted in §3.
     "worklist_add", "worklist_next", "worklist_done", "worklist_status",
     # YOUR BROWSER (v1.235.0) — reached from CHAT and, from Ship 4, from an
@@ -403,6 +407,12 @@ _OFF_ROSTER_BY_DESIGN = {
     # agent run has no business changing what another computer may do.
     # Pinned by tests/test_next_leaps_41a_peer_switches.py.
     "peer_allows", "peer_allow_off",
+    # Next leaps 44-a: which other apps may hand Jarvis tasks, shown and
+    # turned OFF from chat, where the owner is present (its Undo is the
+    # owner's own press); chat arms them (settings.records_app_tasks). An
+    # agent run has no business changing what another app may do. Pinned by
+    # tests/test_next_leaps_44a_app_tasks.py.
+    "app_tasks", "app_tasks_off",
     # Next leaps 43-a: the model library from chat, where the owner is
     # present (a download asks on its own once-only card, every time); chat
     # arms them (settings.records_library.library_tools_for). Pinned by

@@ -416,6 +416,11 @@ def _text_call_nudge(
 ASKING_ORIGINS = (
     "chat", "job", "project", "user", "goal",
     "schedule", "workflow", "reflex", "comm", "autonomy", "assignment",
+    # Next leaps 44-a: a task another AI app handed in (``app:<app>``,
+    # ``mcpserver/app_work``) asks in the bell like a schedule's, unattended
+    # (SESSION_APPROVAL_TIMEOUT_S); each card first passes
+    # ``app_work.card_refusal`` (the owner's switch, the day's cap).
+    "app:",
 )
 
 #: What the model reads when an ask-tier pause ran out of clock (v1.227.0,
@@ -807,7 +812,12 @@ async def _own_client_wall(platform, session):
     # v1.509.0 (second review F1): a task from ANOTHER COMPUTER is that
     # computer's words, never the owner's, so it names no client (the wall's
     # own "nothing named": ``named`` empty, the folder's owner still read).
-    owner_words = "" if run_is_remote(session) else str(getattr(session, "task", "") or "")
+    # Next leaps 44-a: so is a task another AI app handed in (``app:<app>``):
+    # that app's model wrote the words.
+    from ..mcpserver.app_work import app_of_origin as _app_of_origin
+
+    from_app = bool(_app_of_origin(getattr(session, "origin", "")))
+    owner_words = "" if (run_is_remote(session) or from_app) else str(getattr(session, "task", "") or "")
 
     def _read():
         from ..workmap.clients import wall as _wall
@@ -826,7 +836,19 @@ async def _own_client_wall(platform, session):
             "the client wall of a run could not be read; it keeps to its folder", exc_info=True,
         )
         return _clients.TurnWall(ok=False)
-    return got if isinstance(got, _clients.TurnWall) else _clients.TurnWall(ok=False)
+    if not isinstance(got, _clients.TurnWall):
+        return _clients.TurnWall(ok=False)
+    if from_app and got.ok and got.owner is None:
+        # Next leaps 44-a (D-44.1): a task another app handed in, working in
+        # a folder that is no client's, is told nothing that has an owner
+        # (the wall that app's own lookups meet, rule 2b), so what goes back
+        # to the app cannot carry it, said in other words. In a client's own
+        # folder it keeps that client's wall: its answer stays in Iron Jarvis
+        # (``mcpserver/app_work.held_back``).
+        from dataclasses import replace as _replace
+
+        got = _replace(got, outside=True)
+    return got
 
 
 async def run_client_block(platform, session) -> str:
@@ -4791,6 +4813,18 @@ class AgentRuntime:
                 session_allow.update(names)
                 self._run_grants.setdefault(session.id, set()).update(names)
                 return "", set()
+        # NEXT LEAPS 44-a (G6): a task another AI app handed in puts a card in
+        # the bell only while the owner's switch for that app is still on and
+        # under that app's cards for the day (``app_work.card_refusal``, which
+        # counts this one). Otherwise the step is refused in those words
+        # through the deny seam a declined card uses: never carded, never run.
+        from ..mcpserver import app_work as _app_work
+
+        _from_app = _app_work.app_of_origin(getattr(session, "origin", ""))
+        if _from_app:
+            _no_card = await asyncio.to_thread(_app_work.card_refusal, self.p, _from_app)
+            if _no_card:
+                return _no_card, set()
         # WAITING, NOT REFUSING (v1.247.0): an attended run waits for its
         # person; an unattended door keeps SESSION_APPROVAL_TIMEOUT_S.
         timeout = _ask_timeout_for(getattr(session, "origin", None) or "")

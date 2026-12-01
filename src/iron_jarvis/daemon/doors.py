@@ -143,6 +143,10 @@ _CATALOG: dict[str, dict[str, str]] = {
     # the card (turning one ON is a press there, D-41.2).
     "peer_allows": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
     "peer_allow_off": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
+    # Next leaps 44-a: which other apps may hand Jarvis tasks: the switch is
+    # on the app's row under Other tools, at the foot of the chat list.
+    "app_tasks": {"href": "/chat", "label": "Open Other tools"},
+    "app_tasks_off": {"href": "/chat", "label": "Open Other tools"},
     # Next leaps 43-a: the model library is the Models tab on Model servers.
     "model_library": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},
     "model_download": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},

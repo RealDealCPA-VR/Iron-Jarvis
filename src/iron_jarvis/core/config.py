@@ -199,6 +199,13 @@ def default_permissions() -> dict[str, str]:
         # record behind the strictest client wall.
         "chat_record": "allow",
         "work_search": "allow",
+        # Next leaps 44-a (mcpserver/app_work): reached only over the
+        # connector, and only while the owner's per-app switch "Let <app>
+        # hand Jarvis tasks" is on (D-44.2: that switch is the consent). The
+        # task they start runs at low trust and asks in the bell itself.
+        "jarvis_task_start": "allow",
+        "jarvis_task_check": "allow",
+        "jarvis_task_stop": "allow",
         # v1.547.0 (next leaps 13-a): the owner's own turns ask the work
         # record. Read-only, behind the turn's client wall; without "allow" a
         # headless run's ask is a deny and agents could never ask it.
@@ -529,6 +536,11 @@ def default_permissions() -> dict[str, str]:
         # Undo is the user's press). Turning one ON is never a tool (D-41.2).
         "peer_allows": "allow",
         "peer_allow_off": "allow",
+        # Next leaps 44-a (settings/records_app_tasks): which other apps may
+        # hand Jarvis tasks. Listing reads only; turning one OFF only narrows
+        # (its Undo is the user's press). Turning one ON is never a tool.
+        "app_tasks": "allow",
+        "app_tasks_off": "allow",
         # Next leaps 43-a (settings/records_library): the model library. What fits
         # reads only; a download asks every time (its card is once-only and
         # names the size and the free space after).

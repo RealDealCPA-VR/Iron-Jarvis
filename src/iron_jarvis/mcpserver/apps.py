@@ -92,6 +92,11 @@ CLI_TIMEOUT_S = 30.0
 SERVER_NAME = "iron-jarvis"
 #: The box an app's key opens (``mcpserver/server.CAPABILITY_TOOLS``).
 CAPABILITY = "record"
+#: Next leaps 44-a (D-44.2): the second box, "hand Jarvis tasks"
+#: (``mcpserver/app_work``). An app's key holds it only while the owner's
+#: switch for THAT app is on (``work`` on the app's row of the state file,
+#: off until the owner turns it on, off again after a Disconnect).
+WORK_CAPABILITY = "work"
 #: The grant's pane id: ``app:<app>`` (``reported.SESSION_PREFIX`` reads it
 #: back off ``mcp:app:<app>``).
 PANE_PREFIX = "app:"
@@ -175,6 +180,8 @@ CLAUDE_MAYBE_IN_USE = (
 #: The write went through but the file read back different.
 NOT_KEPT_WHY = "the file did not keep the change"
 UNKNOWN_APP = "Iron Jarvis connects to Claude desktop, Claude Code or Codex."
+#: 44-a: the switch "Let <app> hand Jarvis tasks" needs the app connected.
+NOT_CONNECTED_FOR_TASKS = "{label} is not connected, so it cannot hand Jarvis tasks. Connect it first."
 CLI_FAILED = "Claude Code did not take the change, so nothing was changed: {why}"
 NO_CLI_IN_TESTS = "A test never runs the real claude program."
 #: OT4: Disconnect has already cut the key when the other app's file cannot be
@@ -691,6 +698,9 @@ class AppConnections:
                 # C-OT-2: kept, or the next press's write-back would lose it.
                 if isinstance(row.get("first_used_at"), str) and row["first_used_at"]:
                     out[app]["first_used_at"] = row["first_used_at"]
+                # 44-a: ON only when the file says exactly true.
+                if row.get(WORK_CAPABILITY) is True:
+                    out[app][WORK_CAPABILITY] = True
         return out
 
     def _write_state(self, state: dict[str, dict[str, str]]) -> None:
@@ -699,8 +709,6 @@ class AppConnections:
     # the door -----------------------------------------------------------
     def resolve(self, token: str) -> Any:
         """The grant a connected app's key names, or None (constant time)."""
-        from ..browser.panetokens import PaneGrant
-
         if not token:
             return None
         digest = _digest(token).encode("ascii")
@@ -714,16 +722,66 @@ class AppConnections:
             return None
         if not state[match].get("first_used_at"):
             self.note_first_use(match, sha256=state[match]["sha256"])
+        return self._grant(match, state[match])
+
+    def _grant(self, app: str, row: dict[str, Any]) -> Any:
+        """The grant of ``app``'s key, its boxes read from its row as it is
+        NOW: "record", and (44-a) "work" only while the owner's switch is on."""
+        from ..browser.panetokens import PaneGrant
+
         try:
-            minted = datetime.fromisoformat(state[match]["minted_at"])
+            minted = datetime.fromisoformat(row["minted_at"])
         except ValueError:
             minted = datetime.now(timezone.utc)
+        boxes = {CAPABILITY: True}
+        if row.get(WORK_CAPABILITY) is True:
+            boxes[WORK_CAPABILITY] = True
         return PaneGrant(
-            pane_id=PANE_PREFIX + match,
-            capabilities=MappingProxyType({CAPABILITY: True}),
+            pane_id=PANE_PREFIX + app,
+            capabilities=MappingProxyType(boxes),
             minted_at=minted,
             live=True,
         )
+
+    def grant_now(self, pane_id: str) -> Any:
+        """44-a: the grant of a connected app's key AS IT IS NOW (the switch
+        read again), or None when the app is no longer connected. The tools
+        door's recheck after a card reads this."""
+        app = str(pane_id or "")[len(PANE_PREFIX):] if str(pane_id or "").startswith(PANE_PREFIX) else ""
+        if not app:
+            return None
+        with self._lock:
+            row = self._read_state().get(app)
+        return self._grant(app, row) if row is not None else None
+
+    def tasks_on(self, app: str) -> bool:
+        """44-a (D-44.2): may ``app`` hand Iron Jarvis tasks NOW? Only a
+        connected app whose switch the owner turned on."""
+        with self._lock:
+            row = self._read_state().get(str(app or ""))
+        return bool(row) and row.get(WORK_CAPABILITY) is True
+
+    def set_tasks(self, app: str, on: bool) -> bool:
+        """44-a: the owner's switch "Let <app> hand Jarvis tasks". Returns
+        whether it was on before. Turning it ON needs a connected app
+        (:data:`NOT_CONNECTED_FOR_TASKS`); OFF always works."""
+        if app not in APPS:
+            raise AppConnectError(UNKNOWN_APP)
+        with self._lock:
+            state = self._read_state()
+            row = state.get(app)
+            was = bool(row) and row.get(WORK_CAPABILITY) is True
+            if row is None:
+                if on:
+                    raise AppConnectError(NOT_CONNECTED_FOR_TASKS.format(label=LABELS[app]))
+                return was
+            if on:
+                row[WORK_CAPABILITY] = True
+            else:
+                row.pop(WORK_CAPABILITY, None)
+            if was != bool(on):
+                self._write_state(state)
+        return was
 
     def has_pane(self, pane_id: str) -> bool:
         app = str(pane_id or "")[len(PANE_PREFIX):] if str(pane_id or "").startswith(PANE_PREFIX) else ""
@@ -770,8 +828,13 @@ class AppConnections:
             with self._lock:
                 _atomic_write(key_path, token)
                 state = self._read_state()
+                # 44-a: a second press (a new key for the SAME connected app)
+                # keeps the owner's "hand Jarvis tasks" switch as it was.
+                kept = (state.get(app) or {}).get(WORK_CAPABILITY) is True
                 # A new key: no first use yet (the row says so).
                 state[app] = {"sha256": _digest(token), "minted_at": _now()}
+                if kept:
+                    state[app][WORK_CAPABILITY] = True
                 self._write_state(state)
         logger.info("connected %s to Iron Jarvis", LABELS[app])
         return self.status_of(app)
@@ -874,6 +937,8 @@ class AppConnections:
             "entry_stale": stale,
             # C-OT-2: connected, and the app has not used its key yet.
             "waiting_for_app": connected and not state[app].get("first_used_at"),
+            # 44-a (D-44.2): the owner's "Let <app> hand Jarvis tasks" switch.
+            WORK_CAPABILITY: app in state and state[app].get(WORK_CAPABILITY) is True,
         }
 
     def status(self) -> list[dict[str, Any]]:
@@ -1332,4 +1397,5 @@ __all__ = [
     "config_path", "installed", "launch_argv",
     "AFTER_CONNECT", "BRIDGE_DIR_ENV", "BRIDGE_ID_FILE", "BRIDGE_OK_LINE", "BridgeState", "bridge_content_id",
     "bridge_name", "bridge_path", "ensure_bridge", "installed_bridge", "migrate_entries", "shipped_bridge_dir",
+    "NOT_CONNECTED_FOR_TASKS", "WORK_CAPABILITY",
 ]

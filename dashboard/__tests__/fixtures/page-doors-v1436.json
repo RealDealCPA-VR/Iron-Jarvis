@@ -171,6 +171,13 @@
       },
       {
         "door": {
+          "href": "/chat",
+          "label": "Turn it on under Other tools"
+        },
+        "id": "app_tasks_on"
+      },
+      {
+        "door": {
           "href": "/settings?section=system-maintenance",
           "label": "Open Maintenance in Settings"
         },

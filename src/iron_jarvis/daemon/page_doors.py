@@ -878,6 +878,18 @@ STEPS: tuple[PageStep, ...] = (
         "with peer_allows and turn one off with peer_allow_off, when they are offered in this reply. Say so "
         "plainly and point there.",
     ),
+    # Next leaps 44-a (D-44.2): letting another AI app (Claude desktop, Claude
+    # Code, Codex) hand Jarvis tasks is the owner's press on that app's row
+    # under Other tools; chat shows the switches (app_tasks) and turns one off
+    # (app_tasks_off), never on.
+    PageStep(
+        "app_tasks_on", "/chat", "Turn it on under Other tools",
+        "Letting Claude desktop, Claude Code or Codex hand Jarvis tasks is turned ON only by the user, with "
+        "the switch \"Let <app> hand Jarvis tasks\" on that app's row under Other tools (at the foot of the "
+        "chat list; Claude Code and Codex in Chat › Code), once the app is connected. It starts off. Iron "
+        "Jarvis cannot turn it on from chat. It can list the switches with app_tasks and turn one off with "
+        "app_tasks_off, when they are offered in this reply. Say so plainly and point there.",
+    ),
     # v1.506.0 (6.3): restoring REPLACES the database and settings, so it is
     # never a tool (routes/settings POST /maintenance/restore, the Maintenance
     # card's "Restore from backup…", which confirms by name).
@@ -936,6 +948,12 @@ def _peer_switch_on(text: str) -> bool:
     return switch_on_asked(text)
 
 
+def _app_tasks_on(text: str) -> bool:
+    from ..settings.records_app_tasks import switch_on_asked
+
+    return switch_on_asked(text)
+
+
 _STEP_RULES: dict[str, Callable[[str], bool]] = {
     "accounts": _any(_ACCOUNT_RULES),
     "vendor_approval": _vendor_approval,
@@ -967,6 +985,8 @@ _STEP_RULES: dict[str, Callable[[str], bool]] = {
     "pair_computer": lambda t: W.pairing_asked(t) or _ELSEWHERE_RULES[-1].search(t) is not None,
     # Next leaps 41-a: "let desk send me tasks" (settings/records_peers).
     "peer_switches": _peer_switch_on,
+    # Next leaps 44-a: "let Claude desktop hand you tasks" (settings/records_app_tasks).
+    "app_tasks_on": _app_tasks_on,
     "restore_backup": W.restore_asked,
     "updates": W.update_asked,
     # v1.506.0 (6.6).

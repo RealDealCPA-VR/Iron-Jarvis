@@ -638,6 +638,12 @@
       "desktop": "turn off something a paired computer may do here"
     },
     {
+      "tool": "app_tasks_off",
+      "kind": "table",
+      "card": "stop an app handing Jarvis tasks",
+      "desktop": "stop an app handing Jarvis tasks"
+    },
+    {
       "tool": "model_download",
       "kind": "table",
       "card": "download a model into your model server",

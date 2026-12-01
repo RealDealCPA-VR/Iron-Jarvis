@@ -154,6 +154,10 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   code_handoff_list: { did: "Listed the coding tools that can help", noun: "helper listing" },
   chat_record: { did: "Saved a chat to the work record", noun: "saved chat" },
   work_search: { did: "Looked up earlier work", noun: "work lookup" },
+  // Next leaps 44-a: another app hands Jarvis a task over the connector.
+  jarvis_task_start: { did: "Started a task another app handed in", noun: "task from another app" },
+  jarvis_task_check: { did: "Checked on a task another app handed in", noun: "task check" },
+  jarvis_task_stop: { did: "Stopped a task another app handed in", noun: "task stop" },
   work_history: { did: "Looked up earlier work", noun: "work lookup" },
   // The intelligence plan, release 6.
   chat_fullness: { did: "Looked up what is filling this chat", noun: "fullness lookup" },
@@ -294,6 +298,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Next leaps 41-a: what a paired computer may do here.
   peer_allows: { did: "Listed what your paired computers may do", noun: "paired computers list" },
   peer_allow_off: { did: "Switched off something a paired computer may do", noun: "paired computer switch" },
+  // Next leaps 44-a: which other apps may hand Jarvis tasks.
+  app_tasks: { did: "Listed which other apps may hand Jarvis tasks", noun: "other apps list" },
+  app_tasks_off: { did: "Stopped an app handing Jarvis tasks", noun: "other app switch" },
   // Next leaps 43-a: the model library.
   model_library: { did: "Looked at which models fit this PC", noun: "model library" },
   model_download: { did: "Started downloading a model", noun: "model download" },

@@ -48,6 +48,14 @@
       "ok": "switched an app on or off",
       "failed": "tried an app switch and it failed"
     },
+    "app_tasks": {
+      "ok": "listed which other apps may hand Jarvis tasks",
+      "failed": "tried an other apps list and it failed"
+    },
+    "app_tasks_off": {
+      "ok": "stopped an app handing Jarvis tasks",
+      "failed": "tried an other app switch and it failed"
+    },
     "app_tools_find": {
       "ok": "looked up an app's tools",
       "failed": "tried a tool look-up and it failed"
@@ -467,6 +475,18 @@
     "integration_test": {
       "ok": "tested a web service",
       "failed": "tried a web service test and it failed"
+    },
+    "jarvis_task_check": {
+      "ok": "checked on a task another app handed in",
+      "failed": "tried a task check and it failed"
+    },
+    "jarvis_task_start": {
+      "ok": "started a task another app handed in",
+      "failed": "tried a task from another app and it failed"
+    },
+    "jarvis_task_stop": {
+      "ok": "stopped a task another app handed in",
+      "failed": "tried a task stop and it failed"
     },
     "kept_result_read": {
       "ok": "read more of a long result",

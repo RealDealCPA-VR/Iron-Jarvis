@@ -100,7 +100,8 @@ describe("the answer", () => {
     expect(decodeOtherApps({ apps: [app({}), { app: "someone-else", installed: true }, "x"] })).toEqual([
       {
         app: "claude-desktop", label: "Claude desktop", installed: true, connected: false, entryMissing: false,
-        entryLeft: false, entryStale: false, waitingForApp: false, count: 0, last: "",
+        // Next leaps 44-a: the "hand Jarvis tasks" switch (absent is off).
+        entryLeft: false, entryStale: false, waitingForApp: false, work: false, count: 0, last: "",
       },
     ]);
   });

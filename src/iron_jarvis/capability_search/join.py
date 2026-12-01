@@ -119,6 +119,10 @@ OWN_PLACE = frozenset({
     # Next leaps 41-a: what a paired computer may do (settings/records_peers),
     # armed by its words through chat_turn.settings_ask_tools.
     "peer_allows",
+    # Next leaps 44-a: which other apps may hand Jarvis tasks
+    # (settings/records_app_tasks), armed by its words through
+    # chat_turn.settings_ask_tools.
+    "app_tasks",
     # Next leaps 43-a: the model library (settings/records_library), armed by its
     # words through chat_turn.settings_ask_tools.
     "model_library", "model_download",
@@ -622,6 +626,9 @@ READER_FOR = {
     # Next leaps 41-a: a switch is turned off BY the computer's name, which
     # the list gives.
     "peer_allow_off": "peer_allows",
+    # Next leaps 44-a: an app's switch is turned off by its name, which the
+    # list gives.
+    "app_tasks_off": "app_tasks",
     # Next leaps 43-a: a model is downloaded BY a name the library lists.
     "model_download": "model_library",
 }

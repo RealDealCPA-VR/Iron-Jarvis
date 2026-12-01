@@ -413,6 +413,8 @@ ASK_WORDS: dict[str, str] = {
     "night_review_run": "run the night review now",
     # Next leaps 41-a: a paired computer's switch, turned off from chat.
     "peer_allow_off": "turn off something a paired computer may do here",
+    # Next leaps 44-a: an app's "hand Jarvis tasks" switch, turned off from chat.
+    "app_tasks_off": "stop an app handing Jarvis tasks",
     # Next leaps 43-a: a model downloaded into a model server.
     "model_download": "download a model into your model server",
     # Next leaps 04-b: what a call of each may do (its step words do not say
@@ -519,6 +521,11 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # v1.528.0: a connected app (Claude desktop, Codex) over the connector.
     "chat_record": ("saved a chat to the work record", "saved chat"),
     "work_search": ("looked up earlier work", "work lookup"),
+    # Next leaps 44-a: another app hands Jarvis a task over the connector
+    # (mcpserver/app_work). Twin: lib/runWords.ts AGENT_TOOLS.
+    "jarvis_task_start": ("started a task another app handed in", "task from another app"),
+    "jarvis_task_check": ("checked on a task another app handed in", "task check"),
+    "jarvis_task_stop": ("stopped a task another app handed in", "task stop"),
     # v1.547.0 (next leaps 13-a): the same lookup, asked by the owner's own
     # chats and agents (workmap/tools.py).
     "work_history": ("looked up earlier work", "work lookup"),
@@ -729,6 +736,10 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # lib/runWords.ts AGENT_TOOLS.
     "peer_allows": ("listed what your paired computers may do", "paired computers list"),
     "peer_allow_off": ("switched off something a paired computer may do", "paired computer switch"),
+    # Next leaps 44-a: which other apps may hand Jarvis tasks. Twin:
+    # lib/runWords.ts AGENT_TOOLS.
+    "app_tasks": ("listed which other apps may hand Jarvis tasks", "other apps list"),
+    "app_tasks_off": ("stopped an app handing Jarvis tasks", "other app switch"),
     # Next leaps 43-a: the model library. Twin: lib/runWords.ts AGENT_TOOLS.
     "model_library": ("looked at which models fit this PC", "model library"),
     "model_download": ("started downloading a model", "model download"),

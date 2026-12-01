@@ -13,6 +13,8 @@
     "app_search",
     "app_status",
     "app_switch",
+    "app_tasks",
+    "app_tasks_off",
     "app_tools_find",
     "apply_changes",
     "apply_patch",
@@ -130,6 +132,9 @@
     "image_resize",
     "integration_list",
     "integration_test",
+    "jarvis_task_check",
+    "jarvis_task_start",
+    "jarvis_task_stop",
     "kept_result_read",
     "lesson_add",
     "list_agents",
@@ -295,6 +300,8 @@
     "app_search": "search your Iron Jarvis setup",
     "app_status": "check your Iron Jarvis setup",
     "app_switch": "turn an app on or off",
+    "app_tasks": "list which other apps may hand Jarvis tasks",
+    "app_tasks_off": "stop an app handing Jarvis tasks",
     "app_tools_find": "look up more of an app's tools",
     "apply_changes": "make a batch of file changes",
     "apply_patch": "change files with a patch",
@@ -412,6 +419,9 @@
     "image_resize": "make a file",
     "integration_list": "list your web services",
     "integration_test": "test a web service",
+    "jarvis_task_check": "check on a task another app handed in",
+    "jarvis_task_start": "start a task another app handed in",
+    "jarvis_task_stop": "stop a task another app handed in",
     "kept_result_read": "read more of a long result",
     "lesson_add": "add a lesson to your preferences",
     "list_agents": "list the agents",
@@ -612,6 +622,14 @@
     "app_switch": [
       "Switched an app on or off",
       "Switching an app on or off"
+    ],
+    "app_tasks": [
+      "Listed which other apps may hand Jarvis tasks",
+      "Listing which other apps may hand Jarvis tasks"
+    ],
+    "app_tasks_off": [
+      "Stopped an app handing Jarvis tasks",
+      "Stopping an app handing Jarvis tasks"
     ],
     "app_tools_find": [
       "Looked up an app's tools",
@@ -968,6 +986,18 @@
     "integration_test": [
       "Tested a web service",
       "Testing a web service"
+    ],
+    "jarvis_task_check": [
+      "Checked on a task another app handed in",
+      "Checking on a task another app handed in"
+    ],
+    "jarvis_task_start": [
+      "Started a task another app handed in",
+      "Starting a task another app handed in"
+    ],
+    "jarvis_task_stop": [
+      "Stopped a task another app handed in",
+      "Stopping a task another app handed in"
     ],
     "kept_result_read": [
       "Read more of a long result",
@@ -1479,6 +1509,8 @@
     "app_search": "",
     "app_status": "",
     "app_switch": "",
+    "app_tasks": "",
+    "app_tasks_off": "",
     "app_tools_find": "",
     "apply_changes": "",
     "apply_patch": "",
@@ -1596,6 +1628,9 @@
     "image_resize": "make",
     "integration_list": "",
     "integration_test": "",
+    "jarvis_task_check": "",
+    "jarvis_task_start": "",
+    "jarvis_task_stop": "",
     "kept_result_read": "",
     "lesson_add": "",
     "list_agents": "",

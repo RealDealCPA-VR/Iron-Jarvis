@@ -183,6 +183,10 @@ DOOR_ROWS: list[tuple[str, str]] = [
     # is a press on its switch on the card, never chat's.
     ("let desk send me tasks", "peer_switches"),
     ("allow my other computer to send work here", "peer_switches"),
+    # Next leaps 44-a (D-44.2): letting another AI app hand Jarvis tasks is
+    # the owner's press on that app's row under Other tools, never chat's.
+    ("let Claude desktop hand you tasks", "app_tasks_on"),
+    ("allow Codex to give Jarvis work", "app_tasks_on"),
 ]
 
 #: (sentence, the thing it asks for that Iron Jarvis does not offer)
@@ -238,6 +242,8 @@ NEAR_MISSES: list[str] = [
     # Next leaps 41-a: turning a switch OFF is chat's own (peer_allow_off),
     # and "let me" is no paired computer.
     "don't let desk send me tasks anymore",
+    # Next leaps 44-a: turning an app's switch OFF is chat's own (app_tasks_off).
+    "don't let Claude desktop hand you tasks anymore",
     "let me send the tasks to the team",
     "sign the letter",
     "I installed a new printer",

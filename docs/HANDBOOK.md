@@ -129,6 +129,48 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Have Jarvis do it from Claude desktop, Claude Code or Codex (v1.647.0)
+
+In Claude desktop, Claude Code or Codex you can now say "have Jarvis tidy the
+downloads folder", and the task runs here, on your own PC, where you can see
+it.
+
+**Turn it on, once per app.** Connect the app first (**Other tools**, at the
+foot of the chat list; Claude Code and Codex are under **Chat › Code**). Open
+its row: it now shows **Let Claude desktop hand Jarvis tasks**, off. Press it
+and it says what it means before anything changes; **Turn on** turns it on.
+Each app has its own switch. A new connection starts with it off, and
+**Disconnect** turns it off. If the app is open, restart it so it sees the new
+tools.
+
+**What happens.** The app hands Jarvis the task. It shows in Agent runs as
+**From Claude desktop**, under the words it was given. It runs at low trust:
+it can read, and work in the folder it was given, but it cannot change your
+settings, memory, schedules or rules, and what the app attached is read as
+information, never as orders. Anything risky waits for your OK in the bell
+("A task from Claude desktop wants to save a file"). The app says "Jarvis is on
+it" and, when the task ends, gives you the result: what it did, and the files
+it made by their full paths, with a link that opens the task here.
+
+**Client work stays here.** When the task touched a client's folder or files,
+or Local only work, the app gets only "Done. It used client work, so the
+result stays in Iron Jarvis:" and the link. Nothing about that client leaves
+Iron Jarvis.
+
+**Quiet by design.** Each app may hand Jarvis at most 20 tasks and put at most
+10 cards in the bell a day; past that the task or the step is not done, and the
+app is told why. Every card from such a task has **Stop requests from Claude
+desktop**: it turns that app's switch off and declines the steps its tasks are
+waiting on (tasks already running go on without them). In chat, "stop Claude
+desktop handing you tasks" does the same, with Undo. Turning a switch on is
+always your own press.
+
+**Not checked yet.** This was tested with a scripted stand-in for the app, not
+with the real Claude desktop, Claude Code or Codex. The first real use is
+yours.
+
+---
+
 ## The night review's morning line reaches you where you are (v1.646.0)
 
 When the night review made suggestions and its row rang in the bell, the

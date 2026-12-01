@@ -72,6 +72,7 @@ import { summaryLine } from "@/lib/plainText";
 import { browserRunWords, type BrowserRunTone } from "@/lib/browserRunWords";
 // v1.357.0 (G76): a task another Jarvis sent, in the one set of words.
 import { REMOTE_KIND, remoteTaskSubject } from "@/lib/remoteTask";
+import { appLabel, appOfOrigin, appTasksPath, stopRequestsWords } from "@/lib/appTasks";
 // v1.352.0 (G24/G25): the chat card's own answer words, dependency-free.
 import {
   ALLOW_ONCE,
@@ -2109,8 +2110,27 @@ function AgentApprovalRow({
   /** The answer landed: the bell shows the outcome, then drops the row. */
   onAnswered: (ask: PendingAgentApproval, outcome: "approved" | "denied") => void;
 }) {
-  const [busy, setBusy] = useState<AgentAnswer | null>(null);
+  const [busy, setBusy] = useState<AgentAnswer | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Next leaps 44-a: a task another AI app handed in (`app:<app>`) carries
+  // "Stop requests from <app>" on its card: it turns that app's switch off,
+  // and the daemon declines this card (and the app's other waiting ones).
+  const fromApp = appOfOrigin(ask.origin);
+
+  async function stopRequests() {
+    if (busy || !fromApp) return;
+    setBusy("stop");
+    setError(null);
+    try {
+      await post(appTasksPath(fromApp), { on: false });
+    } catch (e) {
+      // The daemon's own sentence (an ApiError's message), never "Error: …".
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+      return;
+    }
+    onAnswered(ask, "denied");
+  }
 
   async function answer(decision: AgentAnswer) {
     if (busy) return;
@@ -2271,6 +2291,18 @@ function AgentApprovalRow({
             >
               {busy === "deny" ? "Denying…" : DENY}
             </button>
+            {fromApp ? (
+              <button
+                type="button"
+                data-testid="bell-approval-stop-app"
+                onClick={() => void stopRequests()}
+                disabled={busy !== null}
+                title={`${appLabel(fromApp)} can hand Jarvis no more tasks until you turn it on again under Other tools. This card is declined.`}
+                className="px-1 py-1.5 text-[12px] text-zinc-500 transition-colors hover:text-zinc-300 disabled:opacity-50"
+              >
+                {busy === "stop" ? "Stopping…" : stopRequestsWords(appLabel(fromApp))}
+              </button>
+            ) : null}
           </div>
           {error && <p className="mt-1 text-[11px] text-tone-danger">{error}</p>}
           {ask.missionId ? (

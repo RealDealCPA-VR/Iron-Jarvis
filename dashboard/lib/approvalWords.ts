@@ -22,6 +22,7 @@
 
 import { EXIT_PLAN_TOOL, PLAN_TOOL, toolWords } from "@/lib/toolWords";
 import { REMOTE_KIND, remoteTaskSubject } from "@/lib/remoteTask";
+import { APP_KIND, APP_LABELS, appTaskSubject } from "@/lib/appTasks";
 
 /** The narrow answer: this one call. */
 export const ALLOW_ONCE = "Allow once";
@@ -201,6 +202,8 @@ export function runSubject(origin: string | null | undefined): string {
     const kind = value.slice(0, i).trim();
     const name = value.slice(i + 1).trim();
     if (kind === REMOTE_KIND) return remoteTaskSubject(name);
+    // Next leaps 44-a: "A task from Claude desktop" (`app:<app>`).
+    if (kind === APP_KIND && name in APP_LABELS) return appTaskSubject(name);
     if (NAMED_RUN_KINDS.has(kind) && name) return `Your ${name} run`;
   }
   return "An agent run";

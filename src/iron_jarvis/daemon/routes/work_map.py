@@ -81,6 +81,11 @@ class OpenItemCloseBody(BaseModel):
     how: str = "done"
 
 
+class AppTasksBody(BaseModel):
+    #: Next leaps 44-a: "Let <app> hand Jarvis tasks", on or off.
+    on: bool = False
+
+
 NO_SUCH_ITEM = "That open item is not on record any more."
 CLOSE_HOW = "Say done or dropped."
 
@@ -196,7 +201,58 @@ async def _apps_change(d, name: str, *, connect: bool) -> dict[str, Any]:
     return {**row, "words": words}
 
 
+#: Next leaps 44-a: what the switch's press says.
+APP_TASKS_ON = (
+    "{label} can now hand Jarvis tasks. They run on this PC at low trust, and anything risky waits for "
+    "your OK in the bell. At most {tasks} tasks and {cards} cards from {label} a day. If {label} is open, "
+    "restart it so it sees the new tools."
+)
+APP_TASKS_OFF = "{label} can no longer hand Jarvis tasks."
+APP_TASKS_DECLINED = " Its tasks still running go on; the {n} step(s) waiting for your OK were declined."
+
+
+async def change_app_tasks(d, name: str, on: bool) -> dict[str, Any]:
+    """Next leaps 44-a (D-44.2): the owner's switch "Let <app> hand Jarvis
+    tasks". THE body of the switch's press on the app's row, of "Stop
+    requests from <app>" on a card in the bell (``on`` False) and of chat's
+    ``app_tasks_off``. Turning it OFF also declines every card a task from
+    that app is waiting on (the owner's own answer: the run is told no and
+    goes on). Raises HTTPException (404 unknown app, 409 not connected, 503
+    not ready). Returns the app's row with ``words`` and ``was``."""
+    import asyncio
+
+    from ...mcpserver import app_work
+    from ...mcpserver.apps import APPS, LABELS, AppConnectError
+
+    apps = getattr(d.platform, "app_connections", None)
+    if apps is None:
+        raise HTTPException(status_code=503, detail=APPS_NOT_READY)
+    if name not in APPS:
+        raise HTTPException(status_code=404, detail=APPS_UNKNOWN)
+    try:
+        was = await asyncio.to_thread(apps.set_tasks, name, bool(on))
+    except AppConnectError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    label = LABELS[name]
+    if on:
+        words = APP_TASKS_ON.format(label=label, tasks=app_work.TASKS_PER_DAY, cards=app_work.CARDS_PER_DAY)
+    else:
+        words = APP_TASKS_OFF.format(label=label)
+        declined = await asyncio.to_thread(app_work.decline_waiting_cards, d.platform, name)
+        if declined:
+            words += APP_TASKS_DECLINED.format(n=declined)
+    row = await asyncio.to_thread(apps.status_of, name)
+    return {**row, "words": words, "was": was}
+
+
 def register(app: FastAPI, d) -> None:
+    @app.post("/work-record/other-apps/{name}/tasks")
+    async def other_app_tasks(name: str, body: AppTasksBody) -> dict[str, Any]:
+        """Next leaps 44-a: the owner's switch "Let <app> hand Jarvis tasks"
+        (off until turned on, D-44.2), and "Stop requests from <app>" on a
+        card in the bell (``on`` false). See :func:`change_app_tasks`."""
+        return await change_app_tasks(d, name, body.on)
+
     @app.get("/work-record/other-tools")
     def other_tools() -> dict[str, Any]:
         """v1.518.0: the owner's chats in Claude Code and Codex, by tool and

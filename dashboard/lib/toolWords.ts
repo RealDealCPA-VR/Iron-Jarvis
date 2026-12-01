@@ -179,6 +179,8 @@ const WORDS: Record<string, string> = {
   night_review_run: "run the night review now",
   // Next leaps 41-a: a paired computer's switch, turned off from chat.
   peer_allow_off: "turn off something a paired computer may do here",
+  // Next leaps 44-a: an app's "hand Jarvis tasks" switch, turned off from chat.
+  app_tasks_off: "stop an app handing Jarvis tasks",
   // Next leaps 43-a: a model downloaded into a model server.
   model_download: "download a model into your model server",
   // Next leaps 04-b: what a call of each may do. agents/mission.ASK_WORDS

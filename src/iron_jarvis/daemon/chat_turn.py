@@ -6320,6 +6320,12 @@ def settings_ask_tools(
 
         if might_ask(text):
             names += peers_tools_for(text, peer_names(d.platform))
+        # Next leaps 44-a: which other apps may hand Jarvis tasks, shown and
+        # turned OFF from chat (never on: that is the press on the app's
+        # row under Other tools, D-44.2). Pure words; no read.
+        from ..settings.records_app_tasks import tools_for as _app_tasks_for
+
+        names += _app_tasks_for(text)
         # Next leaps 43-a: the model library ("which models fit my PC",
         # "download the newest coding model that fits"). Pure words; the
         # download asks on its own once-only card.

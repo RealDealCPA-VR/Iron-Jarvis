@@ -1,5 +1,6 @@
 "use client";
 
+import { APP_KIND, APP_KIND_LABEL, appOfOrigin, appOriginLabel } from "@/lib/appTasks";
 import { REMOTE_KIND, remoteOriginLabel } from "@/lib/remoteTask";
 
 /**
@@ -89,6 +90,10 @@ export function originLabel(origin: string | null | undefined): string {
   // v1.357.0 (G76): a task another Jarvis sent (`remote:<caller>`, stamped
   // by the daemon's task door) reads as who sent it (lib/remoteTask).
   if (kind === REMOTE_KIND) return remoteOriginLabel(value);
+  // Next leaps 44-a: a task another AI app handed in (`app:<app>`); the bare
+  // kind (the Sessions page's filter) is every such task.
+  if (kind === APP_KIND && appOfOrigin(value)) return appOriginLabel(value);
+  if (value === APP_KIND) return APP_KIND_LABEL;
   const rule = KIND_WORDS[kind];
   if (!rule) return value;
   const name = value.slice(kind.length + 1).trim();

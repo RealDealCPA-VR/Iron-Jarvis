@@ -1666,6 +1666,14 @@ def build_platform(
 
     for tool in connector_tools(_LazyPlatform(_config_tools_platform)):
         registry.register(tool)
+    # OTHER APPS HAND JARVIS WORK (next leaps 44-a): jarvis_task_start /
+    # _check / _stop. Served ONLY over the connector, through an app's "work"
+    # box, while the owner's switch for that app is on; on no roster and
+    # never armed in chat.
+    from .mcpserver.app_work import app_work_tools
+
+    for tool in app_work_tools(_LazyPlatform(_config_tools_platform)):
+        registry.register(tool)
     # ASK THE RECORD (v1.547.0, next leaps 13-a): ``work_history``, the
     # owner's own turns asking Iron Jarvis's record of earlier work, in chat
     # (auto-armed) and from agents (``_KNOWLEDGE_TOOLS``). Behind the TURN's

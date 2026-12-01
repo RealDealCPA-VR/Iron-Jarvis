@@ -74,6 +74,9 @@ export interface OtherApp {
   entryStale: boolean;
   /** v1.538.0 (C-OT-2): connected, and the app has not used it yet. */
   waitingForApp: boolean;
+  /** Next leaps 44-a: the owner's "Let <app> hand Jarvis tasks" switch (off
+   *  until turned on; an older daemon sends nothing: off). */
+  work: boolean;
   /** Chats it reported, and when it last did. */
   count: number;
   last: string;
@@ -283,6 +286,7 @@ export function decodeOtherApps(raw: unknown): OtherApp[] {
       entryLeft: o.entry_left === true,
       entryStale: o.entry_stale === true,
       waitingForApp: o.waiting_for_app === true,
+      work: o.work === true,
       count: typeof o.count === "number" && Number.isFinite(o.count) ? o.count : 0,
       last: text(o.last, 60),
     });

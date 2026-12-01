@@ -231,6 +231,10 @@ LETS_RUN: dict[str, str] = {
     "app_health": _SELF,
     "app_search": _LOOKUP,
     "app_status": _SELF,
+    "app_tasks": (
+        "lists which other apps may hand Jarvis tasks (44-a); turns no switch on or off "
+        "(app_tasks_off is a write, so it is held)"
+    ),
     "app_tools_find": "reads the names and descriptions of the tools already loaded for the extensions in the reply; calls none of them (v1.577.0)",
     "ask_lead": (
         "one question to the team lead's own model, answered in words with no tools; armed only "
@@ -319,6 +323,10 @@ LETS_RUN: dict[str, str] = {
     "history_search": _MEMORY,
     "image_info": _FILES,
     "integration_list": _RECORDS,
+    "jarvis_task_check": (
+        "waits on a task another app handed in (44-a), served only over the connector; reads its "
+        "record and starts nothing"
+    ),
     "kept_result_read": (
         "reads a part of a long result Iron Jarvis kept for the calling chat or run (its own only; the "
         "intelligence plan, release 8); writes nothing"

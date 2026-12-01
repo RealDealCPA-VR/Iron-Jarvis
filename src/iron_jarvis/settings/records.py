@@ -185,6 +185,10 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # turned OFF from chat. Allow: it only narrows what another computer may
     # do here (like grant_revoke); its Undo is the user's press only (D-41.2).
     "peer_allow_off": "allow",
+    # Next leaps 44-a (settings/records_app_tasks): "Stop requests from <app>"
+    # from chat. Allow: it only narrows what another app may do here; its Undo
+    # is the user's press only (D-44.2).
+    "app_tasks_off": "allow",
     # Next leaps 15-b (settings/records_memory): That's wrong from chat — one
     # item the last reply was given from memory, fixed where it is kept. It
     # asks on the card (quoting the item and the owner's words) and has an Undo.
@@ -2317,6 +2321,17 @@ def _peers_snap(platform: Any, name: str) -> Any:
 _SNAP["peer_allows"] = _peers_snap
 
 
+def _app_tasks_snap(platform: Any, name: str) -> Any:
+    from .records_app_tasks import snap
+
+    return snap(platform, name)
+
+
+#: Next leaps 44-a: whether another app may hand Jarvis tasks
+#: (settings/records_app_tasks).
+_SNAP["app_tasks"] = _app_tasks_snap
+
+
 def _memory_fix_snap(platform: Any, name: str) -> Any:
     from .records_memory import snap
 
@@ -2386,6 +2401,11 @@ def restore(platform: Any, desc: dict[str, Any]) -> str:
         from .records_peers import restore_kind as _peers_restore
 
         return _peers_restore(platform, name, prior, desc)
+    if record == "app_tasks":
+        # Next leaps 44-a: back ON only on a person's Undo press (D-44.2).
+        from .records_app_tasks import restore_kind as _app_tasks_restore
+
+        return _app_tasks_restore(platform, name, prior, desc)
     if record == "memory_fix":
         # Next leaps 15-b: a That's wrong from the box, chat or the Memory
         # page's Use again (memory/fix: its steps, undone in reverse).
@@ -4768,6 +4788,8 @@ def record_tools(platform: Any) -> list[Tool]:
         *_upkeep_tools(platform),
         # Next leaps 41-a: what a paired computer may do here (show; off).
         *_peer_tools(platform),
+        # Next leaps 44-a: which other apps may hand Jarvis tasks (show; off).
+        *_app_task_tools(platform),
         # Next leaps 43-a: the model library (what fits; download one).
         *_library_tools(platform),
         # The intelligence plan, release 9: what your own model is good at;
@@ -4816,6 +4838,12 @@ def _peer_tools(platform: Any) -> list[Tool]:
     from .records_peers import peer_tools
 
     return peer_tools(platform)
+
+
+def _app_task_tools(platform: Any) -> list[Tool]:
+    from .records_app_tasks import app_task_tools
+
+    return app_task_tools(platform)
 
 
 def _upkeep_tools(platform: Any) -> list[Tool]:

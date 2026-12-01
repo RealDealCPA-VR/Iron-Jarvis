@@ -4886,6 +4886,7 @@ const TOOL_WORDS = {
   // Next leaps 41-a: a paired computer's switch, turned off from chat
   // (lib/toolWords.ts, pinned equal).
   peer_allow_off: "turn off something a paired computer may do here",
+  app_tasks_off: "stop an app handing Jarvis tasks",
   // Next leaps 43-a: a model downloaded into a model server (lib/toolWords.ts,
   // pinned equal).
   model_download: "download a model into your model server",
@@ -4970,6 +4971,8 @@ const TOOL_WORDS_BUILTIN = {
   app_search: "search your Iron Jarvis setup",
   app_status: "check your Iron Jarvis setup",
   app_switch: "turn an app on or off",
+  app_tasks: "list which other apps may hand Jarvis tasks",
+  app_tasks_off: "stop an app handing Jarvis tasks",
   app_tools_find: "look up more of an app's tools",
   apply_changes: "make a batch of file changes",
   apply_patch: "change files with a patch",
@@ -5088,6 +5091,9 @@ const TOOL_WORDS_BUILTIN = {
   image_resize: "make a file",
   integration_list: "list your web services",
   integration_test: "test a web service",
+  jarvis_task_check: "check on a task another app handed in",
+  jarvis_task_start: "start a task another app handed in",
+  jarvis_task_stop: "stop a task another app handed in",
   kept_result_read: "read more of a long result",
   lesson_add: "add a lesson to your preferences",
   list_agents: "list the agents",

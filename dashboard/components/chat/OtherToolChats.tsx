@@ -33,6 +33,11 @@
 //    closed in its own app first, because two programs writing one
 //    conversation garble it (the daemon refuses it without that word too).
 //
+// Next leaps 44-a — "LET <APP> HAND JARVIS TASKS". A connected app's row
+// carries one switch, off until the owner turns it on (D-44.2): turning it on
+// says first what it means (G10) and takes a second press; turning it off is
+// one press. The words are lib/appTasks'.
+//
 // The words follow lib/otherTools; theme tokens only, the sidebar's own ghost
 // rows (SidebarChats' "Archived chats" is the pattern).
 
@@ -40,6 +45,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, ExternalLink, Plug, Terminal } from "lucide-react";
 
 import { get, post } from "@/lib/api";
+import { TASKS_SWITCH_FAILED, appTasksPath, tasksOnWords, tasksSwitchWords } from "@/lib/appTasks";
 import { brandIcon } from "@/components/BrandGlyph";
 import { failureOf } from "@/lib/loadFailed";
 import { formatAge } from "@/lib/threadStatus";
@@ -173,6 +179,9 @@ export default function OtherToolChats({
   const [removeArmed, setRemoveArmed] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [appNote, setAppNote] = useState<{ app: string; words: string } | null>(null);
+  // Next leaps 44-a: the app whose "hand Jarvis tasks" switch was pressed
+  // while off: what turning it on means is said first, then a second press.
+  const [tasksAsk, setTasksAsk] = useState<string | null>(null);
   // v1.531.0: the whole part folds to its heading, remembered per place.
   // v1.537.0: it starts the way its place starts (the chat list folded).
   const [folded, setFolded] = useState(() => FOLDED_BY_DEFAULT[mode]);
@@ -335,6 +344,27 @@ export default function OtherToolChats({
     },
     [busy, read],
   );
+
+  // Next leaps 44-a (D-44.2): "Let <app> hand Jarvis tasks", off until the
+  // owner turns it on. ON is said first (G10) and takes a second press; OFF
+  // is one press. The daemon's own words come back as the row's note.
+  const setTasks = async (app: string, on: boolean) => {
+    if (busy) return;
+    setBusy(`tasks:${app}`);
+    setAppNote(null);
+    try {
+      const got = await post<unknown>(appTasksPath(app), { on });
+      const words = got && typeof got === "object" ? (got as { words?: unknown }).words : "";
+      if (!alive.current) return;
+      setAppNote({ app, words: typeof words === "string" && words ? words : TASKS_SWITCH_FAILED });
+      setTasksAsk(null);
+      await read();
+    } catch (e) {
+      if (alive.current) setAppNote({ app, words: failureOf(e).message || TASKS_SWITCH_FAILED });
+    } finally {
+      if (alive.current) setBusy(null);
+    }
+  };
 
   if (tools === null) return null;
   const lines = linesOf(tools, apps);
@@ -636,6 +666,51 @@ export default function OtherToolChats({
                       </button>
                     </div>
                     {confirm?.app === app.app && !confirm.connect ? confirmBlock(app, false) : null}
+                    <div className="flex items-center gap-1.5 px-2.5 pt-1 text-[11px] text-zinc-600">
+                      <span className="min-w-0 flex-1 leading-relaxed">{tasksSwitchWords(app.label)}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={app.work}
+                        aria-label={tasksSwitchWords(app.label)}
+                        data-testid={`other-app-tasks-${app.app}`}
+                        disabled={busy !== null}
+                        onClick={() => {
+                          if (app.work) {
+                            void setTasks(app.app, false);
+                            return;
+                          }
+                          setTasksAsk(tasksAsk === app.app ? null : app.app);
+                        }}
+                        className={`${SMALL_BUTTON} shrink-0 ${app.work ? "bg-accent/20 text-zinc-100" : "text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-300"}`}
+                      >
+                        {busy === `tasks:${app.app}` ? "Working…" : app.work ? "On" : "Off"}
+                      </button>
+                    </div>
+                    {tasksAsk === app.app && !app.work ? (
+                      <div data-testid={`other-app-tasks-confirm-${app.app}`} className="mx-2.5 mb-1.5 mt-0.5 rounded-lg bg-white/[0.04] p-2">
+                        <p className="text-[11px] leading-relaxed text-zinc-400">{tasksOnWords(app.label)}</p>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`other-app-tasks-yes-${app.app}`}
+                            disabled={busy !== null}
+                            onClick={() => void setTasks(app.app, true)}
+                            className={`${SMALL_BUTTON} bg-accent/20 text-zinc-100 hover:bg-accent/30`}
+                          >
+                            {busy === `tasks:${app.app}` ? "Working…" : "Turn on"}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`other-app-tasks-cancel-${app.app}`}
+                            onClick={() => setTasksAsk(null)}
+                            className={`${SMALL_BUTTON} text-zinc-400 hover:bg-white/[0.06]`}
+                          >
+                            Not now
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                   </>
                 ) : null}
                 {app ? appNoteLine(app.app) : null}

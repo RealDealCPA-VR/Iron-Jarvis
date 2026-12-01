@@ -167,11 +167,23 @@ from ..hosted.handoff import TOOL_NAMES as _HANDOFF_TOOLS  # noqa: E402 — no c
 CAPABILITY_RECORD = "record"
 from ..workmap.connector_tools import TOOL_NAMES as _RECORD_TOOLS  # noqa: E402 — imports tools.base only
 
+#: Next leaps 44-a (D-44.2): a connected app's SECOND box, "hand Jarvis
+#: tasks" (``mcpserver/app_work``): ``jarvis_task_start`` / ``_check`` /
+#: ``_stop``. Only an app's key holds it, only beside "record", and only while
+#: the owner's switch for that app is on (``AppConnections`` reads it live at
+#: every request and again after a card, :func:`_grant_now`).
+CAPABILITY_WORK = "work"
+from .app_work import TOOL_NAMES as _WORK_TOOLS  # noqa: E402 — imports tools.base only
+
+#: The boxes only a connected app's key may hold.
+_APP_BOXES = (CAPABILITY_RECORD, CAPABILITY_WORK)
+
 CAPABILITY_TOOLS: dict[str, CapabilityTools] = {
     CAPABILITY_BROWSER: CapabilityTools(prefix="browser_"),
     CAPABILITY_MEMORY: CapabilityTools(names=MEMORY_READ_TOOLS),
     CAPABILITY_HANDOFF: CapabilityTools(names=_HANDOFF_TOOLS),
     CAPABILITY_RECORD: CapabilityTools(names=_RECORD_TOOLS),
+    CAPABILITY_WORK: CapabilityTools(names=_WORK_TOOLS),
 }
 
 #: How each enforced capability is named in a sentence to a harness.
@@ -180,6 +192,7 @@ _CAPABILITY_LABELS: dict[str, str] = {
     CAPABILITY_MEMORY: "Memory",
     CAPABILITY_HANDOFF: "Hand off",
     CAPABILITY_RECORD: "Record and look up",
+    CAPABILITY_WORK: "Hand Jarvis tasks",
 }
 
 #: The methods this server answers. Anything else is ``METHOD_NOT_FOUND`` with
@@ -291,7 +304,10 @@ MCP_APP_LINE = (
     "a few lines on what was done and what is still open, and the folders and files involved, so "
     "their other tools know what was done. Call work_search when the user mentions earlier work, "
     "or when you start in a folder and want to know what was done there before. Work for the "
-    "user's clients is kept inside Iron Jarvis and is never shared with other apps."
+    "user's clients is kept inside Iron Jarvis and is never shared with other apps. "
+    # Next leaps 44-a: the one sentence for the "work" box (its tools say it too).
+    "When the user asks you to have Jarvis do something and jarvis_task_start is in your tools, "
+    "start it with jarvis_task_start and wait for the result with jarvis_task_check."
 )
 
 #: The instructions are a SNAPSHOT, and say so (v1.238.0 review). MCP gives a
@@ -389,7 +405,7 @@ MCP_GRANT_GONE_REASON = (
 )
 
 
-def capability_refused_message(tool_name: str, pane_id: str = "") -> str:
+def capability_refused_message(tool_name: str, pane_id: str = "", *, work_on: bool = False) -> str:
     """The 403 sentence for one tool the pane may not use.
 
     v1.414.0 review: a Build › Code session's grant (``pane_id`` "code:…") is
@@ -407,16 +423,21 @@ def capability_refused_message(tool_name: str, pane_id: str = "") -> str:
     wrong fix.
 
     v1.528.0: a connected app (Claude desktop, Codex) has no box to tick: it
-    is told which two tools it has.
+    is told which two tools it has. 44-a: a "work" tool while the owner's
+    switch for that app is off is told where the switch is; with it on, the
+    list names the task tools too (``work_on``).
     """
     app = app_of_grant(pane_id)
     if app:
         from .apps import LABELS
 
-        return (
-            f"{tool_name} is not one of the tools Iron Jarvis gives {LABELS[app]}: it has "
-            f"{' and '.join(sorted(_RECORD_TOOLS))} only."
-        )
+        if tool_name in _WORK_TOOLS and not work_on:
+            from .app_work import SWITCH_OFF
+
+            return SWITCH_OFF.format(label=LABELS[app])
+        have = sorted(_RECORD_TOOLS | (_WORK_TOOLS if work_on else frozenset()))
+        listed = " and ".join(have) if len(have) <= 2 else ", ".join(have[:-1]) + " and " + have[-1]
+        return f"{tool_name} is not one of the tools Iron Jarvis gives {LABELS[app]}: it has {listed} only."
     for capability, family in CAPABILITY_TOOLS.items():
         if family.admits(tool_name):
             label = _CAPABILITY_LABELS.get(capability, capability)
@@ -504,10 +525,14 @@ def granted_capabilities(grant) -> list[str]:
     # that key holds nothing else. A pane's boxes are free-form text
     # (``panetokens.normalise_capabilities`` keeps any name), so a pane that
     # claims "record" gets nothing for it, and an app that claimed more gets
-    # only "record".
+    # only "record". 44-a: "work" is an app's box too, and only beside
+    # "record" (the grant ``AppConnections`` mints carries it only while the
+    # owner's switch is on); a pane or a Code session claiming it gets nothing.
     if app_of_grant(getattr(grant, "pane_id", "")):
-        return [CAPABILITY_RECORD] if CAPABILITY_RECORD in names else []
-    return sorted(name for name in names if name != CAPABILITY_RECORD)
+        if CAPABILITY_RECORD not in names:
+            return []
+        return [CAPABILITY_RECORD] + ([CAPABILITY_WORK] if CAPABILITY_WORK in names else [])
+    return sorted(name for name in names if name not in _APP_BOXES)
 
 
 def permitted_tool_names(d, grant) -> list[str]:
@@ -1016,10 +1041,13 @@ def _door_refusal(d, grant, sessions: "McpSessionRegistry | None", session_id: s
         # which ids exist. The bridge (`stdio_shim`) reads either as "session
         # lost".
         return (404 if session_id else 400), INVALID_REQUEST, NO_SESSION_MESSAGE
-    if not granted_capabilities(grant):
+    caps = granted_capabilities(grant)
+    if not caps:
         return 403, INVALID_REQUEST, no_capability_message(pane_id)
     if name and name not in permitted_tool_names(d, grant):
-        return 403, INVALID_PARAMS, capability_refused_message(name, pane_id)
+        return 403, INVALID_PARAMS, capability_refused_message(
+            name, pane_id, work_on=CAPABILITY_WORK in caps
+        )
     return None
 
 
@@ -1046,9 +1074,15 @@ def _grant_now(d, grant) -> Any:
     try:
         if app_of_grant(pane_id):
             # v1.528.0: a connected app's key stands while the owner has not
-            # disconnected it; its one box is fixed.
+            # disconnected it. 44-a: its boxes are read again too ("work"
+            # only while the owner's switch for that app is still on).
             apps = getattr(platform, "app_connections", None)
-            return grant if apps is not None and apps.has_pane(pane_id) else None
+            if apps is None:
+                return None
+            now = getattr(apps, "grant_now", None)
+            if callable(now):
+                return now(pane_id)
+            return grant if apps.has_pane(pane_id) else None
         if session_of(pane_id):
             tokens = getattr(getattr(platform, "hosted", None), "tokens", None)
             store = getattr(tokens, "store", None)
@@ -1382,6 +1416,7 @@ __all__ = [
     "CAPABILITY_BROWSER",
     "CAPABILITY_MEMORY",
     "CAPABILITY_RECORD",
+    "CAPABILITY_WORK",
     "MCP_APP_LINE",
     "app_of_grant",
     "CAPABILITY_TOOLS",
