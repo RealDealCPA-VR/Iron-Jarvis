@@ -121,9 +121,15 @@
       chipsEl.append(chip);
     }
   }
+  // The presses rest while one is adding and while the question is sent: a
+  // press that lands after Enter would never go with it.
+  let sending = false;
+  function syncAddButtons() {
+    for (const b of addButtons) b.disabled = adding > 0 || sending;
+  }
   function setAdding(on) {
     adding = Math.max(0, adding + (on ? 1 : -1));
-    for (const b of addButtons) b.disabled = adding > 0;
+    syncAddButtons();
   }
   // One press: the main process reads and keeps it; the box shows the label.
   async function add(call) {
@@ -160,7 +166,7 @@
     e.preventDefault();
     card.classList.remove("drop");
     const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-    if (!files.length || !window.spotlight || typeof window.spotlight.addDropped !== "function") return;
+    if (sending || !files.length || !window.spotlight || typeof window.spotlight.addDropped !== "function") return;
     void (async () => {
       for (const f of files) await add(() => window.spotlight.addDropped(f));
     })();
@@ -174,12 +180,17 @@
   input.addEventListener("keydown", async (e) => {
     if (e.key !== "Enter") return;
     const task = input.value.trim();
-    if (!task) return;
+    if (!task) {
+      if (chipsEl.children.length > 0) setStatus("Type your question first.");
+      return;
+    }
     if (adding > 0) {
       setStatus("Still adding. Press Enter again in a moment.");
       return;
     }
     input.disabled = true;
+    sending = true;
+    syncAddButtons();
     setStatus("Sending…");
     try {
       // v1.506.0 (north-star 6.5): the words go to CHAT, not to a background
@@ -193,12 +204,16 @@
       } else {
         setStatus((res && res.error) || "Could not start the task.", true);
         input.disabled = false;
+        sending = false;
+        syncAddButtons();
       }
     } catch (err) {
       // v1.450.0: the IPC itself failed (the app is closing): a sentence,
       // never the bridge's error text.
       setStatus("The task didn't start. Open the main window and try again.", true);
       input.disabled = false;
+      sending = false;
+      syncAddButtons();
     }
   });
   // Clear + refocus each time the overlay is shown (the chips too: a fresh
@@ -207,7 +222,8 @@
     input.disabled = false; input.value = "";
     renderChips([]);
     adding = 0;
-    for (const b of addButtons) b.disabled = false;
+    sending = false;
+    syncAddButtons();
     setStatus(HINT);
     setTimeout(() => input.focus(), 30);
   });

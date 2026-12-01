@@ -120,7 +120,11 @@ const screen = {
   getPrimaryDisplay() { return { id: 1, size: { width: 1920, height: 1080 }, scaleFactor: 1 }; },
 };
 let FOCUSED = null;
-const BrowserWindow = { getFocusedWindow() { return FOCUSED; } };
+let OTHER_WINDOWS = [];
+const BrowserWindow = {
+  getFocusedWindow() { return FOCUSED; },
+  getAllWindows() { return [spotlightWin, ...OTHER_WINDOWS]; },
+};
 const boxContents = { id: 7 };
 const spotlightWin = {
   visible: true,
@@ -253,9 +257,12 @@ __LIFTED__
   quickFront = rememberQuickFront();
   out.front = quickFront;
   // Windows in front-to-back order: the box itself first (it was on top),
+  // then our own "Chat beside" (always on top, so ahead of the program),
   // then the program the user was in, then another.
+  OTHER_WINDOWS = [{ isDestroyed() { return false; }, getMediaSourceId() { return "window:8412:0"; } }];
   WINDOW_SOURCES = [
     { id: "window:777:0", thumbnail: fakeImage("box", false) },
+    { id: "window:8412:0", thumbnail: fakeImage("beside", false) },
     { id: "window:4242:0", thumbnail: fakeImage("pdf", false) },
     { id: "window:5151:0", thumbnail: fakeImage("mail", false) },
   ];
@@ -297,7 +304,8 @@ def test_my_screen_takes_the_window_in_front_with_the_box_out_of_the_picture(tmp
     assert out["front"] == {"sourceId": "", "cursor": {"x": 2500, "y": 300}}
     assert out["shot"]["ok"] is True
     assert out["shot"]["chips"][0]["label"] == "Screen picture"
-    # The program the user was in, never the box (which was hidden first).
+    # The program the user was in, never the box (which was hidden first)
+    # and never another window of ours that sits on top ("Chat beside").
     assert out["firstPicture"] == "PNG:pdf"
     assert all(s["boxVisible"] is False for s in out["sources"])
     assert out["boxShownAgain"] is True and out["holdingAfter"] == 0
@@ -363,8 +371,15 @@ def test_a_dropped_or_picked_file_is_read_by_main_and_only_a_file_is_added(tmp_p
     f.write_text(script, encoding="utf-8")
     import subprocess
 
+    # Run FROM the folder that holds lease.txt, so the relative "lease.txt"
+    # exists: only the absolute-path guard can refuse it.
     proc = subprocess.run(
-        ["node", str(f), str(tmp_path)], capture_output=True, text=True, encoding="utf-8", timeout=60
+        ["node", str(f), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        cwd=str(tmp_path),
     )
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -374,6 +389,8 @@ def test_a_dropped_or_picked_file_is_read_by_main_and_only_a_file_is_added(tmp_p
     assert out["big"]["ok"] is False and "too large" in out["big"]["error"]
     for refused in ("relative", "noPath", "unknown"):
         assert out[refused]["ok"] is False, refused
+    assert out["relative"]["error"] == "That can't be added. Drop a file from a folder."
+    assert out["noPath"]["error"] == "That can't be added. Drop a file from a folder."
     assert out["cancel"]["ok"] is True and len(out["cancel"]["chips"]) == 1
     assert out["picked"]["ok"] is True and len(out["picked"]["chips"]) == 2
     assert out["dialogs"] == 2
@@ -447,6 +464,10 @@ def test_the_box_bridge_exposes_no_clipboard_read_and_sends_files_not_paths():
     # The three presses, in plain words.
     for words in ("What I copied", "My screen", "Add a file"):
         assert words in html, words
+    # A chip with no words says so; the presses rest while the question is
+    # sent (a press landing after Enter would never go with it).
+    assert '"Type your question first."' in html
+    assert "b.disabled = adding > 0 || sending;" in html
     # A dropped file never replaces the box's page.
     assert 'e.preventDefault()' in html and '"drop"' in html and '"dragover"' in html
     body = _lift("function createSpotlightWindow(")
@@ -460,6 +481,9 @@ def test_the_attach_channels_answer_only_the_box():
         assert f"ipcMain.handle({ch}" in src or f"ipcMain.on({ch}" in src, ch
     assert "isFromSpotlight(event)" in _lift("async function quickAttach(")
     assert "isFromSpotlight(event)" in _lift("function quickDetach(")
+    # The draft yes/no is the box's own too.
+    j = src.index('ipcMain.on("spotlight:draft"')
+    assert "if (isFromSpotlight(event)) spotlightHasDraft" in src[j : j + 200]
     # The submit is the box's own too.
     i = src.index('ipcMain.handle("spotlight:submit"')
     assert "isFromSpotlight(" in src[i : i + 300]

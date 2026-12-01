@@ -4155,10 +4155,19 @@ function sourceWindowOf(id) {
   return String(id || "").split(":")[1] || "";
 }
 
-// Our own Quick Ask windows, which are never the picture.
+// Every window of ours, which is never the picture when the key was pressed
+// over another program: the box, the answer window, and also "Chat beside"
+// (always on top) and pop-outs, which a front-to-back list puts ahead of the
+// program the user was in.
 function quickOwnSourceIds() {
   const own = new Set();
-  for (const w of [spotlightWin, quickAnswerWin]) {
+  let all = [];
+  try {
+    all = BrowserWindow.getAllWindows() || [];
+  } catch {
+    all = [];
+  }
+  for (const w of [spotlightWin, quickAnswerWin, ...all]) {
     try {
       if (w && !w.isDestroyed()) own.add(sourceWindowOf(w.getMediaSourceId()));
     } catch {
@@ -4169,7 +4178,7 @@ function quickOwnSourceIds() {
 }
 
 // Which window is the picture (pure): the remembered one of ours if listed,
-// else the frontmost window that is not Quick Ask's own.
+// else the frontmost window that is not one of ours.
 function pickFrontWindowSource(sources, remembered, own) {
   const list = Array.isArray(sources) ? sources.filter((s) => s && typeof s.id === "string") : [];
   const want = sourceWindowOf(remembered);
