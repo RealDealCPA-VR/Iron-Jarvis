@@ -347,6 +347,18 @@ class SandboxedShellTool(Tool):
         # argument), before anything else runs. Every result of a sealed
         # session says so on its ledger row (``confinement`` "room", or
         # "room-refused" when nothing ran).
+        # The skill tryouts plan, release D2: a skill's TRY runs its commands
+        # in a sealed room of its own (``skills/tryout.room_image``) and
+        # nowhere else: never on the PC.
+        rid = str(getattr(ctx, "rehearsal_id", "") or "")
+        if rid.startswith("tryout-"):
+            from ..skills import tryout as _tryout
+
+            image = _tryout.room_image(rid)
+            if not image:
+                return ToolResult(ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED},
+                                  error="Nothing was run: a skill's try runs commands only in the sealed room.")
+            return await self._run_try_room(args, ctx, image)
         from ..harness.command_env import is_build_call
 
         if is_build_call(ctx.session_id):
@@ -619,6 +631,37 @@ class SandboxedShellTool(Tool):
             ok=ok,
             output=output,
             data=data,
+            error=error,
+        )
+
+    async def _run_try_room(self, args: dict[str, Any], ctx: ToolContext, image: str) -> ToolResult:
+        """Release D2: one command of a skill's try, in a one-shot sealed room
+        holding only the try's copy (``DockerSandbox``: no network, every
+        capability dropped, the image never downloaded here). Never the PC."""
+        from pathlib import Path
+
+        from .docker_runtime import DockerSandbox
+
+        command = args.get("command") if isinstance(args, dict) else ""
+        if not isinstance(command, str) or not command.strip():
+            return ToolResult(ok=False, output="", error="Say the command to run.")
+        policy = SandboxPolicy.from_config(getattr(ctx.config, "sandbox", {}))
+        policy = SandboxPolicy(internet="deny", memory_mb=policy.memory_mb, cpu_seconds=policy.cpu_seconds,
+                               timeout_s=policy.timeout_s)
+        try:
+            timeout, _run_cwd, rel = await asyncio.to_thread(_call_limits, args, ctx, policy)
+        except ValueError as exc:
+            return ToolResult(ok=False, output="", data={"confinement": CONFINEMENT_ROOM_REFUSED}, error=str(exc))
+        rel_s = str(rel or "").replace("\\", "/").strip("/")
+        line = f"cd {shlex.quote(rel_s)} && {command}" if rel_s and rel_s != "." else command
+        got = await asyncio.to_thread(DockerSandbox(policy, image=image).run, line, cwd=Path(ctx.workspace),
+                                      timeout=timeout)
+        ok = got.returncode == 0 and not got.timed_out
+        error = "command timed out" if got.timed_out else (None if ok else f"exit {got.returncode}")
+        return ToolResult(
+            ok=ok, output=got.combined.strip(),
+            data={"returncode": got.returncode, "timed_out": got.timed_out, "duration_s": got.duration_s,
+                  "confinement": CONFINEMENT_ROOM},
             error=error,
         )
 

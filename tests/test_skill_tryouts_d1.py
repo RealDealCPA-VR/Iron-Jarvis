@@ -219,14 +219,18 @@ def test_pressing_twice_keeps_one_and_taking_it_back_writes_nothing(desk, claude
 # --------------------------------------------------------------------------- #
 # commands, D4, the night review off, an Iron Jarvis chat
 # --------------------------------------------------------------------------- #
-def test_a_chat_that_ran_commands_is_taught_but_not_tried(desk, claude):
+def test_a_chat_that_ran_commands_is_taught_but_not_tried(desk, claude, monkeypatch):
+    # No sealed room on this PC (release D2 tries it in one when there is).
+    from iron_jarvis.sandbox import room as R
+
+    monkeypatch.setattr(R, "status", lambda **kw: R.Status(ready=False, reason="none"))
     _with(desk, [MATCH] * 3)
     _session(claude, desk, extra_tools=[("Bash", {"command": "python make_report.py"})])
     assert _teach(desk).status_code == 200
     _pass(desk)
     prop = _proposal(desk)
     tryout = T.load(prop.tryout_json)
-    assert tryout["state"] == T.NOT_TRIED and tryout["why"] == "commands"
+    assert tryout["state"] == T.NOT_TRIED and tryout["why"] == "no_room"
     assert _tryout_sessions(desk) == []
     assert not any(ln.startswith("Tried") for ln in _skill_lines(desk))
 

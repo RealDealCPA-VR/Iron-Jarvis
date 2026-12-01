@@ -1385,7 +1385,8 @@ class ToolRegistry:
         if held and rehearsing.startswith("tryout-"):
             from ..skills import tryout as _tryout
 
-            practice = await asyncio.to_thread(_tryout.writes_inside_practice, tool, run_args, ctx)
+            practice = await asyncio.to_thread(_tryout.writes_inside_practice, tool, run_args, ctx) or \
+                await asyncio.to_thread(_tryout.command_in_room, tool, run_args, ctx)
             if practice:
                 held = False
                 if not decision.allowed and not deny_reason and decision.mode is PermissionMode.ASK:

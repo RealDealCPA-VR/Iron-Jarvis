@@ -55,6 +55,7 @@ import json
 import logging
 import re
 import shutil
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -109,6 +110,19 @@ NOT_TRIED_WORDS = {
     "unreadable": "the work it was written from could not be read again",
     "nothing": "the work it was written from read no files to copy",
     "waited": "it waited too long to be tried",
+    # Release D2: work the owner taught that ran commands is tried in the
+    # sealed room; these say why it was not (and the card says so).
+    "no_room": "trying work that runs commands needs Docker or Podman running on this PC",
+    "no_image": "the sealed room's Linux image could not be got",
+    "windows": "its commands only run on Windows, and the sealed room is Linux",
+}
+
+#: Release D2: the card's line for a taught draft that ran commands and was
+#: not tried (the owner can do something about the first two).
+ROOM_LINES = {
+    "no_room": "Not tried yet: trying work that runs commands needs Docker or Podman running on this PC.",
+    "no_image": "Not tried yet: the sealed room's Linux image {image} could not be downloaded.",
+    "windows": "Not tried: its commands only run on Windows, and the sealed room where tries run commands is Linux.",
 }
 
 #: Release B: why a fix was not made (the night's record; no line on the card).
@@ -186,6 +200,8 @@ def line(tryout: Any) -> str:
     no line: the draft was not looked at yet, or is still being tried)."""
     t = tryout if isinstance(tryout, dict) else load(tryout)
     state = str(t.get("state") or "")
+    if state == NOT_TRIED and str(t.get("why") or "") in ROOM_LINES:
+        return ROOM_LINES[str(t["why"])].format(image=str(t.get("image") or "").strip() or "image")
     if state != TRIED:
         # Not tried (a task that ran commands, files that are gone): no
         # line. Nothing the owner can do about it, and the card stays as it
@@ -284,6 +300,13 @@ class Reference:
     #: draft check: a figure the fixer was shown still counts).
     trace: list[str] = field(default_factory=list)
     raw: list[str] = field(default_factory=list)
+    #: Release D2: the taught work ran commands (its tries run them in the
+    #: sealed room), the room's image once it is ready, and the last command
+    #: the work ran that succeeded and that reads only its own folder (run
+    #: again in the room after each try, before the judge).
+    commands: bool = False
+    room: str = ""
+    check: str = ""
 
     @property
     def kinds_out(self) -> set[str]:
@@ -361,8 +384,14 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
             reply = _last_reply(lines)
             folder = _chat_folder(engine, str(newest.get("thread") or ""))
         tools = list(unit.tools)
-        if any(t in COMMAND_TOOLS for t in tools):
-            return "commands"
+        commands = any(t in COMMAND_TOOLS for t in tools)
+        if commands:
+            # Release D2: work the owner TAUGHT is tried in the sealed room.
+            if not repeats.load_evidence(getattr(proposal, "evidence_json", "")).get("taught"):
+                return "commands"
+            ran = _commands_of(rows)
+            if windows_only(ran) or any(t != "shell" and t in COMMAND_TOOLS for t in tools):
+                return "windows"
         read, wrote = _paths_of(rows)
         inputs = [p for p in read if Path(p).is_file()]
         if read and not inputs:
@@ -374,6 +403,7 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
         raw = [str(unit.words or ""), reply] + [
             f"{getattr(r, 'args_json', '') or ''}\n{getattr(r, 'output', '') or ''}" for r in rows]
         return Reference(
+            commands=commands, check=check_command(_commands_of(rows, ok_only=True)) if commands else "",
             words=str(unit.words or ""), folder=folder, inputs=inputs, outputs=wrote, reply=reply,
             provider=str(newest.get("provider") or ""), model=str(newest.get("model") or ""),
             account=str(newest.get("account") or ""),
@@ -399,8 +429,11 @@ def _outside_reference(newest: dict, units: list) -> "Reference | str":
         return "unreadable"
     if summary.get("truncated"):
         return "unreadable"
-    if TT.ran_commands(events):
-        return "commands"
+    commands = TT.ran_commands(events)
+    if commands:
+        ran = [str(ev.get("command") or "") for ev in events if ev.get("action") == "command.executed"]
+        if windows_only(ran) or any(str(ev.get("tool") or "").lower() == "powershell" for ev in events):
+            return "windows"
     if TT.read_outside(events):
         return "unreadable"
     read, wrote = TT.paths(events)
@@ -418,7 +451,49 @@ def _outside_reference(newest: dict, units: list) -> "Reference | str":
         provider=str(newest.get("provider") or ""), model=str(newest.get("model") or ""), account="",
         local_only=any(bool(u.get("local_only", True)) for u in units),
         agent_type="", tools=TT.tools_of(events), trace=TT.trace(events), raw=TT.raw_of(events),
+        commands=commands,
+        check=check_command([str(ev.get("command") or "") for ev in events
+                             if ev.get("action") == "command.executed" and ev.get("ok") is True]),
     )
+
+
+#: A command that only runs on Windows: PowerShell, cmd, a .exe, a cmdlet,
+#: or a drive-letter path (the sealed room is Linux and holds only the copy).
+_WINDOWS = re.compile(r"(?i)\bpowershell\b|\bpwsh\b|\bcmd(\.exe)?\s+/[ck]\b|\.exe\b|\b(get|set|new|remove)-[a-z]+"
+                      r"|(^|[\s\"'=(])[a-z]:[\\/]|(^|\s)/[a-z]/(users|program)")
+
+
+def windows_only(commands: list[str]) -> bool:
+    """Does any of these commands only run on Windows? Pure."""
+    return any(_WINDOWS.search(str(c or "")) for c in commands)
+
+
+def check_command(commands: list[str]) -> str:
+    """The last of the work's commands that succeeded and names no path
+    outside its own folder (no absolute path, no ``..``): what is run again
+    in the room after a try. "" when there is none. Pure."""
+    for c in reversed([str(x or "").strip() for x in commands]):
+        if not c or windows_only([c]) or re.search(r"(^|\s)(/|~|\.\.)", c) or len(c) > 300:
+            continue
+        return c
+    return ""
+
+
+def _commands_of(rows: list[Any], *, ok_only: bool = False) -> list[str]:
+    out: list[str] = []
+    for row in rows:
+        if str(getattr(row, "tool", "") or "") not in COMMAND_TOOLS:
+            continue
+        if ok_only and not bool(getattr(row, "ok", False)):
+            continue
+        try:
+            args = json.loads(getattr(row, "args_json", "") or "{}")
+        except (TypeError, ValueError):
+            continue
+        cmd = args.get("command") if isinstance(args, dict) else None
+        if isinstance(cmd, str) and cmd.strip():
+            out.append(cmd)
+    return out
 
 
 def _chat_folder(engine: Any, thread_id: str) -> str:
@@ -573,6 +648,87 @@ def writes_inside_practice(tool: Any, args: Any, ctx: Any) -> bool:
         return named > 0
     except Exception:  # noqa: BLE001 — held when unsure
         return False
+
+
+# --------------------------------------------------------------------------- #
+# release D2: the sealed room for a taught try's commands
+# --------------------------------------------------------------------------- #
+#: The tries whose commands run in the sealed room now: rehearsal id ->
+#: image. Set by the night review around ONE try, in this process only.
+_ROOM_TRIES: dict[str, str] = {}
+_ROOM_LOCK = threading.Lock()
+#: The line the try's model is told when its commands run in the room.
+ROOM_PROMPT = (
+    "\n\n# Commands\nThe commands you run here run in a sealed Linux room (sh): it holds only this folder "
+    "(at /workspace), has no network, and has no Windows programs. Use Linux commands and paths relative "
+    "to this folder."
+)
+
+
+def open_room(rehearsal: str, image: str) -> None:
+    with _ROOM_LOCK:
+        _ROOM_TRIES[str(rehearsal)] = str(image)
+
+
+def close_room(rehearsal: str) -> None:
+    with _ROOM_LOCK:
+        _ROOM_TRIES.pop(str(rehearsal), None)
+
+
+def room_image(rehearsal: Any) -> str:
+    """The image of the sealed room this try's commands run in ("" = none:
+    its commands stay held)."""
+    with _ROOM_LOCK:
+        return _ROOM_TRIES.get(str(rehearsal or ""), "")
+
+
+def command_in_room(tool: Any, args: Any, ctx: Any) -> bool:
+    """May this COMMAND run although its run is rehearsed? Only the shell
+    tool, only in a try whose room is open (:func:`room_image`), only when
+    the run's workspace IS that try's own copy and the command's folder is
+    inside it. It then runs in the sealed room, never on the PC
+    (``sandbox/shell_tool`` refuses a try's command anywhere else). Never
+    raises (False)."""
+    try:
+        from ..tools.base import safe_path
+
+        rid = str(getattr(ctx, "rehearsal_id", "") or "")
+        if not rid.startswith(PREFIX) or not room_image(rid) or not isinstance(args, dict):
+            return False
+        if str(getattr(tool, "name", "") or "") != "shell":
+            return False
+        home = getattr(getattr(ctx, "config", None), "home", None)
+        workspace = Path(getattr(ctx, "workspace", "") or "")
+        if home is None or not str(workspace):
+            return False
+        proposal_id, _, n = rid[len(PREFIX):].rpartition("-")
+        if not proposal_id or not n.isdigit():
+            return False
+        own = attempt_folder(home, proposal_id, int(n)).resolve()
+        if workspace.resolve() != own:
+            return False
+        cwd = args.get("cwd")
+        if cwd not in (None, "") and (not isinstance(cwd, str) or not _inside(Path(safe_path(workspace, cwd)), own)):
+            return False
+        return isinstance(args.get("command"), str) and bool(args["command"].strip())
+    except Exception:  # noqa: BLE001 — held when unsure
+        return False
+
+
+def run_check(ref: "Reference", folder: Path) -> tuple[bool, str]:
+    """After a try: the work's own last command (``Reference.check``) run
+    again in the sealed room on the try's copy. ``(passed, what fell
+    short)``; passed when there is no check. BLOCKING."""
+    if not ref.check or not ref.room:
+        return True, ""
+    from ..sandbox.docker_runtime import DockerSandbox
+    from ..sandbox.policy import SandboxPolicy
+
+    got = DockerSandbox(SandboxPolicy(internet="deny", timeout_s=ATTEMPT_TIMEOUT_S / 2), image=ref.room).run(
+        ref.check, cwd=folder)
+    if got.returncode == 0 and not got.timed_out:
+        return True, ""
+    return False, "the last command your work ran did not succeed on its copy."
 
 
 # --------------------------------------------------------------------------- #

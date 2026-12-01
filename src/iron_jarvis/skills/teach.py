@@ -278,8 +278,11 @@ def _evidence_chat(engine: Any, thread_id: str) -> tuple[dict[str, Any], str]:
                            "or other outside text never is).")
     newest = max(found, key=lambda u: u.start)
     evidence = repeats.evidence_of(repeats.group_of([newest]), words=False)
+    from .tryout import COMMAND_TOOLS
+
     evidence["taught"] = {"tool": CHAT, "id": thread_id, "title": (title or newest.words)[:120],
-                          "model": str(newest.model or ""), "commands": False}
+                          "model": str(newest.model or ""),
+                          "commands": any(t in COMMAND_TOOLS for t in newest.tools)}
     return evidence, (title or newest.words)[:120]
 
 
@@ -336,12 +339,30 @@ def _request(platform: Any, tool: str, chat_id: str) -> dict[str, Any]:
         evidence, title = _evidence_chat(platform.engine, chat_id)
     else:
         evidence, title = _evidence_outside(tool, chat_id)
+    if evidence.get("taught", {}).get("commands"):
+        note = f"{note} {room_note()}"
     with session_scope(platform.engine) as db:
         db.add(C(session_id=chat_id if tool == CHAT else f"{tool}:{chat_id}", task=title, kind="create",
                  signature=signature(tool, chat_id), status="pending", source=SOURCE_TAUGHT,
                  evidence_json=json.dumps(evidence)))
         db.commit()
     return {"ok": True, "state": "waiting", "note": note, "night_review": on}
+
+
+def room_note() -> str:
+    """Release D2: what a chat that ran commands needs to be tried."""
+    try:
+        from ..sandbox import room as R
+
+        ready = bool(R.status().ready)
+    except Exception:  # noqa: BLE001
+        ready = False
+    if ready:
+        return ("It ran commands, so its tries run them in the sealed room: a throwaway Linux room on this PC "
+                "with no network, holding only a copy of the files (its Linux image is downloaded once if it "
+                "is not here yet).")
+    return ("It ran commands, and its tries run them only in the sealed room, which needs Docker or Podman "
+            "running on this PC: until then it is taught but not tried.")
 
 
 def withdraw(platform: Any, tool: str, chat_id: str) -> dict[str, Any]:

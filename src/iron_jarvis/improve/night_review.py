@@ -897,7 +897,9 @@ def _tryout_drafts(platform: Any) -> tuple[list[Any], list[Any]]:
     home = getattr(getattr(platform, "config", None), "home", None)
     if home is not None:
         T.sweep(home, keep)
-    open_ = [r for r in rows if str(T.load(r.tryout_json).get("state") or "") in ("", T.TRYING)
+    open_ = [r for r in rows if (str(T.load(r.tryout_json).get("state") or "") in ("", T.TRYING)
+                                 or (T.load(r.tryout_json).get("state") == T.NOT_TRIED
+                                     and T.load(r.tryout_json).get("why") in ("no_room", "no_image")))
              and repeats.load_evidence(r.evidence_json).get("units")]
     fresh = [r for r in open_ if r.created_at is not None and _naive(r.created_at) >= since]
     stale = [r for r in open_ if r not in fresh]
@@ -938,7 +940,33 @@ def _keep_unasked(learning: Any, proposal_id: str) -> bool:
         return False
 
 
-def _not_tried(engine: Any, learning: Any, prop: Any, why: str) -> bool:
+def _room_for_try(ref: Any) -> tuple[str, str]:
+    """Release D2: ``(image, why not)`` of the sealed room a taught try's
+    commands run in. The image is the one the room would use for the work's
+    own folder (``harness/night_room.guess``, read only); a missing image is
+    downloaded once (the owner's Teach press said so). BLOCKING."""
+    from ..harness import night_room as NRm
+    from ..sandbox import room as R
+
+    try:
+        if not R.status().ready:
+            return "", "no_room"
+        image = str(NRm.guess(ref.folder or ".").get("image") or NRm.PLAIN_IMAGE) if ref.folder else NRm.PLAIN_IMAGE
+        if not R.image_present(image):
+            try:
+                R.pull(image, timeout=600.0)
+            except Exception:  # noqa: BLE001 - said, never guessed
+                log.info("night review: the sealed room's image could not be downloaded", exc_info=True)
+                return image, "no_image"
+            if not R.image_present(image):
+                return image, "no_image"
+        return image, ""
+    except Exception:  # noqa: BLE001
+        log.info("night review: the sealed room could not be checked", exc_info=True)
+        return "", "no_room"
+
+
+def _not_tried(engine: Any, learning: Any, prop: Any, why: str, more: "dict[str, Any] | None" = None) -> bool:
     """Mark a draft NOT tried (``why``: a key of ``tryout.NOT_TRIED_WORDS``);
     a run draft then follows the auto-approve setting as before (there is no
     tryout to wait for). True when it was kept unasked. BLOCKING."""
@@ -947,7 +975,8 @@ def _not_tried(engine: Any, learning: Any, prop: Any, why: str) -> bool:
     # A draft that waited with tries already on it keeps them in its record
     # (release B: a fix may have been made); the card shows no line.
     before = T.load(getattr(prop, "tryout_json", ""))
-    kept = _save_tryout(engine, prop.id, {**before, "state": T.NOT_TRIED, "why": why, "at": utcnow().isoformat()})
+    kept = _save_tryout(engine, prop.id, {**before, **(more or {}), "state": T.NOT_TRIED, "why": why,
+                                          "at": utcnow().isoformat()})
     # A draft with tries already on it is never kept unasked: it was not
     # shown to do the job every time (D4), and a fix may be untried.
     tried = bool(before.get("attempts") or before.get("versions") or before.get("dropped"))
@@ -971,6 +1000,24 @@ def _tryout_stop(platform: Any) -> str:
 
 async def _tryout_attempt(platform: Any, ref: Any, prop: Any, n: int, words: str, folder: Any,
                           job: dict[str, Any], max_steps: int) -> tuple[str, bool, str, int]:
+    """One try (:func:`_tryout_attempt_run`). Release D2: when the taught work
+    ran commands, the try's sealed room is open for exactly this try's
+    rehearsal (``tryout.open_room``) and closed after it, whatever happens."""
+    from ..skills import tryout as T
+
+    room = str(getattr(ref, "room", "") or "")
+    rid = T.rehearsal_id(prop.id, n)
+    if room:
+        T.open_room(rid, room)
+    try:
+        return await _tryout_attempt_run(platform, ref, prop, n, words, folder, job, max_steps)
+    finally:
+        if room:
+            T.close_room(rid)
+
+
+async def _tryout_attempt_run(platform: Any, ref: Any, prop: Any, n: int, words: str, folder: Any,
+                          job: dict[str, Any], max_steps: int) -> tuple[str, bool, str, int]:
     """ONE try: an agent run of the owner's words with the draft, in the
     practice copy, rehearsed (``tools/rehearsal``), on the reference's own
     model and account, at most ``max_steps`` model steps (what the night's
@@ -992,6 +1039,8 @@ async def _tryout_attempt(platform: Any, ref: Any, prop: Any, n: int, words: str
         atype = AgentType.BUILDER
     options: dict[str, Any] = {REHEARSAL_OPTION: T.rehearsal_id(prop.id, n), "skip_memory": True,
                                T.SKILL_OPTION: str(prop.body_md or "")}
+    if getattr(ref, "room", ""):
+        options["tryout_room"] = ref.room  # release D2: its commands run in the sealed room
     if job.get("local_only"):
         options["local_only"] = True
     if job.get("account"):
@@ -1085,6 +1134,15 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
     refusal = ""
     for cand in fresh:
         got = await asyncio.to_thread(T.reference_of, engine, cand)
+        if not isinstance(got, str) and got.commands:
+            # Release D2: taught work that ran commands is tried in the
+            # sealed room; without one it is not tried tonight, and says why.
+            image, no_room = await asyncio.to_thread(_room_for_try, got)
+            if no_room:
+                if await asyncio.to_thread(_not_tried, engine, learning, cand, no_room, {"image": image}):
+                    kept_ids.append(str(cand.id))
+                continue
+            got.room = image
         if isinstance(got, str):
             if await asyncio.to_thread(_not_tried, engine, learning, cand, got):
                 kept_ids.append(str(cand.id))
@@ -1432,6 +1490,9 @@ async def _judge_try(engine: Any, ref: Any, n: int, sid: str, finished: bool, re
 
     written = await asyncio.to_thread(T.changed_files, folder, before)
     ok, short = T.code_checks(ref, finished=finished, written=written)
+    if ok and getattr(ref, "room", "") and getattr(ref, "check", ""):
+        # Release D2: the work's own last command, again, in the room.
+        ok, short = await asyncio.to_thread(T.run_check, ref, folder)
     row: dict[str, Any] = {"n": n, "session": sid, "finished": finished, "code_ok": ok,
                            "matched": False, "missed": short, "judged": True}
     if not ok and await asyncio.to_thread(T.held_inside, engine, sid, folder):

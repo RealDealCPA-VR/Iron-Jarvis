@@ -3637,6 +3637,8 @@ class AgentRuntime:
                     _tryout.inject_draft, system_prompt, _draft,
                     event_bus=self.p.event_bus, session_id=session.id,
                 )
+                if _tryout_options(session).get("tryout_room"):
+                    system_prompt += _tryout.ROOM_PROMPT  # release D2
             except Exception:  # noqa: BLE001 — a skill must never break a run
                 pass
         _sent_parts.claim("skills", system_prompt)
