@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.638.0
+
+**Agent runs leave a recap.** Chats already leave a short recap when they go quiet: what was done, what was decided and what is still open, so the next chat in that folder starts knowing.
+
 ## v1.637.0
 
 **Teach Iron Jarvis from one chat.** Did a job well once, in Claude Code, in Codex or in an Iron Jarvis chat?
@@ -77,7 +81,3 @@
 ## v1.618.0
 
 **A cloud reviewer checks a local model's work in one short call.** When a model on your own PC or network does a coding job and your reviewer is a model in the cloud, the review of the finished change is now one short call instead of a long run with tools.
-
-## v1.616.0
-
-**A search result opens the chat at the message it found.** When a search finds words said far back in a long chat, opening the result now takes you to that message, with the messages around it, instead of to the bottom of the chat.

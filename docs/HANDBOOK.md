@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.637.0 (2026-11-19).*
+holds itself to. Current as of v1.638.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Agent runs leave a recap (v1.637.0)
+## Agent runs leave a recap (v1.638.0)
 
 Chats already leave a short recap when they go quiet: what was done, what
 was decided and what is still open, so the next chat in that folder starts
