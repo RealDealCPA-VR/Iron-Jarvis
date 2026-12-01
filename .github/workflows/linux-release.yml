@@ -162,6 +162,14 @@ jobs:
       - uses: astral-sh/setup-uv@v3
       - name: Sync Python deps
         run: uv sync --extra dev
+      # Next leaps 16-b: the REAL search model for its tests (SHA-256 checked).
+      - name: The search model that comes with Iron Jarvis (kept between runs)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/meaning-model
+          key: meaning-model-${{ hashFiles('src/iron_jarvis/meaning_model.py', 'packaging/meaning-model/LICENSE') }}
+      - name: Fetch or check the search model
+        run: uv run python scripts/fetch_meaning_model.py desktop/resources/meaning-model
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -309,6 +317,12 @@ jobs:
           python3 scripts/linux_search_request.py "$RUNNER_TEMP/hay" > req.json
           ./packaging/dist/ironjarvis/ironjarvis search-worker < req.json > search.out
           grep -q '"found"' search.out && grep -q '"end"' search.out
+          # Next leaps 16-b: the search model that comes with Iron Jarvis,
+          # fetched with every SHA-256 checked, loaded by the FROZEN probe.
+          uv run python scripts/fetch_meaning_model.py desktop/resources/meaning-model
+          timeout 120 ./packaging/dist/ironjarvis/ironjarvis meaning-probe "$PWD/desktop/resources/meaning-model" > probe.out
+          cat probe.out
+          grep -q '"ok": true' probe.out && grep -q '"dim": 384' probe.out
       - name: Build the dashboard
         working-directory: dashboard
         run: |

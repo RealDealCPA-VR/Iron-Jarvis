@@ -189,6 +189,23 @@ def search_worker() -> None:
         raise typer.Exit(code)
 
 
+@app.command("meaning-probe", hidden=True)
+def meaning_probe(
+    folder: str = typer.Argument(..., help="The folder of the search model that comes with Iron Jarvis."),
+) -> None:
+    """Measure the search model that comes with Iron Jarvis (next leaps 16-b,
+    internal): load it, read 16 fixed passages, print one JSON line with the
+    memory that took. ``memory/builtin_embedder.run_probe`` starts this as a
+    bounded child. The frozen exe serves it from
+    ``packaging/ironjarvis_entry._fast_path`` without importing this CLI;
+    keep the two identical (same module, same ``probe_main``)."""
+    from ..meaning_model import PROBE_SUBCOMMAND, probe_main
+
+    code = probe_main([PROBE_SUBCOMMAND, folder])
+    if code:
+        raise typer.Exit(code)
+
+
 @app.command("repl-worker", hidden=True)
 def repl_worker() -> None:
     """Run the session-namespace worker on stdin/stdout (v1.159.0, internal).

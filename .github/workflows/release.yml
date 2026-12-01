@@ -228,6 +228,20 @@ jobs:
       - name: Sync Python deps
         run: uv sync --extra dev
 
+      # Next leaps 16-b: tests/test_next_leaps_16b_builtin.py reads the REAL
+      # search model that comes with Iron Jarvis (its tokenizer, its vectors,
+      # the held-out meaning list, the probe child). Kept between runs; every
+      # file's SHA-256 is checked whether it came from the cache or from the
+      # publisher's pinned release.
+      - name: The search model that comes with Iron Jarvis (kept between runs)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/meaning-model
+          key: meaning-model-${{ hashFiles('src/iron_jarvis/meaning_model.py', 'packaging/meaning-model/LICENSE') }}
+
+      - name: Fetch or check the search model
+        run: uv run python scripts/fetch_meaning_model.py desktop/resources/meaning-model
+
       # tests/test_update_rehearsal_v1338.py draws a restored pane's bytes
       # with the dashboard's @xterm/headless (dashboard/scripts/render-
       # terminal.cjs), so the shard that holds it needs Node and the
@@ -327,6 +341,18 @@ jobs:
         # text (packaging/ironjarvis.spec _collect("vosk")).
         run: uv sync --extra dev --extra voice
 
+      # Next leaps 16-b: the search model that comes with Iron Jarvis, fetched
+      # (or checked, from the cache) before the freeze, so the smoke test below
+      # runs the FROZEN probe on it and build-installer.ps1 bundles it.
+      - name: The search model that comes with Iron Jarvis (kept between runs)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/meaning-model
+          key: meaning-model-${{ hashFiles('src/iron_jarvis/meaning_model.py', 'packaging/meaning-model/LICENSE') }}
+
+      - name: Fetch or check the search model
+        run: uv run python scripts/fetch_meaning_model.py desktop/resources/meaning-model
+
       # Freeze the daemon and BOOT it before anything can be published.
       # PyInstaller has silently dropped bundled binaries before
       # (OpenConsole.exe / winpty; a native wheel), shipping a daemon that dies
@@ -369,6 +395,18 @@ jobs:
           $said = ("" + (Get-Content -Raw $out)).Trim()
           if ($c.ExitCode -ne 0 -or $said -ne "ironjarvis-bridge ok") { throw "the bridge's --check failed (exit $($c.ExitCode)): '$said'" }
           Write-Host "bridge ok: $((Get-Item $bridge).Length) bytes, id $bridgeId"
+          # Next leaps 16-b: the frozen exe's own probe loads the search model
+          # that comes with Iron Jarvis and reads 16 passages, so its runtime
+          # and its tokenizer are proven in the build that ships.
+          $mm = (Resolve-Path "desktop/resources/meaning-model").Path
+          $probeOut = Join-Path $env:RUNNER_TEMP "meaning-probe.txt"
+          $m = Start-Process -FilePath $exe -ArgumentList @("meaning-probe", $mm) -PassThru -NoNewWindow -RedirectStandardOutput $probeOut
+          $null = $m.Handle
+          if (-not $m.WaitForExit(120000)) { Stop-Process -Id $m.Id -Force; throw "the frozen search model probe did not finish within 120s" }
+          $probeLine = ("" + (Get-Content -Raw $probeOut)).Trim()
+          $probe = $probeLine | ConvertFrom-Json
+          if ($m.ExitCode -ne 0 -or -not $probe.ok -or $probe.dim -ne 384) { throw "the frozen search model probe failed (exit $($m.ExitCode)): '$probeLine'" }
+          Write-Host "search model ok in the frozen build: $probeLine"
 
       # NOT published from here: build-installer.ps1 without -Publish runs
       # electron-builder with `--publish never`.

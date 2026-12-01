@@ -10,3 +10,7 @@ backgrounds/** -text
 # v1.428.0: the locked install lists are hashed byte for byte (a changed
 # lock is a new install folder), so no checkout may rewrite their line ends.
 src/iron_jarvis/connectors/locked/** -text
+
+# Next leaps 16-b: the licence of the search model that comes with Iron Jarvis
+# is checked byte for byte (its SHA-256 is in iron_jarvis/meaning_model.py).
+packaging/meaning-model/** -text

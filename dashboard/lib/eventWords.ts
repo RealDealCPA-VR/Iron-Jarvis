@@ -126,6 +126,7 @@ export const EVENT_WORDS: Record<string, string> = {
   "client.changed": "A client was updated",
   "ui.page_opened": "A page was opened",
   "config.changed": "A setting changed",
+  "memory.meaning_on": "Search by meaning was turned on",
   "chat.thread_updated": "A chat was updated",
   "report.arrived": "A report arrived in an archived chat",
   "report.chat_gone": "The chat a report went to is gone",

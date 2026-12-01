@@ -35,6 +35,10 @@ export const TURN_OFF = "Turn off";
 export const USE_THIS = "Use this one";
 export const IN_USE = "In use";
 export const GET_A_MODEL = "Get a model";
+/** 16-b: beside the search model that comes with Iron Jarvis (it reads
+ *  English best), the model library (43-a) has bigger ones. */
+export const GET_BIGGER = "Get a bigger model";
+export const BIGGER_WHY = "A bigger model reads more languages.";
 export const OWN_SERVER = "Use a model server you run";
 export const LOOKING = "Looking for search models on this PC and your network…";
 export const LAST_RESORT = "Or, as a last resort, in a terminal:";
@@ -53,6 +57,8 @@ export interface MeaningCandidate {
   server: string;
   whereWords: string;
   thisPc: boolean;
+  /** 16-b: the search model that comes with Iron Jarvis (its name is `model`). */
+  builtin: boolean;
   costWords: string;
   /** null = not measured yet. */
   works: boolean | null;
@@ -93,6 +99,7 @@ function decodeCandidate(raw: unknown): MeaningCandidate | null {
     server: text(r.server, 120),
     whereWords: text(r.where_words, 160),
     thisPc: r.this_pc === true,
+    builtin: r.builtin === true,
     costWords: text(r.cost_words, 300),
     works: r.works === true ? true : r.works === false ? false : null,
   };

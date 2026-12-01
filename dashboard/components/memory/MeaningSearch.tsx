@@ -26,9 +26,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { get } from "@/lib/api";
 import {
+  BIGGER_WHY,
   CHOOSE,
   DID_NOT_WORK,
   GET_A_MODEL,
+  GET_BIGGER,
   IN_USE,
   LAST_RESORT,
   LIBRARY_HREF,
@@ -139,42 +141,56 @@ function ModelList({
       </div>
     );
   }
+  const bundled = view.candidates.some((c) => c.builtin);
   return (
-    <ul data-testid="meaning-models" className="space-y-1.5">
-      {view.candidates.map((c) => (
-        <li
-          key={c.choice}
-          data-testid="meaning-model"
-          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2"
-        >
-          <div className="min-w-0 flex-1">
-            <p className="break-words text-[13px] text-zinc-200">
-              {c.model} <span className="text-zinc-500">{c.whereWords}</span>
-            </p>
-            <p data-testid="meaning-cost" className="break-words text-[12px] text-zinc-400">
-              {c.costWords}
-            </p>
-          </div>
-          {view.current === c.choice ? (
-            <span data-testid="meaning-in-use" className="px-2 py-1 text-[12px] text-zinc-500">
-              {IN_USE}
-            </span>
-          ) : (
-            <button
-              type="button"
-              data-testid="meaning-use"
-              // Only a model whose probe answered here, with its cost on
-              // screen (G10): one not measured yet waits for its measure.
-              disabled={busy || c.works !== true}
-              onClick={() => onChoose(c)}
-              className={QUIET}
-            >
-              {USE_THIS}
-            </button>
-          )}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul data-testid="meaning-models" className="space-y-1.5">
+        {view.candidates.map((c) => (
+          <li
+            key={c.choice}
+            data-testid="meaning-model"
+            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="break-words text-[13px] text-zinc-200">
+                {c.model}
+                {c.builtin ? null : <span className="text-zinc-500"> {c.whereWords}</span>}
+              </p>
+              <p data-testid="meaning-cost" className="break-words text-[12px] text-zinc-400">
+                {c.costWords}
+              </p>
+            </div>
+            {view.current === c.choice ? (
+              <span data-testid="meaning-in-use" className="px-2 py-1 text-[12px] text-zinc-500">
+                {IN_USE}
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-testid="meaning-use"
+                // Only a model whose probe answered here, with its cost on
+                // screen (G10): one not measured yet waits for its measure.
+                disabled={busy || c.works !== true}
+                onClick={() => onChoose(c)}
+                className={QUIET}
+              >
+                {USE_THIS}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {bundled ? (
+        // 16-b: the search model that comes with Iron Jarvis reads English
+        // best; a bigger one comes from the model library (43-a).
+        <p data-testid="meaning-bigger" className="flex flex-wrap items-center gap-1 text-[12px] text-zinc-400">
+          <span>{BIGGER_WHY}</span>
+          <Link href={LIBRARY_HREF} data-testid="meaning-get-bigger" className={LINK}>
+            {GET_BIGGER}
+          </Link>
+        </p>
+      ) : null}
+    </>
   );
 }
 

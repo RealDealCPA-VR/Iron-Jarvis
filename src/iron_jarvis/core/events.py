@@ -257,6 +257,11 @@ class EventType:
     # Redesign S2: a setting changed through the one writer ({keys, actor,
     # action_id}); the Settings page and chat cards refresh from it.
     CONFIG_CHANGED = "config.changed"
+    # Next leaps 16-b (``memory/meaning.negligible_on``): search by meaning
+    # was turned on with NO question, because the search model that comes
+    # with Iron Jarvis costs a negligible amount here (D-16.1). ONE quiet bell
+    # line, once ever: {title, body, href} -- the daemon's own words.
+    MEMORY_MEANING_ON = "memory.meaning_on"
     # Messaging surfaces (v1.136.0): the DAEMON appended a message to a chat
     # thread (comm/threads.py — inbound phone message or the daemon's reply),
     # so an open dashboard thread can live-refresh. {thread_id, messages} —

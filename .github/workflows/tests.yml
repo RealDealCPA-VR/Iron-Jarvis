@@ -53,6 +53,20 @@ jobs:
       - name: Sync Python deps
         run: uv sync --extra dev
 
+      # Next leaps 16-b: tests/test_next_leaps_16b_builtin.py reads the REAL
+      # search model that comes with Iron Jarvis (its tokenizer, its vectors,
+      # the held-out meaning list, the probe child). Kept between runs; every
+      # file's SHA-256 is checked whether it came from the cache or from the
+      # publisher's pinned release.
+      - name: The search model that comes with Iron Jarvis (kept between runs)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/meaning-model
+          key: meaning-model-${{ hashFiles('src/iron_jarvis/meaning_model.py', 'packaging/meaning-model/LICENSE') }}
+
+      - name: Fetch or check the search model
+        run: uv run python scripts/fetch_meaning_model.py desktop/resources/meaning-model
+
       - name: Every test file pytest collects is in a shard
         if: matrix.shard == 1
         shell: bash

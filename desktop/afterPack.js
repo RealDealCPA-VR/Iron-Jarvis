@@ -107,7 +107,7 @@ exports.default = async function afterPack(context) {
   // `to:` target to build.extraResources means adding it here in the same
   // change; tests/test_browser_packaging_v1239.py pins the two lists together.
   const version = context.packager.appInfo.version;
-  const manifest = integrity.buildManifest(resourcesDir, ["daemon", "bridge", "dashboard", "vosk-model", "browser-addon", "iron-proxy"], version);
+  const manifest = integrity.buildManifest(resourcesDir, ["daemon", "bridge", "dashboard", "vosk-model", "meaning-model", "browser-addon", "iron-proxy"], version);
   const count = Object.keys(manifest.files).length;
   if (count < MANIFEST_FLOOR) {
     throw new Error(`[afterPack] install manifest has only ${count} files — the bundle is hollow`);

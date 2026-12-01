@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Search by meaning works from day one, with the search model that comes with Iron Jarvis (v1.644.0)
+
+Iron Jarvis now comes with its own small **search model**, so **search by
+meaning** works offline on a fresh install, with nothing else set up: no
+Ollama, no model server, nothing to download. It is called **the search
+model that comes with Iron Jarvis**. It reads English best.
+
+- **Its cost is measured on your PC.** A short check, in its own process,
+  loads the model, reads a few fixed sentences (never your words) and
+  measures the memory that took. The same card and row that offer a search
+  model you already have now offer this one first, with that figure: "Uses
+  about 58 MB of memory while it works. It came with Iron Jarvis (23 MB on
+  your disk), so nothing is downloaded."
+- **No question when the cost is small.** If it needs at most 150 MB of
+  memory, and at most 2% of this PC's memory, Iron Jarvis turns search by
+  meaning on with it without asking, and says so once with one quiet line
+  in the bell: **Search by meaning is on. About 58 MB while it works.**
+  with **Turn off**. The line opens Settings › Memory & you › Search by
+  meaning, where **Turn off** is; the change is in Settings' list of
+  changes, with **Undo**. After an Undo, a Not now or a Turn off it is never
+  turned on by itself again. Above that limit it is offered, and you decide.
+- **Light on the PC.** It is loaded only when something is searched by
+  meaning, uses at most two threads, and is unloaded after ten minutes
+  without use. It runs inside Iron Jarvis, so the text it reads never
+  leaves this PC, in a Local only chat too.
+- **A bigger model.** Beside it in the list of search models, **Get a
+  bigger model** opens the model library on Model servers: a bigger model
+  reads more languages.
+- **Ask in chat.** "Use the search model that comes with Iron Jarvis" asks
+  on a card that shows the same cost line.
+- **Checked like the rest of the app.** The app's health check has a row
+  for it: it loads the model and reads a few sentences, and says if this
+  copy of Iron Jarvis is missing it (reinstall to fix).
+
+---
+
 ## Connect Claude desktop blames Claude desktop only when it is running (v1.643.0)
 
 **Connect Claude desktop** used to say "Claude desktop is using its settings

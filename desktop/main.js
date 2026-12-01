@@ -7348,7 +7348,15 @@ async function startup() {
       fs.existsSync(path.join(voskModelDir, "am"))
         ? { IRONJARVIS_VOSK_MODEL: voskModelDir }
         : {};
-    const resourceEnv = { ...voskEnv, ...addonEnv, ...ironProxyEnv(), ...playwrightNodeEnv() };
+    // Next leaps 16-b: the search model that comes with Iron Jarvis (fetched
+    // at build time, every file SHA-256 checked: scripts/fetch_meaning_model.py).
+    // Only set when the model is there; the service checks its hashes again
+    // before it runs it, and loads it only after a Yes or the negligible rule.
+    const meaningModelDir = path.join(RES_DIR, "meaning-model");
+    const meaningEnv = fs.existsSync(path.join(meaningModelDir, "model.onnx"))
+      ? { IRONJARVIS_MEANING_MODEL: meaningModelDir }
+      : {};
+    const resourceEnv = { ...voskEnv, ...meaningEnv, ...addonEnv, ...ironProxyEnv(), ...playwrightNodeEnv() };
     // 1) Frozen daemon. Must serve on 8787 to match the build-time-baked client URL.
     // v1.358.0 (G61): where it listens is read from the "Let other computers
     // on my network reach this Iron Jarvis" setting at EVERY spawn (the

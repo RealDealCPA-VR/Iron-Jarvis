@@ -327,6 +327,11 @@ export const BELL_ACTIVITY_TYPES: readonly string[] = [
   // per record, a watcher once an hour); Stop reporting is the off answer.
   "report.arrived",
   "report.chat_gone",
+  // Next leaps 16-b (D-16.1): search by meaning was turned on with no
+  // question, because the search model that comes with Iron Jarvis costs a
+  // negligible amount here. ONE quiet row, once ever; it opens the setting,
+  // whose row has Turn off (the stop answer).
+  "memory.meaning_on",
 ];
 
 /** Every /events type the bell reads (v1.311.0, wave 3,
@@ -819,6 +824,25 @@ export function toActivity(e: IJEvent): ActivityItem | null {
       icon: MessageSquare,
       title: `A report arrived in ${title}`,
       body: name ? `From your ${REPORT_KIND_WORDS[kind] ?? "task"} “${name}”. The chat stays archived.` : "The chat stays archived.",
+      quiet: true,
+    };
+  }
+  if (e.type === "memory.meaning_on") {
+    // 16-b: {title, body, href} in the daemon's own words ("Search by meaning
+    // is on. About 58 MB while it works." / "Turn off"). Quiet: news, never a
+    // failure; never the phone. The row opens the setting, where Turn off is.
+    const title = typeof p.title === "string" && p.title.trim() ? p.title.trim() : "Search by meaning is on";
+    const body = typeof p.body === "string" && p.body.trim() ? p.body.trim() : "Turn off";
+    return {
+      id: e.id,
+      ts: e.ts,
+      href:
+        typeof p.href === "string" && p.href.startsWith("/") && !p.href.startsWith("//")
+          ? p.href
+          : "/settings?focus=meaning_search",
+      icon: Lightbulb,
+      title: clip(title),
+      body: clip(body),
       quiet: true,
     };
   }

@@ -42,6 +42,8 @@ CHECK_LABELS: dict[str, str] = {
     "pdf scan routing": "Spotting scanned pages inside PDFs",
     "local_ocr": "Reading scanned pages on this PC",
     "phone_voice_notes": "Voice notes from your phone",
+    # Next leaps 16-b.
+    "search_model": "The search model that comes with Iron Jarvis",
     "old Office files": "Reading old .doc and .xls files",
     "guide_docs": "The built-in help guides",
     "browser_addon": "The browser add-on",

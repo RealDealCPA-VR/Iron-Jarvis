@@ -860,6 +860,26 @@ def check_phone_voice_notes() -> dict:
     )
 
 
+def check_search_model() -> dict:
+    """The search model that comes with Iron Jarvis loads and reads text on
+    this PC (next leaps 16-b).
+
+    RECOMMENDED: without it search by meaning can still use a model the
+    owner runs (Ollama, a model server), and matches words until then. It
+    runs the REAL probe child (``memory/builtin_embedder.run_probe``: the
+    frozen exe's own ``meaning-probe``, through ``core/procs``, bounded at a
+    minute) on the bundled folder, after its files' SHA-256 are checked:
+    "the folder is there" is the claim a frozen build can satisfy while the
+    model's runtime is missing (the pikepdf lesson). One answer per app
+    version is kept; a check that did not finish is asked again in a few
+    minutes. A source run without the folder is not a fault."""
+    from ..memory.builtin_embedder import doctor_row
+
+    row = doctor_row()
+    return _result("search_model", bool(row.get("ok")), str(row.get("detail") or ""),
+                   fix=str(row.get("fix") or ""), level=RECOMMENDED)
+
+
 def check_legacy_office() -> dict:
     """Old .xls and .doc files (C-10).
 
@@ -1001,6 +1021,7 @@ CHECKS = [
     check_pdf_classifier,
     check_local_ocr,
     check_phone_voice_notes,
+    check_search_model,
     check_live_excel,
     check_live_word,
     check_legacy_office,

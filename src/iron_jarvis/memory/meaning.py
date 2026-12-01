@@ -87,7 +87,10 @@ STATES = (OFF, OFFERED, ON, DECLINED)
 #: The two kinds of server a search model is asked through.
 KIND_OLLAMA = "ollama"
 KIND_OPENAI = "openai"
-KINDS = (KIND_OLLAMA, KIND_OPENAI)
+#: 16-b: the search model that comes with Iron Jarvis (``memory/
+#: builtin_embedder``): it runs inside this app and sends nothing anywhere.
+KIND_BUILTIN = "builtin"
+KINDS = (KIND_OLLAMA, KIND_OPENAI, KIND_BUILTIN)
 
 #: One measure of one model, at most (the probe plus the server's figure).
 MEASURE_S = 30.0
@@ -177,6 +180,24 @@ WHY_REFUSED = "it refused the request"
 WHY_UNUSABLE = "its answer could not be used"
 #: The last resort (the old note's terminal line, kept).
 TERMINAL_LINE = "ollama pull nomic-embed-text"
+#: 16-b: the search model that comes with Iron Jarvis is not in this copy (a
+#: source run without the desktop app's folder, or a damaged install).
+BUILTIN_MISSING = (
+    "The search model that comes with Iron Jarvis is not in this copy, so search by meaning was not changed."
+)
+#: 16-b: the words chat may use for it (``_resolve``).
+BUILTIN_SAYINGS = (
+    "builtin", "built-in", "built in", "the search model that comes with iron jarvis",
+    "the one that comes with iron jarvis", "comes with iron jarvis", "the app's own", "the app's own model",
+)
+#: 16-b: the settings writer's actor when the negligible rule (D-16.1) turned
+#: it on with no question (the ledger row and its Undo say so).
+NEGLIGIBLE_ACTOR = "meaning_search_negligible"
+#: 16-b: the one line in the bell when the negligible rule turned it on.
+NEGLIGIBLE_TITLE = "Search by meaning is on. About {mb} while it works."
+NEGLIGIBLE_OFF = "Turn off"
+#: Where that line opens: the setting, whose row has Turn off.
+NEGLIGIBLE_HREF = "/settings?focus=meaning_search"
 
 
 def _now_iso() -> str:
@@ -230,8 +251,33 @@ def parse_choice(value: Any) -> "tuple[str, str, str] | None":
     return kind, model, where
 
 
+def is_builtin(value: Any) -> bool:
+    """Is *value* (a choice, or an address) the search model that comes with
+    Iron Jarvis (16-b)?"""
+    text = str(value or "").strip()
+    if text == _builtin_where():
+        return True
+    parsed = parse_choice(text)
+    return bool(parsed and parsed[0] == KIND_BUILTIN)
+
+
+def _builtin_where() -> str:
+    from .builtin_embedder import WHERE
+
+    return WHERE
+
+
+def builtin_choice() -> str:
+    """The choice that names the search model that comes with Iron Jarvis."""
+    from .. import meaning_model as mm
+
+    return choice_id(KIND_BUILTIN, mm.MODEL_NAME, _builtin_where())
+
+
 def where_words(where: str, server: str = "") -> str:
     """"on this PC" / "on <server> (your network)"."""
+    if where == _builtin_where():
+        return "on this PC"
     try:
         from ..fleet.hardware import on_this_pc
 
@@ -255,11 +301,17 @@ def choice_words(value: Any, server: str = "") -> str:
     parsed = parse_choice(value)
     if parsed is None:
         return "Off" if value == "" else ""
-    _kind, model, where = parsed
+    kind, model, where = parsed
+    if kind == KIND_BUILTIN:
+        from .builtin_embedder import WORDS
+
+        return WORDS
     return f"{model} {where_words(where, server)}"
 
 
 def _private(where: str) -> bool:
+    if where == _builtin_where():
+        return True  # 16-b: it runs inside this app; nothing is sent anywhere
     try:
         from ..providers import egress
 
@@ -391,6 +443,8 @@ def _live_choice(platform: Any) -> str:
         return ""
     from .embeddings import OllamaEmbedder
 
+    if getattr(base, "builtin", False):
+        return choice_id(KIND_BUILTIN, model, where)
     kind = KIND_OLLAMA if isinstance(base, OllamaEmbedder) else KIND_OPENAI
     return choice_id(kind, model, where)
 
@@ -425,6 +479,13 @@ def build_base(kind: str, model: str, where: str, *, headers: "dict[str, str] | 
                http: Any = None, timeout: float | None = None) -> Any:
     from .embeddings import OllamaEmbedder, OpenAICompatEmbedder
 
+    if kind == KIND_BUILTIN:
+        from .builtin_embedder import build
+
+        base = build()
+        if base is None:
+            raise ValueError(BUILTIN_MISSING)
+        return base
     kw: dict[str, Any] = {"http": http}
     if timeout is not None:
         kw["timeout"] = timeout
@@ -472,6 +533,14 @@ def boot_embedder(config: Any, engine: Any = None, *, http: Any = None, reachabl
             value = str(data.get("value") or "")
             if not _private(where):
                 held, why = value, HELD_UNUSABLE
+            elif kind == KIND_BUILTIN:
+                # 16-b: nothing is loaded at start (the model loads on its
+                # first text); only its files are looked for.
+                from .builtin_embedder import build
+
+                base = build()
+                if base is None:
+                    held, why = value, HELD_UNUSABLE
             elif kind == KIND_OLLAMA:
                 try:
                     ok = (
@@ -561,11 +630,14 @@ def discover(d: Any) -> tuple[list[dict[str, Any]], list[str]]:
 
     out: list[dict[str, Any]] = []
     problems: list[str] = []
+    own = BUILTIN()
+    if own is not None:
+        out.append(own)
     try:
         targets = list(TARGETS(d))
     except Exception:  # noqa: BLE001
         log.warning("search by meaning: the model servers could not be listed", exc_info=True)
-        return [], ["the model servers could not be listed"]
+        return out, ["the model servers could not be listed"]
     for t in targets:
         base = str(getattr(t, "base_url", "") or "")
         tkind = str(getattr(t, "kind", "") or "")
@@ -592,8 +664,38 @@ def discover(d: Any) -> tuple[list[dict[str, Any]], list[str]]:
                 "this_pc": bool(getattr(t, "this_pc", False)),
                 "size_bytes": size if isinstance(size, int) and size > 0 else None,
             })
-    out.sort(key=lambda c: (not c["this_pc"], c["kind"] != KIND_OLLAMA, c["size_bytes"] or 1 << 60))
+    # 16-b: the search model that comes with Iron Jarvis first (it needs
+    # nothing running and sends nothing anywhere), then this PC, Ollama, the
+    # smallest.
+    out.sort(key=lambda c: (c["kind"] != KIND_BUILTIN, not c["this_pc"], c["kind"] != KIND_OLLAMA,
+                            c["size_bytes"] or 1 << 60))
     return out[:FOUND_MAX], problems
+
+
+def _builtin_candidate() -> "dict[str, Any] | None":
+    """16-b: the search model that comes with Iron Jarvis as a candidate,
+    when its folder is in this copy (the desktop app sets its path); None on
+    a source run without it. Cheap: no hashing, nothing loaded."""
+    try:
+        from .. import meaning_model as mm
+        from .builtin_embedder import WORDS, find
+
+        folder = find()
+        if folder is None:
+            return None
+        return {
+            "choice": builtin_choice(), "kind": KIND_BUILTIN, "model": mm.MODEL_NAME,
+            "where": _builtin_where(), "server": WORDS, "this_pc": True,
+            "size_bytes": mm.folder_bytes(folder), "builtin": True,
+        }
+    except Exception:  # noqa: BLE001
+        log.warning("search by meaning: the search model that comes with Iron Jarvis could not be read",
+                    exc_info=True)
+        return None
+
+
+#: The seam a test replaces (the bundled folder, or none).
+BUILTIN: Callable[[], "dict[str, Any] | None"] = _builtin_candidate
 
 
 # --------------------------------------------------------------------------- #
@@ -651,6 +753,9 @@ def measure(cand: dict[str, Any], *, headers: "dict[str, str] | None" = None,
     memory_measured, disk_bytes, disk_added_bytes, unloads, measured_at}``.
     A memory figure the server did not report is ``None`` with
     ``memory_measured`` False, never a guess. Never raises."""
+    if cand.get("kind") == KIND_BUILTIN:
+        # 16-b: measured in a child on this PC (memory/builtin_embedder).
+        return MEASURE_BUILTIN()
     fn = probe or PROBE
     try:
         got = fn(cand, dict(headers or {}), MEASURE_S) or {}
@@ -675,6 +780,16 @@ def measure(cand: dict[str, Any], *, headers: "dict[str, str] | None" = None,
         "unloads": cand.get("kind") == KIND_OLLAMA,
         "measured_at": _now_iso(),
     }
+
+
+def _measure_builtin() -> dict[str, Any]:
+    from .builtin_embedder import measure as _m
+
+    return _m()
+
+
+#: The seam a test replaces (16-b: no child in most tests).
+MEASURE_BUILTIN: Callable[[], dict[str, Any]] = _measure_builtin
 
 
 def negligible(cost: "dict[str, Any] | None", total_ram: "int | None") -> bool:
@@ -719,7 +834,11 @@ def cost_words(cost: "dict[str, Any] | None", cand: "dict[str, Any] | None" = No
     else:
         size = _fmt((cand or {}).get("size_bytes") or cost.get("disk_bytes"))
         memory = f"{NOT_MEASURED}{f' (about {size})' if size else ''}."
-    disk = "Already on your disk." if this_pc else "Already on that computer, so nothing is added here."
+    if (cand or {}).get("kind") == KIND_BUILTIN or cost.get("builtin"):
+        size = _fmt(cost.get("disk_bytes") or (cand or {}).get("size_bytes"))
+        disk = f"It came with Iron Jarvis{f' ({size} on your disk)' if size else ''}, so nothing is downloaded."
+    else:
+        disk = "Already on your disk." if this_pc else "Already on that computer, so nothing is added here."
     return f"{memory} {disk}"
 
 
@@ -795,6 +914,9 @@ def _candidate(d: Any, choice: str, data: "dict[str, Any] | None" = None) -> "di
     if parsed is None:
         return None
     kind, model, where = parsed
+    if kind == KIND_BUILTIN:
+        own = BUILTIN()
+        return own if own is not None and own["choice"] == choice else None
     t = _target_for(d, where)
     if t is None:
         return None
@@ -809,6 +931,12 @@ def _needs_measure(known: "dict[str, Any] | None") -> bool:
     good). A model that answered keeps its cost."""
     if known is None or known.get("works") is None:
         return True
+    if known.get("builtin"):
+        # 16-b: kept per model file and app version.
+        from .builtin_embedder import cost_key
+
+        if known.get("key") != cost_key():
+            return True
     if known.get("works"):
         return False
     at = known.get("measured_s")
@@ -943,7 +1071,16 @@ def _resolve(d: Any, value: Any) -> Any:
     if low in ("", "off", "false", "no", "none", "not now"):
         return ""
     parsed = parse_choice(text)
+    if parsed is None and low.rstrip(".") in BUILTIN_SAYINGS:
+        text = builtin_choice()
+        parsed = parse_choice(text)
     if parsed is not None:
+        if parsed[0] == KIND_BUILTIN:
+            # 16-b: it runs inside this app; it must be in this copy.
+            own = BUILTIN()
+            if own is None or own["choice"] != text:
+                raise ValueError(BUILTIN_MISSING)
+            return text
         if not _private(parsed[2]):
             raise ValueError(OFF_NETWORK)
         if _target_for(d, parsed[2]) is None:
@@ -991,6 +1128,21 @@ def prepare(d: Any, value: Any, *, restoring: bool = False) -> Prepared:
     kind, model, where = parse_choice(clean)  # type: ignore[misc]
     if not _private(where):
         raise ValueError(OFF_NETWORK)
+    if kind == KIND_BUILTIN:
+        # 16-b: loaded and asked once here, in this thread (never on the
+        # event loop: the writer is blocking).
+        base = build_base(kind, model, where)
+        try:
+            if not base.embed(PROBE_TEXT):
+                raise EmbedderError("it sent no vector")
+        except EmbedderError as exc:
+            log.info("search by meaning: the search model that comes with Iron Jarvis did not load: %s", exc)
+            base.close()
+            raise ValueError(
+                "The search model that comes with Iron Jarvis could not be used here, so search by meaning "
+                "was not changed."
+            ) from None
+        return Prepared(clean, base)
     base = build_base(kind, model, where, headers=_headers_for(d, where))
     try:
         vec = base.embed(PROBE_TEXT)
@@ -1032,10 +1184,21 @@ def commit(d: Any, prepared: Prepared, *, actor: str = "") -> None:
     update(home, **fields)
     sw = switch_of(platform)
     if sw is not None:
-        sw.switch(prepared.base if value and prepared.base is not None else MockEmbedder())
+        old = sw.switch(prepared.base if value and prepared.base is not None else MockEmbedder())
+        _close_unused(old, prepared.base)
     if value:
         REREAD_WAKE.set()
     log.info("search by meaning: %s (%s)", state_of({"value": value}), actor or "a change")
+
+
+def _close_unused(old: Any, new: Any) -> None:
+    """16-b: the search model that comes with Iron Jarvis, switched away
+    from, is unloaded at once (never left holding memory)."""
+    if old is not None and old is not new and callable(getattr(old, "close", None)):
+        try:
+            old.close()
+        except Exception:  # noqa: BLE001
+            log.debug("search by meaning: the old model did not close", exc_info=True)
 
 
 def _deps_of(platform: Any) -> Any:
@@ -1151,7 +1314,9 @@ def status_words(platform: Any, data: "dict[str, Any] | None" = None) -> str:
     if not parsed:
         return OFF_WORDS
     sw = switch_of(platform)
-    model = parsed[1]
+    # 16-b: the search model that comes with Iron Jarvis is named, never by
+    # its file's name.
+    model = choice_words(value) if parsed[0] == KIND_BUILTIN else parsed[1]
     if sw is not None and str(getattr(sw, "held", "") or "") == value:
         why = held_why(sw)
         if why == HELD_WAITING:
@@ -1184,7 +1349,9 @@ def view(d: Any) -> dict[str, Any]:
         cost = costs.get(c.get("choice"))
         this_pc = bool(c.get("this_pc"))
         cands.append({
-            "choice": c.get("choice"), "model": c.get("model"), "server": c.get("server"),
+            # 16-b: its name on screen, never its file's name.
+            "choice": c.get("choice"), "model": _display_name(c), "server": c.get("server"),
+            "builtin": c.get("kind") == KIND_BUILTIN,
             "where_words": where_words(str(c.get("where") or ""), str(c.get("server") or "")),
             "this_pc": this_pc, "cost": cost, "cost_words": cost_words(cost, c, looking=looking),
             # D-16.1 is measured on THIS PC: another computer's memory figure
@@ -1213,6 +1380,16 @@ def view(d: Any) -> dict[str, Any]:
     }
 
 
+def _display_name(cand: dict[str, Any]) -> str:
+    """A candidate's name on screen: the model's own name, or (16-b) "The
+    search model that comes with Iron Jarvis"."""
+    if cand.get("kind") == KIND_BUILTIN:
+        from .builtin_embedder import WORDS
+
+        return WORDS[:1].upper() + WORDS[1:]
+    return str(cand.get("model") or "")
+
+
 #: Most search models chat's list and pick card name.
 CHAT_CHOICES_MAX = 12
 #: The pick card's way to turn it off (``_resolve`` reads "off").
@@ -1232,7 +1409,7 @@ def _chat_rows(platform: Any, *, kept: bool = False) -> "tuple[list[dict[str, An
         where = where_words(str(c.get("where") or ""), str(c.get("server") or ""))
         rows.append({
             "choice": str(c.get("choice") or ""),
-            "words": f"{c.get('model')} {where}: {cost_words(cost, c, looking=False)}",
+            "words": f"{_display_name(c)} {where}: {cost_words(cost, c, looking=False)}",
             "works": None if cost is None else bool(cost.get("works")),
         })
     return rows, data
@@ -1305,16 +1482,72 @@ def one_pass(d: Any) -> dict[str, Any]:
       try it again (:func:`reattach`);
     * on: read again at most :data:`REREAD_BATCH` rows the old model wrote;
     * never answered: look for search models (and measure the first) at most
-      once a day, so the offer can wait on Improvements with its cost."""
+      once a day, so the offer can wait on Improvements with its cost;
+    * 16-b: never answered, and the search model that comes with Iron Jarvis
+      costs a NEGLIGIBLE amount here (D-16.1, measured): turn it on with no
+      question (:func:`negligible_on`); ``noticed`` carries the bell's line,
+      which the loop publishes."""
     platform = d.platform
     out: dict[str, Any] = {"reattached": reattach(d)}
     st = state(platform)
     if st == ON:
         out.update(reread_pass(platform))
-    elif st in (OFF, OFFERED) and look_is_due(read(platform.config.home), FIND_DAILY_S):
-        look(d, pause=replying)
-        out["looked"] = True
+    elif st in (OFF, OFFERED):
+        if look_is_due(read(platform.config.home), FIND_DAILY_S):
+            look(d, pause=replying)
+            out["looked"] = True
+        notice = negligible_on(d)
+        if notice:
+            out["noticed"] = notice
     return out
+
+
+def negligible_on(d: Any, *, total_ram: "int | None" = None) -> "dict[str, Any] | None":
+    """16-b, D-16.1: turn search by meaning on with the search model that
+    comes with Iron Jarvis WITHOUT a question, only when ALL of these hold:
+
+    * the owner never answered (Not now, a choice, or Off are final), and it
+      was never turned on this way before (an Undo of it is an answer too:
+      it is never turned on again by itself);
+    * that model is in this copy, and its cost was MEASURED here by the
+      probe child for this model file and app version, and is negligible on
+      THIS PC (:func:`negligible`: at most 150 MB and 2% of its memory while
+      it works, at most 100 MB of disk, unloaded when idle). A cost that was
+      not measured is never negligible.
+
+    It goes through THE settings writer (one ledger row with Undo; the
+    writer loads the model once first). Returns the bell's one line
+    (``{title, body, href, memory_bytes}``), else None. BLOCKING; never
+    raises."""
+    try:
+        platform = d.platform
+        home = platform.config.home
+        data = read(home)
+        if answered(data) or data.get("negligible_at") or setting_value(platform) is not None:
+            return None
+        own = BUILTIN()
+        if own is None:
+            return None
+        cost = (data.get("costs") or {}).get(own["choice"])
+        if not cost or _needs_measure(cost):
+            return None
+        ram = total_ram if total_ram is not None else _total_ram()
+        if not negligible(cost, ram):
+            return None
+        writer = getattr(platform, "config_writer", None)
+        if writer is None:  # THE settings writer, made as the routes make it
+            from ..settings.writer import ConfigWriter
+
+            writer = platform.config_writer = ConfigWriter(d)
+        writer.apply({SETTING: own["choice"]}, actor=NEGLIGIBLE_ACTOR)
+        title = NEGLIGIBLE_TITLE.format(mb=_fmt(cost.get("memory_bytes")) or "a little memory")
+        update(home, negligible_at=_now_iso(), how="negligible", negligible_title=title)
+        log.info("search by meaning: on with the search model that comes with Iron Jarvis (negligible here)")
+        return {"title": title, "body": NEGLIGIBLE_OFF, "href": NEGLIGIBLE_HREF,
+                "memory_bytes": cost.get("memory_bytes")}
+    except Exception:  # noqa: BLE001 — never kills the pass; it asks instead
+        log.warning("search by meaning: the negligible rule could not turn it on", exc_info=True)
+        return None
 
 
 async def meaning_loop(
@@ -1361,6 +1594,8 @@ async def meaning_loop(
             else:
                 got = await asyncio.to_thread(one_pass, d)
                 tick(True, None)
+                if got.get("noticed"):
+                    await _publish_on(d, got["noticed"])
                 if got.get("more"):
                     wait_s = pace_s
         except asyncio.CancelledError:
@@ -1373,6 +1608,23 @@ async def meaning_loop(
             step = min(step_s, wait_s - waited)
             await nap(step)
             waited += step
+
+
+async def _publish_on(d: Any, notice: dict[str, Any]) -> None:
+    """16-b: the ONE line in the bell when the negligible rule turned search
+    by meaning on (``memory.meaning_on``: a quiet row, never the phone; once
+    ever, since the rule acts once). Never raises."""
+    try:
+        from ..core.events import EventType
+
+        bus = getattr(d.platform, "event_bus", None)
+        if bus is not None:
+            await bus.publish(EventType.MEMORY_MEANING_ON, {
+                "title": str(notice.get("title") or ""), "body": str(notice.get("body") or ""),
+                "href": str(notice.get("href") or NEGLIGIBLE_HREF),
+            })
+    except Exception:  # noqa: BLE001 — a notice never breaks the loop
+        log.warning("search by meaning: the notice could not be published", exc_info=True)
 
 
 # --------------------------------------------------------------------------- #

@@ -49,6 +49,7 @@
       { "from": "../packaging/dist/bridge", "to": "bridge" },
       { "from": "../dashboard/.next/standalone", "to": "dashboard" },
       { "from": "resources/vosk-model", "to": "vosk-model" },
+      { "from": "resources/meaning-model", "to": "meaning-model" },
       { "from": "vendor/iron-proxy", "to": "iron-proxy" },
       {
         "from": "../extensions/chrome",

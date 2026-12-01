@@ -36,3 +36,7 @@ ironjarvis-extension.pem
 
 # Isolated worktrees made by Claude Code agents (never committed)
 .claude/worktrees/
+
+# Next leaps 16-b: the search model that comes with Iron Jarvis, fetched at build
+# time by scripts/fetch_meaning_model.py (every file SHA-256 checked).
+desktop/resources/meaning-model/

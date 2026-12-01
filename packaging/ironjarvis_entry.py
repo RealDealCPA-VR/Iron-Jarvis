@@ -37,6 +37,10 @@ SEARCH_WORKER_SUBCOMMAND = "search-worker"
 #: 10-a: the phone voice-note child (iron_jarvis/audio_worker.py): PyAV and
 #: Vosk are native code, and a malformed file from a phone can only crash it.
 AUDIO_WORKER_SUBCOMMAND = "audio-worker"
+#: Next leaps 16-b: the probe of the search model that comes with Iron Jarvis
+#: (iron_jarvis/meaning_model.py): it loads the model, reads 16 fixed
+#: passages and says what memory that took, in its own short-lived process.
+MEANING_PROBE_SUBCOMMAND = "meaning-probe"
 
 #: v1.333.0: the two other self-re-exec children take the same door. Through
 #: the Typer app each one imported the whole daemon (platform, orchestrator,
@@ -94,6 +98,12 @@ def _fast_path(argv: list[str]) -> int | None:
         from iron_jarvis.harness.search import main as search_main
 
         return search_main()
+    if len(argv) == 2 and argv[0] == MEANING_PROBE_SUBCOMMAND and not argv[1].startswith("-"):
+        # 16-b: the search model's cost, measured in a child the daemon
+        # bounds (memory/builtin_embedder.run_probe).
+        from iron_jarvis.meaning_model import probe_main
+
+        return probe_main(argv)
     if argv == [REPL_WORKER_SUBCOMMAND]:
         from iron_jarvis.repl.worker import main as worker_main
 

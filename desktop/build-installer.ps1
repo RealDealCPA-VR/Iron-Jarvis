@@ -132,6 +132,19 @@ if (Test-Path (Join-Path $VoskDir "am")) {
     Write-Host "    voice model ready at $VoskDir" -ForegroundColor Green
 }
 
+# 3b2) Next leaps 16-b: the search model that comes with Iron Jarvis (~23 MB),
+# from its publisher's release at one pinned revision, every file's SHA-256
+# checked before it is kept (scripts/fetch_meaning_model.py; a folder that
+# already matches is checked and kept, nothing downloaded). Unconditional: a
+# build without it would ship an app with no offline search model.
+Write-Host "==> [3b2] The search model that comes with Iron Jarvis..." -ForegroundColor Cyan
+$MeaningPython = Join-Path $Root ".venv\Scripts\python.exe"
+if (-not (Test-Path $MeaningPython)) { $MeaningPython = "python" }
+$MeaningDir = Join-Path $Desktop "resources\meaning-model"
+$MeaningScript = Join-Path $Root "scripts\fetch_meaning_model.py"
+Invoke-Native "the search model's fetch" { & $MeaningPython $MeaningScript $MeaningDir }
+if (-not (Test-Path (Join-Path $MeaningDir "model.onnx"))) { throw "the search model is missing: $MeaningDir" }
+
 # 3c) Build the browser add-on --------------------------------------------
 # One entry point (scripts/build.mjs) verifies the pinned extension id,
 # typechecks, bundles, and then re-reads manifest.json to confirm every file it
