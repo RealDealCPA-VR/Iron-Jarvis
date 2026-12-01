@@ -143,23 +143,35 @@ NOT_WRITTEN = "{label}'s settings file could not be changed, so nothing was chan
 #: v1.639.1: Windows answers "Access is denied" (WinError 5) when Iron Jarvis
 #: swaps a new copy in over a file Claude desktop holds open. Closing its
 #: window is not enough: Claude desktop keeps running by the clock.
-CLAUDE_IN_USE_WHY = "Claude desktop is using it"
+CLAUDE_IN_USE_WHY = "Claude desktop is still running"
+#: v1.645.0: every Claude desktop failure ends with ONE plain step that fixes
+#: it. ``{press}`` is the button to press again (Connect or Remove).
+FIX_QUIT_CLAUDE = (
+    "To fix it: right-click the Claude icon by the clock (it may be under the ^ arrow) and choose Quit, "
+    "then press {press} again.")
+FIX_MAYBE_QUIT_CLAUDE = (
+    "To fix it: if there is a Claude icon by the clock (it may be under the ^ arrow), right-click it and "
+    "choose Quit, then press {press} again.")
+FIX_READ_ONLY = (
+    "To fix it: in File Explorer, right-click {path}, choose Properties, untick Read-only, press OK, "
+    "then press {{press}} again.")
+FIX_PERMISSION = (
+    "To fix it: in File Explorer, right-click {path}, choose Properties, then Security, and give your "
+    "Windows account Full control (or ask whoever looks after this PC), then press {{press}} again.")
 CLAUDE_IN_USE = (
-    "Claude desktop is using its settings file, so nothing was changed. Quit Claude desktop fully "
-    "(closing its window is not enough), press Connect again, then open Claude desktop.")
+    "Claude desktop is still running in the background (closing its window does not quit it), so nothing "
+    "was changed. " + FIX_QUIT_CLAUDE.format(press="Connect"))
 #: v1.643.0: the refusal is blamed on Claude desktop only when it is running.
 #: Seen on an office PC: Claude desktop quit, and the swap still refused.
-READ_ONLY_WHY = "the file is marked read-only"
-CLAUDE_READ_ONLY = (
-    "Claude desktop's settings file is marked read-only, so nothing was changed. Claude desktop is not "
-    "running. Untick Read-only in the file's Properties, then press Connect again. The file is {path}")
+READ_ONLY_WHY = "the file is set to read-only"
+CLAUDE_READ_ONLY = "Claude desktop's settings file is set to read-only, so nothing was changed. {fix}"
 CLAUDE_BLOCKED = (
-    "Claude desktop's settings file could not be changed, so nothing was changed: {why}. Claude desktop "
-    "is not running, so something else is stopping the change, such as security software or a file that "
-    "belongs to another Windows account. The file is {path}")
+    "Windows did not let Iron Jarvis change Claude desktop's settings file ({why}), so nothing was changed. "
+    "Claude desktop is not running, so it is not the cause: your Windows account may not be allowed to "
+    "change this file, or security software stopped it. {fix}")
 CLAUDE_MAYBE_IN_USE = (
-    "Claude desktop's settings file could not be changed, so nothing was changed: {why}. If Claude "
-    "desktop is running, quit it fully (closing its window is not enough), then press Connect again.")
+    "Claude desktop's settings file could not be changed ({why}), so nothing was changed. Claude desktop "
+    "may still be running in the background. {fix}")
 #: The write went through but the file read back different.
 NOT_KEPT_WHY = "the file did not keep the change"
 UNKNOWN_APP = "Iron Jarvis connects to Claude desktop, Claude Code or Codex."
@@ -171,10 +183,8 @@ NO_CLI_IN_TESTS = "A test never runs the real claude program."
 CUT_OFF_ENTRY_LEFT = (
     "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). "
     "Quit {label} fully, then press Remove.")
-#: v1.643.0: the same, when Claude desktop is known not to be running.
-CUT_OFF_ENTRY_BLOCKED = (
-    "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). {label} is not "
-    "running, so something else is stopping the change. Press Remove once that is fixed. The file is {path}")
+#: v1.645.0: the same for Claude desktop, ending with the step that fixes it.
+CUT_OFF_ENTRY_FIX = "{label} can no longer reach Iron Jarvis, but its settings still list it ({why}). {fix}"
 CUT_OFF_CLI_LEFT = (
     "Claude Code can no longer reach Iron Jarvis, but Claude Code did not take it off its list ({why}). "
     "Press Remove to try again.")
@@ -207,14 +217,15 @@ class AppConnectError(Exception):
     the plain reason it was raised with (OT4), so a caller can re-word it."""
 
     def __init__(self, message: str, *, why: str = "", whole: bool = False,
-                 not_running: bool = False) -> None:
+                 fix: str = "") -> None:
         super().__init__(message)
         self.why = why or message
         #: The sentence already says everything (OT6): never wrapped again.
         self.whole = whole
-        #: v1.643.0: the app was checked and is not running, so a re-worded
-        #: sentence must not tell the owner to quit it.
-        self.not_running = not_running
+        #: v1.645.0: the one plain step that fixes it ("To fix it: ...") with
+        #: ``{press}`` left for the button the owner presses again, so Remove
+        #: can re-word a failure and keep the step.
+        self.fix = fix
 
 
 def _os_why(exc: OSError) -> str:
@@ -272,6 +283,11 @@ def _read_only(path: Path) -> bool:
         return False
 
 
+def _press(fix: str, press: str) -> str:
+    """The fix step with the button's name in (no ``format``: a path may hold braces)."""
+    return fix.replace("{press}", press)
+
+
 def _claude_write_failed(label: str, exc: OSError, *, connecting: bool,
                          running: "bool | None") -> AppConnectError:
     """Claude desktop's settings file could not be changed, in plain words.
@@ -279,20 +295,25 @@ def _claude_write_failed(label: str, exc: OSError, *, connecting: bool,
     path = claude_config_path()
     logger.info("Claude desktop's settings file was not changed (winerror %s, running %s)",
                 getattr(exc, "winerror", None), running)
+    def failed(message: str, why: str, fix: str) -> AppConnectError:
+        if not connecting:  # Remove re-words it and keeps the step (``fix``)
+            message = NOT_WRITTEN.format(label=label, why=why) + (" " + _press(fix, "Remove") if fix else "")
+        return AppConnectError(message, why=why, fix=fix)
+
     if running is True and _in_use(exc):
-        message = CLAUDE_IN_USE if connecting else NOT_WRITTEN.format(label=label, why=CLAUDE_IN_USE_WHY)
-        return AppConnectError(message, why=CLAUDE_IN_USE_WHY)
+        return failed(CLAUDE_IN_USE, CLAUDE_IN_USE_WHY, FIX_QUIT_CLAUDE)
     if running is False:
-        why = READ_ONLY_WHY if _read_only(path) else _os_why(exc)
-        if not connecting:
-            return AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why, not_running=True)
-        if why == READ_ONLY_WHY:
-            return AppConnectError(CLAUDE_READ_ONLY.format(path=path), why=why, not_running=True)
-        return AppConnectError(CLAUDE_BLOCKED.format(why=why, path=path), why=why, not_running=True)
+        if _read_only(path):
+            fix = FIX_READ_ONLY.format(path=path)
+            return failed(CLAUDE_READ_ONLY.format(fix=_press(fix, "Connect")), READ_ONLY_WHY, fix)
+        why = _os_why(exc)
+        fix = FIX_PERMISSION.format(path=path)
+        return failed(CLAUDE_BLOCKED.format(why=why, fix=_press(fix, "Connect")), why, fix)
     why = _os_why(exc)
-    if connecting and _in_use(exc):
-        return AppConnectError(CLAUDE_MAYBE_IN_USE.format(why=why), why=why)
-    return AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why)
+    if _in_use(exc) or why == NOT_KEPT_WHY:
+        fix = FIX_MAYBE_QUIT_CLAUDE
+        return failed(CLAUDE_MAYBE_IN_USE.format(why=why, fix=_press(fix, "Connect")), why, fix)
+    return failed(NOT_WRITTEN.format(label=label, why=why), why, "")
 
 
 def _now() -> str:
@@ -781,10 +802,11 @@ class AppConnections:
                         raise AppConnectError(CUT_OFF_CODEX_CANNOT_UNDO, why=exc.why) from exc
                     if app == APP_CLAUDE_CODE:
                         raise AppConnectError(CUT_OFF_CLI_LEFT.format(why=exc.why), why=exc.why) from exc
-                    if exc.not_running:
+                    if exc.fix:
                         raise AppConnectError(
-                            CUT_OFF_ENTRY_BLOCKED.format(label=LABELS[app], why=exc.why, path=config_path(app)),
-                            why=exc.why, not_running=True) from exc
+                            CUT_OFF_ENTRY_FIX.format(label=LABELS[app], why=exc.why,
+                                                     fix=_press(exc.fix, "Remove")),
+                            why=exc.why, fix=exc.fix) from exc
                     raise AppConnectError(
                         CUT_OFF_ENTRY_LEFT.format(label=LABELS[app], why=exc.why), why=exc.why) from exc
         logger.info("disconnected %s from Iron Jarvis", LABELS[app])

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.644.0 (2026-11-19).*
+holds itself to. Current as of v1.645.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,24 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Connect Claude desktop says how to fix it (v1.645.0)
+
+When **Connect Claude desktop** or **Remove** cannot change Claude desktop's
+settings, the message now ends with one plain step that fixes it:
+
+- **Claude desktop is still running in the background** (closing its window
+  does not quit it): right-click the Claude icon by the clock (it may be under
+  the ^ arrow), choose **Quit**, then press **Connect** again.
+- **The file is set to read-only:** right-click the file in File Explorer,
+  choose **Properties**, untick **Read-only**, press **OK**, then press
+  **Connect** again. The message names the file.
+- **Windows or security software refused it** (Claude desktop is not
+  running): give your Windows account **Full control** of the file under
+  **Properties** › **Security**, or ask whoever looks after the PC, then press
+  **Connect** again.
 
 ---
 

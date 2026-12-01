@@ -221,8 +221,9 @@ def test_a_connect_while_claude_desktop_holds_its_file_says_to_quit_it(scene, mo
     r = _connect(scene, "claude-desktop")
     assert r.status_code == 409
     assert r.json()["detail"] == (
-        "Claude desktop is using its settings file, so nothing was changed. Quit Claude desktop fully "
-        "(closing its window is not enough), press Connect again, then open Claude desktop.")
+        "Claude desktop is still running in the background (closing its window does not quit it), so "
+        "nothing was changed. To fix it: right-click the Claude icon by the clock (it may be under the ^ "
+        "arrow) and choose Quit, then press Connect again.")
     assert "Access is denied" not in r.json()["detail"]
     assert json.loads(path.read_text(encoding="utf-8")) == before
     assert not scene.platform.app_connections.key_path("claude-desktop").exists()  # no key left behind
@@ -238,7 +239,8 @@ def test_a_disconnect_while_claude_desktop_holds_its_file_says_to_quit_it(scene,
     assert r.status_code == 409
     assert r.json()["detail"] == (
         "Claude desktop can no longer reach Iron Jarvis, but its settings still list it "
-        "(Claude desktop is using it). Quit Claude desktop fully, then press Remove.")
+        "(Claude desktop is still running). To fix it: right-click the Claude icon by the clock (it may "
+        "be under the ^ arrow) and choose Quit, then press Remove again.")
 
 
 def test_a_codex_disconnect_keeps_the_reason_it_was_given(scene, monkeypatch):

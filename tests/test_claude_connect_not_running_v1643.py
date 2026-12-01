@@ -10,6 +10,8 @@ desktop is using its settings file". v1.639.1 read every "Access is denied"
   running, quit it".
 * A read-only file says so; anything else names the real reason and where
   the file is, never "quit Claude desktop".
+* v1.645.0: every one of these ends with ONE plain step ("To fix it: ..."),
+  naming the button to press again (Connect, or Remove for Remove).
 * Every write is read back before the press says it worked.
 """
 
@@ -96,9 +98,13 @@ def test_a_refused_change_with_claude_desktop_quit_never_says_to_quit_it(scene, 
     r = _connect(scene, "claude-desktop")
     assert r.status_code == 409
     detail = r.json()["detail"]
-    assert detail == apps.CLAUDE_BLOCKED.format(why="Access is denied", path=path)
-    assert "Quit" not in detail and "is using" not in detail
-    assert "Claude desktop is not running" in detail and str(path) in detail
+    assert detail == (
+        "Windows did not let Iron Jarvis change Claude desktop's settings file (Access is denied), so nothing "
+        "was changed. Claude desktop is not running, so it is not the cause: your Windows account may not be "
+        "allowed to change this file, or security software stopped it. To fix it: in File Explorer, "
+        f"right-click {path}, choose Properties, then Security, and give your Windows account Full control "
+        "(or ask whoever looks after this PC), then press Connect again.")
+    assert "Quit" not in detail and "still running" not in detail
     assert _claude(path) == BEFORE
     assert not scene.platform.app_connections.key_path("claude-desktop").exists()
 
@@ -116,7 +122,9 @@ def test_a_read_only_file_says_so(scene, monkeypatch):
     finally:
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
     assert r.status_code == 409
-    assert r.json()["detail"] == apps.CLAUDE_READ_ONLY.format(path=path)
+    assert r.json()["detail"] == (
+        "Claude desktop's settings file is set to read-only, so nothing was changed. To fix it: in File "
+        f"Explorer, right-click {path}, choose Properties, untick Read-only, press OK, then press Connect again.")
     assert _claude(path) == BEFORE
 
 
@@ -131,8 +139,11 @@ def test_a_remove_with_claude_desktop_quit_never_says_to_quit_it(scene, monkeypa
     r = _disconnect(scene, "claude-desktop")
     assert r.status_code == 409
     detail = r.json()["detail"]
-    assert detail == apps.CUT_OFF_ENTRY_BLOCKED.format(label="Claude desktop", why="Access is denied", path=path)
-    assert "Quit" not in detail
+    assert detail.startswith(
+        "Claude desktop can no longer reach Iron Jarvis, but its settings still list it (Access is denied). "
+        f"To fix it: in File Explorer, right-click {path}, choose Properties, then Security,")
+    assert detail.endswith("then press Remove again.")
+    assert "Quit" not in detail and "Connect" not in detail
     assert _initialize(scene, token).status_code == 401  # the key still ended
     assert _status(scene, "claude-desktop")["entry_left"] is True
 
@@ -149,7 +160,10 @@ def test_when_it_cannot_tell_it_gives_the_real_reason_and_says_if(scene, monkeyp
     monkeypatch.setattr(apps, "_write_in_place", lambda p, t: wrote_in_place.append(p))
     r = _connect(scene, "claude-desktop")
     assert r.status_code == 409
-    assert r.json()["detail"] == apps.CLAUDE_MAYBE_IN_USE.format(why="Access is denied")
+    assert r.json()["detail"] == (
+        "Claude desktop's settings file could not be changed (Access is denied), so nothing was changed. "
+        "Claude desktop may still be running in the background. To fix it: if there is a Claude icon by the "
+        "clock (it may be under the ^ arrow), right-click it and choose Quit, then press Connect again.")
     assert wrote_in_place == []  # never in place unless it is known not to run
     assert _claude(path) == BEFORE
 
@@ -171,6 +185,7 @@ def test_a_write_the_file_did_not_keep_is_not_called_connected(scene, monkeypatc
     r = _connect(scene, "claude-desktop")
     assert r.status_code == 409
     assert apps.NOT_KEPT_WHY in r.json()["detail"]
+    assert "To fix it:" in r.json()["detail"]
     assert not scene.platform.app_connections.key_path("claude-desktop").exists()
 
 
@@ -198,3 +213,18 @@ def _fake_processes(monkeypatch, exes: list[str]) -> None:
 def test_claude_desktop_is_told_apart_from_claude_code(monkeypatch, exes, running):
     _fake_processes(monkeypatch, exes)
     assert apps._claude_running() is running
+
+
+def test_a_path_with_braces_never_breaks_the_fix_step(scene, monkeypatch):
+    monkeypatch.setattr(apps, "_claude_running", lambda: False)
+    monkeypatch.setattr(apps, "claude_config_path", lambda: scene.tmp / "odd {name}" / "claude_desktop_config.json")
+    path = apps.claude_config_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(BEFORE), encoding="utf-8")
+    monkeypatch.setattr(apps, "config_path", lambda app: path)
+    monkeypatch.setattr(apps, "installed", lambda app: True)
+    _swap_refused(monkeypatch, path)
+    _in_place_refused(monkeypatch, path)
+    r = _connect(scene, "claude-desktop")
+    assert r.status_code == 409
+    assert str(path) in r.json()["detail"] and r.json()["detail"].endswith("then press Connect again.")

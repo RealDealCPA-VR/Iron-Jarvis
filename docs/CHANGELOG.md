@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.645.0
+
+**Connect Claude desktop says how to fix it.** When **Connect Claude desktop** or **Remove** cannot change Claude desktop's settings, the message now ends with one plain step that fixes it:
+
 ## v1.644.0
 
 **Search by meaning works from day one, with the search model that comes with Iron Jarvis.** Iron Jarvis now comes with its own small **search model**, so **search by meaning** works offline on a fresh install, with nothing else set up: no Ollama, no model server, nothing to download.
@@ -77,7 +81,3 @@
 ## v1.627.0
 
 **Change what you selected in Word, in place.** Select a paragraph in a document that is open in Word, say "half as long and friendlier" in Chat, and Jarvis changes it right there in Word.
-
-## v1.626.0
-
-**Chat beside any page.** A small chat can now sit on the right of any page, and it knows the page you are on.
