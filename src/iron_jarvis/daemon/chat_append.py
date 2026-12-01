@@ -153,6 +153,10 @@ LINE_KEYS: tuple[str, ...] = (
     # (``daemon/start_here.card_line``: {kind, id, turn?, fromTurn?}). Kept
     # only in that shape (:func:`_clean_line`); a repeat by ``live:<kind>:<id>``.
     "liveRun",
+    # 17-b: the morning line under a reply ("3 suggestions from last night"),
+    # claimed once for that reply. Kept only in its own shape
+    # (``improve/morning_line.clean_line``, :func:`_clean_line`).
+    "reviewLine",
 )
 
 #: Idea 39 (39-a): how many replaced report keys a folded line keeps.
@@ -482,6 +486,13 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         line.pop("liveRun")
         if live is not None:
             line["liveRun"] = live
+    if "reviewLine" in line:
+        # 17-b: only the morning line's own shape, never as it comes.
+        from ..improve.morning_line import clean_line as _clean_review_line
+
+        review_line = _clean_review_line(line.pop("reviewLine"))
+        if review_line is not None:
+            line["reviewLine"] = review_line
     line["role"] = role
     line["content"] = str(line.get("content") or "")
     # The server is the writer here: no client time to defer to (the v1.142.0

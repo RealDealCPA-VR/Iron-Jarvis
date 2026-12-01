@@ -64,6 +64,7 @@ import { decodeFolderRules, decodeThreadRefs, type ThreadRefReceipt } from "./tu
 import { decodeApproved, decodeRefit, type ApprovedCall, type TurnRefit } from "./turnRecovery";
 import { decodeBrainReceipt, type BrainReceipt } from "./brainProfiles";
 import { decodeClientQuestion, type ChatClientQuestion } from "./clients";
+import { decodeReviewLine, type ReviewLine } from "./reviewLine";
 import { decodeMemoryUsed, decodeUsedMore, type MemoryUsedItem } from "./memoryUsed";
 import { decodeChecked, type CheckedMark } from "./checked";
 import { decodeDoubleCheck, type DoubleCheckMark } from "./doubleCheck";
@@ -220,6 +221,10 @@ export type SSEEvent =
        *  the key on every turn (null when it asks nothing); the decode keeps
        *  only a valid shape with a client id. */
       client_question?: ChatClientQuestion;
+      /** 17-b: "3 suggestions from last night" under the reply. The daemon
+       *  sends the key on every turn (null when there is nothing to say);
+       *  the decode keeps only the line's own shape (lib/reviewLine). */
+      review_line?: ReviewLine;
       /** Next leaps 15-a: what the reply was given from memory. The daemon
        *  sends the key on every turn ([] when nothing); the decode keeps only
        *  valid items (lib/memoryUsed). */
@@ -485,6 +490,8 @@ export interface ChatStreamResult {
   suggestion?: ChatSuggestion;
   /** v1.499.0: the one client question this turn carries (absent when none). */
   clientQuestion?: ChatClientQuestion;
+  /** 17-b: the morning line this turn carries (absent when none). */
+  reviewLine?: ReviewLine;
   /** Next leaps 15-a: what the reply was given from memory (absent when none). */
   used?: MemoryUsedItem[];
   /** ... and how many more than `used` names (absent when none). */
@@ -870,6 +877,11 @@ export function sseEventFrom(
       {
         const cq = decodeClientQuestion(data.client_question);
         if (cq) ev.client_question = cq;
+      }
+      // The morning line (17-b): whitelisted the same way.
+      {
+        const rl = decodeReviewLine(data.review_line);
+        if (rl) ev.review_line = rl;
       }
       // From memory (next leaps 15-a): whitelisted — only valid items survive.
       {
@@ -2285,6 +2297,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 remembered: ev.remembered,
                 ...(ev.suggestion ? { suggestion: ev.suggestion } : {}),
                 ...(ev.client_question ? { clientQuestion: ev.client_question } : {}),
+                ...(ev.review_line ? { reviewLine: ev.review_line } : {}),
                 ...(ev.used?.length ? { used: ev.used } : {}),
                 ...(ev.used?.length && ev.used_more ? { usedMore: ev.used_more } : {}),
                 ...(ev.checked ? { checked: ev.checked } : {}),

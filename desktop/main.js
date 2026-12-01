@@ -5113,6 +5113,7 @@ const TOOL_WORDS_BUILTIN = {
   model_server_remove: "remove a model server",
   multi_edit: "change a file",
   night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+  night_review_run: "run the night review now",
   night_room_set: "answer whether a folder's night tasks use the sealed room",
   night_task_add: "queue a coding task for tonight",
   night_task_cancel: "cancel a task queued for tonight",

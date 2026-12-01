@@ -62,6 +62,8 @@ import {
 } from "@/lib/chatBeside";
 import { Markdown } from "@/components/Markdown";
 import { ConfigCards } from "@/components/chat/ConfigCards";
+import { ReviewLine } from "@/components/chat/ReviewLine";
+import { decodeReviewLine } from "@/lib/reviewLine";
 import { PaneAsk } from "@/components/terminal/PaneAsk";
 import { PaneEdge, usePaneWidth } from "@/components/PaneEdge";
 import {
@@ -236,6 +238,8 @@ export function ChatBesidePanel() {
         content: res.reply,
         turnId,
         ...(res.configCards?.length ? { configCards: res.configCards } : {}),
+        // 17-b: the morning line, claimed for this reply (saved with it).
+        ...(res.reviewLine ? { reviewLine: res.reviewLine } : {}),
         ...(res.route ? { route: res.route } : {}),
       };
       const full = [...history, reply];
@@ -374,6 +378,8 @@ export function ChatBesidePanel() {
               {m.configCards?.length ? (
                 <ConfigCards cards={m.configCards} onSettle={(k, next) => settleCard(i, k, next)} />
               ) : null}
+              {/* 17-b: "3 suggestions from last night. Open Improvements". */}
+              <ReviewLine line={decodeReviewLine(m.reviewLine)} />
             </div>
           ),
         )}

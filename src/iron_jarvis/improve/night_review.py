@@ -82,14 +82,32 @@ THE NOTICE: ``improvement.night_review`` with ``{night, made, by_kind,
 title, body}`` and never a suggestion's words, published ONCE per night when
 the pass ends having made something (claim first, given back when the
 publish fails, the ``routes/night._announce_once`` pattern). The bell and the
-desktop app's tray say it; it is not a default alert, so no phone gets it
-(D-17.3: the phone line is 17-b, and only once the owner turns it on).
+desktop app's tray say it; it is not a default alert, and the notifier's
+event path never sends it anywhere (``Notifier.on_event``).
 ``config.night_review_notice`` off: the night is marked told and nothing
 rings. It is the night's ONLY notice: the suggestion makers it runs publish
 none of their own (``coach.propose(announce=False)``, whose
 ``coach.proposal`` is a bell row that pings, and ``distill_candidates(
 announce=False)``, whose ``skill.proposal_created`` is a default phone
 alert).
+
+17-b, THE MORNING LINE (``improve/morning_line``):
+
+* the bell row that really rang stamps ``rang_at``. The next chat reply on
+  the dashboard carries "3 suggestions from last night" (:func:`claim_line`:
+  last night's row only, it rang, its suggestions still wait, the bell switch
+  is on, claimed first, once). Reading the bell row (:func:`mark_line_seen`,
+  ``POST /improvements/night/seen``) uses it up too: the line shows only
+  while the bell row is unread.
+* the phone (D-17.3): with ``config.night_review_phone`` on, the night's ONE
+  message goes to every destination but "This PC" when the night is told
+  (:func:`announce_once`, right after the bell row rang, or after the claim
+  when the bell switch is off): the count only, never a suggestion's words.
+* asked for in chat (``improve/tools.NightReviewRunTool``, a card every
+  time): :func:`review_pass` with ``asked`` runs the night now, outside the
+  window and whatever the setting, under the same budget; the asking reply
+  or run is not "other work". A night it finishes is marked told (the answer
+  is in the chat): no bell row, no chat line, no phone.
 
 Every database read here is BLOCKING (SQLite): the async functions hop with
 ``asyncio.to_thread``. Nothing here raises into the daemon's loop.
@@ -98,9 +116,12 @@ Every database read here is BLOCKING (SQLite): the async functions hop with
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from pathlib import Path
 import logging
+import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
@@ -109,6 +130,7 @@ from sqlmodel import select
 from ..core.db import session_scope
 from ..core.ids import utcnow
 from . import budget as B
+from . import morning_line as ML
 from .models import DONE, RUNNING, SKIPPED, WAITING, NightReviewRecord
 
 log = logging.getLogger(__name__)
@@ -199,6 +221,18 @@ _CATEGORY_WORDS: dict[str, Callable[[int], str]] = {
     "human-correction": lambda n: f"had to be picked up again by you {_times(n)}",
     "verifier-miss": lambda n: f"said it was done when it was not, {_in_runs(n)}",
 }
+
+@dataclass(frozen=True)
+class Asked:
+    """17-b: the owner asked for the night's review NOW, in chat or a run
+    (``night_review_run``, a card every time). The run or reply that asks is
+    not "other work" holding it: ``session_id`` is the asking run's own
+    session ("" or ``chat`` for a chat reply), ``reply`` says a chat reply
+    asked (one reply being written is the asker's)."""
+
+    session_id: str = ""
+    reply: bool = True
+
 
 #: ``True`` while this process runs a pass (one at a time).
 _IN_PASS = False
@@ -291,9 +325,13 @@ def _stopped(config: Any) -> bool:
 # --------------------------------------------------------------------------- #
 # is Iron Jarvis idle?
 # --------------------------------------------------------------------------- #
-def busy_reason(d: Any, at: datetime) -> str:
+def busy_reason(d: Any, at: datetime, *, asked: "Asked | None" = None) -> str:
     """"" when nothing is running and nobody used a chat lately; else why the
-    pass waits. BLOCKING; never raises (a reading that fails waits)."""
+    pass waits. BLOCKING; never raises (a reading that fails waits).
+
+    17-b, ``asked``: the owner asked for it now, so the asking reply or run
+    is not counted as work, and "a chat was used in the last 30 minutes" does
+    not hold it (the owner is in that chat); any OTHER work still does."""
     try:
         from sqlalchemy import func, or_
 
@@ -307,9 +345,17 @@ def busy_reason(d: Any, at: datetime) -> str:
         # server left running), so one card open overnight held every pass
         # and nothing said why. ``working`` is the part that runs by itself
         # (``routes/system._working``, the sleep blocker's own reading).
-        if activity_snapshot(d).get("working"):
+        snap = (activity_snapshot(d) if asked is None
+                else activity_snapshot(d, own_session=asked.session_id, own_reply=asked.reply))
+        if snap.get("working"):
             return SKIP_BUSY
         engine = d.platform.engine
+        if asked is not None:
+            with session_scope(engine) as db:
+                night_task = db.exec(
+                    select(NightTaskRecord.id).where(NightTaskRecord.state == NIGHT_RUNNING)
+                ).first()
+            return SKIP_NIGHT_TASK if night_task is not None else ""
         with session_scope(engine) as db:
             # A thread from before owners were kept has NULL there and reads
             # as the user's (core/models.ChatThreadRecord.owner): in SQL
@@ -608,7 +654,7 @@ def _save(engine: Any, night: str, *, state: str, ran: list[dict[str, Any]], mad
         db.commit()
 
 
-def _close_cut_off(engine: Any, config: Any, at: datetime) -> list[str]:
+def _close_cut_off(engine: Any, config: Any, at: datetime, *, keep: str = "") -> list[str]:
     """End every night whose window has closed at ``at`` while its review was
     still ``waiting`` (cut off: the PC stayed busy, the window closed, the
     setting went off) or ``running`` (a restart: the caller runs no pass).
@@ -616,7 +662,8 @@ def _close_cut_off(engine: Any, config: Any, at: datetime) -> list[str]:
     last stopped, and ends ``done``: never ``skipped``, since a night cut off
     before its last job cannot say that EVERY request it would have sent was
     refused (a refusal it met stays in ``ran_json``). The rest of its work is
-    not run. Returns the nights ended. BLOCKING; RAISES when the record
+    not run. Returns the nights ended. ``keep`` (17-b): the night an ASKED
+    pass is about to carry on is left alone. BLOCKING; RAISES when the record
     cannot be read."""
     from ..harness import night as N
 
@@ -625,6 +672,8 @@ def _close_cut_off(engine: Any, config: Any, at: datetime) -> list[str]:
         stmt = select(NightReviewRecord).where(
             NightReviewRecord.state.in_([WAITING, RUNNING])  # type: ignore[attr-defined]
         )
+        if keep:
+            stmt = stmt.where(NightReviewRecord.night != keep)
         # While the window is open, tonight is still tonight's to finish.
         if N.window_open(config, at):
             stmt = stmt.where(NightReviewRecord.night < current)
@@ -1857,11 +1906,46 @@ def _release(engine: Any, night: str) -> None:
         log.warning("night review %s: its notice could not be given back", night, exc_info=True)
 
 
+def _stamp(engine: Any, night: str, **values: Any) -> int:
+    """Set ``values`` on night ``night``'s row where each is still unset (a
+    compare-and-set per column); how many rows changed. BLOCKING."""
+    from sqlalchemy import update
+
+    stmt = update(NightReviewRecord).where(NightReviewRecord.night == night)  # type: ignore[call-overload]
+    for column in values:
+        stmt = stmt.where(getattr(NightReviewRecord, column).is_(None))
+    with session_scope(engine) as db:
+        res = db.exec(stmt.values(**values))
+        db.commit()
+        return int(getattr(res, "rowcount", 0) or 0)
+
+
+async def _phone(platform: Any, night: str, made: int) -> None:
+    """17-b (D-17.3): the night's ONE phone message, the count only, to every
+    destination but "This PC" (the bell and the tray say it there), only
+    when the owner turned ``night_review_phone`` on. Called once per night,
+    right after the night was told (:func:`announce_once`). Never raises."""
+    if getattr(platform.config, "night_review_phone", False) is not True or made <= 0:
+        return
+    notifier = getattr(platform, "notifier", None)
+    if notifier is None:
+        return
+    try:
+        targets = notifier.without_desktop(notifier.channels())
+        if targets:
+            await asyncio.to_thread(notifier.notify, ML.phone_words(made), targets)
+    except Exception:  # noqa: BLE001 — a destination never breaks the night
+        log.warning("night review %s: the phone message could not be sent", night, exc_info=True)
+
+
 async def announce_once(platform: Any, night: str) -> bool:
     """Ring night ``night``'s ONE bell row, if it made something and was not
     told yet: the claim is written FIRST, and given back when the publish
     fails (the next pass tries again). With ``night_review_notice`` off the
-    night is marked told and nothing rings. Never raises."""
+    night is marked told and nothing rings. 17-b: a row that rang stamps
+    ``rang_at`` (the chat line shows only for it), and the phone's one
+    message goes once the night is told (:func:`_phone`, its own switch).
+    Never raises."""
     from ..core.events import EventType
 
     engine = platform.engine
@@ -1871,41 +1955,107 @@ async def announce_once(platform: Any, night: str) -> bool:
             return False
         if not await asyncio.to_thread(_claim, engine, night):
             return False
-        if getattr(platform.config, "night_review_notice", True) is False:
-            return False
-        bus = getattr(platform, "event_bus", None)
-        if bus is None:
-            await asyncio.to_thread(_release, engine, night)
-            return False
-        try:
-            await bus.publish(EventType.IMPROVEMENT_NIGHT_REVIEW, notice_payload(night, made), session_id=None)
-            return True
-        except Exception:  # noqa: BLE001 — the night's record stands; the next pass rings
-            log.warning("night review %s: the notice could not be sent yet", night, exc_info=True)
-            await asyncio.to_thread(_release, engine, night)
-            return False
+        rang = False
+        if getattr(platform.config, "night_review_notice", True) is not False:
+            bus = getattr(platform, "event_bus", None)
+            if bus is None:
+                await asyncio.to_thread(_release, engine, night)
+                return False
+            try:
+                await bus.publish(EventType.IMPROVEMENT_NIGHT_REVIEW, notice_payload(night, made), session_id=None)
+            except Exception:  # noqa: BLE001 — the night's record stands; the next pass rings
+                log.warning("night review %s: the notice could not be sent yet", night, exc_info=True)
+                await asyncio.to_thread(_release, engine, night)
+                return False
+            rang = True
+            try:
+                await asyncio.to_thread(_stamp, engine, night, rang_at=utcnow())
+            except Exception:  # noqa: BLE001 — the bell rang; only the chat line is lost
+                log.warning("night review %s: the ring could not be recorded", night, exc_info=True)
+        await _phone(platform, night, len(made))
+        return rang
     except Exception:  # noqa: BLE001
         log.warning("night review %s: the notice failed", night, exc_info=True)
         return False
 
 
 # --------------------------------------------------------------------------- #
+# 17-b: the morning line under the next chat reply (BLOCKING)
+# --------------------------------------------------------------------------- #
+def claim_line(engine: Any, config: Any, *, at: "datetime | None" = None,
+               deadline: "float | None" = None) -> "dict[str, Any] | None":
+    """The reply's ``review_line`` ``{night, made, href}`` for LAST night
+    (:func:`last_night`), claimed for this one reply, or None. Only when:
+    the bell switch (``night_review_notice``, this kind's stop answer) is on,
+    the night's bell row RANG, the line was not told yet (not shown, the bell
+    row not read), and some of its suggestions still wait (``made`` is how
+    many). Claim first (a compare-and-set on ``line_shown_at``): two lanes,
+    two windows or two processes never show it twice. Past ``deadline``
+    (``time.monotonic``) it claims nothing: the reply went out without it.
+    BLOCKING; raises when the record cannot be read (the caller says
+    nothing)."""
+    if getattr(config, "night_review_notice", True) is False:
+        return None
+    row = last_night(engine, config, at or now_local())
+    if row is None or row.rang_at is None or row.line_shown_at is not None or row.state not in (DONE, SKIPPED):
+        return None
+    made = _loads(row.made_json)
+    waiting = _still_waiting(engine, made) if made else 0
+    if waiting <= 0:
+        return None
+    if deadline is not None and time.monotonic() > deadline:
+        return None
+    from sqlalchemy import update
+
+    with session_scope(engine) as db:
+        res = db.exec(
+            update(NightReviewRecord)  # type: ignore[call-overload]
+            .where(NightReviewRecord.night == row.night,
+                   NightReviewRecord.line_shown_at.is_(None))  # type: ignore[union-attr]
+            .values(line_shown_at=utcnow())
+        )
+        db.commit()
+        if not getattr(res, "rowcount", 0):
+            return None
+    return ML.line_of(row.night, waiting)
+
+
+def mark_line_seen(engine: Any, night: str) -> bool:
+    """The bell row of night ``night`` was read on the dashboard: its chat
+    line is used up too ("reading either clears both"). True when this read
+    changed it. BLOCKING."""
+    return _stamp(engine, str(night), line_shown_at=utcnow()) > 0
+
+
+def _mark_told(engine: Any, night: str) -> None:
+    """An ASKED pass ended the night and the owner read the answer where they
+    asked: nothing more is owed (no bell row, no chat line, no phone).
+    BLOCKING; never raises."""
+    try:
+        _stamp(engine, night, notified_at=utcnow())
+        _stamp(engine, night, line_shown_at=utcnow())
+    except Exception:  # noqa: BLE001
+        log.warning("night review %s: could not be marked told", night, exc_info=True)
+
+
+# --------------------------------------------------------------------------- #
 # the pass and the loop
 # --------------------------------------------------------------------------- #
-async def _stop_reason(d: Any, at: datetime) -> str:
+async def _stop_reason(d: Any, at: datetime, asked: "Asked | None" = None) -> str:
     """Why the pass must stop before its next suggestion maker, read at
     ``at`` (the clock read again, never the pass's start): the setting,
-    Emergency stop, the night window, idle. "" = carry on."""
+    Emergency stop, the night window, idle. "" = carry on. An ASKED pass
+    (17-b) reads Emergency stop and other work only."""
     from ..harness import night as N
 
     config = d.platform.config
-    if not enabled(config):
+    if asked is None and not enabled(config):
         return STOP_OFF
     if _stopped(config):
         return SKIP_STOPPED
-    if not N.window_open(config, at):
+    if asked is None and not N.window_open(config, at):
         return SKIP_WINDOW
-    return await asyncio.to_thread(busy_reason, d, at)
+    return await asyncio.to_thread(functools.partial(busy_reason, d, at, asked=asked))
 
 
 #: The suggestion makers that send a model request, and the answers of
@@ -1965,17 +2115,24 @@ async def _refresh_results(engine: Any, at: datetime) -> None:
         log.warning("night review: the results of accepted changes were not measured", exc_info=True)
 
 
-async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, Any] | None":
+async def review_pass(d: Any, *, now: "datetime | None" = None,
+                      asked: "Asked | None" = None) -> "dict[str, Any] | None":
     """ONE look. None = the review is off or not answered yet (the loop then
     clears its health row). Otherwise what happened:
     ``{"skipped": why}`` (nothing ran), ``{"stopped": why, ...}`` (it began
     and stopped before it finished: the next pass carries on), or ``{"state",
     "night", "made", "requests"}``. A suggestion maker's own failure never
-    raises; a record that cannot be READ does (the loop's health row)."""
+    raises; a record that cannot be READ does (the loop's health row).
+
+    17-b, ``asked`` (:class:`Asked`): the owner asked for it now. It runs
+    the night that last opened (:func:`night_of`) outside the window and
+    whatever the setting says, through the same jobs and the same budget,
+    and Emergency stop and OTHER work still hold it. A night it ends is
+    marked told (:func:`_mark_told`) instead of rung."""
     global _IN_PASS, _PASS_CLOCK
     platform = d.platform
     config = platform.config
-    if not enabled(config):
+    if asked is None and not enabled(config):
         return None
     if _stopped(config):
         return {"skipped": SKIP_STOPPED}
@@ -1990,9 +2147,11 @@ async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, An
     night = night_of(config, at)
     if not _IN_PASS:
         # A night whose window closed before its review finished ends here,
-        # with what it ran (the next lines ring what it made).
-        await asyncio.to_thread(_close_cut_off, engine, config, at)
-    if not N.window_open(config, at):
+        # with what it ran (the next lines ring what it made). An asked pass
+        # carries its own night on instead.
+        await asyncio.to_thread(functools.partial(_close_cut_off, engine, config, at,
+                                                  keep=night if asked is not None else ""))
+    if asked is None and not N.window_open(config, at):
         # A notice still owed (the publish failed, or Iron Jarvis stopped
         # between the night's end and its notice) is rung the next morning:
         # one row read.
@@ -2006,9 +2165,10 @@ async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, An
     try:
         state = await asyncio.to_thread(_state_of, engine, night)
         if state in (DONE, SKIPPED):
-            await announce_once(platform, night)
+            if asked is None:
+                await announce_once(platform, night)
             return {"skipped": SKIP_DONE, "night": night}
-        busy = await asyncio.to_thread(busy_reason, d, at)
+        busy = await asyncio.to_thread(functools.partial(busy_reason, d, at, asked=asked))
         if busy:
             return {"skipped": busy, "night": night}
         prior = await asyncio.to_thread(_begin, engine, night)
@@ -2027,7 +2187,7 @@ async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, An
         for job in jobs:
             if job["key"] in done_keys:
                 continue
-            stop = await _stop_reason(d, clock())
+            stop = await _stop_reason(d, clock(), asked)
             if not stop:
                 try:
                     entry, new = await _run(platform, job, night)
@@ -2059,7 +2219,11 @@ async def review_pass(d: Any, *, now: "datetime | None" = None) -> "dict[str, An
         # the end of each pass (no model; never raises; the daily pass then
         # leaves the day alone).
         await _refresh_results(engine, clock())
-        await announce_once(platform, night)
+        if asked is None:
+            await announce_once(platform, night)
+        else:
+            # 17-b: asked for and answered where it was asked.
+            await asyncio.to_thread(_mark_told, engine, night)
         return {"state": final, "night": night, "made": len(made), "requests": spent}
     finally:
         _IN_PASS = False
@@ -2207,6 +2371,7 @@ def reasons(engine: Any) -> dict[tuple[str, str], dict[str, str]]:
 
 
 __all__ = [
+    "Asked", "claim_line", "last_night", "mark_line_seen",
     "CALL_TIMEOUT_S", "CLOCK", "CUT_OFF", "DONE", "FIRST_PASS_S", "IDLE_CHAT_S", "MADE", "NAMED", "NOTHING",
     "NOTICE_BODY", "PASS_EVERY_S", "PROPOSERS", "REFUSED", "RUNNING", "SKIPPED", "SKIP_BUSY", "SKIP_DONE",
     "SKIP_NIGHT_TASK", "SKIP_RECENT_CHAT", "SKIP_RUNNING", "SKIP_STOPPED", "SKIP_WINDOW", "WAITING",

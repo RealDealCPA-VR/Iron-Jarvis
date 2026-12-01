@@ -213,8 +213,13 @@ def _code_serving(d) -> dict[str, Any]:
         return {"serving": 0, "tools": []}
 
 
-def activity_snapshot(d) -> dict[str, Any]:
+def activity_snapshot(d, *, own_session: str = "", own_reply: bool = False) -> dict[str, Any]:
     """What the daemon is busy with RIGHT NOW (v1.226.0, contract C6).
+
+    17-b: ``own_session`` / ``own_reply`` leave the CALLER out of ``working``
+    only (the run whose session that is, or one chat reply being written):
+    the night review asked for in chat asks "is anything ELSE working?".
+    Every other key is unchanged.
 
     ``active_sessions`` counts session rows the orchestrator considers live
     (``active`` + ``queued`` — this app's names for running/pending);
@@ -307,7 +312,10 @@ def activity_snapshot(d) -> dict[str, Any]:
         # cuts it off); the desktop's sleep blocker reads `working` — decision
         # 1 holds sleep off "only while ... is working", and the plan's own
         # words tell working from "waiting on you" (decision 2).
-        "working": _working(d, live_sessions, writing, chat_replies, working_panes) or code["working"] > 0,
+        "working": _working(
+            d, [s for s in live_sessions if not own_session or str(s[0]) != own_session],
+            writing, chat_replies, working_panes, own_reply=own_reply,
+        ) or code["working"] > 0,
         # v1.398.0 (night shift N1): a night task is running, or one is queued
         # while the night window is open — the desktop keeps the PC awake for
         # it too (a night task parked on a question still waits only its card
@@ -327,7 +335,8 @@ def _night_shift_awake(d) -> bool:
         return False
 
 
-def _working(d, live_sessions: "list[Any]", writing: int, chat_replies: int, working_panes: int) -> bool:
+def _working(d, live_sessions: "list[Any]", writing: int, chat_replies: int, working_panes: int,
+             *, own_reply: bool = False) -> bool:
     """WORK THAT RUNS BY ITSELF (v1.391.0 review, the long-jobs plan's
     decision 1: keep the PC awake "only while a coding reply, a mission or an
     agent run is working"). The doer's blocker read ``busy``, which also
@@ -358,6 +367,9 @@ def _working(d, live_sessions: "list[Any]", writing: int, chat_replies: int, wor
         replies_working += max(0, int(chat_replies) - len(rows))
     except Exception:  # noqa: BLE001
         replies_working = int(chat_replies)
+    if own_reply:
+        # 17-b: the caller's own reply is not "other work".
+        replies_working = max(0, replies_working - 1)
     try:
         from ...agents.runtime import _ask_timeout_for
 

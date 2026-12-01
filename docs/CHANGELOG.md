@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.646.0
+
+**The night review's morning line reaches you where you are.** When the night review made suggestions and its row rang in the bell, the next chat reply you get carries one quiet line under it: **3 suggestions from last night.
+
 ## v1.645.0
 
 **Connect Claude desktop says how to fix it.** When **Connect Claude desktop** or **Remove** cannot change Claude desktop's settings, the message now ends with one plain step that fixes it:
@@ -77,7 +81,3 @@
 ## v1.628.0
 
 **New skills are tried before you see them.** When you ask for the same kind of task on three different days, the night review writes a skill for it and leaves it in **Improvements**.
-
-## v1.627.0
-
-**Change what you selected in Word, in place.** Select a paragraph in a document that is open in Word, say "half as long and friendlier" in Chat, and Jarvis changes it right there in Word.

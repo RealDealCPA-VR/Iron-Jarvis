@@ -59,6 +59,7 @@ import { CODING_SESSION } from "@/lib/buildWords";
 import { announceChatViewLink } from "@/lib/chatSurface";
 import { announceChatThreadLink } from "@/lib/chatThreadLink";
 import { lookingAt, noteWatched, wasWatched } from "@/lib/buildWatching";
+import { NIGHT_SEEN_EVENT, nightSeen } from "@/lib/reviewLine";
 import { CHAT_ASKS_CHANGED_EVENT, chatHereVersion, shownHere, subscribeChatHere, threadShownHere } from "@/lib/chatAway";
 // v1.351.0 (G04): what happened while the window was closed (dependency-free).
 import { auditEntriesToEvents, awayPath, awaySince, writeBellLastSeen } from "@/lib/bellAway";
@@ -214,6 +215,11 @@ export interface ActivityItem {
    *  past, is another outcome, and the workflow's own failure is still said
    *  (v1.360.0 skipped it when ANY folded row had been pinged or seen). */
   standsInFor?: readonly string[];
+  /** 17-b: the night a night-review row (`improvement.night_review`) is
+   *  about. "Reading either clears both": the row counts as read once that
+   *  night's line was shown under a chat reply (lib/reviewLine), and opening
+   *  the bell with it tells the daemon, so no chat line follows. */
+  night?: string;
 }
 
 /** v1.309.0 (contract 8): where an agent's row opens — THAT agent on Your
@@ -1421,6 +1427,7 @@ export function toActivity(e: IJEvent): ActivityItem | null {
       title,
       body: clip(p.body),
       attention: true,
+      night,
     };
   }
   if (e.type === "library.proposal") {
@@ -2769,14 +2776,50 @@ export function NotificationBell() {
     for (const a of [...activity, ...awayShown]) if (a.standsInFor?.length) m.set(a.id, a.standsInFor);
     return m;
   }, [activity, awayShown]);
+  // 17-b: the night-review rows by id -> their night, and a tick that moves
+  // when a chat line under a reply marked a night read (lib/reviewLine).
+  const nightOf = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const a of [...activity, ...awayShown]) if (a.night) m.set(a.id, a.night);
+    return m;
+  }, [activity, awayShown]);
+  const [nightsTick, setNightsTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setNightsTick((n) => n + 1);
+    window.addEventListener(NIGHT_SEEN_EVENT, bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(NIGHT_SEEN_EVENT, bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
   const unseen = attentionKey
     ? attentionKey
         .split("\n")
         .filter(
           (id) =>
-            !seenAttention.has(id) && !(absorbedBy.get(id) ?? []).some((s) => seenAttention.has(s)),
+            !seenAttention.has(id) &&
+            !(absorbedBy.get(id) ?? []).some((s) => seenAttention.has(s)) &&
+            // 17-b: its night's chat line was read ("reading either clears both").
+            !(nightsTick >= 0 && nightSeen(nightOf.get(id))),
         ).length
     : 0;
+  // 17-b: opening the bell with a night-review row in it reads that row, so
+  // the daemon gives no chat line for that night (told once per night here).
+  const toldNights = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!open) return;
+    for (const night of new Set(nightOf.values())) {
+      if (toldNights.current.has(night)) continue;
+      toldNights.current.add(night);
+      void Promise.resolve()
+        .then(() => post("/improvements/night/seen", { night }))
+        .catch(() => {
+          // An older daemon or a dropped request: told again next time.
+          toldNights.current.delete(night);
+        });
+    }
+  }, [open, nightOf]);
   useEffect(() => {
     if (!open) return;
     writeBellLastSeen();

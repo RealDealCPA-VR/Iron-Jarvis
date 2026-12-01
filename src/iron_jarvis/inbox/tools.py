@@ -28,6 +28,12 @@ accepted. ``suggestion_list`` lists them under their own heading after the
 waiting ones, and ``change_results`` (allow, reads only) answers "did that
 change help?": each result's words are built by code from the numbers, and a
 table that cannot be read is said, never answered as "no results".
+
+17-b (the night review, ``improve/night_review``): ``suggestion_list`` with
+``from_last_night`` answers "what did you find last night?": only the waiting
+suggestions LAST night's review made (``extra.night``), each with why it was
+made. "Run the night review now" arms ``night_review_run``
+(``improve/tools``), never on a question.
 """
 
 from __future__ import annotations
@@ -159,6 +165,27 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
     return " ".join(bits)
 
 
+#: 17-b: "what did you find last night?" when last night's review left
+#: nothing that still waits, and when the review is not on.
+LAST_NIGHT_NOTHING = "Last night's review has nothing waiting for you."
+LAST_NIGHT_NOT_ON = (
+    "The night review is not on, so nothing was reviewed last night. It can be turned on in Settings › "
+    "Memory & you › Night review, or run once now (night_review_run)."
+)
+
+
+def _last_night_key(platform: Any) -> "tuple[str, str]":
+    """``(night, skipped words)`` of LAST night's review (``night_review.
+    last_night``), ``("", "")`` when it has no record. BLOCKING."""
+    from ..improve import night_review as NR
+
+    row = NR.last_night(platform.engine, platform.config, NR.now_local())
+    if row is None:
+        return "", ""
+    skipped = f"Skipped: {row.skipped_why}." if row.state == NR.SKIPPED and row.skipped_why else ""
+    return str(row.night), skipped
+
+
 class SuggestionListTool(Tool):
     name = LIST
     description = (
@@ -169,9 +196,19 @@ class SuggestionListTool(Tool):
         "user asked for that Iron Jarvis can't do yet, things it noticed in the user's work (an open item "
         "that has waited, work that did not finish, new files a watcher saw), and "
         "things it wants to do on its own. Each line has the "
-        "suggestion's id in brackets; answer one with suggestion_answer. Reads only."
+        "suggestion's id in brackets; answer one with suggestion_answer. `from_last_night` true lists "
+        "only what last night's review made, each with why it was made (\"what did you find last "
+        "night?\"). Reads only."
     )
-    input_schema = {"type": "object", "properties": {}}
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "from_last_night": {
+                "type": "boolean",
+                "description": "Only the suggestions last night's review made that still wait, each with why.",
+            },
+        },
+    }
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
     returns_untrusted_content = True
@@ -189,6 +226,8 @@ class SuggestionListTool(Tool):
         items = list(got.get("items") or [])
         await asyncio.to_thread(wall_noticed, self.platform, items)
         unreadable = [str(u.get("label") or "") for u in got.get("unreadable") or [] if isinstance(u, dict)]
+        if (args or {}).get("from_last_night") is True:
+            return await self._last_night(items, unreadable, LABELS)
         lines: list[str] = []
         if not items:
             lines.append(NOTHING_WAITING)
@@ -217,6 +256,43 @@ class SuggestionListTool(Tool):
             for it in items[:LIST_MAX]
         ]
         return ToolResult(ok=True, output="\n".join(lines), data={"suggestions": rows, "total": got.get("total", 0)})
+
+    async def _last_night(self, items: list[dict[str, Any]], unreadable: list[str],
+                          labels: dict[str, str]) -> ToolResult:
+        """17-b: "what did you find last night?" — the waiting suggestions
+        LAST night's review made (each item's ``extra.night``, the inbox's
+        read of the night's record), each with why it was made."""
+        try:
+            night, skipped = await asyncio.to_thread(_last_night_key, self.platform)
+        except Exception:  # noqa: BLE001 — never "nothing" when it could not be read
+            return ToolResult(ok=False, error="Last night's review could not be read just now.", data={"door": HREF})
+        from ..improve.night_review import enabled
+
+        mine = [
+            it for it in items
+            if night and isinstance((it.get("extra") or {}).get("night"), dict)
+            and str(it["extra"]["night"].get("night") or "") == night
+        ]
+        lines: list[str] = []
+        if mine:
+            n = len(mine)
+            lines.append(f"Last night's review made {n} suggestion{'s' if n != 1 else ''} that still "
+                         f"wait{'s' if n == 1 else ''} for an answer ({night}):")
+            for k, it in enumerate(mine[:LIST_MAX], 1):
+                line = _line(k, it, labels.get(str(it.get("kind") or ""), "Suggestion"))
+                why = str((it.get("extra") or {}).get("night", {}).get("why") or "").strip()
+                lines.append(f"{line} Why: {why}" if why else line)
+        elif not night and not enabled(getattr(self.platform, "config", None)):
+            lines.append(LAST_NIGHT_NOT_ON)
+        else:
+            lines.append(LAST_NIGHT_NOTHING)
+            if skipped:
+                lines.append(skipped)
+        if unreadable:
+            lines.append("Could not be read just now, so there may be more: " + ", ".join(unreadable) + ".")
+        rows = [{"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)} for it in mine[:LIST_MAX]]
+        return ToolResult(ok=True, output="\n".join(lines),
+                          data={"suggestions": rows, "total": len(mine), "night": night})
 
 
 def result_line(n: int, r: dict[str, Any]) -> str:
@@ -484,6 +560,28 @@ _BY_ITSELF_WORDS = re.compile(
 )
 REHEARSE = "rehearse"
 
+#: 17-b: "what did you find last night?", "what did the night review find?",
+#: "anything from last night's review?": the list, from last night only (its
+#: ``from_last_night``). A reader.
+_LAST_NIGHT_WORDS = re.compile(
+    r"\b(?:what|anything|which)\b[^.!?\n]{0,40}?\b(?:find|found|notice[sd]?|suggest(?:ed|ions?)?"
+    r"|come\s+up\s+with|turn(?:ed)?\s+up)\b[^.!?\n]{0,40}?\b(?:last\s+night|overnight|the\s+night(?:ly)?\s+review)\b"
+    r"|\b(?:what|anything)\b[^.!?\n]{0,24}?\b(?:from\s+)?(?:last\s+night['’]?s|the\s+night(?:ly)?)\s+review\b"
+    r"|\b(?:what|anything)\b[^.!?\n]{0,30}?\bthe\s+night(?:ly)?\s+review\s+(?:find|found|make|made|suggest(?:ed)?"
+    r"|turn(?:ed)?\s+up)\b",
+    re.IGNORECASE,
+)
+#: 17-b: "run the night review now", "do tonight's review now": the review
+#: run now (``improve/tools.NightReviewRunTool``, a card every time). A
+#: question about it ("did the night review run?") never arms it.
+NIGHT_RUN = "night_review_run"
+_RUN_REVIEW_WORDS = re.compile(
+    r"\b(?:run|start|do|kick\s+off)\s+(?:the\s+|your\s+|a\s+|tonight['’]?s\s+|last\s+night['’]?s\s+)?"
+    r"night(?:ly)?\s+review\b"
+    r"|\b(?:run|start|do)\s+(?:tonight['’]?s|last\s+night['’]?s)\s+review\b",
+    re.IGNORECASE,
+)
+
 
 def suggestion_tools_for(text: str) -> list[str]:
     """The suggestion tools a chat message asks for (linear: each pattern's
@@ -502,10 +600,16 @@ def suggestion_tools_for(text: str) -> list[str]:
         out += [n for n in (LIST, ANSWER) if n not in out]
     if _RESULT_WORDS.search(t):
         out.append(RESULTS)
+    # 17-b: what last night's review found (the list), and the review now.
+    if _LAST_NIGHT_WORDS.search(t) and LIST not in out:
+        out.append(LIST)
+    if _RUN_REVIEW_WORDS.search(t):
+        out.append(NIGHT_RUN)
     return out
 
 
 #: The tools a QUESTION keeps (they only read).
 READERS = (LIST, RESULTS)
 
-ALL_PATTERNS = (_SUGGESTION_WORDS, _ANSWER_WORDS, _RESULT_WORDS, _MISSING_WORDS)
+ALL_PATTERNS = (_SUGGESTION_WORDS, _ANSWER_WORDS, _RESULT_WORDS, _MISSING_WORDS, _LAST_NIGHT_WORDS,
+                _RUN_REVIEW_WORDS)

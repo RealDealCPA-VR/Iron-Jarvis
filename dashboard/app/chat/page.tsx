@@ -244,6 +244,8 @@ import {
 } from "@/lib/memoryUsed";
 // v1.499.0 (leap 3, Phase 3): "Is Hartleys a client?" under one reply.
 import { ClientQuestion } from "@/components/chat/ClientQuestion";
+import { ReviewLine } from "@/components/chat/ReviewLine";
+import { decodeReviewLine } from "@/lib/reviewLine";
 import {
   applySettledQuestions,
   decodeClientQuestion,
@@ -824,6 +826,10 @@ interface ChatMessage {
    *  daemon's `client_question`). `state` records the owner's answer, so a
    *  reopened chat shows the answer, never the question again. */
   clientQuestion?: ChatClientQuestion;
+  /** 17-b: "3 suggestions from last night. Open Improvements" (the daemon's
+   *  `review_line`, claimed once for this reply; lib/reviewLine decodes it).
+   *  Saved on the message, so a reopened chat shows it again. */
+  reviewLine?: unknown;
   /** Next leaps 15-a: what the reply was given from memory (the daemon's
    *  `used`, lib/memoryUsed) — the "From memory: N" line and its pop-up. */
   used?: MemoryUsedItem[];
@@ -1175,6 +1181,8 @@ interface ChatResponse {
   /** v1.499.0: null or {id, name, folders, work} — decoded through
    *  decodeClientQuestion, never trusted raw. */
   client_question?: unknown;
+  /** 17-b: null or {night, made, href} — decoded through decodeReviewLine. */
+  review_line?: unknown;
   /** Redesign S3/S4: settings cards — decoded through decodeConfigCards. */
   config_cards?: unknown;
   /** v1.298.0: trust posture of the turn (optional on the wire). */
@@ -3742,6 +3750,8 @@ const MessageRow = memo(function MessageRow({
   // back whatever the disk held). One question line at most: a preference
   // suggestion goes first, so a reply carrying one shows no client line.
   const clientQuestion = suggestion ? null : decodeClientQuestion(m.clientQuestion);
+  // 17-b: decoded again (a reopened thread hands back whatever the disk held).
+  const reviewLine = decodeReviewLine(m.reviewLine);
   // v1.351.0 (G15): an app card's `connected` (what its save did) rides
   // beside the whitelist decoder, which does not know it.
   const configCards = withAppConnected(decodeConfigCards(m.configCards), m.configCards);
@@ -4019,6 +4029,11 @@ const MessageRow = memo(function MessageRow({
           onSettle={(next) => h.settleClientQuestion(i, next)}
         />
       )}
+      {/* THE MORNING LINE (17-b): "3 suggestions from last night. Open
+          Improvements", once, under the first reply after last night's
+          review rang its bell row (components/chat/ReviewLine). A link only;
+          on screen it is the bell row read too. */}
+      <ReviewLine line={reviewLine} />
       {/* SETTINGS CARDS (redesign S3/S4): a change made in chat, with its
           Undo, and the secure card a credential is pasted into. Decoded again
           here because a reopened thread hands back whatever the disk held.
@@ -10364,6 +10379,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         const clientQuestion = decodeClientQuestion(
           (streamRes as unknown as { clientQuestion?: unknown }).clientQuestion,
         );
+        // 17-b: the morning line (the hook hands `review_line` on as
+        // `reviewLine`). MIRROR NOTE: receiptPost below decodes the same key.
+        const reviewLineStream = decodeReviewLine(
+          (streamRes as unknown as { reviewLine?: unknown }).reviewLine,
+        );
         // Next leaps 15-a: what the reply was given from memory (the done
         // frame's `used`, whitelisted). MIRROR NOTE: the POST lane's
         // receiptPost below decodes the same key.
@@ -10429,6 +10449,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           ...(doors ? { doors } : {}),
           // v1.499.0: the client question (decoded above). MIRROR NOTE.
           ...(clientQuestion ? { clientQuestion } : {}),
+          // 17-b: the morning line (decoded above). MIRROR NOTE.
+          ...(reviewLineStream ? { reviewLine: reviewLineStream } : {}),
           // Next leaps 15-a: what the reply was given from memory. MIRROR NOTE.
           ...(memoryUsed.length ? { used: memoryUsed } : {}),
           ...(memoryMore ? { usedMore: memoryMore } : {}),
@@ -10743,6 +10765,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // (`client_question`, always present, null when nothing is asked).
       // MIRROR NOTE: keep in step with the stream path above.
       const clientQuestionPost = decodeClientQuestion(res.client_question);
+      // 17-b: the POST lane's copy of the stream lane's morning line
+      // (`review_line`, always present, null when there is nothing to say).
+      // MIRROR NOTE: keep in step with the stream path above.
+      const reviewLinePost = decodeReviewLine(res.review_line);
       // Next leaps 15-a: the POST lane's copy of the stream lane's `used`
       // (always present, [] when nothing). MIRROR NOTE: keep in step.
       const usedPost = decodeMemoryUsed((res as { used?: unknown }).used);
@@ -10783,6 +10809,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         ...(doorsPost ? { doors: doorsPost } : {}),
         // v1.499.0: the client question. MIRROR NOTE: the stream lane's.
         ...(clientQuestionPost ? { clientQuestion: clientQuestionPost } : {}),
+        // 17-b: the morning line. MIRROR NOTE: the stream lane's.
+        ...(reviewLinePost ? { reviewLine: reviewLinePost } : {}),
         // Next leaps 15-a: what the reply was given from memory. MIRROR NOTE.
         ...(usedPost.length ? { used: usedPost } : {}),
         ...(usedMorePost ? { usedMore: usedMorePost } : {}),

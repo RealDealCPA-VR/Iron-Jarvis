@@ -288,6 +288,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   suggestion_answer: { did: "Answered a suggestion", noun: "suggestion answer" },
   // 18-a: the results of the changes you accepted (mission.py is the twin).
   change_results: { did: "Checked the results of changes you accepted", noun: "results check" },
+  // 17-b: the night review run now (mission.py is the twin).
+  night_review_run: { did: "Ran the night review", noun: "night review" },
   backup_now: { did: "Backed up Iron Jarvis", noun: "backup" },
   // Next leaps 41-a: what a paired computer may do here.
   peer_allows: { did: "Listed what your paired computers may do", noun: "paired computers list" },

@@ -29,6 +29,12 @@ Three pieces live here and are built once for ideas 17 to 21:
   pass and once a day otherwise. Shown under the waiting suggestions on
   Improvements and to chat (``change_results``); never acted on. Ideas 19,
   20 and 21 (and 18-c) register their kinds there.
+* :mod:`.morning_line` and :mod:`.tools` (17-b, R3.22): the morning line
+  under the next chat reply after the night's bell row rang ("3 suggestions
+  from last night", once, only while the bell row is unread), the phone's
+  one count-only message (off until ``night_review_phone`` is turned on),
+  and ``night_review_run`` (a card every time: the night's review now,
+  under the same budget).
 
 SUGGEST, NEVER ACT: every suggestion the review makes waits in Improvements
 for the owner's Accept, through the suggestion's own route. Nothing here

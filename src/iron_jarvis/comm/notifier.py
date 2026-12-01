@@ -843,8 +843,9 @@ def format_event(event: Any) -> str:
 
         return phone_message(payload)
     if etype == EventType.IMPROVEMENT_NIGHT_REVIEW:
-        # 17-a: the COUNT only, never what a suggestion says (D-17.3). Not a
-        # default alert: only a destination that subscribed it hears it.
+        # 17-a: the COUNT only, never what a suggestion says (D-17.3). 17-b:
+        # the night review sends its own phone line (``improve/night_review.
+        # _phone``, under ``night_review_phone``); the event path sends none.
         return night_review_line(payload)
     words = EVENT_WORDS.get(str(etype or ""))
     if words:
@@ -908,11 +909,13 @@ def _made(payload: dict) -> int:
 
 
 def night_review_line(payload: dict) -> str:
-    """17-a: the night review's one line for a destination that subscribed
-    it — "Iron Jarvis has 3 suggestions from yesterday's review." The count
-    only (D-17.3): never a suggestion's words, an agent's name or a file."""
-    n = _made(payload if isinstance(payload, dict) else {})
-    return f"Iron Jarvis has {n} suggestion{'' if n == 1 else 's'} from yesterday's review."
+    """17-a: the night review's one phone line — "Iron Jarvis has 3
+    suggestions from last night." (17-b: the words of ``improve/morning_line.
+    phone_words``, which the night review sends itself). The count only
+    (D-17.3): never a suggestion's words, an agent's name or a file."""
+    from ..improve.morning_line import phone_words
+
+    return phone_words(_made(payload if isinstance(payload, dict) else {}))
 
 
 def is_rehearsal_run(payload: Any) -> bool:
@@ -957,8 +960,8 @@ def bell_pings(event: Any) -> bool:
 
     * ``improvement.night_review`` (17-a): last night's review made
       suggestions — ONE row a night, counted, said from the tray. Not a
-      default alert (the phone is 17-b's, off until turned on), so "This PC"
-      never repeats it.
+      default alert, so "This PC" never repeats it (17-b: the phone's one
+      count-only line is the night review's own, off until turned on).
 
     * ``build.ci_done`` (v1.406.0 part 3): Iron Jarvis stopped fixing a
       pull request's failing checks, or they pass after the fix it pushed —
@@ -1342,6 +1345,11 @@ class Notifier:
         """
         etype = _event_field(event, "type")
         if etype not in self.event_types:
+            return None
+        if etype == EventType.IMPROVEMENT_NIGHT_REVIEW:
+            # 17-b (D-17.3): the night review sends its ONE phone line itself,
+            # under its own switch (``night_review_phone``); a destination
+            # that subscribed the event never gets a second copy.
             return None
         # LOCAL ONLY (v1.502.0, north-star 2.6): an alert for Local only work
         # is still sent (the owner asked to hear it ended), as its title

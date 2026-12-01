@@ -487,9 +487,15 @@ def test_response_dict_keys_exactly(tmp_path, monkeypatch):
         # "used" names (the cap of 24).
         "used",
         "used_more",
+        # 17-b: one more — "review_line" ({night, made, href} | null, always
+        # present): "3 suggestions from last night" under the first reply
+        # after last night's review rang. Same key on the SSE done frame;
+        # pinned by tests/test_next_leaps_17b_morning_line.py.
+        "review_line",
     }
     assert body["used"] == [] and body["used_more"] == 0
     assert body["client_question"] is None
+    assert body["review_line"] is None
     assert body["refit"] is None and body["approved"] == []
     assert body["thread_refs"] == []
     assert body["folder_rules"] == []

@@ -1731,6 +1731,12 @@ def build_platform(
 
     for tool in suggestion_tools(_LazyPlatform(_config_tools_platform)):
         registry.register(tool)
+    # 17-b: night_review_run (a card every time: the night's review now,
+    # under its own budget), reaching the daemon the same way.
+    from .improve.tools import night_review_tools
+
+    for tool in night_review_tools(_LazyPlatform(_config_tools_platform)):
+        registry.register(tool)
 
     # Memory Fabric: ONE federated recall over every store (files, notes, memory
     # graph, project knowledge, lessons, past sessions), sharing the same

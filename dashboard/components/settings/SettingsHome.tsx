@@ -279,6 +279,8 @@ export const CONTROLLED_IN_SECTION: Record<string, string> = {
   // Notifications card (settings/BellNotices), never as a second
   // "Notifications" heading beside that card.
   night_review_notice: "connections-notifications",
+  // 17-b: and its phone message, on the same card's "On your phone".
+  night_review_phone: "connections-notifications",
   // Next leaps 16-a: search by meaning's value is a search model, chosen
   // with its measured cost on its own section (never a text box).
   meaning_search: "memory-meaning",

@@ -41,6 +41,14 @@ class NightReviewRecord(SQLModel, table=True):
     * ``requests``: model requests spent (the budget's tally for the night).
     * ``notified_at``: the night's ONE bell row was claimed (claim first,
       given back when the publish fails).
+    * ``rang_at`` (17-b): the bell row really rang (its event was
+      published). The morning line under a chat reply shows only for a night
+      that rang: a night told with the bell switch off, or one whose publish
+      failed, has no line.
+    * ``line_shown_at`` (17-b): the morning line was told: claimed for one
+      chat reply (claim first, ``night_review.claim_line``), or the bell row
+      was read on the dashboard (``POST /improvements/night/seen``), or the
+      review was asked for in chat and answered there. It never shows again.
     """
 
     __tablename__ = "nightreview"
@@ -56,6 +64,10 @@ class NightReviewRecord(SQLModel, table=True):
     started_at: datetime | None = None
     ended_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
+    # 17-b: additive (``core.db._reconcile_additive_columns`` adds them to an
+    # existing table as nullable).
+    rang_at: datetime | None = None
+    line_shown_at: datetime | None = None
 
 
 class ChangeResultRecord(SQLModel, table=True):

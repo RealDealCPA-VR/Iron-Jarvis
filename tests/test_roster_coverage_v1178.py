@@ -393,6 +393,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # (settings.records.record_tools_for). Pinned by
     # tests/test_next_leaps_18a_results.py.
     "change_results",
+    # 17-b: the night review run now, from chat, where the owner asks for it
+    # (a card every time); chat arms it (settings.records.record_tools_for).
+    # Pinned by tests/test_next_leaps_17b_morning_line.py.
+    "night_review_run",
     # Next leaps 41-a: what a paired computer may do here, shown and turned
     # OFF from chat, where the owner is present (its Undo is the owner's own
     # press); chat arms them (settings.records_peers.peers_tools_for). An

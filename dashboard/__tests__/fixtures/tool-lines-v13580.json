@@ -560,6 +560,10 @@
       "ok": "changed which GitHub issues are queued for tonight",
       "failed": "tried a GitHub issues change and it failed"
     },
+    "night_review_run": {
+      "ok": "ran the night review",
+      "failed": "tried a night review and it failed"
+    },
     "night_room_set": {
       "ok": "answered whether a folder's night tasks use the sealed room",
       "failed": "tried a sealed room answer and it failed"

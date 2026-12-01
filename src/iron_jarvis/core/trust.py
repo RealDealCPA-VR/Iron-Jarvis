@@ -91,6 +91,10 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         # v1.506.0 (north-star plan 6.2): nor a suggestion answered (an accept
         # can start a task, make a tool or rewrite notes).
         "suggestion_answer",
+        # 17-b: nor the night review run now (it spends the owner's plan and
+        # leaves suggestions a later chat lists). Being here keeps it from a
+        # task another computer sent too (its run is low trust).
+        "night_review_run",
         # v1.438.0 (Wave 4 group A): nor a night task queued, cancelled or
         # moved (unattended work a later night starts), nor a folder's
         # defaults or coding team for new coding sessions.

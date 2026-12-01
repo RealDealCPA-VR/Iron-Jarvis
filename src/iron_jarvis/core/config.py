@@ -517,6 +517,9 @@ def default_permissions() -> dict[str, str]:
         # 18-a (improve/results): "did that change help?" — the results of the
         # changes the owner accepted, counted from the records. Reads only.
         "change_results": "allow",
+        # 17-b (improve/tools): the night's review now. It spends plan usage,
+        # so its own spend check cards EVERY time (Allow once only).
+        "night_review_run": "ask",
         # v1.506.0 (north-star plan 6.3, settings/records_upkeep): a backup
         # made now only adds an archive (the newest seven are kept, as for
         # the daily one and the Back up now press).
@@ -833,6 +836,13 @@ class Config(BaseModel):
     #: "stop this kind" answer). Off: the suggestions still wait in
     #: Improvements; nothing rings.
     night_review_notice: bool = True
+    #: 17-b (D-17.3): ONE message a night to the owner's destinations (never
+    #: "This PC": the bell and the tray say it there) when last night's
+    #: review made suggestions, the COUNT only ("Iron Jarvis has 3
+    #: suggestions from last night."), never a suggestion's words. Off until
+    #: the owner turns it on under Notifications; turning it on from chat
+    #: asks every time.
+    night_review_phone: bool = False
     #: Next leaps 03-a (build-out plan R3.1, idea 03; D-03.1 on from the
     #: start): SUGGESTIONS ABOUT YOUR WORK (``motivation/notices``). Every 4
     #: hours, with no model, Iron Jarvis looks at its own record (open items

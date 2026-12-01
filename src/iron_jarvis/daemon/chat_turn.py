@@ -14352,6 +14352,48 @@ async def client_question_for(
     }
 
 
+#: 17-b: how long the morning line's claim may take (off the loop) before the
+#: reply goes out without it (the claim then takes nothing: its deadline).
+REVIEW_LINE_WAIT_S = 1.0
+
+
+async def review_line_for(platform: Any, body: Any, *, dashboard: bool, sidebar: bool = False) -> "dict[str, Any] | None":
+    """THE MORNING LINE (17-b, ``improve/morning_line``): ``{night, made,
+    href}`` — "3 suggestions from last night. Open Improvements" — under the
+    first dashboard reply after last night's review rang its bell row, or
+    None. Only a turn of the chat page itself (``dashboard``, the lanes'
+    ``suggest_preferences``): never the phone (``failure_words.
+    answers_the_phone``), the browser sidebar, a Build pane (``pane_id``) or
+    a coding session (the surface is not ``chat``), which draw no line, so
+    none of them uses it up. ``night_review.claim_line`` decides the rest
+    off the loop (the bell switch, the ring, unread, still waiting; claim
+    first, once) under :data:`REVIEW_LINE_WAIT_S`. ALWAYS a key on both
+    lanes' answer (null, never absent) — MIRROR NOTE (lock-step). Never
+    raises."""
+    if not dashboard or sidebar or str(getattr(body, "pane_id", "") or "").strip():
+        return None
+    try:
+        from ..providers.failure_words import SURFACE_CHAT, answers_the_phone, current_surface
+
+        if answers_the_phone() or current_surface() != SURFACE_CHAT:
+            return None
+        from ..improve import night_review as _nr
+
+        deadline = _time.monotonic() + REVIEW_LINE_WAIT_S
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                functools.partial(_nr.claim_line, platform.engine, platform.config, deadline=deadline),
+            ),
+            timeout=REVIEW_LINE_WAIT_S,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a line never breaks a reply
+        log.info("the morning line under a reply was skipped (%s)", type(exc).__name__)
+        log.debug("the morning line under a reply failed", exc_info=True)
+        return None
+
+
 def _named_clients(platform: Any, turn: Any) -> "list[dict[str, str]]":
     """``[{id, name}]`` of the CONFIRMED clients the turn's OWNER named
     (``TurnWall.named``), ids checked against ``CLIENT_ID_RE``. BLOCKING (the
@@ -17086,6 +17128,11 @@ async def run_chat_turn(
         platform, body, folder=turn_work_folder(body, resolved_proj),
         suggest_preferences=suggest_preferences, suggestion=suggestion,
     )
+    # THE MORNING LINE (17-b): "3 suggestions from last night" under the
+    # first dashboard reply after last night's review rang; never the phone,
+    # the sidebar, a pane or a coding session. Claimed once, off the loop.
+    # MIRROR NOTE (lock-step): the stream lane calls the SAME helper.
+    review_line = await review_line_for(platform, body, dashboard=suggest_preferences)
     # CONNECT DOOR (v1.359.0, G41): an app the message named for the user's
     # own data that is not connected gets its Connect door whatever the model
     # called — unless app_connect already put its own answer up for it. Low
@@ -17225,6 +17272,10 @@ async def run_chat_turn(
         # ALWAYS present, like `suggestion`. MIRROR NOTE (lock-step): the
         # stream done-frame carries the identical key — edit both or neither.
         "client_question": client_question,
+        # THE MORNING LINE (17-b): {night, made, href} or null — ALWAYS
+        # present, like `client_question`. MIRROR NOTE (lock-step): the
+        # stream done-frame carries the identical key from the same helper.
+        "review_line": review_line,
         # FROM MEMORY (next leaps 15-a): [{kind, id, label, when, href, fix,
         # shaped}] — what this turn was given from memory, ALWAYS present ([]
         # when nothing). MIRROR NOTE (lock-step): the stream done-frame

@@ -403,7 +403,9 @@ def test_the_keep_list_names_real_tools_and_none_that_is_kept_away(tmp_path):
     assert not remote_run_keeps("a_tool_added_tomorrow")
 
 
-@pytest.mark.parametrize("tool", ["browser_read_page", "pane_read", "config_list", "mcp_read_resource"])
+@pytest.mark.parametrize("tool", ["browser_read_page", "pane_read", "config_list", "mcp_read_resource",
+                                  # 17-b: the night review run now (it spends the owner's plan).
+                                  "night_review_run"])
 async def test_a_tool_off_the_keep_list_is_refused_for_another_computers_task(
     tmp_path, monkeypatch, tool
 ):

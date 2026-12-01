@@ -532,6 +532,13 @@ def reply_line(turn_id: str, frames: Any, status: str, *,
             checked = clean_checked((done or {}).get("checked"))
             if checked is not None:
                 line["checked"] = checked
+            # 17-b: the morning line was claimed for THIS reply (once ever),
+            # so a reply written home while the page was away keeps it.
+            from ..improve.morning_line import clean_line as _clean_review_line
+
+            review_line = _clean_review_line((done or {}).get("review_line"))
+            if review_line is not None:
+                line["reviewLine"] = review_line
             return {**line, **rows_extra}
         if status == "error":
             if partial:

@@ -28,6 +28,11 @@ made carries ``extra.night = {night, why}``, and
   when last night's review made something that still waits, or was skipped
   for a reason only the owner can change. A read (plain ``def``).
 
+17-b: ``POST /improvements/night/seen {night}`` → ``{ok, night, changed}``:
+the dashboard's bell read that night's row, so the morning line under the
+next chat reply is used up too (``night_review.mark_line_seen``; a night key
+that is not a date is a 400). The one write here: it changes no suggestion.
+
 18-a (``improve/results``): ``GET /improvements`` also carries ``results``:
 ``[{id, kind, ref, target, title, words, state, verdict, accepted_at,
 checked_at, before: {n, good, words} | null, after: {...} | null, home}]``,
@@ -51,7 +56,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 from ...inbox import collect
 
@@ -73,6 +79,27 @@ def register(app: FastAPI, d) -> None:
         from ...improve.night_review import page_view
 
         return page_view(d)
+
+    @app.post("/improvements/night/seen")
+    def improvements_night_seen(body: NightSeenBody) -> dict[str, Any]:
+        """17-b: the bell row of night ``night`` was read on the dashboard,
+        so its morning line under a chat reply is used up too ("reading
+        either clears both"). ``changed`` is False when it was already told
+        (shown under a reply, or read in another window). A plain ``def``:
+        one indexed update, off the loop."""
+        from ...improve import morning_line
+        from ...improve.night_review import mark_line_seen
+
+        night = str(body.night or "").strip()
+        if morning_line.clean_line({"night": night, "made": 1, "href": morning_line.HREF}) is None:
+            raise HTTPException(status_code=400, detail="That is not a night.")
+        return {"ok": True, "night": night, "changed": mark_line_seen(d.platform.engine, night)}
+
+
+class NightSeenBody(BaseModel):
+    """``POST /improvements/night/seen``: the night key the bell row names."""
+
+    night: str = ""
 
 
 async def answer_through_route(d: Any, method: str, path: str, body: Any) -> tuple[int, str]:

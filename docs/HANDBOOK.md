@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The night review's morning line reaches you where you are (v1.646.0)
+
+When the night review made suggestions and its row rang in the bell, the
+next chat reply you get carries one quiet line under it: **3 suggestions from
+last night. Open Improvements**. It shows once, never twice.
+
+- **One notice, read in either place.** The bell row and the chat line are
+  the same news. Open the bell with the row in it and no chat line follows;
+  see the line under a reply and the bell row counts as read. The line never
+  shows on your phone's conversation, in the browser sidebar, in a terminal's
+  chat or in a coding session. It counts the suggestions still waiting, and
+  says nothing once you have answered them all.
+- **On your phone, only if you turn it on.** **Settings › Connections ›
+  Notifications**, under **On your phone**: **Send the night review's count to
+  my phone**. Off until you turn it on. Then, the morning after the review made
+  suggestions, each of your destinations except This PC gets one message:
+  "Iron Jarvis has 3 suggestions from last night." The count only, never what
+  a suggestion says.
+- **Ask in chat.** "What did you find last night?" lists last night's
+  suggestions that still wait, each with why it was made. "Run the night
+  review now" runs it right away (handy when your PC slept through the night):
+  a card asks you every time and says what it may spend (up to the night's
+  limit of requests on your plan, this PC or your network, never pay per use),
+  and it waits while other work is running. What it found is in the reply, so
+  no bell row follows.
+- **To stop it all**, turn off **Tell me in the bell what the night review
+  found**: no bell row and no chat line. Each switch has Undo, and both can be
+  changed from chat ("text me the night review count").
+
+---
+
 ## Connect Claude desktop says how to fix it (v1.645.0)
 
 When **Connect Claude desktop** or **Remove** cannot change Claude desktop's
@@ -5944,7 +5975,9 @@ Nothing runs until you say yes.
   night, and a suggestion you have not answered stays in the list. If the
   review found nothing, nothing rings. If it was skipped for a reason only you can
   change (every model it would have used bills per use, for example), the
-  line says so: "Skipped: …". Nothing goes to your phone.
+  line says so: "Skipped: …". Nothing goes to your phone (since v1.646.0,
+  only if you turn that on: see "The night review's morning line reaches you
+  where you are").
 - **Settings › Memory & you › Night review** turns it on or off and sets
   the requests a night; **Settings › Connections › Notifications**, under
   **In the bell**, turns the bell row off ("Tell me in the bell what the

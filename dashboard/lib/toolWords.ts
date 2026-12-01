@@ -175,6 +175,8 @@ const WORDS: Record<string, string> = {
   // v1.506.0 (north-star 6.2): answering one waiting suggestion from chat
   // (inbox/tools.py). agents/mission.ASK_WORDS says the same (pinned equal).
   suggestion_answer: "answer a suggestion on the Improvements page",
+  // 17-b: the night review run now (improve/tools.py; mission.ASK_WORDS twin).
+  night_review_run: "run the night review now",
   // Next leaps 41-a: a paired computer's switch, turned off from chat.
   peer_allow_off: "turn off something a paired computer may do here",
   // Next leaps 43-a: a model downloaded into a model server.

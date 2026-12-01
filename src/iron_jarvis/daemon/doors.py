@@ -137,6 +137,8 @@ _CATALOG: dict[str, dict[str, str]] = {
     "suggestion_answer": {"href": "/improvements", "label": "Open Improvements"},
     # 18-a: the results of the changes you accepted (under the waiting ones).
     "change_results": {"href": "/improvements", "label": "Open Improvements"},
+    # 17-b: the night review run now leaves its suggestions there.
+    "night_review_run": {"href": "/improvements", "label": "Open Improvements"},
     # Next leaps 41-a: what a paired computer may do — its switches are on
     # the card (turning one ON is a press there, D-41.2).
     "peer_allows": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
