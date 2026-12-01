@@ -206,6 +206,8 @@ const DECISION_PATHS: RegExp[] = [
   new RegExp(`^/capability/misses/${ID}/(note|decline)$`),
   // Next leaps 19-b: an offer to run a repeated task by itself.
   new RegExp(`^/schedules/offers/${ID}/(accept|decline)$`),
+  // The skill tryouts plan, release C: use your own model for a skill.
+  new RegExp(`^/skills/proposals/${ID}/own-model/(accept|decline)$`),
   // Problem reports 2c: send a problem to the Iron Jarvis team, or Not now.
   /^\/problem-reports\/[0-9a-f]{12}\/(send|dismiss)$/,
 ];
