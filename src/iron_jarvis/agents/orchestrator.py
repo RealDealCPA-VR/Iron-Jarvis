@@ -1436,7 +1436,10 @@ class Orchestrator:
                     or str(options.get(REHEARSAL_OPTION) or "").strip()
                     or options.get("code_route")):
                 return provider, model
-            got = await asyncio.to_thread(_own.preferred, self.p, task)
+            from ..providers import egress as _egress
+
+            lo = options.get("local_only") is True or _egress.current_scope().on
+            got = await asyncio.to_thread(_own.preferred, self.p, task, local_only=lo)
             if not got:
                 return provider, model
             options["own_model"] = got

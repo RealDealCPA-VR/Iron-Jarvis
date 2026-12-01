@@ -266,6 +266,8 @@ def own_line(tryout: Any) -> str:
     if not judged:
         return ""
     where = " ".join(x for x in (str(own.get("model") or ""), str(own.get("place") or "")) if x)
+    if own.get("local") is False:
+        return f"{own.get('model')} did it {matched} of {judged}."  # release D3: a model you named
     return f"Your own model ({where}) did it {matched} of {judged}."
 
 

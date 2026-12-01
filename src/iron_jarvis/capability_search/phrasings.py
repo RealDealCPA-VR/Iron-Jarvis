@@ -2572,6 +2572,15 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'quiet the nightly review alert',
         'turn off the review bell',
     ),
+    'taught_model': (
+        'which model should taught skills use',
+        'move my taught skills to my local model',
+        'run taught work on qwen',
+        'use my own model for skills I teach',
+        'stop using claude for taught skills',
+        'where do taught skills run',
+        'change the model for skills I taught',
+    ),
     'night_review_requests': (
         'how many requests a night',
         "limit the nightly review's usage",

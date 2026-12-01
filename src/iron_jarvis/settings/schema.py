@@ -333,6 +333,16 @@ def _double_check_value(value: Any) -> None:
         )
 
 
+def _taught_model_check(value: Any) -> None:
+    """Release D3: "" or "service:model" (raises ValueError in words)."""
+    text = str(value or "").strip()
+    if not text:
+        return
+    provider, sep, model = text.partition(":")
+    if not sep or not provider.strip() or not model.strip():
+        raise ValueError("write it as service:model, for example ollama:qwen3:8b, or leave it empty")
+
+
 S = SettingDef
 
 SETTINGS: tuple[SettingDef, ...] = (
@@ -1114,6 +1124,17 @@ SETTINGS: tuple[SettingDef, ...] = (
       "your plan's limits.",
       tier="ask", section="Night review", check=_range(1, 20),
       aliases=("night review limit", "night review requests")),
+    # The skill tryouts plan, release D3: where a skill taught from one chat
+    # is tried and moves to (it can name a model that is not on this PC, so
+    # changing it from chat asks).
+    S("taught_model", "Move taught work to", "memory", "string",
+      "The model a skill you taught (Teach this to Iron Jarvis) is tried on, and moves to when you say "
+      "yes: write it as service:model, for example ollama:qwen3:8b. Empty: your own model on this PC "
+      "or your network when one is connected, otherwise the subscription the chat came from. Work you "
+      "kept Local only never moves to a model off your network.",
+      tier="ask", section="Night review", check=_taught_model_check,
+      aliases=("move taught work to", "taught skills model", "where taught skills run"),
+      placeholder="ollama:qwen3:8b"),
     # Its "stop this kind" answer is a Notifications row (the build-out
     # plan's table of notices): Settings › Connections › Notifications, where
     # the card's "In the bell" switch is its one control (dashboard

@@ -404,10 +404,15 @@ def own_model_item(row: Any, place: str) -> dict[str, Any]:
     model = str(own.get("model") or "")
     matched, judged = T.own_counts(own)
     where = f"{model} {place}".strip()
+    local = own.get("local") is not False
     return item(
-        KIND_OWN_MODEL, pid, title=f"Use your own model for the skill: {name}?", about=name,
-        why=f"Your own model ({where}) did this task {matched} of {judged} times on a copy of your files, "
-            "the way you did it. It is free and the work stays with you.",
+        KIND_OWN_MODEL, pid,
+        title=(f"Use your own model for the skill: {name}?" if local else f"Use {model} for the skill: {name}?"),
+        about=name,
+        why=(f"Your own model ({where}) did this task {matched} of {judged} times on a copy of your files, "
+             "the way you did it. It is free and the work stays with you." if local else
+             f"{model}, the model you chose in Move taught work to, did this task {matched} of {judged} times "
+             "on a copy of your files, the way you did it."),
         evidence=[T.line(row.tryout_json)] if T.line(row.tryout_json) else [],
         created_at=getattr(row, "decided_at", None) or getattr(row, "created_at", None),
         detail=None,

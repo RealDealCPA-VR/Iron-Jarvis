@@ -819,6 +819,12 @@ class Config(BaseModel):
     night_review: bool | None = None
     #: The night's cap on model requests (1 to 20; D-17.1: 6).
     night_review_requests: int = 6
+    #: The skill tryouts plan, release D3: the model a skill the owner TAUGHT
+    #: (``skills/teach``) is tried on and moves to, as "provider:model" (a
+    #: model may hold a colon: the first one splits). "" = the owner's own
+    #: model on this PC or network when one is connected (D1), else the
+    #: subscription the chat came from. Only ever a model the owner names.
+    taught_model: str = ""
     #: One bell row the morning after the review made suggestions (its
     #: "stop this kind" answer). Off: the suggestions still wait in
     #: Improvements; nothing rings.
@@ -1617,6 +1623,14 @@ class Config(BaseModel):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             return 3
         return max(0, min(10, int(v)))
+
+    @field_validator("taught_model", mode="before")
+    @classmethod
+    def _clean_taught_model(cls, v: Any) -> str:
+        # Release D3: tolerant; anything that is not "provider:model" is unset.
+        text = str(v or "").strip()
+        provider, sep, model = text.partition(":")
+        return f"{provider.strip()}:{model.strip()}" if sep and provider.strip() and model.strip() else ""
 
     @field_validator("night_review_requests", mode="before")
     @classmethod

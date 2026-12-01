@@ -1232,7 +1232,7 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
     tryout = T.load(prop.tryout_json)
     attempts: list[dict[str, Any]] = [a for a in tryout.get("attempts") or [] if isinstance(a, dict)]
     tryout.update(state=T.TRYING, model=ref.model, attempts=attempts)
-    try_job = await _taught_try_job(platform, job, prop, ref, tryout)
+    try_job = await _taught_try_job(platform, job, prop, ref, tryout, night)
     if getattr(ref, "room", "") and getattr(ref, "check", ""):
         await _baseline_check(platform, prop, ref, tryout)
     while True:
@@ -1431,7 +1431,7 @@ def _evidence_of(engine: Any, proposal_id: str) -> str:
 
 
 async def _taught_try_job(platform: Any, job: dict[str, Any], prop: Any, ref: Any,
-                          tryout: dict[str, Any]) -> "dict[str, Any] | None":
+                          tryout: dict[str, Any], night: str = "") -> "dict[str, Any] | None":
     """Release D1 (T1): a draft the owner TAUGHT is tried on their own model
     when one is connected (``skills/own_model.pick``), free and Local only,
     so the work moves off the subscription it came from; its judging stays on
@@ -1451,15 +1451,27 @@ async def _taught_try_job(platform: Any, job: dict[str, Any], prop: Any, ref: An
             return None  # the work already runs on the owner's own model
         if tryout.get("on_failed"):
             return None  # it did not answer before: tried on the work's own model
-        got = await asyncio.to_thread(OM.pick, platform, not_this=(ref.provider, ref.model))
+        # Release D3: the model the owner named in "Move taught work to",
+        # else their own model (D1).
+        got = await asyncio.to_thread(OM.target, platform, not_this=(ref.provider, ref.model),
+                                      local_only=bool(ref.local_only))
         if got is None:
             return None
-        place = await asyncio.to_thread(OM.place_words, platform, got[0], got[1])
-        on = {"provider": got[0], "model": got[1], "place": place, "match": OM.match_tokens(ref.words)}
+        if not got["local"]:
+            # Not on the owner's network: its steps are counted like any
+            # model's, and the night's budget must allow it.
+            refused = await asyncio.to_thread(
+                B.may_spend, platform, provider=got["provider"], model=got["model"], account="",
+                local_only=False, night=night)
+            if refused:
+                return None
+        on = {"provider": got["provider"], "model": got["model"], "place": got["place"], "local": got["local"],
+              "match": OM.match_tokens(ref.words)}
         tryout["on"] = on
-        tryout["on_words"] = " ".join(x for x in (got[1], place) if x)
+        tryout["on_words"] = " ".join(x for x in (got["model"], got["place"]) if x)
+    local = on.get("local", True) is not False
     return {**job, "provider": str(on.get("provider") or ""), "model": str(on.get("model") or ""),
-            "account": "", "local_only": True, "free": True}
+            "account": "", "local_only": local or bool(ref.local_only), "free": local}
 
 
 async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: Any, tryout: dict[str, Any],

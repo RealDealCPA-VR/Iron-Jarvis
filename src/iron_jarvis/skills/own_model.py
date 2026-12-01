@@ -75,6 +75,54 @@ def pick(platform: Any, *, not_this: tuple[str, str] = ("", "")) -> "tuple[str, 
     return None
 
 
+def chosen(platform: Any) -> "tuple[str, str] | None":
+    """Release D3: the model the owner named in "Move taught work to"
+    (``config.taught_model``, "provider:model"), or None."""
+    raw = str(getattr(getattr(platform, "config", None), "taught_model", "") or "").strip()
+    provider, sep, model = raw.partition(":")
+    return (provider.strip(), model.strip()) if sep and provider.strip() and model.strip() else None
+
+
+def stays_here(platform: Any, provider: str, model: str) -> bool:
+    """Does a call to this model stay on the owner's PC or network? Never
+    raises (False)."""
+    try:
+        from ..providers import egress
+        from ..providers.local import is_local_provider
+
+        return bool(is_local_provider(provider) and egress.stays_on_this_network(
+            provider, getattr(platform, "providers", None), getattr(platform, "config", None), model))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def target(platform: Any, *, not_this: tuple[str, str] = ("", ""), local_only: bool = False
+           ) -> "dict[str, Any] | None":
+    """Release D3: the model a TAUGHT skill is tried on and moves to: the one
+    the owner named ("Move taught work to") when it is connected, else
+    :func:`pick` (their own model on this PC or network). ``{"provider",
+    "model", "place", "local"}``; None when there is none, it is the work's
+    own model, or the work was Local only and the model is not on the
+    owner's network. BLOCKING; never raises."""
+    try:
+        mgr = getattr(platform, "providers", None)
+        named = chosen(platform)
+        if named is not None and named != tuple(not_this):
+            available = getattr(mgr, "available", None)
+            if not callable(available) or available(named[0]):
+                local = stays_here(platform, *named)
+                if local or not local_only:
+                    return {"provider": named[0], "model": named[1], "local": local,
+                            "place": place_words(platform, *named) if local else ""}
+        got = pick(platform, not_this=not_this)
+        if got is None:
+            return None
+        return {"provider": got[0], "model": got[1], "local": True, "place": place_words(platform, *got)}
+    except Exception:  # noqa: BLE001
+        log.debug("own model: no target", exc_info=True)
+        return None
+
+
 def place_words(platform: Any, provider: str, model: str) -> str:
     """"on this PC" / "on your network" ("" when it is neither: never a
     guess). Never raises."""
@@ -113,7 +161,7 @@ def match_tokens(words: str) -> list[str]:
     return sorted(task_tokens(mask(str(words or ""))))
 
 
-def preferred(platform: Any, text: str) -> "dict[str, str] | None":
+def preferred(platform: Any, text: str, *, local_only: bool = False) -> "dict[str, str] | None":
     """The model the owner chose (Yes, use it) for a skill whose task ``text``
     IS: the same kind of task by the repeat rule that found the work in the
     first place (``templates.similarity`` of the words >= ``SAME_TASK``,
@@ -160,7 +208,10 @@ def preferred(platform: Any, text: str) -> "dict[str, str] | None":
         p, m = got
         cfg = getattr(platform, "config", None)
         mgr = getattr(platform, "providers", None)
-        if not is_local_provider(p) or not egress.stays_on_this_network(p, mgr, cfg, m):
+        local = is_local_provider(p) and egress.stays_on_this_network(p, mgr, cfg, m)
+        # Release D3: a model off the owner's network only when it is the one
+        # they named in "Move taught work to", and never for Local only work.
+        if not local and (local_only or (p, m) != chosen(platform)):
             return None
         available = getattr(mgr, "available", None)
         if callable(available) and not available(p):

@@ -2624,7 +2624,10 @@ async def own_model_turn(d: Any, body: Any, harness: Any, *, project: Any = None
             return None
         from ..skills import own_model as _own
 
-        got = await asyncio.to_thread(_own.preferred, d.platform, text)
+        from ..providers import egress as _eg
+
+        lo = bool(getattr(body, "local_only", False)) or _eg.current_scope().on
+        got = await asyncio.to_thread(_own.preferred, d.platform, text, local_only=lo)
         if not got:
             return None
         body.provider = got["provider"]
