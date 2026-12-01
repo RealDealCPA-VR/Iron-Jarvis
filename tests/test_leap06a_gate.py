@@ -331,6 +331,10 @@ LETS_RUN: dict[str, str] = {
     "mcp_read_resource": _APP_READS,
     "memory_read": _MEMORY,
     "memory_search": _MEMORY,
+    "memory_used": (
+        "lists what memory gave the last reply in this chat, from that reply's own saved list "
+        "(15-b, tests/test_next_leaps_15b_fix.py); fixes nothing: memory_fix asks first and is held"
+    ),
     "model_library": (
         "lists the models the library offers and which fit this PC (43-a): reads the shipped list, "
         "this PC's memory and a model server's own list of what it has installed; downloads "

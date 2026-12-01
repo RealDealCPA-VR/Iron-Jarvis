@@ -590,6 +590,12 @@
       "desktop": "forget one of your kept preferences"
     },
     {
+      "tool": "memory_fix",
+      "kind": "table",
+      "card": "fix something memory gave a reply",
+      "desktop": "fix something memory gave a reply"
+    },
+    {
       "tool": "lesson_add",
       "kind": "table",
       "card": "add a lesson to your preferences",
