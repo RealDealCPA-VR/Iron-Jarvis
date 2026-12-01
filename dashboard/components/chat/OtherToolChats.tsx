@@ -88,6 +88,10 @@ import {
   type OtherToolsMode,
   type Seen,
   type Watch,
+  TEACH_FAILED,
+  TEACH_LABEL,
+  TEACH_PATH,
+  teachNote,
 } from "@/lib/otherTools";
 
 /** Where a coding session on a real tool opens (lib/buildApp.buildCodeHref;
@@ -292,6 +296,25 @@ export default function OtherToolChats({
     [busy, go, onNavigate],
   );
 
+  // Release D1: teach a skill from this chat (the night review writes and
+  // tries it). The daemon's own words say what happens next.
+  const teach = useCallback(
+    async (tool: string, id: string) => {
+      if (busy) return;
+      setBusy(`teach:${id}`);
+      setNote(null);
+      try {
+        const answer = await post<unknown>(TEACH_PATH, { tool, id });
+        if (alive.current) setNote({ id, words: teachNote(answer) || TEACH_FAILED });
+      } catch (e) {
+        if (alive.current) setNote({ id, words: failureOf(e).message || TEACH_FAILED });
+      } finally {
+        if (alive.current) setBusy(null);
+      }
+    },
+    [busy],
+  );
+
   const change = useCallback(
     async (app: string, connect: boolean) => {
       if (busy) return;
@@ -438,6 +461,15 @@ export default function OtherToolChats({
                   {busy === c.id ? "Opening…" : "Continue here"}
                 </button>
               )}
+              <button
+                type="button"
+                data-testid={`other-chat-teach-${c.id}`}
+                disabled={busy !== null}
+                onClick={() => void teach(t.tool, c.id)}
+                className={`${SMALL_BUTTON} mt-1 block text-zinc-300 hover:bg-white/[0.06]`}
+              >
+                {busy === `teach:${c.id}` ? "Keeping…" : TEACH_LABEL}
+              </button>
             </div>
           </div>
         ) : null}

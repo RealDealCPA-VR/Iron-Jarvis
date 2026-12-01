@@ -86,6 +86,17 @@ export const APP_TOOL: Record<string, string> = {
   "claude-code": "claude-code",
 };
 /** The line drawn for a connected app that has reported nothing yet. */
+/** The skill tryouts plan, release D1: teach a skill from one chat. */
+export const TEACH_PATH = "/skills/teach";
+export const TEACH_LABEL = "Teach this to Iron Jarvis";
+export const TEACH_FAILED = "It could not be kept. Try again in a moment.";
+
+/** The note a teach answer carries ("Iron Jarvis will write a skill from this chat tonight …"). */
+export function teachNote(answer: unknown): string {
+  const r = answer && typeof answer === "object" && !Array.isArray(answer) ? (answer as Record<string, unknown>) : null;
+  return r && typeof r.note === "string" ? r.note.trim().slice(0, 400) : "";
+}
+
 export const TOOL_LABEL: Record<string, string> = { "claude-chat": "Claude Chat", codex: "Codex", "claude-code": "Claude Code" };
 
 /** v1.530.0: where the part is drawn, and what it shows there. The chat

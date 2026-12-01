@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from pydantic import BaseModel
 from fastapi import FastAPI, HTTPException
 
 from ..schemas import SkillLearningSettingsPatch, SkillProposalApproveBody
@@ -42,6 +43,9 @@ def _evidence(text: Any) -> dict[str, Any]:
         # The intelligence plan, release 10: the draft's final text was
         # found clean when it was written (``skills/draft_check``).
         "checked": got.get("checked") is True,
+        # Release D1: the one chat the owner taught (never its id or file).
+        **({"taught": {k: str(got["taught"].get(k) or "") for k in ("tool", "title", "model")}}
+           if isinstance(got.get("taught"), dict) else {}),
     }
 
 
@@ -99,6 +103,14 @@ def _decision_error(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=status, detail=detail)
 
 
+class TeachBody(BaseModel):
+    """Release D1: the chat to teach (``tool``: "claude-code", "codex" or
+    "chat" for an Iron Jarvis chat; ``id``: its id)."""
+
+    tool: str
+    id: str
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -134,6 +146,37 @@ def register(app: FastAPI, d) -> None:
     def skill_proposals() -> dict[str, Any]:
         """All proposals, pending first (the GET /sessions {…: [...]} shape)."""
         return {"proposals": [_proposal_view(p) for p in _engine().proposals()]}
+
+    @app.get("/skills/teach")
+    def teach_state(tool: str, id: str) -> dict[str, Any]:  # noqa: A002 - the chat's id
+        """Release D1: whether this chat was taught ("none" / "waiting" /
+        "taught"), for the chat's Teach item."""
+        from ...skills import teach as TT
+
+        return {"state": TT.state(d.platform, tool, id)}
+
+    @app.post("/skills/teach")
+    def teach_this(body: TeachBody) -> dict[str, Any]:
+        """Release D1: **Teach this to Iron Jarvis** on one chat (a Claude Code
+        or Codex chat on this PC, or an Iron Jarvis chat: ``tool`` "chat").
+        Keeps one skill candidate; the night review writes and tries the
+        skill. Refused in words (400/404/409)."""
+        from ...skills import teach as TT
+
+        try:
+            return TT.request(d.platform, body.tool, body.id)
+        except TT.TeachRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from exc
+
+    @app.post("/skills/teach/withdraw")
+    def teach_withdraw(body: TeachBody) -> dict[str, Any]:
+        """Release D1: take a teach request back while it waits."""
+        from ...skills import teach as TT
+
+        try:
+            return TT.withdraw(d.platform, body.tool, body.id)
+        except TT.TeachRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from exc
 
     @app.post("/skills/proposals/{proposal_id}/own-model/accept")
     def accept_own_model(proposal_id: str) -> dict[str, Any]:

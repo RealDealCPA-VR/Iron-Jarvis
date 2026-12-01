@@ -228,11 +228,13 @@ describe("the top-bar ⋯ offers the row ⋯'s chat actions", () => {
       .getAllByRole("button")
       .map((b) => (b.textContent ?? "").trim())
       .filter(Boolean);
-    expect(rows.slice(0, 6)).toEqual([
+    // Release D1 of the skill tryouts plan: Teach this to Iron Jarvis.
+    expect(rows.slice(0, 7)).toEqual([
       "Rename",
       "Pin to top",
       "Commit to memory",
       "Turn into workflow",
+      "Teach this to Iron Jarvis",
       "Add to project",
       "Archive",
     ]);
@@ -257,7 +259,7 @@ describe("the top-bar ⋯ offers the row ⋯'s chat actions", () => {
     await screen.findByRole("textbox", { name: "Message" });
     const panel = await openMenu();
     expect(within(panel).getByRole("button", { name: "Voice chat" })).toBeTruthy();
-    for (const id of ["chat-more-remember", "chat-more-workflow", "chat-more-project"]) {
+    for (const id of ["chat-more-remember", "chat-more-workflow", "chat-more-teach", "chat-more-project"]) {
       expect(within(panel).queryByTestId(id)).toBeNull();
     }
   });

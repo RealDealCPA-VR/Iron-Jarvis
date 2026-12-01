@@ -352,7 +352,12 @@ def skill_item(view: dict[str, Any]) -> dict[str, Any]:
     from ..learning import repeats
 
     evidence = view.get("evidence") if isinstance(view.get("evidence"), dict) else {}
-    if evidence.get("units"):
+    from ..skills import teach as _teach
+
+    if _teach.taught_of(evidence):
+        # Release D1: a skill the owner taught from one chat says which.
+        lines = [_teach.card_line(evidence), repeats.tools_line(evidence)]
+    elif evidence.get("units"):
         lines = [repeats.times_line(evidence), repeats.tools_line(evidence)]
     else:
         lines = [f"Written from {_plural(runs, 'earlier run')}"] if runs else []

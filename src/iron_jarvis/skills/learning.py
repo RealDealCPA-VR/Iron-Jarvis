@@ -155,6 +155,15 @@ _RUNS_CREATE_SYSTEM = (
     "or company, no figure, amount, date, account number or file name from "
     "them; say what kind of thing goes there instead."
 )
+#: The skill tryouts plan, release D1: the request for a draft written from
+#: ONE chat the owner chose to teach (``skills/teach``).
+_TAUGHT_CREATE_SYSTEM = (
+    _CREATE_SYSTEM
+    + " The owner chose this ONE chat to teach a task they will ask for again: keep "
+    "its STEPS, never its values. Write no name of a person, client or company, no "
+    "figure, amount, date, account number or file name from it; say what kind of "
+    "thing goes there instead."
+)
 #: 19-a: what one chat's record holds, at most.
 _CHAT_OWNER_LINES = 6
 _CHAT_REPLY = 300
@@ -872,6 +881,10 @@ class SkillLearningEngine:
     async def _distill_create(
         self, cand: SkillCandidateRecord, complete: Complete
     ) -> "SkillProposalRecord | str | None":
+        from .teach import SOURCE_TAUGHT
+
+        if str(getattr(cand, "source", "") or "") == SOURCE_TAUGHT:
+            return await self._distill_taught_create(cand, complete)
         if _is_chat(cand):
             return await self._distill_chat_create(cand, complete)
         if _is_repeat(cand):
@@ -1034,6 +1047,83 @@ class SkillLearningEngine:
                     chunk.append(f"- Iron Jarvis's reply, clipped: {line}")
             parts.append("\n".join(chunk))
         return "\n\n".join(parts), units, raw
+
+    async def _distill_taught_create(
+        self, cand: SkillCandidateRecord, complete: Complete
+    ) -> "SkillProposalRecord | str | None":
+        """Release D1: one draft from the ONE chat the owner taught
+        (``skills/teach``): an outside chat read again from its own file, or
+        an Iron Jarvis chat's task read again as the chat lane reads it. No
+        three-days rule (the owner chose it). Through the same door as every
+        draft (``_checked_mint``); its evidence keeps the taught block."""
+        from ..learning import repeats
+        from . import teach as TT
+
+        evidence = repeats.load_evidence(cand.evidence_json)
+        taught = TT.taught_of(evidence)
+        if not taught:
+            return "dismiss"
+        if str(taught.get("tool") or "") == TT.CHAT:
+            context = await asyncio.to_thread(self._chat_context, evidence)
+            if context is None:
+                return None
+            record, units, raw = context
+            if not units:
+                return "dismiss"  # the task is gone from its chat
+        else:
+            context2 = await asyncio.to_thread(self._outside_context, taught)
+            if context2 is None:
+                return "dismiss"  # the chat is gone from this PC
+            record, raw = context2
+        prompt = (
+            "The owner chose this one chat to teach Iron Jarvis a task they will ask for again. "
+            "Capture the repeatable procedure as a skill.\n\n"
+            f"{_fenced_record(record)}\n\n"
+            "Write the full SKILL.md now."
+        )
+        reply = await complete(_TAUGHT_CREATE_SYSTEM, prompt)
+        name, description, body = self._parse_skill_md(reply)
+        if not name:
+            return None
+        if self._slug_taken(slugify(name)):
+            return None
+        return await self._checked_mint(
+            raw,
+            kind="create",
+            skill_name=name,
+            description=description,
+            body_md=_compose_skill_md(name, description, body),
+            prev_body_md="",
+            source_session_ids=[str(cand.session_id)],
+            signature=cand.signature,
+            source=TT.SOURCE_TAUGHT,
+            evidence_json=json.dumps(evidence),
+        )
+
+    def _outside_context(self, taught: dict) -> "tuple[str, list[str]] | None":
+        """``(record, raw)`` of a taught Claude Code / Codex chat, read again
+        from its file (only read): the owner's requests, the steps in order,
+        the kinds of files, the final reply; every line masked and scanned,
+        the whole fenced by the caller. None when it cannot be read.
+        BLOCKING."""
+        from . import teach as TT
+
+        try:
+            _summary, events = TT.outside(str(taught.get("tool") or ""), str(taught.get("id") or ""))
+        except TT.TeachRefused:
+            return None
+        asks = [ev for ev in events if ev.get("action") == "prompt.submitted" and not ev.get("subagent")]
+        chunk = [f"A {TT.tool_words(str(taught.get('tool') or ''))} chat:"]
+        for ev in asks[:_CHAT_OWNER_LINES]:
+            line = _scanned_line(ev.get("text"), _CHAT_LINE, "chat")
+            if line:
+                chunk.append(f"- The owner: {line}")
+        steps = TT.trace(events)
+        chunk.append("- Steps, in order:\n" + ("\n".join(f"  {s}" for s in steps) or "  (none recorded)"))
+        reply = _scanned_line(TT.final_reply(events), _CHAT_REPLY, "chat")
+        if reply:
+            chunk.append(f"- The final reply, clipped: {reply}")
+        return "\n".join(chunk), TT.raw_of(events)
 
     async def _distill_refine(
         self, cand: SkillCandidateRecord, complete: Complete
@@ -1320,7 +1410,9 @@ class SkillLearningEngine:
             if row is None:
                 return False
             db.expunge(row)
-        if row.status != "pending" or str(row.source or SOURCE_RUN) == "chat":
+        if row.status != "pending" or str(row.source or SOURCE_RUN) in ("chat", "taught"):
+            # A chat's draft, and one the owner taught (release D1), always
+            # waits for the owner.
             return False
         units = [u for u in repeats.load_evidence(row.evidence_json).get("units") or [] if isinstance(u, dict)]
         if not units or any(bool(u.get("local_only", True)) for u in units):

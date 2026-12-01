@@ -484,6 +484,13 @@ def repeat_why(n: int, source: str = "chat") -> str:
     return f"Written from the {int(n)} times you asked for the same kind of task{where}."
 
 
+def _taught_why(evidence: dict[str, Any]) -> str:
+    """Release D1: why a taught draft was made (the chat the owner taught)."""
+    from ..skills import teach as TT
+
+    return TT.card_line(evidence)
+
+
 def _repeat_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str, Any]]:
     """19-a: first the repeat detector (``learning/repeats.detect``: the
     chats of the 35 days before ``end``, no model; it adds a chat candidate
@@ -519,7 +526,7 @@ def _repeat_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str
             "account": str(newest.get("account") or ""),
             # Fail closed: a unit that does not say is Local only.
             "local_only": (not units) or any(bool(u.get("local_only", True)) for u in units),
-            "why": repeat_why(len(units), str(cand.source or "chat")),
+            "why": (_taught_why(evidence) or repeat_why(len(units), str(cand.source or "chat"))),
         })
     allowed = [
         job for job in out
@@ -1117,9 +1124,10 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
     tryout = T.load(prop.tryout_json)
     attempts: list[dict[str, Any]] = [a for a in tryout.get("attempts") or [] if isinstance(a, dict)]
     tryout.update(state=T.TRYING, model=ref.model, attempts=attempts)
+    try_job = await _taught_try_job(platform, job, prop, ref, tryout)
     while True:
         attempts, early = await _tryout_version(platform, job, prop, ref, tryout, attempts, check, complete,
-                                                cap, night, extra)
+                                                cap, night, extra, try_job=try_job)
         if early is not None:
             return early, []
         # Release B: the version was tried ATTEMPTS times. Fix it where it
@@ -1132,6 +1140,13 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
             break
         attempts = nxt
     matched, judged = T.counts(tryout)
+    on = tryout.get("on") if isinstance(tryout.get("on"), dict) else None
+    if on is not None and judged:
+        # Release D1: the tries WERE on the owner's own model: they are its
+        # tries too (Release C's offer, no second set).
+        tryout["own"] = {**on, "attempts": list(tryout.get("attempts") or []), "state": T.TRIED, "same": True,
+                         **({"answer": tryout["own"]["answer"]} if isinstance(tryout.get("own"), dict)
+                            and tryout["own"].get("answer") else {})}
     if judged == T.ATTEMPTS and matched == judged:
         # Release C: it did the job every time; now on the owner's own model.
         early_own = await _tryout_own(platform, job, prop, ref, tryout, check, complete, extra)
@@ -1305,9 +1320,41 @@ def _evidence_of(engine: Any, proposal_id: str) -> str:
         return str(getattr(row, "evidence_json", "") or "")
 
 
+async def _taught_try_job(platform: Any, job: dict[str, Any], prop: Any, ref: Any,
+                          tryout: dict[str, Any]) -> "dict[str, Any] | None":
+    """Release D1 (T1): a draft the owner TAUGHT is tried on their own model
+    when one is connected (``skills/own_model.pick``), free and Local only,
+    so the work moves off the subscription it came from; its judging stays on
+    the work's own model (T2). Kept on the tryout (``on``) so a night cut off
+    carries on on the same model. None = tried as release A does."""
+    from ..learning import repeats
+    from ..skills import own_model as OM
+    from ..skills import teach as TT
+
+    if not TT.taught_of(repeats.load_evidence(getattr(prop, "evidence_json", ""))):
+        return None
+    on = tryout.get("on") if isinstance(tryout.get("on"), dict) else None
+    if on is None:
+        from ..providers.local import is_local_provider
+
+        if is_local_provider(ref.provider):
+            return None  # the work already runs on the owner's own model
+        got = await asyncio.to_thread(OM.pick, platform, not_this=(ref.provider, ref.model))
+        if got is None:
+            return None
+        place = await asyncio.to_thread(OM.place_words, platform, got[0], got[1])
+        on = {"provider": got[0], "model": got[1], "place": place, "match": OM.match_tokens(ref.words)}
+        tryout["on"] = on
+        tryout["on_words"] = " ".join(x for x in (got[1], place) if x)
+    return {**job, "provider": str(on.get("provider") or ""), "model": str(on.get("model") or ""),
+            "account": "", "local_only": True, "free": True}
+
+
 async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: Any, tryout: dict[str, Any],
                           attempts: list[dict[str, Any]], check: Any, complete: Any, cap: int, night: str,
-                          extra: dict[str, Any]) -> "tuple[list[dict[str, Any]], dict[str, Any] | None]":
+                          extra: dict[str, Any], *,
+                          try_job: "dict[str, Any] | None" = None
+                          ) -> "tuple[list[dict[str, Any]], dict[str, Any] | None]":
     """Try the draft's CURRENT text until its version has ``ATTEMPTS``
     tries. ``(attempts, None)`` when done; ``(attempts, entry)`` when the
     night stops first (saved, carried on the next night)."""
@@ -1326,7 +1373,8 @@ async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: An
         if not await asyncio.to_thread(_still_waits, engine, prop.id):
             return attempts, {**_entry(job, NOTHING, WHY_TRYOUT_ANSWERED), **extra}
         refused = await check()  # the judging call, counted first
-        left = cap - await asyncio.to_thread(B.requests_tonight, home, night)
+        free = bool(try_job and try_job.get("free"))
+        left = OWN_MAX_STEPS if free else cap - await asyncio.to_thread(B.requests_tonight, home, night)
         if not refused and left < 1:
             refused = B.WHY_CAP.format(cap=cap)
         if refused:
@@ -1338,19 +1386,25 @@ async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: An
             before = await asyncio.to_thread(T.snapshot, folder)
             try:
                 sid, finished, reply, steps = await _tryout_attempt(
-                    platform, ref, prop, n, words, folder, job, left)
+                    platform, ref, prop, n, words, folder, try_job or job, left)
             except _Refused as exc:
                 await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
                 return attempts, {**_entry(job, REFUSED, str(exc)), **extra}
-            for _ in range(max(0, steps)):  # every model step the run made
+            for _ in range(0 if free else max(0, steps)):  # every model step the run made (free: local)
                 await asyncio.to_thread(B.count, home, night)
             if not finished and steps == 0:
                 # The model never answered (down, signed out): not the
                 # draft's fault, so the try counts neither way, nothing is
-                # "fixed" for it, and it runs again another night.
+                # "fixed" for it, and it runs again another night. Release
+                # D1: the owner's own model did not answer, so a taught
+                # draft's tries go back to the work's own model (and say so).
+                if free:
+                    tryout.pop("on", None)
+                    tryout.pop("on_words", None)
+                    attempts.clear()  # never a count mixed from two models
                 await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
                 return attempts, {**_entry(job, REFUSED, WHY_TRYOUT_NO_ANSWER), **extra}
-            if not finished and steps >= left:
+            if not finished and steps >= left and not free:
                 # The night's limit cut the try short: not the draft's
                 # fault, so it is counted neither way and runs again.
                 await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)

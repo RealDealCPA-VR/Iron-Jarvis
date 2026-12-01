@@ -252,11 +252,13 @@ describe("which chats get the actions", () => {
     // W5 G1 put the row menu's other three actions (Commit to memory, Turn
     // into workflow, Add to project) between Pin and Archive, in the row's
     // order; chat-topbar-actions-v1329 pins them.
-    expect(rows.slice(0, 6)).toEqual([
+    // Release D1 of the skill tryouts plan: Teach this to Iron Jarvis.
+    expect(rows.slice(0, 7)).toEqual([
       "Rename",
       "Pin to top",
       "Commit to memory",
       "Turn into workflow",
+      "Teach this to Iron Jarvis",
       "Add to project",
       "Archive",
     ]);

@@ -201,7 +201,8 @@ def line(tryout: Any) -> str:
     dropped = t.get("dropped") if isinstance(t.get("dropped"), dict) else None
     if earlier or dropped:
         # Release B: each version's own count, oldest first, from its rows.
-        parts = ["Tried on a copy of your files."]
+        on = str(t.get("on_words") or "").strip()
+        parts = [f"Tried on a copy of your files{' with ' + on if on else ''}."]
         for i, v in enumerate([*earlier, {"attempts": t.get("attempts"), "step": t.get("step")}]):
             m, j = _counts_of(v.get("attempts"))
             label = "First version" if i == 0 else _fix_words(v.get("step"), after=True)
@@ -211,7 +212,8 @@ def line(tryout: Any) -> str:
             how = f"did worse, {m} of {j}" if j else "could not be judged"
             parts.append(f"{_fix_words(dropped.get('step'), after=False)} {how}, so it was not kept.")
         return " ".join(parts) + tail
-    head = f"Tried {judged} times on a copy of your files."
+    on = str(t.get("on_words") or "").strip()
+    head = f"Tried {judged} times on a copy of your files{' with ' + on if on else ''}."
     if matched == judged:
         return f"{head} It did the job the way you did, {matched} of {judged}."
     if matched == 0:
@@ -238,7 +240,8 @@ def own_line(tryout: Any) -> str:
     not tried there, or not judged). Built from its rows."""
     t = tryout if isinstance(tryout, dict) else load(tryout)
     own = t.get("own") if isinstance(t.get("own"), dict) else None
-    if own is None or str(own.get("state") or "") != TRIED:
+    if own is None or str(own.get("state") or "") != TRIED or own.get("same"):
+        # Release D1: tries made ON the owner's model already say so.
         return ""
     matched, judged = own_counts(own)
     if not judged:
@@ -332,6 +335,8 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
         folder = ""
         reply = ""
         agent_type = ""
+        if newest.get("outside"):
+            return _outside_reference(newest, units)
         if newest.get("run"):
             got = repeats.reread_runs(engine, {"units": [newest]})
             if not got:
@@ -378,6 +383,40 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
     except Exception:  # noqa: BLE001 — unreadable: not tried, said so
         log.debug("tryout: the reference could not be read", exc_info=True)
         return "unreadable"
+
+
+def _outside_reference(newest: dict, units: list) -> "Reference | str":
+    """Release D1: a taught Claude Code / Codex chat as the reference, read
+    again from its own file (only read; ``skills/teach``). The same rules as
+    a run or a chat: a chat that ran commands is not tried (D2 tries it in the
+    sealed room), nor one whose files are gone. BLOCKING."""
+    from . import teach as TT
+
+    tool, _, chat_id = str(newest.get("outside") or "").partition(":")
+    try:
+        summary, events = TT.outside(tool, chat_id)
+    except TT.TeachRefused:
+        return "unreadable"
+    if TT.ran_commands(events):
+        return "commands"
+    if TT.read_outside(events):
+        return "unreadable"
+    read, wrote = TT.paths(events)
+    inputs = [p for p in read if Path(p).is_file()]
+    if read and not inputs:
+        return "gone"
+    if not read:
+        return "nothing"
+    if sum(Path(p).stat().st_size for p in inputs) > COPY_MAX_BYTES:
+        return "too_big"
+    words = TT.request_words(events)
+    reply = TT.final_reply(events)
+    return Reference(
+        words=words, folder=str(summary.get("project") or ""), inputs=inputs, outputs=wrote, reply=reply,
+        provider=str(newest.get("provider") or ""), model=str(newest.get("model") or ""), account="",
+        local_only=any(bool(u.get("local_only", True)) for u in units),
+        agent_type="", tools=TT.tools_of(events), trace=TT.trace(events), raw=TT.raw_of(events),
+    )
 
 
 def _chat_folder(engine: Any, thread_id: str) -> str:

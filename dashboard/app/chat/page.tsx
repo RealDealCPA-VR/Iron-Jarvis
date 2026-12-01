@@ -72,6 +72,7 @@ import {
   FolderPen,
   Gauge,
   GitBranch,
+  GraduationCap,
   Globe,
   House,
   Loader2,
@@ -7953,6 +7954,26 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     }
   }
 
+  // The skill tryouts plan, release D1: "Teach this to Iron Jarvis". The
+  // night review writes a skill from this chat and tries it on a copy of the
+  // files; the daemon's own words say so.
+  const [teachingId, setTeachingId] = useState<string | null>(null);
+  async function teachThread(id: string) {
+    if (teachingId) return;
+    setTeachingId(id);
+    try {
+      await saveChainRef.current.catch(() => {});
+      const answer = await post<{ note?: string }>("/skills/teach", { tool: "chat", id });
+      setThreadMenu(null);
+      setNotice(typeof answer?.note === "string" && answer.note ? answer.note : "Kept.");
+    } catch (e) {
+      setThreadMenu(null);
+      setNotice(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setTeachingId(null);
+    }
+  }
+
   async function rememberThread(id: string) {
     if (rememberingId) return; // one commit at a time
     setRememberingId(id);
@@ -12854,6 +12875,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                   </button>
                   <button
                     type="button"
+                    data-testid="chat-more-teach"
+                    aria-disabled={teachingId !== null || undefined}
+                    onClick={async () => {
+                      if (teachingId) return;
+                      await teachThread(threadId);
+                      closeMenu();
+                    }}
+                    className={`${menuRow} aria-disabled:cursor-default aria-disabled:opacity-60`}
+                  >
+                    {teachingId === threadId ? (
+                      <Loader2 size={15} className="shrink-0 animate-spin text-accent-soft" />
+                    ) : (
+                      <GraduationCap size={15} className="shrink-0 text-zinc-400" />
+                    )}
+                    <span className="min-w-0 flex-1">Teach this to Iron Jarvis</span>
+                  </button>
+                  <button
+                    type="button"
                     data-testid="chat-more-project"
                     aria-expanded={moreProjectsOpen}
                     onClick={() => setMoreProjectsOpen((v) => !v)}
@@ -14350,6 +14389,21 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               <GitBranch size={14} className="shrink-0 text-zinc-400" />
                             )}
                             Turn into workflow
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="thread-menu-teach"
+                            className={item}
+                            disabled={teachingId !== null}
+                            onClick={() => void teachThread(mt.id)}
+                          >
+                            {teachingId === mt.id ? (
+                              <Loader2 size={14} className="shrink-0 animate-spin text-accent-soft" />
+                            ) : (
+                              <GraduationCap size={14} className="shrink-0 text-zinc-400" />
+                            )}
+                            Teach this to Iron Jarvis
                           </button>
                           <button
                             type="button"
