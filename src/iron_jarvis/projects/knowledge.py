@@ -231,6 +231,15 @@ def ground(
                 )
             )
         )
+    if rows:
+        # Next leaps 15-b: an item the owner said not to bring up again
+        # ("That's wrong" under a reply) is left out (``memory/excluded.py``;
+        # nothing changes while nothing is excluded).
+        from ..memory.excluded import is_excluded, refs
+
+        table = refs(platform.engine, ("project",))
+        if table:
+            rows = [r for r in rows if not is_excluded(table, "project", r.id)]
     if not rows:
         return ""
     total = sum(r.size for r in rows)
@@ -314,6 +323,7 @@ def _note_told(body: str, named: "list[tuple[str, Any]]", project_id: str) -> No
                                                    or f"\n## {head}\n" in body):
                 continue
             _used.note("project", r.id, head, when=getattr(r, "created_at", None),
-                       href=f"/projects/{project_id}", text=f"{head} {str(r.text or '')[:600]}")
+                       href=f"/projects/{project_id}", text=f"{head} {str(r.text or '')[:600]}",
+                       fix=_used.EXCLUDE_FIXES)
     except Exception:  # noqa: BLE001 — the list is extra; the knowledge is not
         log.debug("project knowledge: the items told could not be listed", exc_info=True)

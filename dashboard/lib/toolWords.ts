@@ -162,6 +162,8 @@ const WORDS: Record<string, string> = {
   // TOOL_WORDS and agents/mission.ASK_WORDS say the same (pinned equal).
   preference_edit: "change one of your kept preferences",
   preference_forget: "forget one of your kept preferences",
+  // Next leaps 15-b: That's wrong from chat.
+  memory_fix: "fix something memory gave a reply",
   lesson_add: "add a lesson to your preferences",
   persona_create: "make a chat persona",
   persona_update: "change a chat persona",

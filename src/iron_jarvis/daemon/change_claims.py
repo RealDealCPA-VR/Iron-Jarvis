@@ -166,7 +166,10 @@ _RECORD_TOOLS: dict[str, frozenset[str]] = {
          # …or kept in another of the user's memories ("saved to memory").
          "memory_write", "memory_propose", "ltm_append", "brain_save", "notebook",
          # v1.499.0 (leap 3 Phase 3): …or kept for ONE client.
-         "client_preference_add", "client_preference_change", "client_preference_forget"}
+         "client_preference_add", "client_preference_change", "client_preference_forget",
+         # Next leaps 15-b: That's wrong (a memory entry, a preference, or the
+         # owner's right words kept as one).
+         "memory_fix"}
     ),
     "persona": frozenset({"persona_create", "persona_update", "persona_delete"}),
     # v1.438.0 (Wave 4 group A, settings/records_build): the night shift and a

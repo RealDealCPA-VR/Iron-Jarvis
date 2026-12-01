@@ -33,6 +33,7 @@ import { Card } from "@/components/ui";
 import { MemorySurface } from "@/components/memory/MemorySurface";
 import { MemoryReview } from "@/components/memory/MemoryReview";
 import { BrainUnsaved } from "@/components/memory/BrainUnsaved";
+import { NotBroughtUp } from "@/components/memory/NotBroughtUp";
 
 /** One row of `/ltm/sources` -> `bases[]`. `available` is deliberately
  *  THREE-valued: true (reachable), false (checked and it isn't), null/absent
@@ -200,6 +201,9 @@ export default function MemoryPage() {
         <BrainUnsaved />
         <MemoryBaseHealth />
         <MemoryReview />
+        {/* Next leaps 15-b: what you said not to bring up again (hidden
+            while there is none). */}
+        <NotBroughtUp />
       </div>
     </>
   );

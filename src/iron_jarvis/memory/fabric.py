@@ -371,8 +371,34 @@ class MemoryFabric:
             hits += part
 
         hits = [h for h in hits if h.score > min_score]
+        # Next leaps 15-b: what the owner said not to bring up again
+        # (``memory/excluded.py``; one read per recall, and nothing changes
+        # while nothing is excluded).
+        hits = self._without_excluded(hits)
         hits.sort(key=lambda h: h.score, reverse=True)
         return self._seat(self._dedupe(hits), max(0, k), wanted)
+
+    def _without_excluded(self, hits: list[FabricHit]) -> list[FabricHit]:
+        """``hits`` less every hit whose item the owner said not to bring up
+        again ("That's wrong" › Don't bring this up again, next leaps 15-b),
+        matched by the item's kind and its id as a reply carries it. A list
+        that cannot be read leaves every hit in (``excluded.refs``). Never
+        raises."""
+        if not hits or self.engine is None:
+            return hits
+        try:
+            from .excluded import KINDS as _EXCLUDABLE
+            from .excluded import is_excluded, refs
+
+            table = refs(self.engine)
+            if not table:
+                return hits
+            return [h for h in hits
+                    if not (_USED_KIND.get(h.source) in _EXCLUDABLE
+                            and is_excluded(table, _USED_KIND.get(h.source, ""), h.ref))]
+        except Exception:  # noqa: BLE001 — unsure: memory is kept
+            log.debug("memory fabric: the excluded list could not be applied", exc_info=True)
+            return hits
 
     def ground(
         self,
@@ -721,8 +747,11 @@ class MemoryFabric:
                     ref=getattr(rec, "key", "") or getattr(rec, "id", ""),
                     snippet=_clip(getattr(rec, "text", "")),
                     score=float(score),
+                    # 15-b: the row's own id, so That's wrong finds THIS
+                    # entry (a key is shared across layers and scopes).
                     extra={"layer": getattr(rec, "layer", ""),
-                           "scope_id": getattr(rec, "scope_id", None)},
+                           "scope_id": getattr(rec, "scope_id", None),
+                           "id": getattr(rec, "id", "")},
                 )
             )
         return out
@@ -1234,6 +1263,15 @@ def _note_hits(told: "list[tuple[FabricHit, str]]") -> None:
             fix: tuple[str, ...] = ()
             label = h.title or told_words
             when: Any = None
+            ref: Any = h.ref
+            where: Any = ""
+            # 15-b: what is kept elsewhere is not brought up again (and the
+            # owner's right words kept as a preference); a memory entry is
+            # changed or forgotten where it is kept.
+            if kind in ("file", "note", "chat", "run", "project"):
+                fix = _used.EXCLUDE_FIXES
+            if kind == "note":
+                where = h.ref
             if kind == "file":
                 path = str(extra.get("path") or h.ref or "")
                 label = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or path
@@ -1253,11 +1291,13 @@ def _note_hits(told: "list[tuple[FabricHit, str]]") -> None:
                 label = told_words
                 href = _used.PREFERENCES_HREF
                 if str(extra.get("scope") or "user") == "user":
-                    fix = _used.FIXES
+                    fix = _used.CHANGE_FIXES
             elif kind == "memory":
                 label = told_words
-            _used.note(kind, h.ref, label, when=when, href=href, fix=fix,
-                       text=f"{h.title} {snippet}")
+                ref = extra.get("id") or h.ref
+                fix = _used.CHANGE_FIXES if extra.get("id") else ()
+            _used.note(kind, ref, label, when=when, href=href, fix=fix,
+                       text=f"{h.title} {snippet}", where=where)
     except Exception:  # noqa: BLE001 — the list is extra; the prompt is not
         log.debug("memory fabric: the hits told could not be listed", exc_info=True)
 

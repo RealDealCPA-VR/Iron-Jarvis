@@ -137,6 +137,9 @@ OWN_PLACE = frozenset({
     # Next leaps 28-a: the folder's coding record (settings/records_scoreboard),
     # armed by its words through records.record_tools_for.
     "coding_record",
+    # Next leaps 15-b: what memory gave the last reply (settings/records_memory),
+    # armed by its words through records.record_tools_for.
+    "memory_used",
 })
 
 
@@ -600,6 +603,9 @@ READER_FOR = {
     "workflow_run": "workflow_list",
     "preference_edit": "preference_list",
     "preference_forget": "preference_list",
+    # Next leaps 15-b: That's wrong names an item of the last reply's list,
+    # which memory_used gives.
+    "memory_fix": "memory_used",
     # v1.499.0 (leap 3 Phase 3): a client is changed BY ITS NAME, so its
     # changers bring the (walled) list of clients.
     "client_answer": "client_list",

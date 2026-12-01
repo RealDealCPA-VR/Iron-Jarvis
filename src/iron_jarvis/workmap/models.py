@@ -127,6 +127,11 @@ class WorkRecap(SQLModel, table=True):
     #: keeps a recap). False (or NULL on a row kept before 04-b) = not yet:
     #: ``open_items.backfill`` carries it once.
     open_synced: bool = False
+    #: Next leaps 15-b: the lines the owner withdrew ("That's wrong" under a
+    #: reply): a JSON list of their keys (``open_items.text_key`` of a line's
+    #: words, the label left off). ``recap.check`` refuses such a line on
+    #: every later rewrite, and ``recap._store`` keeps the list across one.
+    withdrawn_json: str = ""
 
 
 # --------------------------------------------------------------------------- #

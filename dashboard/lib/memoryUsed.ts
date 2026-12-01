@@ -18,6 +18,17 @@
  *
  * The heading is "From memory", never "I used": the list is what Jarvis was
  * given, not a claim about what the model relied on.
+ *
+ * THAT'S WRONG FOR EVERY KIND (next leaps 15-b, R3.20). Each item says which
+ * fixes it takes (`fix`): a preference, a client's preference and a memory
+ * entry are corrected or forgotten; a recap is corrected or WITHDRAWN (never
+ * rewritten for the owner); what is kept elsewhere (a note, an earlier chat,
+ * an agent run, a file, earlier work, project knowledge) is corrected in the
+ * owner's words or simply not brought up again (`exclude`). A note is never
+ * edited (D-15.2): the box opens it where it lives (`where`). A preference
+ * and a client's preference keep their own routes (15-a); every other kind
+ * goes through the daemon's one door, `POST /memory/used/fix`, which checks
+ * the item really was in that reply's list.
  */
 
 import { clientPrefPath, isClientPrefId } from "@/lib/clients";
@@ -42,7 +53,7 @@ export type MemoryKind =
   | "file"
   | "project";
 
-export type MemoryFix = "correct" | "forget";
+export type MemoryFix = "correct" | "forget" | "exclude";
 
 export interface MemoryUsedItem {
   kind: MemoryKind;
@@ -57,6 +68,8 @@ export interface MemoryUsedItem {
   shaped: boolean;
   /** A client's preference: the client it is kept for. */
   client?: string;
+  /** A note: the https address it lives at (15-b, D-15.2: opened there). */
+  where?: string;
 }
 
 const KINDS: readonly MemoryKind[] = [
@@ -96,6 +109,17 @@ export const FORGET = "Forget it";
 export const CANCEL = "Cancel";
 export const FIXED = "Fixed.";
 export const FORGOTTEN = "Forgotten.";
+/** 15-b: the field's words for every kind but a preference. */
+export const RIGHT_WORDS_PLACEHOLDER = "What is right";
+/** 15-b: the second press, per kind (a preference's is FORGET). */
+export const WITHDRAW = "Withdraw it";
+export const EXCLUDE = "Don't bring this up again";
+/** 15-b: what is said once it is done. */
+export const WITHDRAWN = "Withdrawn.";
+export const EXCLUDED = "Won't be brought up again.";
+export const KEPT_AS_PREFERENCE = "Your words are kept as a preference.";
+export const NOT_EDITED = "It is not changed where it is kept.";
+export const OPEN_WHERE = "Open where it is kept";
 export const UNDO = "Undo";
 export const PUT_BACK = "Put back as it was.";
 export const NO_UNDO = "This one can't be undone here.";
@@ -148,7 +172,7 @@ export function decodeMemoryUsed(raw: unknown): MemoryUsedItem[] {
     seen.add(key);
     const href = str(o.href, 300);
     const fix = Array.isArray(o.fix)
-      ? (o.fix.filter((f) => f === "correct" || f === "forget") as MemoryFix[])
+      ? (o.fix.filter((f) => f === "correct" || f === "forget" || f === "exclude") as MemoryFix[])
       : [];
     const item: MemoryUsedItem = {
       kind,
@@ -159,6 +183,9 @@ export function decodeMemoryUsed(raw: unknown): MemoryUsedItem[] {
       fix: Array.from(new Set(fix)),
       shaped: o.shaped === true,
     };
+    // 15-b: only a note carries where it lives, and only an https address.
+    const where = str(o.where, 300);
+    if (kind === "note" && /^https:\/\/[^\s]+$/.test(where)) item.where = where;
     if (kind === "client_preference") {
       const client = str(o.client, 40);
       if (/^client_[0-9a-f]{12}$/.test(client) && isClientPrefId(id)) item.client = client;
@@ -247,12 +274,19 @@ export function popupItems(used: readonly MemoryUsedItem[]): MemoryUsedItem[] {
   return ordered.slice(0, SHOWN_MAX);
 }
 
-/** Can this item be corrected or forgotten from the pop-up (15-a: a kept
+/** Does this item go through its store's OWN routes (15-a: a kept
  *  preference, and a client's preference)? */
-export function canFix(it: MemoryUsedItem): boolean {
+export function ownRoute(it: MemoryUsedItem): boolean {
+  return it.kind === "preference" || (it.kind === "client_preference" && !!it.client);
+}
+
+/** Can this item be fixed from the pop-up? It offers a fix, and either its
+ *  store has its own routes (15-a) or the reply names its turn, so the
+ *  daemon can check the item was really given to it (15-b). */
+export function canFix(it: MemoryUsedItem, turnId = ""): boolean {
   if (!it.fix.length) return false;
-  if (it.kind === "preference") return true;
-  return it.kind === "client_preference" && !!it.client;
+  if (it.kind === "client_preference" && !it.client) return false;
+  return ownRoute(it) || !!turnId;
 }
 
 /** The route a fix calls: the EXISTING routes of the store it is kept in. */
@@ -260,6 +294,53 @@ export function fixPath(it: MemoryUsedItem): string {
   if (it.kind === "preference") return `/memory/preferences/${encodeURIComponent(it.id)}`;
   if (it.kind === "client_preference" && it.client) return clientPrefPath(it.client, it.id);
   throw new Error("This item cannot be changed here.");
+}
+
+/** 15-b: the one door for every other kind. */
+export const FIX_ROUTE = "/memory/used/fix";
+
+/** 15-b: the body of a fix through {@link FIX_ROUTE}. */
+export function fixBody(
+  it: MemoryUsedItem,
+  action: MemoryFix,
+  turnId: string,
+  threadId = "",
+  text = "",
+): Record<string, string> {
+  const body: Record<string, string> = { turn_id: turnId, kind: it.kind, item_id: it.id, action };
+  if (threadId) body.thread_id = threadId;
+  if (action === "correct") body.text = text;
+  return body;
+}
+
+/** 15-b: the second press of an item (the first is Save with the right
+ *  words), or null when it has none: Forget it, Withdraw it (a recap) or
+ *  Don't bring this up again (what is kept elsewhere). */
+export function otherFix(it: MemoryUsedItem): { action: MemoryFix; words: string } | null {
+  if (it.fix.includes("exclude")) return { action: "exclude", words: EXCLUDE };
+  if (it.fix.includes("forget")) return { action: "forget", words: it.kind === "recap" ? WITHDRAW : FORGET };
+  return null;
+}
+
+/** 15-b: the field's placeholder: a preference's own words, else "What is right". */
+export function rightPlaceholder(it: MemoryUsedItem): string {
+  return it.kind === "preference" || it.kind === "client_preference" ? RIGHT_PLACEHOLDER : RIGHT_WORDS_PLACEHOLDER;
+}
+
+export type FixState = "fixed" | "forgotten" | "withdrawn" | "excluded";
+
+/** 15-b: what is said once a fix is done. */
+export function doneWords(state: FixState): string {
+  if (state === "forgotten") return FORGOTTEN;
+  if (state === "withdrawn") return WITHDRAWN;
+  if (state === "excluded") return EXCLUDED;
+  return FIXED;
+}
+
+/** 15-b: the state a daemon answer names, else the one the press asked for. */
+export function stateOf(res: unknown, fallback: FixState): FixState {
+  const s = res && typeof res === "object" ? (res as { state?: unknown }).state : undefined;
+  return s === "fixed" || s === "forgotten" || s === "withdrawn" || s === "excluded" ? s : fallback;
 }
 
 /** The Undo id a fix's answer carries ("" when it could not be recorded). */

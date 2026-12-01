@@ -271,6 +271,12 @@ class Reader:
         self.withhold = withhold
         self.outside = outside
         self.phone = phone
+        # Next leaps 15-b: the work the owner said not to bring up again
+        # ("That's wrong" under a reply, ``memory/excluded.py``), read once
+        # per read; a list that cannot be read leaves nothing out.
+        from ..memory.excluded import refs as _excluded_refs
+
+        self.excluded = _excluded_refs(engine, ("work",))
 
     @classmethod
     def open(cls, platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "",
@@ -307,10 +313,16 @@ class Reader:
 
     # -- the three questions ------------------------------------------------
     def allowed(self, r: dict[str, Any]) -> bool:
-        """Not archived, and not Local only / kept home unless the turn may
-        recall such work (asked of a row AS IT IS NOW)."""
+        """Not archived, not excluded by the owner (15-b), and not Local
+        only / kept home unless the turn may recall such work (asked of a row
+        AS IT IS NOW)."""
         if r["archived"]:
             return False
+        if self.excluded:
+            from ..memory.excluded import is_excluded
+
+            if is_excluded(self.excluded, "work", r.get("id") or ""):
+                return False
         return not (self.withhold and (r["local_only"] or r["keep_home"]))
 
     def told(self, r: dict[str, Any]) -> bool:

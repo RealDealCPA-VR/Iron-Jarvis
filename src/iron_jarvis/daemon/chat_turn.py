@@ -6145,6 +6145,12 @@ def _connector_memory_block(d, sources: list[str], query: str) -> str:
         return ""
     lines: list[str] = []
     used = 0
+    # Next leaps 15-b: a note the owner said not to bring up again is left
+    # out (``memory/excluded.py``; nothing changes while nothing is excluded).
+    from ..memory.excluded import is_excluded as _is_excluded
+    from ..memory.excluded import refs as _excluded_refs
+
+    _excluded = _excluded_refs(getattr(d.platform, "engine", None), ("note",))
     for name in sources:
         try:
             hits = d.platform.ltm.search(query, k=3, source=name)
@@ -6153,6 +6159,10 @@ def _connector_memory_block(d, sources: list[str], query: str) -> str:
         for h in hits:
             snippet = str(h.get("snippet") or h.get("title") or "").strip()
             if not snippet:
+                continue
+            if _excluded and _is_excluded(
+                _excluded, "note", f"{name}:{h.get('ref') or str(h.get('title') or h.get('ref') or 'note')}"
+            ):
                 continue
             snippet = snippet.replace("\n", " ")[:280]
             head = str(h.get("title") or h.get("ref") or "note")
@@ -6163,10 +6173,13 @@ def _connector_memory_block(d, sources: list[str], query: str) -> str:
             used += len(line)
             # Next leaps 15-a: listed on the reply's ``used`` (only while the
             # chat hop collects; ``memory.used``). A note kept outside Iron
-            # Jarvis is never edited from here (D-15.2): it has no fix.
+            # Jarvis is never edited from here (D-15.2): 15-b's fix stops
+            # using it (and keeps the owner's right words as a preference),
+            # and the box opens it where it lives (``where``).
             from ..memory import used as _used
 
-            _used.note("note", f"{name}:{h.get('ref') or head}", head, text=f"{head} {snippet}")
+            _used.note("note", f"{name}:{h.get('ref') or head}", head, text=f"{head} {snippet}",
+                       fix=_used.EXCLUDE_FIXES, where=h.get("ref") or "")
     if not lines:
         return ""
     return (
@@ -13242,7 +13255,7 @@ def memory_used_receipt(grounding: Any, reply: Any, body: Any) -> list[dict[str,
     try:
         from ..memory import used as _used
 
-        return _used.finish(
+        out = _used.finish(
             list(getattr(grounding, "used", None) or []),
             reply=str(reply or ""),
             question=_used.conversation(getattr(body, "messages", None) or []),
@@ -13250,6 +13263,18 @@ def memory_used_receipt(grounding: Any, reply: Any, body: Any) -> list[dict[str,
     except Exception:  # noqa: BLE001 — the list is extra; the reply is not
         log.debug("the memory-used list could not be made", exc_info=True)
         return []
+    # Next leaps 15-b: the list as the reply carries it, kept by its turn and
+    # chat (process memory, ``memory.used.remember_turn``), so a fix from the
+    # box or from chat's memory_fix is checked against what that reply was
+    # really given. Both lanes come through here, so both keep it.
+    try:
+        from . import durable_turns as _durable
+
+        chat = str(getattr(body, "thread_id", "") or "") or _durable.current_turn()[1]
+        _used.remember_turn(getattr(body, "turn_id", "") or "", chat, out)
+    except Exception:  # noqa: BLE001 — the record is extra; the reply is not
+        log.debug("the memory-used list could not be kept", exc_info=True)
+    return out
 
 
 def memory_used_more(grounding: Any) -> int:

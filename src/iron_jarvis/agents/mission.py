@@ -398,6 +398,8 @@ ASK_WORDS: dict[str, str] = {
     # lessons and personas from chat (settings.records_self).
     "preference_edit": "change one of your kept preferences",
     "preference_forget": "forget one of your kept preferences",
+    # Next leaps 15-b: That's wrong from chat (settings/records_memory).
+    "memory_fix": "fix something memory gave a reply",
     "lesson_add": "add a lesson to your preferences",
     "persona_create": "make a chat persona",
     "persona_update": "change a chat persona",
@@ -741,6 +743,10 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "open_item_reopen": ("looked over this folder's open items", "open item check"),
     # Next leaps 28-a: the folder's coding record. Twin: lib/runWords.ts AGENT_TOOLS.
     "coding_record": ("looked up how each model did in this folder", "coding record"),
+    # Next leaps 15-b: what memory gave a reply, and That's wrong. Twin:
+    # lib/runWords.ts AGENT_TOOLS.
+    "memory_used": ("looked up what memory gave a reply", "memory lookup"),
+    "memory_fix": ("changed something memory gave a reply", "memory fix"),
     "client_list": ("listed your clients", "client list"),
     "client_answer": ("noted whether a name is one of your clients", "client answer"),
     "client_update": ("changed one of your clients", "client change"),

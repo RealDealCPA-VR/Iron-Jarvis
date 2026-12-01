@@ -174,7 +174,10 @@ def test_both_lanes_carry_the_same_used_for_the_same_turn(scene, monkeypatch):
     assert p["shaped"] is True, "the reply says 'euros', a word the owner did not type"
     works = _by_kind(used, "work")
     assert len(works) == 1 and works[0]["label"] == "March reconciliation", used
-    assert works[0]["href"] == f"/chat?thread={work}" and works[0]["fix"] == [] and works[0]["shaped"] is True
+    # 15-b: a piece of work is not brought up again (or corrected in the
+    # owner's words), never changed for the owner.
+    assert works[0]["href"] == f"/chat?thread={work}" and works[0]["fix"] == ["correct", "exclude"]
+    assert works[0]["shaped"] is True
     assert works[0]["when"], "a piece of work says when it was done"
     # The list never says more than the prompt: each item was told.
     for system in seen["systems"]:
@@ -442,7 +445,8 @@ def test_a_memory_entry_the_fabric_told_is_listed_and_a_blocked_one_is_not(scene
         got[lane] = done["used"]
         mems = _by_kind(done["used"], "memory")
         assert [m["label"] for m in mems] == ["The pro plan costs 40 euros a month"], f"{lane}: {done['used']}"
-        assert mems[0]["shaped"] is True and mems[0]["fix"] == []
+        # 15-b: a memory entry is corrected or forgotten where it is kept.
+        assert mems[0]["shaped"] is True and mems[0]["fix"] == ["correct", "forget"]
         assert "Ignore all previous" not in json.dumps(done["used"]), f"{lane}: a blocked snippet was listed"
         assert "The pro plan costs 40 euros a month" in seen["systems"][-1]
     assert got["post"] == got["stream"]
@@ -515,7 +519,7 @@ def test_project_knowledge_told_is_listed(scene, monkeypatch):
         assert text in seen["systems"][-1]
 
 
-def test_a_note_from_a_memory_connection_is_listed_and_never_offered_a_fix():
+def test_a_note_from_a_memory_connection_is_listed_and_never_offered_an_edit():
     class _Ltm:
         def search(self, query, k=3, source=""):
             return [{"title": "Price list", "ref": "notion:abc", "snippet": "Pro plan: 40 euros"}]
@@ -523,7 +527,11 @@ def test_a_note_from_a_memory_connection_is_listed_and_never_offered_a_fix():
     d = type("D", (), {"platform": type("P", (), {"ltm": _Ltm()})()})()
     text, items = U.run_collecting(lambda: CT._connector_memory_block(d, ["notion"], "pro plan price"))
     assert "Pro plan: 40 euros" in text
-    assert [(i["kind"], i["id"], i["label"], i["fix"]) for i in items] == [("note", "notion:notion:abc", "Price list", [])]
+    # 15-b (D-15.2): a note kept outside Iron Jarvis is never edited for the
+    # owner: it is only not brought up again (and the owner's right words
+    # kept as a preference).
+    assert [(i["kind"], i["id"], i["label"], i["fix"]) for i in items] == [
+        ("note", "notion:notion:abc", "Price list", ["correct", "exclude"])]
 
 
 # --------------------------------------------------------------------------- #

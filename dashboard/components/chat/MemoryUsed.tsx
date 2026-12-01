@@ -23,7 +23,13 @@
  * - on a kept preference or a client's preference, That's wrong lets the
  *   owner type the right one (Save) or Forget it, through the EXISTING
  *   routes of the store it is kept in; then "Fixed." with Undo (the
- *   journal's own Undo, `POST /undo/{id}`), or says plainly when it cannot.
+ *   journal's own Undo, `POST /undo/{id}`), or says plainly when it cannot;
+ * - 15-b: EVERY kind has That's wrong: the right words (Save) or its second
+ *   press, Forget it (a memory entry), Withdraw it (a recap) or Don't bring
+ *   this up again (a note, an earlier chat, an agent run, a file, earlier
+ *   work, project knowledge), through the daemon's one door
+ *   (`POST /memory/used/fix`, which checks the item was this reply's). A
+ *   note is never edited (D-15.2): it says so, and opens where it lives.
  *
  * No new panel and no new page: the same list also sits in the reply's
  * details (TurnReceipt's "From memory" lines).
@@ -41,29 +47,37 @@ import { ApiError, del, patch, post } from "@/lib/api";
 import {
   CANCEL,
   CLOSE_WORDS,
-  FIXED,
-  FORGET,
-  FORGOTTEN,
+  FIX_ROUTE,
   HEADING,
   HEADING_NOTE,
+  KEPT_AS_PREFERENCE,
+  NOT_EDITED,
   NO_UNDO,
   OPEN,
+  OPEN_WHERE,
   PUT_BACK,
-  RIGHT_PLACEHOLDER,
   SAVE,
   SHOW_MS,
   UNDO,
   WRONG,
   actionIdOf,
   canFix,
+  doneWords,
+  fixBody,
   fixPath,
   itemKey,
   itemWords,
   lineWords,
   moreWords,
   notListedWords,
+  otherFix,
+  ownRoute,
   popupItems,
+  rightPlaceholder,
+  stateOf,
   whenWords,
+  type FixState,
+  type MemoryFix,
   type MemoryUsedItem,
 } from "@/lib/memoryUsed";
 
@@ -77,7 +91,7 @@ const EDGE = 16;
 /** The last part of SHOW_MS, in which the pop-up fades out. */
 export const FADE_MS = 400;
 
-type Done = { state: "fixed" | "forgotten" | "undone"; actionId: string };
+type Done = { state: FixState | "undone"; actionId: string; kept?: boolean };
 
 /** True while the chat this line sits in is mounted but hidden (the chat
  *  page's Code view is in front). The chat page provides it. */
@@ -203,10 +217,17 @@ export function MemoryUsed({
   autoOpen = false,
   busy = false,
   readOnly = false,
+  turnId = "",
+  threadId = "",
   onShown,
   onClosed,
 }: {
   items: MemoryUsedItem[];
+  /** 15-b: the reply's turn and chat, so a fix through the daemon's one door
+   *  is checked against what THIS reply was given. Without a turn, only a
+   *  preference and a client's preference (their own routes) can be fixed. */
+  turnId?: string;
+  threadId?: string;
   /** How many more the reply was given than `items` names (the daemon's
    *  `used_more`, past its cap of 24): counted on the line and said in the
    *  pop-up, never dropped without a word. */
@@ -340,7 +361,7 @@ export function MemoryUsed({
     };
   }, [open]);
 
-  async function fix(it: MemoryUsedItem, how: "correct" | "forget") {
+  async function fix(it: MemoryUsedItem, how: MemoryFix) {
     const key = itemKey(it);
     if (pending) return;
     const text = (fixing?.key === key ? fixing.draft : "").trim();
@@ -348,9 +369,20 @@ export function MemoryUsed({
     setPending(key);
     setError(null);
     try {
-      const path = fixPath(it);
-      const res = how === "correct" ? await patch<unknown>(path, { text }) : await del<unknown>(path);
-      setDone((d) => ({ ...d, [key]: { state: how === "correct" ? "fixed" : "forgotten", actionId: actionIdOf(res) } }));
+      const asked: FixState =
+        how === "correct" ? "fixed" : how === "exclude" ? "excluded" : it.kind === "recap" ? "withdrawn" : "forgotten";
+      let res: unknown;
+      if (ownRoute(it)) {
+        // 15-a: a preference and a client's preference keep their own routes.
+        const path = fixPath(it);
+        res = how === "correct" ? await patch<unknown>(path, { text }) : await del<unknown>(path);
+      } else {
+        res = await post<unknown>(FIX_ROUTE, fixBody(it, how, turnId, threadId, text));
+      }
+      // The owner's right words are kept as a preference wherever the item's
+      // own store cannot hold them (everything but a memory entry).
+      const kept = !ownRoute(it) && it.kind !== "memory" && how === "correct";
+      setDone((d) => ({ ...d, [key]: { state: stateOf(res, asked), actionId: actionIdOf(res), kept } }));
       setFixing(null);
     } catch (e) {
       setError({ key, text: messageOf(e) });
@@ -436,6 +468,7 @@ export function MemoryUsed({
                 const d = done[key];
                 const when = whenWords(it.when);
                 const editing = fixing?.key === key;
+                const other = otherFix(it);
                 return (
                   <li key={key} data-testid="memory-used-item" data-kind={it.kind} className="min-w-0 leading-5">
                     <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
@@ -448,7 +481,12 @@ export function MemoryUsed({
                           {OPEN}
                         </Link>
                       )}
-                      {!readOnly && canFix(it) && !d && !editing && (
+                      {it.where && (
+                        <a href={it.where} target="_blank" rel="noreferrer noopener" className={TEXT_BTN}>
+                          {OPEN_WHERE}
+                        </a>
+                      )}
+                      {!readOnly && canFix(it, turnId) && !d && !editing && (
                         <button
                           type="button"
                           data-testid="memory-used-wrong"
@@ -472,8 +510,8 @@ export function MemoryUsed({
                           // The owner pressed That's wrong: the field is theirs
                           // now (the pop-up itself never takes the focus).
                           autoFocus
-                          aria-label={RIGHT_PLACEHOLDER}
-                          placeholder={RIGHT_PLACEHOLDER}
+                          aria-label={rightPlaceholder(it)}
+                          placeholder={rightPlaceholder(it)}
                           value={fixing.draft}
                           maxLength={280}
                           onChange={(e) => setFixing({ key, draft: e.target.value })}
@@ -487,15 +525,18 @@ export function MemoryUsed({
                         >
                           {SAVE}
                         </button>
-                        <button
-                          type="button"
-                          data-testid="memory-used-forget"
-                          disabled={pending !== null}
-                          onClick={() => void fix(it, "forget")}
-                          className={TEXT_BTN}
-                        >
-                          {FORGET}
-                        </button>
+                        {other && (
+                          <button
+                            type="button"
+                            data-testid="memory-used-forget"
+                            data-action={other.action}
+                            disabled={pending !== null}
+                            onClick={() => void fix(it, other.action)}
+                            className={TEXT_BTN}
+                          >
+                            {other.words}
+                          </button>
+                        )}
                         <button type="button" onClick={() => setFixing(null)} className={TEXT_BTN}>
                           {CANCEL}
                         </button>
@@ -508,7 +549,9 @@ export function MemoryUsed({
                           <span className="text-zinc-400">{PUT_BACK}</span>
                         ) : (
                           <>
-                            <span className="text-accent-soft">{d.state === "fixed" ? FIXED : FORGOTTEN}</span>
+                            <span className="text-accent-soft">{doneWords(d.state)}</span>
+                            {d.kept && <span className="text-zinc-400">{KEPT_AS_PREFERENCE}</span>}
+                            {it.kind === "note" && <span className="text-zinc-500">{NOT_EDITED}</span>}
                             {d.actionId ? (
                               <button
                                 type="button"

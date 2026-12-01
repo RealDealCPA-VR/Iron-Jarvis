@@ -3956,6 +3956,10 @@ const MessageRow = memo(function MessageRow({
             autoOpen={memoryPop && isLast && !readOnly}
             busy={busy}
             readOnly={readOnly}
+            // 15-b: the reply's turn and chat, so That's wrong on any kind is
+            // checked against what this reply was given.
+            turnId={m.turnId}
+            threadId={threadId ?? undefined}
             onShown={readOnly ? undefined : () => h.memoryShown(i)}
             onClosed={memoryPop ? h.memoryPopDone : undefined}
           />

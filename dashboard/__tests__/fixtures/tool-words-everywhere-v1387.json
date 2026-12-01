@@ -141,9 +141,11 @@
     "mcp_read_resource",
     "mcp_server_add",
     "memory_base_add",
+    "memory_fix",
     "memory_propose",
     "memory_read",
     "memory_search",
+    "memory_used",
     "memory_write",
     "message_agent",
     "model_download",
@@ -420,9 +422,11 @@
     "mcp_read_resource": "read something from one of your apps",
     "mcp_server_add": "add an extension",
     "memory_base_add": "add a memory base",
+    "memory_fix": "fix something memory gave a reply",
     "memory_propose": "suggest something to remember",
     "memory_read": "look up a memory",
     "memory_search": "search its memory",
+    "memory_used": "look up what memory gave a reply",
     "memory_write": "save to its memory",
     "message_agent": "message a teammate",
     "model_download": "download a model into your model server",
@@ -999,6 +1003,10 @@
       "Added a memory base",
       "Adding a memory base"
     ],
+    "memory_fix": [
+      "Changed something memory gave a reply",
+      "Changing something memory gave a reply"
+    ],
     "memory_propose": [
       "Suggested something to remember",
       "Suggesting something to remember"
@@ -1010,6 +1018,10 @@
     "memory_search": [
       "Searched its memory",
       "Searching its memory"
+    ],
+    "memory_used": [
+      "Looked up what memory gave a reply",
+      "Looking up what memory gave a reply"
     ],
     "memory_write": [
       "Saved to its memory",
@@ -1589,9 +1601,11 @@
     "mcp_read_resource": "",
     "mcp_server_add": "",
     "memory_base_add": "",
+    "memory_fix": "",
     "memory_propose": "",
     "memory_read": "",
     "memory_search": "",
+    "memory_used": "",
     "memory_write": "",
     "message_agent": "",
     "model_download": "",

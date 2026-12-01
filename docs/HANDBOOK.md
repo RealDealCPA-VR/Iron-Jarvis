@@ -129,6 +129,46 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## That's wrong works for every kind of memory (v1.642.0)
+
+The **From memory** box beside a reply lists what Iron Jarvis was given from
+memory for it. Until now only your preferences could be fixed from there.
+Now every item has **That's wrong**, and the fix fits where that memory is
+kept:
+
+- **A memory entry**: type what is right and press **Save**, and the entry
+  holds your words; or press **Forget it**.
+- **A recap of earlier work**: press **Withdraw it**. Its lines are taken out
+  of the recap and are never written back for you: when that conversation is
+  recapped again later, those lines are left out. Its open items are closed
+  with it.
+- **A note, an earlier chat, an agent run, a file, earlier work or project
+  knowledge**: press **Don't bring this up again**. Iron Jarvis stops using
+  it in every later chat and agent run. Nothing is deleted, and a note in
+  Notion, Obsidian or another memory base is never edited for you: **Open
+  where it is kept** opens it there, if you want to change it yourself.
+
+On anything but a preference, typing what is right and pressing **Save**
+also keeps your words as one of your preferences, so the next replies start
+from them.
+
+Each fix says what it did (**Withdrawn.**, **Won't be brought up again.**,
+**Fixed.**) with **Undo**. Undo puts it back as it was; if the thing changed
+again since (the work was recapped again, the entry was edited), Undo says
+so and leaves it alone. Only items that reply was really given can be
+fixed, so an old box never changes something else.
+
+The Memory page lists what you said not to bring up again under **Not
+brought up again**, with how many there are, and **Use again** beside each
+(with Undo).
+
+In chat, say it in your own words: "that address is wrong, it is 12 High
+Street", "don't bring that chat up again" or "what did you use for that?".
+Iron Jarvis shows what the last reply was given and asks before it fixes
+anything, on a card with Undo.
+
+---
+
 ## Choose where taught work moves to (v1.641.0)
 
 A new setting, **Move taught work to** (Settings › Memory & you › Night
@@ -5348,8 +5388,9 @@ phone it opens above its line when there is no room below.
 it**. The change is made where the preference is kept (the Memory page's
 kept preferences, or the client's page), and the box says **Fixed.** with
 **Undo**. Undo puts it back as it was, unless it was changed again since.
-Other kinds of memory cannot be fixed from the box yet: **Open** goes to
-where each one lives (an earlier chat, an agent run, the Memory page).
+Since v1.640.0 every other kind can be fixed from the box too (see "That's
+wrong works for every kind of memory"); **Open** goes to where each one lives
+(an earlier chat, an agent run, the Memory page).
 
 **Only when I press.** Settings › Memory & you › **Show what memory gave a
 reply**: "Show briefly after a reply" (the default) or "Only when I press".

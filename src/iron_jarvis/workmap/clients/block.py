@@ -125,7 +125,7 @@ def _note_told(text: str, told: "list[tuple[str, dict[str, Any]]]", client_id: s
             words = line[2:] if line.startswith("- ") else line
             _used.note(
                 "client_preference", p.get("id") or "", words, when=p.get("created_at") or None,
-                href=f"/clients/{client_id}", fix=_used.FIXES, text=words, client=client_id,
+                href=f"/clients/{client_id}", fix=_used.CHANGE_FIXES, text=words, client=client_id,
             )
     except Exception:  # noqa: BLE001 — the list is extra; the block is not
         log.debug("clients: the preferences told could not be listed", exc_info=True)

@@ -504,12 +504,20 @@
       "ok": "added a memory base",
       "failed": "tried a memory base addition and it failed"
     },
+    "memory_fix": {
+      "ok": "changed something memory gave a reply",
+      "failed": "tried a memory fix and it failed"
+    },
     "memory_propose": {
       "ok": "suggested something to remember",
       "failed": "tried a memory suggestion and it failed"
     },
     "memory_read": {
       "ok": "looked up a memory",
+      "failed": "tried a memory lookup and it failed"
+    },
+    "memory_used": {
+      "ok": "looked up what memory gave a reply",
       "failed": "tried a memory lookup and it failed"
     },
     "memory_write": {

@@ -388,7 +388,7 @@ class LearningEngine:
 
             if not _used.collecting():
                 return
-            fix = _used.FIXES if scope == "user" else ()
+            fix = _used.CHANGE_FIXES if scope == "user" else ()
             for lesson, text in rows:
                 _used.note(
                     "preference", getattr(lesson, "id", ""), text,

@@ -47,9 +47,20 @@ An item, as it goes on the reply::
 characters and passes ``workmap.keys.clean_line`` (THE mask of the work
 record: a secret never reaches a label), and ``id`` passes the same mask
 (``keys.mask_line``); ``when`` an ISO time or ""; ``href``
-a page in the app or ""; ``fix`` the actions the item supports
-(``correct`` / ``forget``: a kept preference and a client's preference in
-15-a; 15-b widens it). At most :data:`MAX_ITEMS` items, in hop order.
+a page in the app or ""; ``fix`` the actions the item supports (15-b,
+``memory/fix.py``): ``correct`` / ``forget`` on a kept preference, a client's
+preference and a memory entry; ``correct`` / ``forget`` (withdraw) on a
+recap; ``correct`` / ``exclude`` (don't bring it up again) on what is kept
+elsewhere (:data:`EXCLUDE_FIXES`: a note, an earlier chat, an agent run, a
+file, earlier work, project knowledge). A note in a memory base may also carry
+``where``: the https address it lives at, so the page can open it there
+(D-15.2: it is never edited for the owner). At most :data:`MAX_ITEMS` items,
+in hop order.
+
+THE TURNS (15-b). :func:`remember_turn` keeps each chat turn's finished list
+in process memory (bounded, :data:`TURNS_KEPT`), so ``POST /memory/used/fix``
+can check that an item really was in that turn's list, and ``memory_used``
+can say what the last reply of a chat was given.
 
 THE CAP NEVER HIDES WHAT SHAPED THE REPLY. Every kept preference is told on
 every turn, so one hop can tell more than :data:`MAX_ITEMS` things. The cap
@@ -68,6 +79,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+from collections import OrderedDict
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
@@ -86,7 +99,16 @@ LABEL_CHARS = 80
 #: The fixes an item may offer.
 FIX_CORRECT = "correct"
 FIX_FORGET = "forget"
-FIXES: tuple[str, ...] = (FIX_CORRECT, FIX_FORGET)
+#: Next leaps 15-b: stop using it (it is kept where Iron Jarvis does not edit
+#: it for the owner: ``memory/excluded.py``).
+FIX_EXCLUDE = "exclude"
+FIXES: tuple[str, ...] = (FIX_CORRECT, FIX_FORGET, FIX_EXCLUDE)
+#: Next leaps 15-b: a preference, a client's preference, a memory entry and a
+#: recap are changed where they are kept.
+CHANGE_FIXES: tuple[str, ...] = (FIX_CORRECT, FIX_FORGET)
+#: Next leaps 15-b: what is kept elsewhere is no longer brought up, and the
+#: owner's right words are kept as a preference.
+EXCLUDE_FIXES: tuple[str, ...] = (FIX_CORRECT, FIX_EXCLUDE)
 #: The kept preferences on the Memory page.
 PREFERENCES_HREF = "/memory#prefs-kept"
 #: How much of an item's own text is compared with the reply.
@@ -176,20 +198,50 @@ def _href(value: Any) -> str:
     return h
 
 
+def item_ref(ref: object) -> str:
+    """An item's id as the reply carries it: the source's own ref through the
+    work record's mask (``keys.mask_line``), spaces folded, at most 200
+    characters. ONE spelling, so an exclusion (``memory/excluded.py``) made
+    from a reply matches the source's ref when it is read again. RAISES when
+    it cannot mask (the caller drops the item)."""
+    from ..workmap.keys import mask_line
+
+    return " ".join(mask_line(str(ref or "")[:2000]).split())[:200]
+
+
+_WHERE = re.compile(r"^https://[^\s]{1,290}$")
+
+
+def where_of(value: object) -> str:
+    """An https address a note lives at, masked, else "" (never a page in
+    the app: that is ``href``). Never raises."""
+    try:
+        from ..workmap.keys import mask_line
+
+        v = str(value or "").strip()
+        if not _WHERE.fullmatch(v):
+            return ""
+        masked = mask_line(v)
+        return masked if masked == v else ""
+    except Exception:  # noqa: BLE001 — an address that cannot be said is left out
+        return ""
+
+
 def make(kind: str, ref: object, label: object, *, when: Any = None, href: object = "",
-         fix: Iterable[str] = (), text: object = "", client: object = "") -> "dict[str, Any] | None":
+         fix: Iterable[str] = (), text: object = "", client: object = "",
+         where: object = "") -> "dict[str, Any] | None":
     """One item, or None when it cannot be said safely: an unknown kind, no
     id, a label that is empty or cannot be masked (fail closed). The item's
     own words (``text``, else the label) are kept as ``_words`` for
     :func:`finish` and never leave this module."""
     if kind not in KINDS:
         return None
-    from ..workmap.keys import clean_line, mask_line
+    from ..workmap.keys import clean_line
 
     # The id rides the reply and the saved chat line beside the label, so it
     # passes the same mask (a note with no ref of its own is named by its
     # title). RAISES when it cannot mask: dropped, like the label.
-    rid = " ".join(mask_line(str(ref or "")[:2000]).split())[:200]
+    rid = item_ref(ref)
     if not rid:
         return None
     shown = clean_line(str(label or ""), LABEL_CHARS)  # RAISES when it cannot mask: dropped
@@ -203,6 +255,10 @@ def make(kind: str, ref: object, label: object, *, when: Any = None, href: objec
         "href": _href(href),
         "fix": [f for f in FIXES if f in set(fix or ())],
     }
+    # 15-b: a note's https address, so the page can open it where it lives.
+    at = where_of(where) if kind == "note" else ""
+    if at:
+        item["where"] = at
     cid = str(client or "")
     if kind == "client_preference":
         if not _CLIENT_ID.fullmatch(cid):
@@ -402,8 +458,89 @@ def left_out(items: Iterable[dict[str, Any]]) -> int:
         return 0
 
 
+# --------------------------------------------------------------------------- #
+# the turns (next leaps 15-b)
+# --------------------------------------------------------------------------- #
+#: How many chat turns' lists this process keeps.
+TURNS_KEPT = 256
+#: How many turns are kept per chat for "the last reply" (:func:`last_items`).
+PER_CHAT = 8
+
+_TURNS: "OrderedDict[str, tuple[str, list[dict[str, Any]]]]" = OrderedDict()
+_CHATS: "OrderedDict[str, list[str]]" = OrderedDict()
+_TURNS_LOCK = threading.Lock()
+
+
+def remember_turn(turn_id: object, thread_id: object, items: "list[dict[str, Any]]") -> None:
+    """Keep a finished turn's ``used`` list (what the reply carried), by its
+    turn id and in its chat's newest turns. Both chat lanes call it through
+    ``chat_turn.memory_used_receipt``. Process memory only, bounded; a turn
+    with no id is kept only as its chat's newest. Never raises."""
+    try:
+        turn = str(turn_id or "").strip()[:200]
+        chat = str(thread_id or "").strip()[:200]
+        if not turn and not chat:
+            return
+        key = turn or f"~{chat}:{len(_CHATS.get(chat, []))}:{id(items)}"
+        kept = [dict(i) for i in list(items or ()) if isinstance(i, dict)][:MAX_ITEMS]
+        with _TURNS_LOCK:
+            _TURNS[key] = (chat, kept)
+            _TURNS.move_to_end(key)
+            while len(_TURNS) > TURNS_KEPT:
+                old, (old_chat, _x) = _TURNS.popitem(last=False)
+                if old_chat in _CHATS:
+                    _CHATS[old_chat] = [t for t in _CHATS[old_chat] if t != old]
+            if chat:
+                turns = [t for t in _CHATS.get(chat, []) if t != key] + [key]
+                _CHATS[chat] = turns[-PER_CHAT:]
+                _CHATS.move_to_end(chat)
+                while len(_CHATS) > TURNS_KEPT:
+                    _CHATS.popitem(last=False)
+    except Exception:  # noqa: BLE001 — the record is extra; the reply is not
+        log.debug("memory used: a turn could not be kept", exc_info=True)
+
+
+def turn_items(turn_id: object) -> "tuple[str, list[dict[str, Any]]] | None":
+    """``(chat id, the list)`` this process kept for ``turn_id``, or None
+    (an unknown turn, or one from before the daemon started). Never raises."""
+    try:
+        with _TURNS_LOCK:
+            got = _TURNS.get(str(turn_id or "").strip())
+            return (got[0], [dict(i) for i in got[1]]) if got is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def last_items(thread_id: object) -> "tuple[str, list[dict[str, Any]]] | None":
+    """``(turn id, the list)`` of the newest turn of chat ``thread_id`` that
+    was given something from memory, as this process kept it, or None. A
+    turn key that is not a real turn id (a turn with none) answers "".
+    Never raises."""
+    try:
+        chat = str(thread_id or "").strip()
+        if not chat:
+            return None
+        with _TURNS_LOCK:
+            for key in reversed(_CHATS.get(chat, [])):
+                got = _TURNS.get(key)
+                if got is not None and got[1]:
+                    return ("" if key.startswith("~") else key, [dict(i) for i in got[1]])
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def forget_turns() -> None:
+    """Drop every kept turn (tests). Never raises."""
+    with _TURNS_LOCK:
+        _TURNS.clear()
+        _CHATS.clear()
+
+
 __all__ = [
-    "CONVERSATION_CHARS", "FIXES", "FIX_CORRECT", "FIX_FORGET", "HOP_ITEMS", "KINDS", "LABEL_CHARS",
-    "MAX_ITEMS", "PREFERENCES_HREF", "Told", "collecting", "conversation", "finish", "finish_with_more",
-    "left_out", "make", "merge", "note", "run_collecting", "stems",
+    "CHANGE_FIXES", "CONVERSATION_CHARS", "EXCLUDE_FIXES", "FIXES", "FIX_CORRECT", "FIX_EXCLUDE",
+    "FIX_FORGET", "HOP_ITEMS", "KINDS", "LABEL_CHARS", "MAX_ITEMS", "PER_CHAT", "PREFERENCES_HREF",
+    "TURNS_KEPT", "Told", "collecting", "conversation", "finish", "finish_with_more", "forget_turns",
+    "item_ref", "last_items", "left_out", "make", "merge", "note", "remember_turn", "run_collecting",
+    "stems", "turn_items", "where_of",
 ]

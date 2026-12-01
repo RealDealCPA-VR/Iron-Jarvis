@@ -2362,6 +2362,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         "search what you've remembered for me",
         'dig through your memory for this',
     ),
+    'memory_fix': (
+        "that's wrong, fix what you remembered",
+        'that address is out of date',
+        "don't bring that old chat up again",
+        'stop using that note',
+        'correct what you remember about this',
+        'forget that recap, it was wrong',
+        'that memory is not right anymore',
+        'withdraw that wrong summary',
+    ),
     'memory_steward_enabled': (
         'Clean up my memory in the background',
         'Remove duplicate things it remembers',
@@ -2381,6 +2391,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'let the memory list appear by itself',
         'see what you knew about me there',
         'hide the box after each reply',
+    ),
+    'memory_used': (
+        'what did you use for that answer',
+        'where did that come from',
+        'what did you remember for that reply',
+        'which notes did you look at',
+        'what were you given from memory',
+        'show me what you drew on',
+        'what past chats did you use',
+        'why did you say that, what did you know',
     ),
     'memory_write': (
         'remember this for next time',

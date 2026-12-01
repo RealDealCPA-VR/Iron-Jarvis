@@ -749,10 +749,13 @@ def _note_rows(rows: "list[tuple[dict[str, Any], bool]]") -> None:
             extra = " ".join(str(x) for x in (row.get("recap") or [])) if with_recap else ""
             files = " ".join(keys.file_name(f.get("path") or "") for f in row.get("files") or []
                              if isinstance(f, dict))
+            # 15-b: a recap is withdrawn or corrected where it is kept; a
+            # piece of work is not brought up again.
             _used.note(
                 "recap" if with_recap else "work", row.get("id") or "", title,
                 when=row.get("updated"), href=link_for(str(row.get("kind") or ""), str(row.get("ref") or "")),
                 text=f"{title} {files} {extra}",
+                fix=_used.CHANGE_FIXES if with_recap else _used.EXCLUDE_FIXES,
             )
     except Exception:  # noqa: BLE001 — the list is extra; the block is not
         log.debug("work record: the rows told could not be listed", exc_info=True)

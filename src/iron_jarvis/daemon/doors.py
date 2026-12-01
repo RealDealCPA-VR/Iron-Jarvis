@@ -155,6 +155,8 @@ _CATALOG: dict[str, dict[str, str]] = {
     "usage_report": {"href": "/usage", "label": "Open Usage"},
     # Next leaps 28-a: the coding record is in a coding session's model menu.
     "coding_record": {"href": "/chat?view=code", "label": "Open Chat › Code"},
+    # Next leaps 15-b: what is not brought up again is listed on Memory.
+    "memory_fix": {"href": "/memory", "label": "Open Memory"},
 }
 
 #: v1.506.0 (north-star plan 6.4): the record tools that MAKE a record and

@@ -185,6 +185,10 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # turned OFF from chat. Allow: it only narrows what another computer may
     # do here (like grant_revoke); its Undo is the user's press only (D-41.2).
     "peer_allow_off": "allow",
+    # Next leaps 15-b (settings/records_memory): That's wrong from chat — one
+    # item the last reply was given from memory, fixed where it is kept. It
+    # asks on the card (quoting the item and the owner's words) and has an Undo.
+    "memory_fix": "ask",
 }
 #: The create tools that gained an Undo (their own tiers are unchanged).
 RECORD_CREATE_TOOLS = frozenset({"schedule_create", "workflow_create", "webhook_add", "sentinel_add", "goal_add"})
@@ -708,6 +712,12 @@ def record_tools_for(
     from .records_scoreboard import scoreboard_tools_for
 
     out += [n for n in scoreboard_tools_for(t) if n not in out]
+    # Next leaps 15-b: "what did you use for that?" (memory_used, a reader)
+    # and "that's wrong, it is …" (memory_fix, a writer: a question drops it;
+    # settings/records_memory keeps its own question guard).
+    from .records_memory import memory_tools_for
+
+    out += [n for n in memory_tools_for(t) if n not in out]
     # v1.438.0 (Wave 4 group B): model servers, accounts, memory bases
     # (settings/records_connections) — writers only, so a question drops them.
     from .records_connections import connections_tools_for, without_addresses
@@ -2307,6 +2317,16 @@ def _peers_snap(platform: Any, name: str) -> Any:
 _SNAP["peer_allows"] = _peers_snap
 
 
+def _memory_fix_snap(platform: Any, name: str) -> Any:
+    from .records_memory import snap
+
+    return snap(platform, name)
+
+
+#: Next leaps 15-b: That's wrong (settings/records_memory, memory/fix).
+_SNAP["memory_fix"] = _memory_fix_snap
+
+
 def restore(platform: Any, desc: dict[str, Any]) -> str:
     """``POST /undo/{id}`` for a ``record_restore`` row. Blocking."""
     record = str(desc.get("record") or "")
@@ -2366,6 +2386,12 @@ def restore(platform: Any, desc: dict[str, Any]) -> str:
         from .records_peers import restore_kind as _peers_restore
 
         return _peers_restore(platform, name, prior, desc)
+    if record == "memory_fix":
+        # Next leaps 15-b: a That's wrong from the box, chat or the Memory
+        # page's Use again (memory/fix: its steps, undone in reverse).
+        from ..memory.fix import restore as _fix_restore
+
+        return _fix_restore(platform, name, prior, desc)
     raise RecordError(f"unknown record kind {record!r}")
 
 
@@ -4751,6 +4777,8 @@ def record_tools(platform: Any) -> list[Tool]:
         *_usage_tools(platform),
         # Next leaps 28-a: the folder's coding record (reads, through the wall).
         *_scoreboard_tools(platform),
+        # Next leaps 15-b: what memory gave the last reply, and That's wrong.
+        *_memory_tools(platform),
     ]
 
 
@@ -4770,6 +4798,12 @@ def _usage_tools(platform: Any) -> list[Tool]:
     from .records_usage import usage_tools
 
     return usage_tools(platform)
+
+
+def _memory_tools(platform: Any) -> list[Tool]:
+    from .records_memory import memory_tools
+
+    return memory_tools(platform)
 
 
 def _scoreboard_tools(platform: Any) -> list[Tool]:

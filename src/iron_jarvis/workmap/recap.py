@@ -514,14 +514,60 @@ class Checked:
         return "\n".join(self.lines)
 
 
+def line_key(line: Any) -> str:
+    """How a recap line is known when the owner withdraws it (next leaps
+    15-b): the key of its words (``open_items.text_key``), its label left
+    off, so a rewrite that says it again as "Done:" instead of "Decided:" is
+    the same line. "" for a line with no words. Pure."""
+    from .open_items import text_key
+
+    text = " ".join(str(line or "").split())
+    m = _WITHDRAW_LABEL_RX.match(text)
+    body = (m.group(1) if m else text).strip()
+    return text_key(body) if body else ""
+
+
+_WITHDRAW_LABEL_RX = re.compile(r"^(?:done|decided|open)\s*:\s*(.+)$", re.IGNORECASE)
+_OPEN_LINE_RX = re.compile(r"^\s*open\s*:", re.IGNORECASE)
+#: The most withdrawn keys one recap keeps.
+WITHDRAWN_MAX = 200
+
+
+def withdrawn_of(raw: Any) -> list[str]:
+    """The withdrawn keys a row holds (``WorkRecap.withdrawn_json``), in
+    order; [] for anything else. Pure."""
+    try:
+        data = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(k) for k in data if isinstance(k, str) and k.strip()][-WITHDRAWN_MAX:]
+
+
+def withdrawn_keys(engine: Any, wid: str) -> frozenset[str]:
+    """The keys withdrawn from recap ``wid`` (15-b). BLOCKING. Never raises
+    (an unreadable row answers the empty set, and the store keeps its own
+    copy: :func:`_store`)."""
+    try:
+        with session_scope(engine) as db:
+            row = db.get(WorkRecap, wid)
+            return frozenset(withdrawn_of(row.withdrawn_json if row is not None else ""))
+    except Exception:  # noqa: BLE001
+        log.debug("work recap: the withdrawn lines of %s could not be read", wid, exc_info=True)
+        return frozenset()
+
+
 def check(answer: str, *, shown: str, known_paths: set[str] | None = None,
-          done_needs_file: bool = False) -> Checked:
+          done_needs_file: bool = False, withdrawn: "frozenset[str] | set[str]" = frozenset()) -> Checked:
     """The lines of the model's ``answer`` the record supports. PURE except
     for the scanner and the mask (both local, no I/O). ``shown`` is the
     conversation text the model was given; ``known_paths`` the files Iron
     Jarvis's own record names for this work. ``done_needs_file`` (14-b, a
     run the record says did not finish its job): a Done line is kept only
-    when it names one of those files."""
+    when it names one of those files. ``withdrawn`` (next leaps 15-b): the
+    keys (:func:`line_key`) of lines the owner withdrew; such a line is
+    never kept again, whatever its label, and is counted as dropped."""
     from ..core.promptguard import scan_context
     from ..detections.redact import mask
 
@@ -566,6 +612,9 @@ def check(answer: str, *, shown: str, known_paths: set[str] | None = None,
             out.dropped += 1  # the record says the job did not finish: only a written file is done
             continue
         line = f"{label}: {body}"
+        if withdrawn and line_key(line) in withdrawn:
+            out.dropped += 1  # 15-b: the owner said it was wrong
+            continue
         if scan_context(line, source="a work recap", cap=None).blocked:
             out.dropped += 1
             continue
@@ -889,6 +938,14 @@ def _store(engine: Any, *, id: str, kind: str, ref: str, state: str, text: str =
             return
         now = _now()
         kept = state == RECAP_KEPT
+        # Next leaps 15-b: what the owner withdrew stays withdrawn across
+        # every rewrite (``db.merge`` below writes the whole row), and no
+        # withdrawn line is kept, whoever wrote the text.
+        have = db.get(WorkRecap, id)
+        withdrawn = withdrawn_of(have.withdrawn_json if have is not None else "")
+        if withdrawn and text:
+            gone = set(withdrawn)
+            text = "\n".join(ln for ln in str(text).split("\n") if ln.strip() and line_key(ln) not in gone)
         if kept:
             # Next leaps 04-b: the recap's Open lines become (or settle) the
             # folder's open items IN THIS SAME WRITE.
@@ -902,6 +959,7 @@ def _store(engine: Any, *, id: str, kind: str, ref: str, state: str, text: str =
             reason=storable_text(reason), covers=covers, source_updated=source_updated,
             dropped=int(dropped), provider=storable_text(provider), model=storable_text(model),
             asked=bool(asked), tries=int(tries), created_at=now, open_synced=kept,
+            withdrawn_json=json.dumps(withdrawn) if withdrawn else "",
         ))
         db.commit()
 
@@ -918,6 +976,69 @@ def _keep(engine: Any, wid: str, **row: Any) -> bool:
         log.warning("work recap: %s could not be written down", wid, exc_info=True)
         _wait(wid, REWRITE_GAP_S)
         return False
+
+
+class WithdrawConflict(Exception):
+    """The recap changed since it was withdrawn: Undo would take that with it."""
+
+
+def withdraw(engine: Any, wid: str) -> "dict[str, Any] | None":
+    """Next leaps 15-b: the owner said the recap of ``wid`` was wrong. Its
+    kept lines are taken out of the recap (never rewritten for the owner:
+    the conversation's own later recap is written and checked as before)
+    and each line's key is kept (``withdrawn_json``), so no rewrite brings
+    it back (:func:`check`, :func:`_store`). Its open items are settled in
+    the same write (``open_items.sync`` with what is left: none). Answers
+    what Undo needs ``{text, withdrawn, lines}``, or None when there is no
+    kept recap with lines. BLOCKING."""
+    from . import open_items
+
+    with open_items.WRITING, session_scope(engine) as db:
+        row = db.get(WorkRecap, wid)
+        if row is None or row.state != RECAP_KEPT:
+            return None
+        lines = [ln for ln in str(row.text or "").split("\n") if ln.strip()]
+        if not lines:
+            return None
+        before = withdrawn_of(row.withdrawn_json)
+        keys_now = list(before)
+        for ln in lines:
+            k = line_key(ln)
+            if k and k not in keys_now:
+                keys_now.append(k)
+        prior = {"text": row.text, "withdrawn": before, "lines": len(lines)}
+        row.text = ""
+        row.withdrawn_json = json.dumps(keys_now[-WITHDRAWN_MAX:])
+        db.add(row)
+        # Only Open lines settle items; no Done line asks anything again.
+        open_items.sync(db, wid, [], now=_now())
+        db.commit()
+        return prior
+
+
+def put_back(engine: Any, wid: str, prior: "dict[str, Any]") -> str:
+    """Undo :func:`withdraw`: the lines and the withdrawn list as they were,
+    and the recap's open items open again (``open_items.sync``). Refuses
+    (:class:`WithdrawConflict`) when the recap was written again since.
+    BLOCKING."""
+    from . import open_items
+
+    text = str((prior or {}).get("text") or "")
+    with open_items.WRITING, session_scope(engine) as db:
+        row = db.get(WorkRecap, wid)
+        if row is None:
+            raise WithdrawConflict("That recap is no longer on record, so there is nothing to put back.")
+        if str(row.text or "").strip():
+            raise WithdrawConflict(
+                "That work was recapped again since, so Undo would overwrite the new recap."
+            )
+        row.text = text
+        row.withdrawn_json = json.dumps(list((prior or {}).get("withdrawn") or []))
+        db.add(row)
+        opens = [ln for ln in text.split("\n") if _OPEN_LINE_RX.match(ln)]
+        open_items.sync(db, wid, opens, now=_now())
+        db.commit()
+    return "the recap's lines are back"
 
 
 def _window_chars(platform: Any, provider: str, model: str) -> int:
@@ -1707,8 +1828,9 @@ async def write_one(platform: Any, job: Job) -> dict[str, Any]:
         return await asyncio.to_thread(keep_none, WHY_DEMO, asked=True)
     answer = str(getattr(getattr(route, "response", None), "text", "") or "")
     try:
+        withdrawn = await asyncio.to_thread(withdrawn_keys, engine, job.id)
         got = await asyncio.to_thread(check, answer, shown=job.shown, known_paths=job.known_paths,
-                                      done_needs_file=job.done_needs_file)
+                                      done_needs_file=job.done_needs_file, withdrawn=withdrawn)
     except Exception:  # noqa: BLE001 — an answer that cannot be read keeps nothing
         log.warning("work recap: the answer could not be checked", exc_info=True)
         return await asyncio.to_thread(keep_none, WHY_UNSUPPORTED, asked=True)

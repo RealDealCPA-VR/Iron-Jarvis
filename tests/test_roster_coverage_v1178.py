@@ -436,6 +436,11 @@ _OFF_ROSTER_BY_DESIGN = {
     # chat arms it (settings.records_scoreboard.scoreboard_tools_for). Pinned
     # by tests/test_scoreboard_words.py.
     "coding_record",
+    # Next leaps 15-b: what memory gave the chat's last reply, and That's
+    # wrong on one of its items. Both work on a CHAT's own reply list, so
+    # chat arms them (settings.records_memory.memory_tools_for); an agent run
+    # has no such list. Pinned by tests/test_next_leaps_15b_fix.py.
+    "memory_used", "memory_fix",
 }
 
 #: The eight that CHANGE something, named once so the exemption above and the

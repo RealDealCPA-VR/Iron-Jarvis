@@ -306,6 +306,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   open_item_reopen: { did: "Looked over this folder's open items", noun: "open item check" },
   // Next leaps 28-a: the folder's coding record.
   coding_record: { did: "Looked up how each model did in this folder", noun: "coding record" },
+  // Next leaps 15-b: what memory gave a reply, and That's wrong.
+  memory_used: { did: "Looked up what memory gave a reply", noun: "memory lookup" },
+  memory_fix: { did: "Changed something memory gave a reply", noun: "memory fix" },
   client_list: { did: "Listed your clients", noun: "client list" },
   client_answer: { did: "Noted whether a name is one of your clients", noun: "client answer" },
   client_update: { did: "Changed one of your clients", noun: "client change" },

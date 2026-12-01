@@ -132,6 +132,8 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         "schedule_create",
         "workflow_create",
         "memory_write",
+        # Next leaps 15-b: That's wrong changes memory every later run reads.
+        "memory_fix",
         "ltm_append",
         "notebook",
         "memory_propose",
@@ -290,6 +292,11 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         # Next leaps 28-a: this computer's folders and what became of their
         # coding work (their names would leave with the answer).
         "coding_record",
+        # Next leaps 15-b: what this computer's memory gave a reply (what it
+        # names would leave with the answer). Its fix, memory_fix, is on
+        # LOW_TRUST_DENY (the two lists are kept apart) and, like every tool
+        # not on REMOTE_RUN_TOOLS, refused to such a run anyway.
+        "memory_used",
         "file_search",
     }
 )

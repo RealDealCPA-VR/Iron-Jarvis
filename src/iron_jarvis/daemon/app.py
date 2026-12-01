@@ -4726,6 +4726,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import meaning as _meaning_routes
 
     _meaning_routes.register(app, d)
+    # Next leaps 15-b: That's wrong for every kind of memory
+    # (/memory/used/fix, /memory/excluded), BEFORE learning's catch-all.
+    from .routes import memory_fix as _memory_fix_routes
+
+    _memory_fix_routes.register(app, d)
     # The intelligence plan, 5b: the second model's double-check
     # (/checks/double-check, ``checks/second``).
     from .routes import checks as _checks_routes
