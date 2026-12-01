@@ -391,6 +391,44 @@ def test_emergency_stop_the_switch_and_the_daily_limit_hold(scene, monkeypatch):
     assert not scene.calls
 
 
+def test_a_no_while_the_recap_is_being_written_ends_the_call(scene):
+    """The owner presses Undo on the Yes (or turns "Work recaps: agent runs"
+    off) during the call: the call is cancelled and nothing is kept."""
+    sid = _run(scene)
+    cancelled = []
+
+    async def slow_complete(**kw):
+        scene.calls.append(kw)
+        scene.platform.config.work_recaps_runs = False
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        return RouteResult(LLMResponse(text=GOOD), kw.get("provider"), kw.get("model") or "")
+
+    scene.platform.router.complete = slow_complete
+    stats = _pass(scene)
+    assert len(scene.calls) == 1 and cancelled == [True]
+    assert stats["wrote"] == {"state": "", "reason": R.WAIT_STOPPED}
+    assert _recap(scene, sid) is None
+
+
+def test_a_no_after_the_run_is_found_sends_nothing(scene, monkeypatch):
+    """The switch is read again between finding the run and sending."""
+    sid = _run(scene)
+    found = R.next_job
+
+    def find_then_no(platform, **kw):
+        got = found(platform, **kw)
+        scene.platform.config.work_recaps_runs = False
+        return got
+
+    monkeypatch.setattr(R, "next_job", find_then_no)
+    stats = _pass(scene)
+    assert "wrote" not in stats and not scene.calls and _recap(scene, sid) is None
+
+
 # --------------------------------------------------------------------------- #
 # 3. offered once: nothing is sent for a run before the owner's Yes
 # --------------------------------------------------------------------------- #
