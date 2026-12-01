@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.635.0
+
+**Add what you copied, your screen, or a file to Quick Ask.** Under the Quick Ask box (**Ctrl+Shift+Space**) there are now three buttons: **What I copied**, **My screen** and **Add a file**.
+
 ## v1.634.0
 
 **Your own model can do this skill.** If you have a model running on this PC or on your own network (Ollama, LM Studio or a similar model server), the night review now does one more thing for a new skill that did the job all three times: it **tries the skill three times on your own model too**, on the same throwaway copy of your files.
@@ -77,7 +81,3 @@
 ## v1.614.0
 
 **The fix request says why each call failed.** **Copy as a fix request** (the report you paste to whoever works on Iron Jarvis) now names each failed call by its cause:
-
-## v1.613.1
-
-**Your own model server's reuse is recorded.** Some model servers keep what they have already read, and say how much of a request they took from that saved copy.
