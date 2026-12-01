@@ -100,6 +100,9 @@ KIND_MISSING = "missing"
 #: Next leaps 19-b: an offer to run a repeated task by itself on its rhythm
 #: (``scheduling/offers``), beside its skill draft.
 KIND_SCHEDULE_OFFER = "schedule_offer"
+#: The skill tryouts plan, release C: an offer to use the owner's own model
+#: for a skill it did 3 of 3 (``skills/own_model``).
+KIND_OWN_MODEL = "own_model"
 #: Problem reports 2c: a problem Iron Jarvis could send to its team.
 KIND_REPORT = "report"
 
@@ -110,6 +113,7 @@ KINDS: tuple[tuple[str, str], ...] = (
     (KIND_MEANING, "Search by meaning"),
     (KIND_SKILL, "Skill drafts"),
     (KIND_SCHEDULE_OFFER, "Tasks Iron Jarvis could run on a schedule"),
+    (KIND_OWN_MODEL, "Skills your own model can do"),
     (KIND_COACH, "Agent instructions"),
     (KIND_HABIT, "Working habits for a team member"),
     (KIND_LESSON, "Lessons from coding sessions"),
@@ -376,6 +380,35 @@ def skill_item(view: dict[str, Any]) -> dict[str, Any]:
 OFFER_DECLINE_NOTE = "Iron Jarvis won't offer to run this by itself again."
 OFFER_NOT_REHEARSED = "Not rehearsed yet."
 OFFER_REHEARSE = "Rehearse"
+
+
+def own_model_item(row: Any, place: str) -> dict[str, Any]:
+    """Release C: "Use your own model for this skill?" Read from the draft's
+    tryout record (``skills/own_model.offered``): the model and how it did,
+    counted from its tries."""
+    from ..skills import own_model as OM
+    from ..skills import tryout as T
+
+    pid = str(row.id)
+    name = str(row.skill_name or "a skill")
+    own = OM.offered(row) or {}
+    model = str(own.get("model") or "")
+    matched, judged = T.own_counts(own)
+    where = f"{model} {place}".strip()
+    return item(
+        KIND_OWN_MODEL, pid, title=f"Use your own model for the skill: {name}?", about=name,
+        why=f"Your own model ({where}) did this task {matched} of {judged} times on a copy of your files, "
+            "the way you did it. It is free and the work stays with you.",
+        evidence=[T.line(row.tryout_json)] if T.line(row.tryout_json) else [],
+        created_at=getattr(row, "decided_at", None) or getattr(row, "created_at", None),
+        detail=None,
+        accept=action("Yes, use it", f"/skills/proposals/{_seg(pid)}/own-model/accept",
+                      note=f"From now on, a chat message or a task this skill fits best runs on {model}. "
+                           "Undo is in Activity › Your day."),
+        decline=action("Not now", f"/skills/proposals/{_seg(pid)}/own-model/decline",
+                       note="The skill keeps using the model of the chat or task."),
+        home="/skills",
+    )
 
 
 def offer_item(view: dict[str, Any]) -> dict[str, Any]:
@@ -1063,6 +1096,23 @@ def _skills(d: Any) -> Read:
     return Read({KIND_SKILL: (_built(rows, lambda r: skill_item(_proposal_view(r)), "skill"), total)})
 
 
+def _own_models(d: Any) -> Read:
+    """Release C: added skills whose own-model tries went 3 of 3, unanswered."""
+    from ..skills import own_model as OM
+    from ..skills.learning_models import SkillProposalRecord as P
+
+    if getattr(d.platform, "skill_learning", None) is None:
+        return Read()
+    rows, _total = _pending(d.platform.engine, P, P.status == "approved", P.tryout_json.like('%"own"%'))
+    rows = [r for r in rows if OM.offered(r) is not None]
+
+    def build(r: Any) -> dict[str, Any]:
+        own = OM.offered(r) or {}
+        return own_model_item(r, str(own.get("place") or ""))
+
+    return Read({KIND_OWN_MODEL: (_built(rows, build, "own model offer"), len(rows))})
+
+
 def _schedule_offers(d: Any) -> Read:
     """19-b: the offers to run a repeated task by itself that wait."""
     from ..scheduling import offers as O
@@ -1340,6 +1390,7 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_MEANING,), _meaning),
     ((KIND_SKILL,), _skills),
     ((KIND_SCHEDULE_OFFER,), _schedule_offers),
+    ((KIND_OWN_MODEL,), _own_models),
     ((KIND_COACH, KIND_HABIT), _coach),
     ((KIND_LESSON, KIND_SESSION_EDIT), _library),
     ((KIND_MEMORY,), _memory),

@@ -55,7 +55,12 @@ def _tryout_view(text: Any) -> dict[str, Any]:
     if not t:
         return {}
     matched, judged = T.counts(t)
-    return {"state": str(t.get("state") or ""), "matched": matched, "judged": judged, "line": T.line(t)}
+    line = T.line(t)
+    # Release C: how the owner's own model did, in the same line (never
+    # without the line it follows).
+    own = T.own_line(t) if line else ""
+    return {"state": str(t.get("state") or ""), "matched": matched, "judged": judged,
+            "line": f"{line} {own}" if own else line}
 
 
 def _proposal_view(p) -> dict[str, Any]:
@@ -129,6 +134,28 @@ def register(app: FastAPI, d) -> None:
     def skill_proposals() -> dict[str, Any]:
         """All proposals, pending first (the GET /sessions {…: [...]} shape)."""
         return {"proposals": [_proposal_view(p) for p in _engine().proposals()]}
+
+    @app.post("/skills/proposals/{proposal_id}/own-model/accept")
+    def accept_own_model(proposal_id: str) -> dict[str, Any]:
+        """The skill tryouts plan, release C: "Yes, use it". The skill records
+        the owner's own model (``skills/own_model.choose``), one change with
+        Undo. Refused in words (404/409) when it cannot be done."""
+        from ...skills import own_model as OM
+
+        try:
+            return OM.choose(d.platform, proposal_id)
+        except OM.OwnModelRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from exc
+
+    @app.post("/skills/proposals/{proposal_id}/own-model/decline")
+    def decline_own_model(proposal_id: str) -> dict[str, Any]:
+        """Release C: "Not now". The offer is not made again for this skill."""
+        from ...skills import own_model as OM
+
+        try:
+            return OM.decline(d.platform, proposal_id)
+        except OM.OwnModelRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from exc
 
     @app.post("/skills/proposals/{proposal_id}/approve")
     def approve_skill_proposal(

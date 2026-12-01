@@ -219,6 +219,34 @@ def line(tryout: Any) -> str:
     return f"{head} It did the job the way you did, {matched} of {judged}.{tail}"
 
 
+def own_counts(own: Any) -> tuple[int, int]:
+    """Release C: ``(matched, judged)`` of the owner's own model's tries."""
+    return _counts_of(own.get("attempts") if isinstance(own, dict) else [])
+
+
+def own_passed(own: Any) -> bool:
+    """Release C: the owner's own model did the job every time it was tried
+    (all :data:`ATTEMPTS`, each judged a match). Only then is it offered."""
+    if not isinstance(own, dict) or str(own.get("state") or "") != TRIED:
+        return False
+    matched, judged = own_counts(own)
+    return judged == ATTEMPTS and matched == judged
+
+
+def own_line(tryout: Any) -> str:
+    """Release C: the sentence on the card about the owner's own model ("" =
+    not tried there, or not judged). Built from its rows."""
+    t = tryout if isinstance(tryout, dict) else load(tryout)
+    own = t.get("own") if isinstance(t.get("own"), dict) else None
+    if own is None or str(own.get("state") or "") != TRIED:
+        return ""
+    matched, judged = own_counts(own)
+    if not judged:
+        return ""
+    where = " ".join(x for x in (str(own.get("model") or ""), str(own.get("place") or "")) if x)
+    return f"Your own model ({where}) did it {matched} of {judged}."
+
+
 def passed_every_time(tryout: Any) -> bool:
     t = tryout if isinstance(tryout, dict) else load(tryout)
     matched, judged = counts(t)

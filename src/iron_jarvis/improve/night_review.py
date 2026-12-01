@@ -876,9 +876,12 @@ def _tryout_drafts(platform: Any) -> tuple[list[Any], list[Any]]:
     since = _naive(utcnow()) - timedelta(days=T.FRESH_DAYS)
     with session_scope(platform.engine) as db:
         rows = list(db.exec(
-            select(P).where(P.status == "pending", P.kind == "create")
+            select(P).where(P.status.in_(("pending", "approved")), P.kind == "create")  # type: ignore[attr-defined]
             .order_by(P.created_at.asc())  # type: ignore[attr-defined]
         ))
+        # Release C: an ADDED skill stays only while its own-model tries are
+        # unfinished (the draft's own tries were done before it was added).
+        rows = [r for r in rows if r.status == "pending" or _own_trying(r)]
         for r in rows:
             db.expunge(r)
     keep = {str(r.id) for r in rows if T.load(r.tryout_json).get("state") == T.TRYING}
@@ -890,6 +893,14 @@ def _tryout_drafts(platform: Any) -> tuple[list[Any], list[Any]]:
     fresh = [r for r in open_ if r.created_at is not None and _naive(r.created_at) >= since]
     stale = [r for r in open_ if r not in fresh]
     return fresh[:TRYOUT_LOOK], stale
+
+
+def _own_trying(row: Any) -> bool:
+    from ..skills import tryout as T
+
+    t = T.load(getattr(row, "tryout_json", ""))
+    own = t.get("own") if isinstance(t.get("own"), dict) else None
+    return str(t.get("state") or "") == T.TRYING and own is not None and own.get("state") == T.TRYING
 
 
 def _save_tryout(engine: Any, proposal_id: str, tryout: dict[str, Any]) -> bool:
@@ -1112,8 +1123,15 @@ async def _run_tryout(platform: Any, job: dict[str, Any], night: str) -> tuple[d
         if nxt is None:
             break
         attempts = nxt
+    matched, judged = T.counts(tryout)
+    if judged == T.ATTEMPTS and matched == judged:
+        # Release C: it did the job every time; now on the owner's own model.
+        early_own = await _tryout_own(platform, job, prop, ref, tryout, check, complete, extra)
+        if early_own is not None:
+            return early_own, []
     tryout.update(state=T.TRIED, at=utcnow().isoformat())
-    kept = await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
+    kept = await asyncio.to_thread(_save_own, engine, prop.id, tryout) and str(
+        await asyncio.to_thread(_status_of, engine, prop.id)) == "pending"
     await asyncio.to_thread(T.remove, home, prop.id)
     matched, judged = T.counts(tryout)
     if (kept and T.passed_every_time(tryout) and str(prop.source or "run") != "chat"
@@ -1245,6 +1263,14 @@ async def _tryout_fix(platform: Any, job: dict[str, Any], prop: Any, ref: Any, t
     return tryout["attempts"]
 
 
+def _status_of(engine: Any, proposal_id: str) -> str:
+    from ..skills.learning_models import SkillProposalRecord as P
+
+    with session_scope(engine) as db:
+        row = db.get(P, proposal_id)
+        return str(getattr(row, "status", "") or "")
+
+
 def _still_waits(engine: Any, proposal_id: str) -> bool:
     """Is the draft still waiting for the owner? BLOCKING."""
     from ..skills.learning_models import SkillProposalRecord as P
@@ -1321,32 +1347,127 @@ async def _tryout_version(platform: Any, job: dict[str, Any], prop: Any, ref: An
                 # fault, so it is counted neither way and runs again.
                 await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
                 return attempts, {**_entry(job, REFUSED, B.WHY_CAP.format(cap=cap)), **extra}
-            written = await asyncio.to_thread(T.changed_files, folder, before)
-            ok, short = T.code_checks(ref, finished=finished, written=written)
-            row: dict[str, Any] = {"n": n, "session": sid, "finished": finished, "code_ok": ok,
-                                   "matched": False, "missed": short, "judged": True}
-            if not ok and await asyncio.to_thread(T.held_inside, engine, sid, folder):
-                # A file write the copy could not let through was held: the
-                # copy cannot show whether the skill works, so the try
-                # counts neither way (never blamed on the skill).
-                row.update(judged=False, held=True, missed="")
-            if ok:
-                prompt = await asyncio.to_thread(T.judge_prompt, ref, ref.words, reply, written, folder)
-                try:
-                    row["matched"], row["missed"] = await asyncio.wait_for(T.judge(complete, prompt),
-                                                                           T.JUDGE_TIMEOUT_S)
-                except (asyncio.TimeoutError, TimeoutError):
-                    row["judged"] = False  # never a guess: not counted either way
-                except (_Stopped, _Refused):
-                    raise
-                except Exception:  # noqa: BLE001 - a judge that failed decides nothing
-                    log.info("night review: a tryout's judging failed", exc_info=True)
-                    row["judged"] = False
+            row = await _judge_try(engine, ref, n, sid, finished, reply, folder, before, complete)
         finally:
             await asyncio.to_thread(T.remove, home, prop.id, n)
         attempts.append(row)
         await asyncio.to_thread(_save_tryout, engine, prop.id, tryout)
     return attempts, None
+
+
+async def _judge_try(engine: Any, ref: Any, n: int, sid: str, finished: bool, reply: str, folder: Any,
+                     before: Any, complete: Any) -> dict[str, Any]:
+    """One try's row: the code checks first, then ONE judging call on the
+    work's own model (already counted). Shared by the draft's tries and the
+    owner's own model's (release C)."""
+    from ..skills import tryout as T
+
+    written = await asyncio.to_thread(T.changed_files, folder, before)
+    ok, short = T.code_checks(ref, finished=finished, written=written)
+    row: dict[str, Any] = {"n": n, "session": sid, "finished": finished, "code_ok": ok,
+                           "matched": False, "missed": short, "judged": True}
+    if not ok and await asyncio.to_thread(T.held_inside, engine, sid, folder):
+        # A file write the copy could not let through was held: the copy
+        # cannot show whether the skill works, so the try counts neither way
+        # (never blamed on the skill).
+        row.update(judged=False, held=True, missed="")
+    if ok:
+        prompt = await asyncio.to_thread(T.judge_prompt, ref, ref.words, reply, written, folder)
+        try:
+            row["matched"], row["missed"] = await asyncio.wait_for(T.judge(complete, prompt), T.JUDGE_TIMEOUT_S)
+        except (asyncio.TimeoutError, TimeoutError):
+            row["judged"] = False  # never a guess: not counted either way
+        except (_Stopped, _Refused):
+            raise
+        except Exception:  # noqa: BLE001 - a judge that failed decides nothing
+            log.info("night review: a tryout's judging failed", exc_info=True)
+            row["judged"] = False
+    return row
+
+
+#: Release C: the most model steps one try on the owner's own model may take
+#: (free and local, so not counted against the night's limit; bounded anyway).
+OWN_MAX_STEPS = 30
+WHY_OWN_NO_ANSWER = "no_answer"
+
+
+def _save_own(engine: Any, proposal_id: str, tryout: dict[str, Any]) -> bool:
+    """Release C: keep the tryout on its draft while it waits OR after the
+    owner added it (the own-model offer is made for an added skill).
+    BLOCKING."""
+    from ..skills.learning_models import SkillProposalRecord as P
+
+    with session_scope(engine) as db:
+        row = db.get(P, proposal_id)
+        if row is None or row.status not in ("pending", "approved"):
+            return False
+        row.tryout_json = json.dumps(tryout)
+        db.add(row)
+        db.commit()
+        return True
+
+
+async def _tryout_own(platform: Any, job: dict[str, Any], prop: Any, ref: Any, tryout: dict[str, Any],
+                      check: Any, complete: Any, extra: dict[str, Any]) -> "dict[str, Any] | None":
+    """Release C, after the draft did the job every time on the work's own
+    model: try it ``ATTEMPTS`` times on the OWNER'S OWN model
+    (``skills/own_model.pick``: a model on this PC or their network, never a
+    cloud one; none when the work's model already is one). Its steps are
+    free and local, so they are not counted against the night's limit; each
+    try's judging call on the work's own model IS counted. A model that does
+    not answer ends its tries (no offer). None when done; an entry when the
+    night stops first (saved, carried on)."""
+    from ..providers.local import is_local_provider
+    from ..skills import own_model as OM
+    from ..skills import tryout as T
+
+    engine = platform.engine
+    home = platform.config.home
+    own = tryout.get("own") if isinstance(tryout.get("own"), dict) else None
+    if own is None:
+        if is_local_provider(ref.provider):
+            return None  # the work already ran on the owner's own model
+        got = await asyncio.to_thread(OM.pick, platform, not_this=(ref.provider, ref.model))
+        if got is None:
+            return None
+        place = await asyncio.to_thread(OM.place_words, platform, got[0], got[1])
+        own = {"provider": got[0], "model": got[1], "place": place, "attempts": [], "state": T.TRYING}
+        tryout["own"] = own
+    if str(own.get("state") or "") != T.TRYING:
+        return None
+    attempts: list[dict[str, Any]] = [a for a in own.get("attempts") or [] if isinstance(a, dict)]
+    own["attempts"] = attempts
+    ojob = {**job, "provider": str(own.get("provider") or ""), "model": str(own.get("model") or ""),
+            "account": "", "local_only": True}
+    while len(attempts) < T.ATTEMPTS:
+        n = int(tryout.get("base") or 0) + T.ATTEMPTS + len(attempts) + 1
+        stop = _tryout_stop(platform)
+        if stop:
+            await asyncio.to_thread(_save_own, engine, prop.id, tryout)
+            return {**_entry(job, NOTHING, stop), **extra}
+        refused = await check()  # the judging call on the work's model, counted first
+        if refused:
+            await asyncio.to_thread(_save_own, engine, prop.id, tryout)
+            return {**_entry(job, REFUSED, refused), **extra}
+        folder = T.attempt_folder(home, prop.id, n)
+        try:
+            words, _mapping = await asyncio.to_thread(T.practice_copy, ref, folder)
+            before = await asyncio.to_thread(T.snapshot, folder)
+            sid, finished, reply, steps = await _tryout_attempt(
+                platform, ref, prop, n, words, folder, ojob, OWN_MAX_STEPS)
+            if not finished and steps == 0:
+                # The owner's model did not answer: no offer, nothing blamed.
+                own.update(state=T.NOT_TRIED, why=WHY_OWN_NO_ANSWER)
+                await asyncio.to_thread(_save_own, engine, prop.id, tryout)
+                return None
+            row = await _judge_try(engine, ref, n, sid, finished, reply, folder, before, complete)
+        finally:
+            await asyncio.to_thread(T.remove, home, prop.id, n)
+        attempts.append(row)
+        await asyncio.to_thread(_save_own, engine, prop.id, tryout)
+    own["state"] = T.TRIED
+    await asyncio.to_thread(_save_own, engine, prop.id, tryout)
+    return None
 
 
 #: 19-b: why the review made an offer to run a task by itself (the item's

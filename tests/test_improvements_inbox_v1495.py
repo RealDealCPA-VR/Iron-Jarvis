@@ -110,6 +110,16 @@ def seed_skill(desk, name="month-end-close", kind="create", status="pending", bo
     ))
 
 
+def seed_own_model(desk, name="weekly-summary"):
+    """The skill tryouts plan, release C: an ADDED skill whose tries on the
+    owner's own model went 3 of 3, the offer not answered."""
+    tried = [{"judged": True, "matched": True}] * 3
+    return seed_skill(desk, name=name, status="approved", tryout_json=json.dumps({
+        "state": "tried", "attempts": tried,
+        "own": {"provider": "ollama", "model": "qwen3:8b", "place": "on this PC", "state": "tried",
+                "attempts": tried}}))
+
+
 def seed_coach(desk, status="pending", agent="tax-reader", before="Read the return."):
     return _add(desk, CoachProposalRecord(
         agent=f"custom:{agent}", kind="instructions", target=agent,
@@ -309,6 +319,7 @@ def seed_everything(desk):
         "preference": seed_preference(desk), "client": seed_client(desk), "meaning_search": seed_meaning(desk),
         "skill": seed_skill(desk),
         "schedule_offer": seed_schedule_offer(desk),
+        "own_model": seed_own_model(desk),
         "coach": seed_coach(desk),
         "habit": seed_habit(desk), "lesson": seed_lesson(desk), "session_edit": seed_session_edit(desk),
         "memory": seed_memory(desk), "tool": seed_tool(desk), "missing": seed_missing(desk),
@@ -503,6 +514,8 @@ def test_every_home_link_is_the_screen_the_suggestion_lives_on(desk):
         "skill": "/skills",
         # 19-b: the schedule does not exist until Accept.
         "schedule_offer": None,
+        # Release C: the skill the offer is about.
+        "own_model": "/skills",
         "coach": "/agents?view=team&agent=custom%3Atax-reader",
         "habit": "/agents?view=team&agent=custom%3Aglm-worker",
         "lesson": "/chat?view=code&session=chat_abc",
@@ -705,7 +718,7 @@ def test_only_a_few_lines_of_evidence_are_listed(desk):
 TABLES = [
     (LessonRecord, ["preference"]),
     (WorkClient, ["client"]),
-    (SkillProposalRecord, ["skill"]),
+    (SkillProposalRecord, ["skill", "own_model"]),
     (ScheduleOfferRecord, ["schedule_offer"]),
     (CoachProposalRecord, ["coach", "habit"]),
     (HarnessLibraryRecord, ["lesson", "session_edit"]),

@@ -137,6 +137,8 @@ const ACCEPTED_WORDS: Record<string, string> = {
   missing: "Kept on this PC as a note for the next version. Nothing was sent anywhere.",
   // Next leaps 19-b (the route's own note, which names the schedule, wins).
   schedule_offer: "The schedule was made.",
+  // The skill tryouts plan, release C (the route's own note, which names the model, wins).
+  own_model: "The skill uses your own model now.",
   // Next leaps 03-a: a watcher's files (a run); a Yes that opens a chat
   // says so in the route's own note, which wins.
   noticed: "Started. It is running now.",

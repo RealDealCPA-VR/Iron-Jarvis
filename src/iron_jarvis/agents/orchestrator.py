@@ -1244,6 +1244,11 @@ class Orchestrator:
         # run with NO model of its own takes the setting's target, as if the
         # user had picked it, BEFORE the Local only check below judges it.
         provider, model = self._code_routed(agent_type, provider, model, options)
+        # YOUR OWN MODEL FOR A SKILL (the skill tryouts plan, release C): a
+        # run that names no model, whose words the skill fits best, runs on
+        # the model the owner chose for that skill (``skills/own_model``),
+        # before the Local only check judges it (it stays on their network).
+        provider, model = await self._skill_routed(task, provider, model, options)
         if options.get("local_only") is True or _egress.current_scope().on:
             options["local_only"] = True
             _lo_provider = provider or self.p.config.default_provider
@@ -1409,6 +1414,36 @@ class Orchestrator:
             await self._settle_never_started(session)
             raise
         return session
+
+    async def _skill_routed(
+        self, task: str, provider: "str | None", model: "str | None", options: dict
+    ) -> "tuple[str | None, str | None]":
+        """``(provider, model)`` for a new run whose words the skill with the
+        owner's own model fits best (release C), else the values unchanged.
+        Never for a run that names a model (the caller, a held session, a
+        handed account, "Send coding work to a model server"), a rehearsal
+        (a skill's tries) or a run whose model is no longer reachable. The
+        row says so (``options["own_model"]``). Never raises."""
+        try:
+            from ..providers.hold import current_hold
+            from ..skills import own_model as _own
+            from ..tools.rehearsal import REHEARSAL_OPTION
+
+            hold = current_hold()
+            if ((provider or "").strip() or (model or "").strip()
+                    or (hold is not None and (hold.provider or "").strip())
+                    or str(options.get("account") or "").strip()
+                    or str(options.get(REHEARSAL_OPTION) or "").strip()
+                    or options.get("code_route")):
+                return provider, model
+            got = await asyncio.to_thread(_own.preferred, self.p, task)
+            if not got:
+                return provider, model
+            options["own_model"] = got
+            return got["provider"], got["model"]
+        except Exception:  # noqa: BLE001 — the run keeps its own model
+            log.debug("own model: not applied to a run", exc_info=True)
+            return provider, model
 
     def _code_routed(
         self, agent_type: Any, provider: "str | None", model: "str | None", options: dict

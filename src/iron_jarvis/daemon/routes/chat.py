@@ -4725,6 +4725,9 @@ async def chat_stream(
     # WHERE THE MODEL RUNS (v1.351.0, G14) — the lock-step copy of
     # chat_turn's: the explicit pick, else the project's default, else the
     # configured default. MIRROR NOTE (lock-step): edit both or neither.
+    # YOUR OWN MODEL FOR A SKILL (release C), before anything reads the
+    # model. MIRROR NOTE (lock-step): chat_turn's lane at the same seam.
+    await _chat_turn.own_model_turn(d, body, harness)
     _where_provider = (body.provider or "").strip() or (
         (resolved_proj.default_provider or "").strip() if resolved_proj else ""
     ) or str(getattr(getattr(d.platform, "config", None), "default_provider", "") or "")

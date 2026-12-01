@@ -2598,6 +2598,34 @@ def model_where_line(platform: Any, provider: str, model: str = "") -> str:
     )
 
 
+async def own_model_turn(d: Any, body: Any, harness: Any) -> "dict[str, str] | None":
+    """YOUR OWN MODEL FOR A SKILL (the skill tryouts plan, release C): when
+    the owner chose their own model for the skill this message fits BEST
+    (``skills/own_model.preferred``: still connected, still on their
+    network), the turn runs on it: ``body.provider``/``body.model`` are set
+    to it BEFORE anything reads them, so every later part of the turn (the
+    Environment line, the budgets, the reply's record) names the model that
+    answers. Never a coding session or a "/" skill pick. The chosen model,
+    or None (the turn keeps its own). Called by BOTH lanes at the same seam
+    (MIRROR NOTE, lock-step). Never raises."""
+    try:
+        if harness is not None or (getattr(body, "skill", "") or "").strip():
+            return None
+        text = next((m.content or "" for m in reversed(body.messages or []) if m.role == "user"), "")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        from ..skills import own_model as _own
+
+        got = await asyncio.to_thread(_own.preferred, d.platform, text)
+        if not got:
+            return None
+        body.provider = got["provider"]
+        body.model = got["model"]
+        return got
+    except Exception:  # noqa: BLE001 — the turn keeps its own model
+        return None
+
+
 def where_model(body: Any, project: Any, config: Any) -> str:
     """The model the Environment line judges (v1.362.0), by the ladder that
     picks its provider: the explicit pick's model, else the project's
@@ -14562,6 +14590,9 @@ async def run_chat_turn(
     # the explicit pick, else the project's default (`provider_choice`'s
     # ladder below), else the configured default. MIRROR NOTE (lock-step):
     # routes/chat.py's stream lane builds the same line the same way.
+    # YOUR OWN MODEL FOR A SKILL (release C), before anything reads the
+    # model. MIRROR NOTE (lock-step): routes/chat.py at the same seam.
+    await own_model_turn(d, body, harness)
     _where_provider = (body.provider or "").strip() or (
         (resolved_proj.default_provider or "").strip() if resolved_proj else ""
     ) or str(getattr(getattr(platform, "config", None), "default_provider", "") or "")
