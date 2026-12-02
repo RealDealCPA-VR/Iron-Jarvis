@@ -248,11 +248,22 @@ REDACTED_QUERY_VALUE = "REDACTED"
 _SECRET_QUERY_RE = re.compile(
     r"(?i)([?&][a-z0-9_.\-]*(?:token|secret|password|passwd|apikey|bearer)=)[^&\s\"'<>]*"
 )
+#: Next leaps 45-a: the return from a company's sign-in page
+#: (``/oauth/<name>/callback?code=…&state=…``) carries a one-time code and the
+#: sign-in's state: on that path only, neither value reaches a log line.
+_SIGN_IN_RETURN_RE = re.compile(r"(?i)/oauth/[^\s?/]+/callback\?[^\s\"'<>]*")
+_SIGN_IN_RETURN_PARAM_RE = re.compile(r"(?i)([?&](?:code|state)=)[^&\s\"'<>]*")
 
 
 def _redact_query_credentials(text: str) -> str:
-    """``?token=abc123`` -> ``?token=REDACTED``, leaving everything else alone."""
-    return _SECRET_QUERY_RE.sub(r"\1" + REDACTED_QUERY_VALUE, text)
+    """``?token=abc123`` -> ``?token=REDACTED``, leaving everything else alone
+    (and a sign-in return's ``code`` and ``state``)."""
+    text = _SECRET_QUERY_RE.sub(r"\1" + REDACTED_QUERY_VALUE, text)
+    if "/oauth/" in text:
+        text = _SIGN_IN_RETURN_RE.sub(
+            lambda m: _SIGN_IN_RETURN_PARAM_RE.sub(r"\1" + REDACTED_QUERY_VALUE, m.group(0)), text
+        )
+    return text
 
 
 class QueryCredentialRedactionFilter(logging.Filter):

@@ -348,6 +348,30 @@ describe("its row in Tools when the sign-in runs out", () => {
     await waitFor(() => expect(opened).toEqual([[ADDRESS, "_blank", "noopener,noreferrer"]]));
   });
 
+  it("a row that needs the sign-in and holds no tools shows the press, never No tools loaded with Retry", async () => {
+    // No load record yet (the daemon just started): no error, no state, zero
+    // tools. The press is the way back; a Retry cannot sign in.
+    api.servers = [
+      {
+        name: "notion",
+        command: "",
+        transport: "http",
+        url: "https://mcp.notion.com/mcp",
+        tools_loaded: 0,
+        tool_names: [],
+        enabled: true,
+        sign_in: { company: "Notion", signed_in: false, needed: true },
+      },
+    ];
+    render(<ToolsPage />);
+    const line = await screen.findByTestId("mcp-sign-in-notion");
+    expect(line.textContent).toContain("notion needs you to sign in.");
+    expect(within(line).getByTestId("sign-in-notion").textContent).toContain("Sign in with Notion");
+    expect(screen.queryByTestId("mcp-no-tools-notion")).toBeNull();
+    expect(screen.queryByTestId("mcp-retry-notion")).toBeNull();
+    expect(screen.queryByTestId("mcp-last-error-notion")).toBeNull();
+  });
+
   it("a row that signs in and is signed in reads as any other", async () => {
     api.servers = [
       {

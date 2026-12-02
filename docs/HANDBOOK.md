@@ -156,9 +156,11 @@ chat that tried to use it shows **Sign in again in Tools**. Removing the
 extension removes its sign-in too.
 
 **When it does not apply.** An extension that does not offer a sign-in in your
-browser still takes a key or token: **Edit** on its row. A few companies want
-the app to be described by a small public file on its own website; until that
-file is published, Iron Jarvis says so and asks for a key or token instead.
+browser still takes a key or token: **Edit** on its row. So does one whose
+company wants an app registered with it first. A few companies want the app to
+be described by a small public file on its own website; until that file is
+published, Iron Jarvis says so when you add the extension and asks for a key or
+token instead. It never shows a sign-in button that cannot work.
 
 **Not checked yet.** This was tested against a stand-in sign-in server on this
 PC, not against a real company's page. The first real sign-in will be yours.

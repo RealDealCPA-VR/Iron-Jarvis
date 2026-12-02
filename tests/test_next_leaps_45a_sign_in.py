@@ -91,10 +91,40 @@ class _Fake(BaseHTTPRequestHandler):
         return self.server  # type: ignore[return-value]
 
     # -- GET ------------------------------------------------------------------
+    def _meta(self, issuer: str) -> dict:
+        """The sign-in server's own description."""
+        s = self.fake
+        meta = {
+            "issuer": issuer,
+            "authorization_endpoint": f"{s.base}/authorize",
+            "token_endpoint": f"{s.base}/token",
+            "registration_endpoint": f"{s.base}/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": s.methods,
+        }
+        if not s.offer_registration:
+            meta.pop("registration_endpoint")
+            if getattr(s, "offer_document", True):
+                meta["client_id_metadata_document_supported"] = True
+        return meta
+
     def do_GET(self):  # noqa: N802
         s = self.fake
         url = urlparse(self.path)
         s.gets.append(url.path)
+        if getattr(s, "header_only", False):
+            # The extension names its sign-in description ONLY in its 401's
+            # header (the MCP sign-in allows it): no well-known address of
+            # this host answers, and its sign-in server has a path.
+            if url.path == "/prm":
+                return self._json(
+                    200, {"resource": f"{s.base}/mcp", "authorization_servers": [f"{s.base}/auth"]}
+                )
+            if url.path == "/.well-known/oauth-authorization-server/auth":
+                return self._json(200, self._meta(f"{s.base}/auth"))
+            if url.path.startswith("/.well-known/"):
+                return self._json(404, {"error": "not_found"})
         if url.path == "/.well-known/oauth-protected-resource/mcp":
             if s.prm_redirect:
                 self.send_response(302)
@@ -113,19 +143,7 @@ class _Fake(BaseHTTPRequestHandler):
                 },
             )
         if url.path == "/.well-known/oauth-authorization-server":
-            meta = {
-                "issuer": s.issuer_override or s.base,
-                "authorization_endpoint": f"{s.base}/authorize",
-                "token_endpoint": f"{s.base}/token",
-                "registration_endpoint": f"{s.base}/register",
-                "response_types_supported": ["code"],
-                "grant_types_supported": ["authorization_code", "refresh_token"],
-                "code_challenge_methods_supported": s.methods,
-            }
-            if not s.offer_registration:
-                meta.pop("registration_endpoint")
-                meta["client_id_metadata_document_supported"] = True
-            return self._json(200, meta)
+            return self._json(200, self._meta(s.issuer_override or s.base))
         if url.path == "/authorize":
             # The company's page, with the user pressing Allow (or Deny).
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -141,6 +159,11 @@ class _Fake(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if url.path == "/mcp":
+            # Its event stream, asked for with no token: the same 401.
+            auth = self.headers.get("Authorization") or ""
+            s.mcp_tokens.append(auth[len("Bearer "):] if auth.startswith("Bearer ") else "")
+            return self._refuse()
         if url.path == "/deep":
             # JSON nested deeper than the reader follows (well under BODY_MAX).
             raw = b"[" * 200_000
@@ -211,18 +234,23 @@ class _Fake(BaseHTTPRequestHandler):
             return self._json(200, self._issue())
         return self._json(400, {"error": "unsupported_grant_type"})
 
+    def _refuse(self):
+        """The extension's 401, naming its sign-in description."""
+        s = self.fake
+        meta = f"{s.base}/prm" if getattr(s, "header_only", False) else f"{s.base}/.well-known/oauth-protected-resource/mcp"
+        return self._json(
+            401,
+            {"error": "invalid_token"},
+            {"WWW-Authenticate": f'Bearer resource_metadata="{meta}", scope="read write"'},
+        )
+
     def _mcp(self, raw: bytes):
         s = self.fake
         auth = self.headers.get("Authorization") or ""
         token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
         s.mcp_tokens.append(token)
         if token not in s.valid:
-            meta = f"{s.base}/.well-known/oauth-protected-resource/mcp"
-            return self._json(
-                401,
-                {"error": "invalid_token"},
-                {"WWW-Authenticate": f'Bearer resource_metadata="{meta}", scope="read write"'},
-            )
+            return self._refuse()
         body = json.loads(raw or b"{}")
         rid = body.get("id")
         if rid is None:
@@ -267,6 +295,8 @@ def fake():
     server.refuse_code = False
     server.deny = False
     server.offer_registration = True
+    server.offer_document = True
+    server.header_only = False
     server.prm_redirect = ""
     server.prm_resource = ""
     server.issuer_override = ""
@@ -524,6 +554,30 @@ def _sweep(client, logs, answers: list[str], root, *, started_address: str = "")
             assert ACCESS not in text and REFRESH not in text
 
 
+def test_the_return_from_the_companys_page_leaves_no_code_in_the_log():
+    """uvicorn's access line logs the whole return address (TestClient writes
+    none, so the sweep above cannot see it): its one-time code and its state
+    are taken out on the way to daemon.log; elsewhere a ``code=`` stays."""
+    from iron_jarvis.core.logging import QueryCredentialRedactionFilter
+
+    def access(path: str) -> str:
+        record = logging.LogRecord(
+            "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+            ("127.0.0.1:50000", "GET", path, "1.1", 200), None,
+        )
+        assert QueryCredentialRedactionFilter().filter(record)
+        return record.getMessage()
+
+    for path in (
+        f"/oauth/mcp-hosted/callback?code={CODE}-1&state=ij45a-state",
+        f"/oauth/mcp/callback?state=ij45a-state&code={CODE}-1",
+    ):
+        line = access(path)
+        assert CODE not in line and "ij45a-state" not in line, line
+        assert "code=REDACTED" in line and "state=REDACTED" in line, line
+    assert "code=ij45a-kept" in access("/documents/find?code=ij45a-kept")
+
+
 # --------------------------------------------------------------------------- #
 # Renewal.
 # --------------------------------------------------------------------------- #
@@ -579,6 +633,52 @@ def test_a_failed_renewal_says_sign_in_again_with_the_same_press(client, fake):
     page = _browser(fake, again["address"], client, answers)
     assert "Signed in to this PC" in page
     assert _call(client, "back").ok
+
+
+def test_a_press_without_the_adds_discovery_asks_the_extension_again(client, fake, clock):
+    """An extension that names its sign-in description ONLY in its 401's
+    header (the MCP sign-in allows it). A press with nothing of the add's
+    discovery left (the daemon restarted; more than DISCOVERY_TTL_S after the
+    add; days later, after its renewal was refused) asks the extension for its
+    401 again, carrying no credential, and signs in."""
+    fake.header_only = True
+    answers: list[str] = []
+    added = _add(client, fake, answers)
+    assert added["sign_in"] == {"needed": True, "company": "this PC"}, added
+    # The daemon restarted: nothing of the add's discovery is in memory.
+    sign_in._reset_for_tests()
+    fake.gets.clear()
+    asked = len(fake.mcp_tokens)
+    started = _start(client, answers)
+    assert started["company"] == "this PC"
+    assert "/prm" in fake.gets, "the description its 401 names was not read"
+    assert fake.mcp_tokens[asked:] == [""], "the ask for its 401 carried a credential"
+    # More than DISCOVERY_TTL_S after the add.
+    clock.now += sign_in.DISCOVERY_TTL_S + 60
+    started = _start(client, answers)
+    assert "Signed in to this PC" in _browser(fake, started["address"], client, answers)
+    assert _call(client, "one").ok
+    # Days later its renewal is refused: the same press signs in again.
+    clock.now += 3 * 86400
+    fake.refuse_refresh = True
+    result = _call(client, "two")
+    assert not result.ok and SIGN_IN_AGAIN in (result.error or ""), result.error
+    fake.refuse_refresh = False
+    again = _start(client, answers)
+    assert "Signed in to this PC" in _browser(fake, again["address"], client, answers)
+    assert _call(client, "three").ok
+
+
+def test_the_ask_for_an_extensions_401_reads_only_its_header(fake):
+    """``challenge_of``: one request with no credential; the 401's header is
+    all it keeps (its body is never read, so an open event stream cannot hold
+    it), and an extension that does not answer 401 gives no header."""
+    fake.header_only = True
+    want = f'Bearer resource_metadata="{fake.base}/prm", scope="read write"'
+    assert sign_in.challenge_of(f"{fake.base}/mcp", "http") == want
+    assert sign_in.challenge_of(f"{fake.base}/mcp", "sse") == want
+    assert sign_in.challenge_of(f"{fake.base}/nothing", "http") == ""
+    assert set(fake.mcp_tokens) == {""}
 
 
 class _SpyLock:
@@ -1004,6 +1104,17 @@ def test_the_answers_pieces_are_checked_against_the_deadline_too(trickle, monkey
     assert took < 5.0, took
 
 
+def test_the_ask_for_a_401_never_reads_an_open_stream(trickle):
+    """An extension whose event stream answers 200 and goes on sending: the
+    ask for its 401 keeps only the head and returns at once (no header: it
+    was no 401), never waiting out its time on the stream."""
+    trickle.part = "body"  # the head at once, then a byte every 0.1 s
+    began = time.monotonic()
+    assert sign_in.challenge_of(f"{trickle.base}/sse", "sse", deadline=time.monotonic() + 8.0) == ""
+    # Reading the stream would run to the 8 s deadline.
+    assert time.monotonic() - began < 4.0
+
+
 def test_a_connection_that_fails_is_said_in_plain_words():
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
@@ -1214,6 +1325,38 @@ def test_a_vault_that_cannot_keep_the_public_description_sign_in_says_so(client,
     res = client.post("/mcp/servers/hosted/sign-in")
     assert res.status_code == 503, res.text
     assert res.json()["detail"] == sign_in.NOT_KEPT.format(company="this PC")
+
+
+@pytest.mark.parametrize("document", [True, False], ids=["public-description-only", "no-registration"])
+def test_an_add_whose_sign_in_iron_jarvis_cannot_use_offers_no_press(client, fake, monkeypatch, document):
+    """A sign-in server that does not let Iron Jarvis register itself: it takes
+    only the public description (D-45.1, not published yet), or neither. The
+    add says a key or token is needed and shows no press that could only be
+    refused; chat's add never says its tools will be ready after a press."""
+    fake.offer_registration = False
+    fake.offer_document = document
+    answers: list[str] = []
+    added = _add(client, fake, answers)
+    words = (sign_in.DOCUMENT_NOT_PUBLISHED if document else sign_in.NO_REGISTRATION).format(company="this PC")
+    assert "sign_in" not in added, added
+    assert words in (added["note"] or ""), added
+    assert "key or token" in added["note"]
+    assert "auth" not in _entry(client, "hosted")
+    assert not (_row(client, "hosted").get("sign_in") or {}).get("needed")
+    # Chat's add (the same door) says it did not start, never "Sign in with"
+    # (chat refuses an address that is already added: the first one goes).
+    assert client.delete("/mcp/servers/hosted").status_code == 200
+    tool = client.app.state.platform.registry.get("mcp_server_add")
+    result = asyncio.run(tool.execute({"config": f"{fake.base}/mcp", "name": "chatted"}, _ctx(EventBus())))
+    assert result.ok, result.error
+    assert "did not start" in result.output and "Sign in with" not in result.output, result.output
+    assert "auth" not in _entry(client, "chatted")
+    if document:
+        # Once the owner has published it, the same add offers the press.
+        monkeypatch.setattr(sign_in, "CLIENT_ID_DOCUMENT_PUBLISHED", True)
+        again = _add(client, fake, answers, "published")
+        assert again["sign_in"] == {"needed": True, "company": "this PC"}, again
+        assert _row(client, "published")["sign_in"]["needed"] is True
 
 
 # --------------------------------------------------------------------------- #

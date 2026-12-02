@@ -430,10 +430,14 @@ def add_pack(
     # that answers 401 is asked for its sign-in description; one that offers
     # a browser sign-in becomes a sign-in row (saved, and its row says "needs
     # you to sign in" with the press). One that does not keeps today's
-    # answer and today's bell, byte for byte (its 401 is held until then).
+    # answer and today's bell, byte for byte (its 401 is held until then),
+    # except that a sign-in Iron Jarvis cannot use (no registration, the
+    # public description not published) says so in the note: a key or token
+    # is needed, and no press is offered that could only be refused.
     held = _tools.hold_announcements() if is_http else None
     announce: set[str] = {name}
     sign_in_offer: dict[str, Any] | None = None
+    key_needed = ""
     try:
         loaded = install_config(platform, cfg, persist=persist, load=True, errors=errors)
         hint = (errors.get(name) or {}).get("sign_in") if not loaded else None
@@ -441,6 +445,8 @@ def add_pack(
             from .sign_in import offer_on_add
 
             offered = offer_on_add(platform, cfg, str(hint.get("challenge") or ""), persist=persist)
+            if offered.get("key_needed"):
+                key_needed = str(offered.get("why") or "")
             if offered.get("offered"):
                 cfg = dict(offered["cfg"])
                 announce = set()
@@ -469,6 +475,8 @@ def add_pack(
     elif sign_in_offer is not None:
         company = sign_in_offer["company"]
         note = f"saved — it needs you to sign in with {company}: press Sign in with {company}"
+    elif key_needed:
+        note = f"saved, but it did not start: {key_needed}"
     elif not loaded:
         failure = errors.get(name)
         if failure is not None:

@@ -31,6 +31,12 @@ PKCE), done by Iron Jarvis itself:
   resource is named on every request (RFC 8707). A server that takes only a
   client id document (D-45.1) is given :data:`CLIENT_ID_DOCUMENT_URL`, once
   :data:`CLIENT_ID_DOCUMENT_PUBLISHED` says the owner has published it.
+  Until then, and for a server that offers neither, the add offers NO press
+  (:func:`cannot_sign_in`): its note says a key or token is needed.
+* **A press long after the add** (a restart, past :data:`DISCOVERY_TTL_S`,
+  a sign-in that ran out) asks the extension for its 401 again
+  (:func:`challenge_of`, no credential, its body never read): that header
+  may be the only place it names its sign-in description.
 * **The token and the client id live ONLY in the vault**:
   ``mcp.<name>.oauth`` (the token) and ``mcp.<name>.oauth.client`` (the client
   id, any client secret, the endpoints). The stored row names the first one
@@ -451,11 +457,15 @@ def _fetch(
     body: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     deadline: float | None = None,
+    challenge_out: list[str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """``(status, the JSON object answered)`` for one request, bounded in time
     and size. A read follows at most :data:`REDIRECTS_MAX` redirects, each to
     the SAME scheme, host and port; a send follows none. Every address passes
     :func:`_check_url`. A body that is not a JSON object reads as ``{}``.
+    With *challenge_out* (:func:`challenge_of`) the answer's body is never
+    read and ``{}`` is answered: a 401's ``WWW-Authenticate`` header (cut to
+    2000 characters) is appended to it.
     Raises :class:`SignInError` (no server text in it) when the address is
     refused, the server cannot be reached or the answer is too large, and for
     ANY other error the network library raises: nothing else leaves it.
@@ -521,6 +531,12 @@ def _fetch(
                             )
                         current = _check_url(nxt, allow_http=allow_http)
                         continue
+                    if challenge_out is not None:
+                        # Only its header is wanted: an open event stream
+                        # is never read (it would hold the fetch to its end).
+                        if status == 401:
+                            challenge_out.append(str(response.headers.get("www-authenticate") or "")[:2000])
+                        return status, {}
                     raw = bytearray()
                     for chunk in response.iter_bytes():
                         if time.monotonic() > hop_end:
@@ -578,6 +594,48 @@ def parse_challenge(header: str) -> dict[str, str]:
         value = quoted if quoted else bare
         out.setdefault(key.lower(), value.replace('\\"', '"'))
     return out
+
+
+#: What asks an extension for its 401 (MCP's first request, "initialize"),
+#: sent with NO credential: the 401 that answers it names its sign-in
+#: description. An extension reached through an event stream (``sse``) is
+#: asked by opening it instead.
+_ASK_BODY = {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "iron-jarvis", "version": "1.0"},
+    },
+}
+
+
+def challenge_of(server_url: str, transport: str = "http", *, deadline: float | None = None) -> str:
+    """The extension's own ``WWW-Authenticate`` header, from ONE bounded
+    request that carries no credential (:func:`_fetch`'s rules: no redirect
+    to another host, its body never read); "" when it answers anything but
+    401 or cannot be reached. The press asks it when the add's discovery is
+    gone (:func:`begin`): that header may be the only place an extension
+    names its sign-in description (the MCP sign-in allows it)."""
+    allow_http = is_loopback_url(server_url)
+    seen: list[str] = []
+    try:
+        if str(transport or "").lower() == "sse":
+            _fetch(
+                "GET", server_url, allow_http=allow_http, headers={"Accept": "text/event-stream"},
+                deadline=deadline, challenge_out=seen,
+            )
+        else:
+            _fetch(
+                "POST", server_url, allow_http=allow_http, body=_ASK_BODY,
+                headers={"Accept": "application/json, text/event-stream"}, deadline=deadline, challenge_out=seen,
+            )
+    except SignInError:
+        # Discovery asks the well-known addresses next and says its own words.
+        return ""
+    return seen[0] if seen else ""
 
 
 @dataclass
@@ -895,9 +953,23 @@ def _register(disc: Discovery, redirect: str, *, deadline: float | None) -> dict
     }
 
 
+def cannot_sign_in(disc: Discovery) -> str:
+    """"" when Iron Jarvis can sign in at *disc*'s sign-in server: it lets
+    Iron Jarvis register itself, or it takes the public description and the
+    owner has published it (D-45.1). Else the words that say a key or token
+    is needed: the add then offers no press that could only be refused, and
+    a press is refused with them."""
+    if disc.registration_endpoint:
+        return ""
+    if disc.document_ok:
+        return "" if CLIENT_ID_DOCUMENT_PUBLISHED else DOCUMENT_NOT_PUBLISHED.format(company=disc.company)
+    return NO_REGISTRATION.format(company=disc.company)
+
+
 def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") -> dict[str, Any]:
-    """Start a sign-in for the extension row *cfg*: discovery (a fresh one, or
-    the add's own from the last :data:`DISCOVERY_TTL_S`), the client (the
+    """Start a sign-in for the extension row *cfg*: discovery (the add's own
+    from the last :data:`DISCOVERY_TTL_S`, else a fresh one that first asks
+    the extension for its 401 again, :func:`challenge_of`), the client (the
     kept one when it still fits, else a new registration, kept in the vault),
     PKCE and a state. Answers ``{address, company}``: the company's sign-in
     page to open in the user's browser. BLOCKING (bounded): call it off the
@@ -906,12 +978,23 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
     url = str(cfg.get("url") or "")
     if not name or not url:
         raise SignInError(NO_BROWSER_SIGN_IN)
-    deadline = time.monotonic() + DISCOVERY_BUDGET_S + FETCH_TIMEOUT_S
     with _LOCK:
         disc = _DISCOVERED.get(name)
     if disc is None or disc.server_url != url or _clock() - disc.at > DISCOVERY_TTL_S:
-        disc = discover(url, challenge, deadline=deadline)
+        if not challenge:
+            # A restart, a press long after the add, a sign-in that ran out:
+            # the extension's 401 may be the ONLY place it names its sign-in
+            # description, so it is asked again (no credential, bounded).
+            challenge = challenge_of(
+                url, str(cfg.get("transport") or "http"), deadline=time.monotonic() + FETCH_TIMEOUT_S
+            )
+        disc = discover(url, challenge, deadline=time.monotonic() + DISCOVERY_BUDGET_S)
         remember(name, disc)
+    # The registration: one bounded send.
+    deadline = time.monotonic() + FETCH_TIMEOUT_S
+    why = cannot_sign_in(disc)
+    if why:
+        raise SignInError(why)
     redirect = redirect_for(name, port)
     client = _get(vault, client_name(name))
     if disc.registration_endpoint:
@@ -932,7 +1015,9 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
             except Exception as exc:  # noqa: BLE001 — names only
                 log.warning("extension %r: the vault could not keep its sign-in app (%s)", name, type(exc).__name__)
                 raise SignInError(NOT_KEPT.format(company=disc.company), status=503) from None
-    elif disc.document_ok and CLIENT_ID_DOCUMENT_PUBLISHED:
+    else:
+        # The public description (D-45.1), published: ``cannot_sign_in``
+        # refused every other kind above.
         redirect = document_redirect(port)
         client = {
             "client_id": CLIENT_ID_DOCUMENT_URL,
@@ -951,10 +1036,6 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
         except Exception as exc:  # noqa: BLE001 — names only
             log.warning("extension %r: the vault could not keep its sign-in app (%s)", name, type(exc).__name__)
             raise SignInError(NOT_KEPT.format(company=disc.company), status=503) from None
-    elif disc.document_ok:
-        raise SignInError(DOCUMENT_NOT_PUBLISHED.format(company=disc.company))
-    else:
-        raise SignInError(NO_REGISTRATION.format(company=disc.company))
     verifier, code_challenge = pkce_pair()
     state = _secrets.token_urlsafe(24)
     with _LOCK:
@@ -1217,8 +1298,11 @@ def offer_on_add(platform: Any, cfg: dict[str, Any], challenge: str = "", *, per
     credential: read its sign-in description. When it offers a browser
     sign-in, the row becomes a sign-in row (saved and reloaded: it now says
     "needs you to sign in" with the press) and the answer is ``{offered:
-    True, company, cfg}``; else ``{offered: False, why}``. BLOCKING
-    (bounded)."""
+    True, company, cfg}``; else ``{offered: False, why}``. A sign-in Iron
+    Jarvis cannot use (:func:`cannot_sign_in`: no registration, the public
+    description not published) is no offer either: ``key_needed`` is True
+    and ``why`` says a key or token is needed (the add's note carries it), so
+    no press is shown that could only be refused. BLOCKING (bounded)."""
     name = str(cfg.get("name") or "")
     try:
         disc = discover(str(cfg.get("url") or ""), challenge)
@@ -1230,6 +1314,10 @@ def offer_on_add(platform: Any, cfg: dict[str, Any], challenge: str = "", *, per
         # answer into a refusal of an extension that was in fact kept.
         log.warning("extension %r: its sign-in description could not be read (%s)", name, type(exc).__name__)
         return {"offered": False, "why": NO_BROWSER_SIGN_IN}
+    why = cannot_sign_in(disc)
+    if why:
+        log.info("extension %r: its sign-in with %s needs an app Iron Jarvis cannot register", name, disc.company)
+        return {"offered": False, "why": why, "key_needed": True}
     remember(name, disc)
     row = mark_row(cfg, disc.company)
     from .pack_door import install_config
@@ -1409,6 +1497,8 @@ __all__ = [
     "TokenSource",
     "abandon",
     "begin",
+    "cannot_sign_in",
+    "challenge_of",
     "client_id_document",
     "client_name",
     "company_of",
