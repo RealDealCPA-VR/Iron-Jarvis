@@ -1189,6 +1189,23 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
     platform.event_bus.add_handler(_on_workflow_waiting)
 
+    def _on_work_notice(event: Any) -> None:
+        """Next leaps 03-b (D-03.2): a NEW suggestion about the owner's work
+        goes to their two-way destinations ONCE, answered with a number, only
+        once ``notice_to_destination`` is on (never Local only, never a
+        client's folder). A sync bus handler (off the loop); fully guarded in
+        ``motivation/notice_phone.deliver``."""
+        if getattr(event, "type", "") != "autonomy.proposed":
+            return
+        from ..motivation.notice_phone import deliver as _deliver_notice
+
+        _deliver_notice(
+            event, platform=platform, store=pending_prompt_store, notifier=platform.notifier,
+            thread_store=comm_thread_store,
+        )
+
+    platform.event_bus.add_handler(_on_work_notice)
+
     def _on_phone_code(event: Any) -> None:
         """Next leaps 12-a: a phone task's start and its ending, read from
         its record, to the phone chat that pressed Start (a sync bus handler,

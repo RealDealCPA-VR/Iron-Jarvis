@@ -78,6 +78,7 @@ from .prompts import (
     NOTHING_WAITING_REPLY,
     PRESS_ANSWERED,
     PRESS_ELSEWHERE,
+    SUGGESTION_KIND,
     answer_echo,
     approval_echo,
     approval_reminder,
@@ -2453,6 +2454,16 @@ class InboundPoller:
                 self.prompt_store.expire(prompt.id, status="expired")
                 return False, ""
             return True, ""
+        if kind == SUGGESTION_KIND:
+            # 03-b: a suggestion about your work waits a day, and only while
+            # it still waits (answered on the PC, or withdrawn because it is
+            # no longer true: closed, and a later "2" is chat).
+            from ..motivation import notice_phone as _np
+
+            if not _np.prompt_fresh(self.engine, prompt):
+                self.prompt_store.expire(prompt.id, status="expired")
+                return False, ""
+            return True, ""
         status = self._run_state(prompt.ref_id)
         if status != "waiting":
             self.prompt_store.expire(prompt.id, status="expired")
@@ -2541,6 +2552,12 @@ class InboundPoller:
             from ..harness.phone_code import answer_hint as _code_hint
 
             return f"\n\n(Still waiting for your answer: {prompt.question} {_code_hint(prompt.kind)})"
+        if getattr(prompt, "kind", "") == SUGGESTION_KIND:
+            # 03-b: a suggestion's own words (never a workflow's).
+            from ..motivation import notice_phone as _np
+
+            how, _kind = _np.how_for(self.engine, getattr(prompt, "ref_id", ""))
+            return f"\n\n(Still waiting for your answer: {prompt.question} {_np.answer_hint(how)})"
         return pending_reminder(prompt.question)
 
     async def _answer_reply(
@@ -2653,6 +2670,10 @@ class InboundPoller:
             )
         if getattr(prompt, "kind", "") in (CODE_START_KIND, CODE_FOLDER_KIND):
             return await self._resolve_code_prompt(
+                name, ch, msg, display, chat_on, prompt, answer, original_text
+            )
+        if getattr(prompt, "kind", "") == SUGGESTION_KIND:
+            return await self._resolve_suggestion_prompt(
                 name, ch, msg, display, chat_on, prompt, answer, original_text
             )
         if self.answer_run is None:
@@ -3389,6 +3410,55 @@ class InboundPoller:
                  else {"press_label": "Queued"} if status == "code_queued" else {})
         return await self._answer_reply(
             name, ch, msg, display, chat_on, original_text, reply, status, **extra,
+        )
+
+    async def _resolve_suggestion_prompt(
+        self,
+        name: str,
+        ch: Channel,
+        msg: InboundMessage,
+        display: str,
+        chat_on: bool,
+        prompt: Any,
+        answer: str,
+        original_text: str,
+    ) -> dict[str, Any]:
+        """The answer to a suggestion about the owner's work (next leaps
+        03-b, ``motivation/notice_phone``): 1 Yes, 2 No, 3 Stop suggesting
+        this kind, through the SAME approve and reject routes the page
+        presses. A Yes to a suggestion whose Yes opens a chat on the PC is
+        not taken here (it says so; the question stays open). The prompt is
+        CLAIMED FIRST (first answer wins); then the route decides, and its
+        refusal (Emergency stop, already answered, withdrawn) is said in its
+        own words."""
+        from ..motivation import notice_phone as NP
+
+        said = " ".join(str(answer or "").split())
+        match = next((o for o in NP.OPTIONS if o.casefold() == said.casefold()), None)
+        how, kind = await asyncio.to_thread(NP.how_for, self.engine, getattr(prompt, "ref_id", ""))
+        if match is None:
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text, NP.answer_hint(how), "answer_usage",
+            )
+        if match == NP.YES and how != "run":
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text, NP.YES_ON_PC, "answer_usage",
+            )
+        d = NP.route_deps(self.platform)
+        if d is None:
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text, NP.NO_ROUTE, "answer_error",
+            )
+        if not await asyncio.to_thread(self.prompt_store.resolve, prompt.id, match):
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text, f"{PRESS_ANSWERED}.", "answer_superseded",
+            )
+        status, detail = await NP.answer(d, prompt.ref_id, match)
+        words = NP.answered_words(match, status, detail, kind)
+        return await self._answer_reply(
+            name, ch, msg, display, chat_on, original_text, words,
+            "suggestion_answered" if 200 <= status < 300 else "suggestion_refused",
+            prompt_id=prompt.id, suggestion=prompt.ref_id,
         )
 
     def _comm_trust(self, channel: str) -> tuple[str | None, str]:

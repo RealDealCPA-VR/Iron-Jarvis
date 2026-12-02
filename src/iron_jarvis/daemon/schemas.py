@@ -2437,6 +2437,15 @@ class ProposalRejectBody(BaseModel):
     stop_kind: bool = False
 
 
+class ProposalApproveBody(BaseModel):
+    """``POST /proposals/{id}/approve`` (next leaps 03-b): ``chat_thread_id``
+    = the saved chat whose line under a reply was answered Yes, so a run it
+    starts writes its last line home there (39-a's one writer). Checked
+    (``chat_delivery.stampable_chat``); no body = as before."""
+
+    chat_thread_id: str = ""
+
+
 class RemoteAgentCreate(BaseModel):
     """Register a remote agent the user runs elsewhere (§11/§12)."""
 

@@ -55,7 +55,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -236,16 +238,18 @@ def _folder_name(folder: str) -> str:
     return keys.folder_name(folder) or folder
 
 
-def _latest_in(db: Any, folder_keys: set[str], *, besides: str = "") -> "datetime | None":
-    """The newest work in those folders (``besides`` left out)."""
+def _latest_in(db: Any, folder_keys: set[str], *, besides: "str | tuple[str, ...]" = "") -> "datetime | None":
+    """The newest work in those folders (``besides``, one id or several,
+    left out)."""
     from ..workmap.models import WorkEntry as W
 
     keys_ = sorted(k for k in folder_keys if k)
     if not keys_:
         return None
     q = select(func.max(W.updated_at)).where(W.folder_key.in_(keys_))  # type: ignore[attr-defined]
-    if besides:
-        q = q.where(W.id != besides)
+    left_out = sorted({b for b in ((besides,) if isinstance(besides, str) else besides) if b})
+    if left_out:
+        q = q.where(W.id.notin_(left_out))  # type: ignore[attr-defined]
     return _naive(db.exec(q).one())
 
 
@@ -461,7 +465,11 @@ def candidates(platform: Any, now: "datetime | None" = None) -> list[Candidate]:
 # --------------------------------------------------------------------------- #
 # withdraw what is no longer true
 # --------------------------------------------------------------------------- #
-def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str]) -> bool:
+def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str],
+                ignore: "tuple[str, ...]" = ()) -> bool:
+    """``ignore`` (03-b): work entries that never count as "work resumed in
+    its folder": the chat a line is about to ride in (being in that chat is
+    the moment the line is for, not a sign it was picked up)."""
     from ..workmap import keys
     from ..workmap.index import _row
     from ..workmap.models import OPEN_ITEM_OPEN, WorkEntry, WorkOpenItem
@@ -487,7 +495,7 @@ def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str])
         rows = _live(platform.engine, [_row(e)])
         if not rows or next(iter(rows.values()))["archived"]:
             return False
-        last = _latest_in(db, {it.folder_key, e.folder_key})
+        last = _latest_in(db, {it.folder_key, e.folder_key}, besides=tuple(ignore))
         made = _naive(p.created_at)
         return not (last is not None and made is not None and last > made)
     if p.kind == KIND_STALLED and subject.startswith("stalled:"):
@@ -497,7 +505,7 @@ def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str])
         rows = _live(platform.engine, [_row(e)])
         if not rows or next(iter(rows.values()))["archived"]:
             return False
-        later = _latest_in(db, {e.folder_key}, besides=e.id)
+        later = _latest_in(db, {e.folder_key}, besides=(e.id, *ignore))
         ended = _naive(e.updated_at)
         return not (later is not None and ended is not None and later >= ended)
     return False
@@ -842,10 +850,210 @@ def kind_words(kind: str) -> str:
     return KIND_WORDS.get(kind, "suggestions like this")
 
 
+# --------------------------------------------------------------------------- #
+# 03-b: one waiting suggestion under ONE reply in the chat for its folder
+# --------------------------------------------------------------------------- #
+#: A suggestion's id as the line carries it (``core.ids.new_id("prop")``).
+LINE_ID_RE = re.compile(r"prop_[0-9a-f]{6,32}")
+#: What the page may store on a line once it was answered.
+LINE_STATES: tuple[str, ...] = ("yes", "no", "stop", "gone")
+_LINE_TITLE_MAX = 240
+_LINE_FACT_MAX = 200
+_LINE_NOTE_MAX = 300
+
+
+def _withdraw_row(db: Any, p: ProposalRecord, when: datetime) -> None:
+    p.status = "withdrawn"
+    p.decided_at = when
+    db.add(p)
+
+
+def still_true(platform: Any, proposal_id: str, now: "datetime | None" = None) -> bool:
+    """Is the waiting suggestion ``proposal_id`` still TRUE, as the pass's
+    withdraw step reads it (:func:`withdraw_stale`)? One that is no longer
+    true is WITHDRAWN here, before anything shows or sends it (the risk the
+    plan names: a suggestion that is no longer true is the trust risk). False
+    for one that is not waiting, is gone, or cannot be checked (unsure: never
+    shown). BLOCKING; never raises."""
+    when = _naive(now) or _now()
+    try:
+        with session_scope(platform.engine) as db:
+            p = db.get(ProposalRecord, str(proposal_id or ""))
+            if p is None or p.source != SOURCE or p.status != "pending":
+                return False
+            if _still_true(platform, db, p, _forgotten_keys(db)):
+                return True
+            _withdraw_row(db, p, when)
+            db.commit()
+            return False
+    except Exception:  # noqa: BLE001 — unsure: not shown, not sent
+        log.debug("work notices: a suggestion could not be checked before it was shown", exc_info=True)
+        return False
+
+
+def line_of(p: ProposalRecord) -> dict[str, Any]:
+    """The reply's ``work_notice``: ``{id, title, facts: [{text, link}],
+    kind, how}``. The words are the row's own, masked and scanned when it
+    was made; the facts carry no time stamps or file lists, only their
+    lines."""
+    facts = [
+        {"text": str(f.get("text") or "")[:_LINE_FACT_MAX],
+         "link": str(f.get("link") or "") if str(f.get("link") or "").startswith("/")
+         and not str(f.get("link") or "").startswith("//") else ""}
+        for f in p.decoded_evidence() if str(f.get("text") or "").strip()
+    ][:EVIDENCE_MAX]
+    how = str(p.decoded_action().get("how") or HOW_CHAT)
+    return {"id": p.id, "title": (p.title or "")[:_LINE_TITLE_MAX], "facts": facts, "kind": p.kind,
+            "how": how if how in (HOW_CHAT, HOW_RUN) else HOW_CHAT}
+
+
+def clean_line(raw: Any) -> "dict[str, Any] | None":
+    """``raw`` as a ``work_notice`` (the line under a reply, read back from a
+    saved chat or a done frame) when it is exactly that shape, else None:
+    a suggestion id, its title, at most 4 facts (an in-app link or none),
+    a kind and what a Yes does, and, once answered on the page, its
+    ``state`` and the route's ``note``. Pure; never raises."""
+    try:
+        if not isinstance(raw, dict):
+            return None
+        pid, title = raw.get("id"), raw.get("title")
+        if not isinstance(pid, str) or not LINE_ID_RE.fullmatch(pid):
+            return None
+        if not isinstance(title, str) or not title.strip():
+            return None
+        kind, how = raw.get("kind"), raw.get("how")
+        if kind not in KINDS or how not in (HOW_CHAT, HOW_RUN):
+            return None
+        facts = []
+        for f in raw.get("facts") or []:
+            if not isinstance(f, dict) or not isinstance(f.get("text"), str) or not f["text"].strip():
+                continue
+            link = f.get("link") if isinstance(f.get("link"), str) else ""
+            facts.append({"text": f["text"][:_LINE_FACT_MAX],
+                          "link": link if link.startswith("/") and not link.startswith("//") else ""})
+        out: dict[str, Any] = {"id": pid, "title": title[:_LINE_TITLE_MAX], "facts": facts[:EVIDENCE_MAX],
+                               "kind": kind, "how": how}
+        if raw.get("state") in LINE_STATES:
+            out["state"] = raw["state"]
+            note = raw.get("note")
+            if isinstance(note, str) and note.strip():
+                out["note"] = note[:_LINE_NOTE_MAX]
+        return out
+    except Exception:  # noqa: BLE001 — junk is no line
+        return None
+
+
+def line_for_turn(
+    platform: Any,
+    *,
+    folder: str,
+    thread_id: str = "",
+    turn_wall: Any = None,
+    local_turn: bool = False,
+    deadline: "float | None" = None,
+    now: "datetime | None" = None,
+) -> "dict[str, Any] | None":
+    """THE LINE UNDER A REPLY (03-b), the twin of the client question's
+    ``store.question_for_turn``: ONE waiting suggestion from the record whose
+    folder is EXACTLY this turn's folder (the same folder key: never a folder
+    above or below it) and that never rode a reply (``shown_at`` empty),
+    oldest first, CLAIMED for this one reply (a compare-and-set on
+    ``shown_at``: two lanes, two windows or two processes never show it
+    twice). Only when the master switch and its kind's switch are on and
+    Emergency stop is off. Before it is shown it is checked again and, no
+    longer true, WITHDRAWN (:func:`still_true`'s rule). A suggestion the
+    turn's client wall keeps out (``wall.may_tell``, one client's work never
+    reaches another client's chat; a map that cannot be read shows nothing)
+    is left waiting; so is a Local only one in a turn that does not itself
+    stay on this network (``local_turn``). THIS chat (``thread_id``) is never
+    "work resumed in its folder": being in the chat for that folder is the
+    moment the line is for. Past ``deadline`` (``time.monotonic``) nothing
+    is claimed: the reply went out without it. BLOCKING; RAISES when the
+    rows cannot be read (the lane's helper says nothing)."""
+    from sqlalchemy import update
+
+    from ..workmap import keys
+
+    key = keys.folder_key(folder)
+    if not key or not master_on(platform) or stopped(platform):
+        return None
+    when = _naive(now) or _now()
+    engine = platform.engine
+    tid = str(thread_id or "").strip()
+    ignore = (f"chat:{tid}",) if tid else ()
+
+    def late() -> bool:
+        return deadline is not None and time.monotonic() > deadline
+
+    picked: "ProposalRecord | None" = None
+    cmap: Any = None
+    with session_scope(engine) as db:
+        rows = [p for p in db.exec(
+            select(ProposalRecord)
+            .where(ProposalRecord.source == SOURCE)
+            .where(ProposalRecord.status == "pending")
+            .where(ProposalRecord.shown_at.is_(None))  # type: ignore[union-attr]
+            .where(ProposalRecord.folder != "")
+            .order_by(ProposalRecord.created_at, ProposalRecord.id)  # type: ignore[arg-type]
+            .limit(READ_MAX)
+        ) if keys.folder_key(p.folder) == key]
+        if not rows:
+            return None
+        forgotten = _forgotten_keys(db)
+        withdrawn = False
+        for p in rows:
+            if not kind_on(platform, p.kind):
+                continue
+            try:
+                true = _still_true(platform, db, p, forgotten, ignore)
+            except Exception:  # noqa: BLE001 — unsure: not shown (it keeps waiting)
+                log.debug("work notices: a suggestion could not be checked for a line", exc_info=True)
+                continue
+            if not true:
+                _withdraw_row(db, p, when)
+                withdrawn = True
+                continue
+            if p.local_only and not local_turn:
+                continue
+            from ..workmap.clients import store as _clients
+            from ..workmap.clients import wall as _wall
+
+            if cmap is None:
+                cmap = _clients.load_map(engine)  # raises when unreadable: no line (fail closed)
+            if not _wall.may_tell(turn_wall if turn_wall is not None else _wall.current(), cmap,
+                                  folder=p.folder, title=p.title):
+                continue
+            picked = p
+            break
+        if withdrawn:
+            db.commit()
+        if picked is not None:
+            db.expunge(picked)
+    if picked is None or late():
+        return None
+    with session_scope(engine) as db:
+        res = db.exec(
+            update(ProposalRecord)  # type: ignore[call-overload]
+            .where(ProposalRecord.id == picked.id, ProposalRecord.status == "pending",
+                   ProposalRecord.shown_at.is_(None))  # type: ignore[union-attr]
+            .values(shown_at=when)
+        )
+        if late():
+            # The write waited (a lock) past the reply: the reply went out
+            # without the line, so it is not used up.
+            db.rollback()
+            return None
+        db.commit()
+        if not getattr(res, "rowcount", 0):
+            return None
+    return line_of(picked)
+
+
 __all__ = [
     "ANSWERED", "Candidate", "DAY", "EVERY_S", "FIRST_PASS_S", "HOW_CHAT", "HOW_RUN", "KINDS", "KIND_FILES",
-    "KIND_OPEN", "KIND_STALLED", "KIND_WORDS", "MASTER", "PER_PASS", "READERS", "RUN_SENTENCE", "SETTING_OF",
-    "SOURCE", "answered", "candidates", "day_limit", "door_for", "kind_on", "kind_words", "limit_holds", "made_today",
-    "master_on", "mint", "mint_watcher", "notices_loop", "open_item_candidates", "pass_once", "run_task",
-    "stalled_candidates", "withdraw_kind", "withdraw_stale", "withdraw_switched_off",
+    "KIND_OPEN", "KIND_STALLED", "KIND_WORDS", "LINE_ID_RE", "LINE_STATES", "MASTER", "PER_PASS", "READERS",
+    "RUN_SENTENCE", "SETTING_OF", "SOURCE", "answered", "candidates", "clean_line", "day_limit", "door_for",
+    "kind_on", "kind_words", "limit_holds", "line_for_turn", "line_of", "made_today", "master_on", "mint",
+    "mint_watcher", "notices_loop", "open_item_candidates", "pass_once", "run_task", "stalled_candidates",
+    "still_true", "withdraw_kind", "withdraw_stale", "withdraw_switched_off",
 ]

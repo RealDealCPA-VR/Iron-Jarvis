@@ -613,7 +613,17 @@ def register(app: FastAPI, d) -> None:
         from the same declaration (``iron_jarvis.settings.schema``)."""
         from ...settings.schema import public_schema
 
-        return public_schema()
+        out = public_schema()
+        # Next leaps 03-b: "Send suggestions to Slack": the setting names the
+        # service it sends to (the two-way destinations set up now), never a
+        # phone. A sync route: the threadpool reads the destinations.
+        from ...motivation import notice_phone as _np
+
+        label = _np.setting_label(d.platform)
+        for row in out.get("settings") or []:
+            if row.get("key") == _np.SETTING:
+                row["label"] = label
+        return out
 
     @app.get("/settings")
     def get_settings() -> dict[str, Any]:

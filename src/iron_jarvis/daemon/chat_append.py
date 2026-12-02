@@ -157,6 +157,10 @@ LINE_KEYS: tuple[str, ...] = (
     # claimed once for that reply. Kept only in its own shape
     # (``improve/morning_line.clean_line``, :func:`_clean_line`).
     "reviewLine",
+    # 03-b: the suggestion line under a reply (a waiting suggestion about
+    # this chat's folder), claimed once for that reply. Kept only in its own
+    # shape (``motivation/notices.clean_line``, :func:`_clean_line`).
+    "workNotice",
 )
 
 #: Idea 39 (39-a): how many replaced report keys a folded line keeps.
@@ -493,6 +497,13 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         review_line = _clean_review_line(line.pop("reviewLine"))
         if review_line is not None:
             line["reviewLine"] = review_line
+    if "workNotice" in line:
+        # 03-b: only the suggestion line's own shape, never as it comes.
+        from ..motivation.notices import clean_line as _clean_work_notice
+
+        work_notice = _clean_work_notice(line.pop("workNotice"))
+        if work_notice is not None:
+            line["workNotice"] = work_notice
     line["role"] = role
     line["content"] = str(line.get("content") or "")
     # The server is the writer here: no client time to defer to (the v1.142.0

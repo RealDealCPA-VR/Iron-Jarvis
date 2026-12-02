@@ -539,6 +539,13 @@ def reply_line(turn_id: str, frames: Any, status: str, *,
             review_line = _clean_review_line((done or {}).get("review_line"))
             if review_line is not None:
                 line["reviewLine"] = review_line
+            # 03-b: the suggestion line was claimed for THIS reply (once
+            # ever), so a reply written home while the page was away keeps it.
+            from ..motivation.notices import clean_line as _clean_work_notice
+
+            work_notice = _clean_work_notice((done or {}).get("work_notice"))
+            if work_notice is not None:
+                line["workNotice"] = work_notice
             return {**line, **rows_extra}
         if status == "error":
             if partial:

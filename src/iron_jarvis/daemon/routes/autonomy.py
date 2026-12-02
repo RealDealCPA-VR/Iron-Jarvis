@@ -19,7 +19,9 @@ from fastapi import FastAPI, HTTPException
 from typing import Any
 
 from ...core.failures import plain_failure
-from ..schemas import GoalBody, GoalPatch, KillBody, ProposalRejectBody, SentinelAdd, SentinelPatch
+from ..schemas import (
+    GoalBody, GoalPatch, KillBody, ProposalApproveBody, ProposalRejectBody, SentinelAdd, SentinelPatch,
+)
 
 
 def register(app: FastAPI, d) -> None:
@@ -82,9 +84,22 @@ def register(app: FastAPI, d) -> None:
         }
 
     @app.post("/proposals/{proposal_id}/approve")
-    async def approve_proposal(proposal_id: str) -> dict[str, Any]:
+    async def approve_proposal(proposal_id: str, body: ProposalApproveBody | None = None) -> dict[str, Any]:
+        # Next leaps 03-b: a Yes pressed on the line under a chat reply names
+        # that chat, so the run it starts writes its last line home there. A
+        # chat that cannot take reports (not saved, a coding session, a phone
+        # conversation) is dropped: the run reports nowhere, as before.
+        chat = ""
+        if body is not None and body.chat_thread_id.strip():
+            import asyncio
+
+            from ...agents.chat_delivery import stampable_chat
+
+            chat = await asyncio.to_thread(stampable_chat, d.platform.engine, body.chat_thread_id)
         try:
-            session = await d.platform.intent.approve(proposal_id, wait=False)
+            session = await d.platform.intent.approve(
+                proposal_id, wait=False, **({"chat_thread_id": chat} if chat else {}),
+            )
         except KeyError:
             raise HTTPException(status_code=404, detail="proposal not found")
         except ValueError as exc:

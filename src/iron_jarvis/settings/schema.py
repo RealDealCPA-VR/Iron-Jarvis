@@ -962,6 +962,21 @@ SETTINGS: tuple[SettingDef, ...] = (
       "The most new suggestions about your work in any 24 hours (0 to 10). 0 makes none.",
       tier="allow", section="Suggestions about your work", check=_range(0, 10),
       aliases=("suggestion limit", "suggestions a day")),
+    # Next leaps 03-b (D-03.2): a NEW suggestion about your work, once, to
+    # the two-way destinations you talk to Iron Jarvis from, answered with a
+    # number. It sends something off the PC, so it starts OFF and turning it
+    # on from chat asks every time. The Settings page names the service
+    # ("Send suggestions to Slack", ``GET /settings/schema`` through
+    # ``motivation/notice_phone.setting_label``); never a Local only
+    # suggestion or one about a client's folder.
+    S("notice_to_destination", "Send suggestions to my two-way destination", "automation", "bool",
+      "Each new suggestion about your work is also sent, once, to the two-way destinations you talk to "
+      "Iron Jarvis from: its one sentence, never its facts. Answer with a number: 1 Yes (only for work it "
+      "can start there), 2 No, 3 Stop suggesting this kind. Never for Local only work or a client's "
+      "folder. Off until you turn it on.",
+      tier="allow", floor_when=(True,), section="Suggestions about your work",
+      aliases=("send suggestions to slack", "suggestions on telegram", "work suggestions to my phone",
+               "text me suggestions")),
     S("skill_learning_enabled", "Learn new skills from my work", "automation", "bool",
       "Propose reusable skills from finished work (you approve each).", tier="ask", section="Skills"),
     S("skill_learning_auto_approve", "Approve learned skills automatically", "automation", "bool",

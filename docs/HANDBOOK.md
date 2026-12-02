@@ -129,6 +129,53 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A suggestion about your work shows in the chat for that folder (v1.652.0)
+
+A suggestion Iron Jarvis noticed in your work (see "Iron Jarvis notices
+things about your work") now also comes to you where you are working. You do
+nothing different: when you chat in a folder that has a suggestion waiting,
+the next reply carries it as one quiet line, with the facts it is based on
+under it and the same three answers, **Yes**, **No** and **Stop suggesting
+this kind**.
+
+- **Only in that folder, only once.** The line shows only in a chat whose
+  folder is exactly the suggestion's (not the folder above it or one inside
+  it), under one reply, and never again after that. It never rides beside
+  another question under a reply (keeping a preference, "Is Hartleys a
+  client?") or the night review's morning line: then it waits for your next
+  reply. It never shows on your phone's conversation, in the browser sidebar,
+  in a terminal's chat, in Chat beside or in a coding session.
+- **Still true when you see it.** Just before it shows, Iron Jarvis checks it
+  again; one that is no longer true (the item was closed, the work was picked
+  up in another chat) is taken off the list instead. Chatting in that folder
+  is never taken as "picked up": that is the moment the line is for.
+- **What the answers do.** **Yes** on an open item or unfinished work opens a
+  new chat in that folder (nothing starts until you send); **Yes** on a
+  watcher's files starts that work in its folder, and its result comes back to
+  this chat. No line shows while Emergency stop is on, and a Yes pressed
+  while it is on is refused and says so.
+  **No** and **Stop suggesting this kind** work as on Improvements.
+- **The bell.** A suggestion that showed under a reply reads as read in the
+  bell.
+- **Clients and Local only.** A chat is never shown a suggestion about
+  another client's work, and a suggestion about Local only work shows only in
+  a Local only chat.
+- **On your two-way destination, only if you turn it on.** **Settings ›
+  Automation › Suggestions about your work**: **Send suggestions to Slack**
+  (the setting names your own service: Slack, Telegram, email). Off until you
+  turn it on; from chat, "send my work suggestions to Slack" asks you first.
+  Then each NEW suggestion is also sent, once, to the two-way destinations
+  you talk to Iron Jarvis from: its one sentence, never its facts or your
+  files. Reply **1** for Yes (only for a watcher's files, which can start
+  there), **2** for No or **3** to stop suggesting that kind. A suggestion
+  whose Yes opens a chat lists 2 and 3 only: its Yes is given on Improvements
+  on your PC. Never sent for Local only work or a folder that is a client's,
+  never while Emergency stop is on, and at most as many a day as your daily
+  limit of suggestions (3 unless you changed it). A question left unanswered
+  for a day closes; the suggestion still waits on Improvements.
+
+---
+
 ## A goal keeps its list from one try to the next (v1.651.0)
 
 A goal from chat now keeps one list of what there is to do, and every try

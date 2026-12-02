@@ -9281,6 +9281,14 @@ async def chat_stream(
         review_line = await _chat_turn.review_line_for(
             platform, body, dashboard=suggest_preferences, sidebar=arm_family is not None,
         )
+        # THE SUGGESTION LINE (03-b): the lock-step copy of chat_turn's — a
+        # waiting suggestion about EXACTLY this chat's folder under ONE reply,
+        # only when nothing above rides it. Claimed once, off the loop.
+        work_notice = await _chat_turn.work_notice_for(
+            platform, body, folder=_chat_turn.turn_work_folder(body, resolved_proj),
+            dashboard=suggest_preferences, sidebar=arm_family is not None,
+            taken=(suggestion, client_question, review_line),
+        )
         # CONNECT DOOR (v1.359.0, G41): an app the message named for the
         # user's own data that is not connected gets its Connect door
         # whatever the model called — unless app_connect already put its own
@@ -9411,6 +9419,10 @@ async def chat_stream(
             # present. MIRROR NOTE (lock-step): chat_turn.py's response
             # carries the identical key from the same helper.
             "review_line": review_line,
+            # THE SUGGESTION LINE (03-b): {id, title, facts, kind, how} or
+            # null — ALWAYS present. MIRROR NOTE (lock-step): chat_turn.py's
+            # response carries the identical key from the same helper.
+            "work_notice": work_notice,
             # FROM MEMORY (next leaps 15-a): what this turn was given from
             # memory — ALWAYS present ([] when nothing). MIRROR NOTE
             # (lock-step): chat_turn.py's response carries the identical key

@@ -873,6 +873,11 @@ class Config(BaseModel):
     notice_new_files: bool = True
     #: New suggestions about your work in any 24 hours (0 to 10; D-03.1: 3).
     notice_max_per_day: int = 3
+    #: Next leaps 03-b (D-03.2): each NEW suggestion about your work also goes,
+    #: once, to the two-way destinations the owner talks to Iron Jarvis from
+    #: (``motivation/notice_phone``), answered with a number. Off until the
+    #: owner turns it on; never a Local only one or a client's folder.
+    notice_to_destination: bool = False
     #: The intelligence plan, 5b: a SECOND MODEL double-checks finished work
     #: (``checks/second``). ``None`` = NOT ANSWERED: a person with more than
     #: one model account is offered it ONCE, on a card under a reply that made

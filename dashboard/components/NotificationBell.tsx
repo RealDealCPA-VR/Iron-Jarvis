@@ -60,6 +60,7 @@ import { announceChatViewLink } from "@/lib/chatSurface";
 import { announceChatThreadLink } from "@/lib/chatThreadLink";
 import { lookingAt, noteWatched, wasWatched } from "@/lib/buildWatching";
 import { NIGHT_SEEN_EVENT, nightSeen } from "@/lib/reviewLine";
+import { NOTICE_SEEN_EVENT, noticeSeen } from "@/lib/workNotice";
 import { CHAT_ASKS_CHANGED_EVENT, chatHereVersion, shownHere, subscribeChatHere, threadShownHere } from "@/lib/chatAway";
 // v1.351.0 (G04): what happened while the window was closed (dependency-free).
 import { auditEntriesToEvents, awayPath, awaySince, writeBellLastSeen } from "@/lib/bellAway";
@@ -221,6 +222,10 @@ export interface ActivityItem {
    *  night's line was shown under a chat reply (lib/reviewLine), and opening
    *  the bell with it tells the daemon, so no chat line follows. */
   night?: string;
+  /** 03-b: the suggestion a quiet "noticed in your work" row is about
+   *  (`autonomy.proposed` `proposal_id`). The row reads as READ once that
+   *  suggestion's line was shown under a chat reply (lib/workNotice). */
+  proposal?: string;
 }
 
 /** v1.309.0 (contract 8): where an agent's row opens — THAT agent on Your
@@ -903,6 +908,7 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     if (p.source === "notice") {
       const name = typeof p.sentinel === "string" ? p.sentinel.trim() : "";
       const title = typeof p.title === "string" ? p.title.trim() : "";
+      const proposal = typeof p.proposal_id === "string" ? p.proposal_id.trim() : "";
       return {
         id: e.id,
         ts: e.ts,
@@ -911,6 +917,8 @@ export function toActivity(e: IJEvent): ActivityItem | null {
         title: name ? `Your watcher ${name} noticed changes · Review` : NOTICED_ROW_TITLE,
         body: title.length > 140 ? `${title.slice(0, 139)}…` : title,
         quiet: true,
+        // 03-b: shown under a chat reply = this row read (lib/workNotice).
+        ...(proposal ? { proposal } : {}),
       };
     }
     if (p.source !== "sentinel") return null;
@@ -2464,18 +2472,25 @@ function ActivityRow({
   item,
   onOpen,
   testId,
+  read,
 }: {
   item: ActivityItem;
   onOpen: () => void;
   testId?: string;
+  /** 03-b: already read elsewhere (its suggestion's line was shown in chat). */
+  read?: boolean;
 }) {
   const Icon = item.icon;
   return (
-    <li data-testid={testId} data-attention={item.attention ? "true" : undefined}>
+    <li
+      data-testid={testId}
+      data-attention={item.attention ? "true" : undefined}
+      data-read={read ? "true" : undefined}
+    >
       <Link
         href={item.href}
         onClick={onOpen}
-        className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-white/[0.04]"
+        className={`flex items-center gap-3 px-4 py-3 transition-colors hover:bg-white/[0.04]${read ? " opacity-60" : ""}`}
       >
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.03] text-zinc-300">
           <Icon size={15} />
@@ -2847,9 +2862,12 @@ export function NotificationBell() {
   useEffect(() => {
     const bump = () => setNightsTick((n) => n + 1);
     window.addEventListener(NIGHT_SEEN_EVENT, bump);
+    // 03-b: a suggestion's line shown under a chat reply reads its row too.
+    window.addEventListener(NOTICE_SEEN_EVENT, bump);
     window.addEventListener("storage", bump);
     return () => {
       window.removeEventListener(NIGHT_SEEN_EVENT, bump);
+      window.removeEventListener(NOTICE_SEEN_EVENT, bump);
       window.removeEventListener("storage", bump);
     };
   }, []);
@@ -3388,7 +3406,12 @@ export function NotificationBell() {
                     </li>
                   )}
                   {activity.map((n) => (
-                    <ActivityRow key={n.id} item={n} onOpen={() => setOpen(false)} />
+                    <ActivityRow
+                      key={n.id}
+                      item={n}
+                      onOpen={() => setOpen(false)}
+                      read={nightsTick >= 0 && noticeSeen(n.proposal)}
+                    />
                   ))}
 
                   {/* v1.351.0 (G04): what finished, failed or fell short
@@ -3408,6 +3431,7 @@ export function NotificationBell() {
                       item={n}
                       testId="bell-away-row"
                       onOpen={() => setOpen(false)}
+                      read={nightsTick >= 0 && noticeSeen(n.proposal)}
                     />
                   ))}
                 </ul>

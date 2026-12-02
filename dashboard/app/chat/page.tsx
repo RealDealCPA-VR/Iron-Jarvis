@@ -246,6 +246,14 @@ import {
 import { ClientQuestion } from "@/components/chat/ClientQuestion";
 import { ReviewLine } from "@/components/chat/ReviewLine";
 import { decodeReviewLine } from "@/lib/reviewLine";
+// 03-b: a suggestion Iron Jarvis noticed in this folder's work, under one reply.
+import { WorkNotice } from "@/components/chat/WorkNotice";
+import {
+  applySettledNotices,
+  decodeWorkNotice,
+  type ChatWorkNotice,
+  type SettledWorkNotices,
+} from "@/lib/workNotice";
 import {
   applySettledQuestions,
   decodeClientQuestion,
@@ -830,6 +838,11 @@ interface ChatMessage {
    *  `review_line`, claimed once for this reply; lib/reviewLine decodes it).
    *  Saved on the message, so a reopened chat shows it again. */
   reviewLine?: unknown;
+  /** 03-b: a suggestion Iron Jarvis noticed in this folder's work (the
+   *  daemon's `work_notice`, claimed once for this reply; lib/workNotice
+   *  decodes it). `state` records the owner's answer, so a reopened chat
+   *  shows the answer, never the question again. */
+  workNotice?: unknown;
   /** Next leaps 15-a: what the reply was given from memory (the daemon's
    *  `used`, lib/memoryUsed) — the "From memory: N" line and its pop-up. */
   used?: MemoryUsedItem[];
@@ -1183,6 +1196,8 @@ interface ChatResponse {
   client_question?: unknown;
   /** 17-b: null or {night, made, href} — decoded through decodeReviewLine. */
   review_line?: unknown;
+  /** 03-b: null or {id, title, facts, kind, how} — decoded through decodeWorkNotice. */
+  work_notice?: unknown;
   /** Redesign S3/S4: settings cards — decoded through decodeConfigCards. */
   config_cards?: unknown;
   /** v1.298.0: trust posture of the turn (optional on the wire). */
@@ -3297,6 +3312,9 @@ export interface RowHandlers {
   /** v1.499.0: the owner answered "Is Hartleys a client?" under reply
    *  `index` — store the answer on that message and save it. */
   settleClientQuestion: (index: number, next: ChatClientQuestion) => void;
+  /** 03-b: the owner answered the suggestion line under reply `index` —
+   *  store the answer on that message and save it. */
+  settleWorkNotice: (index: number, next: ChatWorkNotice) => void;
   /** Next leaps 15-a: reply `index`'s "From memory" pop-up was shown — mark
    *  it on the message (saved) so its items never bring it back by itself. */
   memoryShown: (index: number) => void;
@@ -3752,6 +3770,8 @@ const MessageRow = memo(function MessageRow({
   const clientQuestion = suggestion ? null : decodeClientQuestion(m.clientQuestion);
   // 17-b: decoded again (a reopened thread hands back whatever the disk held).
   const reviewLine = decodeReviewLine(m.reviewLine);
+  // 03-b: decoded again too. The daemon never puts it beside another line.
+  const workNotice = decodeWorkNotice(m.workNotice);
   // v1.351.0 (G15): an app card's `connected` (what its save did) rides
   // beside the whitelist decoder, which does not know it.
   const configCards = withAppConnected(decodeConfigCards(m.configCards), m.configCards);
@@ -4034,6 +4054,17 @@ const MessageRow = memo(function MessageRow({
           review rang its bell row (components/chat/ReviewLine). A link only;
           on screen it is the bell row read too. */}
       <ReviewLine line={reviewLine} />
+      {/* THE SUGGESTION LINE (03-b): a suggestion Iron Jarvis noticed in
+          this folder's work, with Yes, No and Stop suggesting this kind
+          (components/chat/WorkNotice), once, under one reply. Its answer is
+          stored on the message; on screen it is its bell row read. */}
+      {workNotice && !readOnly && (
+        <WorkNotice
+          notice={workNotice}
+          chatThreadId={() => h.chatScope().threadId}
+          onSettle={(next) => h.settleWorkNotice(i, next)}
+        />
+      )}
       {/* SETTINGS CARDS (redesign S3/S4): a change made in chat, with its
           Undo, and the secure card a credential is pasted into. Decoded again
           here because a reopened thread hands back whatever the disk held.
@@ -5509,6 +5540,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // keyed by the question object it answered, never the client id, so an
   // old answer never lands on a newer question for the same client.
   const settledClientQuestionsRef = useRef<SettledClientQuestions>(new Map());
+  // 03-b: every suggestion line answered in this window (same reason).
+  const settledWorkNoticesRef = useRef<SettledWorkNotices>(new Map());
   // Redesign S3/S4: settings cards settled in this window (same reason).
   const settledCardsRef = useRef<Map<string, ConfigCard>>(new Map());
   // Redesign S4 (AUDIT Q9): a message held because it looks like a key or
@@ -7084,6 +7117,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (msgs.length === 0) return;
     msgs = applySettled(msgs, settledSuggestionsRef.current);
     msgs = applySettledQuestions(msgs, settledClientQuestionsRef.current);
+    msgs = applySettledNotices(msgs, settledWorkNoticesRef.current);
     msgs = applySettledCards(msgs, settledCardsRef.current);
     // MESSAGING threads (owner === "daemon") are the server's to write: the
     // daemon has already persisted every message, and PUT would 409. The next
@@ -10384,6 +10418,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         const reviewLineStream = decodeReviewLine(
           (streamRes as unknown as { reviewLine?: unknown }).reviewLine,
         );
+        // 03-b: the suggestion line (the hook hands `work_notice` on as
+        // `workNotice`). MIRROR NOTE: receiptPost below decodes the same key.
+        const workNoticeStream = decodeWorkNotice(
+          (streamRes as unknown as { workNotice?: unknown }).workNotice,
+        );
         // Next leaps 15-a: what the reply was given from memory (the done
         // frame's `used`, whitelisted). MIRROR NOTE: the POST lane's
         // receiptPost below decodes the same key.
@@ -10451,6 +10490,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           ...(clientQuestion ? { clientQuestion } : {}),
           // 17-b: the morning line (decoded above). MIRROR NOTE.
           ...(reviewLineStream ? { reviewLine: reviewLineStream } : {}),
+          // 03-b: the suggestion line (decoded above). MIRROR NOTE.
+          ...(workNoticeStream ? { workNotice: workNoticeStream } : {}),
           // Next leaps 15-a: what the reply was given from memory. MIRROR NOTE.
           ...(memoryUsed.length ? { used: memoryUsed } : {}),
           ...(memoryMore ? { usedMore: memoryMore } : {}),
@@ -10769,6 +10810,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // (`review_line`, always present, null when there is nothing to say).
       // MIRROR NOTE: keep in step with the stream path above.
       const reviewLinePost = decodeReviewLine(res.review_line);
+      // 03-b: the POST lane's copy of the stream lane's suggestion line
+      // (`work_notice`, always present, null when there is nothing to say).
+      // MIRROR NOTE: keep in step with the stream path above.
+      const workNoticePost = decodeWorkNotice(res.work_notice);
       // Next leaps 15-a: the POST lane's copy of the stream lane's `used`
       // (always present, [] when nothing). MIRROR NOTE: keep in step.
       const usedPost = decodeMemoryUsed((res as { used?: unknown }).used);
@@ -10811,6 +10856,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         ...(clientQuestionPost ? { clientQuestion: clientQuestionPost } : {}),
         // 17-b: the morning line. MIRROR NOTE: the stream lane's.
         ...(reviewLinePost ? { reviewLine: reviewLinePost } : {}),
+        // 03-b: the suggestion line. MIRROR NOTE: the stream lane's.
+        ...(workNoticePost ? { workNotice: workNoticePost } : {}),
         // Next leaps 15-a: what the reply was given from memory. MIRROR NOTE.
         ...(usedPost.length ? { used: usedPost } : {}),
         ...(usedMorePost ? { usedMore: usedMorePost } : {}),
@@ -13311,6 +13358,19 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       setMessages(updated);
       if (!busy) queueSave(updated);
     },
+    settleWorkNotice: (index, next) => {
+      // 03-b: exactly like settleClientQuestion — remembered for every later
+      // save (by the suggestion's id: it rides one reply, ever), stored on
+      // its message, saved now unless a turn is running.
+      const cur = messagesRef.current;
+      const target = cur[index];
+      if (decodeWorkNotice(target?.workNotice)?.id !== next.id) return;
+      settledWorkNoticesRef.current.set(next.id, next);
+      const updated = cur.map((m, j) => (j === index ? { ...m, workNotice: next } : m));
+      messagesRef.current = updated;
+      setMessages(updated);
+      if (!busy) queueSave(updated);
+    },
     memoryShown: (index) => {
       // Next leaps 15-a: "never twice for the same items in one chat". The
       // items are remembered for this chat at once (a turn that began before
@@ -13610,6 +13670,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         rowImplRef.current.settleSuggestion(index, next),
       settleClientQuestion: (index, next) =>
         rowImplRef.current.settleClientQuestion(index, next),
+      settleWorkNotice: (index, next) => rowImplRef.current.settleWorkNotice(index, next),
       memoryShown: (index) => rowImplRef.current.memoryShown(index),
       memoryPopDone: () => rowImplRef.current.memoryPopDone(),
       rateReply: (index, rating) => rowImplRef.current.rateReply(index, rating),
@@ -13648,6 +13709,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       startHandOff: none,
       settleSuggestion: none,
       settleClientQuestion: none,
+      settleWorkNotice: none,
       memoryShown: none,
       memoryPopDone: none,
       rateReply: none,

@@ -492,10 +492,16 @@ def test_response_dict_keys_exactly(tmp_path, monkeypatch):
         # after last night's review rang. Same key on the SSE done frame;
         # pinned by tests/test_next_leaps_17b_morning_line.py.
         "review_line",
+        # 03-b: one more — "work_notice" ({id, title, facts, kind, how} |
+        # null, always present): a waiting suggestion about exactly this
+        # chat's folder under ONE reply. Same key on the SSE done frame;
+        # pinned by tests/test_work_notice_line.py.
+        "work_notice",
     }
     assert body["used"] == [] and body["used_more"] == 0
     assert body["client_question"] is None
     assert body["review_line"] is None
+    assert body["work_notice"] is None
     assert body["refit"] is None and body["approved"] == []
     assert body["thread_refs"] == []
     assert body["folder_rules"] == []

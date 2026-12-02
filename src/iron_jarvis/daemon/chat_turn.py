@@ -14400,6 +14400,73 @@ async def review_line_for(platform: Any, body: Any, *, dashboard: bool, sidebar:
         return None
 
 
+#: 03-b: how long the suggestion line's claim may take (off the loop) before
+#: the reply goes out without it (the claim then takes nothing: its deadline).
+WORK_NOTICE_WAIT_S = 1.0
+
+
+async def work_notice_for(
+    platform: Any, body: Any, *, folder: str, dashboard: bool, sidebar: bool = False,
+    taken: "tuple[Any, ...]" = (),
+) -> "dict[str, Any] | None":
+    """THE SUGGESTION LINE UNDER A REPLY (next leaps 03-b,
+    ``motivation/notices.line_for_turn``): ``{id, title, facts, kind, how}``,
+    a waiting suggestion from the owner's own record about EXACTLY this
+    turn's folder, under ONE reply, or None. Like the morning line, only a
+    turn of the chat page itself (``dashboard``): never the phone, the
+    browser sidebar, a Build pane, a coding session or Chat beside
+    (``page_context``), which draw no line, so none of them uses it up. AT
+    MOST ONE line rides a reply: ``taken`` holds what this reply already
+    carries (the preference suggestion, the client question, the morning
+    line) and any of them means no line here. The morning line wins because
+    it is about last night only; a suggestion keeps waiting (never shown)
+    and rides the next reply in that folder. ALWAYS a key on both lanes'
+    answer (null, never absent) — MIRROR NOTE (lock-step). Never raises."""
+    if not dashboard or sidebar or any(t is not None for t in taken):
+        return None
+    if str(getattr(body, "pane_id", "") or "").strip() or getattr(body, "page_context", None) is not None:
+        return None
+    folder = str(folder or "").strip()
+    if not folder:
+        return None
+    try:
+        from ..providers.failure_words import SURFACE_CHAT, answers_the_phone, current_surface
+
+        if answers_the_phone() or current_surface() != SURFACE_CHAT:
+            return None
+        from ..motivation import notices as _notices
+        from ..workmap.clients import wall as _wall
+
+        # Read in the turn's own context (the lanes scope both): the client
+        # wall of THIS turn, and whether it stays on this network.
+        turn_wall = _wall.current()
+        local_turn = _egress.may_recall_local_only_chats()
+        thread_id = str(getattr(body, "thread_id", "") or "").strip()
+        turn_id = str(getattr(body, "turn_id", "") or "").strip()
+        deadline = _time.monotonic() + WORK_NOTICE_WAIT_S
+
+        def pick() -> "dict[str, Any] | None":
+            tid = thread_id
+            if not tid and turn_id:
+                # A new chat's first turn names no chat yet: the one the page
+                # linked the turn to (39-a's reader), when it already said.
+                from ..agents.chat_delivery import chat_of_turn
+
+                tid = chat_of_turn(platform, turn_id)
+            return _notices.line_for_turn(
+                platform, folder=folder, thread_id=tid, turn_wall=turn_wall, local_turn=local_turn,
+                deadline=deadline,
+            )
+
+        return await asyncio.wait_for(asyncio.to_thread(pick), timeout=WORK_NOTICE_WAIT_S)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a line never breaks a reply
+        log.info("the suggestion line under a reply was skipped (%s)", type(exc).__name__)
+        log.debug("the suggestion line under a reply failed", exc_info=True)
+        return None
+
+
 def _named_clients(platform: Any, turn: Any) -> "list[dict[str, str]]":
     """``[{id, name}]`` of the CONFIRMED clients the turn's OWNER named
     (``TurnWall.named``), ids checked against ``CLIENT_ID_RE``. BLOCKING (the
@@ -17139,6 +17206,15 @@ async def run_chat_turn(
     # the sidebar, a pane or a coding session. Claimed once, off the loop.
     # MIRROR NOTE (lock-step): the stream lane calls the SAME helper.
     review_line = await review_line_for(platform, body, dashboard=suggest_preferences)
+    # THE SUGGESTION LINE (03-b): a waiting suggestion about EXACTLY this
+    # chat's folder under ONE reply, only when nothing above rides it (the
+    # morning line first; the suggestion keeps waiting for the next reply).
+    # Claimed once, off the loop. MIRROR NOTE (lock-step): the stream lane
+    # calls the SAME helper.
+    work_notice = await work_notice_for(
+        platform, body, folder=turn_work_folder(body, resolved_proj), dashboard=suggest_preferences,
+        taken=(suggestion, client_question, review_line),
+    )
     # CONNECT DOOR (v1.359.0, G41): an app the message named for the user's
     # own data that is not connected gets its Connect door whatever the model
     # called — unless app_connect already put its own answer up for it. Low
@@ -17282,6 +17358,10 @@ async def run_chat_turn(
         # present, like `client_question`. MIRROR NOTE (lock-step): the
         # stream done-frame carries the identical key from the same helper.
         "review_line": review_line,
+        # THE SUGGESTION LINE (03-b): {id, title, facts, kind, how} or null —
+        # ALWAYS present. MIRROR NOTE (lock-step): the stream done-frame
+        # carries the identical key from the same helper.
+        "work_notice": work_notice,
         # FROM MEMORY (next leaps 15-a): [{kind, id, label, when, href, fix,
         # shaped}] — what this turn was given from memory, ALWAYS present ([]
         # when nothing). MIRROR NOTE (lock-step): the stream done-frame

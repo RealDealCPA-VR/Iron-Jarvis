@@ -65,6 +65,7 @@ import { decodeApproved, decodeRefit, type ApprovedCall, type TurnRefit } from "
 import { decodeBrainReceipt, type BrainReceipt } from "./brainProfiles";
 import { decodeClientQuestion, type ChatClientQuestion } from "./clients";
 import { decodeReviewLine, type ReviewLine } from "./reviewLine";
+import { decodeWorkNotice, type ChatWorkNotice } from "./workNotice";
 import { decodeMemoryUsed, decodeUsedMore, type MemoryUsedItem } from "./memoryUsed";
 import { decodeChecked, type CheckedMark } from "./checked";
 import { decodeDoubleCheck, type DoubleCheckMark } from "./doubleCheck";
@@ -225,6 +226,11 @@ export type SSEEvent =
        *  sends the key on every turn (null when there is nothing to say);
        *  the decode keeps only the line's own shape (lib/reviewLine). */
       review_line?: ReviewLine;
+      /** 03-b: a suggestion Iron Jarvis noticed in this folder's work, under
+       *  the reply. The daemon sends the key on every turn (null when there
+       *  is nothing to say); the decode keeps only the line's own shape
+       *  (lib/workNotice). */
+      work_notice?: ChatWorkNotice;
       /** Next leaps 15-a: what the reply was given from memory. The daemon
        *  sends the key on every turn ([] when nothing); the decode keeps only
        *  valid items (lib/memoryUsed). */
@@ -492,6 +498,8 @@ export interface ChatStreamResult {
   clientQuestion?: ChatClientQuestion;
   /** 17-b: the morning line this turn carries (absent when none). */
   reviewLine?: ReviewLine;
+  /** 03-b: the suggestion line this turn carries (absent when none). */
+  workNotice?: ChatWorkNotice;
   /** Next leaps 15-a: what the reply was given from memory (absent when none). */
   used?: MemoryUsedItem[];
   /** ... and how many more than `used` names (absent when none). */
@@ -882,6 +890,11 @@ export function sseEventFrom(
       {
         const rl = decodeReviewLine(data.review_line);
         if (rl) ev.review_line = rl;
+      }
+      // The suggestion line (03-b): whitelisted the same way.
+      {
+        const wn = decodeWorkNotice(data.work_notice);
+        if (wn) ev.work_notice = wn;
       }
       // From memory (next leaps 15-a): whitelisted — only valid items survive.
       {
@@ -2298,6 +2311,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 ...(ev.suggestion ? { suggestion: ev.suggestion } : {}),
                 ...(ev.client_question ? { clientQuestion: ev.client_question } : {}),
                 ...(ev.review_line ? { reviewLine: ev.review_line } : {}),
+                ...(ev.work_notice ? { workNotice: ev.work_notice } : {}),
                 ...(ev.used?.length ? { used: ev.used } : {}),
                 ...(ev.used?.length && ev.used_more ? { usedMore: ev.used_more } : {}),
                 ...(ev.checked ? { checked: ev.checked } : {}),

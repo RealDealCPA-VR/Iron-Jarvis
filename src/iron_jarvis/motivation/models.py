@@ -105,6 +105,9 @@ class ProposalRecord(SQLModel, table=True):
     local_only: bool = False
     #: When it rode under a chat reply (03-b); None = not yet.
     shown_at: datetime | None = None
+    #: 03-b (D-03.2): when its ONE message to the owner's two-way
+    #: destinations was claimed (``motivation/notice_phone``); None = never.
+    phoned_at: datetime | None = None
     #: When the owner answered it (Yes, No, Stop) or Iron Jarvis withdrew it.
     decided_at: datetime | None = None
 

@@ -1,0 +1,190 @@
+"use client";
+
+/**
+ * 03-b (build-out plan R3.35, idea 03): ONE quiet line under ONE reply in the
+ * chat for a folder, when Iron Jarvis noticed something there in your own
+ * record:
+ *
+ *   "“Tidy the intake folder” failed on 29 November and was not picked up
+ *    again. Look at it?"  Yes · No · Stop suggesting this kind
+ *     From: the run, Ended: failed …   (the facts it is based on)
+ *
+ * The client question's family (components/chat/ClientQuestion): the same
+ * 11px type, the same accent, no modal, no focus taken. Each answer is one
+ * press on the suggestion's OWN route (03-a's, the page's):
+ *
+ *   Yes  → POST /proposals/{id}/approve: a suggestion that opens a chat
+ *          goes there (a new chat in that folder; nothing is sent), one that
+ *          starts work names THIS chat, so its result comes back here.
+ *          Emergency stop refuses it there, in its own words.
+ *   No   → POST /proposals/{id}/reject
+ *   Stop → POST /proposals/{id}/reject {stop_kind: true} (its kind's switch
+ *          off, with Undo, through the one settings writer)
+ *
+ * A 404 or 409 (answered somewhere else, or no longer true) shows the route's
+ * own sentence instead. The answer is handed to `onSettle`, so the page stores
+ * it ON THE MESSAGE and a reopened chat shows the answer, never the question.
+ * On screen, the line is its bell row read (lib/workNotice).
+ */
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { Lightbulb, Loader2 } from "lucide-react";
+import { post } from "@/lib/api";
+import { failureOf } from "@/lib/loadFailed";
+import { answerNote, doorNav, noticeDoor } from "@/lib/improvements";
+import {
+  WORK_NOTICE_AFTER_CHAT,
+  WORK_NOTICE_AFTER_NO,
+  WORK_NOTICE_AFTER_RUN,
+  WORK_NOTICE_NO,
+  WORK_NOTICE_STOP,
+  WORK_NOTICE_YES,
+  noteNoticeSeen,
+  workNoticeApprovePath,
+  workNoticeRejectPath,
+  type ChatWorkNotice,
+  type WorkNoticeState,
+} from "@/lib/workNotice";
+
+export interface WorkNoticeProps {
+  notice: ChatWorkNotice;
+  /** This chat's id at the press (a Yes that starts work reports here). */
+  chatThreadId?: () => string;
+  /** The owner answered: the page stores this on the message and saves. */
+  onSettle?: (next: ChatWorkNotice) => void;
+}
+
+const DID_NOT_WORK = "That didn't work. Try again, or answer it on Improvements.";
+
+export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) {
+  const [local, setLocal] = useState<ChatWorkNotice | null>(null);
+  const [pending, setPending] = useState<"yes" | "no" | "stop" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const n = local ?? notice;
+  const id = notice.id;
+  // "A suggestion shown in chat marks its bell row read" (lib/workNotice).
+  useEffect(() => {
+    noteNoticeSeen(id);
+  }, [id]);
+
+  function settle(state: WorkNoticeState, note: string) {
+    const next: ChatWorkNotice = { ...n, state, ...(note ? { note } : {}) };
+    setLocal(next);
+    onSettle?.(next);
+  }
+
+  async function answer(kind: "yes" | "no" | "stop") {
+    if (pending) return;
+    setPending(kind);
+    setError(null);
+    try {
+      if (kind === "yes") {
+        const chat = n.how === "run" ? (chatThreadId?.() ?? "").trim() : "";
+        const res = await post<unknown>(workNoticeApprovePath(n.id), chat ? { chat_thread_id: chat } : {});
+        const door = noticeDoor(res);
+        settle("yes", answerNote(res) || (n.how === "run" ? WORK_NOTICE_AFTER_RUN : WORK_NOTICE_AFTER_CHAT));
+        if (door) doorNav.go(door);
+      } else if (kind === "no") {
+        await post<unknown>(workNoticeRejectPath(n.id), {});
+        settle("no", WORK_NOTICE_AFTER_NO);
+      } else {
+        const res = await post<unknown>(workNoticeRejectPath(n.id), { stop_kind: true });
+        settle("stop", answerNote(res) || WORK_NOTICE_AFTER_NO);
+      }
+    } catch (e) {
+      const f = failureOf(e);
+      const said = (f.message ?? "").trim();
+      if (f.status === 404 || f.status === 409) {
+        settle("gone", said);
+        return;
+      }
+      // Refused (Emergency stop, a run that could not start): its own words.
+      setError(said || DID_NOT_WORK);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  if (n.state) {
+    if (n.state === "gone" && !n.note) return null;
+    return (
+      <div
+        data-testid="work-notice"
+        data-state={n.state}
+        role="status"
+        className="mt-1 min-w-0 break-words text-[11px] text-zinc-500"
+      >
+        <span data-testid="work-notice-answered">{n.note ?? ""}</span>
+      </div>
+    );
+  }
+
+  const busy = pending !== null;
+  const action =
+    "rounded px-1 py-px text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-40";
+  return (
+    <div data-testid="work-notice" data-state="open" className="mt-1 min-w-0 text-[11px] text-zinc-500">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1">
+        <Lightbulb size={10} className="shrink-0 text-accent-soft/70" aria-hidden="true" />
+        <span className="min-w-0 break-words" data-testid="work-notice-title">
+          {n.title}
+        </span>
+        <span className="inline-flex flex-wrap items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="work-notice-yes"
+            disabled={busy}
+            onClick={() => void answer("yes")}
+            className={action}
+          >
+            {pending === "yes" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
+            {WORK_NOTICE_YES}
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            data-testid="work-notice-no"
+            disabled={busy}
+            onClick={() => void answer("no")}
+            className={action}
+          >
+            {pending === "no" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
+            {WORK_NOTICE_NO}
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            data-testid="work-notice-stop"
+            disabled={busy}
+            onClick={() => void answer("stop")}
+            className={action}
+          >
+            {pending === "stop" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
+            {WORK_NOTICE_STOP}
+          </button>
+        </span>
+      </div>
+      {n.facts.length > 0 && (
+        <ul data-testid="work-notice-facts" className="mt-0.5 space-y-0.5 pl-4 text-zinc-600">
+          {n.facts.map((f, k) => (
+            <li key={k} className="min-w-0 break-words">
+              {f.link ? (
+                <Link href={f.link} className="underline decoration-dotted underline-offset-2 hover:text-zinc-300">
+                  {f.text}
+                </Link>
+              ) : (
+                f.text
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p data-testid="work-notice-error" role="alert" className="mt-1 text-[11px] text-tone-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

@@ -767,7 +767,7 @@ class IntentEngine:
     # -- execution ---------------------------------------------------------
 
     async def _execute(
-        self, proposal: ProposalRecord, goal: GoalRecord, *, wait: bool
+        self, proposal: ProposalRecord, goal: GoalRecord, *, wait: bool, chat_thread_id: str = ""
     ) -> Any:
         """Spawn the proposal's action as a real session and book the budget.
 
@@ -805,6 +805,10 @@ class IntentEngine:
             self_dev=is_self_dev,
             origin="autonomy",
             **({"workspace_root": workspace_root} if workspace_root else {}),
+            # 03-b: a Yes on the line under a chat reply: the run's last line
+            # comes home to that chat (passed only then, so every other run
+            # is created exactly as before).
+            **({"chat_thread_id": chat_thread_id} if chat_thread_id else {}),
             # H-1: work on a goal recorded inside Local only work is Local
             # only (refused by name when its model leaves this network), an
             # Approve pressed later included; and (H-1 review) so is work on
@@ -933,11 +937,16 @@ class IntentEngine:
                 db.add(p)
                 db.commit()
 
-    async def approve(self, proposal_id: str, *, wait: bool = False) -> Any:
+    async def approve(self, proposal_id: str, *, wait: bool = False, chat_thread_id: str = "") -> Any:
         """Human approval path: execute a pending proposal as a real session.
 
         Bypasses the autonomy DIAL (a human said yes) but still books budget and
-        refuses to act when the global kill switch is engaged."""
+        refuses to act when the global kill switch is engaged.
+
+        ``chat_thread_id`` (next leaps 03-b): the saved chat whose line under
+        a reply was answered Yes (the route checked it): the run it starts
+        writes its last line home there (``orchestrator.create_session``'s
+        own field)."""
         proposal = self.get_proposal(proposal_id)
         if proposal is None:
             raise KeyError(f"unknown proposal '{proposal_id}'")
@@ -975,7 +984,7 @@ class IntentEngine:
             if goal is None:  # backlog proposal with no goal — synthesise a throwaway
                 goal = GoalRecord(id=proposal.goal_id or "goal_adhoc", text=proposal.title)
             try:
-                return await self._execute(proposal, goal, wait=wait)
+                return await self._execute(proposal, goal, wait=wait, chat_thread_id=chat_thread_id)
             except PermissionError as exc:
                 # A maintainer (self-mod) proposal when self_dev_enabled is off:
                 # release the claim back to pending and tell the approver.

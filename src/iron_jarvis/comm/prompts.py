@@ -137,6 +137,13 @@ CODE_START_KIND = "code_start"
 CODE_FOLDER_KIND = "code_folder"
 CODE_START_OPTIONS = ["Start", "Not now"]
 
+#: Next leaps 03-b (``motivation/notice_phone``): a suggestion about the
+#: owner's work, answered with a number: 1 Yes, 2 No, 3 Stop suggesting this
+#: kind (``ref_id`` is the suggestion's id). The same value as
+#: ``notice_phone.PROMPT_KIND`` (pinned equal by
+#: ``tests/test_work_notice_phone.py``).
+SUGGESTION_KIND = "suggestion"
+
 #: What a button carries: ``ij:p:<prompt id>:<n>`` answers ONE prompt (its
 #: own sender only); ``ij:a:<approval id>:<n>`` answers an approval through
 #: the presser's own open prompt for it (the notifier's alert is one message

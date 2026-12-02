@@ -2841,6 +2841,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'suggest retrying things that broke',
         'no suggestions about failed runs',
     ),
+    'notice_to_destination': (
+        'send my work suggestions to slack',
+        'get suggestions on telegram too',
+        'message me when jarvis notices something',
+        'answer suggestions from my phone',
+        'stop sending suggestions to slack',
+        'suggestions to my two-way destination',
+        'turn on suggestion messages',
+        'no more suggestion messages',
+    ),
     'notice_work': (
         'suggestions about my work',
         'stop noticing things in my work',
