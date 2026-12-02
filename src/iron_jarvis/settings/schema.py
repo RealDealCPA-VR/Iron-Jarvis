@@ -1151,8 +1151,9 @@ SETTINGS: tuple[SettingDef, ...] = (
     # it on from chat asks every time. Drawn on the same Notifications card
     # (settings/BellNotices), its one control.
     S("night_review_phone", "Send the night review's count to my phone", "connections", "bool",
-      "One message the morning after the night review made suggestions, to each of your destinations "
-      "except This PC: how many there are, never what they say. Off until you turn it on.",
+      "One message the morning after the night review made suggestions: how many still wait, never what "
+      "they say. It goes to each of your destinations except This PC and any you limited to chosen "
+      "alerts; the Notifications card names them. Off until you turn it on.",
       tier="allow", floor_when=(True,), section="Notifications",
       aliases=("night review on my phone", "night review phone message", "text me the night review")),
     # Next leaps 15-a (master plan R2.7, decision D-15.1): the "From memory"

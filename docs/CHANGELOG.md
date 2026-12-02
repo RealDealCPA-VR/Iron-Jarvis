@@ -4,7 +4,7 @@
 
 ## v1.646.0
 
-**The night review's morning line reaches you where you are.** When the night review made suggestions and its row rang in the bell, the next chat reply you get carries one quiet line under it: **3 suggestions from last night.
+**The night review's morning line reaches you where you are.** When the night review made suggestions and its row rang in the bell, the next chat reply you get carries one quiet line under it.
 
 ## v1.645.0
 

@@ -132,8 +132,9 @@ job waiting for an answer — one quiet line appears above the chat box, with
 ## The night review's morning line reaches you where you are (v1.646.0)
 
 When the night review made suggestions and its row rang in the bell, the
-next chat reply you get carries one quiet line under it: **3 suggestions from
-last night. Open Improvements**. It shows once, never twice.
+next chat reply you get carries one quiet line under it. The line reads
+**3 suggestions from last night. Open Improvements**, and it shows once,
+never twice.
 
 - **One notice, read in either place.** The bell row and the chat line are
   the same news. Open the bell with the row in it and no chat line follows;
@@ -144,16 +145,21 @@ last night. Open Improvements**. It shows once, never twice.
 - **On your phone, only if you turn it on.** **Settings › Connections ›
   Notifications**, under **On your phone**: **Send the night review's count to
   my phone**. Off until you turn it on. Then, the morning after the review made
-  suggestions, each of your destinations except This PC gets one message:
-  "Iron Jarvis has 3 suggestions from last night." The count only, never what
-  a suggestion says.
+  suggestions (once the night is over, never during it), one message goes out:
+  "Iron Jarvis has 3 suggestions from last night." The count of those still
+  waiting, never what a suggestion says. The card names where it goes (**Goes
+  to: …**): each of your destinations except This PC, and not one you limited
+  to chosen alerts.
 - **Ask in chat.** "What did you find last night?" lists last night's
   suggestions that still wait, each with why it was made. "Run the night
-  review now" runs it right away (handy when your PC slept through the night):
-  a card asks you every time and says what it may spend (up to the night's
-  limit of requests on your plan, this PC or your network, never pay per use),
-  and it waits while other work is running. What it found is in the reply, so
-  no bell row follows.
+  review now" runs last night's review right away when it did not run (your
+  PC slept through the night, or the review is off): a card asks you every
+  time and says what it may spend (up to the night's limit of requests on
+  your plan, this PC or your network, never pay per use), and it waits while
+  other work is running. If last night's review already ran, it asks nothing
+  and tells you what it found; today's work is tonight's review. What it
+  found is in the reply, so no bell row follows. If other work starts and it
+  stops partway, ask again to finish it.
 - **To stop it all**, turn off **Tell me in the bell what the night review
   found**: no bell row and no chat line. Each switch has Undo, and both can be
   changed from chat ("text me the night review count").

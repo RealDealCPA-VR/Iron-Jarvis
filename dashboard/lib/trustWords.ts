@@ -77,6 +77,9 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       "night_task_add",
       "night_task_cancel",
       "night_task_move",
+      // 17-b (R3.22): the night review run now (it spends plan usage and
+      // leaves suggestions).
+      "night_review_run",
     ],
   },
   {

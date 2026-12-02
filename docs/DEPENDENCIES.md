@@ -332,7 +332,7 @@ path assembled from pieces, so search before you delete a route.
 | `/helpdocs` | `daemon/routes/helpdocs.py` | app/help |
 | `/history` | `daemon/routes/history.py` | components |
 | `/improvement` | `daemon/routes/learning.py` | components/memory |
-| `/improvements` | `daemon/routes/improvements.py` | components, components/memory, lib |
+| `/improvements` | `daemon/routes/improvements.py` | components, components/memory, components/settings, lib |
 | `/integrations` | `daemon/routes/comm.py` | components/connections |
 | `/iron-proxy` | `daemon/routes/iron_proxy.py` | components/connections, components/terminal, lib |
 | `/lessons` | `daemon/routes/learning.py` | app/documents, components/memory, lib |

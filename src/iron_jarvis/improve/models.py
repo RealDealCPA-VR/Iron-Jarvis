@@ -49,6 +49,16 @@ class NightReviewRecord(SQLModel, table=True):
       chat reply (claim first, ``night_review.claim_line``), or the bell row
       was read on the dashboard (``POST /improvements/night/seen``), or the
       review was asked for in chat and answered there. It never shows again.
+    * ``phoned_at`` (17-b): the night's ONE phone moment was taken, at the
+      first look after its window CLOSED (never during the night): the count
+      went to the phone, or it was not due then (the switch off, nothing
+      waiting, no destination). It never goes again.
+    * ``asked_at`` (17-b): the owner asked for this night's review in chat
+      and it stopped before it finished (other work started, Emergency
+      stop); what it made so far was in the answer. Outside the window the
+      loop leaves it alone (no cut off, so no notice) until it is asked again
+      or the next night opens; a loop pass inside the window that carries it
+      on clears it.
     """
 
     __tablename__ = "nightreview"
@@ -68,6 +78,8 @@ class NightReviewRecord(SQLModel, table=True):
     # existing table as nullable).
     rang_at: datetime | None = None
     line_shown_at: datetime | None = None
+    phoned_at: datetime | None = None
+    asked_at: datetime | None = None
 
 
 class ChangeResultRecord(SQLModel, table=True):

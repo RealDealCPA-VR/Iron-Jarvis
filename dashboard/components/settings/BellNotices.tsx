@@ -16,6 +16,10 @@
  * review's phone message (`night_review_phone`): OFF until the owner turns
  * it on (not set reads off), the count only. The bell switch also stops the
  * line under the next chat reply (the same notice, read in either place).
+ * The card names where the message goes ("the service is named", the master
+ * plan's notice table): the daemon's own list (`GET /improvements/night/phone`,
+ * the list the send itself reads), with any destination limited to chosen
+ * alerts said as left out.
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Bell, Smartphone } from "lucide-react";
@@ -48,8 +52,9 @@ export const BELL_SWITCHES: readonly BellSwitch[] = [
     key: "night_review_phone",
     label: "Send the night review's count to my phone",
     hint:
-      "One message the morning after the night review made suggestions, to each of your destinations " +
-      "except This PC: how many there are, never what they say. Off until you turn it on.",
+      "One message the morning after the night review made suggestions: how many still wait, never what " +
+      "they say. It goes to each of your destinations except This PC and any you limited to chosen " +
+      "alerts; the Notifications card names them. Off until you turn it on.",
     defaultOn: false,
     where: "phone",
   },
@@ -59,6 +64,67 @@ export const BELL_CARD_TITLE = "In the bell";
 /** 17-b: the card of the kinds that may reach the phone. */
 export const PHONE_CARD_TITLE = "On your phone";
 export const BELL_SAVE_FAILED = "Couldn't change the setting. Try again.";
+
+/** 17-b: where the night review's phone message goes (the daemon's list). */
+export const PHONE_TARGETS_PATH = "/improvements/night/phone";
+
+export interface PhoneDestination {
+  name: string;
+  /** The destination's service ("slack", "telegram", ...). */
+  service: string;
+}
+
+export interface PhoneTargets {
+  to: PhoneDestination[];
+  /** Destinations limited to chosen alerts, which did not choose this one. */
+  left_out: PhoneDestination[];
+}
+
+const SERVICE_WORDS: Record<string, string> = {
+  slack: "Slack",
+  telegram: "Telegram",
+  discord: "Discord",
+  email: "Email",
+};
+
+/** `raw` as the daemon's list, or null when it is not that shape. */
+export function decodePhoneTargets(raw: unknown): PhoneTargets | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as { to?: unknown; left_out?: unknown };
+  const rows = (v: unknown): PhoneDestination[] | null => {
+    if (!Array.isArray(v)) return null;
+    const out: PhoneDestination[] = [];
+    for (const d of v) {
+      if (!d || typeof d !== "object") return null;
+      const { name, service } = d as { name?: unknown; service?: unknown };
+      if (typeof name !== "string" || !name || typeof service !== "string") return null;
+      out.push({ name, service });
+    }
+    return out;
+  };
+  const to = rows(r.to);
+  const leftOut = rows(r.left_out);
+  return to && leftOut ? { to, left_out: leftOut } : null;
+}
+
+/** "Iron-Jarvis (Slack)": the destination's name and its service. */
+export function destinationWords(d: PhoneDestination): string {
+  const service = SERVICE_WORDS[d.service] ?? (d.service ? d.service[0].toUpperCase() + d.service.slice(1) : "");
+  return service && service.toLowerCase() !== d.name.toLowerCase() ? `${d.name} (${service})` : d.name;
+}
+
+/** The line under the phone switch: where it goes, or that nothing can take it. */
+export function phoneTargetsLine(t: PhoneTargets): string {
+  if (t.to.length === 0) return "No destination to send it to yet. Add one above.";
+  return `Goes to: ${t.to.map(destinationWords).join(", ")}.`;
+}
+
+/** The destinations limited to chosen alerts, said as left out ("" = none). */
+export function phoneLeftOutLine(t: PhoneTargets): string {
+  if (t.left_out.length === 0) return "";
+  const one = t.left_out.length === 1;
+  return `Left out: ${t.left_out.map(destinationWords).join(", ")} (${one ? "it gets" : "they get"} only the alerts you chose).`;
+}
 
 /** Is `sw` on, given the saved values (a value never set reads as its default)? */
 export function switchOn(sw: BellSwitch, values: Record<string, unknown>): boolean {
@@ -75,6 +141,8 @@ export function BellNotices() {
   // null = not read yet, or unreadable: a switch whose state is unknown is
   // not drawn (it could show the wrong side).
   const [values, setValues] = useState<Record<string, unknown> | null>(null);
+  // 17-b: where the phone message goes; null = not read (no line drawn).
+  const [targets, setTargets] = useState<PhoneTargets | null>(null);
   const [busy, setBusy] = useState("");
   // The failed save's line, under the card whose switch it was.
   const [problem, setProblem] = useState<{ where: BellSwitch["where"]; text: string } | null>(null);
@@ -85,6 +153,12 @@ export function BellNotices() {
       setValues(r?.values ?? {});
     } catch {
       setValues(null);
+      return;
+    }
+    try {
+      setTargets(decodePhoneTargets(await get<unknown>(PHONE_TARGETS_PATH)));
+    } catch {
+      setTargets(null);
     }
   }, []);
 
@@ -136,6 +210,12 @@ export function BellNotices() {
                   <span className="min-w-0">
                     <span className="block text-[13px] text-zinc-200">{sw.label}</span>
                     <span className="block text-[12px] leading-relaxed text-zinc-500">{sw.hint}</span>
+                    {sw.where === "phone" && targets && (
+                      <span className="block break-words text-[12px] leading-relaxed text-zinc-400" data-testid="phone-targets">
+                        {phoneTargetsLine(targets)}
+                        {phoneLeftOutLine(targets) && ` ${phoneLeftOutLine(targets)}`}
+                      </span>
+                    )}
                   </span>
                 </li>
               );

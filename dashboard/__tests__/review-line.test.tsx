@@ -64,7 +64,13 @@ vi.mock("@/lib/useDesktopNotifications", () => ({
 
 import { NotificationBell } from "@/components/NotificationBell";
 import { ReviewLine } from "@/components/chat/ReviewLine";
-import { BellNotices, BELL_SWITCHES, PHONE_CARD_TITLE } from "@/components/settings/BellNotices";
+import {
+  BellNotices,
+  BELL_SWITCHES,
+  PHONE_CARD_TITLE,
+  PHONE_TARGETS_PATH,
+  decodePhoneTargets,
+} from "@/components/settings/BellNotices";
 import {
   NIGHTS_SEEN_KEY,
   decodeReviewLine,
@@ -242,6 +248,55 @@ describe("the phone message's switch (D-17.3)", () => {
     fireEvent.click(sw);
     await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("true"));
     expect(putMock).toHaveBeenCalledWith("/settings/values", { values: { night_review_phone: true } });
+  });
+
+  it("names where the message goes, and a destination limited to chosen alerts as left out", async () => {
+    getMock.mockImplementation(async (p: unknown) => {
+      if (String(p) === "/settings/values") return { values: {} };
+      if (String(p) === PHONE_TARGETS_PATH)
+        return {
+          to: [
+            { name: "Iron-Jarvis", service: "slack" },
+            { name: "telegram", service: "telegram" },
+          ],
+          left_out: [{ name: "alerts", service: "discord" }],
+        };
+      return {};
+    });
+    render(<BellNotices />);
+    const line = await screen.findByTestId("phone-targets");
+    expect(line.textContent).toBe(
+      "Goes to: Iron-Jarvis (Slack), telegram. Left out: alerts (Discord) (it gets only the alerts you chose).",
+    );
+    // Under the phone switch, on its own card.
+    expect(screen.getByTestId("phone-notices").contains(line)).toBe(true);
+  });
+
+  it("says when nothing can take it, and draws no line when the list cannot be read", async () => {
+    getMock.mockImplementation(async (p: unknown) => {
+      if (String(p) === "/settings/values") return { values: {} };
+      if (String(p) === PHONE_TARGETS_PATH) return { to: [], left_out: [] };
+      return {};
+    });
+    render(<BellNotices />);
+    expect((await screen.findByTestId("phone-targets")).textContent).toBe(
+      "No destination to send it to yet. Add one above.",
+    );
+    cleanup();
+    getMock.mockClear();
+    getMock.mockImplementation(async (p: unknown) => {
+      if (String(p) === "/settings/values") return { values: {} };
+      throw new Error("offline");
+    });
+    render(<BellNotices />);
+    await screen.findByRole("switch", { name: "Send the night review's count to my phone" });
+    await waitFor(() => expect(getMock).toHaveBeenCalledWith(PHONE_TARGETS_PATH));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("phone-targets")).toBeNull();
+    expect(decodePhoneTargets({ to: [{ name: "x" }], left_out: [] })).toBeNull();
+    expect(decodePhoneTargets({ to: [], left_out: "none" })).toBeNull();
   });
 
   it("a failed save says so under its own card only", async () => {

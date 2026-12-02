@@ -4881,6 +4881,8 @@ const TOOL_WORDS = {
   persona_delete: "remove or reset a chat persona",
   // v1.506.0: answering a waiting suggestion from chat (pinned equal).
   suggestion_answer: "answer a suggestion on the Improvements page",
+  // 17-b: the night review run now (lib/toolWords.ts, pinned equal).
+  night_review_run: "run the night review now",
   // Next leaps 41-a: a paired computer's switch, turned off from chat
   // (lib/toolWords.ts, pinned equal).
   peer_allow_off: "turn off something a paired computer may do here",

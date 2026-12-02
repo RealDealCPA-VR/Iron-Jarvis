@@ -32,6 +32,9 @@ made carries ``extra.night = {night, why}``, and
 the dashboard's bell read that night's row, so the morning line under the
 next chat reply is used up too (``night_review.mark_line_seen``; a night key
 that is not a date is a 400). The one write here: it changes no suggestion.
+``GET /improvements/night/phone`` → ``{to: [{name, service}], left_out:
+[...]}``: where the night review's phone message goes (the Notifications
+card names them). A read.
 
 18-a (``improve/results``): ``GET /improvements`` also carries ``results``:
 ``[{id, kind, ref, target, title, words, state, verdict, accepted_at,
@@ -94,6 +97,16 @@ def register(app: FastAPI, d) -> None:
         if morning_line.clean_line({"night": night, "made": 1, "href": morning_line.HREF}) is None:
             raise HTTPException(status_code=400, detail="That is not a night.")
         return {"ok": True, "night": night, "changed": mark_line_seen(d.platform.engine, night)}
+
+    @app.get("/improvements/night/phone")
+    def improvements_night_phone() -> dict[str, Any]:
+        """17-b: where the night review's phone message goes, ``{to:
+        [{name, service}], left_out: [{name, service}]}`` (the destinations
+        the send itself reads, ``night_review.phone_destinations``), so the
+        Notifications card names each service. Names and services only."""
+        from ...improve.night_review import phone_destinations
+
+        return phone_destinations(getattr(d.platform, "notifier", None))
 
 
 class NightSeenBody(BaseModel):

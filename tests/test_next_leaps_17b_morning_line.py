@@ -10,16 +10,22 @@ bell row is unread: reading the bell row (``POST /improvements/night/seen``)
 clears it. A night that did not ring (the bell switch off, the publish
 failed), or whose suggestions were all answered, has no line.
 
-The phone gets ONE message a night, the count only ("Iron Jarvis has 3
-suggestions from last night."), and only after the owner turned on
-``night_review_phone`` (D-17.3: off until then). No suggestion's words, no
-agent's name and no reason ever leave by that path. Every destination here
-is a stand-in: no test reaches a real phone channel.
+The phone gets ONE message a night, the MORNING after (the first look after
+the night's window closed, never during the night), the count only ("Iron
+Jarvis has 3 suggestions from last night."), and only after the owner turned
+on ``night_review_phone`` (D-17.3: off until then), to the destinations the
+Notifications card names (never This PC or the in-app test log, and one
+limited to chosen alerts only if it chose this one). No suggestion's words,
+no agent's name and no reason ever leave by that path. Every destination
+here is a stand-in: no test reaches a real phone channel.
 
-``night_review_run`` (a card every time) runs the night's review now when
+``night_review_run`` (a card whenever it would run; none when that night
+already ran, and then it runs nothing) runs the night's review now when
 Iron Jarvis is idle, under the night's own budget, and is kept away from a
-low-trust run (and so from another computer's task). ``suggestion_list``
-with ``from_last_night`` lists what last night's review made, each with why.
+low-trust run (and so from another computer's task). One it stopped is
+neither ended nor rung by the loop outside the window, and carries on when
+asked again. ``suggestion_list`` with ``from_last_night`` lists what last
+night's review made, each with why.
 
 Through the real app factory, the real night review, the real chat lanes and
 the real notifier; the model is a recording stand-in, time is an injected
@@ -40,7 +46,7 @@ from sqlmodel import select
 import iron_jarvis.daemon.chat_turn as CT
 import iron_jarvis.daemon.routes.chat as chat_routes
 from iron_jarvis.coach.models import CoachProposalRecord
-from iron_jarvis.comm.channels import DesktopChannel, MockChannel
+from iron_jarvis.comm.channels import DesktopChannel, MockChannel, TelegramChannel
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.events import EventType
 from iron_jarvis.core.models import AgentType, EventRecord, Session, SessionStatus
@@ -50,6 +56,7 @@ from iron_jarvis.daemon.schemas import ChatBody
 from iron_jarvis.improve import budget as B
 from iron_jarvis.improve import morning_line as ML
 from iron_jarvis.improve import night_review as NR
+from iron_jarvis.improve import tools as IT
 from iron_jarvis.improve.models import NightReviewRecord
 from iron_jarvis.providers.adapters.base import LLMResponse
 from iron_jarvis.providers.failure_words import phone_surface, reset_surface, set_sidebar_surface
@@ -75,8 +82,17 @@ AGENTS = ("research", "sorter", "mailer")
 # --------------------------------------------------------------------------- #
 # the scene
 # --------------------------------------------------------------------------- #
-class _Phone(MockChannel):
-    """A stand-in phone destination: records what it was sent, sends nothing."""
+class _Phone(TelegramChannel):
+    """A stand-in phone destination (a Telegram one, as the owner would have
+    set up): records what it was sent, sends nothing (no transport either)."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.sent: list[str] = []
+
+    def send(self, message: str, **kw):
+        self.sent.append(message)
+        return {"ok": True, "detail": "recorded"}
 
 
 class _ThisPC(DesktopChannel):
@@ -370,6 +386,18 @@ def test_the_claim_is_a_compare_and_set(morning):
     assert _row(morning).line_shown_at is None
 
 
+def test_a_claim_whose_write_lands_after_the_reply_left_is_given_back(morning, monkeypatch):
+    """The claim's write waited (a database lock) past the reply's deadline:
+    the reply went out without the line, so the line is not used up."""
+    real = NR.time
+    ticks = iter([0.0, 10.0])  # before the write: in time; after it: past the deadline
+    monkeypatch.setattr(NR, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    assert NR.claim_line(morning.engine, morning.platform.config, at=MORNING, deadline=5.0) is None
+    assert _row(morning).line_shown_at is None
+    monkeypatch.setattr(NR, "time", real)
+    assert NR.claim_line(morning.engine, morning.platform.config, at=MORNING) == LINE
+
+
 def test_each_gate_of_the_lanes_helper_holds_on_its_own(morning):
     """The helper both lanes call: each surface that draws no line is
     refused by its OWN check (the lanes pass more than one of them, so one
@@ -439,19 +467,31 @@ def test_a_reply_written_home_keeps_its_line():
 def test_the_phone_hears_nothing_until_it_is_turned_on(morning):
     assert morning.platform.config.night_review_phone is False
     assert len(_bell_rows(morning)) == 1
+    asyncio.run(NR.review_pass(morning.d, now=MORNING))  # the morning's look
     assert morning.phone.sent == [] and morning.pc.sent == []
 
 
 @pytest.mark.parametrize("notice", [True, False], ids=["bell on", "bell off"])
-def test_the_phone_gets_the_count_once_and_no_suggestion_words(tmp_path, monkeypatch, notice):
+def test_the_phone_waits_for_the_morning_then_gets_the_count_once(tmp_path, monkeypatch, notice):
+    """The night's pass ended (and was told) at 01:30, inside the window:
+    the phone hears nothing during the night, whatever looks follow. The
+    first look after the window closed sends the ONE message."""
     s = _scene(tmp_path, monkeypatch, phone=True, notice=notice)
+    assert _row(s).notified_at is not None
+    for at in (IN_WINDOW + timedelta(minutes=5), _local(IN_WINDOW, 6, 55)):
+        asyncio.run(NR.review_pass(s.d, now=at))
+    asyncio.run(NR.announce_once(s.platform, NIGHT))
+    assert s.phone.sent == [] and _row(s).phoned_at is None, s.phone.sent
+    # The first look of the morning (the window closed at 07:00).
+    asyncio.run(NR.review_pass(s.d, now=_local(IN_WINDOW, 7, 5)))
     assert s.phone.sent == ["Iron Jarvis has 3 suggestions from last night."], s.phone.sent
+    assert _row(s).phoned_at is not None
     sent = s.phone.sent[0]
     for word in _suggestion_words(s):
         assert word not in sent, word
     # "This PC" never repeats it: the bell (or the tray) says it there.
     assert s.pc.sent == []
-    # Never twice: the next looks (the morning, again) send nothing more.
+    # Never twice: the next looks send nothing more.
     for at in (MORNING, MORNING + timedelta(minutes=5)):
         asyncio.run(NR.review_pass(s.d, now=at))
     asyncio.run(NR.announce_once(s.platform, NIGHT))
@@ -460,11 +500,69 @@ def test_the_phone_gets_the_count_once_and_no_suggestion_words(tmp_path, monkeyp
     NR.reset()
 
 
+def test_the_phone_says_how_many_still_wait(tmp_path, monkeypatch):
+    s = _scene(tmp_path, monkeypatch, phone=True)
+    with session_scope(s.engine) as db:
+        rows = list(db.exec(select(CoachProposalRecord)))
+        rows[0].status = "declined"
+        db.add(rows[0])
+        db.commit()
+    asyncio.run(NR.review_pass(s.d, now=MORNING))
+    assert s.phone.sent == ["Iron Jarvis has 2 suggestions from last night."]
+    NR.reset()
+
+
+def test_the_phone_moment_passes_while_the_switch_is_off(tmp_path, monkeypatch):
+    """The morning's look found the switch off: turned on later that day, it
+    sends nothing for that night (the next night's morning it will)."""
+    s = _scene(tmp_path, monkeypatch, phone=False)
+    asyncio.run(NR.review_pass(s.d, now=MORNING))
+    assert s.phone.sent == [] and _row(s).phoned_at is not None
+    s.platform.config.night_review_phone = True
+    asyncio.run(NR.review_pass(s.d, now=MORNING + timedelta(hours=2)))
+    assert s.phone.sent == []
+    NR.reset()
+
+
+def test_the_phone_goes_only_where_the_card_says(tmp_path, monkeypatch):
+    """The card's list IS the send's list: never This PC or the in-app test
+    log, and a destination limited to chosen alerts only if it chose this
+    kind (the Notifications page's per-destination boxes)."""
+    s = _scene(tmp_path, monkeypatch, phone=True)
+    narrowed = _Phone({"events": ["approval.requested"]})
+    chose = _Phone({"events": ["approval.requested", EventType.IMPROVEMENT_NIGHT_REVIEW]})
+    test_log = MockChannel()
+    for name, ch in (("approvals-only", narrowed), ("chose-it", chose), ("mock", test_log)):
+        s.platform.notifier.add_channel(name, ch)
+    got = s.client.get("/improvements/night/phone")
+    assert got.status_code == 200, got.text
+    assert got.json() == {
+        "to": [{"name": "chose-it", "service": "telegram"}, {"name": "phone", "service": "telegram"}],
+        "left_out": [{"name": "approvals-only", "service": "telegram"}],
+    }
+    asyncio.run(NR.review_pass(s.d, now=MORNING))
+    words = "Iron Jarvis has 3 suggestions from last night."
+    assert s.phone.sent == [words] and chose.sent == [words]
+    assert narrowed.sent == [] and test_log.sent == [] and s.pc.sent == []
+    NR.reset()
+
+
+def test_no_destination_means_nothing_is_sent_and_the_card_says_so(tmp_path, monkeypatch):
+    s = _scene(tmp_path, monkeypatch, phone=True)
+    s.platform.notifier.remove_channel("phone")
+    test_log = MockChannel()
+    s.platform.notifier.add_channel("mock", test_log)
+    assert s.client.get("/improvements/night/phone").json() == {"to": [], "left_out": []}
+    asyncio.run(NR.review_pass(s.d, now=MORNING))
+    assert test_log.sent == [] and s.pc.sent == []
+    NR.reset()
+
+
 def test_a_failed_bell_publish_sends_no_phone_message_until_it_rings(tmp_path, monkeypatch):
     s = _scene(tmp_path, monkeypatch, run_pass=False, phone=True)
     bus = s.platform.event_bus
     real = bus.publish
-    fails = {"n": 1}
+    fails = {"n": 2}
 
     async def flaky(etype, payload=None, **kw):
         if etype == EventType.IMPROVEMENT_NIGHT_REVIEW and fails["n"]:
@@ -475,7 +573,10 @@ def test_a_failed_bell_publish_sends_no_phone_message_until_it_rings(tmp_path, m
     monkeypatch.setattr(bus, "publish", flaky)
     asyncio.run(NR.review_pass(s.d, now=IN_WINDOW))
     assert s.phone.sent == [] and _row(s).notified_at is None and _row(s).rang_at is None
-    asyncio.run(NR.review_pass(s.d, now=MORNING))  # the owed notice rings the next morning
+    # The morning's first look: the publish fails again, so the phone waits too.
+    asyncio.run(NR.review_pass(s.d, now=MORNING))
+    assert s.phone.sent == [] and _row(s).notified_at is None and _row(s).phoned_at is None
+    asyncio.run(NR.review_pass(s.d, now=MORNING + timedelta(minutes=5)))  # the owed notice rings
     assert s.phone.sent == ["Iron Jarvis has 3 suggestions from last night."]
     assert _row(s).rang_at is not None
     NR.reset()
@@ -488,6 +589,8 @@ def test_a_destination_that_subscribed_the_event_gets_no_second_copy(tmp_path, m
     s = _scene(tmp_path, monkeypatch, run_pass=False, phone=True)
     s.platform.notifier.event_types.add(EventType.IMPROVEMENT_NIGHT_REVIEW)
     asyncio.run(NR.review_pass(s.d, now=IN_WINDOW))
+    assert s.phone.sent == []  # the bell rang; the event path sent nothing
+    asyncio.run(NR.review_pass(s.d, now=MORNING))
     assert s.phone.sent == ["Iron Jarvis has 3 suggestions from last night."]
     assert s.platform.notifier.on_event(
         {"type": EventType.IMPROVEMENT_NIGHT_REVIEW, "payload": {"night": NIGHT, "made": 3}}) is None
@@ -514,17 +617,148 @@ def _ctx(s, session_id: str = "chat") -> ToolContext:
                        config=s.platform.config, event_bus=s.platform.event_bus, engine=s.engine)
 
 
-def test_night_review_run_asks_every_time_and_low_trust_never_has_it(morning):
+def test_night_review_run_asks_every_time_it_would_run_and_low_trust_never_has_it(tmp_path, monkeypatch):
     from iron_jarvis.core.config import default_permissions
 
-    tool = morning.platform.registry.get("night_review_run")
+    s = _scene(tmp_path, monkeypatch, run_pass=False)
+    tool = s.platform.registry.get("night_review_run")
     assert tool is not None
     assert default_permissions()["night_review_run"] == "ask"
-    check = asyncio.run(tool.spend_check({}, _ctx(morning)))
-    assert check.ask is True and check.once_only is True and check.attended_only is True
-    assert "up to 6 requests" in check.words and "your plan" in check.words
+    for _ in range(2):
+        check = asyncio.run(tool.spend_check({}, _ctx(s)))
+        assert check.ask is True and check.once_only is True and check.attended_only is True
+        assert "up to 6 requests" in check.words and "your plan" in check.words
     assert "night_review_run" in LOW_TRUST_DENY
     assert "night_review_run" in deny_names(False, True)  # and so another computer's task
+    NR.reset()
+
+
+def test_night_review_run_asks_nothing_and_runs_nothing_when_that_night_already_ran(tmp_path, monkeypatch):
+    """By day, with the review on, last night's review normally already
+    ran: no card about spending, nothing run, and the answer says what it
+    found (today's work is tonight's review)."""
+    s = _scene(tmp_path, monkeypatch)
+    tool = s.platform.registry.get("night_review_run")
+    ctx = _ctx(s)
+    check = asyncio.run(tool.spend_check({}, ctx))
+    assert check.ask is False, check
+    sent = len(s.router.calls)
+    res = asyncio.run(tool.execute({}, ctx))
+    assert res.ok and res.data["ran"] is False, res.output
+    assert res.output.startswith(f"Last night's review already ran ({NIGHT}): 3 suggestions.")
+    assert "ran out of steps 4 times" in res.output and "Today's work is reviewed tonight." in res.output
+    assert len(s.router.calls) == sent
+    NR.reset()
+
+
+def test_a_call_cleared_without_a_card_never_runs_a_new_night(tmp_path, monkeypatch):
+    """Cleared without a card because last night had run, the call comes
+    just after the NEXT night's window opened: it runs nothing (no pass,
+    no spend without its card) and says so; asked again, it is carded."""
+    s = _scene(tmp_path, monkeypatch)
+    tool = s.platform.registry.get("night_review_run")
+    ctx = _ctx(s)
+    assert asyncio.run(tool.spend_check({}, ctx)).ask is False
+    NR.CLOCK = lambda: _local(IN_WINDOW, 23, 1)
+    sent = len(s.router.calls)
+    res = asyncio.run(tool.execute({}, ctx))
+    assert not res.ok and res.error == IT.NEW_NIGHT, res
+    assert len(s.router.calls) == sent
+    assert asyncio.run(tool.spend_check({}, _ctx(s))).ask is True
+    NR.reset()
+
+
+def _stops_after_one_request(s) -> dict:
+    """Other work starts right after the pass's first model request."""
+    other: dict = {}
+
+    def start() -> None:
+        if other:
+            return
+        with session_scope(s.engine) as db:
+            live = Session(task="other work", agent_type=AgentType.BUILDER, status=SessionStatus.ACTIVE)
+            db.add(live)
+            db.commit()
+            other["id"] = live.id
+
+    s.router.after_call = start
+    return other
+
+
+def _ends(s, other: dict) -> None:
+    s.router.after_call = None
+    with session_scope(s.engine) as db:
+        live = db.get(Session, other["id"])
+        live.status = SessionStatus.COMPLETED
+        db.add(live)
+        db.commit()
+
+
+def test_an_asked_run_that_stopped_is_never_rung_and_carries_on_when_asked_again(tmp_path, monkeypatch):
+    """By day: the asked pass stops when other work starts. The loop's looks
+    outside the window neither end that night (so asking again still carries
+    it on) nor ring it: no bell row, no phone message, no chat line about
+    suggestions the answer already listed."""
+    s = _scene(tmp_path, monkeypatch, run_pass=False, phone=True)
+    tool = s.platform.registry.get("night_review_run")
+    other = _stops_after_one_request(s)
+    res = asyncio.run(tool.execute({}, _ctx(s)))
+    assert res.ok, res.error
+    assert res.data["stopped"] == NR.SKIP_BUSY and res.data["made"] == 1 and len(s.router.calls) == 1
+    assert "Ask again when nothing else is running, before the next night begins at 23:00" in res.output
+    row = _row(s)
+    assert row.state == NR.WAITING and row.asked_at is not None
+    for at in (MORNING + timedelta(minutes=5), MORNING + timedelta(hours=3)):
+        assert asyncio.run(NR.review_pass(s.d, now=at))["skipped"] == NR.SKIP_WINDOW
+    row = _row(s)
+    assert row.state == NR.WAITING and "cut_off" not in [r.get("key") for r in json.loads(row.ran_json)]
+    assert _bell_rows(s) == [] and s.phone.sent == [] and row.notified_at is None
+    # The other work ends; asked again, it carries on from where it stopped.
+    _ends(s, other)
+    again = asyncio.run(tool.execute({}, _ctx(s)))
+    assert again.ok and again.data["ran"] is True and not again.data["stopped"], again.output
+    assert len(s.router.calls) == 3 and again.data["made"] == 3
+    row = _row(s)
+    assert row.state == NR.DONE and "cut_off" not in [r.get("key") for r in json.loads(row.ran_json)]
+    asyncio.run(NR.review_pass(s.d, now=MORNING + timedelta(hours=4)))
+    assert _bell_rows(s) == [] and s.phone.sent == []
+    _scripted(s.platform, monkeypatch)
+    assert _turn(s.client, "post")["review_line"] is None
+    NR.reset()
+
+
+def test_the_next_night_ends_an_asked_night_that_stopped_without_ringing_it(tmp_path, monkeypatch):
+    s = _scene(tmp_path, monkeypatch, run_pass=False, phone=True)
+    tool = s.platform.registry.get("night_review_run")
+    other = _stops_after_one_request(s)
+    assert asyncio.run(tool.execute({}, _ctx(s))).data["stopped"] == NR.SKIP_BUSY
+    _ends(s, other)
+    # The next night's window opens: that night is ended with what it ran.
+    asyncio.run(NR.review_pass(s.d, now=_local(IN_WINDOW, 23, 5)))
+    row = _row(s)
+    assert row.state == NR.DONE and "cut_off" in [r.get("key") for r in json.loads(row.ran_json)]
+    asyncio.run(NR.review_pass(s.d, now=_local(IN_WINDOW + timedelta(days=1), 9, 0)))
+    assert [b for b in _bell_rows(s) if b.get("night") == NIGHT] == [] and s.phone.sent == []
+    NR.reset()
+
+
+def test_inside_the_window_the_loop_carries_an_asked_night_on_and_tells_it(tmp_path, monkeypatch):
+    """Asked during the night and stopped: the loop's own pass, once the PC
+    is idle, takes the night back and finishes it; it rings as usual."""
+    s = _scene(tmp_path, monkeypatch, run_pass=False)
+    NR.CLOCK = lambda: IN_WINDOW
+    tool = s.platform.registry.get("night_review_run")
+    other = _stops_after_one_request(s)
+    res = asyncio.run(tool.execute({}, _ctx(s)))
+    assert res.data["stopped"] == NR.SKIP_BUSY, res.output
+    assert "It carries on by itself tonight once nothing else is running." in res.output
+    _ends(s, other)
+    out = asyncio.run(NR.review_pass(s.d, now=IN_WINDOW + timedelta(minutes=40)))
+    assert out["state"] == NR.DONE and out["made"] == 3, out
+    row = _row(s)
+    assert row.asked_at is None and len(s.router.calls) == 3
+    assert [b["made"] for b in _bell_rows(s)] == [3]
+    NR.reset()
 
 
 @pytest.mark.parametrize("setting", [True, None, False], ids=["on", "not answered", "off"])
