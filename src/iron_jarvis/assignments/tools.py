@@ -95,6 +95,8 @@ class AssignWorkTool(Tool):
         project_id = str(args.get("project_id") or "") or str(ctx.project_id or "")
         engine = getattr(self.platform, "engine", None)
         depth = await asyncio.to_thread(caller_assignment_depth, engine, ctx.session_id) + 1
+        from ..providers.egress import local_only_now
+
         try:
             record, created = await asyncio.to_thread(
                 store.create,
@@ -105,6 +107,11 @@ class AssignWorkTool(Tool):
                 reason=reason,
                 priority=priority,
                 depth=depth,
+                # H-1 review 4: a job queued inside Local only work (a Local
+                # only chat's turn, whose ``session_id`` is "chat" and so no
+                # run the dispatcher can read) carries Local only itself; the
+                # dispatcher reads it, only ever ON (``payload_local_only``).
+                payload=({"local_only": True} if local_only_now() else None),
             )
         except ValueError as exc:
             return ToolResult(ok=False, output="", error=str(exc))

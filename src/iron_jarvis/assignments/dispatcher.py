@@ -383,9 +383,13 @@ class AssignmentDispatcher:
         return ""
 
     async def _local_only_of(self, row: AssignmentRecord) -> bool:
-        """Was this job queued by a Local only run (``source ==
+        """Was this job queued inside Local only work: its own mark (H-1
+        review 4: ``payload_local_only``, stamped by ``assign_work``, kept by
+        a Retry), or a Local only run queued it (``source ==
         "agent:<session>"`` and that run is Local only)? Off the loop; False
         when unknown."""
+        if payload_local_only(row):
+            return True
         src = str(getattr(row, "source", "") or "")
         if not src.startswith("agent:"):
             return False
@@ -470,7 +474,11 @@ class AssignmentDispatcher:
             # that parent's posture when the parent is low — trust flows
             # down, never up; a user-queued or retried row is full.
             _trust, _trust_reason = None, ""
-            _local_only = False  # v1.332.0: a local-only parent's job stays local
+            # v1.332.0: a local-only parent's job stays local. H-1 review 4:
+            # and a job queued inside Local only work carries its own mark
+            # (a Local only CHAT's ``assign_work``: "agent:chat" is no run
+            # the parent read below can find). Only ever ON.
+            _local_only = payload_local_only(row)
             _src = str(getattr(row, "source", "") or "")
             if _src.startswith("agent:"):
                 from ..agents.orchestrator import inherited_local_only, inherited_trust
@@ -478,7 +486,7 @@ class AssignmentDispatcher:
                 # Off the loop, like every other store/DB read in this file.
                 _parent = await asyncio.to_thread(orch.get_session, _src[len("agent:"):])
                 _trust, _trust_reason = inherited_trust(_parent)
-                _local_only = inherited_local_only(_parent)
+                _local_only = _local_only or bool(inherited_local_only(_parent))
             session = await orch.create_session(
                 task,
                 agent_type,
@@ -560,6 +568,17 @@ class AssignmentDispatcher:
                 await result
         except Exception:  # noqa: BLE001 — an event is never worth a pass
             log.debug("assignment publish failed", exc_info=True)
+
+
+def payload_local_only(row: Any) -> bool:
+    """H-1 review 4: the job's own Local only mark (``payload.local_only``,
+    which ``assign_work`` stamps inside Local only work and a Retry copies).
+    Only ``True`` counts; anything else (absent, false, unreadable) leaves
+    the job as its source says. Never raises."""
+    try:
+        return decode_payload(getattr(row, "payload_json", None)).get("local_only") is True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _agent_scope(row: Any) -> str:

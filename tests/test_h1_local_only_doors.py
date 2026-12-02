@@ -22,7 +22,10 @@ model by itself, and only ever ON:
   ``GoalRecord.local_only``: the deliberation that reads it, and the work on
   it, are Local only;
 * night tasks (``night_task_add``): ``NightTaskRecord.local_only``, so its
-  coding session's own setup is Local only.
+  coding session's own setup is Local only;
+* queued tasks (``assign_work``, H-1 review 4): ``payload.local_only`` on
+  the assignment, so its run is Local only even when a Local only CHAT
+  queued it (its ``session_id`` is "chat", no run the dispatcher can read).
 
 Proven through the layer that would refuse: each create tool called through
 the REAL registry inside a Local only scope (what the runtime sets around a
@@ -592,6 +595,92 @@ def test_a_night_task_queued_inside_local_only_work_runs_its_session_local_only(
     # (what every turn of it reads), with no flag on the request.
     row = S.create(desk.p.engine, str(repo), "night", setup)
     assert asyncio.run(egress.effective_local_only(desk.p.engine, None, row.id)) is True
+
+
+# --------------------------------------------------------------------------- #
+# queued tasks (H-1 review 4)
+# --------------------------------------------------------------------------- #
+
+
+def _queue_from_chat(desk, words: str, *, local_only: bool):
+    """``assign_work`` through the REAL registry from a CHAT's turn: the chat
+    lanes run their tools as ``session_id="chat"`` (no Session row), inside
+    a Local only scope when the chat is Local only."""
+    p = desk.p
+    ctx = ToolContext(
+        workspace=desk.ws, session_id="chat", agent_run_id="", config=p.config,
+        event_bus=p.event_bus, engine=p.engine, turn_id="turn-h1-chat", thread_id=PLAIN,
+    )
+
+    async def go():
+        if local_only:
+            with egress.local_only_scope(True):
+                return await p.registry.invoke("assign_work", {"agent": "builder", "task": words}, ctx,
+                                               p.permissions, session_allow=["assign_work"])
+        return await p.registry.invoke("assign_work", {"agent": "builder", "task": words}, ctx,
+                                       p.permissions, session_allow=["assign_work"])
+
+    res = asyncio.run(go())
+    assert res.ok, res.error
+    return p.assignments.get(res.data["assignment_id"])
+
+
+def test_a_task_a_local_only_chat_queues_runs_local_only_and_a_cloud_model_is_refused_by_name(desk, monkeypatch):
+    """The reviewer's probe (review 4): a Local only CHAT's ``assign_work``
+    queued a job whose source is "agent:chat", no run the dispatcher's
+    ``inherited_local_only`` can read, so it started outside Local only on
+    the default model, with the chat's words. The job now carries its own
+    mark, the dispatcher reads it (only ever ON), and the real
+    ``create_session`` refuses a cloud model by name; a Retry keeps it. The
+    control: a job a plain chat queues is not marked and starts as before.
+    MUTATION (red): drop the ``payload=`` stamp in ``AssignWorkTool.execute``,
+    or ``payload_local_only(row)`` in ``AssignmentDispatcher._start``."""
+    from iron_jarvis.assignments.dispatcher import AssignmentDispatcher, payload_local_only
+    from iron_jarvis.assignments.models import FAILED
+
+    assert desk.p.assignments is not None
+    marked = _queue_from_chat(desk, "Sum the Hartley ledger PROBEWORDS", local_only=True)
+    assert marked.source == "agent:chat" and json.loads(marked.payload_json)["local_only"] is True
+    plain = _queue_from_chat(desk, "Water the plants", local_only=False)
+    assert "local_only" not in json.loads(plain.payload_json) and not payload_local_only(plain)
+    # The default model moves to the cloud after the job was queued.
+    desk.p.config.default_provider, desk.p.config.default_model = "anthropic", "claude-sonnet-4-6"
+    seen = spy_sessions(desk, monkeypatch)
+    started: list[str] = []
+
+    async def fake_run_session(session_id, definition=None):  # no model call: the start is what is judged
+        started.append(session_id)
+        return desk.p.orchestrator.get_session(session_id)
+
+    monkeypatch.setattr(desk.p.orchestrator, "run_session", fake_run_session)
+    d = AssignmentDispatcher(desk.p)
+    # The hold for a model team member reads the same mark (``_local_only_of``:
+    # Local only work never starts a member whose model leaves the network).
+    # MUTATION (red): drop its ``payload_local_only`` line.
+    assert asyncio.run(d._local_only_of(marked)) is True and asyncio.run(d._local_only_of(plain)) is False
+
+    async def start() -> str | None:
+        out = await d._start("builder")
+        await d.drain()
+        return out
+
+    assert asyncio.run(start()) is None, "the Local only job never started"
+    (first,) = seen
+    assert first["options"].get("local_only") is True, first
+    raised = first.get("raised")
+    assert isinstance(raised, egress.LocalOnlyRefused) and raised.provider == "anthropic", raised
+    row = desk.p.assignments.get(marked.id)
+    assert row.status == FAILED and "nothing was sent to" in row.last_error, (row.status, row.last_error)
+    assert egress.friendly_name("anthropic") in row.last_error and not started
+    # The control: the plain chat's job starts as before, unmarked.
+    assert asyncio.run(start()) == plain.id
+    assert "local_only" not in seen[1]["options"] and "raised" not in seen[1], seen[1]
+    assert len(started) == 1
+    # A Retry (source "retry:<id>", no run to read) keeps the mark.
+    again = desk.p.assignments.retry(marked.id)
+    assert again is not None and again.source == f"retry:{marked.id}" and payload_local_only(again)
+    assert asyncio.run(start()) is None
+    assert seen[2]["options"].get("local_only") is True and isinstance(seen[2].get("raised"), egress.LocalOnlyRefused)
 
 
 # --------------------------------------------------------------------------- #

@@ -73,8 +73,9 @@ EXEMPT = {
                             "picks (its created_paths, kept for Undo); it changes no file a call names",
     "browser_screenshot": "saves the picture as a NEW file under a name it picks (its created_paths); it "
                           "changes no file a call names",
-    "delegate_remote": "saves the files another computer sent back as NEW files in the chat's folder (its "
-                       "created_paths); it changes no file a call names",
+    "delegate_remote": "saves the files another computer sent back as NEW files in the chat's folder, under "
+                       "the names it sent (checked here; its created_paths); it changes no file a call names. "
+                       "NOT BUILT: a new file a tool names itself is not yet listed as a file change",
     "brain_save": "adds a note to the person's memory base, as ltm_append (its family) does, at a place the "
                   "call does not name",
 }
