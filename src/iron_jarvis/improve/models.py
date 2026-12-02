@@ -108,9 +108,24 @@ class ChangeResultRecord(SQLModel, table=True):
     * ``verdict``: ``better`` | ``same`` | ``worse`` | "" (no comparison: a
       new skill has no before; a habit says only ``worse``). SHOWN, never
       acted on (18-b offers the undo; nothing here undoes anything).
-    * ``undo_json``: the way back for that kind (18-b writes it).
-    * ``seen_at``: when the owner was told of a worse result (18-b).
+    * ``undo_json``: the way back for that kind, read from the record when
+      the row is made (18-b, ``improve/undo_change.way_of``): ``{way:
+      coach}`` (the coach's own ``before`` text, through the agents
+      registry), ``{way: archive}`` (a new skill, moved into the skills'
+      own archive by the curator: a move), ``{way: journal, action_id}`` (an improved
+      skill's own ``skill_restore`` change record), ``{way: habit, note}``
+      (``team_notes.remove``), ``{way: none, why}`` (no safe way back here).
+      ``{}`` = not read yet.
+    * ``seen_at``: when the owner was told of a worse result (18-b: the night
+      review's notice rang with it, or was claimed with the bell off).
     * ``checked_at``: when it was last measured.
+    * 18-b, additive (``core.db._reconcile_additive_columns`` adds them to an
+      existing table as nullable): ``kept_at`` (the owner pressed Keep it:
+      the warning is gone, the counting goes on), ``undone_at`` and
+      ``undone_words`` (the owner pressed Undo this change, and what it did,
+      in words; an undone result is not measured again), ``told_night`` (the
+      night whose review notice tells this worse result: assigned once, at
+      the end of that night's pass).
     """
 
     __tablename__ = "changeresult"
@@ -130,6 +145,11 @@ class ChangeResultRecord(SQLModel, table=True):
     seen_at: datetime | None = None
     checked_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
+    # 18-b: additive (nullable on an existing table).
+    kept_at: datetime | None = None
+    undone_at: datetime | None = None
+    undone_words: str | None = None
+    told_night: str | None = Field(default=None, index=True)
 
 
 class ChangeResultCheck(SQLModel, table=True):

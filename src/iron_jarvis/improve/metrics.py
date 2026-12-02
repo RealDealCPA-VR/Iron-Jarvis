@@ -379,10 +379,30 @@ def judge(kind: str, counted: Counted, *, accepted_at: Any, now: Any, name: str 
     return Judged(READY, verdict(b, a), words, over, final)
 
 
+#: 18-b: the head of a result that may be making things worse.
+WORSE_HEAD = "This change may be making things worse"
+
+
+def warning_words(kind: str, before: Side, after: Side) -> str:
+    """18-b: what a WORSE result reads while its warning shows, built from
+    its numbers alone: "This change may be making things worse: 4 of 10
+    without help since, 7 of 10 before." (an agent's instructions), "… 4 of
+    10 tasks ended well since, 7 of 10 before." (an improved skill), and a
+    working habit's Model team numbers. "may", "since" and "before", never
+    "because": the work itself may have changed."""
+    b, a = before, after
+    if kind == KIND_HABIT:
+        numbers = habit_numbers(b, a)
+        return (f"{WORSE_HEAD}. Before and since: {numbers}." if numbers
+                else f"{WORSE_HEAD}, by the Model team's own record.")
+    what = "tasks ended well" if kind == KIND_REFINE else "without help"
+    return f"{WORSE_HEAD}: {a.good} of {a.n} {what} since, {b.good} of {b.n} before."
+
+
 __all__ = [
     "AFTER_DAYS", "AFTER_MAX", "BEFORE_DAYS", "BETTER", "Counted", "ENDED_DAYS", "ENDED_NEXT", "ENDED_REMOVED",
     "ENDED_WELL", "HANDS_OFF", "Judged", "KIND_COACH", "KIND_HABIT", "KIND_REFINE", "KIND_SKILL", "MIN_TASKS",
     "NOT_ENOUGH", "NOT_MEASURED", "Outcome", "READY", "SAME", "SETTLE_DAYS", "SHIFT", "Side", "TEAM_RECORD",
-    "WAITING", "WORSE", "after_end", "count_coach", "count_refine", "count_skill", "day_words", "habit_numbers",
-    "habit_sides", "judge", "naive", "split", "verdict",
+    "WAITING", "WORSE", "WORSE_HEAD", "after_end", "count_coach", "count_refine", "count_skill", "day_words",
+    "habit_numbers", "habit_sides", "judge", "naive", "split", "verdict", "warning_words",
 ]

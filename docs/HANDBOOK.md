@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A change that may be making things worse says so, and offers to undo (v1.648.0)
+
+When a change you accepted on Improvements (an agent's new instructions, an
+improved skill, a working habit) is followed by worse work, its result under
+**Results of changes you accepted** now says so: **This change may be making
+things worse: 4 of 10 without help since, 7 of 10 before.** The numbers come
+from Iron Jarvis's own records, at least 5 tasks on each side, and the words
+say "since" and "before", never "because": the work itself may have changed.
+
+- **Undo this change** puts back what was there and says exactly what it
+  did. An agent's instructions go back to what they were before you accepted
+  the change (the ones it had since are kept on its page, and Activity › Your
+  day lists the undo, with its own Undo). An improved skill gets its version
+  before back. A working habit is removed, as Remove does on the Model team
+  page, and asks twice first. (A new skill has no "before" to compare, so it
+  never says worse.)
+- **It never takes back your own edits.** If you changed the instructions or
+  the skill yourself after accepting, Undo refuses and says why, and changes
+  nothing.
+- **Keep it** hides the warning. Iron Jarvis goes on counting, quietly.
+- **Some changes can't be undone here.** A skill improved before Iron Jarvis
+  kept the version before says **This one can't be undone here.** with the
+  link to its own page.
+- **Nothing undoes itself.** The warning only changes the words and the two
+  buttons; only your press undoes anything.
+- **The night review tells you once.** If the night review is on, its bell
+  row adds **1 change you accepted may be making things worse** (a night with
+  only that rings with it). If you turned on the night review's count for your
+  phone, the morning message carries the same line. Never which change: open
+  Improvements to see it.
+- **In chat.** "Did that change help?" shows the warning; "undo the change I
+  accepted, it's making things worse" or "keep that change anyway" answers it
+  on a card, through the same Undo and Keep it as the page.
+
+---
+
 ## On Linux, search by meaning turns itself on, as on Windows (v1.647.2)
 
 On Linux, search by meaning now turns itself on with **the search model that

@@ -4841,6 +4841,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import improvements as _improvements_routes
 
     _improvements_routes.register(app, d)
+    # Next leaps 18-b: Undo this change and Keep it on a result that may be
+    # making things worse (its result on Improvements names them).
+    from .routes import change_results as _change_results_routes
+
+    _change_results_routes.register(app, d)
     # Next leaps 20-a: the two answers to a thing you asked for that Iron
     # Jarvis can't do yet (its item on Improvements names them).
     from .routes import capability_misses as _capability_misses_routes

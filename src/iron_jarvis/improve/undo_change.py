@@ -1,0 +1,489 @@
+"""WORSE SAYS SO, AND OFFERS TO UNDO (18-b, build-out plan R3.24, idea 18
+"Proof that a change helped"; ``docs/next-leaps/05-it-improves-itself.md``).
+
+A result of a change the owner accepted (``improve/results``) whose verdict
+is worse reads "This change may be making things worse: 4 of 10 without help
+since, 7 of 10 before." with two answers: **Undo this change** and **Keep
+it**. This module is the ONLY place a change the owner accepted is undone,
+and it is reached ONLY through the route ``POST /changes/results/{id}/undo``
+(``daemon/routes/change_results``): a chat answer presses that same route
+in-process (``inbox/tools.SuggestionAnswerTool`` through
+``routes/improvements.answer_through_route``). NOTHING UNDOES ITSELF: a
+verdict only changes words and buttons; no pass, loop or notice calls
+:func:`undo_accepted_change` (pinned by a source scan in
+``tests/test_next_leaps_18b_undo.py``).
+
+THE WAY BACK (``ChangeResultRecord.undo_json``, :func:`way_of`, written when
+the result's row is made, read from the record):
+
+* ``coach`` (an agent's instructions): the coach's own ``before`` text (the
+  instructions the change was written against, which the coach's own stale
+  check proved were in force when it was accepted) is written back THROUGH
+  THE AGENTS REGISTRY, so the row and AGENTS.md agree and the text being
+  replaced is kept as a revision on the agent's page. Refused when the
+  instructions are not exactly what the accept wrote (changed by hand, or by
+  a later change): the coach's stale check, the other way round. The undo is
+  recorded in the undo journal as an agent change (``record_restore``, the
+  chat's own agent snapshot), so Activity › Your day lists it with Undo.
+* ``archive`` (a new skill): the skill curator's archive, a MOVE into
+  ``skills/.archive`` (never a delete); Restore on the Skills page brings it
+  back. Refused when the skill is gone from the owner's skills folder or its
+  file was changed after the accept.
+* ``journal`` (an improved skill): the approval's own ``skill_restore``
+  change record (the version before, kept when it was approved), undone
+  through THE one Undo (``routes/undo.perform_undo``, a person's press), so
+  the undo is in the journal and Activity › Your day; it refuses when the
+  skill was changed again since.
+* ``habit`` (a working habit): ``agents/team_notes.remove``, exactly what
+  its own screen's two-press Remove does (the page asks twice here too).
+* ``none``: no safe way back here (an improvement approved before its
+  version before was kept). It says :data:`CANNOT` and links its own page;
+  it never offers an Undo that cannot be performed.
+
+KEEP IT (:func:`keep_accepted_change`) hides the warning and the counting
+goes on: the result reads its numbers again, with no buttons.
+
+Every blocking read and write here runs off the event loop
+(``asyncio.to_thread``); :func:`way_of` and :func:`answers` are BLOCKING /
+pure helpers ``improve/results`` calls.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlmodel import select
+
+from ..core.db import session_scope
+from ..core.ids import new_id, utcnow
+from . import metrics as M
+from .models import ChangeResultRecord
+
+log = logging.getLogger(__name__)
+
+#: The two answers a worse result offers, and what each does.
+UNDO_LABEL = "Undo this change"
+KEEP_LABEL = "Keep it"
+KEEP_NOTE = "The warning goes; Iron Jarvis goes on counting the work before and after."
+#: A kind with no safe way back here (never an Undo that cannot be done).
+CANNOT = "This one can't be undone here."
+#: What Keep it says once pressed.
+KEPT_WORDS = "Kept. The warning is gone, and Iron Jarvis goes on counting."
+
+WAY_COACH, WAY_ARCHIVE, WAY_JOURNAL, WAY_HABIT, WAY_NONE = "coach", "archive", "journal", "habit", "none"
+#: The ways an Undo can be performed by (``none`` cannot).
+WAYS = (WAY_COACH, WAY_ARCHIVE, WAY_JOURNAL, WAY_HABIT)
+#: What pressing Undo does, by way (the button's own sentence).
+UNDO_NOTES = {
+    WAY_COACH: "Puts back the instructions it had before you accepted this.",
+    WAY_ARCHIVE: "Moves the skill to the archive, where Restore on the Skills page brings it back.",
+    WAY_JOURNAL: "Puts back the version of the skill from before this improvement.",
+    WAY_HABIT: "Removes the habit, as Remove does on the Model team page. It asks twice.",
+}
+#: Why an improved skill has no way back here.
+NO_COPY_KEPT = "the version before this improvement was not kept"
+#: Where the undo of an agent's instructions is recorded (Activity names it
+#: "In Improvements", as the improved skill's own change records).
+SOURCE = "improvements"
+#: The ledger name of that record: the chat's own agent change, so Activity
+#: words it as one and its Undo puts the agent back (``records.restore``).
+AGENT_TOOL = "agent_update"
+#: The registry's reason on the revision that keeps the replaced text.
+PROMPT_REASON = "undo: a change you accepted"
+#: An id this module builds a route for: ``<kind>:<ref>``, plain characters
+#: only (every id ``improve/results`` makes), so a press is one of the
+#: page's known addresses.
+_ID = re.compile(r"[a-z_]{1,20}:[A-Za-z0-9_-]{1,120}")
+#: A skill file written up to this long after the accept's own stamp still
+#: counts as the accept's (the file is written just before it is stamped).
+_WRITE_SLACK = timedelta(seconds=2)
+
+
+class Refused(Exception):
+    """A plain sentence the route answers with ``status``; ``home`` links the
+    thing's own page when it cannot be undone here."""
+
+    def __init__(self, words: str, status: int = 409, home: "dict[str, str] | None" = None) -> None:
+        super().__init__(words)
+        self.words = words
+        self.status = status
+        self.home = home
+
+
+# --------------------------------------------------------------------------- #
+# the way back, read from the record (BLOCKING; improve/results calls it)
+# --------------------------------------------------------------------------- #
+def _journal_of(db: Any, proposal_id: str) -> str:
+    """The improved skill's own change record (``skill_restore``, written by
+    ``SkillLearningEngine._keep_before`` when it was approved), or ""."""
+    from sqlalchemy import case, func
+
+    from ..core.models import UndoJournal as J
+    from ..skills.learning import SKILL_RESTORE
+
+    valid = func.json_valid(J.pre_inline) == 1
+    proposal = case((valid, func.json_extract(J.pre_inline, "$.proposal")), else_=None)
+    found = db.exec(
+        select(J.action_id).where(J.kind == SKILL_RESTORE).where(proposal == str(proposal_id))
+        .order_by(J.created_at.desc()).limit(1)  # type: ignore[attr-defined]
+    ).first()
+    return str(found or "")
+
+
+def way_of(db: Any, kind: str, ref: str, key: str = "") -> dict[str, Any]:
+    """The way back for one accepted change (``undo_json``), read from the
+    record in ``db``. BLOCKING; RAISES when the record cannot be read (the
+    caller keeps ``{}`` and reads it again next time)."""
+    if kind == M.KIND_COACH:
+        return {"way": WAY_COACH}
+    if kind == M.KIND_SKILL:
+        return {"way": WAY_ARCHIVE}
+    if kind == M.KIND_REFINE:
+        action = _journal_of(db, ref)
+        return {"way": WAY_JOURNAL, "action_id": action} if action else {"way": WAY_NONE, "why": NO_COPY_KEPT}
+    if kind == M.KIND_HABIT and key:
+        return {"way": WAY_HABIT, "note": str(key)}
+    return {"way": WAY_NONE, "why": ""}
+
+
+def loads(text: Any) -> dict[str, Any]:
+    try:
+        got = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def warns(row: Any) -> bool:
+    """The result says "This change may be making things worse": a worse
+    verdict on a counted result the owner neither kept nor undid."""
+    return (str(getattr(row, "verdict", "") or "") == M.WORSE and str(getattr(row, "state", "") or "") == M.READY
+            and getattr(row, "kept_at", None) is None and getattr(row, "undone_at", None) is None)
+
+
+def _press(result_id: str, verb: str, label: str, note: str, *, confirm: bool = False) -> dict[str, Any]:
+    return {"label": label, "method": "POST", "path": f"/changes/results/{result_id}/{verb}", "body": {},
+            "note": note, "confirm": confirm, "blocked": ""}
+
+
+def answers(result_id: str, way: dict[str, Any], warning: bool, home: "dict[str, str] | None") -> dict[str, Any]:
+    """A result's answers on ``GET /improvements``: ``{undo, keep, cannot}``.
+    Only while its warning shows: Undo when its way back can be performed
+    (a working habit's asks twice, as on its own screen), Keep it always,
+    and for a kind with no way back here :data:`CANNOT` with its own page
+    instead of an Undo. PURE."""
+    none: dict[str, Any] = {"undo": None, "keep": None, "cannot": None}
+    if not warning or not _ID.fullmatch(str(result_id or "")):
+        return none
+    keep = _press(result_id, "keep", KEEP_LABEL, KEEP_NOTE)
+    w = str(way.get("way") or "")
+    if w in WAYS:
+        undo = _press(result_id, "undo", UNDO_LABEL, UNDO_NOTES[w], confirm=w == WAY_HABIT)
+        return {"undo": undo, "keep": keep, "cannot": None}
+    return {"undo": None, "keep": keep, "cannot": {"words": CANNOT, "home": home}}
+
+
+# --------------------------------------------------------------------------- #
+# the row (BLOCKING)
+# --------------------------------------------------------------------------- #
+def _get(engine: Any, result_id: str) -> ChangeResultRecord:
+    with session_scope(engine) as db:
+        row = db.get(ChangeResultRecord, str(result_id or ""))
+        if row is None:
+            raise Refused("There is no such result of a change you accepted.", 404)
+        db.expunge(row)
+        return row
+
+
+def _claim(engine: Any, result_id: str, at: datetime) -> bool:
+    """Claim the undo FIRST (a compare-and-set on ``undone_at``): two presses
+    never undo twice."""
+    from sqlalchemy import update
+
+    with session_scope(engine) as db:
+        res = db.exec(
+            update(ChangeResultRecord)  # type: ignore[call-overload]
+            .where(ChangeResultRecord.id == result_id, ChangeResultRecord.undone_at.is_(None))  # type: ignore[union-attr]
+            .values(undone_at=at)
+        )
+        db.commit()
+        return bool(getattr(res, "rowcount", 0))
+
+
+def _give_back(engine: Any, result_id: str) -> None:
+    from sqlalchemy import update
+
+    try:
+        with session_scope(engine) as db:
+            db.exec(
+                update(ChangeResultRecord)  # type: ignore[call-overload]
+                .where(ChangeResultRecord.id == result_id).values(undone_at=None, undone_words=None)
+            )
+            db.commit()
+    except Exception:  # noqa: BLE001 — logged; the change itself was not undone
+        log.warning("change results: the undo claim of %s could not be given back", result_id, exc_info=True)
+
+
+def _done(engine: Any, result_id: str, words: str) -> None:
+    with session_scope(engine) as db:
+        row = db.get(ChangeResultRecord, result_id)
+        if row is not None:
+            row.undone_words = words[:600]
+            db.add(row)
+            db.commit()
+
+
+def _way(engine: Any, row: ChangeResultRecord) -> dict[str, Any]:
+    """The row's way back; read now when the count has not written it yet
+    (``{}``). A habit's note is its ``TeamNote`` id, which only the count
+    knows: until then it has none here."""
+    way = loads(row.undo_json)
+    if way:
+        return way
+    with session_scope(engine) as db:
+        return way_of(db, row.kind, row.ref)
+
+
+def _home(row: ChangeResultRecord) -> "dict[str, str] | None":
+    try:
+        from .results import result_home
+
+        return result_home(row)
+    except Exception:  # noqa: BLE001 — a link is decoration
+        return None
+
+
+def _name(target: str) -> str:
+    return target.split(":", 1)[1] if ":" in target else target
+
+
+# --------------------------------------------------------------------------- #
+# the kinds (each BLOCKING, each refuses in words)
+# --------------------------------------------------------------------------- #
+def _journal_agent(platform: Any, name: str, prior: Any, after: Any, summary: str) -> str:
+    """Record the undo of an agent's instructions as ONE agent change in the
+    ledger and the undo journal (``record_restore``, the chat's own agent
+    snapshot), so Activity › Your day lists it and its Undo puts the
+    instructions back (``settings/records.restore``). The ledger id, or ""
+    when it could not be written (the words say so)."""
+    from ..core.models import PermissionMode, ToolInvocation, UndoJournal
+    from ..settings.records import RECORD_RESTORE
+    from ..tools.base import Reversibility
+
+    inv_id = new_id("tool")
+    desc = {"record": "agent", "name": name, "prior": prior, "after": after, "change_id": new_id("rec")}
+    try:
+        with session_scope(platform.engine) as db:
+            db.add(ToolInvocation(
+                id=inv_id, session_id=SOURCE, agent_run_id="", tool=AGENT_TOOL,
+                args_json=json.dumps({"agent": name, "actor": SOURCE}), verdict=PermissionMode.ALLOW, ok=True,
+                output=summary[:4000], reversibility=Reversibility.REVERSIBLE.value,
+            ))
+            db.add(UndoJournal(
+                action_id=inv_id, session_id=SOURCE, agent_run_id="", tool=AGENT_TOOL, kind=RECORD_RESTORE,
+                reversible=True, pre_inline=json.dumps(desc, default=str),
+            ))
+            db.commit()
+    except Exception:  # noqa: BLE001 — the instructions are back; the words say it was not recorded
+        log.warning("change results: the undo of %s's instructions could not be recorded", name, exc_info=True)
+        return ""
+    return inv_id
+
+
+def _undo_coach(platform: Any, row: ChangeResultRecord) -> tuple[str, str]:
+    """Put back the instructions the agent had before the accept, through the
+    agents registry. ``(words, ledger id)``."""
+    from ..coach.models import CoachProposalRecord
+    from ..settings.records_projects import snap_agent
+
+    home = _home(row)
+    with session_scope(platform.engine) as db:
+        prop = db.get(CoachProposalRecord, row.ref)
+        if prop is not None:
+            db.expunge(prop)
+    if prop is None:
+        raise Refused(CANNOT, 422, home)
+    registry = platform.agents_registry
+    rec = registry.get(prop.target)
+    name = _name(str(row.target or prop.target))
+    if rec is None:
+        raise Refused(f"The agent {name} no longer exists, so there is nothing to put back.", 409, home)
+    if str(rec.system_prompt or "") != str(prop.after or ""):
+        raise Refused(
+            f"{name}'s instructions were changed after you accepted this, so Undo would take those changes with "
+            "them. Its earlier instructions are kept on its page.", 409, home)
+    try:
+        prior = snap_agent(platform, rec.name)
+    except Exception:  # noqa: BLE001 — no snapshot: nothing could be recorded, so nothing is changed
+        log.warning("change results: %s could not be read before its undo", name, exc_info=True)
+        raise Refused(f"{name} could not be read just now, so nothing was changed.", 503, home) from None
+    try:
+        tools = json.loads(rec.tools_json or "[]")
+    except (TypeError, ValueError):
+        tools = []
+    registry.register(rec.name, str(prop.before or ""), list(tools) if isinstance(tools, list) else [],
+                      base_type=rec.base_type, description=rec.description, provider=rec.provider,
+                      model=rec.model, prompt_reason=PROMPT_REASON)
+    day = M.day_words(row.accepted_at)
+    words = f"Put back the instructions {name} had before you accepted this on {day}."
+    try:
+        after = snap_agent(platform, rec.name)
+    except Exception:  # noqa: BLE001
+        after = None
+    inv = _journal_agent(platform, rec.name, prior, after, words) if after is not None else ""
+    words += (" Activity › Your day lists it, with Undo." if inv else
+              " It could not be recorded in Activity › Your day; the instructions it had since are kept on "
+              "its page.")
+    return words, inv
+
+
+def _undo_new_skill(platform: Any, row: ChangeResultRecord) -> tuple[str, str]:
+    """Move a new skill into the curator's archive (a move; Restore on the
+    Skills page brings it back). ``(words, "")``: the archive is its way
+    back, and it has no change record of its own."""
+    from ..skills.loader import SKILL_FILE, slugify
+
+    home = _home(row)
+    cur = getattr(platform, "skill_curator", None)
+    if cur is None:
+        raise Refused("The skills' tidy-up is not available right now, so nothing was changed.", 503, home)
+    name = str(row.target or "")
+    folder = Path(cur.skills_root) / slugify(name)
+    live = cur._find_live(name)  # noqa: SLF001 — the curator's own lookup, so the check and the move agree
+    if live is None or Path(live.dir).resolve() != folder.resolve():
+        raise Refused(f"The skill {name} is no longer in your skills folder as it was approved, so there is "
+                      "nothing to move.", 409, home)
+    accepted = M.naive(row.accepted_at)
+    try:
+        written = datetime.fromtimestamp((folder / SKILL_FILE).stat().st_mtime, tz=timezone.utc).replace(tzinfo=None)
+    except OSError:
+        written = None
+    if written is None or accepted is None or written > accepted + _WRITE_SLACK:
+        raise Refused(f"The skill {name} was changed after you accepted it, so Undo would take those changes "
+                      "with it. Archive it on the Skills page if you still want it out of use.", 409, home)
+    moved = cur.archive(name)
+    if moved is None:
+        raise Refused(f"The skill {name} is no longer in your skills folder, so there is nothing to move.", 409,
+                      home)
+    return (f"Moved the skill {name} to the archive, out of use. Restore it on the Skills page to bring it "
+            "back."), ""
+
+
+def _undo_habit(platform: Any, row: ChangeResultRecord, way: dict[str, Any]) -> tuple[str, str]:
+    """Take a working habit back, as its own screen's Remove does."""
+    from ..agents import team_notes as TN
+
+    home = _home(row)
+    note = str(way.get("note") or "")
+    if not note:
+        raise Refused(CANNOT, 422, home)
+    try:
+        got = TN.remove(platform, note)
+    except TN.NoteRefused as refused:
+        raise Refused(str(refused), int(getattr(refused, "status", 409) or 409), home) from None
+    member = str(row.target or "")
+    words = f"Removed the working habit: it is no longer given to {member}."
+    extra = str((got or {}).get("message") or "").strip()
+    return (f"{words} {extra}" if extra else words), ""
+
+
+async def _undo_refine(d: Any, row: ChangeResultRecord, way: dict[str, Any]) -> tuple[str, str]:
+    """Put back an improved skill's version before, through THE one Undo
+    (its own change record; a person pressed it)."""
+    from fastapi import HTTPException
+
+    from ..daemon.routes.undo import perform_undo
+
+    home = _home(row)
+    action = str(way.get("action_id") or "")
+    if not action:
+        raise Refused(CANNOT, 422, home)
+    try:
+        out = await perform_undo(d, action, pressed=True)
+    except HTTPException as exc:
+        raise Refused(str(exc.detail or "That change could not be undone."), int(exc.status_code or 409),
+                      home) from None
+    said = " ".join(str(out.get("output") or "").split())
+    words = (said[:1].upper() + said[1:] + ".") if said else f"Put back the earlier version of the skill {row.target}."
+    return f"{words} Activity › Your day lists it.", action
+
+
+# --------------------------------------------------------------------------- #
+# the two answers (the route's bodies)
+# --------------------------------------------------------------------------- #
+async def undo_accepted_change(d: Any, result_id: str) -> dict[str, Any]:
+    """``POST /changes/results/{id}/undo``: undo ONE change the owner
+    accepted, by its result's way back. Claimed first (two presses never
+    undo twice), given back when the kind refuses. Raises :class:`Refused`
+    (the route's status and sentence). Called ONLY by the route."""
+    platform = d.platform
+    engine = platform.engine
+    rid = str(result_id or "")
+    row = await asyncio.to_thread(_get, engine, rid)
+    if row.undone_at is not None:
+        raise Refused("This change was already undone.", 409)
+    way = await asyncio.to_thread(_way, engine, row)
+    w = str(way.get("way") or "")
+    if w not in WAYS:
+        raise Refused(CANNOT, 422, _home(row))
+    if not await asyncio.to_thread(_claim, engine, rid, utcnow()):
+        raise Refused("This change was already undone.", 409)
+    try:
+        if w == WAY_JOURNAL:
+            words, journal = await _undo_refine(d, row, way)
+        elif w == WAY_COACH:
+            words, journal = await asyncio.to_thread(_undo_coach, platform, row)
+        elif w == WAY_ARCHIVE:
+            words, journal = await asyncio.to_thread(_undo_new_skill, platform, row)
+        else:
+            words, journal = await asyncio.to_thread(_undo_habit, platform, row, way)
+    except Refused:
+        await asyncio.to_thread(_give_back, engine, rid)
+        raise
+    except Exception as exc:  # noqa: BLE001 — said, never a 500 with a trace
+        await asyncio.to_thread(_give_back, engine, rid)
+        log.warning("change results: %s could not be undone", rid, exc_info=True)
+        raise Refused(f"That change could not be undone ({type(exc).__name__}).", 409, _home(row)) from None
+    try:
+        await asyncio.to_thread(_done, engine, rid, words)
+    except Exception:  # noqa: BLE001 — undone; only its words on the result are lost
+        log.warning("change results: what the undo of %s did could not be kept", rid, exc_info=True)
+    return {"ok": True, "id": rid, "words": words, "journal": journal}
+
+
+def keep_accepted_change(engine: Any, result_id: str, *, now: Any = None) -> dict[str, Any]:
+    """``POST /changes/results/{id}/keep``: hide the warning; the counting
+    goes on. Only while the warning shows. BLOCKING; raises :class:`Refused`."""
+    from sqlalchemy import update
+
+    rid = str(result_id or "")
+    row = _get(engine, rid)
+    if row.undone_at is not None:
+        raise Refused("This change was undone, so there is nothing to keep.", 409)
+    if row.kept_at is not None:
+        return {"ok": True, "id": rid, "words": KEPT_WORDS}
+    if not warns(row):
+        raise Refused("This result does not say the change may be making things worse, so there is nothing to "
+                      "keep it from.", 409)
+    at = M.naive(now) or utcnow()
+    with session_scope(engine) as db:
+        db.exec(
+            update(ChangeResultRecord)  # type: ignore[call-overload]
+            .where(ChangeResultRecord.id == rid, ChangeResultRecord.kept_at.is_(None))  # type: ignore[union-attr]
+            .values(kept_at=at)
+        )
+        db.commit()
+    return {"ok": True, "id": rid, "words": KEPT_WORDS}
+
+
+__all__ = [
+    "CANNOT", "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NO_COPY_KEPT", "Refused", "UNDO_LABEL", "UNDO_NOTES",
+    "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT", "WAY_JOURNAL", "WAY_NONE", "answers",
+    "keep_accepted_change", "loads", "undo_accepted_change", "warns", "way_of",
+]

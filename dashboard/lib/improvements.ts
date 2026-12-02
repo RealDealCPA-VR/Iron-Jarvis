@@ -69,7 +69,15 @@ export interface ImprovementGroup {
  * words are the daemon's, built from the numbers ("Since you accepted this
  * on 12 March, research finished 9 of 10 tasks without help. Before, it was
  * 6 of 10." / "Not enough work yet: 3 of 5 tasks since …"). Shown, never
- * acted on: no button here changes anything.
+ * acted on by itself.
+ *
+ * 18-b: a result that may be making things worse reads "This change may be
+ * making things worse: 4 of 10 without help since, 7 of 10 before." and
+ * carries its two answers, each the result's OWN route (checked against
+ * DECISION_PATHS like any decision): `undo` ("Undo this change"; a working
+ * habit's asks twice) and `keep` ("Keep it"). A kind with no way back here
+ * carries `cannot` instead of `undo`: "This one can't be undone here." and
+ * its own page. Only the owner's press undoes anything.
  */
 export interface ChangeResult {
   id: string;
@@ -78,10 +86,20 @@ export interface ChangeResult {
   words: string;
   /** waiting | not_enough | ready | not_measured */
   state: string;
-  /** better | same | worse | "" (18-b words a worse one). */
+  /** better | same | worse | "" */
   verdict: string;
   acceptedAt: string;
   home: { href: string; label: string } | null;
+  /** 18-b: the result says the change may be making things worse. */
+  warning: boolean;
+  /** 18-b: Undo this change (null: not offered). */
+  undo: ImprovementAction | null;
+  /** 18-b: Keep it (null: not offered). */
+  keep: ImprovementAction | null;
+  /** 18-b: no way back here: the daemon's sentence and the thing's own page. */
+  cannot: { words: string; home: { href: string; label: string } | null } | null;
+  /** 18-b: the owner undid it (its words say what the undo did). */
+  undone: boolean;
 }
 
 export interface ImprovementsInbox {
@@ -214,6 +232,9 @@ const DECISION_PATHS: RegExp[] = [
   new RegExp(`^/skills/proposals/${ID}/own-model/(accept|decline)$`),
   // Problem reports 2c: send a problem to the Iron Jarvis team, or Not now.
   /^\/problem-reports\/[0-9a-f]{12}\/(send|dismiss)$/,
+  // Next leaps 18-b: Undo this change or Keep it on a result that may be
+  // making things worse (the result's id is `<kind>:<ref>`).
+  new RegExp(`^/changes/results/(coach|skill|skill_refine|habit):${ID}/(undo|keep)$`),
 ];
 
 /** 19-b: the one address Rehearse may post to (not a decision: it changes
@@ -467,13 +488,23 @@ export function decodeInbox(raw: unknown): ImprovementsInbox {
 // of the page, under the waiting suggestions: each change the owner accepted
 // (an agent's instructions, a new or improved skill, a working habit) with
 // its before and after in the daemon's own words. Read with the list (no
-// read of its own, no clock); no button, nothing here changes anything.
+// read of its own, no clock). 18-b: a result that may be making things worse
+// has two answers, Undo this change and Keep it, each the result's own route;
+// nothing else here changes anything.
 // --------------------------------------------------------------------------- //
 
 export const RESULTS_TITLE = "Results of changes you accepted";
 export const RESULTS_NOTE = "Counted from Iron Jarvis's own records: the work before and after each change.";
 /** Results drawn at most (the daemon sends 30 at most). */
 export const RESULTS_MAX = 30;
+
+/** 18-b: the result's `cannot` ("This one can't be undone here." and its
+ *  own page), or null. */
+function decodeCannot(raw: unknown): ChangeResult["cannot"] {
+  const r = record(raw);
+  const words = r ? text(r.words, 200).trim() : "";
+  return r && words ? { words, home: decodeHome(r.home) } : null;
+}
 
 function decodeResult(raw: unknown): ChangeResult | null {
   const r = record(raw);
@@ -482,6 +513,9 @@ function decodeResult(raw: unknown): ChangeResult | null {
   const title = text(r.title, 400).trim();
   const words = text(r.words, 600).trim();
   if (!id || !title || !words) return null;
+  // 18-b: an answer only while the warning shows, and only to the result's
+  // own address (decodeAction drops any other).
+  const warning = r.warning === true;
   return {
     id,
     kind: text(r.kind, 40),
@@ -491,7 +525,31 @@ function decodeResult(raw: unknown): ChangeResult | null {
     verdict: text(r.verdict, 20),
     acceptedAt: text(r.accepted_at, 40),
     home: decodeHome(r.home),
+    warning,
+    undo: warning ? ownAnswer(decodeAction(r.undo), id, "undo") : null,
+    keep: warning ? ownAnswer(decodeAction(r.keep), id, "keep") : null,
+    cannot: warning ? decodeCannot(r.cannot) : null,
+    undone: r.undone === true,
   };
+}
+
+/** 18-b: a result's answer only when it is THIS result's own route (never
+ *  another result's address carried on this one). */
+function ownAnswer(action: ImprovementAction | null, id: string, verb: "undo" | "keep"): ImprovementAction | null {
+  return action && action.path === `/changes/results/${id}/${verb}` ? action : null;
+}
+
+/** 18-b: what the page says when a result's answer took and the route said
+ *  nothing of its own. */
+export const RESULT_ANSWERED = "Done.";
+
+/** 18-b: what Undo this change or Keep it did, in the route's own words
+ *  ("Put back the instructions Research had before you accepted this on 12
+ *  March. …"). */
+export function resultAnswerWords(answer: unknown): string {
+  const r = record(answer);
+  const words = r && typeof r.words === "string" ? r.words.trim() : "";
+  return words.slice(0, 600) || RESULT_ANSWERED;
 }
 
 /** The results on the wire, defensively: a row without its words is dropped

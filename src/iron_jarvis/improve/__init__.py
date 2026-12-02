@@ -36,9 +36,16 @@ Three pieces live here and are built once for ideas 17 to 21:
   and ``night_review_run`` (a card every time: the night's review now,
   under the same budget).
 
+* :mod:`.undo_change` (18-b, R3.24): a result that may be making things
+  worse says so, with Undo this change and Keep it. The ONE place an
+  accepted change is undone, reached ONLY through its route
+  (``POST /changes/results/{id}/undo``), by the kind's own way back, refused
+  when the target changed since, journalled where a journal exists.
+
 SUGGEST, NEVER ACT: every suggestion the review makes waits in Improvements
 for the owner's Accept, through the suggestion's own route. Nothing here
-accepts, applies or deletes anything.
+accepts, applies or deletes anything by itself: a worse result only changes
+words and buttons, and only the owner's press undoes a change.
 
 The modules are imported by their own names (``from iron_jarvis.improve
 import night_review``); this package re-exports nothing, so no function ever

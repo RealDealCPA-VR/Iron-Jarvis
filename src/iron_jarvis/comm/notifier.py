@@ -199,7 +199,7 @@ EVENT_WORDS: dict[str, str] = {
     "skill.proposal_created": "A new skill was proposed",
     "skill.recorded": "A task you recorded in the browser was saved as a skill",
     "coach.proposal": "A coaching suggestion for an agent",
-    "improvement.night_review": "The night review made suggestions",
+    "improvement.night_review": "The night review found something",
     "preference.suggested": "Suggested remembering a preference",
     "preference.kept": "A preference was kept",
     "preference.declined": "A preference was declined",
@@ -901,8 +901,8 @@ def is_workflow_step(payload: dict) -> bool:
     return _origin_kind(payload) == "workflow"
 
 
-def _made(payload: dict) -> int:
-    raw = payload.get("made")
+def _made(payload: dict, key: str = "made") -> int:
+    raw = payload.get(key)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return 0
     return max(0, int(raw))
@@ -912,10 +912,12 @@ def night_review_line(payload: dict) -> str:
     """17-a: the night review's one phone line — "Iron Jarvis has 3
     suggestions from last night." (17-b: the words of ``improve/morning_line.
     phone_words``, which the night review sends itself). The count only
-    (D-17.3): never a suggestion's words, an agent's name or a file."""
+    (D-17.3): never a suggestion's words, an agent's name or a file. 18-b:
+    with the count of accepted changes that may be making things worse."""
     from ..improve.morning_line import phone_words
 
-    return phone_words(_made(payload if isinstance(payload, dict) else {}))
+    p = payload if isinstance(payload, dict) else {}
+    return phone_words(_made(p), _made(p, "worse"))
 
 
 def is_rehearsal_run(payload: Any) -> bool:
@@ -989,8 +991,9 @@ def bell_pings(event: Any) -> bool:
         if etype == EventType.IMPROVEMENT_NIGHT_REVIEW:
             # 17-a: last night's review made suggestions — ONE row a night,
             # counted, said from the tray; a night that made nothing never
-            # publishes, and a payload that says 0 rings nothing.
-            return bool(_text(payload.get("night"))) and _made(payload) > 0
+            # publishes, and a payload that says 0 rings nothing. 18-b: or it
+            # found accepted changes that may be making things worse.
+            return bool(_text(payload.get("night"))) and (_made(payload) > 0 or _made(payload, "worse") > 0)
         if etype == EventType.BUILD_CI_DONE:
             # v1.406.0 part 3: a pull request's check-fix NEWS (gave up, or
             # passing after the reviewed push) rings; its quiet steps

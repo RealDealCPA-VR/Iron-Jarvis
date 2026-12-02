@@ -29,6 +29,14 @@ waiting ones, and ``change_results`` (allow, reads only) answers "did that
 change help?": each result's words are built by code from the numbers, and a
 table that cannot be read is said, never answered as "no results".
 
+18-b: a result that may be making things worse is answered like a
+suggestion: ``suggestion_answer`` with its result id (``coach:…``) and the
+answer ``undo`` ("Undo this change") or ``keep`` ("Keep it"), on the card,
+THROUGH THE RESULT'S OWN ROUTE (``POST /changes/results/{id}/undo|keep``):
+the route is the only caller of the undo, so chat undoes nothing the page
+could not. A result with no way back here is refused in words and opens
+Improvements.
+
 17-b (the night review, ``improve/night_review``): ``suggestion_list`` with
 ``from_last_night`` answers "what did you find last night?": only the waiting
 suggestions LAST night's review made (``extra.night``), each with why it was
@@ -56,6 +64,8 @@ LIST_MAX = 30
 #: Results ``suggestion_list`` adds under their own heading at most.
 LIST_RESULTS_MAX = 10
 ANSWERS = ("accept", "decline")
+#: 18-b: the two answers of a result that may be making things worse.
+RESULT_ANSWERS = ("undo", "keep")
 
 NOTHING_WAITING = "No suggestion is waiting for an answer."
 NO_ROUTE = "Iron Jarvis can only answer a suggestion while its window is running."
@@ -298,8 +308,20 @@ class SuggestionListTool(Tool):
 def result_line(n: int, r: dict[str, Any]) -> str:
     """"1. New instructions for research: Since you accepted this on 12
     March, research finished 9 of 10 tasks without help. Before, it was 6 of
-    10." (the words are the result's own, built from its numbers)."""
-    return f"{n}. {r.get('title') or ''}: {r.get('words') or ''}"
+    10." (the words are the result's own, built from its numbers). 18-b: a
+    result that may be making things worse says how it is answered."""
+    line = f"{n}. {r.get('title') or ''}: {r.get('words') or ''}"
+    if not r.get("warning"):
+        return line
+    opts = []
+    if isinstance(r.get("undo"), dict):
+        opts.append(f"undo = {r['undo'].get('label') or 'Undo this change'}")
+    if isinstance(r.get("keep"), dict):
+        opts.append(f"keep = {r['keep'].get('label') or 'Keep it'}")
+    cannot = r.get("cannot") if isinstance(r.get("cannot"), dict) else None
+    tail = f" {cannot.get('words')}" if cannot else ""
+    how = f" — [{r.get('id')}] " + "; ".join(opts) + " (suggestion_answer)." if opts else ""
+    return line + how + tail
 
 
 def _results(platform: Any) -> tuple[list[dict[str, Any]], list[str]]:
@@ -337,7 +359,9 @@ class ChangeResultsTool(Tool):
         "60 days), its result counted from Iron Jarvis's own records, the tasks before and after the accept. "
         "`about` (optional) is an agent's, skill's or team member's name, to show only its changes. Repeat "
         "each result's words as they are: they say \"since\" and \"before\", never \"because\" (the work "
-        "itself may have changed), and \"Not enough work yet\" means there is no answer yet. Reads only."
+        "itself may have changed), and \"Not enough work yet\" means there is no answer yet. A result that reads "
+        "\"This change may be making things worse\" is answered with suggestion_answer (its id, answer \"undo\" "
+        "or \"keep\"); nothing is undone without the user's OK. Reads only."
     )
     input_schema = {
         "type": "object",
@@ -370,7 +394,8 @@ class ChangeResultsTool(Tool):
         lines = [RESULTS_HEAD] + [result_line(n, r) for n, r in enumerate(results, 1)] + tail
         rows = [
             {"id": r.get("id"), "kind": r.get("kind"), "title": r.get("title"), "state": r.get("state"),
-             "verdict": r.get("verdict"), "before": r.get("before"), "after": r.get("after")}
+             "verdict": r.get("verdict"), "before": r.get("before"), "after": r.get("after"),
+             "warning": bool(r.get("warning"))}
             for r in results
         ]
         return ToolResult(ok=True, output="\n".join(lines),
@@ -385,13 +410,17 @@ class SuggestionAnswerTool(Tool):
         "yes) or \"decline\" (not this, reject, dismiss). It does exactly what the page's own button "
         "does, and the user approves on a card first. Call suggestion_list first when you do not "
         "have the id. For a suggestion Iron Jarvis noticed in the user's work, `stop_kind` true with "
-        "answer \"decline\" is \"Stop suggesting this kind\": it also turns that kind of suggestion off."
+        "answer \"decline\" is \"Stop suggesting this kind\": it also turns that kind of suggestion off. "
+        "A result of a change the user accepted that reads \"This change may be making things worse\" "
+        "(its id from change_results, for example \"coach:abc123\") is answered \"undo\" (Undo this change: "
+        "puts back what was there and says what it did) or \"keep\" (Keep it: the warning goes, the counting "
+        "goes on)."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "id": {"type": "string", "description": "The suggestion's id, as suggestion_list shows it."},
-            "answer": {"type": "string", "enum": list(ANSWERS)},
+            "answer": {"type": "string", "enum": [*ANSWERS, *RESULT_ANSWERS]},
             "stop_kind": {
                 "type": "boolean",
                 "description": "Only with answer decline, on a suggestion noticed in the user's work: "
@@ -409,8 +438,11 @@ class SuggestionAnswerTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         sid = str(args.get("id") or "").strip()
         answer = str(args.get("answer") or "").strip().lower()
+        if answer in RESULT_ANSWERS:
+            return await self._result(sid, answer)
         if answer not in ANSWERS:
-            return ToolResult(ok=False, error='answer must be "accept" or "decline"')
+            return ToolResult(ok=False, error='answer must be "accept" or "decline" (or, for a result that may '
+                                              'be making things worse, "undo" or "keep")')
         if not sid:
             return ToolResult(ok=False, error="say which suggestion: its id from suggestion_list")
         d = _d(self.platform)
@@ -479,6 +511,58 @@ class SuggestionAnswerTool(Tool):
             data["door"] = door
         return ToolResult(ok=True, output=out, data=data)
 
+    async def _result(self, rid: str, answer: str) -> ToolResult:
+        """18-b: Undo this change or Keep it on a result that may be making
+        things worse, THROUGH ITS OWN ROUTE (the press the result names; the
+        route is the only caller of the undo). Only while its warning shows."""
+        if not rid:
+            return ToolResult(ok=False, error="say which result: its id from change_results")
+        d = _d(self.platform)
+        if d is None or getattr(d, "suggestion_app", None) is None:
+            return ToolResult(ok=False, error=NO_ROUTE)
+        try:
+            results, _labels = await asyncio.to_thread(_results, self.platform)
+        except Exception:  # noqa: BLE001 — never "nothing to answer" when it could not be read
+            return ToolResult(ok=False, error=RESULTS_UNREADABLE, data={"door": HREF})
+        r = next((x for x in results if str(x.get("id") or "") == rid), None)
+        if r is None or not r.get("warning"):
+            return ToolResult(
+                ok=False,
+                error=f"No result {rid!r} says the change may be making things worse now (it may have been "
+                      "answered). Call change_results.",
+                data={"door": HREF},
+            )
+        press = r.get(answer)
+        if not isinstance(press, dict):
+            cannot = r.get("cannot") if isinstance(r.get("cannot"), dict) else {}
+            return ToolResult(ok=False, error=str(cannot.get("words") or "It cannot be answered that way here."),
+                              data={"door": HREF})
+        path = str(press.get("path") or "")
+        if not _OWN_ROUTE.fullmatch(path):
+            return ToolResult(ok=False, error="This result's answer has no address chat can use.")
+        from ..daemon.routes.improvements import answer_through_route
+
+        status, detail = await answer_through_route(d, str(press.get("method") or "POST").upper(), path,
+                                                    press.get("body") or {})
+        title = str(r.get("title") or rid)
+        if not 200 <= status < 300:
+            return ToolResult(ok=False, error=f"Not done: {detail or 'the answer was refused'}", data={"door": HREF})
+        # What it did, in the result's own words now (the route wrote them:
+        # "Undone on 3 April. Put back the instructions …").
+        said = ""
+        try:
+            after, _labels = await asyncio.to_thread(_results, self.platform)
+            now = next((x for x in after if str(x.get("id") or "") == rid), None)
+            said = str((now or {}).get("words") or "") if answer == "undo" else ""
+        except Exception:  # noqa: BLE001 — done; only the words are missing
+            said = ""
+        if answer == "keep":
+            from ..improve.undo_change import KEPT_WORDS
+
+            said = KEPT_WORDS
+        out = f"{press.get('label') or answer.title()}: {title}." + (f" {said}" if said else "")
+        return ToolResult(ok=True, output=out, data={"result": rid, "answer": answer, "title": title})
+
 
 #: An item's own route, as ``inbox/collect`` builds it: a path of plain
 #: segments (each id is URL-quoted there), never a full address or a query.
@@ -529,6 +613,21 @@ _RESULT_WORDS = re.compile(
     r"|\bresults?\s+of\s+(?:the\s+|my\s+|those\s+|these\s+)?(?:changes?|suggestions?)\b"
     r"|\b(?:since|after)\s+I\s+(?:accepted|approved|kept)\s+(?:it|that|this|the|them|those)\b"
     r"|\bchange\s+results?\b",
+    re.IGNORECASE,
+)
+
+
+#: 18-b: "undo the change I accepted, it's making things worse", "take back
+#: the instructions change you suggested", "keep that change anyway": the
+#: answer to a result that may be making things worse (the results, and the
+#: answer on a card). Never a bare "undo that" (Activity's own Undo).
+_RESULT_ANSWER_WORDS = re.compile(
+    r"\b(?:undo|take\s+back|roll\s+back|reverse)\b[^.!?\n]{0,30}?\b(?:change|changes|edit|instructions?|skill|habit)"
+    r"\b[^.!?\n]{0,48}?\b(?:I\s+(?:accepted|approved|kept)|you\s+suggested|(?:making|made)\s+(?:things\s+|it\s+)?"
+    r"worse)\b"
+    r"|\b(?:it['’]?s|that['’]?s|is|was)\s+(?:making|made)\s+(?:things|it)\s+worse\b[^.!?\n]{0,30}?"
+    r"\b(?:undo|take\s+(?:it\s+)?back|roll\s+(?:it\s+)?back)\b"
+    r"|\bkeep\s+(?:that|the|this)\s+change\b[^.!?\n]{0,30}?\b(?:anyway|even\s+(?:if|though)|worse)\b",
     re.IGNORECASE,
 )
 
@@ -600,6 +699,9 @@ def suggestion_tools_for(text: str) -> list[str]:
         out += [n for n in (LIST, ANSWER) if n not in out]
     if _RESULT_WORDS.search(t):
         out.append(RESULTS)
+    if _RESULT_ANSWER_WORDS.search(t):
+        # 18-b: undo or keep a change that may be making things worse.
+        out += [n for n in (RESULTS, ANSWER) if n not in out]
     # 17-b: what last night's review found (the list), and the review now.
     if _LAST_NIGHT_WORDS.search(t) and LIST not in out:
         out.append(LIST)
@@ -612,4 +714,4 @@ def suggestion_tools_for(text: str) -> list[str]:
 READERS = (LIST, RESULTS)
 
 ALL_PATTERNS = (_SUGGESTION_WORDS, _ANSWER_WORDS, _RESULT_WORDS, _MISSING_WORDS, _LAST_NIGHT_WORDS,
-                _RUN_REVIEW_WORDS)
+                _RUN_REVIEW_WORDS, _RESULT_ANSWER_WORDS)

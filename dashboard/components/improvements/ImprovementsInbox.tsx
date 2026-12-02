@@ -29,7 +29,12 @@
  *
  * 18-a (results): a second part under the waiting ones, "Results of changes
  * you accepted", from the same read (`results` on GET /improvements): each
- * accepted change's before and after in the daemon's own words. No button.
+ * accepted change's before and after in the daemon's own words.
+ *
+ * 18-b: a result that may be making things worse has Undo this change (the
+ * main button; a working habit's asks twice) and Keep it, each its own
+ * route; what the route did is said in the page's note, then the list is
+ * read again. Nothing undoes itself.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -68,6 +73,7 @@ import {
   reportCopy,
   reportOpenUrl,
   reportPreview,
+  resultAnswerWords,
   decodeNightReview,
   groupsToShow,
   nightOfferWords,
@@ -664,15 +670,16 @@ export function ImprovementsInbox() {
         </section>
       ))}
 
-      {inbox?.results.length ? <ResultsPart results={inbox.results} /> : null}
+      {inbox?.results.length ? <ResultsPart results={inbox.results} onAnswered={changed} /> : null}
     </div>
   );
 }
 
 /** 18-a: the second part, under the waiting suggestions: what happened since
- *  each change the owner accepted, in the daemon's own words. No button:
- *  nothing here changes anything. */
-function ResultsPart({ results }: { results: ChangeResult[] }) {
+ *  each change the owner accepted, in the daemon's own words. 18-b: a result
+ *  that may be making things worse has its two answers (each its own route);
+ *  nothing else here changes anything. */
+function ResultsPart({ results, onAnswered }: { results: ChangeResult[]; onAnswered: (words: string) => void }) {
   return (
     <section data-testid="improvements-results" aria-label={RESULTS_TITLE} className="space-y-2">
       <h2 className="text-[13px] font-medium text-zinc-300">
@@ -681,28 +688,90 @@ function ResultsPart({ results }: { results: ChangeResult[] }) {
       <p className="text-[12px] text-zinc-500">{RESULTS_NOTE}</p>
       <ul className="space-y-2">
         {results.map((r) => (
-          <li
-            key={r.id}
-            data-testid={`improvement-result-${r.id}`}
-            data-state={r.state}
-            className="space-y-1 rounded-2xl bg-white/[0.04] px-4 py-3"
-          >
-            <p className="break-words text-[14px] leading-snug text-zinc-100">{r.title}</p>
-            <p data-testid="improvement-result-words" className="break-words text-[13px] leading-relaxed text-zinc-300">
-              {r.words}
-            </p>
-            {r.home ? (
-              <Link
-                href={r.home.href}
-                data-testid="improvement-result-home"
-                className="inline-block rounded-md py-1 text-[12px] text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-              >
-                {r.home.label}
-              </Link>
-            ) : null}
-          </li>
+          <ResultCard key={r.id} result={r} onAnswered={onAnswered} />
         ))}
       </ul>
     </section>
+  );
+}
+
+const RESULT_HOME_CLASS =
+  "inline-block rounded-md py-1 text-[12px] text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50";
+
+/** One result. 18-b: while it warns, Undo this change is the one main button
+ *  (a working habit's takes two presses, as on its own screen) and Keep it a
+ *  quiet one; a kind with no way back here says so and links its own page.
+ *  What the route answered is said here, then the list is read again. */
+function ResultCard({ result: r, onAnswered }: { result: ChangeResult; onAnswered: (words: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function press(action: ImprovementAction) {
+    setBusy(true);
+    setError(null);
+    try {
+      const answer = await post<unknown>(action.path, action.body);
+      onAnswered(resultAnswerWords(answer));
+    } catch (e) {
+      // The result's own route refused: its sentence, as it said it.
+      const words = e instanceof Error && e.message ? e.message : DID_NOT_WORK;
+      setError(words);
+      const status = failureOf(e).status;
+      if (status === 404 || status === 409) onAnswered(words);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li
+      data-testid={`improvement-result-${r.id}`}
+      data-state={r.state}
+      data-warning={r.warning ? "true" : "false"}
+      className="space-y-1 rounded-2xl bg-white/[0.04] px-4 py-3"
+    >
+      <p className="break-words text-[14px] leading-snug text-zinc-100">{r.title}</p>
+      <p
+        data-testid="improvement-result-words"
+        className={`break-words text-[13px] leading-relaxed ${r.warning ? "text-tone-warn" : "text-zinc-300"}`}
+      >
+        {r.words}
+      </p>
+      {r.cannot ? (
+        <p data-testid="improvement-result-cannot" className="break-words text-[12px] text-zinc-400">
+          {r.cannot.words}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {r.undo ? (
+          <PressButton
+            action={r.undo}
+            testId="improvement-result-undo"
+            className={ACCEPT_CLASS}
+            busy={busy}
+            onPress={() => void press(r.undo!)}
+          />
+        ) : null}
+        {r.keep ? (
+          <PressButton
+            action={r.keep}
+            testId="improvement-result-keep"
+            className={DECLINE_CLASS}
+            busy={busy}
+            onPress={() => void press(r.keep!)}
+          />
+        ) : null}
+        {r.home ? (
+          <Link href={r.home.href} data-testid="improvement-result-home" className={RESULT_HOME_CLASS}>
+            {r.home.label}
+          </Link>
+        ) : null}
+      </div>
+      {error ? (
+        <p role="alert" data-testid="improvement-result-refused" className="text-[12px] text-tone-danger">
+          {error}
+        </p>
+      ) : null}
+    </li>
   );
 }

@@ -5635,10 +5635,16 @@ function runOutcomeNotice(entry) {
   if (entry.type === "improvement.night_review") {
     // 17-a: the bell's row, word for word (the daemon wrote it:
     // improve/night_review.notice_title); the click opens Improvements.
+    // 18-b: `worse` (changes you accepted that may be making things worse,
+    // the count only) gives a night with only those a notice too.
     const night = typeof p.night === "string" ? p.night.trim() : "";
     const made = typeof p.made === "number" && Number.isFinite(p.made) ? Math.floor(p.made) : 0;
-    if (!night || made <= 0) return null;
-    const fallback = `${made} suggestion${made === 1 ? "" : "s"} from yesterday's review`;
+    const worse = typeof p.worse === "number" && Number.isFinite(p.worse) ? Math.floor(p.worse) : 0;
+    if (!night || (made <= 0 && worse <= 0)) return null;
+    const fallback =
+      made > 0
+        ? `${made} suggestion${made === 1 ? "" : "s"} from yesterday's review`
+        : `${worse} change${worse === 1 ? "" : "s"} you accepted may be making things worse`;
     const title = typeof p.title === "string" && p.title.trim() ? p.title.trim() : fallback;
     return {
       id,

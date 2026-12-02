@@ -41,11 +41,30 @@ def words(made: int) -> str:
     return f"{n} {_plural(n)} from last night"
 
 
-def phone_words(made: int) -> str:
+def worse_words(n: int) -> str:
+    """18-b: the night review's line for the results of accepted changes
+    that may be making things worse: "1 change you accepted may be making
+    things worse". The count only: never which change, agent or skill."""
+    k = int(n)
+    return f"{k} change{'' if k == 1 else 's'} you accepted may be making things worse"
+
+
+def phone_words(made: int, worse: int = 0) -> str:
     """The phone's ONE message a night: "Iron Jarvis has 3 suggestions from
-    last night." The count only (D-17.3)."""
-    n = int(made)
-    return f"Iron Jarvis has {n} {_plural(n)} from last night."
+    last night." The count only (D-17.3). 18-b (D-18.2): one more line when
+    changes the owner accepted may be making things worse, "… 1 change you
+    accepted may be making things worse." (the count only); a night with
+    only that says "Iron Jarvis: 1 change you accepted may be making things
+    worse." """
+    n, w = int(made), max(0, int(worse))
+    if n <= 0:
+        return f"Iron Jarvis: {worse_words(w)}."
+    head = f"Iron Jarvis has {n} {_plural(n)} from last night."
+    return f"{head} {_capital(worse_words(w))}." if w else head
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def line_of(night: str, made: int) -> dict[str, Any]:
@@ -69,4 +88,4 @@ def clean_line(raw: Any) -> "dict[str, Any] | None":
     return line_of(night, made)
 
 
-__all__ = ["HREF", "MADE_MAX", "clean_line", "line_of", "phone_words", "words"]
+__all__ = ["HREF", "MADE_MAX", "clean_line", "line_of", "phone_words", "words", "worse_words"]

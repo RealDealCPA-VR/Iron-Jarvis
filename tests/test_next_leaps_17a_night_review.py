@@ -797,7 +797,9 @@ def test_the_claim_is_a_compare_and_set_and_a_told_night_is_not_owed(desk):
     assert NR._to_tell(desk.engine, NIGHT) is None
     assert NR._claim(desk.engine, NIGHT) is False
     NR._release(desk.engine, NIGHT)
-    assert NR._to_tell(desk.engine, NIGHT) == json.loads(_row(desk).made_json)
+    # 18-b (moved on purpose): the night's made suggestions and how many of
+    # its worse results of accepted changes still warn (none here).
+    assert NR._to_tell(desk.engine, NIGHT) == (json.loads(_row(desk).made_json), 0)
     assert NR._claim(desk.engine, NIGHT) is True
     assert NR._claim(desk.engine, NIGHT) is False
 

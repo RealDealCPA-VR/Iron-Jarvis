@@ -255,15 +255,16 @@ def test_the_split_itself_keeps_its_bounds():
 
 def test_a_change_that_made_things_worse_is_only_shown(desk):
     """A worse result changes nothing but its row: the accepted suggestion
-    stays accepted and nothing else is touched (18-b offers the undo)."""
+    stays accepted and nothing else is touched (18-b offers the undo, and
+    only the owner's press does it). 18-b (moved on purpose): its words are
+    the warning, built from the same numbers."""
     pid = _accept_coach(desk)
     _ten(desk, ACCEPTED_AT - timedelta(days=6), good=6)
     _ten(desk, ACCEPTED_AT + timedelta(hours=1), good=4)
     R.refresh(desk.engine, now=LATER)
     got = _result(desk, f"coach:{pid}")
     assert got["verdict"] == M.WORSE
-    assert got["words"] == ("Since you accepted this on 12 March, Research finished 4 of 10 tasks without help. "
-                            "Before, it was 6 of 10.")
+    assert got["words"] == "This change may be making things worse: 4 of 10 without help since, 6 of 10 before."
     with session_scope(desk.engine) as db:
         assert db.get(CoachProposalRecord, pid).status == ACCEPTED
 

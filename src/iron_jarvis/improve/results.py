@@ -45,6 +45,16 @@ THE RULES, each pinned in ``tests/test_next_leaps_18a_results.py``:
 * SHOWN, NEVER ACTED ON. Nothing here undoes, removes or changes anything;
   a worse verdict changes nothing but its row (18-b offers the undo, and
   only the owner's press does it).
+* 18-b: a row's way back (``undo_json``) is read from the record when the
+  row is made (``undo_change.way_of``), a WORSE result reads
+  "This change may be making things worse: …" with its two answers
+  (``undo_change.answers``: Undo this change and Keep it, or "This one
+  can't be undone here" and its own page), a kept one reads its numbers
+  again and goes on being counted, an undone one says what the undo did and
+  is not counted again. The night review's notice and phone line tell a
+  worse result once (:func:`assign_worse`, :func:`worse_of_night`,
+  :func:`mark_seen`). The undo itself is ``undo_change``'s, reached only
+  through its route.
 * :func:`page` is ``GET /improvements``'s ``results``: at most
   :data:`SHOWN`, newest first, of the changes accepted in the last
   :data:`LOOK_DAYS` days, each with its words built by code from the
@@ -68,6 +78,7 @@ from sqlmodel import select
 from ..core.db import session_scope
 from ..core.ids import utcnow
 from . import metrics as M
+from . import undo_change as UC
 from .models import ChangeResultCheck, ChangeResultRecord
 
 log = logging.getLogger(__name__)
@@ -481,12 +492,40 @@ def _name(c_kind: str, target: str) -> str:
     return target
 
 
+def _ways(engine: Any, changes: list[Change], existing: dict[str, ChangeResultRecord]) -> dict[str, dict[str, Any]]:
+    """18-b: ``{change id: its way back}`` for each change whose row has none
+    yet (``undo_change.way_of``, read from the record). A read that
+    fails leaves that change out: its row keeps ``{}`` and it is read again
+    at the next count. BLOCKING; never raises."""
+    out: dict[str, dict[str, Any]] = {}
+    todo = [c for c in changes if c.id not in existing or not UC.loads(existing[c.id].undo_json)]
+    if not todo:
+        return out
+    try:
+        with session_scope(engine) as db:
+            for c in todo:
+                try:
+                    out[c.id] = UC.way_of(db, c.kind, c.ref, c.key)
+                except Exception:  # noqa: BLE001 — read again next time
+                    log.warning("change results: the way back of %s could not be read", c.id, exc_info=True)
+                    db.rollback()
+    except Exception:  # noqa: BLE001
+        log.warning("change results: the ways back could not be read", exc_info=True)
+    return out
+
+
+def _undone(row: "ChangeResultRecord | None") -> bool:
+    """18-b: the owner undid this change: its numbers are not counted again."""
+    return row is not None and row.undone_at is not None
+
+
 def _write(engine: Any, changes: list[Change], measured: dict[str, M.Counted], existing: dict[str, ChangeResultRecord],
-           now: datetime) -> int:
+           now: datetime, ways: "dict[str, dict[str, Any]] | None" = None) -> int:
     """Make a row for each change that has none, and put the numbers of each
     one measured on its row. A change that was not measured keeps its row
-    as it was; a new one is ``waiting`` with no numbers. Returns how many
-    rows were made."""
+    as it was; a new one is ``waiting`` with no numbers. 18-b: a row with no
+    way back yet gets the one ``ways`` read. Returns how many rows were
+    made."""
     made = 0
     with session_scope(engine) as db:
         for c in changes:
@@ -495,6 +534,10 @@ def _write(engine: Any, changes: list[Change], measured: dict[str, M.Counted], e
                 row = ChangeResultRecord(id=c.id, kind=c.kind, ref=c.ref, target=c.target, about=c.about[:TITLE_CHARS],
                                          accepted_at=c.accepted_at, metric=METRIC.get(c.kind, ""), state=M.WAITING)
                 made += 1
+            if (ways or {}).get(c.id) and not UC.loads(row.undo_json):
+                # 18-b: the way back, read from the record once.
+                row.undo_json = json.dumps(ways[c.id])  # type: ignore[index]
+                db.add(row)
             counted = measured.get(c.id)
             if counted is None and c.id in existing:
                 continue  # not measured this time: it keeps what it had
@@ -547,7 +590,7 @@ def _refresh(engine: Any, moment: datetime) -> dict[str, Any]:
         log.warning("change results: the results could not be read", exc_info=True)
         out["unreadable"] = unreadable + ["results"]
         return out
-    todo = [c for c in changes if not _settled(existing.get(c.id))]
+    todo = [c for c in changes if not _settled(existing.get(c.id)) and not _undone(existing.get(c.id))]
     measured: dict[str, M.Counted] = {}
     not_read: list[str] = []
     for kinds, measurer in MEASURERS:
@@ -567,8 +610,9 @@ def _refresh(engine: Any, moment: datetime) -> dict[str, Any]:
         unreadable += [k for k in kinds if any(c.kind == k for c in missing)]
         not_read += [c.id for c in missing]
     out["not_read"] = not_read
+    ways = _ways(engine, changes, existing)
     try:
-        out["made"] = _write(engine, changes, measured, existing, moment)
+        out["made"] = _write(engine, changes, measured, existing, moment, ways)
     except Exception:  # noqa: BLE001
         log.warning("change results: the results could not be saved", exc_info=True)
         out["unreadable"] = list(dict.fromkeys(unreadable + ["results"]))
@@ -679,6 +723,12 @@ def _home(row: ChangeResultRecord) -> dict[str, str]:
     return {"href": "/skills", "label": OPEN_LABEL}
 
 
+def result_home(row: ChangeResultRecord) -> dict[str, str]:
+    """Where the changed thing lives (its own page): the link a result shows,
+    and the one a change that can't be undone here opens (18-b)."""
+    return _home(row)
+
+
 #: What a result that was never measured says (no numbers, never zeros).
 NOT_MEASURED_YET = "Not measured yet. Iron Jarvis counts the work before and after once a day."
 #: …and one whose record the last count could not read (never the words
@@ -698,7 +748,7 @@ def _not_read(row: ChangeResultRecord, check: "dict[str, Any] | None") -> bool:
         return False
     if row.id in (check.get("not_read") or []):
         return True
-    return row.kind in (check.get("stores") or []) and not _settled(row)
+    return row.kind in (check.get("stores") or []) and not _settled(row) and not _undone(row)
 
 
 def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any] | None" = None) -> dict[str, Any]:
@@ -711,20 +761,27 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
     after_raw = _loads(row.after_json)
     after = M.Side.from_view(after_raw)
     unread = _not_read(row, check)
+    home = _home(row)
+    # 18-b: a worse result's warning and its answers; a kept or undone one
+    # says so (the words below), with no answers.
+    warning = UC.warns(row) and before is not None and after is not None
     base = {
         "id": row.id, "kind": row.kind, "ref": row.ref, "target": row.target, "title": _title(row),
         "accepted_at": row.accepted_at.isoformat() if row.accepted_at else "",
         "checked_at": row.checked_at.isoformat() if row.checked_at else "",
-        "state": row.state, "verdict": row.verdict, "home": _home(row),
+        "state": row.state, "verdict": row.verdict, "home": home,
+        "warning": warning, "kept": row.kept_at is not None, "undone": row.undone_at is not None,
+        **UC.answers(row.id, UC.loads(row.undo_json), warning, home),
     }
     if row.state == M.WAITING or before is None or after is None:
         words = (NOT_READ_YET.format(day=M.day_words((check or {}).get("at"), moment)) if unread
                  else NOT_MEASURED_YET)
-        return {**base, "state": M.WAITING, "verdict": "", "before": None, "after": None, "words": words}
+        return {**base, "state": M.WAITING, "verdict": "", "before": None, "after": None,
+                "words": _undone_words(row, moment) or words}
     end = M.naive(after_raw.get("end")) or M.after_end(M.naive(row.accepted_at) or moment)[0]
     counted = M.Counted(before, after, end, str(after_raw.get("ended") or ""), worse=row.verdict == M.WORSE)
     judged = M.judge(row.kind, counted, accepted_at=row.accepted_at, now=moment, name=_name(row.kind, row.target))
-    words = judged.words
+    words = M.warning_words(row.kind, before, after) if warning else judged.words
     if unread and row.checked_at is not None:
         words += NOT_READ_SINCE.format(day=M.day_words(row.checked_at, moment))
     two_sided = row.kind != KIND_SKILL
@@ -732,8 +789,84 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
         **base,
         "before": before.view() if two_sided else None,
         "after": after.view(),
-        "words": words,
+        "words": _undone_words(row, moment) or words,
     }
+
+
+def _undone_words(row: ChangeResultRecord, moment: Any) -> str:
+    """18-b: an undone change says when, and what the undo did ("Undone on
+    3 April. Put back the instructions research had before …"); "" for any
+    other."""
+    if row.undone_at is None:
+        return ""
+    did = " ".join(str(row.undone_words or "").split())
+    head = f"Undone on {M.day_words(row.undone_at, moment)}."
+    return f"{head} {did}" if did else head
+
+
+# --------------------------------------------------------------------------- #
+# 18-b: the night review tells a worse result once (BLOCKING)
+# --------------------------------------------------------------------------- #
+def _warning_now():  # noqa: ANN202 — a SQL condition
+    """The SQL twin of ``undo_change.warns``: worse, counted, neither kept nor
+    undone."""
+    from sqlalchemy import and_
+
+    R = ChangeResultRecord
+    return and_(R.verdict == M.WORSE, R.state == M.READY, R.kept_at.is_(None),  # type: ignore[union-attr]
+                R.undone_at.is_(None))  # type: ignore[union-attr]
+
+
+def assign_worse(engine: Any, night: str, *, now: Any = None) -> int:
+    """At the end of night ``night``'s review pass: every worse result shown
+    in the last :data:`LOOK_DAYS` days that no night told yet becomes that
+    night's to tell (``told_night``, a compare-and-set: a result is told by
+    ONE night only). How many. BLOCKING; raises when it cannot write (the
+    caller says nothing and the next night tries)."""
+    from sqlalchemy import update
+
+    moment = M.naive(now) or M.naive(utcnow())
+    assert moment is not None
+    R = ChangeResultRecord
+    with session_scope(engine) as db:
+        res = db.exec(
+            update(R)  # type: ignore[call-overload]
+            .where(_warning_now())
+            .where(R.told_night.is_(None))  # type: ignore[union-attr]
+            .where(R.accepted_at >= moment - timedelta(days=LOOK_DAYS))  # type: ignore[operator]
+            .values(told_night=str(night))
+        )
+        db.commit()
+        return int(getattr(res, "rowcount", 0) or 0)
+
+
+def worse_of_night(engine: Any, night: str) -> int:
+    """How many of the worse results night ``night`` tells still warn (one
+    kept or undone since is no longer told). BLOCKING; raises."""
+    from sqlalchemy import func
+
+    R = ChangeResultRecord
+    with session_scope(engine) as db:
+        got = db.exec(
+            select(func.count()).select_from(R).where(R.told_night == str(night)).where(_warning_now())
+        ).one()
+    return int(got or 0)
+
+
+def mark_seen(engine: Any, night: str, *, at: Any = None) -> int:
+    """Night ``night``'s notice was told (it rang, or was claimed with the
+    bell switch off): its worse results were seen (``seen_at``). BLOCKING."""
+    from sqlalchemy import update
+
+    R = ChangeResultRecord
+    with session_scope(engine) as db:
+        res = db.exec(
+            update(R)  # type: ignore[call-overload]
+            .where(R.told_night == str(night)).where(R.seen_at.is_(None))  # type: ignore[union-attr]
+            .values(seen_at=M.naive(at) or utcnow())
+        )
+        db.commit()
+        return int(getattr(res, "rowcount", 0) or 0)
 
 
 def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
@@ -771,6 +904,7 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
 __all__ = [
     "Accepted", "CHECK_ID", "Change", "KINDS", "KIND_COACH", "KIND_HABIT", "KIND_REFINE", "KIND_SKILL", "LABEL",
     "LOOK_DAYS", "MEASURED_MAX", "MEASURERS", "NOT_MEASURED_YET", "NOT_READ_SINCE", "NOT_READ_YET", "SHOWN",
-    "STORES", "Truncated", "accepted_since", "coach_outcomes", "last_check", "page", "refresh", "refreshed_within",
-    "result_view", "skill_outcomes", "unreadable_labels",
+    "STORES", "Truncated", "accepted_since", "assign_worse", "coach_outcomes", "last_check", "mark_seen", "page",
+    "refresh", "refreshed_within", "result_home", "result_view", "skill_outcomes", "unreadable_labels",
+    "worse_of_night",
 ]

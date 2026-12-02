@@ -930,6 +930,30 @@
       "attention": false,
       "phone": false,
       "this_pc": false
+    },
+    {
+      "case": "night-review-worse-only",
+      "event": {
+        "id": "evt_night_review_worse",
+        "type": "improvement.night_review",
+        "session_id": null,
+        "ts": "2026-11-21T06:10:00",
+        "payload": {
+          "night": "2026-11-20",
+          "made": 0,
+          "worse": 1,
+          "by_kind": {},
+          "title": "1 change you accepted may be making things worse",
+          "body": "Undo it or keep it on Improvements."
+        }
+      },
+      "pings": true,
+      "attention": true,
+      "phone": false,
+      "this_pc": false,
+      "title": "1 change you accepted may be making things worse",
+      "body": "Undo it or keep it on Improvements.",
+      "href": "/improvements"
     }
   ]
 }

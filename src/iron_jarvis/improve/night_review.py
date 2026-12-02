@@ -91,6 +91,15 @@ none of their own (``coach.propose(announce=False)``, whose
 announce=False)``, whose ``skill.proposal_created`` is a default phone
 alert).
 
+18-b (D-18.2): a pass that ended (never an asked one) takes on the results
+of accepted changes that may be making things worse that no night told yet
+(:func:`_assign_worse`, ``results.assign_worse``). Its notice adds "1 change
+you accepted may be making things worse" (``worse`` in the payload, the
+count only, never which change), and a night that made no suggestion but
+found one rings with that line as its title; the phone's one message carries
+the same line under the same switch. Nothing here undoes anything: the
+owner answers on Improvements (``improve/undo_change``, through its route).
+
 17-b, THE MORNING LINE (``improve/morning_line``):
 
 * the bell row that really rang stamps ``rang_at``. The next chat reply on
@@ -1881,24 +1890,78 @@ def notice_title(made: int) -> str:
 NOTICE_BODY = "Accept or decline each one on Improvements."
 
 
-def notice_payload(night: str, made: list[dict[str, Any]]) -> dict[str, Any]:
+def worse_body(worse: int) -> str:
+    """18-b: the body of a notice that tells only of changes that may be
+    making things worse."""
+    return "Undo it or keep it on Improvements." if int(worse) == 1 else "Undo or keep each one on Improvements."
+
+
+def notice_payload(night: str, made: list[dict[str, Any]], worse: int = 0) -> dict[str, Any]:
+    """The bell's row. 18-b (D-18.2): ``worse`` results of changes the owner
+    accepted may be making things worse: the notice adds "1 change you
+    accepted may be making things worse" (the count only, never which
+    change); a night that made no suggestion and found one rings with that
+    line as its title."""
     by_kind: dict[str, int] = {}
     for m in made:
         kind = str(m.get("kind") or "")
         if kind:
             by_kind[kind] = by_kind.get(kind, 0) + 1
-    return {"night": night, "made": len(made), "by_kind": by_kind,
-            "title": notice_title(len(made)), "body": NOTICE_BODY}
+    w = max(0, int(worse))
+    if made:
+        title = notice_title(len(made))
+        body = f"{ML.worse_words(w)}. {NOTICE_BODY}" if w else NOTICE_BODY
+    else:
+        title, body = ML.worse_words(w), worse_body(w)
+    return {"night": night, "made": len(made), "worse": w, "by_kind": by_kind, "title": title, "body": body}
 
 
-def _to_tell(engine: Any, night: str) -> "list[dict[str, Any]] | None":
-    """The night's made suggestions, when its notice is still owed."""
+def _worse_of(engine: Any, night: str) -> int:
+    """18-b: how many of night ``night``'s worse results still warn; 0 when
+    they cannot be read (said in the log: a suggestion's notice is never held
+    back by them). BLOCKING."""
+    try:
+        from . import results as RS
+
+        return RS.worse_of_night(engine, night)
+    except Exception:  # noqa: BLE001
+        log.warning("night review %s: the results that may be worse could not be read", night, exc_info=True)
+        return 0
+
+
+def _seen_worse(engine: Any, night: str) -> None:
+    """18-b: night ``night``'s worse results were told. BLOCKING; never
+    raises (only ``seen_at`` is lost)."""
+    try:
+        from . import results as RS
+
+        RS.mark_seen(engine, night)
+    except Exception:  # noqa: BLE001
+        log.warning("night review %s: the results it told could not be marked seen", night, exc_info=True)
+
+
+def _assign_worse(engine: Any, night: str, at: datetime) -> None:
+    """18-b: at the end of night ``night``'s pass, the worse results no
+    night told yet become this night's to tell (``results.assign_worse``).
+    BLOCKING; never raises (the next night tries)."""
+    try:
+        from . import results as RS
+
+        RS.assign_worse(engine, night, now=_utc(at))
+    except Exception:  # noqa: BLE001
+        log.warning("night review %s: the results that may be worse could not be taken on", night, exc_info=True)
+
+
+def _to_tell(engine: Any, night: str) -> "tuple[list[dict[str, Any]], int] | None":
+    """``(the night's made suggestions, how many of its worse results still
+    warn)`` when its notice is still owed and has something to say."""
     with session_scope(engine) as db:
         row = db.get(NightReviewRecord, night)
         if row is None or row.state not in (DONE, SKIPPED) or row.notified_at is not None:
             return None
         made = _loads(row.made_json)
-    return made or None
+    worse = _worse_of(engine, night)
+    return (made, worse) if made or worse else None
 
 
 def _claim(engine: Any, night: str) -> bool:
@@ -1977,17 +2040,18 @@ def phone_destinations(notifier: Any) -> dict[str, list[dict[str, str]]]:
     return out
 
 
-def _phone_due(engine: Any, night: str) -> int:
-    """How many of night ``night``'s suggestions still wait, when its phone
-    moment is still open and the night was told (rang, or claimed with the
-    bell switch off); 0 otherwise. BLOCKING."""
+def _phone_due(engine: Any, night: str) -> tuple[int, int]:
+    """``(how many of night ``night``'s suggestions still wait, how many of
+    its worse results still warn)`` (18-b), when its phone moment is still
+    open and the night was told (rang, or claimed with the bell switch off);
+    ``(0, 0)`` otherwise. BLOCKING."""
     with session_scope(engine) as db:
         row = db.get(NightReviewRecord, night)
         if (row is None or row.state not in (DONE, SKIPPED) or row.notified_at is None
                 or row.phoned_at is not None):
-            return 0
+            return 0, 0
         made = _loads(row.made_json)
-    return _still_waiting(engine, made) if made else 0
+    return (_still_waiting(engine, made) if made else 0), _worse_of(engine, night)
 
 
 async def phone_once(platform: Any, night: str) -> bool:
@@ -2000,11 +2064,16 @@ async def phone_once(platform: Any, night: str) -> bool:
     (``phoned_at``, a compare-and-set: two processes never send twice) and
     taken whatever the switch says, so turning the switch on later in the
     day sends nothing for that night. Sent only with ``night_review_phone``
-    on, to :func:`phone_destinations`. True when it was sent. Never raises."""
+    on, to :func:`phone_destinations`. True when it was sent. Never raises.
+
+    18-b (D-18.2): the message carries one more line when changes the owner
+    accepted may be making things worse ("1 change you accepted may be
+    making things worse", the count only), and a night with only that sends
+    that line alone, under the same switch and the same one moment."""
     engine = platform.engine
     try:
-        waiting = await asyncio.to_thread(_phone_due, engine, night)
-        if waiting <= 0:
+        waiting, worse = await asyncio.to_thread(_phone_due, engine, night)
+        if waiting <= 0 and worse <= 0:
             return False
         if not await asyncio.to_thread(_stamp, engine, night, phoned_at=utcnow()):
             return False
@@ -2014,7 +2083,7 @@ async def phone_once(platform: Any, night: str) -> bool:
         targets = [d["name"] for d in phone_destinations(notifier)["to"]]
         if not targets:
             return False
-        await asyncio.to_thread(notifier.notify, ML.phone_words(waiting), targets)
+        await asyncio.to_thread(notifier.notify, ML.phone_words(waiting, worse), targets)
         return True
     except Exception:  # noqa: BLE001 — a destination never breaks the night
         log.warning("night review %s: the phone message could not be sent", night, exc_info=True)
@@ -2028,14 +2097,20 @@ async def announce_once(platform: Any, night: str) -> bool:
     night is marked told and nothing rings. 17-b: a row that rang stamps
     ``rang_at`` (the chat line shows only for it). The phone's message is
     NOT sent here (a night told inside its window would buzz the phone that
-    evening): :func:`phone_once`, the morning after. Never raises."""
+    evening): :func:`phone_once`, the morning after. Never raises.
+
+    18-b: the notice also tells the results of accepted changes that may be
+    making things worse that this night took on (:func:`_assign_worse`); a
+    night with only those rings too, with that line as its title. Once told
+    (rung, or claimed with the bell off) they are marked seen."""
     from ..core.events import EventType
 
     engine = platform.engine
     try:
-        made = await asyncio.to_thread(_to_tell, engine, night)
-        if not made:
+        told = await asyncio.to_thread(_to_tell, engine, night)
+        if not told:
             return False
+        made, worse = told
         if not await asyncio.to_thread(_claim, engine, night):
             return False
         rang = False
@@ -2045,7 +2120,8 @@ async def announce_once(platform: Any, night: str) -> bool:
                 await asyncio.to_thread(_release, engine, night)
                 return False
             try:
-                await bus.publish(EventType.IMPROVEMENT_NIGHT_REVIEW, notice_payload(night, made), session_id=None)
+                await bus.publish(EventType.IMPROVEMENT_NIGHT_REVIEW, notice_payload(night, made, worse),
+                                  session_id=None)
             except Exception:  # noqa: BLE001 — the night's record stands; the next pass rings
                 log.warning("night review %s: the notice could not be sent yet", night, exc_info=True)
                 await asyncio.to_thread(_release, engine, night)
@@ -2055,6 +2131,8 @@ async def announce_once(platform: Any, night: str) -> bool:
                 await asyncio.to_thread(_stamp, engine, night, rang_at=utcnow())
             except Exception:  # noqa: BLE001 — the bell rang; only the chat line is lost
                 log.warning("night review %s: the ring could not be recorded", night, exc_info=True)
+        if worse:
+            await asyncio.to_thread(_seen_worse, engine, night)
         return rang
     except Exception:  # noqa: BLE001
         log.warning("night review %s: the notice failed", night, exc_info=True)
@@ -2332,6 +2410,9 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
         # leaves the day alone).
         await _refresh_results(engine, clock())
         if asked is None:
+            # 18-b: the worse results no night told yet are this night's
+            # (its notice and its phone line say how many, never which).
+            await asyncio.to_thread(_assign_worse, engine, night, clock())
             await announce_once(platform, night)
         else:
             # 17-b: asked for and answered where it was asked.
