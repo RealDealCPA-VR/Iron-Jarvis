@@ -458,6 +458,33 @@ def test_an_unquoted_file_name_counts_by_the_owners_own_words():
     assert C.derive_checks("the node.js tests pass") == []
     assert C.derive_checks('"App.js" is made') == [{"files": ["App.js"]}]
     assert C.derive_checks("index.js is made") == [{"files": ["index.js"]}]
+    # Review 6: only the KNOWN product names; a capital is no product. A
+    # component or a build file the owner names is a file check ...
+    assert C.derive_checks("App.js is made") == [{"files": ["App.js"]}]
+    assert C.derive_checks("Header.js and Footer.js are made") == [{"files": ["Header.js"]}, {"files": ["Footer.js"]}]
+    assert C.derive_checks("Gruntfile.js is updated") == [{"files": ["Gruntfile.js"]}]
+    assert C.derive_checks("Webpack.config.js is made") == [{"files": ["Webpack.config.js"]}]
+    # ... and so are the listed words that are common file names (a page's
+    # chart.js, an Express app's express.js): a check, named on the card.
+    assert C.derive_checks("chart.js is made") == [{"files": ["chart.js"]}]
+    assert C.derive_checks("express.js is made") == [{"files": ["express.js"]}]
+    # A product not on the list is a check that cannot pass: the safe side,
+    # and the card says it before the yes.
+    assert C.derive_checks("the Alpine.js menu opens") == [{"files": ["Alpine.js"]}]
+    assert C.checks_words(C.derive_checks("the Alpine.js menu opens")) == "the file Alpine.js is made"
+    # Review 6, note 4: two names that share their last words each need their
+    # own file; a shorter name another check also gives never counts for both.
+    assert C.derive_checks("Hartley letter.docx and Smith letter.docx are saved") == [
+        {"files": ["Hartley letter.docx"]}, {"files": ["Smith letter.docx"]}
+    ]
+    assert C.derive_checks("report.md and Q3 report.md are made") == [
+        {"files": ["report.md"]}, {"files": ["Q3 report.md"]}
+    ]
+    assert C.derive_checks("The Hartley engagement letter.docx and the Smith engagement Letter.docx are saved") == [
+        {"files": ["Hartley engagement letter.docx"]}, {"files": ["Smith engagement Letter.docx"]}
+    ]
+    # One name said twice is one check, its names kept.
+    assert C.derive_checks("Q3 summary.xlsx is made and Q3 summary.xlsx has totals") == q3
     # Quotes name it exactly: one name, nothing before it.
     assert C.derive_checks('the file "Q3 summary.xlsx" is made') == [{"files": ["Q3 summary.xlsx"]}]
     assert C.checks_words(q3) == "the file Q3 summary.xlsx (or summary.xlsx) is made"
@@ -518,6 +545,91 @@ async def test_an_unquoted_full_path_with_a_space_finishes_the_goal(
 
     assert result["satisfied"] is True, result
     assert len(seen) == 1 and engine.store.get(goal.id).state == "satisfied"
+
+
+@pytest.mark.parametrize(
+    ("made", "satisfied"),
+    [
+        (("letter.docx",), False),  # one file for two names: neither named file
+        (("Hartley letter.docx",), False),
+        (("Hartley letter.docx", "Smith letter.docx"), True),
+    ],
+)
+async def test_two_names_that_share_their_last_word_each_need_their_own_file(
+    engine, platform, orchestrator, monkeypatch, tmp_path, made, satisfied
+):
+    """Review 6 (note 4): "Hartley letter.docx and Smith letter.docx are
+    saved". ONE made letter.docx once passed both checks, so the goal could
+    end done on the second model's word with neither letter in the ledger.
+    Each letter is now its own check: only both made finishes it."""
+    _agent(platform)
+    _hartley_project(platform, tmp_path)
+    goal = await _chat_goal(
+        engine, platform, done_when="Hartley letter.docx and Smith letter.docx are saved",
+        agent_name="remy", project_id="project_hartley",
+    )
+    monkeypatch.setattr(orchestrator, "run_session", _making_run(orchestrator, "Saved the letters.", *made))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert result["ok"] is True and result["satisfied"] is satisfied, result
+    if satisfied:
+        assert len(seen) == 1 and engine.store.get(goal.id).state == "satisfied"
+    else:
+        assert str(result.get("unmet") or "").startswith("expected file '"), result
+        assert seen == [], "a failed check never asks the second model"
+        assert engine.store.get(goal.id).state == "active"
+
+
+_Q3_AND_WORDS = 'Q3 summary.xlsx is made and it says "all quotes in"'
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        # As derived from the owner's words: a check with several names, then the words.
+        None,
+        # The same expectations stored as ONE check (a goal made through POST /goals).
+        [{"files": ["Q3 summary.xlsx"], "any_of": ["Q3 summary.xlsx", "summary.xlsx"],
+          "summary_contains": ["all quotes in"]}],
+    ],
+    ids=["derived", "one-check"],
+)
+@pytest.mark.parametrize(("summary", "satisfied"), [("Made the Q3 summary.", False), ("Made it: all quotes in.", True)])
+async def test_the_checks_after_a_file_that_counts_still_run(
+    engine, platform, orchestrator, monkeypatch, tmp_path, checks, summary, satisfied
+):
+    """Review 6 (note 2): 'Q3 summary.xlsx is made and it says "all quotes
+    in"'. The try makes Q3 summary.xlsx, so the file check passes on one of
+    its names; the words are still checked, and a report without them is NOT
+    done (the second model is not asked)."""
+    _agent(platform)
+    _hartley_project(platform, tmp_path)
+    if checks is None:
+        goal = await _chat_goal(
+            engine, platform, done_when=_Q3_AND_WORDS, agent_name="remy", project_id="project_hartley"
+        )
+        assert C.names_any(goal.decoded_verifier()["checks"][0]) == ["Q3 summary.xlsx", "summary.xlsx"]
+    else:
+        goal = await engine.create_goal(
+            name="quotes", contract_text="Get every supplier quote in.", budget={"max_dollars": 5},
+            verifier={"kind": "adversarial", "checks": checks}, done_when=_Q3_AND_WORDS, origin="chat",
+            agent_name="remy", project_id="project_hartley",
+        )
+    monkeypatch.setattr(orchestrator, "run_session", _making_run(orchestrator, summary, "Q3 summary.xlsx"))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert result["ok"] is True and result["satisfied"] is satisfied, result
+    if satisfied:
+        assert len(seen) == 1 and engine.store.get(goal.id).state == "satisfied"
+    else:
+        assert result["unmet"] == "step summary does not contain 'all quotes in'", result
+        assert seen == [] and engine.store.get(goal.id).state == "active"
 
 
 async def test_a_try_that_made_a_different_file_does_not_finish_the_goal(

@@ -55,10 +55,17 @@ def _clean(text: str) -> str:
 _QUOTED_FILE = re.compile(r"((?:[^\n\"]*)\.([A-Za-z0-9]{2,5}))")
 
 #: Review 5: product names written like files ("the Node.js tests pass",
-#: "the Next.js app builds"). Without quotes, a capitalised word or one of
-#: these before ``.js`` is a name, not a file a try must make; in quotes it
-#: is a file ("App.js").
-_JS_NAMES = frozenset({"node", "next", "nuxt", "vue", "react", "express", "angular", "ember", "three", "chart", "d3", "p5", "nest"})
+#: "the Next.js app builds"). Without quotes, one of THESE before ``.js``
+#: (any case) is a name, not a file a try must make; in quotes it is a file.
+#: Review 6: only these, never "any capitalised word": App.js, Header.js and
+#: Gruntfile.js are files the owner asks for, and a goal must not end done
+#: without them. "chart" and "express" are left out on purpose: chart.js and
+#: express.js are common file names (a page's chart, an Express app's setup),
+#: so they are a file check; said as the product ("the Chart.js graph") that
+#: check cannot pass, the safe side, and the card names it before the yes.
+#: The rest are, as files, the library's own bundle, which a try links or
+#: copies rather than writes.
+_JS_NAMES = frozenset({"node", "next", "nuxt", "vue", "react", "angular", "ember", "three", "d3", "p5", "nest"})
 
 #: Review 5: an unquoted file name may start with the words right before it
 #: ("Q3 summary.xlsx"), and the code cannot tell where, so the check counts
@@ -117,7 +124,7 @@ def _is_file(token: str, *, quoted: bool = False) -> bool:
         not quoted
         and ext.casefold() == "js"
         and not any(c in stem for c in "/\\")
-        and (stem[:1].isupper() or stem.casefold() in _JS_NAMES)
+        and stem.casefold() in _JS_NAMES
     ):
         return False
     return (
@@ -156,6 +163,20 @@ def _names_for(name: str, before: str) -> list[str]:
     return [" ".join([*reversed(lead[:k]), name]) for k in range(len(lead), folder, -1)]
 
 
+def _own_names(files: list[list[str]]) -> list[list[str]]:
+    """Review 6: each check keeps only the shorter names no OTHER check
+    gives. "Hartley letter.docx and Smith letter.docx" are two files, so a
+    made letter.docx counts for neither (else one file passed both checks and
+    the goal could end done with neither letter). A check's own name as
+    written (its first, longest) always stays. Casefolded, as the ledger
+    match is. Pure."""
+    out: list[list[str]] = []
+    for i, names in enumerate(files):
+        others = {n.casefold() for j, o in enumerate(files) if j != i for n in o}
+        out.append(names[:1] + [n for n in names[1:] if n.casefold() not in others])
+    return out
+
+
 def derive_checks(done_when: str) -> list[dict[str, list[str]]]:
     """The checks a "Done when" sentence gives, BY CODE (never a model):
     each file it names (``report.md``, ``"Q3 summary.xlsx"``) becomes
@@ -169,7 +190,8 @@ def derive_checks(done_when: str) -> list[dict[str, list[str]]]:
     (``Q3 summary.xlsx is made``) is ONE check, ``{files: [longest],
     any_of: [every name, longest first]}`` (:func:`_names_for`); any one of
     those names counts (``GoalEngine._verify_checks``). A name in quotes is
-    exactly that name."""
+    exactly that name. Review 6: a shorter name another check also gives
+    counts for neither (:func:`_own_names`)."""
     text = _clean(done_when)
     files: list[list[str]] = []
     words: list[str] = []
@@ -193,7 +215,7 @@ def derive_checks(done_when: str) -> list[dict[str, list[str]]]:
             files.append(names)
     checks: list[dict[str, list[str]]] = [
         {"files": [names[0]], ANY_OF: names} if len(names) > 1 else {"files": names}
-        for names in files[:_MAX_EACH]
+        for names in _own_names(files[:_MAX_EACH])
     ]
     checks += [{"summary_contains": [w]} for w in words[:_MAX_EACH]]
     return checks
