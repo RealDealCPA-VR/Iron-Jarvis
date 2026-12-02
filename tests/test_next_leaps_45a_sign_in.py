@@ -21,7 +21,9 @@ renewal saying "needs you to sign in again" with the same press, one renewal
 at a time per extension (and a stuck one holds no other call), a redirect to
 another host refused, every fetch cut off by the clock (a server that answers
 a byte at a time), only an IP loopback or "localhost" counted as this PC, the
-press reading "signed in" only once the reload listed the tools, and plain
+press reading "signed in" only once the reload listed the tools, an extension
+that holds its own key (an auth value, a secret-named header, a secret in the
+address) never offered the press and never losing that key, and plain
 reasons on screen (never a server's code or a library's error name).
 """
 
@@ -1450,6 +1452,155 @@ def test_a_retry_or_switch_whose_sign_in_iron_jarvis_cannot_use_keeps_todays_row
     assert "auth" not in _entry(client, "hosted")
     assert _row(client, "hosted")["reason"] == "the extension refused our credentials"
     assert _bells(client) == bells + 1
+
+
+#: What the user pasted for a keyed extension: plain words, nothing shaped
+#: like a real credential.
+PASTED_KEY = "ij45a-pasted-key-sentinel"
+PASTED_HEADER = "ij45a-pasted-header-sentinel"
+PASTED_ADDRESS = "ij45a-pasted-address-sentinel"
+
+
+class _KeptLogs(logging.Handler):
+    """The log lines the app would WRITE (``core/logging.configure_logging``):
+    every line of its own trees, and a library's from WARNING up."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        own = record.name.split(".", 1)[0] in ("ironjarvis", "iron_jarvis")
+        if own or record.levelno >= logging.WARNING:
+            self.lines.append(record.getMessage())
+
+
+@pytest.mark.parametrize("how", ["an-auth-value", "a-secret-named-header", "a-secret-in-the-address"])
+def test_an_extension_that_holds_a_credential_keeps_it_and_is_never_offered_the_sign_in(client, fake, how):
+    """A 401 to an extension that holds the user's own key is that key being
+    refused: the add, Retry, the switch turned off and on, and chat's restart
+    keep the key on its row and in the vault, never ask the extension for its
+    sign-in description, never offer the press, and ring the bell with
+    today's reason and fix ("Change its key or token ... then press Retry")."""
+    from iron_jarvis.tools.selfcare import PackRestartTool
+
+    p = client.app.state.platform
+    kept = _KeptLogs()
+    saved = []
+    for n in ("", "ironjarvis", "iron_jarvis"):
+        lg = logging.getLogger(n)
+        saved.append((lg, lg.level))
+        lg.addHandler(kept)
+        lg.setLevel(logging.DEBUG)
+    try:
+        body: dict = {"name": "keyed", "transport": "http", "url": f"{fake.base}/mcp"}
+        if how == "an-auth-value":
+            body["auth"] = {"header": "Authorization", "format": "Bearer {value}", "value": PASTED_KEY}
+            field, pasted = "auth", PASTED_KEY
+        elif how == "a-secret-named-header":
+            body["headers"] = {"X-Api-Key": PASTED_HEADER}
+            field, pasted = "header_secrets", PASTED_HEADER
+        else:
+            body["url"] = f"{fake.base}/mcp?api_key={PASTED_ADDRESS}"
+            field, pasted = "url_secret", PASTED_ADDRESS
+        answers: list[str] = []
+        bells = _bells(client)
+
+        res = client.post("/mcp/servers", json=body)
+        answers.append(res.text)
+        assert res.status_code == 200, res.text
+        added = res.json()
+        assert "sign_in" not in added and added["tools_loaded"] == 0, added
+        assert "the extension refused our credentials" in (added["note"] or ""), added
+        assert _bells(client) > bells
+
+        # The add kept the credential where it keeps it: in the vault, the row
+        # naming its vault row only.
+        entry = _entry(client, "keyed")
+        if how == "an-auth-value":
+            vault_row = entry["auth"]["secret"]
+            assert entry["auth"] == {"header": "Authorization", "format": "Bearer {value}", "secret": vault_row}
+            assert p.secrets.get(vault_row) == PASTED_KEY
+        elif how == "a-secret-named-header":
+            assert "auth" not in entry and set(entry["header_secrets"]) == {"X-Api-Key"}, entry
+            vault_row = entry["header_secrets"]["X-Api-Key"]
+            assert p.secrets.get(vault_row) == PASTED_HEADER
+        else:
+            assert "auth" not in entry and PASTED_ADDRESS not in entry["url"], entry
+            vault_row = entry["url_secret"]
+            assert p.secrets.get(vault_row) == f"{fake.base}/mcp?api_key={PASTED_ADDRESS}"
+        held = {k: entry.get(k) for k in ("auth", "header_secrets", "url_secret", "url")}
+        assert held[field], entry
+
+        def keeps_its_own_credential(step: str, *, refused: bool = True) -> None:
+            now = _entry(client, "keyed")
+            assert {k: now.get(k) for k in held} == held, f"{step}: {now}"
+            assert "oauth" not in (now.get("auth") or {}), f"{step}: {now}"
+            assert pasted in str(p.secrets.get(vault_row)), f"{step}: the pasted credential left the vault"
+            assert p.secrets.get_oauth(sign_in.token_name("keyed")) is None, step
+            row = _row(client, "keyed")
+            answers.append(json.dumps(row))
+            assert "sign_in" not in row, f"{step}: {row}"
+            if not refused:  # switched off: no load record, nothing reads "failed"
+                assert row["state"] == "off", f"{step}: {row}"
+                return
+            assert row["reason"] == "the extension refused our credentials", f"{step}: {row}"
+            assert row["fix"].startswith("Change its key or token"), f"{step}: {row}"
+
+        keeps_its_own_credential("add")
+
+        # Retry: the row's own fix for a refused key.
+        bells = _bells(client)
+        res = client.post("/mcp/servers/keyed/reload")
+        answers.append(res.text)
+        assert res.status_code == 200, res.text
+        assert set(res.json()) == {"ok", "tools_loaded", "last_error"}, res.json()
+        assert res.json()["ok"] is False
+        assert _bells(client) > bells
+        keeps_its_own_credential("retry")
+
+        # The switch turned off, then on.
+        off = client.patch("/mcp/servers/keyed", json={"enabled": False})
+        answers.append(off.text)
+        assert off.status_code == 200 and off.json()["enabled"] is False, off.text
+        keeps_its_own_credential("switch off", refused=False)
+        bells = _bells(client)
+        on = client.patch("/mcp/servers/keyed", json={"enabled": True})
+        answers.append(on.text)
+        assert on.status_code == 200, on.text
+        assert "sign_in" not in on.json(), on.json()
+        assert on.json()["note"] == (
+            "switched on, but it did not start: the extension refused our credentials; see its row for the fix"
+        ), on.json()
+        assert _bells(client) > bells
+        keeps_its_own_credential("switch on")
+
+        # Chat's restart.
+        bells = _bells(client)
+        restarted = asyncio.run(PackRestartTool(p).execute({"name": "keyed"}, _ctx(EventBus())))
+        said = restarted.error or ""
+        answers.append(json.dumps({"ok": restarted.ok, "error": said, "data": restarted.data}, default=str))
+        assert not restarted.ok
+        assert "the extension refused our credentials" in said and "Sign in with" not in said, said
+        assert _bells(client) > bells
+        keeps_its_own_credential("chat's restart")
+
+        # The extension was never asked for its sign-in description.
+        assert not [g for g in fake.gets if g.startswith("/.well-known/")], fake.gets
+        assert fake.registrations == []
+
+        # What was pasted stays in the vault: never in config.toml, the
+        # database's own bytes, an event, a written log line or an answer.
+        toml = (Path(p.config.home) / "config.toml").read_text(encoding="utf-8")
+        events = json.dumps([{"type": e.type, "payload": e.payload} for e in list(p.event_bus.history)], default=str)
+        db = b"".join(f.read_bytes() for f in Path(p.config.home).glob("ironjarvis.db*"))
+        assert pasted not in toml and pasted not in events and pasted.encode() not in db
+        assert not [line for line in kept.lines if pasted in line]
+        assert not [text for text in answers if pasted in text]
+    finally:
+        for lg, level in saved:
+            lg.removeHandler(kept)
+            lg.setLevel(level)
 
 
 def test_chat_restarting_an_extension_that_wants_a_sign_in_names_the_press(client, fake):
