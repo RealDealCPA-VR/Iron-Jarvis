@@ -748,8 +748,15 @@ def register(app: FastAPI, d) -> None:
         # Additive ONLY when something was revoked: the pre-v1.299 shape
         # `{"deleted": id}` stays byte-identical for every other goal.
         # v1.504.0: + ``action_id`` when the removal was recorded.
+        # Leap 08-b: + ``list_items`` (the snapshot's count) when the goal
+        # had a list, so the page can say the list went with it.
+        try:
+            listed = int((prior or {}).get("list_items") or 0)
+        except (TypeError, ValueError):
+            listed = 0
         return {
             "deleted": goal_id,
             **({"revoked_grants": revoked} if revoked else {}),
+            **({"list_items": listed} if listed > 0 else {}),
             **({"action_id": action_id} if action_id else {}),
         }

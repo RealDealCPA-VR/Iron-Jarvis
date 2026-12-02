@@ -23,6 +23,10 @@
 //    counts stay authoritative because they are computed from every row.
 //
 // Polls ~5s while the session is active so a long job's progress is watchable.
+//
+// Leap 08-b: on a goal's try the board is the GOAL's own list, so the panel
+// says it in the goal's words ("The goal's list", doing, still to do), the
+// same name the goal's card uses (`panelWords`).
 
 import { useEffect, useRef, useState } from "react";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
@@ -64,6 +68,55 @@ export interface WorklistResponse {
 /** How many keys of one group to show before "+N more". */
 const SHOWN = 6;
 
+/**
+ * Leap 08-b: a goal's try (and every helper under it) works the GOAL's own
+ * list, the board `goal:<id>`, kept from one try to the next. On a try's run
+ * page this panel then shows that list, so it says it in the goal's words
+ * (VOCABULARY: "The goal's list", doing, still to do, the groups the goal's
+ * card uses), never "worklist": one name for one list on every screen (G8).
+ */
+export function isGoalList(boardId: string | null | undefined): boolean {
+  return typeof boardId === "string" && boardId.startsWith("goal:");
+}
+
+interface PanelWords {
+  title: string;
+  doing: (n: number) => string;
+  pending: (n: number) => string;
+  complete: string;
+  progress: string;
+  rowDoing: string;
+  continueWith: (n: number) => string;
+  nothingToReopen: string;
+}
+
+const JOB_WORDS: PanelWords = {
+  title: "Worklist",
+  doing: (n) => `${n} in progress`,
+  pending: (n) => `${n} pending`,
+  complete: "complete",
+  progress: "Worklist progress",
+  rowDoing: "in progress",
+  continueWith: (n) => `Continue with the ${n} worklist items that were re-opened.`,
+  nothingToReopen: "This session has no worklist to re-open.",
+};
+
+const GOAL_WORDS: PanelWords = {
+  title: "The goal's list",
+  doing: (n) => `${n} doing`,
+  pending: (n) => `${n} still to do`,
+  complete: "all items done",
+  progress: "How far the goal's list is",
+  rowDoing: "doing",
+  continueWith: (n) =>
+    `Continue with the ${n} item${n === 1 ? "" : "s"} on the goal's list that ${n === 1 ? "was" : "were"} opened again.`,
+  nothingToReopen: "This run has no list to open again.",
+};
+
+export function panelWords(boardId: string | null | undefined): PanelWords {
+  return isGoalList(boardId) ? GOAL_WORDS : JOB_WORDS;
+}
+
 export function WorklistPanel({
   sessionId,
   active,
@@ -99,6 +152,7 @@ export function WorklistPanel({
 
   async function rerunFailed() {
     if (rerun) return;
+    const said = panelWords(board?.board_id);
     setRerunError(null);
     setRerunNote(null);
     setRerun("reset");
@@ -114,7 +168,7 @@ export function WorklistPanel({
       }
       setRerun("continue");
       const s = await post<SessionView>(`/sessions/${encodeURIComponent(sessionId)}/continue`, {
-        message: `Continue with the ${n} worklist items that were re-opened.`,
+        message: said.continueWith(n),
         wait: false,
       });
       setRerunNote({
@@ -131,7 +185,7 @@ export function WorklistPanel({
     } catch (e) {
       setRerunError(
         e instanceof ApiError && e.status === 404
-          ? "This session has no worklist to re-open."
+          ? said.nothingToReopen
           : e instanceof Error
             ? e.message
             : String(e),
@@ -179,23 +233,24 @@ export function WorklistPanel({
   // Percent from the COUNTS, not from the (clipped) rows — the two disagree the
   // moment a board is larger than one read.
   const donePct = Math.round((summary.done / Math.max(1, total)) * 100);
+  const words = panelWords(board?.board_id);
 
   return (
     <Card
-      title={`Worklist · ${summary.done} of ${total} done`}
+      title={`${words.title} · ${summary.done} of ${total} done`}
       icon={<ListChecks size={15} />}
       right={
         <span className="flex items-center gap-1.5" data-testid="worklist-badges">
           {summary.doing > 0 && (
-            <Badge value={`${summary.doing} in progress`} tone="cyan" />
+            <Badge value={words.doing(summary.doing)} tone="cyan" />
           )}
           {summary.pending > 0 && (
-            <Badge value={`${summary.pending} pending`} tone="slate" />
+            <Badge value={words.pending(summary.pending)} tone="slate" />
           )}
           {summary.failed > 0 && (
             <Badge value={`${summary.failed} failed`} tone="red" />
           )}
-          {summary.complete && <Badge value="complete" tone="green" />}
+          {summary.complete && <Badge value={words.complete} tone="green" />}
         </span>
       }
     >
@@ -205,7 +260,7 @@ export function WorklistPanel({
         aria-valuenow={donePct}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-label="Worklist progress"
+        aria-label={words.progress}
       >
         <div
           className="h-full rounded-full bg-accent/70 transition-[width] duration-500"
@@ -271,6 +326,7 @@ export function WorklistPanel({
           tone="text-zinc-300"
           rows={outstanding}
           total={summary.remaining}
+          doingWord={words.rowDoing}
         />
       )}
       {board?.clipped && (
@@ -290,6 +346,7 @@ function Group({
   total,
   withNote = false,
   testId,
+  doingWord = "in progress",
 }: {
   title: string;
   tone: string;
@@ -297,6 +354,7 @@ function Group({
   total: number;
   withNote?: boolean;
   testId: string;
+  doingWord?: string;
 }) {
   const shown = rows.slice(0, SHOWN);
   // "+N more" counts against the SUMMARY total, not the rows we happen to hold:
@@ -322,7 +380,7 @@ function Group({
               </span>
               {row.status === "doing" && (
                 <span className="shrink-0 text-[11px] text-accent-soft/80">
-                  in progress
+                  {doingWord}
                 </span>
               )}
             </div>

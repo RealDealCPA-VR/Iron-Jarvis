@@ -357,15 +357,15 @@ def contract_rows(platform: Any, status: Any = None) -> list[dict[str, Any]]:
 
 def _list_row(platform: Any, goal_id: str, *, names: bool) -> dict[str, Any]:
     """``goal_list``'s part for a goal's list (``goals/goal_list.list_row``):
-    ``{"list": "3 done, 1 doing, 4 still to do", "list_next": [...]}``.
-    Blocking; never raises."""
+    ``{"list": "3 done, 1 doing, 4 still to do", "list_next": [...],
+    "list_failed": [{"name", "note"}, ...]}``. Blocking; never raises."""
     eng = _goal_engine(platform)
     try:
         from ..goals.goal_list import list_row
 
         return list_row(eng.list_store() if eng is not None else None, goal_id, names=names)
     except Exception:  # noqa: BLE001 — the goal still lists, without its list
-        return {"list": "", "list_doing": [], "list_next": []}
+        return {"list": "", "list_doing": [], "list_next": [], "list_failed": []}
 
 
 def _checker_cost_words(spent: dict[str, Any]) -> str:
@@ -418,6 +418,15 @@ def contract_lines(rows: list[dict[str, Any]]) -> list[str]:
                 for label, keys in (("doing", r.get("list_doing") or []), ("next", r.get("list_next") or []))
                 if keys
             ]
+            # The items that could not be done, each with why (the note a
+            # try left on it): chat can say which failed, and why.
+            failed = [
+                f"“{f.get('name')}”" + (f" ({f['note']})" if f.get("note") else "")
+                for f in (r.get("list_failed") or [])
+                if isinstance(f, dict) and f.get("name")
+            ]
+            if failed:
+                named.append("failed: " + "; ".join(failed))
             extra.append(f"its list: {r['list']}" + (f" ({', '.join(named)})" if named else ""))
         lines.append(line + ". " + "; ".join(extra) + ".")
     return lines
@@ -889,9 +898,15 @@ async def delete_goal_contract(tool: Any, goal_id: str) -> ToolResult:
         return ToolResult(ok=False, error=f"There is no goal {goal_id!r} — goal_list shows each goal's id.")
     name = _contract_name(before, goal_id)
     took = f" and took back its {len(revoked)} always-allow{'s' if len(revoked) != 1 else ''}" if revoked else ""
+    # Leap 08-b: its list goes with it (set aside for the Undo), and says so.
+    try:
+        n_list = max(0, int(before.get("list_items") or 0))
+    except (TypeError, ValueError):
+        n_list = 0
+    listed = f" with its list ({n_list} item{'s' if n_list != 1 else ''})" if n_list else ""
     return ToolResult(
         ok=True,
-        output=f"Deleted the goal from chat '{name}'{took}. Undo brings it back.",
+        output=f"Deleted the goal from chat '{name}'{listed}{took}. Undo brings it back.",
         data={
             "record_change": tool._card(
                 "Goal removed", f"Goal from chat “{name}”", _describe_contract(before), None, f"goal.{goal_id}"

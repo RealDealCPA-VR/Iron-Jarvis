@@ -69,6 +69,7 @@ import {
   whoWorksOnIt,
   checkerCost,
   budgetPause,
+  goalListWords,
   type GoalRecord,
   type GoalState,
   type GoalAskStats,
@@ -199,9 +200,12 @@ function errText(err: unknown): string {
 
 /** What a deleted goal-from-chat took with it (v1.439.0). The daemon answers
  *  `{deleted, revoked_grants?}`; the count is its own, never guessed. */
-function goalDeletedWords(name: string, revoked: number): string {
-  if (revoked <= 0) return `"${name}" deleted.`;
-  return `"${name}" deleted, and ${revoked} action${revoked === 1 ? "" : "s"} it could take without asking ${revoked === 1 ? "was" : "were"} revoked.`;
+function goalDeletedWords(name: string, revoked: number, listed = 0): string {
+  // Leap 08-b: its list went with it (set aside for the Undo); the count is
+  // the daemon's own (`list_items`), said only when it had one.
+  const list = listed > 0 ? ` with its list (${listed} item${listed === 1 ? "" : "s"})` : "";
+  if (revoked <= 0) return `"${name}" deleted${list}.`;
+  return `"${name}" deleted${list}, and ${revoked} action${revoked === 1 ? "" : "s"} it could take without asking ${revoked === 1 ? "was" : "were"} revoked.`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1272,11 +1276,11 @@ function GoalsSection() {
     setWarn(null);
     setError(null);
     try {
-      const res = await api<{ deleted?: string; revoked_grants?: string[] }>(
+      const res = await api<{ deleted?: string; revoked_grants?: string[]; list_items?: number }>(
         `/goals/${encodeURIComponent(g.id)}`,
         { method: "DELETE" },
       );
-      setOk(goalDeletedWords(g.name, res?.revoked_grants?.length ?? 0));
+      setOk(goalDeletedWords(g.name, res?.revoked_grants?.length ?? 0, Number(res?.list_items ?? 0) || 0));
       goals.reload();
     } catch (err) {
       setError(errText(err));
@@ -1721,7 +1725,7 @@ function GoalsSection() {
                         onConfirm={() => removeGoal(g)}
                         label="Delete"
                         confirmLabel="Delete it?"
-                        title={`Delete "${g.name}" — its schedule and the actions it may take without asking go too`}
+                        title={`Delete "${g.name}" — its schedule${goalListWords(g) ? ", its list" : ""} and the actions it may take without asking go too`}
                       />
                     </span>
                   </div>

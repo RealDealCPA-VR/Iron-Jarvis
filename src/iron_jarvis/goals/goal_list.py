@@ -131,6 +131,25 @@ def list_block(summary: "dict[str, Any] | None", pending: list[Any], *, released
     return "\n\n".join(lines)
 
 
+def own_words(task: Any) -> str:
+    """A goal try's task WITHOUT the parts code adds for its list (the list
+    block and the standing instruction): what the plan-in-steps check
+    (``agents/decompose.should_decompose``) reads for a goal's try. Those
+    fixed words ("Add what you find", ``worklist_add``, "Check whether…")
+    and an item's name hold the verbs ``is_bulk_task`` counts, so read whole
+    they would switch a try to the planned lane by themselves; this keeps the
+    decision on the goal's own words, as it was before the list. Pure."""
+    text = str(task or "")
+    at = text.find(LIST_TITLE)
+    if at >= 0:
+        text = text[:at]
+    else:
+        stripped = text.rstrip()
+        if stripped.endswith(LIST_INSTRUCTION):
+            text = stripped[: -len(LIST_INSTRUCTION)]
+    return text.rstrip()
+
+
 def list_view(store: Any, goal_id: str, *, items: bool = False) -> "dict[str, Any] | None":
     """A goal's list for the routes: ``{summary, words}`` and, with
     ``items``, the items by kind (``doing``, ``pending``, ``failed``, the
@@ -158,32 +177,44 @@ def list_view(store: Any, goal_id: str, *, items: bool = False) -> "dict[str, An
 NEXT_ITEMS = 3
 #: Longest an item's name is in chat's ``goal_list``.
 NEXT_ITEM_CHARS = 120
+#: Longest a failed item's note (why it could not be done) is in chat's
+#: ``goal_list``.
+NEXT_NOTE_CHARS = 120
 
 
 def list_row(store: Any, goal_id: str, *, names: bool) -> dict[str, Any]:
     """Chat's ``goal_list`` part for a goal's list: ``{"list": "3 done, 1
-    doing, 4 still to do", "list_doing": [...], "list_next": [...]}`` (the
-    items being done, and the next items still to do, at most
-    :data:`NEXT_ITEMS` each), each name clipped, and no names at all when
-    ``names`` is false (a Local only goal read from a chat that is not).
-    BLOCKING (SQLite)."""
-    empty: dict[str, Any] = {"list": "", "list_doing": [], "list_next": []}
+    doing, 4 still to do, 1 failed", "list_doing": [...], "list_next":
+    [...], "list_failed": [{"name", "note"}, ...]}`` (the items being done, the
+    next items still to do, and the items that could not be done with the
+    note a try left on each, at most :data:`NEXT_ITEMS` each, the same items
+    the goal's card lists), each name and note clipped, and no names or notes
+    at all when ``names`` is false (a Local only goal read from a chat that
+    is not). BLOCKING (SQLite)."""
+    empty: dict[str, Any] = {"list": "", "list_doing": [], "list_next": [], "list_failed": []}
     if store is None or not goal_id:
         return empty
-    from ..worklist.models import DOING, PENDING
+    from ..worklist.models import DOING, FAILED, PENDING
 
     board = store.board_for_goal(goal_id)
     words = list_words(store.summary(board))
     if not words:
         return empty
 
-    def _names(status: str) -> list[str]:
+    def _rows(status: str) -> list[Any]:
         if not names:
             return []
-        rows = store.items(board, statuses=[status], limit=NEXT_ITEMS)
-        return [k for k in (_clip(getattr(r, "key", ""), NEXT_ITEM_CHARS) for r in rows) if k]
+        return list(store.items(board, statuses=[status], limit=NEXT_ITEMS))
 
-    return {"list": words, "list_doing": _names(DOING), "list_next": _names(PENDING)}
+    def _names(status: str) -> list[str]:
+        return [k for k in (_clip(getattr(r, "key", ""), NEXT_ITEM_CHARS) for r in _rows(status)) if k]
+
+    failed = [
+        {"name": key, "note": _clip(getattr(r, "note", ""), NEXT_NOTE_CHARS)}
+        for r in _rows(FAILED)
+        if (key := _clip(getattr(r, "key", ""), NEXT_ITEM_CHARS))
+    ]
+    return {"list": words, "list_doing": _names(DOING), "list_next": _names(PENDING), "list_failed": failed}
 
 
 __all__ = [
@@ -192,8 +223,12 @@ __all__ = [
     "LIST_INSTRUCTION",
     "LIST_ITEM_CHARS",
     "LIST_TITLE",
+    "NEXT_ITEMS",
+    "NEXT_ITEM_CHARS",
+    "NEXT_NOTE_CHARS",
     "VIEW_ITEMS",
     "list_block",
+    "own_words",
     "list_row",
     "list_view",
     "list_words",

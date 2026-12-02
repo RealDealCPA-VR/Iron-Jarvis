@@ -142,18 +142,22 @@ from its next try on.
   **Its list: 3 done, 1 doing, 4 still to do**. Press **Show the list** to see
   the items under **Doing**, **Still to do**, **Failed** and **Done**. The list
   is read only while it is open, and again when a try starts or ends. The goal
-  on the Overview strip names it too, when you hover over it.
+  on the Overview strip names it too, when you hover over it, and each try's
+  page shows it as **The goal's list**.
 - **Ask in chat.** "How far has my quotes goal got?" is answered from the list
-  itself: its counts and the next items. A goal made in a **Local only** chat
-  names no item outside a Local only chat, only the counts.
+  itself: its counts and the next items. "Which quotes failed, and why?" names
+  the items that could not be done, each with the reason a try left. A goal
+  made in a **Local only** chat names no item outside a Local only chat, only
+  the counts.
 - **A try that stopped.** If the PC slept or Iron Jarvis closed in the middle
   of an item, the next try puts that item back among those still to do, and is
   told it was started before, so it checks whether it was partly done.
 - **Rehearse.** A rehearsal of a goal works a copy of its list: the goal's own
   list is the same afterwards.
-- **Deleting a goal** clears its list. The delete's **Undo** brings the list
-  back with the goal, and says so ("and its list (8 items)"); if the list
-  cannot be brought back, the Undo says that plainly.
+- **Deleting a goal** clears its list, and the page and chat say so when you
+  delete it. The delete's **Undo** brings the list back with the goal, and says
+  so ("and its list (8 items)"); if the list cannot be brought back, the Undo
+  says that plainly.
 
 ---
 

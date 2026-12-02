@@ -99,6 +99,8 @@ def test_deleting_a_goal_clears_its_list_and_undo_brings_it_back(desk):
 
     gone = client.delete(f"/goals/{goal['id']}")
     assert gone.status_code == 200, gone.text
+    # The page is told the list went with the goal (its count, never items).
+    assert gone.json()["list_items"] == 4
     # The list is cleared: MOVED aside for the Undo, never deleted.
     assert p.worklist.summary(board)["total"] == 0
     assert p.worklist.summary(removed_goal_board(goal["id"]))["total"] == 4
@@ -111,6 +113,22 @@ def test_deleting_a_goal_clears_its_list_and_undo_brings_it_back(desk):
     assert back == {"supplier A": DONE, "supplier B": PENDING, "supplier C": PENDING, "supplier D": FAILED}
     assert p.worklist.summary(removed_goal_board(goal["id"]))["total"] == 0
     assert client.get(f"/goals/{goal['id']}").json()["goal"]["worklist"]["summary"]["total"] == 4
+
+
+def test_chat_says_the_list_goes_with_a_deleted_goal(desk):
+    app, p = desk
+    client = TestClient(app)
+    goal = _made(client)
+    _seed(p, goal["id"])
+    res = asyncio.run(p.registry.get("goal_delete").execute({"goal": goal["id"]}, None))
+    assert res.ok, res.error
+    assert "with its list (4 items)" in res.output and "Undo brings it back" in res.output, res.output
+    assert p.worklist.summary(removed_goal_board(goal["id"]))["total"] == 4
+    # A goal with nothing on its list says nothing of one.
+    other = _made(client)
+    res = asyncio.run(p.registry.get("goal_delete").execute({"goal": other["id"]}, None))
+    assert res.ok and "its list" not in res.output, res.output
+    assert "list_items" not in client.delete(f"/goals/{_made(client)['id']}").json()
 
 
 def test_an_undo_that_cannot_bring_the_list_back_says_so(desk):
@@ -198,8 +216,36 @@ def test_goal_list_in_chat_says_the_list_and_its_next_items(desk):
     goal = _made(client)
     _seed(p, goal["id"])
     (line,) = [ln for ln in _goal_list(p).splitlines() if goal["id"] in ln]
-    assert "its list: 1 done, 1 doing, 1 still to do, 1 failed (doing: “supplier B”, next: “supplier C”)" in line, line
+    # Chat can say which items failed, and why (the note a try left), the
+    # same items the goal's card lists under Failed.
+    assert (
+        "its list: 1 done, 1 doing, 1 still to do, 1 failed "
+        "(doing: “supplier B”, next: “supplier C”, failed: “supplier D” (no reply))"
+    ) in line, line
     assert "supplier A" not in line  # a done item is neither
+
+
+def test_goal_list_in_chat_names_at_most_three_failed_items_each_clipped(desk):
+    from iron_jarvis.goals import goal_list
+
+    app, p = desk
+    client = TestClient(app)
+    goal = _made(client)
+    store = p.worklist
+    board = store.board_for_goal(goal["id"])
+    store.add(board, [(f"supplier {c}", "") for c in "PQRS"])
+    long_note = "no reply " + "z" * 400
+    for c in "PQRS":
+        store.finish(board, f"supplier {c}", status=FAILED, note=long_note if c == "P" else "")
+    row = goal_list.list_row(store, goal["id"], names=True)
+    assert [f["name"] for f in row["list_failed"]] == ["supplier P", "supplier Q", "supplier R"]
+    note = row["list_failed"][0]["note"]
+    assert note.startswith("no reply") and len(note) <= goal_list.NEXT_NOTE_CHARS
+    # A Local only goal read from a chat that is not: no names, no notes.
+    assert goal_list.list_row(store, goal["id"], names=False)["list_failed"] == []
+    (line,) = [ln for ln in _goal_list(p).splitlines() if goal["id"] in ln]
+    assert "failed: “supplier P” (no reply" in line and "“supplier Q”" in line, line
+    assert "supplier S" not in line  # counted, not named
 
 
 def test_a_local_only_goals_items_stay_out_of_a_chat_that_is_not_local_only(desk):
@@ -213,6 +259,6 @@ def test_a_local_only_goals_items_stay_out_of_a_chat_that_is_not_local_only(desk
         db.commit()
     _seed(p, goal["id"])
     (line,) = [ln for ln in _goal_list(p).splitlines() if goal["id"] in ln]
-    # The counts say how far it is; the items' names stay home.
+    # The counts say how far it is; the items' names (and notes) stay home.
     assert "its list: 1 done, 1 doing, 1 still to do, 1 failed" in line, line
-    assert "supplier" not in line
+    assert "supplier" not in line and "no reply" not in line

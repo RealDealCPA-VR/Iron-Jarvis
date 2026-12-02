@@ -14,6 +14,9 @@
  *    "and N more" from the counts, and reads again only when the goal's
  *    counts change (a goal.* event) while it is open: no timer (G7);
  *  - the Overview strip's pill names the list in its title;
+ *  - a try's run page names the goal's list in the goal's words, never
+ *    "worklist" (the panel shows the board GET /worklist resolves, which for
+ *    a goal's try is the goal's own list);
  *  - an item's words are shown as plain text.
  */
 
@@ -32,6 +35,7 @@ const api = vi.hoisted(() => {
   return {
     calls: [] as string[],
     responses: {} as Record<string, unknown>,
+    sends: {} as Record<string, unknown>,
     FakeApiError,
   };
 });
@@ -41,9 +45,10 @@ vi.mock("@/lib/api", () => ({
   API_BASE: "http://api.test",
   ijToken: () => "tok",
   wsUrl: (p: string) => `ws://api.test${p}`,
-  api: (path: string) => {
+  api: (path: string, init?: { method?: string }) => {
     api.calls.push(path);
-    return Promise.resolve({});
+    const key = `${init?.method ?? "GET"} ${path}`;
+    return Promise.resolve(key in api.sends ? api.sends[key] : {});
   },
   get: (path: string) => {
     api.calls.push(path);
@@ -72,12 +77,14 @@ vi.mock("next/link", async () => {
 import AutonomyPage from "@/app/autonomy/page";
 import { GoalListLine, GOAL_LIST_SHOWN } from "@/components/GoalListLine";
 import { GoalsStrip, goalListWords, type GoalRecord, type GoalState } from "@/components/GoalsStrip";
+import { WorklistPanel, isGoalList } from "@/components/sessions/WorklistPanel";
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   api.calls.length = 0;
   for (const k of Object.keys(api.responses)) delete api.responses[k];
+  for (const k of Object.keys(api.sends)) delete api.sends[k];
 });
 
 const SUMMARY = { total: 4, done: 1, doing: 1, pending: 1, failed: 1 };
@@ -197,7 +204,7 @@ describe("the goal card's list", () => {
     expect(group.querySelector("img")).toBeNull();
   });
 
-  it("sits on the goal's Autonomy card", async () => {
+  function primeAutonomy() {
     api.responses["/goals/digest?hours=24"] = { digest: { goals: [], since: "2026-12-01T09:00:00Z" } };
     api.responses["/autonomy"] = {
       enabled: true, level: "suggest", dry_run: false, kill_switch: false, tick_seconds: 900,
@@ -215,6 +222,25 @@ describe("the goal card's list", () => {
         goal({ id: "g_n", name: "new", state: "active", worklist: { summary: { total: 0 } } }),
       ],
     };
+  }
+
+  it("the delete door says the list goes with the goal, before and after the press", async () => {
+    primeAutonomy();
+    api.sends["DELETE /goals/g_l"] = { deleted: "g_l", list_items: 4 };
+    render(<AutonomyPage />);
+    const slot = await screen.findByTestId("goal-delete-g_l");
+    const press = within(slot).getByRole("button", { name: "Delete" });
+    expect(press.getAttribute("title")).toContain("its schedule, its list and the actions");
+    // A goal with nothing on its list says nothing of one.
+    const bare = within(screen.getByTestId("goal-delete-g_n")).getByRole("button", { name: "Delete" });
+    expect(bare.getAttribute("title")).toContain("its schedule and the actions");
+    fireEvent.click(press);
+    fireEvent.click(within(slot).getByRole("button", { name: "Delete it?" }));
+    expect(await screen.findByText('"quotes" deleted with its list (4 items).')).toBeInTheDocument();
+  });
+
+  it("sits on the goal's Autonomy card", async () => {
+    primeAutonomy();
     render(<AutonomyPage />);
     const lines = await screen.findByTestId("goal-lines-g_l");
     expect(within(lines).getByTestId("goal-list-g_l").textContent).toContain(
@@ -223,6 +249,52 @@ describe("the goal card's list", () => {
     expect(within(screen.getByTestId("goal-lines-g_n")).queryByTestId("goal-list-g_n")).toBeNull();
     // Nothing read for the list until it is opened.
     expect(api.calls.filter((c) => c === "/goals/g_l")).toEqual([]);
+  });
+});
+
+describe("a try's run page", () => {
+  // Each try (and every helper under it) works the goal's own list, so the
+  // run page's panel shows that list: it says it in the goal's words, the
+  // same name the goal's card uses, never "worklist" (G8, one word per thing).
+  const goalBoard = (boardId: string) => ({
+    board_id: boardId,
+    summary: { board_id: boardId, total: 4, done: 1, failed: 1, pending: 1, doing: 1, remaining: 2, complete: false },
+    items: [
+      { ...item("supplier B", "doing"), claimed_by: "run_1", result_key: "", updated_at: "2026-12-01T10:00:00Z" },
+      { ...item("supplier C", "pending"), claimed_by: "", result_key: "", updated_at: "2026-12-01T10:00:00Z" },
+      { ...item("supplier D", "failed", { note: "no reply" }), claimed_by: "", result_key: "", updated_at: "2026-12-01T10:00:00Z" },
+    ],
+    clipped: false,
+  });
+
+  it("names a goal's list in the goal's words, never 'worklist'", async () => {
+    api.responses["/worklist/s-goal"] = goalBoard("goal:g1");
+    const { container } = render(<WorklistPanel sessionId="s-goal" active={false} />);
+    await screen.findByText(/The goal's list · 1 of 4 done/);
+    const badges = screen.getByTestId("worklist-badges").textContent ?? "";
+    expect(badges).toContain("1 doing");
+    expect(badges).toContain("1 still to do");
+    expect(badges).toContain("1 failed");
+    expect(badges).not.toContain("pending");
+    expect(badges).not.toContain("in progress");
+    expect(screen.getByTestId("worklist-pending").textContent).toContain("doing");
+    expect(screen.getByTestId("worklist-pending").textContent).not.toContain("in progress");
+    expect(screen.getByRole("progressbar").getAttribute("aria-label")).toBe("How far the goal's list is");
+    expect(container.textContent ?? "").not.toMatch(/worklist/i);
+  });
+
+  it("keeps the goal's words for a deleted goal's set-aside list", async () => {
+    api.responses["/worklist/s-gone"] = goalBoard("goal:g1:removed");
+    render(<WorklistPanel sessionId="s-gone" active={false} />);
+    await screen.findByText(/The goal's list · 1 of 4 done/);
+  });
+
+  it("a job that is not a goal's keeps its own words", async () => {
+    api.responses["/worklist/s-job"] = goalBoard("s-job");
+    render(<WorklistPanel sessionId="s-job" active={false} />);
+    await screen.findByText(/Worklist · 1 of 4 done/);
+    expect(isGoalList("s-job")).toBe(false);
+    expect(isGoalList("goal:g1")).toBe(true);
   });
 });
 

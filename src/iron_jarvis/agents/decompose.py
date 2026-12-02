@@ -373,7 +373,7 @@ def mini_loop_budget(config, session) -> int:
         # which is the lever that belongs to the user's number. Unsized, there
         # is no aggregate ceiling at all, so the per-step figure is the only
         # thing standing between a chunk step and finishing its chunk.
-        if is_bulk_task(getattr(session, "task", "") or ""):
+        if is_bulk_task(task_words(session)):
             base = BULK_MINI_LOOP_STEPS
     else:
         base = min(
@@ -413,6 +413,24 @@ def resolved_tool_mode(platform, provider: str | None, model: str | None) -> str
         return None
 
 
+def task_words(session) -> str:
+    """The words the plan-in-steps checks read for ``session``: its task,
+    except that a goal's try (origin ``goal:<id>``) is read WITHOUT its
+    list block and standing instruction (leap 08-b,
+    ``goals/goal_list.own_words``): those words are built by code and hold
+    verbs ``is_bulk_task`` counts, so they alone never switch a try to the
+    planned lane. Pure; never raises."""
+    task = str(getattr(session, "task", "") or "")
+    if str(getattr(session, "origin", "") or "").startswith("goal:"):
+        try:
+            from ..goals.goal_list import own_words
+
+            return own_words(task)
+        except Exception:  # noqa: BLE001 — unsure: the task as it is
+            return task
+    return task
+
+
 def should_decompose(platform, session) -> bool:
     """Engage when (a) ``config.decompose_local_tasks`` is on AND (b) the
     resolved adapter serves tools via the prompted scaffold (a short-horizon
@@ -429,9 +447,8 @@ def should_decompose(platform, session) -> bool:
     decomposition for a BULK job on every provider" — not something a signal
     change is allowed to do on its own, so it is a coordinator question, not a
     silent extra branch."""
-    if getattr(platform.config, "decompose_all_tasks", False) and is_plausibly_multi_step(
-        session.task
-    ):
+    words = task_words(session)  # leap 08-b: a goal's try by its own words
+    if getattr(platform.config, "decompose_all_tasks", False) and is_plausibly_multi_step(words):
         return True
     if not getattr(platform.config, "decompose_local_tasks", True):
         return False
@@ -443,11 +460,11 @@ def should_decompose(platform, session) -> bool:
     # the measured failure this wave was built from (12 steps, 0 renames). A
     # bulk job is precisely the shape decomposition was written for: one plan,
     # a fresh mini-budget per step, verification between them.
-    if is_bulk_task(session.task):
+    if is_bulk_task(words):
         return True
     if resolved_tool_mode(platform, session.provider, session.model) != "prompted":
         return False
-    return is_plausibly_multi_step(session.task)
+    return is_plausibly_multi_step(words)
 
 
 # ------------------------------------------------------------------ plan model
@@ -748,7 +765,7 @@ async def plan_task(
     # definition, or a platform built without the worklist, would otherwise get
     # a plan whose every step names tools that do not exist. When they are
     # absent we fall through and ask the model, exactly as before.
-    if is_bulk_task(getattr(session, "task", "") or "") and all(
+    if is_bulk_task(task_words(session)) and all(
         name in agent_def.tools
         for name in ("worklist_add", "worklist_next", "worklist_done", "worklist_status")
     ):

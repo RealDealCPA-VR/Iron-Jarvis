@@ -1584,7 +1584,7 @@ def should_decompose_enveloped(platform, session, profile) -> tuple[bool, bool]:
             not profile.is_trusted()
             and profile.is_measured()
             and profile.needs_decomposition()
-            and _decompose.is_plausibly_multi_step(getattr(session, "task", "") or "")
+            and _decompose.is_plausibly_multi_step(_decompose.task_words(session))
         ):
             return True, True
     except Exception:  # noqa: BLE001 — the envelope must never break the gate

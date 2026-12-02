@@ -254,6 +254,46 @@ async def test_items_held_by_a_run_still_working_are_kept_at_the_next_try(
     assert "- supplier B" in block and "- supplier A" not in block
 
 
+def test_a_claim_taken_while_the_next_try_releases_is_never_undone(platform, monkeypatch):
+    """The release at the start of a try is a compare-and-swap on the claim
+    the scan saw. A Continue of a goal's try can take back an item from the
+    dead run in the moment between the scan and the release: that new claim
+    stays, or the next try could take the same item and do it twice."""
+    from iron_jarvis.worklist.store import WorklistStore
+
+    store = platform.worklist
+    board = store.board_for_goal("g_race")
+    store.add(board, [("supplier A", "")])
+    with session_scope(platform.engine) as db:
+        dead = AgentRun(session_id="s_dead", state=AgentState.COMPLETED)
+        alive = AgentRun(session_id="s_alive", state=AgentState.RUNNING)
+        db.add(dead)
+        db.add(alive)
+        db.commit()
+        dead_run, live_run = dead.id, alive.id
+    (held,), _ = store.claim(board, dead_run, 1)
+    assert held.claimed_by == dead_run
+
+    real = WorklistStore._still_working
+    raced: list[str] = []
+
+    def scan_then_race(db, run_id):
+        if run_id == dead_run and not raced:
+            # Between the scan and the release, the Continue's worklist_next
+            # takes the item back from the ended run (its own claim token).
+            taken, _ = store.claim(board, live_run, 1)
+            raced.extend(r.key for r in taken)
+        return real(db, run_id)
+
+    monkeypatch.setattr(store, "_still_working", scan_then_race)
+    released = store.release_stopped(board)
+
+    assert raced == ["supplier A"]
+    assert released == 0
+    row = store.get(board, "supplier A")
+    assert (row.status, row.claimed_by) == (DOING, live_run)
+
+
 # --------------------------------------------------------------------------- #
 # The block is bounded, and the list's words are data.
 # --------------------------------------------------------------------------- #
@@ -322,6 +362,40 @@ def test_the_block_names_at_most_twenty_items_however_many_it_is_given():
     # An empty list says so, and still asks the try to add what it finds.
     empty = goal_list.list_block({"total": 0}, [])
     assert "empty" in empty and "worklist_add" in empty
+
+
+async def test_the_lists_own_words_never_switch_a_try_to_the_planned_lane(
+    engine, platform, orchestrator, monkeypatch
+):
+    """The list block and the standing instruction are built by code and hold
+    verbs the plan-in-steps check counts ("Add what you find", an item named
+    "check all invoices"). A goal's try is judged by the goal's OWN words, as
+    before the list, so they alone never plan a try in steps."""
+    from iron_jarvis.agents import decompose
+
+    goal = await engine.create_goal(
+        name="invoices", contract_text="Every invoice in the folder needs a summary.", budget=BUDGET
+    )
+    platform.worklist.add(platform.worklist.board_for_goal(goal.id), [("check all invoices for March", "")])
+    tries = _Tries(platform, [lambda ctx: asyncio.sleep(0)])
+    orchestrator.runtime.run = tries.run
+    await engine.run_iteration(goal.id)
+    task = tries.tasks[0]
+    assert TITLE in task and decompose.is_bulk_task(task)  # read whole, it would trip
+
+    def session(origin: str) -> SimpleNamespace:
+        return SimpleNamespace(task=task, origin=origin, provider="mock", model="mock-1", max_steps=None)
+
+    try_ = session(f"goal:{goal.id}")
+    words = decompose.task_words(try_)
+    assert words.startswith("Every invoice in the folder needs a summary.") and TITLE not in words
+    assert INSTRUCTION not in words and "check all invoices" not in words
+    assert decompose.should_decompose(platform, try_) is False
+    # A local model (prompted tools) judges the goal's own words too.
+    monkeypatch.setattr(decompose, "resolved_tool_mode", lambda *a, **k: "prompted")
+    assert decompose.should_decompose(platform, try_) is False
+    # The same words in a task that is not a goal's try are read whole.
+    assert decompose.should_decompose(platform, session("")) is True
 
 
 # --------------------------------------------------------------------------- #
