@@ -304,6 +304,12 @@ async def test_a_local_only_goal_reports_no_words_or_name_into_a_chat_that_is_no
     monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p, "Found PROBE-WORDS in the ledger."))
     p.goal_engine.store.add_spend(goal.id, dollars=0.5, iterations=0)
     await p.goal_engine.run_iteration(goal.id)
+    # Review: the TRY's own report, read before the budget pause below folds
+    # it away (a goal's reports fold to one line a day).
+    (tried,) = _reports(p, chat)
+    assert tried["reportFrom"]["name"] == "", tried["reportFrom"]
+    assert tried["reportFrom"]["outcome"] != "Needs you", tried["reportFrom"]  # the try's, not the pause's
+    assert "PROBE-WORDS" not in tried["content"] and "PROBE-NAME" not in tried["content"], tried["content"]
     p.goal_engine.store.add_spend(goal.id, dollars=0.5, iterations=0)
     await p.goal_engine.run_iteration(goal.id)  # at its budget: pauses, one notice
     reports = _reports(p, chat)

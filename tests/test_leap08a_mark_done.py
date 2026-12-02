@@ -175,3 +175,31 @@ def test_goal_list_keeps_a_local_only_goals_words_home(desk):
     with egress.local_only_scope(True):
         inside = _goal_list(p)
     assert "PROBE-NAME" in inside and "PROBE-DONE" in inside
+
+
+def test_goal_list_keeps_a_local_only_goals_checks_home(desk):
+    """Review: a goal Jarvis checks carries checks derived from its "Done
+    when" (a client's file name, a quoted phrase) in its checker sentence;
+    listed in a turn that is not Local only, it says only THAT Jarvis checks
+    it, never what."""
+    app, p = desk
+    import asyncio
+
+    from iron_jarvis.goals import checker as C
+    from iron_jarvis.providers import egress
+
+    done_when = 'HARTLEY-FILE.xlsx is made and it says "PROBE-SECRET-PHRASE"'
+    goal = asyncio.run(p.goal_engine.create_goal(
+        name="Hartley PROBE-NAME", contract_text="Chase the PROBE-WORDS invoice.", budget={"max_dollars": 5},
+        done_when=done_when, local_only=True,
+        verifier={"kind": "adversarial", "checks": C.derive_checks(done_when)},
+    ))
+    out = _goal_list(p)
+    (line,) = [ln for ln in out.splitlines() if goal.id in ln]
+    for probe in ("PROBE-NAME", "PROBE-WORDS", "PROBE-SECRET-PHRASE", "HARTLEY-FILE"):
+        assert probe not in out, out
+    # It still says who decides it is done, without the checks.
+    assert "Jarvis checks it after each try, then a second model tries to prove it is not done" in line, line
+    with egress.local_only_scope(True):
+        inside = _goal_list(p)
+    assert "HARTLEY-FILE.xlsx" in inside and "PROBE-SECRET-PHRASE" in inside, inside

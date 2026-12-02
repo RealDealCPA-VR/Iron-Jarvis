@@ -287,10 +287,19 @@ describe("the Autonomy page's goal card", () => {
         state: "active",
         agent_name: "remy",
         done_when: 'it says "all quotes in"',
+        verifier: { kind: "adversarial", checks: [{ summary_contains: ["all quotes in"] }] },
         checker_words: "Jarvis checks it after each try: its report says “all quotes in”, then a second model tries to prove it is not done (one small model call per try, counted in the budget).",
         spent: { dollars: 0.41, checker_dollars: 0.03, checker_calls: 4 },
       }),
       goal({ id: "g_p", name: "inbox", state: "paused", paused_reason: PAUSED_WORDS, spent: { dollars: 5 } }),
+      // The loud judge-only label (G2) stays beside the sentence.
+      goal({
+        id: "g_j",
+        name: "judged",
+        state: "satisfied",
+        verifier: { kind: "adversarial", checks: [], judged_note: "satisfied by model judgment — no deterministic checks" },
+        checker_words: "After each try, a second model tries to prove it is not done (one small model call per try, counted in the budget).",
+      }),
     ]);
     render(<AutonomyPage />);
     const lines = await screen.findByTestId("goal-lines-g_a");
@@ -298,6 +307,11 @@ describe("the Autonomy page's goal card", () => {
     expect(lines.textContent).toContain('Done when: it says "all quotes in"');
     expect(screen.getByTestId("goal-checker-g_a").textContent).toContain("counted in the budget");
     expect(screen.getByTestId("goal-checker-cost-g_a").textContent).toBe("Checker: $0.03 of the $0.41 used, 4 checks");
+    // Review (G8): one phrasing of who decides: the sentence, not the old chip beside it.
+    expect(screen.queryByTestId("verifier-g_a")).toBeNull();
+    expect(screen.getByTestId("verifier-g_j").textContent).toBe(
+      "adversarially verified — judge-only (no deterministic checks)",
+    );
     expect(screen.getByTestId("goal-lines-g_p").textContent).toContain("Who works on it: Iron Jarvis");
     const pausedBox = screen.getByTestId("goal-budget-paused-g_p");
     expect(pausedBox.textContent).toContain(PAUSED_WORDS);

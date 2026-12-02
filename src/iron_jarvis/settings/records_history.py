@@ -311,6 +311,19 @@ def contract_rows(platform: Any, status: Any = None) -> list[dict[str, Any]]:
         # words home: in a chat that is not Local only it is listed by its id
         # and state only, never its name, contract or "Done when".
         home = bool(getattr(rec, "local_only", False)) and not here_local
+        checker = str(view.get("checker_words") or "")
+        if home and checker:
+            # Review: the checker's sentence names the checks derived from
+            # "Done when" (a client's file name, a quoted phrase); a Local
+            # only goal says only THAT Jarvis checks it, never what.
+            try:
+                from ..goals.checker import verifier_words
+
+                v = rec.decoded_verifier()
+                if str(v.get("kind") or "manual") != "manual":
+                    checker = verifier_words(v, name_checks=False)
+            except Exception:  # noqa: BLE001 — unsure: say nothing of it
+                checker = ""
         out.append(
             {
                 "id": rec.id,
@@ -327,7 +340,7 @@ def contract_rows(platform: Any, status: Any = None) -> list[dict[str, Any]]:
                 "done_when": "" if home else str(view.get("done_when") or ""),
                 "used": str(view.get("used_words") or ""),
                 "paused_reason": str(view.get("paused_reason") or ""),
-                "checker": str(view.get("checker_words") or ""),
+                "checker": checker,
                 "checker_cost": _checker_cost_words(rec.decoded_spent()),
                 "can_mark_done": bool(view.get("can_mark_done")),
             }

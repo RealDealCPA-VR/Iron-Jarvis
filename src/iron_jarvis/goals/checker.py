@@ -163,14 +163,25 @@ def default_verifier(platform: Any, done_when: str, *, agent_name: str = "") -> 
     )
 
 
-def verifier_words(verifier: Any) -> str:
+def verifier_words(verifier: Any, *, name_checks: bool = True) -> str:
     """The goal's checker in the words :func:`default_verifier` uses, for a
-    goal already made. Pure."""
+    goal already made. Pure.
+
+    ``name_checks=False`` (leap 08-a review, H-1): the same sentence without
+    WHAT the checks are. They are derived from the goal's "Done when" words
+    (a file name, a phrase in quotes), so a Local only goal listed in a turn
+    that is not Local only says only that Jarvis checks it."""
     v = verifier if isinstance(verifier, dict) else {}
     kind = str(v.get("kind") or "manual")
     if kind == "manual":
         return f"{ONLY_YOU}. {ONLY_YOU_HOW}."
     said = checks_words(v.get("checks") or [])
+    if said and not name_checks:
+        if kind == "checks":
+            return "Jarvis checks it after each try."
+        if kind == "adversarial":
+            return f"Jarvis checks it after each try, then a second model tries to prove it is not done ({CHECKER_COST})."
+        said = ""
     if kind == "checks":
         return f"Jarvis checks it after each try: {said}." if said else "Jarvis checks it after each try."
     lead = f"Jarvis checks it after each try: {said}, then" if said and kind == "adversarial" else "After each try,"

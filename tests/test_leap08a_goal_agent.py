@@ -182,7 +182,11 @@ async def test_fires_while_its_agent_rests_say_it_once_and_never_name_a_local_on
         name = f"goal:{goal.id}"
         await asyncio.to_thread(p.scheduler._fire, name)
         said_first = len(sent)
-        assert said_first >= 1, "the first refusal is said"
+        # The first refusal is said: at most the goal's own alert
+        # (goal.iteration_refused, a default alert since v1.208.0) and the
+        # schedule's "did not run this time" line, which every goal refused by
+        # its schedule has sent since before 08-a; never more.
+        assert 1 <= said_first <= 2, sent
         for _ in range(3):
             await asyncio.to_thread(p.scheduler._fire, name)
         refusals = _events(p, GOAL_ITERATION_REFUSED, goal.id)
@@ -210,7 +214,14 @@ async def test_a_supervisor_based_or_deleted_agent_is_refused_at_the_try(engine,
     )
     _agent(platform, base_type="supervisor")  # edited to a supervisor base since
     result = await engine.run_iteration(goal.id)
-    assert result["refused"] is True and "supervisor" in result["reason"] and "goal" in result["reason"]
+    assert result["refused"] is True
+    # Review: in the Agents page's own words, never the engine's.
+    assert result["reason"].startswith(
+        "remy has the Supervisor base type, so it hands work to other agents and cannot work on a goal itself"
+    ), result["reason"]
+    assert "dynamic agent" not in result["reason"]
+    with pytest.raises(ValueError, match="That agent cannot work on a goal now: remy has the Supervisor base type"):
+        await engine.create_goal(name="g", contract_text="Do it.", budget=BUDGET, agent_name="remy")
 
     platform.agents_registry.remove("remy")
     result = await engine.run_iteration(goal.id)

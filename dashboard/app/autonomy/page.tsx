@@ -1357,7 +1357,11 @@ function GoalsSection() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-zinc-100">{g.name}</span>
                       <GoalStateChip state={g.state} />
-                      {verifierWords(g.verifier) && (
+                      {/* Leap 08-a (review, G8): the checker sentence below says
+                          who decides it is done; the old chip stays only where
+                          it is the one saying it (an older daemon with no
+                          sentence) or the loud judge-only label (G2). */}
+                      {verifierWords(g.verifier) && (!g.checker_words || !!g.verifier?.judged_note) && (
                         <span
                           data-testid={`verifier-${g.id}`}
                           className="text-[11px] text-zinc-600"

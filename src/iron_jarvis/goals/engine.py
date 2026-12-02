@@ -67,6 +67,7 @@ session_id-tagged where a session exists): ``goal.created`` /
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from typing import Any
 
@@ -1536,8 +1537,19 @@ class GoalEngine:
             from ..providers.adapters.base import LLMMessage
             from ..providers.egress import local_only_now, local_only_scope
 
+            # Review: a try worked by a model team member (its model held, its
+            # account pinned) or by an agent with an account of its own is
+            # checked in that same scope, so the call billed to the goal never
+            # fails over to another provider or runs on an account the user
+            # did not give that agent. Built off the loop (an account read).
+            member = getattr(self._who.get(goal.id), "member", None)
+            agent_scope: Any = contextlib.nullcontext()
+            if member is not None:
+                from ..agents import model_team as _mt
+
+                agent_scope = await asyncio.to_thread(_mt.member_scope, self.p, member)
             # Only ever narrows: an outer Local only scope stays on.
-            with local_only_scope(home or local_only_now()):
+            with local_only_scope(home or local_only_now()), agent_scope:
                 route = await asyncio.wait_for(
                     self.p.router.complete(
                         provider=session.provider or None,

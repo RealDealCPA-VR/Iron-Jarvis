@@ -61,6 +61,14 @@ def _completing_run(orchestrator, summary: str, tokens=(2000, 300)):
     return run_session
 
 
+def _agent_scope_now() -> dict:
+    """The model hold and account pin of the call being made now."""
+    from iron_jarvis.iron_proxy.pin import current
+    from iron_jarvis.providers.hold import PROVIDER_HOLD
+
+    return {"hold": PROVIDER_HOLD.get(), "pin": current()}
+
+
 def _judge(platform, monkeypatch, verdict: str, *, usage=(1000, 100), seen=None):
     """Answer ONLY the checker's call (its exact brief); every other call
     (a real demo-model run's own) goes through to the real router."""
@@ -72,7 +80,7 @@ def _judge(platform, monkeypatch, verdict: str, *, usage=(1000, 100), seen=None)
         if seen is not None:
             from iron_jarvis.providers.egress import local_only_now
 
-            seen.append({"kw": kw, "local_only": local_only_now()})
+            seen.append({"kw": kw, "local_only": local_only_now(), **_agent_scope_now()})
         return SimpleNamespace(
             response=SimpleNamespace(
                 text=f"VERDICT: {verdict} — read the record",
@@ -230,6 +238,65 @@ async def test_a_local_only_goal_is_judged_local_only(engine, platform, orchestr
     from iron_jarvis.scheduling.knobs import session_options
 
     assert session_options(row).get("local_only") is True  # every try runs Local only
+
+
+def _scoped_completing_run(orchestrator, summary: str, tried: list):
+    """A completing try that records the hold and pin it ran under."""
+    run = _completing_run(orchestrator, summary)
+
+    async def run_session(session_id, **kw):
+        tried.append(_agent_scope_now())
+        return await run(session_id, **kw)
+
+    return run_session
+
+
+async def test_a_team_members_goal_is_checked_on_its_own_held_model(engine, platform, orchestrator, monkeypatch):
+    """Review: the try of a goal a model team member works on runs with the
+    member's model HELD (no fallback, no failover); the checker's one call,
+    billed to the goal, runs under that same hold, never outside it."""
+    platform.agents_registry.register(
+        "remy", "You chase supplier quotes.", ["read_file"], provider="anthropic", model=MODEL, roles=["read"],
+    )
+    goal = await _chat_goal(engine, platform, agent_name="remy")
+    tried: list = []
+    monkeypatch.setattr(orchestrator, "run_session", _scoped_completing_run(orchestrator, "Done: all quotes in.", tried))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert result["satisfied"] is True, result
+    assert tried and tried[0]["hold"] is not None, tried  # the try is held
+    assert seen, "the checker ran"
+    hold = seen[0]["hold"]
+    assert hold is not None, "the checker's call ran outside the member's hold"
+    assert (hold.provider, hold.model, hold.who) == ("anthropic", MODEL, "member:remy")
+    assert hold == tried[0]["hold"] and seen[0]["pin"] == tried[0]["pin"]
+    # Outside the try, nothing is left held.
+    assert _agent_scope_now() == {"hold": None, "pin": None}
+
+
+async def test_an_agent_with_its_own_account_is_checked_on_that_account(engine, platform, orchestrator, monkeypatch):
+    """Review (v1.424.0 D6): a custom agent that names an account of its own
+    runs its try on THAT account; the checker's call runs on it too, never on
+    Iron-Proxy's first free account."""
+    platform.agents_registry.register(
+        "scout", "You chase supplier quotes.", ["read_file"], provider="claude-cli", model="", account="c-spare",
+    )
+    goal = await _chat_goal(engine, platform, agent_name="scout")
+    assert goal.decoded_verifier()["kind"] == "adversarial"
+    tried: list = []
+    monkeypatch.setattr(orchestrator, "run_session", _scoped_completing_run(orchestrator, "Done: all quotes in.", tried))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert result["satisfied"] is True, result
+    assert tried and tried[0]["pin"] is not None and tried[0]["pin"].profile_id == "c-spare", tried
+    assert seen and seen[0]["pin"] is not None, "the checker's call ran on no account of the agent's"
+    assert seen[0]["pin"].profile_id == "c-spare"
 
 
 async def test_a_file_an_earlier_try_made_still_counts(engine, platform, orchestrator, monkeypatch):

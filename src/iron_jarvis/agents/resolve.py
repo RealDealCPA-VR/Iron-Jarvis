@@ -53,6 +53,15 @@ class UnattendedAgent:
 
 
 def _supervisor_words(name: str, who: str) -> str:
+    if who == "goal":
+        # Leap 08-a (review): a goal's refusal reaches chat and the goal card,
+        # so it says it in the Agents page's own words (its "Base type"
+        # field), never the engine's "dynamic agent".
+        return (
+            f"{name} has the Supervisor base type, so it hands work to other "
+            "agents and cannot work on a goal itself; give it another base "
+            "type on the Agents page, or pick another agent"
+        )
     return (
         f"dynamic agent '{name}' is based on "
         f"'supervisor' and cannot take a {who} — "
