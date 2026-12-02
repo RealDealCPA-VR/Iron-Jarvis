@@ -32,6 +32,9 @@ const api = vi.hoisted(() => {
     startResult: null as Record<string, unknown> | null,
     startError: null as Error | null,
     where: { state: "waiting" } as Record<string, unknown>,
+    whereError: null as Error | null,
+    reloadResult: {} as Record<string, unknown>,
+    afterReload: null as Record<string, unknown>[] | null,
     sources: [] as Record<string, unknown>[],
     preview: { servers: [], unrecognised: false } as Record<string, unknown>,
     apply: { added: [], skipped: [] } as Record<string, unknown>,
@@ -52,11 +55,19 @@ vi.mock("@/lib/api", () => ({
     if (path === "/mcp/catalog") return { catalog: [] };
     if (path === "/tools/custom") return { tools: [] };
     if (path === "/mcp/import/sources") return { sources: api.sources };
-    if (path.endsWith("/sign-in")) return api.where;
+    if (path.endsWith("/sign-in")) {
+      if (api.whereError) throw api.whereError;
+      return api.where;
+    }
     return {};
   },
   post: async (path: string, body?: unknown) => {
     api.posts.push({ path, body });
+    if (path.endsWith("/reload")) {
+      // The daemon's Retry: what the row reads afterwards is its own.
+      if (api.afterReload) api.servers = api.afterReload;
+      return api.reloadResult;
+    }
     if (path === "/mcp/import/preview") return api.preview;
     if (path === "/mcp/import/apply") return api.apply;
     if (path === "/mcp/servers") return { ...api.addResult, name: (body as { name: string }).name };
@@ -111,6 +122,9 @@ beforeEach(() => {
   api.startResult = { name: "notion", state: "waiting", address: ADDRESS, company: "Notion" };
   api.startError = null;
   api.where = { state: "waiting", company: "Notion" };
+  api.whereError = null;
+  api.reloadResult = {};
+  api.afterReload = null;
   api.sources = [];
   api.preview = { servers: [], unrecognised: false };
   api.apply = { added: [], skipped: [] };
@@ -219,6 +233,30 @@ describe("Paste its address, sign in, done", () => {
     const failed = await within(door).findByTestId("sign-in-failed-notion");
     expect(failed.textContent).toContain("You did not allow it on Notion's page");
     expect((within(door).getByTestId("sign-in-notion") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("stops waiting by itself after the wait limit when the daemon never answers, and offers the press again", async () => {
+    const { door, press } = await addByAddress();
+    fireEvent.click(press);
+    await within(door).findByTestId("sign-in-waiting-notion");
+    api.whereError = new api.FakeApiError("the daemon did not answer", 0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(words.SIGN_IN_WAIT_LIMIT_MS - words.SIGN_IN_POLL_MS);
+    });
+    // Still waiting just short of the limit: a missed read is asked again.
+    expect(within(door).getByTestId("sign-in-waiting-notion")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(words.SIGN_IN_POLL_MS * 2);
+    });
+    const failed = await within(door).findByTestId("sign-in-failed-notion");
+    expect(failed.textContent).toBe(words.notFinishedWords("Notion"));
+    expect((within(door).getByTestId("sign-in-notion") as HTMLButtonElement).disabled).toBe(false);
+    // ...and it has stopped asking.
+    const asked = signInGets().length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(words.SIGN_IN_POLL_MS * 5);
+    });
+    expect(signInGets().length).toBe(asked);
   });
 
   it("a press the daemon refuses says its words (an extension with no browser sign-in)", async () => {
@@ -370,6 +408,78 @@ describe("its row in Tools when the sign-in runs out", () => {
     expect(screen.queryByTestId("mcp-no-tools-notion")).toBeNull();
     expect(screen.queryByTestId("mcp-retry-notion")).toBeNull();
     expect(screen.queryByTestId("mcp-last-error-notion")).toBeNull();
+  });
+
+  it("a Retry of an extension that answered 401 and turns out to sign in shows the press, not the failure", async () => {
+    // Saved before the sign-in was found (an add whose check failed for a
+    // passing reason, a row saved by an older version): today's refusal.
+    api.servers = [
+      {
+        name: "notion",
+        command: "",
+        transport: "http",
+        url: "https://mcp.notion.com/mcp",
+        tools_loaded: 0,
+        tool_names: [],
+        state: "failed",
+        last_error: "SignInNeeded: extension 'notion' answered HTTP 401 Unauthorized: it wants a sign-in or a key",
+        reason: "the extension refused our credentials",
+        fix: "Change its key or token, then press Retry.",
+        enabled: true,
+      },
+    ];
+    // The daemon's Retry asks it whether it signs in through the browser; it
+    // does, so the row now names its sign-in.
+    api.reloadResult = {
+      ok: false,
+      tools_loaded: 0,
+      last_error: "PackLoadFailed: extension 'notion' needs you to sign in",
+    };
+    api.afterReload = [
+      {
+        ...api.servers[0],
+        last_error: "PackLoadFailed: extension 'notion' needs you to sign in",
+        reason: "it needs you to sign in with Notion",
+        fix: "Press Sign in with Notion on its row; Notion's own page opens in your browser.",
+        auth: { company: "Notion", value_set: false },
+        sign_in: { company: "Notion", signed_in: false, needed: true },
+      },
+    ];
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByTestId("mcp-retry-notion"));
+    const line = await screen.findByTestId("mcp-sign-in-notion");
+    expect(within(line).getByTestId("sign-in-notion").textContent).toContain("Sign in with Notion");
+    expect(api.posts.map((p) => p.path)).toContain("/mcp/servers/notion/reload");
+    await waitFor(() => expect(screen.queryByTestId("mcp-retry-notion")).toBeNull());
+    // The Retry's own failure is not repeated under the line that says it.
+    expect(screen.queryByTestId("mcp-test-fail-notion")).toBeNull();
+    expect(screen.queryByTestId("mcp-last-error-notion")).toBeNull();
+  });
+
+  it("switching on an extension that signs in says to press Sign in, never retry", async () => {
+    const { switchedNote } = await import("@/lib/extensionWords");
+    const note = switchedNote("notion", true, {
+      enabled: true,
+      reloaded: false,
+      tools_loaded: 0,
+      note: "switched on — it needs you to sign in with Notion: press Sign in with Notion",
+      sign_in: { company: "Notion", needed: true },
+    });
+    expect(note).toEqual({
+      text: '"notion" is on. It signs in on Notion\'s own page: press Sign in with Notion on its row.',
+      warn: false,
+    });
+    // Any other extension that did not start reads as before.
+    expect(
+      switchedNote("other", true, {
+        reloaded: false,
+        tools_loaded: 0,
+        note: "switched on, but it did not start: the extension refused our credentials; see its row for the fix",
+      }),
+    ).toEqual({
+      text: '"other" is on, but it didn\'t start: the extension refused our credentials. Open its row to retry.',
+      warn: true,
+    });
   });
 
   it("a row that signs in and is signed in reads as any other", async () => {

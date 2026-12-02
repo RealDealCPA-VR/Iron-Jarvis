@@ -69,6 +69,9 @@ export interface SwitchAnswer {
   reloaded?: boolean | null;
   tools_loaded?: number | null;
   note?: string | null;
+  /** Next leaps 45-a: the row's block for an extension that signs in
+   *  through the browser (lib/signInWords). */
+  sign_in?: { company?: string | null; needed?: boolean | null } | null;
 }
 
 /** The note after a switch press: off = paused, nothing lost; on = how many
@@ -85,6 +88,15 @@ export function switchedNote(name: string, on: boolean, res: SwitchAnswer | null
     };
   }
   const n = typeof res?.tools_loaded === "number" ? res.tools_loaded : 0;
+  if (res?.sign_in?.needed === true && n === 0) {
+    // Next leaps 45-a: it signs in through the browser and needs the user:
+    // no failure, and never "retry" (a Retry cannot sign in).
+    const who = res.sign_in.company || "the extension";
+    return {
+      text: `"${name}" is on. It signs in on ${who}'s own page: press Sign in with ${who} on its row.`,
+      warn: false,
+    };
+  }
   if (res?.reloaded === false || n === 0) {
     const note = typeof res?.note === "string" ? res.note.trim() : "";
     const reason = note

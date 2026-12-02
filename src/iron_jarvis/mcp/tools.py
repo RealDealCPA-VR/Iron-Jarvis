@@ -1824,7 +1824,14 @@ def switch_off_pack(registry: Any, name: str) -> int:
 NO_TOOLS_ADVERTISED = "connected but the server advertised no tools"
 
 
-def reload_pack(platform: Any, name: str, *, home: "str | Path | None" = None) -> dict[str, Any]:
+def reload_pack(
+    platform: Any,
+    name: str,
+    *,
+    home: "str | Path | None" = None,
+    offer_sign_in: bool = False,
+    persist: Any = None,
+) -> dict[str, Any]:
     """Retry ONE configured pack: unload its live tools, connect again through
     the same loader boot uses, register what it advertises (v1.344.0, lifted
     from ``POST /mcp/servers/{name}/reload`` so the route and the
@@ -1839,7 +1846,16 @@ def reload_pack(platform: Any, name: str, *, home: "str | Path | None" = None) -
 
     ``home`` (v1.299.0): the reload RE-DIFFS the pack against its manifest, so
     a tool that arrived in an update is held back here exactly as it would be
-    at the next boot."""
+    at the next boot.
+
+    ``offer_sign_in`` (next leaps 45-a; a reload the USER asked for: Retry,
+    the switch turned on, chat's restart): an extension reached by its address
+    that holds no credential and answers 401 is asked for its sign-in
+    description exactly as the add asks it (``sign_in.offer_on_add``). One
+    that offers a browser sign-in becomes a sign-in row (saved through
+    ``persist``) and the answer adds ``sign_in: {needed, company}``; its 401
+    rings no bell. One whose sign-in Iron Jarvis cannot use adds
+    ``key_needed`` (the words). Anything else answers as it always did."""
     servers = list(getattr(platform.config, "mcp_servers", None) or [])
     cfg = next((s for s in servers if isinstance(s, dict) and s.get("name") == name), None)
     if cfg is None:
@@ -1872,24 +1888,41 @@ def reload_pack(platform: Any, name: str, *, home: "str | Path | None" = None) -
     # boot load's tools. Close what is replaced, never what is kept.
     close_tools_clients(replaced)
     loaded = 0
+    errs: dict[str, dict[str, Any]] = {}
+    # Next leaps 45-a: while it may yet turn out to sign in through the
+    # browser, its bare 401 is held instead of ringing the bell (the add's
+    # ``hold_announcements``); it rings only when no sign-in is offered.
+    asks = bool(offer_sign_in) and str(cfg.get("transport") or "") in ("http", "sse")
+    held = hold_announcements() if asks else None
+    publish: set[str] = {name}
+    offer: dict[str, Any] = {}
     try:
-        for tool in mcp_tools([cfg], secret_resolver=platform.secrets.get, home=home):
-            registry.register(tool, mcp=True)
-            loaded += 1
-    except Exception as exc:  # noqa: BLE001 — report, never crash
-        return {
-            "ok": False,
-            "tools_loaded": 0,
-            "last_error": f"{type(exc).__name__}: {exc}",
-            "reason": "",
-            "fix": "",
-            "stderr_tail": "",
-        }
+        try:
+            for tool in mcp_tools([cfg], secret_resolver=platform.secrets.get, home=home, errors=errs):
+                registry.register(tool, mcp=True)
+                loaded += 1
+        except Exception as exc:  # noqa: BLE001 — report, never crash
+            return {
+                "ok": False,
+                "tools_loaded": 0,
+                "last_error": f"{type(exc).__name__}: {exc}",
+                "reason": "",
+                "fix": "",
+                "stderr_tail": "",
+            }
+        if asks and loaded == 0:
+            offer = _offer_sign_in(platform, cfg, errs, persist)
+            if offer.get("offered"):
+                publish = set()
+                loaded = int(offer.get("tools_loaded") or 0)
+    finally:
+        if held is not None:
+            release_announcements(held, publish=publish)
     status = load_status(name) or {}
     last_error = status.get("last_error")
     if loaded == 0 and not last_error:
         last_error = NO_TOOLS_ADVERTISED
-    return {
+    out: dict[str, Any] = {
         "ok": loaded > 0,
         "tools_loaded": loaded,
         "last_error": last_error,
@@ -1897,6 +1930,32 @@ def reload_pack(platform: Any, name: str, *, home: "str | Path | None" = None) -
         "fix": str(status.get("fix") or ""),
         "stderr_tail": _mask_text(str(status.get("stderr_tail") or "")),
     }
+    if offer.get("offered") and not loaded:
+        out["sign_in"] = {"needed": True, "company": str(offer.get("company") or "")}
+    elif offer.get("key_needed"):
+        out["key_needed"] = str(offer.get("why") or "")
+    return out
+
+
+def _offer_sign_in(
+    platform: Any, cfg: dict[str, Any], errors: "dict[str, dict[str, Any]]", persist: Any
+) -> dict[str, Any]:
+    """Next leaps 45-a: after a reload of *cfg* that registered nothing, the
+    add's own offer (``sign_in.offer_on_add``) when its failure was a 401 from
+    an extension that holds no credential (``errors[name]["sign_in"]``, never
+    its words); ``{}`` otherwise. Never raises: the row is saved either way,
+    and a reload answers what happened."""
+    name = str(cfg.get("name") or "")
+    hint = (errors.get(name) or {}).get("sign_in")
+    if not (isinstance(hint, dict) and hint.get("bare")):
+        return {}
+    try:
+        from .sign_in import offer_on_add
+
+        return offer_on_add(platform, cfg, str(hint.get("challenge") or ""), persist=persist)
+    except Exception as exc:  # noqa: BLE001 — the reload's own answer stands
+        log.warning("pack %r: its sign-in could not be offered (%s)", name, type(exc).__name__)
+        return {}
 
 
 def _load_one_server(

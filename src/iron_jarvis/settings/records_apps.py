@@ -354,10 +354,20 @@ def restore_app_switch(platform: Any, name: str, prior: dict[str, Any] | None) -
     if now is None:
         raise R.RecordError(f"The app {name!r} was disconnected since, so there is nothing to switch back.")
 
-    def _rest(row: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in row.items() if k != "enabled"}
+    from ..mcp.sign_in import is_sign_in_row
 
-    if _rest(now) != _rest(prior):
+    def _rest(row: dict[str, Any], *, found: bool = False) -> dict[str, Any]:
+        return {k: v for k, v in row.items() if k != "enabled" and not (found and k == "auth")}
+
+    def _found_sign_in(row: dict[str, Any] | None) -> bool:
+        # Next leaps 45-a: turning on an extension that held no credential
+        # may find that it signs in through the browser; the row then names
+        # its sign-in. That is the switch's own doing, never an edit made
+        # since, and the Undo keeps it (its vault rows go with the row).
+        return isinstance(row, dict) and is_sign_in_row(row) and "auth" not in prior
+
+    found = _found_sign_in(now)
+    if _rest(now, found=found) != _rest(prior, found=found):
         raise R.RecordError(
             f"The app {name!r} was changed since, so this Undo would undo that too: switch it on its row in Settings › Tools."
         )
@@ -367,7 +377,8 @@ def restore_app_switch(platform: Any, name: str, prior: dict[str, Any] | None) -
     want = pack_enabled(prior)
     if pack_enabled(now) != want:
         set_pack_enabled(platform, name, want)
-    if R.snap_app(platform, name) != prior:
+    after = R.snap_app(platform, name)
+    if after != prior and not _found_sign_in(after):
         # The row as it was, key for key (an explicit ``enabled = true``).
         install_config(platform, copy.deepcopy(prior), load=False)
     return f"undo: switched the app '{name}' {'on' if want else 'off'} again"
@@ -716,7 +727,14 @@ class AppSwitchTool(R._RecordTool):
             out = await asyncio.to_thread(set_pack_enabled, self.platform, stored, on)
         except PackDoorError:
             return ToolResult(ok=False, error=await asyncio.to_thread(_no_such_app, self.platform, ref))
-        if on:
+        if on and isinstance(out.get("sign_in"), dict):
+            # Next leaps 45-a: switching it on found that it signs in on its
+            # company's own page, which only the user can do.
+            from ..mcp.sign_in import chat_press_words
+
+            state = "on, needs a sign-in"
+            output = f"{name} is on. {chat_press_words(str(out['sign_in'].get('company') or ''))}"
+        elif on:
             loaded = int(out.get("tools_loaded") or 0)
             state = f"on, {loaded} tool{'s' if loaded != 1 else ''}" if loaded else "on, but it did not start"
             output = (

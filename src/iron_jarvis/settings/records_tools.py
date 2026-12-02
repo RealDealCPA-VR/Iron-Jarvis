@@ -1180,13 +1180,10 @@ class McpServerAddTool(R._RecordTool):
         if sign and sign.get("needed"):
             # Next leaps 45-a: it signs in on its company's own page, which
             # only the user can do; the press is on its row in Tools.
-            company = str(sign.get("company") or "the company")
+            from ..mcp.sign_in import chat_press_words
+
             state = "needs a sign-in"
-            output = (
-                f"Added the extension {name!r}. It signs in on {company}'s own page: the user presses "
-                f"\"Sign in with {company}\" on its row in Tools, then Allow on that page, and its tools are "
-                "ready. The sign-in never passes through the chat."
-            )
+            output = f"Added the extension {name!r}. {chat_press_words(str(sign.get('company') or ''))}"
         elif loaded:
             state = f"{loaded} tool{'s' if loaded != 1 else ''}"
             output = f"Added the extension {name!r} ({state}). Jarvis can use its tools now."

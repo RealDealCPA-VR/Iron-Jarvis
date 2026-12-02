@@ -570,7 +570,11 @@ def set_pack_enabled(
         unloaded = _tools.switch_off_pack(platform.registry, name)
         log.info("MCP pack %r switched off (%d tools unloaded)", name, unloaded)
         return {"name": name, "enabled": False, "changed": True, "tools_unloaded": unloaded}
-    result = _tools.reload_pack(platform, name, home=platform.config.home)
+    # Next leaps 45-a: switched on by the user, so an extension reached by its
+    # address that answers 401 with no credential is asked whether it signs in
+    # through the browser, as the add asks it (the import door saves one
+    # switched off; this is where its 401 is first met).
+    result = _tools.reload_pack(platform, name, home=platform.config.home, offer_sign_in=True, persist=persist)
     log.info("MCP pack %r switched on (%d tools loaded)", name, int(result.get("tools_loaded") or 0))
     return {"name": name, "enabled": True, "changed": True, **result}
 

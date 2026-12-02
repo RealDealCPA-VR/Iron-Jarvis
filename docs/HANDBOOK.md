@@ -139,7 +139,10 @@ to copy and no app to register.
 address**. Paste the extension's web address (the company's help page gives
 it; it often ends in `/mcp`) and press **Add this server**. When the extension
 wants you to sign in, Iron Jarvis says so and shows **Sign in with** and the
-company's name, for example **Sign in with Notion**.
+company's name, for example **Sign in with Notion**. An extension you added
+before this version, or one switched off when you brought it over from another
+app, shows the same button the next time you press **Retry** on its row or
+switch it on.
 
 **Sign in.** Press it. The company's own sign-in page opens in your browser,
 and the app says **Waiting for your browser**. Sign in there if it asks, and

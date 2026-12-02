@@ -350,7 +350,9 @@ async def test_pack_restart_reloads_through_reload_pack_with_a_real_stdio_server
         # resolve to THIS platform's registry and config.
         assert len(calls) == 1 and calls[0][1] == "echo"
         assert calls[0][0].registry is platform.registry and calls[0][0].config is platform.config
-        assert calls[0][2] == {"home": platform.config.home}
+        # Next leaps 45-a: the Retry's reload, so a 401 from an extension
+        # with no credential is asked whether it signs in in the browser.
+        assert calls[0][2] == {"home": platform.config.home, "offer_sign_in": True}
         # A second restart replaces, never doubles.
         again = await _run(platform, tmp_path, "pack_restart", {"name": "echo"})
         assert again.ok is True
@@ -394,7 +396,12 @@ def test_reload_route_answers_byte_identically_through_reload_pack(tmp_path):
         reload_pack(platform, "nope")
     # The route CALLS the lift (a second copy of the loop would drift).
     src = _read(_SRC / "daemon" / "routes" / "agents.py")
-    assert "r = reload_pack(d.platform, name, home=d.platform.config.home)" in src
+    # (Next leaps 45-a: with the add's sign-in offer, as pack_restart.)
+    assert (
+        "r = reload_pack(\n"
+        "                d.platform, name, home=d.platform.config.home, offer_sign_in=True, persist=d._persist_config\n"
+        "            )"
+    ) in src
 
 
 # --- /diagnostics ---------------------------------------------------------------

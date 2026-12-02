@@ -1360,6 +1360,137 @@ def test_an_add_whose_sign_in_iron_jarvis_cannot_use_offers_no_press(client, fak
 
 
 # --------------------------------------------------------------------------- #
+# "On add, OR ON A 401 FROM THE SERVER": the press is offered wherever the
+# user starts an extension that holds no credential and answers 401 (Retry,
+# the switch turned on, chat's restart and switch, and the switch's Undo),
+# not only by the add.
+# --------------------------------------------------------------------------- #
+def _bells(client) -> int:
+    return len([e for e in client.app.state.platform.event_bus.history if e.type == "mcp.pack_failed"])
+
+
+def _offered(client, fake) -> None:
+    """The row now signs in through the browser, says so, and the press signs in."""
+    row = _row(client, "hosted")
+    assert row["sign_in"] == {"company": "this PC", "signed_in": False, "needed": True}, row
+    assert row["reason"] == f"it {SIGN_IN_FIRST} with this PC"
+    assert _entry(client, "hosted")["auth"] == {"oauth": "mcp.hosted.oauth", "company": "this PC"}
+    answers: list[str] = []
+    started = _start(client, answers)
+    assert "Signed in to this PC" in _browser(fake, started["address"], client, answers)
+    assert _row(client, "hosted")["tool_names"] == ["echo"]
+
+
+def _bare_row(fake, **extra) -> dict:
+    return {"name": "hosted", "transport": "http", "url": f"{fake.base}/mcp", **extra}
+
+
+@pytest.mark.parametrize("how", ["after-an-add-whose-check-failed", "saved-before-this-release"])
+def test_a_retry_of_an_extension_that_wants_a_sign_in_offers_the_press(client, fake, monkeypatch, how):
+    p = client.app.state.platform
+    if how == "after-an-add-whose-check-failed":
+        real = sign_in.discover
+
+        def timed_out(*args, **kwargs):
+            raise sign_in.SignInError(
+                sign_in.UNREACHABLE.format(host="127.0.0.1", why=sign_in.TOOK_TOO_LONG), status=504
+            )
+
+        monkeypatch.setattr(sign_in, "discover", timed_out)
+        added = _add(client, fake, [])
+        assert "sign_in" not in added
+        monkeypatch.setattr(sign_in, "discover", real)
+    else:
+        p.config.mcp_servers = [_bare_row(fake)]
+    assert "auth" not in _entry(client, "hosted")
+    assert not (_row(client, "hosted").get("sign_in") or {}).get("needed")
+    bells = _bells(client)
+    res = client.post("/mcp/servers/hosted/reload")
+    assert res.status_code == 200, res.text
+    # The Retry's own answer keeps its shape (v1.229.0) and says it in words.
+    assert set(res.json()) == {"ok", "tools_loaded", "last_error"}, res.json()
+    assert res.json()["ok"] is False and SIGN_IN_FIRST in res.json()["last_error"], res.json()
+    # A sign-in is no failure: the Retry rings no bell for it.
+    assert _bells(client) == bells
+    _offered(client, fake)
+
+
+def test_switching_on_an_extension_saved_off_offers_the_press(client, fake):
+    """The import door saves an extension switched off when its app had it
+    off; turning it on is where its 401 is first met."""
+    from iron_jarvis.daemon.routes.agents import add_mcp_pack
+    from iron_jarvis.daemon.schemas import McpServerBody
+
+    out = add_mcp_pack(
+        client.app.state.d, McpServerBody(name="hosted", transport="http", url=f"{fake.base}/mcp"), enabled=False
+    )
+    assert out.get("enabled") is False and "sign_in" not in out
+    bells = _bells(client)
+    res = client.patch("/mcp/servers/hosted", json={"enabled": True})
+    assert res.status_code == 200, res.text
+    on = res.json()
+    assert on["sign_in"] == {"company": "this PC", "signed_in": False, "needed": True}, on
+    assert on["note"] == "switched on — it needs you to sign in with this PC: press Sign in with this PC", on
+    assert _bells(client) == bells
+    _offered(client, fake)
+
+
+def test_a_retry_or_switch_whose_sign_in_iron_jarvis_cannot_use_keeps_todays_row(client, fake):
+    """No press that could only be refused: the row is not marked, the note
+    says a key or token is needed, and the failure rings the bell as before."""
+    fake.offer_registration = False
+    fake.offer_document = False
+    client.app.state.platform.config.mcp_servers = [_bare_row(fake, enabled=False)]
+    on = client.patch("/mcp/servers/hosted", json={"enabled": True}).json()
+    assert sign_in.NO_REGISTRATION.format(company="this PC") in (on["note"] or ""), on
+    assert not (on.get("sign_in") or {}).get("needed"), on
+    assert "auth" not in _entry(client, "hosted")
+    bells = _bells(client)
+    assert client.post("/mcp/servers/hosted/reload").json()["ok"] is False
+    assert "auth" not in _entry(client, "hosted")
+    assert _row(client, "hosted")["reason"] == "the extension refused our credentials"
+    assert _bells(client) == bells + 1
+
+
+def test_chat_restarting_an_extension_that_wants_a_sign_in_names_the_press(client, fake):
+    from iron_jarvis.tools.selfcare import PackRestartTool
+
+    p = client.app.state.platform
+    p.config.mcp_servers = [_bare_row(fake)]
+    result = asyncio.run(PackRestartTool(p).execute({"name": "hosted"}, _ctx(EventBus())))
+    assert not result.ok
+    said = result.error or ""
+    assert 'presses "Sign in with this PC" on its row in Tools' in said, said
+    assert "never passes through the chat" in said
+    assert not [s for s in SENTINELS if s in said + json.dumps(result.data, default=str)]
+    _offered(client, fake)
+
+
+def test_chat_switching_on_such_an_extension_names_the_press_and_its_undo_keeps_it(client, fake):
+    from iron_jarvis.settings import records as R
+    from iron_jarvis.settings.records_apps import AppSwitchTool, restore_app_switch
+
+    p = client.app.state.platform
+    p.config.mcp_servers = [_bare_row(fake, enabled=False)]
+    before = R.snap_app(p, "hosted")
+    result = asyncio.run(AppSwitchTool(p).execute({"app": "hosted", "on": True}, _ctx(EventBus())))
+    assert result.ok, result.error
+    assert 'presses "Sign in with this PC" on its row in Tools' in result.output, result.output
+    assert _row(client, "hosted")["sign_in"]["needed"] is True
+    # Its Undo switches it off again: finding the sign-in is no edit made
+    # since, so the Undo is not refused, and the row keeps its sign-in.
+    said = restore_app_switch(p, "hosted", before)
+    assert "switched the app 'hosted' off again" in said
+    assert _entry(client, "hosted")["auth"] == {"oauth": "mcp.hosted.oauth", "company": "this PC"}
+    assert _entry(client, "hosted")["enabled"] is False
+    # The Undo of a switch OFF turns it on: the sign-in it finds is kept,
+    # never written over by the row as it was before.
+    p.config.mcp_servers = [_bare_row(fake, enabled=False)]
+    restore_app_switch(p, "hosted", _bare_row(fake))
+    _offered(client, fake)
+
+
+# --------------------------------------------------------------------------- #
 # Chat reaches it: the page door to the row's press (G9); the sign-in itself
 # never passes through the chat.
 # --------------------------------------------------------------------------- #

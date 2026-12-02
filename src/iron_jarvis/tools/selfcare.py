@@ -587,7 +587,12 @@ class PackRestartTool(Tool):
             return ToolResult(ok=False, error="pack_restart needs the extension's name")
         platform = self._platform
         try:
-            r = await asyncio.to_thread(reload_pack, platform, name, home=platform.config.home)
+            # Next leaps 45-a: the Tools page's Retry and this are one reload,
+            # so a 401 from an extension that holds no credential is asked
+            # whether it signs in through the browser here too.
+            r = await asyncio.to_thread(
+                reload_pack, platform, name, home=platform.config.home, offer_sign_in=True
+            )
         except KeyError:
             servers = [str(s.get("name")) for s in (getattr(platform.config, "mcp_servers", None) or []) if isinstance(s, dict) and s.get("name")]
             return ToolResult(
@@ -608,6 +613,13 @@ class PackRestartTool(Tool):
         if data["ok"]:
             n = data["tools_loaded"]
             return ToolResult(ok=True, output=f"Restarted {name}: {n} tool{'s' if n != 1 else ''} loaded.", data=data)
+        if isinstance(r.get("sign_in"), dict):
+            # Next leaps 45-a: it signs in on its company's own page, which
+            # only the user can do; the press is on its row in Tools.
+            from ..mcp.sign_in import chat_press_words
+
+            company = str(r["sign_in"].get("company") or "")
+            return ToolResult(ok=False, error=f"{name} needs the user to sign in. {chat_press_words(company)}", data=data)
         s = f"{name} did not start"
         if data["last_error"]:
             s += f": {data['last_error']}"

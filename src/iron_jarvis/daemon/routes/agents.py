@@ -476,6 +476,13 @@ def switch_mcp_pack(d, name: str, enabled: bool) -> dict[str, Any]:
     answer["reloaded"] = loaded > 0
     if loaded > 0:
         answer["note"] = None
+    elif isinstance(out.get("sign_in"), dict):
+        # Next leaps 45-a: it signs in through the browser (found as the
+        # switch started it): no failure, the press is on its row.
+        company = str(out["sign_in"].get("company") or "")
+        answer["note"] = f"switched on — it needs you to sign in with {company}: press Sign in with {company}"
+    elif out.get("key_needed"):
+        answer["note"] = f"switched on, but it did not start: {out['key_needed']}"
     else:
         reason = str(out.get("reason") or out.get("last_error") or "it did not start")
         answer["note"] = f"switched on, but it did not start: {reason}; see its row for the fix"
@@ -5238,7 +5245,12 @@ def register(app: FastAPI, d) -> None:
         from ...mcp.tools import reload_pack
 
         try:
-            r = reload_pack(d.platform, name, home=d.platform.config.home)
+            # Next leaps 45-a: a 401 from an extension that holds no
+            # credential is asked whether it signs in through the browser, as
+            # the add asks it (its row then shows the press).
+            r = reload_pack(
+                d.platform, name, home=d.platform.config.home, offer_sign_in=True, persist=d._persist_config
+            )
         except KeyError:
             raise HTTPException(status_code=404, detail="no such server")
         # The response shape is pinned byte-for-byte by v1.229.0's tests; what

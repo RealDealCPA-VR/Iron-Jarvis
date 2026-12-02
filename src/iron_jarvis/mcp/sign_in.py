@@ -1468,6 +1468,17 @@ def token_source_for(cfg: dict[str, Any], resolver: Any) -> TokenSource:
     return TokenSource(name, str(cfg.get("url") or ""), vault_from(resolver))
 
 
+def chat_press_words(company: str) -> str:
+    """Chat's one sentence for an extension that signs in through the browser
+    (its add, its restart, its switch turned on): the press is on its row in
+    Tools, and nothing of the sign-in passes through the chat."""
+    who = company or "the company"
+    return (
+        f"It signs in on {who}'s own page: the user presses \"Sign in with {who}\" on its row in Tools, "
+        "then Allow on that page, and its tools are ready. The sign-in never passes through the chat."
+    )
+
+
 def sign_in_words(cfg: dict[str, Any] | None, error_text: str) -> dict[str, str] | None:
     """The load record's ``{reason, fix}`` for a sign-in row whose error says
     it needs the user's sign-in (``tools.classify_load_failure``), else
@@ -1499,6 +1510,7 @@ __all__ = [
     "begin",
     "cannot_sign_in",
     "challenge_of",
+    "chat_press_words",
     "client_id_document",
     "client_name",
     "company_of",

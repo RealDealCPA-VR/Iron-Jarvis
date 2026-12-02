@@ -2706,8 +2706,11 @@ export default function ToolsPage() {
                       </div>
                     )}
 
-                    {/* inline Test result */}
-                    {test && (
+                    {/* inline Test result. Next leaps 45-a: a failed Test or
+                        Retry of a row that needs the user's sign-in says
+                        nothing its sign-in line above does not (a Retry of an
+                        extension that answered 401 is where it was found). */}
+                    {test && !(needsSignIn && !test.ok) && (
                       <div className="mt-2.5">
                         {test.ok ? (
                           <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-2">
