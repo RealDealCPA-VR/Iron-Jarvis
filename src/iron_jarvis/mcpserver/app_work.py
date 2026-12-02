@@ -35,12 +35,15 @@ the link that opens it in Iron Jarvis. EXCEPT when the run touched anything
 that has an owner or is Local only: then the app gets only "Done. It used
 client work, so the result stays in Iron Jarvis:" and the link. Decided by
 the SAME wall ``work_search`` answers through (``wall.outside_and_map`` +
-``wall.may_tell``), over the run's folder and its workers' (and whether one
-HOLDS a client's folder), every path its tool calls named (relative ones
-resolved in the run's folder) or returned, its words and its answer read
-whole in pieces (:func:`held_back`). Fails closed: a record that cannot be
-read, or one bigger than the wall reads, keeps the result in Iron Jarvis
-("Iron Jarvis could not check whether it used client work").
+``wall.may_tell``), over the run and EVERY worker under it (its folder, and
+whether one HOLDS a client's folder), every path its tool calls named
+(relative ones resolved in the run's folder) or returned, every name in
+what its calls were given and answered (the ledger, and the whole answers
+in its kept conversation where the ledger keeps only the start of one), its
+words and its answer, each read whole in pieces (:func:`held_back`). Fails
+closed: a record that cannot be read, or one bigger than the wall reads,
+keeps the result in Iron Jarvis ("Iron Jarvis could not check whether it
+used client work").
 
 QUIET (G6). Each app may start at most :data:`TASKS_PER_DAY` tasks and put
 at most :data:`CARDS_PER_DAY` cards in the bell a day (:func:`card_refusal`,
@@ -101,6 +104,10 @@ LEDGER_ROWS = 5000
 PATHS_MAX = 5000
 SCAN_CHARS_MAX = 20_000_000
 _PATHS_PER_ASK = 50
+#: The most workers (sessions under the run, at any depth) the wall reads;
+#: a run with more keeps its result in Iron Jarvis.
+WORKERS_MAX = 200
+_IN_CHUNK = 400
 #: Words are read for names in pieces the wall reads whole (``wall.TEXT_MAX``,
 #: less this much room), each starting this far into the one before, so no
 #: name is cut in two.
@@ -543,6 +550,48 @@ class _TooMuch(Exception):
     Iron Jarvis (never a yes from part of a record)."""
 
 
+class _Owned(Exception):
+    """The wall will not tell another app about something the run's record
+    holds: its result stays in Iron Jarvis."""
+
+
+class _Names:
+    """Reads text for the names the wall keeps from another app
+    (``wall.may_tell`` with the text as a passage's snippet: NAMED
+    ATTRIBUTION, a confirmed client's name or alias, and for another app a
+    waiting one), each text on its own in pieces the wall reads whole that
+    overlap, so no name is cut in two. Raises :class:`_Owned` at the first
+    piece it will not tell, :class:`_TooMuch` past :data:`SCAN_CHARS_MAX`
+    characters."""
+
+    def __init__(self, wall: Any, turn: Any, cmap: Any) -> None:
+        self.wall, self.turn, self.cmap = wall, turn, cmap
+        self.size = max(1000, int(wall.TEXT_MAX) - _PIECE_ROOM)
+        self.chars = 0
+
+    def read(self, text: Any) -> None:
+        t = str(text or "")
+        self.chars += len(t)
+        if self.chars > SCAN_CHARS_MAX:
+            raise _TooMuch
+        for piece in _pieces(t, self.size):
+            if not self.wall.may_tell(self.turn, self.cmap, folder="", snippet=piece):
+                raise _Owned
+
+
+def _strings(value: Any, depth: int = 0) -> list[str]:
+    """Every string in a call's arguments (keys left out), for the names read."""
+    if depth > 8:
+        return [json.dumps(value, default=str)]
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v, depth + 1)]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in _strings(v, depth + 1)]
+    return []
+
+
 def _is_absolute(text: str) -> bool:
     return bool(re.match(r"[A-Za-z]:[\\/]", text)) or text.startswith(("/", "\\"))
 
@@ -631,34 +680,89 @@ class _Paths:
             self.text(value, base=base)
 
 
+def _chunks(ids: list[str]) -> list[list[str]]:
+    return [ids[i:i + _IN_CHUNK] for i in range(0, len(ids), _IN_CHUNK)]
+
+
 def _members(platform: Any, row: Any) -> list[Any]:
-    """The run and its workers. RAISES on a record that cannot be read.
+    """The run and EVERY worker under it, at any depth (a session one of
+    whose runs a run of the tree started, ``AgentRun.parent_id``), each
+    once. Never a part of the tree: past :data:`WORKERS_MAX` workers it
+    raises :class:`_TooMuch`; a worker whose session cannot be read RAISES.
     BLOCKING."""
-    from ..agents.mission import _walk
+    from sqlmodel import select
+
     from ..core.db import session_scope
+    from ..core.models import AgentRun, Session
 
+    out: list[Any] = [row]
+    seen = {str(row.id)}
     with session_scope(getattr(platform, "engine", None)) as db:
-        members, _runs = _walk(db, row.id)
-    return [row, *members]
+        runs = [str(r) for r in db.exec(select(AgentRun.id).where(AgentRun.session_id == row.id))]
+        while runs:
+            found: list[str] = []
+            for chunk in _chunks(runs):
+                for sid in db.exec(
+                    select(AgentRun.session_id).where(AgentRun.parent_id.in_(chunk))  # type: ignore[union-attr, attr-defined]
+                ):
+                    s = str(sid or "")
+                    if s and s not in seen:
+                        seen.add(s)
+                        found.append(s)
+            if not found:
+                break
+            if len(out) - 1 + len(found) > WORKERS_MAX:
+                raise _TooMuch
+            rows: dict[str, Any] = {}
+            for chunk in _chunks(found):
+                for r in db.exec(select(Session).where(Session.id.in_(chunk))):  # type: ignore[attr-defined]
+                    rows[str(r.id)] = Session(**r.model_dump())
+            if len(rows) < len(found):
+                raise LookupError("a worker's session could not be read")
+            out.extend(rows[s] for s in found)
+            runs = []
+            for chunk in _chunks(found):
+                runs += [str(r) for r in db.exec(
+                    select(AgentRun.id).where(AgentRun.session_id.in_(chunk))  # type: ignore[attr-defined]
+                )]
+    return out
 
 
-def _run_record(platform: Any, sessions: list[Any]) -> _Paths:
+def _naive(dt: Any) -> Any:
+    """A stored time without its zone (SQLite hands them back without one;
+    every one is UTC)."""
+    if dt is None or getattr(dt, "tzinfo", None) is None:
+        return dt
+    from datetime import timezone
+
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _run_record(platform: Any, sessions: list[Any], names: _Names) -> _Paths:
     """Every path the calls of ``sessions`` named or returned, the WHOLE
-    ledger read page by page (oldest first). RAISES on a record that cannot
-    be read, and :class:`_TooMuch` past :data:`LEDGER_ROWS` calls (the caller
-    keeps the result in Iron Jarvis). BLOCKING."""
+    ledger read page by page (oldest first), and every name in what each
+    call was given and answered (``names``: raises :class:`_Owned`). The
+    ledger keeps only the start of a long answer (``registry.
+    LEDGER_OUTPUT_CHARS``), so the answers in each run's kept conversation
+    (``RunTranscript``, what the run's model was given) are read too; a run
+    whose ledger cut an answer and whose conversation was not kept after
+    that call keeps the result (:class:`_TooMuch`). RAISES on a record that
+    cannot be read, and :class:`_TooMuch` past :data:`LEDGER_ROWS` calls
+    (the caller keeps the result in Iron Jarvis). BLOCKING."""
     from sqlmodel import select
 
     from ..core.db import session_scope
     from ..core.models import ToolInvocation as T
+    from ..tools.registry import LEDGER_OUTPUT_CHARS
 
     where = {s.id: str(getattr(s, "workspace_path", "") or "").strip() for s in sessions}
     paths = _Paths()
+    cut: dict[str, Any] = {}  # run id -> when the last call whose answer the ledger cut ended
     read = 0
     with session_scope(getattr(platform, "engine", None)) as db:
         while True:
             page = list(db.exec(
-                select(T.session_id, T.args_json, T.output)
+                select(T.session_id, T.agent_run_id, T.args_json, T.output, T.created_at)
                 .where(T.session_id.in_(list(where)))  # type: ignore[attr-defined]
                 .order_by(T.created_at, T.id)  # type: ignore[arg-type]
                 .offset(read)
@@ -666,18 +770,70 @@ def _run_record(platform: Any, sessions: list[Any]) -> _Paths:
             ))
             if read + len(page) > LEDGER_ROWS:
                 raise _TooMuch
-            for sid, args_json, output in page:
+            for sid, run_id, args_json, output, at in page:
                 base = where.get(str(sid), "")
                 try:
                     args = json.loads(args_json or "{}")
                 except ValueError:
                     paths.text(args_json or "", base=base)
+                    names.read(args_json or "")
                 else:
                     paths.args(args, base=base)
+                    names.read("\n".join(_strings(args)))
                 paths.text(output or "")
+                names.read(output or "")
+                if len(output or "") >= LEDGER_OUTPUT_CHARS:
+                    key, when = str(run_id or ""), _naive(at)
+                    prev = cut.get(key, when)
+                    cut[key] = None if prev is None or when is None else max(prev, when)
             read += len(page)
             if len(page) < LEDGER_PAGE:
-                return paths
+                break
+        _conversations(db, list(where), cut, paths, names)
+    return paths
+
+
+def _conversations(db: Any, session_ids: list[str], cut: dict[str, Any], paths: _Paths, names: _Names) -> None:
+    """The answers (``tool`` messages) in the kept conversations of each run
+    of ``session_ids`` (a flat run's, ``agents/transcript.save``, and a
+    decomposed run's steps, ``save_steps``), read for full paths and names.
+    A run in ``cut`` whose conversation is missing, or was last kept before
+    that call ended, raises :class:`_TooMuch`. RAISES on a conversation that
+    cannot be read."""
+    from sqlmodel import func, select
+
+    from ..agents.transcript import steps_key
+    from ..core.models import RunTranscript as R
+
+    steps = steps_key("")
+    kept: dict[str, tuple[Any, int]] = {}
+    fresh: dict[str, Any] = {}  # run id -> when its conversation was last kept
+    for chunk in _chunks(session_ids):
+        for key, at, size in db.exec(
+            select(R.run_id, R.updated_at, func.length(R.messages_json))
+            .where(R.session_id.in_(chunk))  # type: ignore[attr-defined]
+        ):
+            key, at = str(key), _naive(at)
+            kept[key] = (at, int(size or 0))
+            run = key[: -len(steps)] if key.endswith(steps) else key
+            if at is not None and (fresh.get(run) is None or at > fresh[run]):
+                fresh[run] = at
+    for run_id, when in cut.items():
+        last = fresh.get(run_id)
+        if last is None or when is None or last < when:
+            raise _TooMuch
+    for run_id, (_at, size) in kept.items():
+        if names.chars + size > SCAN_CHARS_MAX:
+            raise _TooMuch
+        text = db.exec(select(R.messages_json).where(R.run_id == run_id)).first()
+        messages = json.loads(text or "[]")
+        if not isinstance(messages, list):
+            raise ValueError("a kept conversation that is not a list")
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") == "tool":
+                answer = str(m.get("content") or "")
+                paths.text(answer)
+                names.read(answer)
 
 
 def _pieces(text: Any, size: int) -> list[str]:
@@ -716,17 +872,21 @@ def held_back(platform: Any, row: Any, answer: str, files: list[str]) -> str:
     (``wall.outside_and_map`` + ``wall.may_tell``, the ``work_search``
     wall), over:
 
-    1. the folder of the run and of each worker, and whether it HOLDS an
+    1. the folder of the run and of EVERY worker under it (past
+       :data:`WORKERS_MAX` workers: "unsure"), and whether it HOLDS an
        owner's folder (any file under it may be a client's);
     2. the words of the run and its workers, and the answer, each read for
        names in pieces the wall reads whole;
     3. the answer's paths and the files it made, on their own;
-    4. every path the calls named (relative ones resolved in their run's
-       folder) or returned, the whole ledger.
+    4. the whole ledger: every path the calls named (relative ones resolved
+       in their run's folder) or returned, and every name in what they were
+       given and answered; and the answers in each run's kept conversation,
+       which the ledger keeps only the start of (:func:`_run_record`).
 
     It fails CLOSED: a record that cannot be read, or one bigger than the
-    wall reads (:data:`LEDGER_ROWS`, :data:`PATHS_MAX`,
-    :data:`SCAN_CHARS_MAX`), keeps the result ("unsure"). BLOCKING; never
+    wall reads (:data:`WORKERS_MAX`, :data:`LEDGER_ROWS`, :data:`PATHS_MAX`,
+    :data:`SCAN_CHARS_MAX`, or an answer the ledger cut that no kept
+    conversation holds), keeps the result ("unsure"). BLOCKING; never
     raises."""
     try:
         from ..agents.orchestrator import session_local_only
@@ -746,20 +906,20 @@ def held_back(platform: Any, row: Any, answer: str, files: list[str]) -> str:
             where = folders.get(s.id, "")
             if not wall.may_tell(turn, cmap, folder=where) or (where and cmap.spans(where)):
                 return "client"
-        size = max(1000, int(wall.TEXT_MAX) - _PIECE_ROOM)
+        names = _Names(wall, turn, cmap)
         for text in [*(getattr(s, "task", "") for s in sessions), answer]:  # 2.
-            for piece in _pieces(text, size):
-                if not wall.may_tell(turn, cmap, folder="", snippet=piece):
-                    return "client"
+            names.read(text)
         said = _Paths()  # 3.
         said.text(answer)
         for f in files or ():
             said.add(f)
         if not _paths_told(wall, turn, cmap, said):
             return "client"
-        if not _paths_told(wall, turn, cmap, _run_record(platform, sessions)):  # 4.
+        if not _paths_told(wall, turn, cmap, _run_record(platform, sessions, names)):  # 4.
             return "client"
         return ""
+    except _Owned:
+        return "client"
     except _TooMuch:
         log.info("a task's record is bigger than the wall reads; its result stays in Iron Jarvis")
         return "unsure"

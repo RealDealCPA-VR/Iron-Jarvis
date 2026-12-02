@@ -118,6 +118,28 @@ async def save(engine: Any, run_id: str, session_id: str, messages: list[Any]) -
     await asyncio.to_thread(_write, engine, run_id, session_id, text)
 
 
+#: Next leaps 44-a: the ``RunTranscript.run_id`` a DECOMPOSED run keeps its
+#: steps' conversations under, one after another (a resume never reads it:
+#: :func:`has_transcript` / :func:`load_for_resume` take the run's own id).
+STEPS_KEY = "{run_id}#steps"
+
+
+def steps_key(run_id: str) -> str:
+    return STEPS_KEY.format(run_id=run_id)
+
+
+async def save_steps(engine: Any, run_id: str, session_id: str, messages: list[Any]) -> None:
+    """Keep the conversations of a decomposed run's steps so far (each step
+    attempt's mini-loop, in order), as :func:`save` keeps a flat run's, for a
+    reader that must see every answer the run's model was given whole
+    (``mcpserver/app_work``: what goes back to another app). Off the loop,
+    best-effort; never raises."""
+    try:
+        await save(engine, steps_key(run_id), session_id, messages)
+    except Exception:  # noqa: BLE001 — a kept conversation never fails a run
+        log.warning("could not keep the steps of run %s", run_id, exc_info=True)
+
+
 def has_transcript(engine: Any, run_id: str) -> bool:
     with session_scope(engine) as db:
         row = db.get(RunTranscript, run_id)

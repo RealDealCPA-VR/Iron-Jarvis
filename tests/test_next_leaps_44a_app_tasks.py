@@ -559,17 +559,18 @@ ANSWER = "Compared the two ledgers: 3 differences."
 HTML_NOISE = "<p>x</p>" * 400  # 400 "/p" matches in one ledger output
 
 
-def _seeded(scene, folder, calls=(), *, task: str = "compare the ledgers", summary: str = ANSWER) -> Session:
+def _seeded(scene, folder, calls=(), *, task: str = "compare the ledgers", summary: str = ANSWER,
+            origin: str = "app:" + CLAUDE, run_id: str = "r") -> Session:
     """An ended app run in ``folder`` whose ledger holds ``calls`` (each
-    ``(args, output)``), oldest first."""
+    ``(args, output)``), oldest first, made by its run ``run_id``."""
     with session_scope(scene.engine) as db:
-        s = Session(task=task, origin="app:" + CLAUDE, status=SessionStatus.COMPLETED,
+        s = Session(task=task, origin=origin, status=SessionStatus.COMPLETED,
                     workspace_path=str(folder), summary=summary)
         db.add(s)
         db.commit()
         sid = s.id
         for args, output in calls:
-            db.add(ToolInvocation(session_id=sid, agent_run_id="r", tool="read_file",
+            db.add(ToolInvocation(session_id=sid, agent_run_id=run_id, tool="read_file",
                                   args_json=json.dumps(args), output=output))
             db.commit()
         row = db.get(Session, sid)
@@ -699,6 +700,222 @@ def test_a_name_across_two_pieces_is_still_read(scene, tmp_path, monkeypatch):
     for at in range(size - 12, size + 4):
         answer = ("x" * (at - 1)) + " Hartleys statements."
         assert app_work.held_back(scene.platform, row, answer, []) == "client", at
+
+
+# The wall reads every NAME in the record, every worker under the run, and the
+# whole of an answer the ledger keeps only the start of (the second review's
+# probes P1, P2, P3 and P5).
+SAID = "Compared the statement: 3 differences in March."
+
+
+def _hartleys_plain(tmp_path, monkeypatch, *, waiting=()):
+    """Hartleys confirmed at ``Clients/Hartleys``; a ``Plain`` folder and a
+    ``Downloads`` folder that are no client's."""
+    clients = tmp_path / "Clients" / "Hartleys"
+    clients.mkdir(parents=True)
+    plain = tmp_path / "Plain"
+    plain.mkdir()
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(
+        confirmed=[(H_ID, "Hartleys", [str(clients)])], waiting=waiting))
+    return clients, plain, downloads
+
+
+def test_a_call_whose_answer_names_a_client_keeps_the_result(scene, tmp_path, monkeypatch):
+    """P1: a statement in Downloads (no client's folder) whose text names the
+    client. P3, the control: the same with a name no client has."""
+    _clients, plain, downloads = _hartleys_plain(tmp_path, monkeypatch)
+    statement = {"path": str(downloads / "statement.txt")}
+    acme = _seeded(scene, plain, [(statement, "Acme Family Trust - statement, March: 1,2,3")], summary=SAID)
+    assert app_work.held_back(scene.platform, acme, SAID, []) == "", "the control"
+    row = _seeded(scene, plain, [(statement, "Hartleys Family Trust - statement, March: 1,2,3")], summary=SAID)
+    assert app_work.held_back(scene.platform, row, SAID, []) == "client"
+    got = app_work.answer_for(scene.platform, row)
+    assert got["words"] == app_work.HELD_CLIENT.format(words="Done", link=app_work.run_link(row.id))
+    assert "differences" not in got["words"]
+
+
+def test_a_call_whose_arguments_name_a_client_keeps_the_result(scene, tmp_path, monkeypatch):
+    """P2: a search for the client by name, whose answer does not say it."""
+    _clients, plain, _downloads = _hartleys_plain(tmp_path, monkeypatch)
+    said = "The extension was filed April 3."
+    control = _seeded(scene, plain, [({"query": "Acme extension"}, "Extension filed April 3.")])
+    assert app_work.held_back(scene.platform, control, said, []) == "", "the control"
+    for args in ({"query": "Hartleys extension"}, {"filters": [{"who": ["Hartleys"]}]}):
+        row = _seeded(scene, plain, [(args, "Extension filed April 3.")])
+        assert app_work.held_back(scene.platform, row, said, []) == "client", args
+
+
+def test_a_call_that_names_a_waiting_client_keeps_the_result(scene, tmp_path, monkeypatch):
+    """Another app is told nothing about a client still waiting to be
+    confirmed either (the wall's rule 2b)."""
+    _clients, plain, _downloads = _hartleys_plain(tmp_path, monkeypatch,
+                                                  waiting=[("client_0000000000j1", "Jones", [])])
+    row = _seeded(scene, plain, [({"path": "notes.txt"}, "Letter to Jones about the March figures.")])
+    assert app_work.held_back(scene.platform, row, SAID, []) == "client"
+
+
+def _kept_conversation(scene, session_id: str, run_id: str, answer: str, *, at=None) -> None:
+    """The run's kept conversation (``RunTranscript``) with one call whose
+    answer the model was given is ``answer``."""
+    from iron_jarvis.core.models import RunTranscript
+
+    messages = [
+        {"role": "user", "content": "compare the statement"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "name": "read_file", "arguments": {}}]},
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": answer},
+    ]
+    with session_scope(scene.engine) as db:
+        db.add(RunTranscript(run_id=run_id, session_id=session_id, messages_json=json.dumps(messages),
+                             updated_at=at or utcnow()))
+        db.commit()
+
+
+def test_an_answer_the_ledger_cut_is_read_whole_in_the_kept_conversation(scene, tmp_path, monkeypatch):
+    """The ledger keeps the first ``LEDGER_OUTPUT_CHARS`` of an answer; the
+    name on "page 2" is read in the run's kept conversation, and with no
+    conversation kept after that call the wall read only part: unsure."""
+    from datetime import timedelta
+
+    from iron_jarvis.tools.registry import LEDGER_OUTPUT_CHARS
+
+    clients, plain, downloads = _hartleys_plain(tmp_path, monkeypatch)
+    statement = {"path": str(downloads / "statement.txt")}
+    head = "Statement, March: 1,2,3\n" * 400
+    whole = head + "Prepared for Hartleys Family Trust."
+    kept = whole[:LEDGER_OUTPUT_CHARS]
+    assert "Hartleys" not in kept and len(kept) == LEDGER_OUTPUT_CHARS
+    row = _seeded(scene, plain, [(statement, kept)], run_id="run_a")
+    assert app_work.held_back(scene.platform, row, SAID, []) == "unsure", "no conversation kept"
+    _kept_conversation(scene, row.id, "run_a", whole)
+    assert app_work.held_back(scene.platform, row, SAID, []) == "client"
+    # The control: the whole answer names nobody, so the result goes back.
+    acme = _seeded(scene, plain, [(statement, kept)], run_id="run_b")
+    _kept_conversation(scene, acme.id, "run_b", head + "Prepared for Acme.")
+    assert app_work.held_back(scene.platform, acme, SAID, []) == ""
+    # A conversation last kept BEFORE the call ended does not hold its answer.
+    stale = _seeded(scene, plain, [(statement, kept)], run_id="run_c")
+    _kept_conversation(scene, stale.id, "run_c", head + "Prepared for Acme.", at=utcnow() - timedelta(minutes=5))
+    assert app_work.held_back(scene.platform, stale, SAID, []) == "unsure"
+    # A client's path past the cut of a listing is read there too.
+    listing = "\n".join(str(plain / f"f{i:04d}.txt") for i in range(300)) + "\n" + str(clients / "x.pdf")
+    listed = _seeded(scene, plain, [({"path": "."}, listing[:LEDGER_OUTPUT_CHARS])], run_id="run_d")
+    _kept_conversation(scene, listed.id, "run_d", listing)
+    assert app_work.held_back(scene.platform, listed, SAID, []) == "client"
+
+
+@pytest.mark.parametrize("lane", ["flat", "steps"])
+def test_a_real_run_that_read_a_long_statement_reads_its_whole_answer(scene, tmp_path, monkeypatch, lane):
+    """Through the real runtime, in both of its lanes (the flat loop, and the
+    planned lane whose steps each run their own loop), which keep what the
+    run's model was given: a long statement naming the client after what the
+    ledger keeps holds the result; the same statement naming nobody gives it
+    back (never "unsure": the conversation was kept after the call)."""
+    from iron_jarvis.agents.transcript import steps_key
+    from iron_jarvis.core.models import RunTranscript
+
+    _clients, plain, _downloads = _hartleys_plain(tmp_path, monkeypatch)
+    if lane == "flat":
+        monkeypatch.setattr(scene.platform.config, "decompose_local_tasks", False)
+    _door(scene)
+    assert _switch(scene, CLAUDE, True).status_code == 200
+    head = "Statement, March: 1,2,3\n" * 400
+
+    async def one(name: str):
+        # The file's own name names nobody: only its words past the cut do.
+        statement = plain / f"statement-{len(list(plain.iterdir()))}.txt"
+        statement.write_text(head + f"Prepared for {name} Family Trust.\n", encoding="utf-8")
+        _script(scene, [[ToolCall(id="c1", name="read_file", arguments={"path": str(statement)})], SAID])
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            tid = _task_id(await app.call("jarvis_task_start", _start_args("compare the statement", plain)))
+            return tid, _text(await app.until(tid, "ended"))
+
+    tid, text = asyncio.run(one("Acme"))
+    with session_scope(scene.engine) as db:
+        reads = [r for r in db.exec(select(ToolInvocation).where(ToolInvocation.session_id == tid))
+                 if r.tool == "read_file"]
+        kept = [t.run_id for t in db.exec(select(RunTranscript).where(RunTranscript.session_id == tid))]
+    assert reads and all(r.ok and "Acme" not in r.output for r in reads), "the ledger kept only the start"
+    run_ids = {r.agent_run_id for r in reads}
+    want = run_ids if lane == "flat" else {steps_key(r) for r in run_ids}
+    assert want <= set(kept), (lane, kept)
+    assert SAID in text and text.startswith(f"Task {tid}: Done."), text
+    tid, text = asyncio.run(one("Hartleys"))
+    assert text == app_work.HELD_CLIENT.format(words="Done", link=app_work.run_link(tid))
+
+
+def _workers(scene, root: Session, folder, n: int, *, last=None, chain: bool = False) -> None:
+    """``n`` worker sessions under ``root`` (linked through
+    ``AgentRun.parent_id``: all under its lead run, or each under the one
+    before when ``chain``); the LAST one's ledger holds ``last``."""
+    from iron_jarvis.core.models import AgentRun
+
+    with session_scope(scene.engine) as db:
+        db.add(AgentRun(id="run_lead", session_id=root.id))
+        db.commit()
+    parent = "run_lead"
+    for i in range(n):
+        rid = f"run_w{i}"
+        w = _seeded(scene, folder, [last] if (last and i == n - 1) else [], task="tidy part of it",
+                    origin="job:worker", run_id=rid)
+        with session_scope(scene.engine) as db:
+            db.add(AgentRun(id=rid, session_id=w.id, parent_id=parent))
+            db.commit()
+        if chain:
+            parent = rid
+
+
+def test_every_worker_under_the_run_is_read(scene, tmp_path, monkeypatch):
+    """P5: 25 workers (more than the team page shows), and a chain deeper than
+    the team page walks; only the last worker read the client's file."""
+    clients, plain, _downloads = _hartleys_plain(tmp_path, monkeypatch)
+    said = "Tidied: 3 files moved."
+    reads = ({"path": str(clients / "ledger.txt")}, "1,2,3")
+    for n, chain in ((3, False), (25, False), (5, True)):
+        root = _seeded(scene, plain, summary=said)
+        _workers(scene, root, plain, n, last=reads, chain=chain)
+        assert app_work.held_back(scene.platform, root, said, []) == "client", (n, chain)
+        # Reset the run ids for the next tree.
+        with session_scope(scene.engine) as db:
+            from iron_jarvis.core.models import AgentRun
+
+            for r in db.exec(select(AgentRun)):
+                db.delete(r)
+            db.commit()
+
+
+def test_more_workers_than_the_wall_reads_keeps_the_result(scene, tmp_path, monkeypatch):
+    _clients, plain, _downloads = _hartleys_plain(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_work, "WORKERS_MAX", 3)
+    root = _seeded(scene, plain)
+    _workers(scene, root, plain, 3)
+    assert app_work.held_back(scene.platform, root, SAID, []) == "", "the control: all three read"
+    over = _seeded(scene, plain)
+    from iron_jarvis.core.models import AgentRun
+
+    with session_scope(scene.engine) as db:
+        db.add(AgentRun(id="run_lead2", session_id=over.id))
+        for i in range(4):
+            w = Session(task="tidy part of it", origin="job:worker", status=SessionStatus.COMPLETED,
+                        workspace_path=str(plain))
+            db.add(w)
+            db.commit()
+            db.add(AgentRun(session_id=w.id, parent_id="run_lead2"))
+        db.commit()
+    assert app_work.held_back(scene.platform, over, SAID, []) == "unsure"
+
+
+def test_a_worker_whose_session_is_gone_keeps_the_result(scene, tmp_path, monkeypatch):
+    from iron_jarvis.core.models import AgentRun
+
+    _clients, plain, _downloads = _hartleys_plain(tmp_path, monkeypatch)
+    root = _seeded(scene, plain)
+    with session_scope(scene.engine) as db:
+        db.add(AgentRun(id="run_lead", session_id=root.id))
+        db.add(AgentRun(session_id="session_gone", parent_id="run_lead"))
+        db.commit()
+    assert app_work.held_back(scene.platform, root, SAID, []) == "unsure"
 
 
 def test_local_only_work_stays_in_iron_jarvis(scene):

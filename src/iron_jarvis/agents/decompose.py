@@ -1110,6 +1110,11 @@ async def execute_plan(
     # that legitimately succeeds still clears its own signature's streak, so
     # this only ever remembers calls that keep failing.
     breaker_state: dict[str, Any] = {}
+    # 44-a: every step's own conversation, kept as the flat loop keeps its
+    # one (``transcript.save_steps``), so the wall that decides what goes
+    # back to another app reads each answer a step was given whole (the
+    # ledger keeps only the start of a long one).
+    kept_steps: list[LLMMessage] = []
     results: list[StepResult] = list(done or [])
     prior: list[str] = [_prior_line(r) for r in results]
     resume_at = len(results) if done is not None else -1
@@ -1203,6 +1208,10 @@ async def execute_plan(
                 max_steps=(max_mini if left is None else max(1, min(max_mini, left))),
                 breaker_state=breaker_state,
             )
+            kept_steps.extend(messages)
+            from .transcript import save_steps
+
+            await save_steps(p.engine, run.id, session.id, kept_steps)
             # A mini-loop that spends its budget is a step OUTCOME (verify will
             # judge it), never a whole-run failure like the flat loop's budget.
             output = text if finished else (

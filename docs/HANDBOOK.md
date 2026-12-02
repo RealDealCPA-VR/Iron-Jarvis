@@ -153,9 +153,10 @@ it" and, when the task ends, gives you the result: what it did, and the files
 it made by their full paths, with a link that opens the task here.
 
 **Client work stays here.** When the task touched a client's folder or files,
-worked in a folder that holds a client's folder, named a client, or used Local
-only work, the app gets only "Done. It used client work, so the result stays
-in Iron Jarvis:" and the link. Nothing about that client leaves Iron Jarvis.
+worked in a folder that holds a client's folder, read or named a client (in
+any file, search or answer it saw), or used Local only work, the app gets only
+"Done. It used client work, so the result stays in Iron Jarvis:" and the link.
+Nothing about that client leaves Iron Jarvis.
 A task too big for Iron Jarvis to check all of it answers "Iron Jarvis could
 not check whether it used client work" with the link, never the result.
 
