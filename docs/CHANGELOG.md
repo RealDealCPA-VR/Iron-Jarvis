@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.647.1
+
+**What Local only work sets up stays Local only.** A schedule, rule, saved workflow, goal, watcher, night task or queued task made by **Local only** work now stays **Local only** itself, whatever becomes of the chat it reports to: it runs only on a model on your PC or network (any other model is refused by name), and when it reports into a chat that is not Local only it says how it went, never what it was asked or what it found.
+
 ## v1.647.0
 
 **Have Jarvis do it from Claude desktop, Claude Code or Codex.** In Claude desktop, Claude Code or Codex you can now say "have Jarvis tidy the downloads folder", and the task runs here, on your own PC, where you can see it.
@@ -77,7 +81,3 @@
 ## v1.630.0
 
 **A model server that only reuses a repeated request.** Some model servers of your own keep just the last request they were sent, and can only reuse it when the next request repeats it whole and adds to the end.
-
-## v1.629.0
-
-**Big tasks start inside the chat.** Ask for something long, made of several pieces of work ("research the three competitors, compare their prices, draft a one-page summary, then make a checklist"), and Jarvis still answers.

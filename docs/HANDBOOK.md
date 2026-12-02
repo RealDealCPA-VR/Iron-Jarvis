@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.647.0 (2026-11-19).*
+holds itself to. Current as of v1.647.1 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## What Local only work sets up stays Local only (v1.646.1)
+## What Local only work sets up stays Local only (v1.647.1)
 
 A schedule, rule, saved workflow, goal, watcher, night task or queued task
 made by **Local only** work now stays **Local only** itself, whatever becomes
