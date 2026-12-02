@@ -28,8 +28,12 @@ log = get_logger("daemon.maintenance")
 #: `-wal` open, and on a slow CI runner that window failed the gate with
 #: "[WinError 32] … ironjarvis.db-wal". The restore aborts BEFORE anything
 #: moves on that error (the WAL unlink / DB replace is its first step), so a
-#: retry is safe: dispose again — the connection is back in the pool by then —
-#: and try once more, ~2 s in all. Still held after that = truly in use, 409.
+#: retry is safe: dispose again and try once more, ~2 s in all. Still held
+#: after that = truly in use, 409. H-1 (a Tests gate retry, 2026-12-02): the
+#: held connection goes back into the pool it CAME FROM, which the dispose
+#: had already replaced, and stays open there (that pool is freed only by a
+#: full garbage collection), so a later dispose of the engine's new pool never
+#: reached it. Every attempt now disposes each pool the loop replaced, too.
 _RESTORE_ATTEMPTS = 20
 _RESTORE_RETRY_S = 0.1
 
@@ -805,13 +809,25 @@ def register(app: FastAPI, d) -> None:
         import time as _time
 
         held: PermissionError | None = None
+        replaced_pools: list[Any] = []
         for attempt in range(_RESTORE_ATTEMPTS):
             # Before EVERY attempt: a connection a background tick had checked
-            # out during the last try is back in the pool now and closes here.
+            # out when a pool was disposed went back into THAT pool, not the
+            # engine's new one; disposing every pool this loop replaced closes
+            # it (a pool closes only connections checked in, never one in use).
+            try:
+                replaced_pools.append(d.platform.engine.pool)
+            except Exception:  # noqa: BLE001 — an engine without a pool has none to close later
+                pass
             try:
                 d.platform.engine.dispose()
             except Exception:  # noqa: BLE001 — a pool that will not close still gets the replace attempt
                 pass
+            for pool in replaced_pools:
+                try:
+                    pool.dispose()
+                except Exception:  # noqa: BLE001 — a pool that will not close still gets the replace attempt
+                    pass
             try:
                 moved = restore_backup_live(home, archive)
                 break
