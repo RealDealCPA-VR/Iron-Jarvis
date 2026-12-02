@@ -86,6 +86,10 @@ YES_ON_PC = ("This one is picked up on your PC: answer Yes on Improvements in Ir
              "opens in that folder. Reply 2 for No or 3 to stop suggesting this kind.")
 NO_ROUTE = "Iron Jarvis can't answer this from here right now. Answer it on Improvements in Iron Jarvis."
 NOT_WAITING = "That suggestion was already answered or is no longer true, so nothing changed."
+#: A "1" refused because Emergency stop is on (the question is closed by
+#: then, so it says where the Yes is given once it is off).
+STOPPED_ON = ("Not done: Emergency stop is on, so nothing starts. Once it is off, answer Yes on "
+              "Improvements in Iron Jarvis.")
 SAID_NO = "→ No. Iron Jarvis won't suggest that again."
 STARTED = "→ Yes. It has started in that folder; the result waits in Iron Jarvis."
 _QUESTION_CAP = 500
@@ -379,13 +383,18 @@ async def answer(d: Any, proposal_id: str, said: str) -> "tuple[int, str]":
 def answered_words(said: str, status: int, detail: str, kind: str = "") -> str:
     """What the phone hears after its answer went through the route (the
     route's own refusal when it refused; Stop in the words the route's note
-    uses)."""
+    uses). Emergency stop's refusal is said in the phone's own sentence
+    (:data:`STOPPED_ON`: the question is closed, so the Yes is given on
+    Improvements once it is off)."""
+    from .engine import EMERGENCY_STOP_YES
     from .notices import kind_words
 
     if status == 404 or status == 409:
         return NOT_WAITING
+    words = " ".join(str(detail or "").split())
+    if status == 403 and words == EMERGENCY_STOP_YES:
+        return STOPPED_ON
     if not 200 <= status < 300:
-        words = " ".join(str(detail or "").split())
         return f"Not done: {words}" if words else "Not done: Iron Jarvis refused it."
     if said == STOP:
         return (f"→ Iron Jarvis won't suggest {kind_words(kind)} again. "
@@ -397,7 +406,8 @@ def answered_words(said: str, status: int, detail: str, kind: str = "") -> str:
 
 __all__ = [
     "CHAT_ASK", "HEAD", "LABEL_BASE", "LABEL_NAMED", "NO", "NO_ROUTE", "NOT_WAITING", "OPTIONS", "PROMPT_KIND",
-    "PROMPT_TTL", "RUN_ASK", "SAID_NO", "SETTING", "STARTED", "STOP", "YES", "YES_ON_PC", "answer", "answer_hint",
+    "PROMPT_TTL", "RUN_ASK", "SAID_NO", "SETTING", "STARTED", "STOP", "STOPPED_ON", "YES", "YES_ON_PC", "answer",
+    "answer_hint",
     "answered_words", "client_folder", "deliver", "destinations", "how_for", "how_of", "message_words",
     "prompt_fresh", "route_deps", "route_for", "send_one", "service_words", "setting_label", "setting_on",
 ]

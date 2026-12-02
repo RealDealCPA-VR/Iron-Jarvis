@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.652.0
+
+**A suggestion about your work shows in the chat for that folder.** A suggestion Iron Jarvis noticed in your work (see "Iron Jarvis notices things about your work") now also comes to you where you are working.
+
 ## v1.651.0
 
 **A goal keeps its list from one try to the next.** A goal from chat now keeps one list of what there is to do, and every try works from it.
@@ -77,7 +81,3 @@
 ## v1.636.0
 
 **A local model's long job no longer stops mid-file.** If you run a model on your own PC or network, long coding jobs could end in the middle: the model would read your files, say "Now I'll write the answer", and stop, with nothing written.
-
-## v1.635.0
-
-**Add what you copied, your screen, or a file to Quick Ask.** Under the Quick Ask box (**Ctrl+Shift+Space**) there are now three buttons: **What I copied**, **My screen** and **Add a file**.

@@ -465,17 +465,36 @@ def candidates(platform: Any, now: "datetime | None" = None) -> list[Candidate]:
 # --------------------------------------------------------------------------- #
 # withdraw what is no longer true
 # --------------------------------------------------------------------------- #
+def _shown_chat(platform: Any, p: ProposalRecord) -> str:
+    """The saved chat ``p``'s line rode in (``shown_in``), "" for none: a
+    ``turn:<id>`` mark is read through the chat the page linked that turn to
+    (a new chat's first turn named none when the line was claimed). BLOCKING."""
+    where = str(getattr(p, "shown_in", "") or "").strip()
+    if where.startswith("turn:"):
+        from ..agents.chat_delivery import chat_of_turn
+
+        return chat_of_turn(platform, where[len("turn:"):])
+    return where
+
+
 def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str],
                 ignore: "tuple[str, ...]" = ()) -> bool:
     """``ignore`` (03-b): work entries that never count as "work resumed in
     its folder": the chat a line is about to ride in (being in that chat is
-    the moment the line is for, not a sign it was picked up)."""
+    the moment the line is for, not a sign it was picked up). The chat a line
+    already RODE in (``shown_in``) never counts either, for every reader (the
+    pass's withdraw step, the check before a send, the next line), so an
+    unanswered line is not withdrawn by the reply that carried it (03-b
+    review); only OTHER work in the folder since withdraws it."""
     from ..workmap import keys
     from ..workmap.index import _row
     from ..workmap.models import OPEN_ITEM_OPEN, WorkEntry, WorkOpenItem
 
     if not kind_on(platform, p.kind):
         return False
+    shown = _shown_chat(platform, p)
+    if shown:
+        ignore = (*ignore, f"chat:{shown}")
     subject = p.subject_key or ""
     if p.folder and _is_forgotten(keys.folder_key(p.folder), forgotten):
         return False
@@ -948,6 +967,7 @@ def line_for_turn(
     *,
     folder: str,
     thread_id: str = "",
+    turn_id: str = "",
     turn_wall: Any = None,
     local_turn: bool = False,
     deadline: "float | None" = None,
@@ -967,9 +987,12 @@ def line_for_turn(
     is left waiting; so is a Local only one in a turn that does not itself
     stay on this network (``local_turn``). THIS chat (``thread_id``) is never
     "work resumed in its folder": being in the chat for that folder is the
-    moment the line is for. Past ``deadline`` (``time.monotonic``) nothing
-    is claimed: the reply went out without it. BLOCKING; RAISES when the
-    rows cannot be read (the lane's helper says nothing)."""
+    moment the line is for. The claim records that chat (``shown_in``; a new
+    chat's first turn that names none yet records ``turn:<turn_id>``, read
+    later through the chat the page linked it to), so no later check counts
+    it either. Past ``deadline`` (``time.monotonic``) nothing is claimed: the
+    reply went out without it. BLOCKING; RAISES when the rows cannot be read
+    (the lane's helper says nothing)."""
     from sqlalchemy import update
 
     from ..workmap import keys
@@ -981,6 +1004,8 @@ def line_for_turn(
     engine = platform.engine
     tid = str(thread_id or "").strip()
     ignore = (f"chat:{tid}",) if tid else ()
+    turn = str(turn_id or "").strip()
+    shown_in = tid or (f"turn:{turn}" if turn else None)
 
     def late() -> bool:
         return deadline is not None and time.monotonic() > deadline
@@ -1036,7 +1061,7 @@ def line_for_turn(
             update(ProposalRecord)  # type: ignore[call-overload]
             .where(ProposalRecord.id == picked.id, ProposalRecord.status == "pending",
                    ProposalRecord.shown_at.is_(None))  # type: ignore[union-attr]
-            .values(shown_at=when)
+            .values(shown_at=when, shown_in=shown_in)
         )
         if late():
             # The write waited (a lock) past the reply: the reply went out

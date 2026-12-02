@@ -443,6 +443,16 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("motivation/engine.py", "notify"): (
         1, "the morning briefing's push: only the person's own press on the autonomy route "
            "(POST briefing with notify); the engine's bus handler only files a suggestion"),
+    ("motivation/notice_phone.py", "direct_send"): (
+        3, "03-b: a suggestion about the owner's work to their two-way destinations (send_one: "
+           "comm/prompts' _send_chunked_sync imported, then called; deliver's call of send_one), "
+           "only on the autonomy.proposed event of a NEW row of source notice, and only once "
+           "notice_to_destination is on. Only the suggestion pass (notices.pass_once, from the "
+           "daemon's notices_loop) and a suggestion watcher's check (sentinels poll_once, from "
+           "the daemon's watcher loop or the page's Check now) make such a row; a rehearsal "
+           "runs neither, its run's tools are held by registry.invoke, and the work record "
+           "never holds its run (workmap/collect.run_candidates skips REHEARSAL_OPTION), so "
+           "no suggestion is ever about one"),
     ("platform.py", "chat_post"): (
         1, "a schedule's report into the chat it was set up from when no run of its own wrote it "
            "(_schedule_report, report_to_chat, idea 39): called only from _fire; a rehearsal goes "

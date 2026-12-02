@@ -122,6 +122,7 @@ def _unshow(s, pid: str) -> None:
     with session_scope(s.engine) as db:
         row = db.get(ProposalRecord, pid)
         row.shown_at = None
+        row.shown_in = None
         db.add(row)
         db.commit()
 
@@ -363,6 +364,57 @@ def test_this_chat_is_never_work_resumed_but_another_chat_is(desk):
     assert _row(desk, desk.row.id).status == "withdrawn"
 
 
+@pytest.mark.parametrize("lane", LANES)
+def test_the_chat_a_line_rode_in_never_withdraws_it_later_but_another_chat_does(desk, lane):
+    """Review (03-b): the reply that carried the line makes its chat newer
+    than the suggestion, so the NEXT suggestion pass (and the check before a
+    phone message) read that chat as "work resumed" and withdrew every
+    unanswered line within hours. The claim records the chat it rode in;
+    only OTHER work in the folder since withdraws it."""
+    here = _chat(desk, "Intake today", desk.intake, days_ago=0.0)
+    assert _turn(desk.client, lane, workspace_dir=desk.intake, thread_id=here)["work_notice"] == _line(desk)
+    assert _row(desk, desk.row.id).shown_in == here
+    for _ in range(2):
+        assert N.pass_once(desk.platform)["withdrawn"] == 0
+        assert _row(desk, desk.row.id).status == "pending"
+        assert N.still_true(desk.platform, desk.row.id) is True
+    # The owner can still answer it on the line and on Improvements.
+    assert any(p["id"] == desk.row.id for p in desk.client.get("/proposals?status=pending").json()["proposals"])
+    # Another chat in that folder since: the work was picked up.
+    _chat(desk, "Intake again", desk.intake, days_ago=0.0)
+    assert N.pass_once(desk.platform)["withdrawn"] == 1
+    assert _row(desk, desk.row.id).status == "withdrawn"
+
+
+def test_a_new_chats_first_turn_keeps_its_line_once_the_page_names_the_chat(desk):
+    """A new chat's first turn names no chat yet: the claim records the turn,
+    and the chat the page linked it to (the turn's own record) is that line's
+    chat from then on."""
+    from iron_jarvis.core.models import ChatTurnRecord
+
+    turn = "turn-03b-review-first"
+    assert N.line_for_turn(desk.platform, folder=desk.intake, turn_id=turn) == _line(desk)
+    assert _row(desk, desk.row.id).shown_in == f"turn:{turn}"
+    here = _chat(desk, "New chat", desk.intake, days_ago=0.0)
+    with session_scope(desk.engine) as db:
+        db.add(ChatTurnRecord(id=turn, thread_id=here, status="done"))
+        db.commit()
+    assert N.pass_once(desk.platform)["withdrawn"] == 0
+    assert _row(desk, desk.row.id).status == "pending"
+    _chat(desk, "Another chat", desk.intake, days_ago=0.0)
+    assert N.pass_once(desk.platform)["withdrawn"] == 1
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_both_lanes_record_a_new_chats_turn_with_its_line(desk, lane):
+    """The lanes' helper hands the turn's name to the claim when the turn
+    names no chat yet (both lanes, one helper)."""
+    turn = f"turn-03b-review-{lane}"
+    got = _turn(desk.client, lane, workspace_dir=desk.intake, turn_id=turn)
+    assert got["work_notice"] == _line(desk)
+    assert _row(desk, desk.row.id).shown_in == f"turn:{turn}"
+
+
 def test_no_line_under_emergency_stop_or_with_its_switches_off(desk):
     for key, value in (("autonomy_kill_switch", True), ("notice_work", False), ("notice_stalled_work", False)):
         old = getattr(desk.platform.config, key)
@@ -539,6 +591,21 @@ def test_a_yes_on_a_run_from_the_line_brings_its_last_line_home_and_emergency_st
     desk.platform.config.autonomy_kill_switch = True
     stopped = desk.client.post(f"/proposals/{row.id}/approve", json={"chat_thread_id": chat})
     assert stopped.status_code == 403 and orch.calls == []
+    # In the app's word (the line and Improvements show this detail as it
+    # stands): Emergency stop, never the engine's "kill switch" (03-b review).
+    from iron_jarvis.motivation.engine import EMERGENCY_STOP_YES
+
+    assert stopped.json()["detail"] == EMERGENCY_STOP_YES
+    assert "Emergency stop" in EMERGENCY_STOP_YES and "kill switch" not in EMERGENCY_STOP_YES.lower()
+    # The line's test drives the same words, and the line's "gone" sentence is
+    # the phone's (one sentence for one thing).
+    from iron_jarvis.motivation import notice_phone as NP
+
+    root = Path(__file__).resolve().parents[1] / "dashboard"
+    line_test = (root / "__tests__" / "work-notice-line.test.tsx").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert f'"{EMERGENCY_STOP_YES}"' in line_test
+    line_lib = (root / "lib" / "workNotice.ts").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert f'WORK_NOTICE_GONE = "{NP.NOT_WAITING}"' in line_lib
     desk.platform.config.autonomy_kill_switch = False
     yes = desk.client.post(f"/proposals/{row.id}/approve", json={"chat_thread_id": chat})
     assert yes.status_code == 200, yes.text

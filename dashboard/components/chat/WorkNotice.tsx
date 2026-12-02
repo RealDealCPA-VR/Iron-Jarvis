@@ -21,8 +21,8 @@
  *   Stop → POST /proposals/{id}/reject {stop_kind: true} (its kind's switch
  *          off, with Undo, through the one settings writer)
  *
- * A 404 or 409 (answered somewhere else, or no longer true) shows the route's
- * own sentence instead. The answer is handed to `onSettle`, so the page stores
+ * A 404 or 409 (answered somewhere else, or no longer true) shows the line's
+ * own sentence instead (WORK_NOTICE_GONE). The answer is handed to `onSettle`, so the page stores
  * it ON THE MESSAGE and a reopened chat shows the answer, never the question.
  * On screen, the line is its bell row read (lib/workNotice).
  */
@@ -37,6 +37,7 @@ import {
   WORK_NOTICE_AFTER_CHAT,
   WORK_NOTICE_AFTER_NO,
   WORK_NOTICE_AFTER_RUN,
+  WORK_NOTICE_GONE,
   WORK_NOTICE_NO,
   WORK_NOTICE_STOP,
   WORK_NOTICE_YES,
@@ -94,13 +95,15 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
       }
     } catch (e) {
       const f = failureOf(e);
-      const said = (f.message ?? "").trim();
       if (f.status === 404 || f.status === 409) {
-        settle("gone", said);
+        // Answered somewhere else, or no longer true: the line's own words
+        // (the route's say "proposal is already …").
+        settle("gone", WORK_NOTICE_GONE);
         return;
       }
-      // Refused (Emergency stop, a run that could not start): its own words.
-      setError(said || DID_NOT_WORK);
+      // Refused (Emergency stop, a run that could not start): the route's
+      // own sentence ("Emergency stop is on, so nothing starts. …").
+      setError((f.message ?? "").trim() || DID_NOT_WORK);
     } finally {
       setPending(null);
     }

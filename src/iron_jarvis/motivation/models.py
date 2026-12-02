@@ -105,6 +105,10 @@ class ProposalRecord(SQLModel, table=True):
     local_only: bool = False
     #: When it rode under a chat reply (03-b); None = not yet.
     shown_at: datetime | None = None
+    #: 03-b review: the saved chat it rode in (``turn:<turn id>`` for a new
+    #: chat's first turn that named none yet). That chat's own work is never
+    #: "work resumed in its folder" (``notices._still_true``); None = none.
+    shown_in: str | None = None
     #: 03-b (D-03.2): when its ONE message to the owner's two-way
     #: destinations was claimed (``motivation/notice_phone``); None = never.
     phoned_at: datetime | None = None

@@ -56,6 +56,10 @@ export const WORK_NOTICE_AFTER_NO = "OK. Iron Jarvis won't suggest this again.";
 export const WORK_NOTICE_AFTER_RUN = "Started in that folder. Its result will come back to this chat.";
 /** After a Yes that opens a chat (when the route gave no note). */
 export const WORK_NOTICE_AFTER_CHAT = "A new chat opens in that folder. Nothing starts until you send.";
+/** An answer to a suggestion that was answered elsewhere or withdrawn (a 404
+ *  or 409): the line's own words, never the route's engine text (the phone
+ *  says the same, `notice_phone.NOT_WAITING`). */
+export const WORK_NOTICE_GONE = "That suggestion was already answered or is no longer true, so nothing changed.";
 
 const ID_RE = /^prop_[0-9a-f]{6,32}$/;
 const KINDS: readonly WorkNoticeKind[] = ["open_item", "stalled_work", "new_files"];

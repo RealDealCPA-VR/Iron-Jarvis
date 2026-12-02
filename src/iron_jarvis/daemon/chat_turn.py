@@ -14453,9 +14453,12 @@ async def work_notice_for(
                 from ..agents.chat_delivery import chat_of_turn
 
                 tid = chat_of_turn(platform, turn_id)
+            # The claim records the chat the line rides in (or this turn, read
+            # later through the chat the page links it to): that chat's own
+            # work never withdraws the line (03-b review).
             return _notices.line_for_turn(
-                platform, folder=folder, thread_id=tid, turn_wall=turn_wall, local_turn=local_turn,
-                deadline=deadline,
+                platform, folder=folder, thread_id=tid, turn_id="" if tid else turn_id,
+                turn_wall=turn_wall, local_turn=local_turn, deadline=deadline,
             )
 
         return await asyncio.wait_for(asyncio.to_thread(pick), timeout=WORK_NOTICE_WAIT_S)

@@ -372,6 +372,7 @@
    "usage",
    "used",
    "used_more",
+   "work_notice",
    "workflow_draft"
   ],
   "reply": "Done.",
@@ -572,6 +573,7 @@
    "usage",
    "used",
    "used_more",
+   "work_notice",
    "workflow_draft"
   ],
   "reply": "Done.",
@@ -983,6 +985,7 @@
    "usage",
    "used",
    "used_more",
+   "work_notice",
    "workflow_draft"
   ],
   "reply": "Done.",
@@ -1185,6 +1188,7 @@
    "usage",
    "used",
    "used_more",
+   "work_notice",
    "workflow_draft"
   ],
   "reply": "Done.",

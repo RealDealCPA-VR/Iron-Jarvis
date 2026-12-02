@@ -62,6 +62,11 @@ _DIAL_AUTOEXEC: dict[str, set[str]] = {
 #: Cap on pending (un-acted) proposals per goal so suggest-mode ticks can't pile
 #: up an unbounded backlog; once full, a tick reuses the existing queue.
 _MAX_PENDING_PER_GOAL = 5
+#: Next leaps 03-b review: what a Yes hears while Emergency stop is on (the
+#: approve route keeps it as its 403's words, so Improvements, the line under
+#: a chat reply and the phone all say it in the app's own word, never the
+#: engine's "kill switch").
+EMERGENCY_STOP_YES = "Emergency stop is on, so nothing starts. Turn it off on the Autonomy page first."
 
 
 async def _off_loop(fn: Any, *args: Any) -> Any:
@@ -965,7 +970,7 @@ class IntentEngine:
                 raise ValueError(f"proposal is already {current.status if current else 'gone'}")
             return NoticeDoor(door)
         if getattr(self.p.config, "autonomy_kill_switch", False):
-            raise PermissionError("autonomy kill switch is engaged")
+            raise PermissionError(EMERGENCY_STOP_YES)
         if self.orchestrator is None:
             raise RuntimeError("no orchestrator wired to execute the proposal")
         # Serialize the claim→execute span (same lock deliberate() uses) and claim

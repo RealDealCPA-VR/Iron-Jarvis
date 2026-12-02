@@ -243,7 +243,9 @@ def test_one_starts_a_watchers_work_through_the_approve_route_and_emergency_stop
     phone.platform.config.autonomy_kill_switch = True
     res = _say(phone, "1")
     assert res[0]["status"] == "suggestion_refused", res
-    assert "Not done: " in phone.fake.texts[-1] and "kill switch" in phone.fake.texts[-1], phone.fake.texts[-1]
+    # The app's word, Emergency stop, never the engine's "kill switch" (03-b review).
+    assert phone.fake.texts[-1].endswith(NP.STOPPED_ON), phone.fake.texts[-1]
+    assert "Emergency stop is on" in NP.STOPPED_ON and "kill switch" not in phone.fake.texts[-1].lower()
     assert orch.calls == []
     assert _row(phone, row.id).status == "pending"  # it still waits on Improvements
     phone.platform.config.autonomy_kill_switch = False

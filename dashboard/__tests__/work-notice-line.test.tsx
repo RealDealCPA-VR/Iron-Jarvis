@@ -70,6 +70,7 @@ import {
   NOTICES_SEEN_KEY,
   WORK_NOTICE_AFTER_NO,
   WORK_NOTICE_AFTER_RUN,
+  WORK_NOTICE_GONE,
   WORK_NOTICE_STOP,
   applySettledNotices,
   decodeWorkNotice,
@@ -238,23 +239,31 @@ describe("the line under the reply", () => {
     expect(postMock).toHaveBeenLastCalledWith(`/proposals/${ID}/reject`, { stop_kind: true });
   });
 
-  it("answered elsewhere, or no longer true: the route's own sentence, stored", async () => {
-    postMock.mockRejectedValueOnce(new ApiError("That suggestion could not be approved: proposal is already withdrawn", 409));
+  it.each([
+    [409, "proposal is already withdrawn"],
+    [404, "proposal not found"],
+  ])("answered elsewhere, or no longer true (%i): the line's own sentence, stored, never the route's", async (status, raw) => {
+    postMock.mockRejectedValueOnce(new ApiError(raw, status));
     const settle = vi.fn();
     render(<WorkNotice notice={LINE} onSettle={settle} />);
     fireEvent.click(screen.getByTestId("work-notice-yes"));
     await waitFor(() => expect(screen.getByTestId("work-notice").getAttribute("data-state")).toBe("gone"));
-    expect(screen.getByTestId("work-notice-answered").textContent).toContain("already withdrawn");
-    expect(settle.mock.calls[0][0].state).toBe("gone");
+    const shown = screen.getByTestId("work-notice-answered").textContent ?? "";
+    expect(shown).toBe(WORK_NOTICE_GONE);
+    expect(shown.toLowerCase()).not.toContain("proposal");
+    expect(settle).toHaveBeenCalledWith({ ...LINE, state: "gone", note: WORK_NOTICE_GONE });
   });
 
-  it("Emergency stop refuses a Yes in the route's words, and the line stays open", async () => {
-    postMock.mockRejectedValueOnce(
-      new ApiError("Iron Jarvis is not allowed to run that suggestion: autonomy kill switch is engaged", 403));
+  it("Emergency stop refuses a Yes in the route's words (the app's word), and the line stays open", async () => {
+    // The approve route's 403 detail (motivation/engine.EMERGENCY_STOP_YES,
+    // pinned there by tests/test_work_notice_line.py).
+    const stopped = "Emergency stop is on, so nothing starts. Turn it off on the Autonomy page first.";
+    postMock.mockRejectedValueOnce(new ApiError(stopped, 403));
     const settle = vi.fn();
     render(<WorkNotice notice={RUN} onSettle={settle} />);
     fireEvent.click(screen.getByTestId("work-notice-yes"));
-    await waitFor(() => expect(screen.getByTestId("work-notice-error").textContent).toContain("kill switch"));
+    await waitFor(() => expect(screen.getByTestId("work-notice-error").textContent).toBe(stopped));
+    expect(screen.getByTestId("work-notice-error").textContent?.toLowerCase()).not.toContain("kill switch");
     expect(settle).not.toHaveBeenCalled();
     expect(screen.getByTestId("work-notice").getAttribute("data-state")).toBe("open");
   });

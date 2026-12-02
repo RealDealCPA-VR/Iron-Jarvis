@@ -147,8 +147,9 @@ this kind**.
   in a terminal's chat, in Chat beside or in a coding session.
 - **Still true when you see it.** Just before it shows, Iron Jarvis checks it
   again; one that is no longer true (the item was closed, the work was picked
-  up in another chat) is taken off the list instead. Chatting in that folder
-  is never taken as "picked up": that is the moment the line is for.
+  up in another chat) is taken off the list instead. The chat where the line
+  shows is never taken as "picked up", then or later: that is the moment the
+  line is for, so a line you have not answered yet stays answerable.
 - **What the answers do.** **Yes** on an open item or unfinished work opens a
   new chat in that folder (nothing starts until you send); **Yes** on a
   watcher's files starts that work in its folder, and its result comes back to
