@@ -293,6 +293,27 @@ def test_on_a_task_starts_from_the_app_at_low_trust_with_what_it_attached_fenced
     assert "not-a-real-one" not in run.task and "password=***" in run.task
 
 
+def test_a_secret_in_the_words_is_masked_in_the_answer_the_ledger_keeps(scene):
+    _door(scene)
+    assert _switch(scene, CLAUDE, True).status_code == 200
+    _script(scene, ["Done."])
+
+    async def go():
+        async with McpApp(scene, _key(scene, CLAUDE)) as app:
+            got = await app.call("jarvis_task_start", {"words": "log in with password=not-a-real-one and tidy"})
+            assert got["isError"] is False, got
+            await app.until(_task_id(got), "ended")
+            return _text(got)
+
+    said = asyncio.run(go())
+    with session_scope(scene.engine) as db:
+        [row] = [r for r in db.exec(select(ToolInvocation)) if r.tool == "jarvis_task_start"]
+        [run] = [s for s in db.exec(select(Session)) if str(s.origin or "").startswith("app:")]
+    for kept in (row.args_json, row.output, run.task, said):
+        assert "not-a-real-one" not in kept, kept
+    assert "password=***" in row.output
+
+
 def test_an_app_origin_asks_unattended_and_its_words_name_no_client(scene, monkeypatch):
     origin = app_work.app_origin(CLAUDE)
     assert origin.startswith(runtime_mod.ASKING_ORIGINS)
@@ -522,9 +543,162 @@ def test_a_record_that_cannot_be_read_keeps_the_result_in_iron_jarvis(scene, mon
     def boom(*a, **k):
         raise RuntimeError("unreadable")
 
-    monkeypatch.setattr(app_work, "_run_record", boom)
     row = SimpleNamespace(id="session_x", task="t", origin="app:" + CLAUDE)
-    assert app_work.held_back(scene.platform, row, "an answer", []) == "client"
+    assert app_work.held_back(scene.platform, row, "an answer", []) == "", "the control"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(store, "load_map", boom)  # the client record cannot be read
+        assert app_work.held_back(scene.platform, row, "an answer", []) == "unsure"
+    monkeypatch.setattr(app_work, "_run_record", boom)
+    assert app_work.held_back(scene.platform, row, "an answer", []) == "unsure"
+
+
+# The wall reads the WHOLE record, and fails closed past what it reads
+# (the independent review's probes: a record the wall read only part of, a
+# relative path, words it read only the start of).
+ANSWER = "Compared the two ledgers: 3 differences."
+HTML_NOISE = "<p>x</p>" * 400  # 400 "/p" matches in one ledger output
+
+
+def _seeded(scene, folder, calls=(), *, task: str = "compare the ledgers", summary: str = ANSWER) -> Session:
+    """An ended app run in ``folder`` whose ledger holds ``calls`` (each
+    ``(args, output)``), oldest first."""
+    with session_scope(scene.engine) as db:
+        s = Session(task=task, origin="app:" + CLAUDE, status=SessionStatus.COMPLETED,
+                    workspace_path=str(folder), summary=summary)
+        db.add(s)
+        db.commit()
+        sid = s.id
+        for args, output in calls:
+            db.add(ToolInvocation(session_id=sid, agent_run_id="r", tool="read_file",
+                                  args_json=json.dumps(args), output=output))
+            db.commit()
+        row = db.get(Session, sid)
+        db.expunge(row)
+    return row
+
+
+def _ac_scene(tmp_path, monkeypatch):
+    """A confirmed client whose folder is ``Work/AC-001`` (its name in no
+    path), a ``Plain`` folder that holds no client's folder."""
+    work = tmp_path / "Work"
+    ac = work / "AC-001"
+    ac.mkdir(parents=True)
+    (ac / "ledger.txt").write_text("1,2,3", encoding="utf-8")
+    plain = tmp_path / "Plain"
+    plain.mkdir()
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(ac)])]))
+    return work, ac, plain
+
+
+def _client_read(ac):
+    return ({"path": str(ac / "ledger.txt")}, "1,2,3")
+
+
+def test_the_wall_reads_every_page_of_the_record(scene, tmp_path, monkeypatch):
+    _work, ac, plain = _ac_scene(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_work, "LEDGER_PAGE", 3)
+    filler = [({"path": f"n{i}.txt"}, "ok") for i in range(10)]
+    clean = _seeded(scene, plain, filler)
+    assert app_work.held_back(scene.platform, clean, ANSWER, []) == "", "the control: nothing has an owner"
+    row = _seeded(scene, plain, [*filler, _client_read(ac)])
+    assert app_work.held_back(scene.platform, row, ANSWER, []) == "client", "the read on page 4 was seen"
+
+
+def test_a_record_bigger_than_the_wall_reads_keeps_the_result(scene, tmp_path, monkeypatch):
+    _work, ac, plain = _ac_scene(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_work, "LEDGER_PAGE", 4)
+    monkeypatch.setattr(app_work, "LEDGER_ROWS", 10)
+    filler = [({"path": f"n{i}.txt"}, "ok") for i in range(10)]
+    assert app_work.held_back(scene.platform, _seeded(scene, plain, filler), ANSWER, []) == ""
+    over = _seeded(scene, plain, [*filler, ({"path": "n10.txt"}, "ok")])
+    assert app_work.held_back(scene.platform, over, ANSWER, []) == "unsure", "one row past what it reads"
+    got = app_work.answer_for(scene.platform, over)
+    assert got["words"] == app_work.HELD_UNSURE.format(words="Done", link=app_work.run_link(over.id))
+    assert "differences" not in got["words"]
+
+
+def test_more_paths_than_the_wall_reads_keeps_the_result(scene, tmp_path, monkeypatch):
+    _work, _ac, plain = _ac_scene(tmp_path, monkeypatch)
+    monkeypatch.setattr(app_work, "PATHS_MAX", 5)
+    listing = "\n".join(str(plain / f"f{i}.txt") for i in range(6))
+    row = _seeded(scene, plain, [({"path": "."}, listing)])
+    assert app_work.held_back(scene.platform, row, ANSWER, []) == "unsure"
+
+
+def test_many_paths_before_a_client_read_never_crowd_it_out(scene, tmp_path, monkeypatch):
+    """Two rows of HTML-like output (800 "/p" matches) before the read: the
+    same path is counted once, and the read after them is still seen."""
+    _work, ac, plain = _ac_scene(tmp_path, monkeypatch)
+    noise = [({"path": f"page{i}.html"}, HTML_NOISE) for i in range(2)]
+    row = _seeded(scene, plain, [*noise, _client_read(ac)])
+    assert app_work.held_back(scene.platform, row, ANSWER, []) == "client"
+    quiet = _seeded(scene, plain, noise)
+    assert app_work.held_back(scene.platform, quiet, ANSWER, []) == ""
+    said = f"Compared it with {ac / 'ledger.txt'}: 3 differences."
+    assert app_work.held_back(scene.platform, quiet, said, []) == "client", "the answer's own path, on its own"
+
+
+def test_a_client_file_read_by_a_relative_path_keeps_the_result(scene, tmp_path, monkeypatch):
+    """The file tools take paths relative to the run's folder. ``Work`` is no
+    client's, but it holds the client's folder ``AC-001``."""
+    work, _ac, _plain = _ac_scene(tmp_path, monkeypatch)
+    row = _seeded(scene, work, [({"path": "AC-001/ledger.txt"}, "1,2,3")])
+    assert app_work.held_back(scene.platform, row, ANSWER, []) == "client"
+
+
+def test_a_relative_path_into_a_clients_type_folder_keeps_the_result(scene, tmp_path, monkeypatch):
+    """No client is on the record yet: ``Clients/Smith`` is walled by its path
+    alone, and only the path resolved in the run's folder shows it."""
+    work = tmp_path / "Work"
+    (work / "Clients" / "Smith").mkdir(parents=True)
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map())
+    plain_read = _seeded(scene, work, [({"path": "notes/today.txt"}, "ok")])
+    assert app_work.held_back(scene.platform, plain_read, ANSWER, []) == "", "the control"
+    for args in ({"path": "Clients/Smith/2025.txt"}, {"command": r"type Clients\Smith\2025.txt"}):
+        row = _seeded(scene, work, [(args, "ok")])
+        assert app_work.held_back(scene.platform, row, ANSWER, []) == "client", args
+
+
+def test_a_folder_that_holds_a_clients_folder_keeps_the_result(scene, tmp_path, monkeypatch):
+    """Any file under such a folder may be a client's, even one no path names
+    (``cd AC-001 && type ledger.txt``)."""
+    work, _ac, plain = _ac_scene(tmp_path, monkeypatch)
+    blind = ({"command": "cd AC-001 && type ledger.txt"}, "1,2,3")
+    assert app_work.held_back(scene.platform, _seeded(scene, plain, [blind]), ANSWER, []) == ""
+    assert app_work.held_back(scene.platform, _seeded(scene, work, [blind]), ANSWER, []) == "client"
+    # A call in a plain run that looked in that folder.
+    looked = _seeded(scene, plain, [({"path": str(work)}, "AC-001/\nnotes.txt")])
+    assert app_work.held_back(scene.platform, looked, ANSWER, []) == "client"
+
+
+def _hartleys_run(scene, tmp_path, monkeypatch, task: str) -> Session:
+    clients = tmp_path / "Clients" / "Hartleys"
+    clients.mkdir(parents=True)
+    plain = tmp_path / "Plain"
+    plain.mkdir()
+    monkeypatch.setattr(store, "load_map", lambda engine: make_map(confirmed=[(H_ID, "Hartleys", [str(clients)])]))
+    return _seeded(scene, plain, task=task)
+
+
+NAMES_IT = "Done. The Hartleys statements show 3 differences in March."
+
+
+def test_an_answer_is_read_for_names_whole_however_long_the_task(scene, tmp_path, monkeypatch):
+    long_task = "summarise the notes " + ("plain words " * 400)  # ~4800 characters, as with an attachment
+    row = _hartleys_run(scene, tmp_path, monkeypatch, long_task)
+    assert app_work.held_back(scene.platform, row, "Done. 3 differences in March.", []) == ""
+    assert app_work.held_back(scene.platform, row, NAMES_IT, []) == "client"
+    late = ("Line of the summary. " * 200) + NAMES_IT  # the name after ~4200 characters
+    assert len(late) < app_work.RESULT_CHARS
+    assert app_work.held_back(scene.platform, row, late, []) == "client"
+
+
+def test_a_name_across_two_pieces_is_still_read(scene, tmp_path, monkeypatch):
+    row = _hartleys_run(scene, tmp_path, monkeypatch, "summarise the notes")
+    size = wall.TEXT_MAX - app_work._PIECE_ROOM
+    for at in range(size - 12, size + 4):
+        answer = ("x" * (at - 1)) + " Hartleys statements."
+        assert app_work.held_back(scene.platform, row, answer, []) == "client", at
 
 
 def test_local_only_work_stays_in_iron_jarvis(scene):
@@ -601,9 +775,24 @@ def test_a_card_past_the_cap_is_refused_unasked_in_its_words(scene, tmp_path, mo
     assert app_work.CARD_CAP.format(label="Claude desktop", n=0) in rows[0].output
 
 
-def test_stop_requests_turns_the_switch_off_and_declines_the_apps_waiting_cards(scene):
+def test_a_count_that_cannot_be_kept_says_so_in_its_own_words(scene, monkeypatch):
     _door(scene)
     assert _switch(scene, CLAUDE, True).status_code == 200
+
+    def full_disk(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app_work, "_write_counts", full_disk)
+    assert app_work.take(scene.platform.config.home, CLAUDE, "cards", 10) == app_work.TAKE_UNCOUNTED
+    assert app_work.card_refusal(scene.platform, CLAUDE) == app_work.CARD_NOT_COUNTED.format(label="Claude desktop")
+    got = asyncio.run(app_work.start(scene.platform, CLAUDE, "tidy it"))
+    assert got == {"ok": False, "words": app_work.NOT_COUNTED.format(label="Claude desktop")}
+    assert _app_runs(scene) == []
+
+
+def _waiting_card(scene, action):
+    """A card a task from Claude desktop waits on, and one of the owner's own
+    chat; ``action`` (blocking) runs while both wait."""
     with session_scope(scene.engine) as db:
         s = Session(task="tidy", origin="app:" + CLAUDE, status=SessionStatus.ACTIVE)
         mine = Session(task="mine", origin="chat", status=SessionStatus.ACTIVE)
@@ -616,14 +805,32 @@ def test_stop_requests_turns_the_switch_off_and_declines_the_apps_waiting_cards(
     async def go():
         aid, fut = approvals.request("write_file", {}, session_id=sid)
         other_id, other = approvals.request("write_file", {}, session_id=mine_id)
-        r = await asyncio.to_thread(_switch, scene, CLAUDE, False)
+        r = await asyncio.to_thread(action)
         await asyncio.sleep(0)
         out = (r.status_code, r.json(), fut.done() and fut.result(), other.done())
         approvals.pop(aid)
         approvals.pop(other_id)
         return out
 
-    status, body, decision, other_done = asyncio.run(go())
+    return asyncio.run(go())
+
+
+def test_a_disconnect_declines_the_cards_the_apps_tasks_wait_on(scene):
+    _door(scene)
+    assert _switch(scene, CLAUDE, True).status_code == 200
+    status, body, decision, other_done = _waiting_card(
+        scene, lambda: scene.client.post(f"/work-record/other-apps/{CLAUDE}/disconnect"))
+    assert status == 200 and body["words"].startswith("Claude desktop is no longer connected.")
+    assert "1 step(s) waiting for your OK were declined" in body["words"]
+    assert decision == "deny"
+    assert other_done is False, "a card of the owner's own chat is never touched"
+    assert scene.platform.app_connections.tasks_on(CLAUDE) is False
+
+
+def test_stop_requests_turns_the_switch_off_and_declines_the_apps_waiting_cards(scene):
+    _door(scene)
+    assert _switch(scene, CLAUDE, True).status_code == 200
+    status, body, decision, other_done = _waiting_card(scene, lambda: _switch(scene, CLAUDE, False))
     assert status == 200 and body["work"] is False
     assert body["words"].startswith("Claude desktop can no longer hand Jarvis tasks.")
     assert "1 step(s) waiting for your OK were declined" in body["words"]
@@ -660,6 +867,37 @@ def test_chat_turns_an_apps_switch_off_and_only_a_pressed_undo_turns_it_back_on(
     assert scene.platform.app_connections.tasks_on(CLAUDE) is False
     assert R.restore(scene.platform, {**desc, "pressed": True}).startswith("undo:")
     assert scene.platform.app_connections.tasks_on(CLAUDE) is True
+
+
+def test_the_doors_open_the_place_that_holds_the_named_apps_row(scene):
+    """Claude Code's and Codex's rows (and switches) are drawn only in Chat ›
+    Code (``dashboard/lib/otherTools.ts`` MODE_APPS); Claude desktop's in the
+    chat list."""
+    from iron_jarvis.daemon import doors, page_doors
+
+    code = {"href": "/chat?view=code", "label": RAT.CODE_LABEL}
+    chat = {"href": "/chat", "label": RAT.LABEL}
+    for tool in (RAT.READER, RAT.WRITER):
+        for app, want in (("codex", code), ("claude-code", code), (CLAUDE, chat), ("", chat)):
+            got = doors.door_for(tool, SimpleNamespace(data={"app": app, "door": "/elsewhere"}))
+            assert got == want, (tool, app, got)
+    assert doors.door_for(RAT.WRITER, SimpleNamespace(data=None)) == chat
+    for words, href in (("let Codex hand you tasks", "/chat?view=code"),
+                        ("allow Claude Code to give Jarvis work", "/chat?view=code"),
+                        ("let Claude desktop hand you tasks", "/chat"),
+                        ("let Claude desktop and Codex hand you tasks", "/chat")):
+        [door] = page_doors.with_page_door([], words)
+        assert door["href"] == href, (words, door)
+    # The tools carry the app their door is for.
+    _door(scene, "codex")
+    assert _switch(scene, "codex", True).status_code == 200
+    ctx = ToolContext(workspace=scene.tmp, session_id="chat", agent_run_id="", config=scene.platform.config,
+                      event_bus=scene.platform.event_bus, engine=scene.engine)
+    read = asyncio.run(scene.platform.registry.get(RAT.READER).execute({"app": "Codex"}, ctx))
+    assert read.ok and read.data["app"] == "codex" and read.data["door"] == "/chat?view=code"
+    off = asyncio.run(scene.platform.registry.get(RAT.WRITER).execute({"app": "Codex"}, ctx))
+    assert off.ok, off.error
+    assert doors.door_for(RAT.WRITER, off) == code
 
 
 def test_chat_words_bring_the_reader_and_the_off_switch_and_turning_on_is_a_press():

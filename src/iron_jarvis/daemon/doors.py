@@ -144,7 +144,8 @@ _CATALOG: dict[str, dict[str, str]] = {
     "peer_allows": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
     "peer_allow_off": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
     # Next leaps 44-a: which other apps may hand Jarvis tasks: the switch is
-    # on the app's row under Other tools, at the foot of the chat list.
+    # on the app's row under Other tools, at the foot of the chat list
+    # (Claude Code and Codex: Chat › Code's; door_for picks by the app).
     "app_tasks": {"href": "/chat", "label": "Open Other tools"},
     "app_tasks_off": {"href": "/chat", "label": "Open Other tools"},
     # Next leaps 43-a: the model library is the Models tab on Model servers.
@@ -214,6 +215,17 @@ def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
                 return {"href": door, "label": "Open a chat in that folder"}
         except Exception:  # noqa: BLE001 — no door beats no reply
             pass
+    if tool_name in ("app_tasks", "app_tasks_off"):
+        # Next leaps 44-a: the app's own row. Claude Code's and Codex's are
+        # drawn only in Chat › Code; built from the app's id, never the
+        # tool's text as an address (no one app: the chat list).
+        try:
+            from ..settings.records_app_tasks import door_for as _app_door
+
+            data = getattr(result, "data", None)
+            return _app_door(str(data.get("app") or "") if isinstance(data, dict) else "")
+        except Exception:  # noqa: BLE001 — no door beats no reply
+            return None
     if tool_name == "browser_get_status":
         try:
             data = getattr(result, "data", None)

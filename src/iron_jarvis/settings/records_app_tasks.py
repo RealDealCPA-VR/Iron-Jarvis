@@ -40,7 +40,27 @@ WHICH_APP = "Say which app: Claude desktop, Claude Code or Codex."
 #: Where the switch is: the "Other tools" part at the foot of the chat list
 #: (Claude desktop) and of Chat › Code's list (Claude Code, Codex).
 HREF = "/chat"
+#: Claude Code's and Codex's rows are drawn only in Chat › Code
+#: (``dashboard/lib/otherTools.ts`` MODE_APPS).
+CODE_HREF = "/chat?view=code"
+CODE_APPS = ("claude-code", "codex")
 PLACE = "Other tools, at the foot of the chat list (Claude Code and Codex: in Chat › Code)"
+#: The door's label for each place.
+LABEL = "Open Other tools"
+CODE_LABEL = "Open Other tools in Chat › Code"
+
+
+def href_for(app: str) -> str:
+    """Where ``app``'s row (and its switch) is drawn."""
+    return CODE_HREF if app in CODE_APPS else HREF
+
+
+def door_for(app: str) -> dict[str, str]:
+    """The door to ``app``'s row: Chat › Code for Claude Code and Codex, the
+    chat list for Claude desktop (and for no one app)."""
+    code = app in CODE_APPS
+    return {"href": CODE_HREF if code else HREF, "label": CODE_LABEL if code else LABEL}
+
 
 NOT_HERE = "Which apps may hand Jarvis tasks can only be changed while Iron Jarvis's window is running."
 ON_IS_A_PRESS = (
@@ -143,9 +163,9 @@ class AppTasksTool(Tool):
         "List the other AI apps connected to Iron Jarvis (Claude desktop, Claude Code, Codex) and whether "
         "each may hand Jarvis tasks (the switch \"Let <app> hand Jarvis tasks\" under Other tools), with how "
         "many it handed in today. Reads only. Turning a switch ON is only the user's press on that app's "
-        "row; app_tasks_off turns one off."
+        "row; app_tasks_off turns one off. `app` (optional): the one app the user asked about."
     )
-    input_schema = {"type": "object", "properties": {}}
+    input_schema = {"type": "object", "properties": {"app": {"type": "string"}}}
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
 
@@ -153,13 +173,17 @@ class AppTasksTool(Tool):
         self.platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # The door opens the asked-about app's own row (Chat › Code for
+        # Claude Code and Codex); the list always shows every app.
+        app = _find(str((args or {}).get("app") or ""))
+        door = href_for(app)
         try:
             rows = await asyncio.to_thread(_rows, self.platform)
         except Exception:  # noqa: BLE001 — said in words, never a traceback
             return ToolResult(ok=False, error="Your connected apps could not be read just now.",
-                              data={"door": HREF})
+                              data={"door": door, "app": app})
         lines = ["Which other apps may hand Jarvis tasks:", *(_line(r) for r in rows), ON_IS_A_PRESS]
-        return ToolResult(ok=True, output="\n".join(lines), data={"apps": rows, "door": HREF})
+        return ToolResult(ok=True, output="\n".join(lines), data={"apps": rows, "door": door, "app": app})
 
 
 class AppTasksOffTool(R._RecordTool):
@@ -200,10 +224,10 @@ class AppTasksOffTool(R._RecordTool):
         now = await asyncio.to_thread(snap, self.platform, app)
         if not (now or {}).get("work"):
             return ToolResult(ok=False, error=f"{LABELS[app]} may not hand Jarvis tasks now, so nothing was changed.",
-                              data={"door": HREF})
+                              data={"door": href_for(app), "app": app})
         d = _d(self.platform)
         if d is None:
-            return ToolResult(ok=False, error=NOT_HERE, data={"door": HREF})
+            return ToolResult(ok=False, error=NOT_HERE, data={"door": href_for(app), "app": app})
         from fastapi import HTTPException
 
         from ..daemon.routes.work_map import change_app_tasks
@@ -211,14 +235,15 @@ class AppTasksOffTool(R._RecordTool):
         try:
             out = await change_app_tasks(d, app, False)
         except HTTPException as exc:
-            return ToolResult(ok=False, error=str(exc.detail), data={"door": HREF})
+            return ToolResult(ok=False, error=str(exc.detail), data={"door": href_for(app), "app": app})
         return ToolResult(
             ok=True,
             output=f"{out.get('words') or ''} {ON_IS_A_PRESS}",
             data={
                 "record_change": self._card("Switched off", f"{LABELS[app]} handing Jarvis tasks", "on", "off",
                                             f"app_tasks.{app}"),
-                "door": HREF,
+                "door": href_for(app),
+                "app": app,
             },
         )
 
@@ -273,4 +298,20 @@ def switch_on_asked(text: str) -> bool:
     return False
 
 
-ALL_PATTERNS = (_APP_NAME, _TASK_WORDS, _OFF_VERB, _ON_VERB, _NOT_BEFORE_ON)
+_DESKTOP_NAME = re.compile(r"\bclaude\s+desktop\b", re.IGNORECASE)
+_CODE_NAME = re.compile(r"\b(?:claude\s+code|codex)\b", re.IGNORECASE)
+#: The page door's label when the words name only Claude Code or Codex.
+CODE_ON_LABEL = "Turn it on in Chat › Code"
+
+
+def on_door(text: str, door: dict[str, str]) -> dict[str, str]:
+    """The page door ``app_tasks_on`` for *text*: Chat › Code when the words
+    name Claude Code or Codex and not Claude desktop (their rows are drawn
+    only there), else ``door`` as it is. Pure; linear."""
+    t = str(text or "")[:SCAN_CHARS]
+    if _CODE_NAME.search(t) and not _DESKTOP_NAME.search(t):
+        return {**door, "href": CODE_HREF, "label": CODE_ON_LABEL}
+    return door
+
+
+ALL_PATTERNS = (_APP_NAME, _TASK_WORDS, _OFF_VERB, _ON_VERB, _NOT_BEFORE_ON, _DESKTOP_NAME, _CODE_NAME)

@@ -198,6 +198,13 @@ async def _apps_change(d, name: str, *, connect: bool) -> dict[str, Any]:
         words = f"{label} is connected. {AFTER_CONNECT[name]}"
     else:
         words = f"{label} is no longer connected. What it recorded stays."
+        # Next leaps 44-a: a Disconnect turns the app's switch off, so the
+        # cards its tasks wait on are declined, as turning the switch off does.
+        from ...mcpserver import app_work
+
+        declined = await asyncio.to_thread(app_work.decline_waiting_cards, d.platform, name)
+        if declined:
+            words += APP_TASKS_DECLINED.format(n=declined)
     return {**row, "words": words}
 
 

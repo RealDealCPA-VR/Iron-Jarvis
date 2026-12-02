@@ -1326,6 +1326,11 @@ def with_page_door(entries: Any, text: Any, *, ready: "Callable[[str], bool | No
                 return base
             return base + [door]
         door = step.door()
+        if step.id == "app_tasks_on":
+            # Next leaps 44-a: Claude Code's and Codex's rows are in Chat › Code.
+            from ..settings.records_app_tasks import on_door
+
+            door = on_door(_scan(text), door)
         if len(kept) >= MAX_DOORS or any(e.get("href") == door["href"] for e in kept):
             return base
         return base + [door]
