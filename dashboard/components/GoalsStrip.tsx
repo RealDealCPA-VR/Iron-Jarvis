@@ -129,6 +129,59 @@ export interface GoalRecord {
   grant_offers_exact?: GrantOffer[] | null;
   /** v1.299.0: the goal's live standing grants (GET /goals/{id} and the list). */
   standing_grants?: StandingGrant[] | null;
+  /** Leap 08-b: its list, kept from one try to the next. The counts ride
+   *  every goal (GET /goals); the items by kind ride the detail only
+   *  (GET /goals/{id}), read when the card's list is opened. */
+  worklist?: GoalList | null;
+}
+
+/** Leap 08-b: one item of a goal's list (the daemon's `item_view`). */
+export interface GoalListItem {
+  id: string;
+  key: string;
+  label?: string;
+  status: string;
+  note?: string;
+  result_key?: string;
+  updated_at?: string;
+}
+
+/** Leap 08-b: a goal's list — counted from its rows, never from prose. */
+export interface GoalList {
+  summary?: {
+    total?: number;
+    done?: number;
+    doing?: number;
+    pending?: number;
+    failed?: number;
+  } | null;
+  words?: string;
+  items?: {
+    doing?: GoalListItem[];
+    pending?: GoalListItem[];
+    failed?: GoalListItem[];
+    done?: GoalListItem[];
+  } | null;
+}
+
+function listCount(v: number | null | undefined): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+
+/**
+ * Leap 08-b: a goal's list in words, from its COUNTS: "3 done, 1 doing,
+ * 4 still to do" (", 1 failed" when one could not be done) — the same words
+ * chat's goal_list says. null when the list is empty (nothing to show yet).
+ */
+export function goalListWords(g: Pick<GoalRecord, "worklist">): string | null {
+  const s = g.worklist?.summary ?? null;
+  const total = listCount(s?.total);
+  if (!s || total <= 0) return null;
+  const parts = [`${listCount(s.done)} done`];
+  if (listCount(s.doing)) parts.push(`${listCount(s.doing)} doing`);
+  parts.push(`${listCount(s.pending)} still to do`);
+  if (listCount(s.failed)) parts.push(`${listCount(s.failed)} failed`);
+  return parts.join(", ");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -380,6 +433,9 @@ export function GoalsStrip() {
           ? "border-rose-500/30 bg-rose-500/[0.07] text-rose-200 hover:bg-rose-500/[0.12]"
           : "border-accent/25 bg-accent/[0.06] text-zinc-200 hover:bg-accent/[0.1]";
         const dot = warn ? "bg-rose-400" : "bg-accent";
+        // Leap 08-b: the goal's list rides the pill's title, its counts only
+        // (the Autonomy card lists the items).
+        const listed = goalListWords(g);
         return (
           <Link
             key={g.id}
@@ -387,7 +443,7 @@ export function GoalsStrip() {
             data-goal-pill
             data-state={g.state}
             data-tone={warn ? "warn" : "ok"}
-            title={`${g.name} — ${paused ?? g.state} · ${spentVsBudget(g)} · open Autonomy`}
+            title={`${g.name} — ${paused ?? g.state} · ${spentVsBudget(g)}${listed ? ` · Its list: ${listed}` : ""} · open Autonomy`}
             className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs transition-colors ${pill}`}
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />

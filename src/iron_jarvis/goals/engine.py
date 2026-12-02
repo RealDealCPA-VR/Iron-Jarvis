@@ -74,6 +74,7 @@ from typing import Any
 from ..core.logging import get_logger
 from ..core.models import AgentType, Session, SessionStatus
 from ..core.db import session_scope
+from .goal_list import LIST_INSTRUCTION, list_block
 from .models import GoalContractRecord, budget_exceeded, budget_reached_words, grants_violation
 from .store import GoalStore
 
@@ -165,10 +166,9 @@ def refused_try_words(reason: str) -> str:
 
 
 #: The standing instruction appended to every iteration task, after the
-#: contract and the checkpoint block.
-_CONTINUE_INSTRUCTION = (
-    "Continue toward the goal; report precisely what remains."
-)
+#: contract, the checkpoint block and (leap 08-b) the goal's list: "Take the
+#: next items from the list. Add what you find. Report what remains."
+_CONTINUE_INSTRUCTION = LIST_INSTRUCTION
 
 #: Bounds on the deterministic checkpoint (it feeds the NEXT iteration's
 #: prompt, so it is budgeted like any other injected context).
@@ -451,6 +451,9 @@ class GoalEngine:
                 pass  # already finished
             except Exception:  # noqa: BLE001 — the goal is gone either way
                 log.exception("could not cancel deleted goal %s's running try %s", goal_id, running_sid)
+        # Leap 08-b: deleting a goal clears its list: the items are MOVED
+        # aside for the delete's Undo (``put_back_list``), never deleted.
+        self.set_aside_list(goal_id)
         revoked: list[str] = []
         grants = getattr(self.p, "grants", None)
         if grants is not None:
@@ -461,6 +464,126 @@ class GoalEngine:
             except Exception:  # noqa: BLE001 — the goal is gone; say what was not revoked
                 log.exception("standing grants of %s not revoked", goal_id)
         return revoked
+
+    # -- the goal's list (leap 08-b) --------------------------------------------
+
+    def list_store(self) -> Any:
+        """The worklist store the goal's list lives in (the platform's), or
+        None on a bare platform without one."""
+        return getattr(self.p, "worklist", None)
+
+    def list_view(self, goal_id: str, *, items: bool = False) -> "dict[str, Any] | None":
+        """The goal's list for ``GET /goals`` (``{summary, words}``) and
+        ``GET /goals/{id}`` (with ``items``). BLOCKING; never raises (no
+        list read is None)."""
+        from .goal_list import list_view
+
+        try:
+            return list_view(self.list_store(), goal_id, items=items)
+        except Exception:  # noqa: BLE001 — the goal still shows, without its list
+            log.warning("goal %s: its list could not be read", goal_id, exc_info=True)
+            return None
+
+    def set_aside_list(self, goal_id: str) -> int:
+        """Clear a goal's list by MOVING its items to where the delete's
+        Undo finds them (``worklist.store.removed_goal_board``); returns how
+        many moved. Called by :meth:`delete_goal` and again after a try of a
+        goal that was deleted while it ran (what that try added after the
+        delete goes too). BLOCKING; never raises."""
+        store = self.list_store()
+        if store is None:
+            return 0
+        from ..worklist.store import removed_goal_board
+
+        try:
+            return int(store.move_board(store.board_for_goal(goal_id), removed_goal_board(goal_id))["moved"])
+        except Exception:  # noqa: BLE001 — the goal is gone; its Undo still finds the list where it was
+            log.warning("goal %s: its list was not set aside", goal_id, exc_info=True)
+            return 0
+
+    def put_back_list(self, goal_id: str) -> dict[str, int]:
+        """The Undo of a delete: MOVE the goal's set-aside list back onto it;
+        returns ``{"moved", "dropped"}`` (an item the goal's list holds again
+        already stays as it is there). BLOCKING; raises when the list cannot
+        be read, so the Undo says so."""
+        store = self.list_store()
+        if store is None:
+            return {"moved": 0, "dropped": 0}
+        from ..worklist.store import removed_goal_board
+
+        return store.move_board(removed_goal_board(goal_id), store.board_for_goal(goal_id))
+
+    def _release_list(self, goal_id: str) -> int:
+        """At the START of a try: hand back every item a try that stopped
+        was still holding (``WorklistStore.release_stopped``: a holder whose
+        session is over; a Continue of a try still working keeps its own).
+        Returns how many. BLOCKING; never raises."""
+        store = self.list_store()
+        if store is None:
+            return 0
+        try:
+            return int(store.release_stopped(store.board_for_goal(goal_id)) or 0)
+        except Exception:  # noqa: BLE001 — the claim tool still re-offers a dead run's items
+            log.warning("goal %s: its list's held items were not released", goal_id, exc_info=True)
+            return 0
+
+    def _list_block(self, goal_id: str, released: int = 0) -> str:
+        """The list block a try's task carries (``goal_list.list_block``):
+        the counts and the first items still to do, read now. BLOCKING;
+        never raises (a list that cannot be read is said so)."""
+        from ..worklist.models import PENDING
+        from .goal_list import LIST_BLOCK_ITEMS, LIST_TITLE
+
+        store = self.list_store()
+        if store is None:
+            return ""
+        try:
+            board = store.board_for_goal(goal_id)
+            summary = store.summary(board)
+            # The items the try can take: those held by a run still working
+            # (a Continue beside it) are counted, never handed to it.
+            pending = store.items(board, statuses=[PENDING], limit=LIST_BLOCK_ITEMS)
+            return list_block(summary, pending, released=released)
+        except Exception:  # noqa: BLE001 — the try still runs; the list says it could not be read
+            log.warning("goal %s: its list could not be read for the try", goal_id, exc_info=True)
+            return f"{LIST_TITLE}\n\nThe list could not be read this time: `worklist_status` reads it."
+
+    def _copy_list_for(self, goal_id: str, rehearsal: str) -> str:
+        """Copy a goal's list for a rehearsal of it; returns the copy's board
+        ("" when there is no list store). BLOCKING; never raises (a copy that
+        failed leaves the rehearsal an empty list, never the goal's own)."""
+        store = self.list_store()
+        if store is None:
+            return ""
+        from ..worklist.store import rehearsal_goal_board
+
+        copy = rehearsal_goal_board(goal_id, rehearsal)
+        try:
+            store.copy_board(store.board_for_goal(goal_id), copy)
+        except Exception:  # noqa: BLE001
+            log.warning("goal %s: its list was not copied for the rehearsal", goal_id, exc_info=True)
+        return copy
+
+    def _clear_list_copy(self, copy: str) -> None:
+        """Drop a rehearsal's copy of the list. BLOCKING; never raises."""
+        store = self.list_store()
+        if store is None or not copy:
+            return
+        try:
+            store.clear(copy)
+        except Exception:  # noqa: BLE001
+            log.warning("a rehearsal's copy of a goal's list was not cleared (%s)", copy, exc_info=True)
+
+    async def _tidy_list_of_gone_goal(self, goal_id: str) -> None:
+        """After a try: when the goal was deleted while the try ran, what the
+        try added to its list after the delete is set aside too, so a
+        deleted goal's list stays clear. Never raises."""
+        try:
+            gone = await asyncio.to_thread(self.store.get, goal_id) is None
+            if gone:
+                await asyncio.to_thread(self.set_aside_list, goal_id)
+        except Exception:  # noqa: BLE001
+            log.warning("goal %s: its list was not tidied after its try", goal_id, exc_info=True)
 
     # -- who works on it (leap 08-a) --------------------------------------------
 
@@ -681,6 +804,8 @@ class GoalEngine:
         if why_not:
             # Said ONCE per reason (review, D-08.3), never at every fire.
             return await self._refuse_once(goal, why_not)
+        # Leap 08-b: a goal deleted while this try ran keeps its list clear.
+        await self._tidy_list_of_gone_goal(goal.id)
         # Idea 39 (39-a): a goal set up from a chat reports each try there,
         # ONCE, after its checks (its run writes nothing itself).
         await self._report_try(goal, result)
@@ -828,15 +953,27 @@ class GoalEngine:
                     words="report this try in the chat the goal was set up from",
                 )
             )
-        session = await self.orch.create_session(
-            self._compose_task(goal),
-            who.agent_type if who is not None else _agent_type(goal.agent_type),
-            project_id=goal.project_id,
-            allow_tools=goal.decoded_grants(),
-            origin=_goal_origin(goal.id),
-            options=options,
-            **self._who_kwargs(who),
-        )
+        # Leap 08-b: the rehearsed try works a COPY of the goal's list
+        # (``worklist.store.rehearsal_goal_board``; its runs are pointed at it
+        # by their rehearsal option), so it takes, finishes and adds exactly
+        # as a real try would and the goal's own list is left as it was. Its
+        # task shows the list as it is (no held item is released: that is the
+        # goal's books). The copy is cleared when the rehearsal ends.
+        copy = await asyncio.to_thread(self._copy_list_for, goal.id, rehearsal)
+        try:
+            task_text = await asyncio.to_thread(self._compose_task, goal)
+            session = await self.orch.create_session(
+                task_text,
+                who.agent_type if who is not None else _agent_type(goal.agent_type),
+                project_id=goal.project_id,
+                allow_tools=goal.decoded_grants(),
+                origin=_goal_origin(goal.id),
+                options=options,
+                **self._who_kwargs(who),
+            )
+        except BaseException:
+            await asyncio.to_thread(self._clear_list_copy, copy)
+            raise
         self._who_by_session[session.id] = who
         try:
             session = await self._run_session(session)
@@ -851,6 +988,7 @@ class GoalEngine:
                     "reason": _breaker_reason(exc, row, self.p)}
         finally:
             self._who_by_session.pop(session.id, None)
+            await asyncio.shield(asyncio.to_thread(self._clear_list_copy, copy))
         completed = session.status is SessionStatus.COMPLETED
         return {"ok": completed, "goal_id": goal.id, "session_id": session.id,
                 "status": "completed" if completed else "failed"}
@@ -931,7 +1069,14 @@ class GoalEngine:
 
     async def _iterate(self, goal: GoalContractRecord, iteration: int) -> dict[str, Any]:
         started = time.monotonic()
-        task_text = self._compose_task(goal)
+        # Leap 08-b: nothing is done twice. Items a try that stopped was
+        # still holding go back on the list at the START of this one (a run
+        # still working, such as a Continue of an earlier try, keeps its own),
+        # and this try's task says so; then the task is composed with the
+        # list read NOW (both off the loop). The list block rides the task,
+        # so it is in before any history planner.
+        released = await asyncio.to_thread(self._release_list, goal.id)
+        task_text = await asyncio.to_thread(self._compose_task, goal, released)
         # Idea 39 (39-a): a goal set up from a chat — its try's asks show in
         # that chat, the GOAL writes the report (``by: source``), and a Local
         # only chat keeps the try Local only. Passed only then, so every
@@ -1349,7 +1494,13 @@ class GoalEngine:
 
     # -- prompt + checkpoint composition (deterministic, bounded) ---------------
 
-    def _compose_task(self, goal: GoalContractRecord) -> str:
+    def _compose_task(self, goal: GoalContractRecord, released: int = 0) -> str:
+        """A try's task, composed BY CODE: the contract, "Done when", the
+        deterministic checkpoint, the goal's list (leap 08-b: its counts and
+        the first items still to do, bounded and fenced as data;
+        ``released`` = items a stopped try held, handed back at this try's
+        start) and the standing instruction. BLOCKING (it reads the list):
+        an async caller hops it off the loop."""
         parts = [goal.contract_text.strip()]
         done_when = " ".join(str(getattr(goal, "done_when", "") or "").split())
         if done_when:
@@ -1372,6 +1523,9 @@ class GoalEngine:
             if remaining:
                 lines.append("- previous report: " + remaining)
             parts.append("\n".join(lines))
+        block = self._list_block(goal.id, released)
+        if block:
+            parts.append(block)
         parts.append(_CONTINUE_INSTRUCTION)
         return "\n\n".join(parts)
 

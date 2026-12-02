@@ -623,6 +623,14 @@ def _is_rehearsal(session: Session) -> bool:
     return bool(rehearsal_of(session))
 
 
+def _is_goal_try(session: Any) -> bool:
+    """Leap 08-b: a try of a goal (origin ``goal:<id>``, the goal engine's
+    stamp), which works its goal's lasting list. Pure."""
+    from ..worklist.store import GOAL_BOARD_PREFIX
+
+    return str(getattr(session, "origin", "") or "").startswith(GOAL_BOARD_PREFIX)
+
+
 def _renew_rehearsal(engine: Any, options: dict) -> str:
     """Leap 06-a: Run again or a follow-up of a REHEARSAL's run gets a NEW
     rehearsal id in ``options`` (``tools/rehearsal_runs.renew_in``). BLOCKING."""
@@ -1683,7 +1691,10 @@ class Orchestrator:
                     #
                     # Gated on the task, not applied blanket: a bulk job pays four
                     # tool specs plus the procedure, and a one-file edit should not.
-                    if is_bulk_task(session.task or ""):
+                    # Leap 08-b: a goal's try always works its goal's list
+                    # (``goal:<id>``, kept from one try to the next), so it
+                    # always carries them, whatever its task's words.
+                    if is_bulk_task(session.task or "") or _is_goal_try(session):
                         agent_def = with_worklist(agent_def)
                     run = await self.runtime.run(session, agent_def)
 

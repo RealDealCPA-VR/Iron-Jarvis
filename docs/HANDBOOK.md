@@ -129,6 +129,34 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A goal keeps its list from one try to the next (v1.651.0)
+
+A goal from chat now keeps one list of what there is to do, and every try
+works from it. The first try puts on it what it finds (each supplier to chase,
+each file to check). Each later try takes the next items, adds anything new it
+found, and records what it finished, so nothing is done twice and nothing is
+forgotten between tries. You do nothing different: every goal has its list
+from its next try on.
+
+- **See it.** On **Autonomy**, a goal's card says how far its list has got:
+  **Its list: 3 done, 1 doing, 4 still to do**. Press **Show the list** to see
+  the items under **Doing**, **Still to do**, **Failed** and **Done**. The list
+  is read only while it is open, and again when a try starts or ends. The goal
+  on the Overview strip names it too, when you hover over it.
+- **Ask in chat.** "How far has my quotes goal got?" is answered from the list
+  itself: its counts and the next items. A goal made in a **Local only** chat
+  names no item outside a Local only chat, only the counts.
+- **A try that stopped.** If the PC slept or Iron Jarvis closed in the middle
+  of an item, the next try puts that item back among those still to do, and is
+  told it was started before, so it checks whether it was partly done.
+- **Rehearse.** A rehearsal of a goal works a copy of its list: the goal's own
+  list is the same afterwards.
+- **Deleting a goal** clears its list. The delete's **Undo** brings the list
+  back with the goal, and says so ("and its list (8 items)"); if the list
+  cannot be brought back, the Undo says that plainly.
+
+---
+
 ## Add an extension by its address, then sign in once (v1.650.0)
 
 An extension a company runs on the web can now be added by its address alone,

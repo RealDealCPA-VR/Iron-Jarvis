@@ -101,6 +101,65 @@ _JOB_TASK_CHARS = 400
 #: it is re-offered immediately instead of after the stale window.
 _ENDED_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 
+#: Leap 08-b: the origin stamp of a goal's try (``goals/engine._goal_origin``)
+#: and the board its list lives on. A goal's list follows the GOAL, not the
+#: task text: each try's task carries the list itself and the last report, so
+#: a task-keyed job board would be a new, empty list at every try.
+GOAL_BOARD_PREFIX = "goal:"
+#: Where a deleted goal's list waits for the delete's Undo (it is MOVED there,
+#: never deleted: "a destructive bulk action moves").
+_REMOVED_SUFFIX = ":removed"
+#: A rehearsal of a goal works a COPY of the list here, so it changes nothing
+#: of the goal's own list (leap 06-b: a rehearsal touches none of its books).
+_REHEARSAL_INFIX = "@rehearsal:"
+
+
+def goal_board(goal_id: str) -> str:
+    """The board of a goal's list: ``goal:<id>``. Pure."""
+    return f"{GOAL_BOARD_PREFIX}{goal_id}"
+
+
+def removed_goal_board(goal_id: str) -> str:
+    """Where a deleted goal's list is set aside for its Undo. Pure."""
+    return f"{goal_board(goal_id)}{_REMOVED_SUFFIX}"
+
+
+def rehearsal_goal_board(goal_id: str, rehearsal_id: str) -> str:
+    """The copy of a goal's list a rehearsal of it works. Pure."""
+    return f"{goal_board(goal_id)}{_REHEARSAL_INFIX}{rehearsal_id}"
+
+
+def _goal_board_of(row: Any, db: Any = None) -> str:
+    """The goal board a session row's run works, or "" when it is not a
+    goal's try. A rehearsal's try works its copy (``rehearsal_goal_board``).
+    A run of a goal that is GONE (deleted while it ran, or a Continue of one
+    of its tries afterwards) works the set-aside list
+    (``removed_goal_board``), so a deleted goal's list stays clear and the
+    delete's Undo still brings back what that run did. Never raises."""
+    origin = str(getattr(row, "origin", "") or "")
+    if not origin.startswith(GOAL_BOARD_PREFIX):
+        return ""
+    goal_id = origin[len(GOAL_BOARD_PREFIX):].strip()
+    if not goal_id:
+        return ""
+    try:
+        from ..tools.rehearsal import rehearsal_of
+
+        rehearsal = rehearsal_of(row)
+    except Exception:  # noqa: BLE001 — unsure: never the goal's own list
+        return rehearsal_goal_board(goal_id, "unknown")
+    if rehearsal:
+        return rehearsal_goal_board(goal_id, rehearsal)
+    if db is not None:
+        try:
+            from ..goals.models import GoalContractRecord
+
+            if db.get(GoalContractRecord, goal_id) is None:
+                return removed_goal_board(goal_id)
+        except Exception:  # noqa: BLE001 — unsure: the goal's own list
+            pass
+    return goal_board(goal_id)
+
 
 def _norm_folder(value: Any) -> str:
     """Case/link-normalized folder key — ``repl.session.namespace_key``'s rule."""
@@ -275,6 +334,11 @@ class WorklistStore:
         with session_scope(self.engine) as db:
             row = db.get(SessionRow, root_session_id)
             if row is not None:
+                # Leap 08-b: a goal's try (and every helper under it) works
+                # the GOAL's list, whatever its task says this time.
+                goal = _goal_board_of(row, db)
+                if goal:
+                    return goal
                 task = " ".join((row.task or "").split()).casefold()[:_JOB_TASK_CHARS]
                 if row.project_id:
                     scope = f"project:{row.project_id}"
@@ -747,6 +811,189 @@ class WorklistStore:
             db.expunge(row)
         return row
 
+    # -- a goal's list (leap 08-b) ------------------------------------------ #
+
+    @staticmethod
+    def board_for_goal(goal_id: str) -> str:
+        """The board of a goal's list, ``goal:<id>``: every try of the goal
+        and every helper under a try works it (:meth:`board_for_root` returns
+        it for any run whose origin is that goal), so the four worklist tools
+        work it unchanged."""
+        return goal_board(goal_id)
+
+    def release_stopped(self, board_id: str) -> int:
+        """Hand back to ``pending`` every ``doing`` item on ``board_id``
+        whose holder is no longer working; returns how many.
+        :meth:`release_run`'s transition for a goal's next try: a try that
+        stopped holding items (the PC slept, the app closed mid-item, a
+        finish that never ran) would otherwise leave them "being worked on"
+        until :meth:`claim`'s stale window.
+
+        A holder still works when its run's SESSION is still active (a
+        Continue or a Run again of a goal's try works the same list beside
+        the goal's own tries, and its claims are kept). A holder whose run
+        is unknown, or whose session is over (finished, failed, cancelled,
+        or failed by the boot reconcile after a restart), is not. Each
+        release is a compare-and-swap on the claim the scan saw, so a claim
+        taken meanwhile is never undone. Bounded by the board's ``doing``
+        rows (at most :data:`MAX_BOARD_ITEMS`)."""
+        released = 0
+        with session_scope(self.engine) as db:
+            held = list(
+                db.exec(
+                    select(WorklistItem).where(
+                        WorklistItem.board_id == board_id,
+                        WorklistItem.status == DOING,
+                    )
+                )
+            )
+            if not held:
+                return 0
+            working: dict[str, bool] = {}
+            for holder in {r.claimed_by or "" for r in held}:
+                working[holder] = self._still_working(db, holder)
+            now = utcnow()
+            for row in held:
+                if working.get(row.claimed_by or "", False):
+                    continue
+                result = db.execute(
+                    update(WorklistItem)
+                    .where(
+                        WorklistItem.id == row.id,
+                        WorklistItem.status == DOING,
+                        WorklistItem.claim_token == (row.claim_token or ""),
+                    )
+                    .values(
+                        status=PENDING,
+                        claimed_by="",
+                        claimed_at=None,
+                        claim_token="",
+                        updated_at=now,
+                    )
+                )
+                released += int(result.rowcount or 0)
+            db.commit()
+        return released
+
+    @staticmethod
+    def _still_working(db, run_id: str) -> bool:
+        """Is the run ``run_id`` still working: it is on record, not ended,
+        and its session is still active? Unknown is NOT working here (a
+        goal's list is worked only by persisted runs)."""
+        if not run_id:
+            return False
+        run = db.get(AgentRun, run_id)
+        if run is None:
+            return False
+        state = str(getattr(run.state, "value", run.state))
+        if state in _ENDED_RUN_STATES:
+            return False
+        session = db.get(SessionRow, run.session_id)
+        if session is None:
+            return False
+        status = str(getattr(session.status, "value", session.status))
+        return status == "active"
+
+    def move_board(self, source: str, target: str) -> dict[str, int]:
+        """MOVE every item of ``source`` onto ``target`` in ONE transaction;
+        returns ``{"moved", "dropped"}``. Used to set a deleted goal's list
+        aside for the delete's Undo and to put it back (a destructive bulk
+        action moves, it does not delete). A moved item keeps its status,
+        note and result; one still ``doing`` comes back ``pending`` (the run
+        that held it is over). An item whose key ``target`` already holds is
+        not moved: it is dropped, since ``target`` keeps that unit of work
+        (the uniqueness of a key on a board), and counted in ``dropped``.
+        Bounded by :data:`MAX_BOARD_ITEMS` a board."""
+        moved = dropped = 0
+        if not source or not target or source == target:
+            return {"moved": 0, "dropped": 0}
+        with session_scope(self.engine) as db:
+            taken = {
+                str(k)
+                for k in db.exec(
+                    select(WorklistItem.key_norm).where(WorklistItem.board_id == target)
+                )
+            }
+            # Every row moves (a key is unique on a board, so the order they
+            # are read in changes nothing).
+            rows = list(db.exec(select(WorklistItem).where(WorklistItem.board_id == source)))
+            now = utcnow()
+            for row in rows:
+                if row.key_norm in taken:
+                    db.delete(row)
+                    dropped += 1
+                    continue
+                taken.add(row.key_norm)
+                row.board_id = target
+                if row.status == DOING:
+                    row.status = PENDING
+                row.claimed_by = ""
+                row.claimed_at = None
+                row.claim_token = ""
+                row.updated_at = now
+                db.add(row)
+                moved += 1
+            if rows:
+                db.commit()
+        return {"moved": moved, "dropped": dropped}
+
+    def copy_board(self, source: str, target: str) -> int:
+        """Replace ``target`` with a COPY of ``source`` (new rows, ``doing``
+        copied as ``pending``); returns how many. A rehearsal of a goal works
+        this copy, so nothing it claims, finishes or adds reaches the goal's
+        own list. Bounded by :data:`MAX_BOARD_ITEMS`."""
+        if not source or not target or source == target:
+            return 0
+        self.clear(target)
+        with session_scope(self.engine) as db:
+            # The whole list (``add`` keeps a board within MAX_BOARD_ITEMS);
+            # each copy keeps its row's created_at, so it is read in order.
+            rows = list(
+                db.exec(
+                    select(WorklistItem).where(WorklistItem.board_id == source).limit(MAX_BOARD_ITEMS)
+                )
+            )
+            for row in rows:
+                db.add(
+                    WorklistItem(
+                        board_id=target,
+                        key=row.key,
+                        key_norm=row.key_norm,
+                        label=row.label,
+                        status=PENDING if row.status == DOING else row.status,
+                        note=row.note,
+                        result_key=row.result_key,
+                        result_norm=row.result_norm,
+                        result_sha256=row.result_sha256,
+                        result_size=row.result_size,
+                        created_at=row.created_at,
+                        updated_at=row.updated_at,
+                    )
+                )
+            if rows:
+                db.commit()
+        return len(rows)
+
+    def latest(self, board_id: str, statuses: Iterable[str], *, limit: int = 20) -> list[WorklistItem]:
+        """The most recently changed items in ``statuses`` (newest first):
+        what a goal's card lists under Done. Bounded."""
+        wanted = list(statuses)
+        with session_scope(self.engine) as db:
+            rows = list(
+                db.exec(
+                    select(WorklistItem)
+                    .where(
+                        WorklistItem.board_id == board_id,
+                        WorklistItem.status.in_(wanted),  # type: ignore[attr-defined]
+                    )
+                    .order_by(WorklistItem.updated_at.desc(), WorklistItem.key_norm)  # type: ignore[attr-defined]
+                    .limit(max(1, int(limit)))
+                )
+            )
+            for row in rows:
+                db.expunge(row)
+        return rows
+
     def clear(self, board_id: str) -> int:
         """Delete every item on a board; returns how many. (Used by tests and a
         deliberate restart — never called on a resume.)"""
@@ -923,12 +1170,16 @@ def item_view(row: WorklistItem) -> dict[str, Any]:
 __all__ = [
     "DEFAULT_CLAIM",
     "DEFAULT_STALE_SECONDS",
+    "GOAL_BOARD_PREFIX",
     "MAX_BOARD_ITEMS",
     "MAX_CLAIM",
     "MAX_ITEMS_PER_ADD",
     "WorklistStore",
     "fingerprint_file",
+    "goal_board",
     "item_view",
+    "rehearsal_goal_board",
+    "removed_goal_board",
     "DOING",
     "DONE",
     "FAILED",

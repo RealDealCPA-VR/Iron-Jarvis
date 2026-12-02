@@ -363,7 +363,11 @@ def register(app: FastAPI, d) -> None:
         return record
 
     def _payload(
-        record, *, include_stats: bool = False, titles: "dict[str, str] | None" = None
+        record,
+        *,
+        include_stats: bool = False,
+        titles: "dict[str, str] | None" = None,
+        list_items: bool = False,
     ) -> dict[str, Any]:
         """``goal_view`` + ``grant_offers`` (EVERY serialized goal carries the
         offer list, so the list, the detail and every verb response agree);
@@ -396,6 +400,10 @@ def register(app: FastAPI, d) -> None:
         )
         if include_stats:
             view["ask_stats"] = stats
+        # Leap 08-b: the goal's list, kept from one try to the next: its
+        # counts ride every serialized goal (the card's line), its items only
+        # the detail route (the card's "Show the list" reads it lazily).
+        view["worklist"] = _engine().list_view(record.id, items=list_items)
         return view
 
     @app.get("/goals")
@@ -439,9 +447,9 @@ def register(app: FastAPI, d) -> None:
     @app.get("/goals/{goal_id}")
     def get_goal_contract(goal_id: str) -> dict[str, Any]:
         """One goal WITH its trust-ladder receipts (``ask_stats``) — see the
-        module docstring."""
+        module docstring — and (leap 08-b) its list's items by kind."""
         record = _record_or_404(goal_id)
-        return {"goal": _payload(record, include_stats=True)}
+        return {"goal": _payload(record, include_stats=True, list_items=True)}
 
     @app.patch("/goals/{goal_id}/grants")
     def patch_goal_grants(goal_id: str, body: GoalGrantsPatch) -> dict[str, Any]:

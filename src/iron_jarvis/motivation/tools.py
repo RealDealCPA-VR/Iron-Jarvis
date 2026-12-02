@@ -94,7 +94,8 @@ class GoalListTool(Tool):
     name = "goal_list"
     description = (
         "List the standing goals Iron Jarvis is currently holding (and their status/dial), and "
-        "the goals from chat (each runs as agent work; listed apart, by id)."
+        "the goals from chat (each runs as agent work; listed apart, by id, each with its list: "
+        "what is done and still to do, kept from one try to the next)."
     )
     permission_key = "goal_list"
     input_schema = {

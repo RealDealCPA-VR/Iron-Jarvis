@@ -346,9 +346,26 @@ def contract_rows(platform: Any, status: Any = None) -> list[dict[str, Any]]:
                 "checker": checker,
                 "checker_cost": _checker_cost_words(rec.decoded_spent()),
                 "can_mark_done": bool(view.get("can_mark_done")),
+                # Leap 08-b (G9): its list, kept from one try to the next:
+                # the counts, and (its words staying home for a Local only
+                # goal) the next items still to do.
+                **_list_row(platform, rec.id, names=not home),
             }
         )
     return out
+
+
+def _list_row(platform: Any, goal_id: str, *, names: bool) -> dict[str, Any]:
+    """``goal_list``'s part for a goal's list (``goals/goal_list.list_row``):
+    ``{"list": "3 done, 1 doing, 4 still to do", "list_next": [...]}``.
+    Blocking; never raises."""
+    eng = _goal_engine(platform)
+    try:
+        from ..goals.goal_list import list_row
+
+        return list_row(eng.list_store() if eng is not None else None, goal_id, names=names)
+    except Exception:  # noqa: BLE001 — the goal still lists, without its list
+        return {"list": "", "list_doing": [], "list_next": []}
 
 
 def _checker_cost_words(spent: dict[str, Any]) -> str:
@@ -394,6 +411,14 @@ def contract_lines(rows: list[dict[str, Any]]) -> list[str]:
             extra.append(str(r["checker"]).rstrip("."))
         if r.get("checker_cost"):
             extra.append(str(r["checker_cost"]))
+        if r.get("list"):
+            # Leap 08-b: its list, kept from one try to the next.
+            named = [
+                f"{label}: " + "; ".join(f"“{k}”" for k in keys)
+                for label, keys in (("doing", r.get("list_doing") or []), ("next", r.get("list_next") or []))
+                if keys
+            ]
+            extra.append(f"its list: {r['list']}" + (f" ({', '.join(named)})" if named else ""))
         lines.append(line + ". " + "; ".join(extra) + ".")
     return lines
 
@@ -449,7 +474,49 @@ def snap_goal_contract(platform: Any, goal_id: str) -> dict[str, Any] | None:
         except Exception:  # noqa: BLE001 — no grants known
             grants = []
     out["grants"] = grants
+    # Leap 08-b: how many items its list holds, so the Undo of a delete can
+    # say whether it brought the whole list back (a count, never the items:
+    # a delete MOVES them aside, ``GoalEngine.set_aside_list``).
+    out["list_items"] = _list_total(platform, goal_id)
     return out
+
+
+def _list_total(platform: Any, goal_id: str) -> int:
+    """How many items a goal from chat's list holds (0 when it has none or
+    it cannot be read). Blocking; never raises."""
+    eng = _goal_engine(platform)
+    try:
+        view = eng.list_view(goal_id) if eng is not None else None
+        return int(((view or {}).get("summary") or {}).get("total") or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _put_back_list_words(platform: Any, goal_id: str, prior: dict[str, Any]) -> str:
+    """The Undo of a goal's delete puts its list back (``GoalEngine.
+    put_back_list``) and says so: ", and its list (8 items)", or, plainly,
+    what it could not bring back. "" for a goal that had no list. Blocking;
+    never raises."""
+    try:
+        expected = max(0, int(prior.get("list_items") or 0))
+    except (TypeError, ValueError):
+        expected = 0
+    eng = _goal_engine(platform)
+    try:
+        if eng is None:
+            raise RuntimeError("no goal engine")
+        back = eng.put_back_list(goal_id)
+        there = int(back.get("moved") or 0) + int(back.get("dropped") or 0)
+    except Exception:  # noqa: BLE001 — say it, never claim it
+        log.warning("goal %s: its list was not put back on undo", goal_id, exc_info=True)
+        return " (its list could not be brought back)" if expected else ""
+    if expected and there == 0:
+        return " (its list could not be brought back)"
+    if expected and there < expected:
+        return f", and {there} of the {expected} items on its list (the rest could not be brought back)"
+    if there:
+        return f", and its list ({there} item{'s' if there != 1 else ''})"
+    return ""
 
 
 def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | None) -> str:
@@ -534,6 +601,9 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
     # revoked on the Autonomy page since (review: that widened what runs
     # without a card).
     given_back = _unrevoke_grants(platform, list(prior.get("grants") or [])) if recreated else 0
+    # Leap 08-b: only the Undo of a DELETE brings the goal's list back (the
+    # delete moved it aside); it says plainly what it could not.
+    listed = _put_back_list_words(platform, goal_id, prior) if recreated else ""
     name = prior.get("name") or goal_id
     note = ""
     try:
@@ -543,7 +613,7 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
     if running and state_now == "stopped":
         note = " (a run that was stopped is not started again)"
     extra = f", and gave back {given_back} always-allow{'s' if given_back != 1 else ''}" if given_back else ""
-    return f"undo: {'recreated' if recreated else 'restored'} the goal from chat '{name}'{extra}{note}"
+    return f"undo: {'recreated' if recreated else 'restored'} the goal from chat '{name}'{listed}{extra}{note}"
 
 
 def _unrevoke_grants(platform: Any, grant_ids: list[str]) -> int:

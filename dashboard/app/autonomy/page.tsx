@@ -54,6 +54,8 @@ import { LoadFailedLine } from "@/components/LoadFailedLine";
 // v1.355.0 (G65): the five-minute sentence every unattended-work form shows.
 import { UnattendedAskNote } from "@/components/UnattendedAskNote";
 import { ReportsTo } from "@/components/ReportsTo";
+// Leap 08-b: a goal's list, kept from one try to the next.
+import { GoalListLine } from "@/components/GoalListLine";
 // v1.446.0 (review item 23): the app-wide Emergency stop store — this page
 // feeds it from its own read and its button's answer.
 import { noteEmergencyStop } from "@/components/EmergencyStopStrip";
@@ -1414,6 +1416,8 @@ function GoalsSection() {
                       ) : null}
                       {g.checker_words ? <div data-testid={`goal-checker-${g.id}`}>{g.checker_words}</div> : null}
                       {checkerCost(g) ? <div data-testid={`goal-checker-cost-${g.id}`}>{checkerCost(g)}</div> : null}
+                      {/* Leap 08-b: its list, kept from one try to the next. */}
+                      <GoalListLine goal={g} />
                     </dl>
                     {budgetPause(g) ? (
                       <GoalBudgetAdd goal={g} onChanged={goals.reload} />

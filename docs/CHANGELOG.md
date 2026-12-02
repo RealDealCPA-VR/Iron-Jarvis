@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.651.0
+
+**A goal keeps its list from one try to the next.** A goal from chat now keeps one list of what there is to do, and every try works from it.
+
 ## v1.650.0
 
 **Add an extension by its address, then sign in once.** An extension a company runs on the web can now be added by its address alone, with one sign-in on that company's own page in your browser: there is no key to copy and no app to register.
@@ -77,7 +81,3 @@
 ## v1.635.0
 
 **Add what you copied, your screen, or a file to Quick Ask.** Under the Quick Ask box (**Ctrl+Shift+Space**) there are now three buttons: **What I copied**, **My screen** and **Add a file**.
-
-## v1.634.0
-
-**Your own model can do this skill.** If you have a model running on this PC or on your own network (Ollama, LM Studio or a similar model server), the night review now does one more thing for a new skill that did the job all three times: it **tries the skill three times on your own model too**, on the same throwaway copy of your files.

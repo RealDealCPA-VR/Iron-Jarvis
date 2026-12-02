@@ -272,7 +272,10 @@ async def test_checkpoint_carries_into_the_next_iterations_task(engine, platform
     assert "Progress so far (deterministic checkpoint)" in task2
     assert first["session_id"] in task2  # the previous session, by id
     assert "RESULT.md" in task2  # the ledger's files
-    assert "report precisely what remains" in task2
+    # Leap 08-b: the standing instruction works the goal's lasting list.
+    assert task2.rstrip().endswith(
+        "Take the next items from the list. Add what you find. Report what remains."
+    )
 
 
 # ---------------------------------------------------------------------------
