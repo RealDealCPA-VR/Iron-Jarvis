@@ -28,6 +28,7 @@ import { Badge, MockChip } from "@/components/ui";
 import { providerDisplay } from "@/lib/onboarding";
 import { timeAgo } from "@/lib/format";
 import { agentDisplayName } from "@/lib/agentWorlds";
+import { withoutGoalList } from "@/lib/goalTryWords";
 
 export interface CardData {
   session: SessionView;
@@ -147,7 +148,8 @@ export function CardInner({
       <div className="flex items-start gap-2">
         <StatusDot status={reviewable ? "review" : session.status} className="mt-1.5" />
         <p className="flex-1 line-clamp-2 text-[13px] font-medium leading-snug text-zinc-100">
-          {session.task || "(untitled task)"}
+          {/* Leap 08-b: a goal's try reads in its goal's words. */}
+          {withoutGoalList(session.task) || "(untitled task)"}
         </p>
         {dragHandle}
       </div>
@@ -360,7 +362,7 @@ export function SessionCard({
     >
       <Link
         href={`/sessions/${session.id}`}
-        aria-label={`Open run: ${session.task || "untitled task"}`}
+        aria-label={`Open run: ${withoutGoalList(session.task) || "untitled task"}`}
         className="absolute inset-0 z-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       />
       <div className="pointer-events-none relative z-10 [&_button]:pointer-events-auto">

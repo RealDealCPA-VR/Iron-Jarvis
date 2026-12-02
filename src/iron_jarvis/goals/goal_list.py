@@ -187,10 +187,11 @@ def list_row(store: Any, goal_id: str, *, names: bool) -> dict[str, Any]:
     doing, 4 still to do, 1 failed", "list_doing": [...], "list_next":
     [...], "list_failed": [{"name", "note"}, ...]}`` (the items being done, the
     next items still to do, and the items that could not be done with the
-    note a try left on each, at most :data:`NEXT_ITEMS` each, the same items
-    the goal's card lists), each name and note clipped, and no names or notes
-    at all when ``names`` is false (a Local only goal read from a chat that
-    is not). BLOCKING (SQLite)."""
+    note a try left on each, at most :data:`NEXT_ITEMS` each, read the way
+    :func:`list_view` reads them, so chat names the items the goal's card
+    lists first: the failed ones newest first), each name and note clipped,
+    and no names or notes at all when ``names`` is false (a Local only goal
+    read from a chat that is not). BLOCKING (SQLite)."""
     empty: dict[str, Any] = {"list": "", "list_doing": [], "list_next": [], "list_failed": []}
     if store is None or not goal_id:
         return empty
@@ -204,6 +205,9 @@ def list_row(store: Any, goal_id: str, *, names: bool) -> dict[str, Any]:
     def _rows(status: str) -> list[Any]:
         if not names:
             return []
+        if status == FAILED:
+            # As list_view reads them: the newest failures first.
+            return list(store.latest(board, [FAILED], limit=NEXT_ITEMS))
         return list(store.items(board, statuses=[status], limit=NEXT_ITEMS))
 
     def _names(status: str) -> list[str]:

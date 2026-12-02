@@ -76,6 +76,7 @@ import { phaseLabel } from "@/lib/stepWords";
 import { LOW_TRUST_CANNOT } from "@/lib/trustWords";
 import { DETAILS_WORDS } from "@/lib/failureActions";
 import { askWhyOf, RUN_REDIRECT_KEPT } from "@/lib/askWhy";
+import { withoutGoalList } from "@/lib/goalTryWords";
 import {
   failureDetailShown,
   findContinuation,
@@ -616,7 +617,10 @@ export default function SessionDetailPage({
             >
               <div className="mb-4 flex items-start gap-2.5 text-[15px] text-zinc-100">
                 <StatusDot status={session.status} className="mt-1.5" />
-                <span>{session.task}</span>
+                {/* Leap 08-b: a goal's try in its goal's words; the list
+                    block the daemon adds for the model is shown by the
+                    goal's list panel below, never as the task. */}
+                <span data-testid="run-task">{withoutGoalList(session.task)}</span>
               </div>
               {/* v1.354.0 (G20): a run a restart cut off says so in words, in
                   the warn tone (never a red failure), with the same Continue /

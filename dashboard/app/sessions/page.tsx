@@ -41,6 +41,7 @@ import { PageGrid } from "@/components/PageGrid";
 import { timeAgo, shortId } from "@/lib/format";
 import { agentDisplayName, agentLabel } from "@/lib/agentWorlds";
 import { clearTitle, clearedWords } from "@/lib/clearWords";
+import { withoutGoalList } from "@/lib/goalTryWords";
 
 const ACTIVE = new Set(["active", "running", "pending"]);
 
@@ -530,6 +531,8 @@ function SessionsList() {
                         const projectName = s.project_id
                           ? projectsById.get(s.project_id)
                           : undefined;
+                        // Leap 08-b: a goal's try reads in its goal's words.
+                        const asked = withoutGoalList(s.task);
                         return (
                           <tr
                             key={s.id}
@@ -539,12 +542,12 @@ function SessionsList() {
                               <Link
                                 href={`/sessions/${s.id}`}
                                 className="flex items-center gap-2"
-                                title={s.task || "Untitled session"}
-                                aria-label={s.task || "Untitled session"}
+                                title={asked || "Untitled session"}
+                                aria-label={asked || "Untitled session"}
                               >
                                 <StatusDot status={s.status} />
                                 <span className="block max-w-md truncate text-zinc-100 transition-colors group-hover:text-accent-soft">
-                                  {s.task || "Untitled session"}
+                                  {asked || "Untitled session"}
                                 </span>
                                 <ArrowUpRight
                                   size={13}

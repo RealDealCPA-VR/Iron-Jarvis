@@ -225,27 +225,39 @@ def test_goal_list_in_chat_says_the_list_and_its_next_items(desk):
     assert "supplier A" not in line  # a done item is neither
 
 
-def test_goal_list_in_chat_names_at_most_three_failed_items_each_clipped(desk):
+def test_goal_list_in_chat_names_at_most_three_failed_items_each_clipped(desk, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
     from iron_jarvis.goals import goal_list
+    from iron_jarvis.worklist import store as store_mod
 
     app, p = desk
     client = TestClient(app)
     goal = _made(client)
     store = p.worklist
     board = store.board_for_goal(goal["id"])
+    # The items failed one after another, in the order P, Q, R, S (a clock
+    # that steps a second at each stamp, never a sleep).
+    ticks = iter(range(1000))
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(store_mod, "utcnow", lambda: start + timedelta(seconds=next(ticks)))
     store.add(board, [(f"supplier {c}", "") for c in "PQRS"])
     long_note = "no reply " + "z" * 400
     for c in "PQRS":
-        store.finish(board, f"supplier {c}", status=FAILED, note=long_note if c == "P" else "")
+        store.finish(board, f"supplier {c}", status=FAILED, note=long_note if c == "S" else "")
     row = goal_list.list_row(store, goal["id"], names=True)
-    assert [f["name"] for f in row["list_failed"]] == ["supplier P", "supplier Q", "supplier R"]
+    # The newest failures first: the items the goal's card lists first under
+    # Failed (GET /goals/{id}), never the oldest three.
+    assert [f["name"] for f in row["list_failed"]] == ["supplier S", "supplier R", "supplier Q"]
+    card = client.get(f"/goals/{goal['id']}").json()["goal"]["worklist"]["items"]["failed"]
+    assert [f["name"] for f in row["list_failed"]] == [i["key"] for i in card[: goal_list.NEXT_ITEMS]]
     note = row["list_failed"][0]["note"]
     assert note.startswith("no reply") and len(note) <= goal_list.NEXT_NOTE_CHARS
     # A Local only goal read from a chat that is not: no names, no notes.
     assert goal_list.list_row(store, goal["id"], names=False)["list_failed"] == []
     (line,) = [ln for ln in _goal_list(p).splitlines() if goal["id"] in ln]
-    assert "failed: “supplier P” (no reply" in line and "“supplier Q”" in line, line
-    assert "supplier S" not in line  # counted, not named
+    assert "failed: “supplier S” (no reply" in line and "“supplier Q”" in line, line
+    assert "supplier P" not in line  # counted, not named
 
 
 def test_a_local_only_goals_items_stay_out_of_a_chat_that_is_not_local_only(desk):

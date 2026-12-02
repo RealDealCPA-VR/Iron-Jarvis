@@ -27,6 +27,7 @@ import { isOwnServerSlot, isServerAlias, modelRowName, providerDisplay } from "@
 import { endpointLabel, type RanOnRow } from "@/lib/ranOnWords";
 import { normalizeIso } from "@/lib/format";
 import { CONTINUE_AFTER_RESTART } from "@/components/InterruptedJobs";
+import { withoutGoalList } from "@/lib/goalTryWords";
 
 /** The longest title the page header shows; the rest rides the title's hint. */
 export const RUN_TITLE_MAX = 80;
@@ -93,7 +94,9 @@ export function askedText(task: string | null | undefined, depth = 0): string {
     }
     t = asked;
   }
-  return t;
+  // Leap 08-b: a goal's try is asked in its goal's words; the list block and
+  // the standing instruction the daemon adds for the model are not the ask.
+  return withoutGoalList(t);
 }
 
 /**
