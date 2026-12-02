@@ -548,7 +548,18 @@ class IntentEngine:
             may, reason = self._may_autoexecute(goal, proposal.risk)
             out["auto_reason"] = reason
             if may and self.orchestrator is not None:
-                session = await self._execute(proposal, goal, wait=wait)
+                from ..providers.egress import LocalOnlyRefused
+
+                try:
+                    session = await self._execute(proposal, goal, wait=wait)
+                except LocalOnlyRefused as exc:
+                    # H-1 review 3: Local only work whose model has left this
+                    # network is refused by name; the pulse says so in its
+                    # outcome (it never raises) and the proposal stays
+                    # pending, where its Approve gives the same refusal.
+                    log.info("autonomy run not started: %s", exc)
+                    out["auto_reason"] = str(exc)
+                    return out
                 out["executed"] = True
                 out["session_id"] = session.id if session else None
         return out

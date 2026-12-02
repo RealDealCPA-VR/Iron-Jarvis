@@ -379,7 +379,10 @@ def summary_row(task: dict[str, Any]) -> dict[str, Any]:
         "left_out": [{"path": str(x.get("path")), "why": str(x.get("why") or "")} for x in left_out],
         # v1.399.0 review: the session was Local only — its words and branch
         # never go to the phone or any other destination off this PC.
-        "local_only": m.get("local_only") is True,
+        # H-1 review 3: or the task was queued inside Local only work (its
+        # own mark): one whose start failed before any session never had
+        # morning facts or a chat to read.
+        "local_only": m.get("local_only") is True or task.get("local_only") is True,
         "started_at": task.get("started_at"),
         "ended_at": task.get("ended_at"),
     }

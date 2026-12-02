@@ -512,7 +512,8 @@ def test_a_pulse_that_reads_a_local_only_goal_keeps_every_proposal_it_writes_loc
     (act_low) or on an Approve later (it was not, the review found). The
     plain goal itself stays as it was. MUTATION (red): drop
     ``_local_only_now()`` in ``_find_or_create_proposal``, or
-    ``proposal.local_only`` in ``_execute``."""
+    ``proposal.local_only`` in ``_execute``, or (review 3) the
+    ``LocalOnlyRefused`` catch in ``_deliberate_on`` (the pulse raises)."""
     from iron_jarvis.motivation.models import ProposalRecord
 
     home = call(desk, "goal_add", {"text": TASK}, local_only=True)
@@ -540,10 +541,14 @@ def test_a_pulse_that_reads_a_local_only_goal_keeps_every_proposal_it_writes_loc
     with pytest.raises(egress.LocalOnlyRefused) as refused:
         asyncio.run(desk.p.intent.approve(later.id))
     assert refused.value.provider == "openai" and seen[-1]["options"]["local_only"] is True
-    # The same work run in the pulse (low risk, act_low) is Local only too.
-    with pytest.raises(egress.LocalOnlyRefused):
-        asyncio.run(desk.p.intent.deliberate())
+    # The same work run in the pulse (low risk, act_low) is Local only too:
+    # refused by name, which the pulse says in its outcome (H-1 review 3: it
+    # never raises), the proposal left pending for its Approve.
+    out = asyncio.run(desk.p.intent.deliberate())
+    assert isinstance(seen[-1].get("raised"), egress.LocalOnlyRefused), seen[-1]
     assert seen[-1]["options"]["local_only"] is True
+    assert out["ran"] and out["executed"] is False and out["auto_reason"] == str(seen[-1]["raised"]), out
+    assert desk.p.intent.get_proposal(out["proposal_id"]).status == "pending"
     with session_scope(desk.p.engine) as db:
         made = {r.title: r.local_only for r in db.exec(select(ProposalRecord))}
     assert made == {"Tidy it": True, "Tidy it again": True}, made
@@ -666,6 +671,72 @@ def test_a_night_task_local_only_work_queued_reports_no_words_into_a_chat_that_i
     blob = json.dumps(line)
     assert "PROBEWORDS" not in blob and "Hartley" not in blob and str(repo) not in blob and "shop" not in blob, line
     assert line["reportFrom"]["name"] == LOCAL_ONLY_TITLE and N.LOCAL_ONLY_REPORT_WORDS in line["content"], line
+
+
+def test_a_night_task_local_only_work_queued_that_never_started_keeps_its_words_off_the_phone(desk, monkeypatch):
+    """H-1 review 3, the reviewer's probe: queued by ``night_task_add`` inside
+    Local only work, its start fails before any coding session is made (its
+    folder is gone by night), so no morning facts are ever written and the
+    row has no chat to read. The night's ONE summary (its notice reaches the
+    phone, every webhook and the daemon log) names it only as a Local only
+    task: never its words. The control: a plain task that failed the same
+    night the same way is named by its words. Driven through the night
+    loop's own pass and the real notifier. MUTATION (red): drop
+    ``task.get("local_only")`` in ``night_morning.summary_row``."""
+    from iron_jarvis.comm.channels import MockChannel
+    from iron_jarvis.core.events import EventType
+    from iron_jarvis.daemon.routes import night as night_routes
+    from iron_jarvis.harness import night as N
+    from iron_jarvis.harness import night_morning as M
+    from tests.test_build_git_v1375 import make_repo
+    from tests.test_night_morning_run_v1399 import _local
+
+    monkeypatch.setattr(N, "CLOCK", lambda: _local(23, 30))
+    probe = make_repo(desk.tmp / "ledgers")
+    plain = make_repo(desk.tmp / "plainshop")
+    res = call(desk, "night_task_add", {"words": "Fix the Hartley ledger script PROBEWORDS", "folder": str(probe)},
+               local_only=True)
+    assert res.ok, res.error
+    res = call(desk, "night_task_add", {"words": "Tidy the CONTROLWORDS readme", "folder": str(plain)},
+               local_only=False)
+    assert res.ok, res.error
+    # By night both folders are gone: each start fails before any session.
+    probe.rename(desk.tmp / "moved-a")
+    plain.rename(desk.tmp / "moved-b")
+    phone = next(ch for ch in desk.p.notifier._channels.values() if isinstance(ch, MockChannel))
+    before = len(phone.sent)
+    notices: list[dict] = []
+    desk.p.event_bus.add_handler(
+        lambda ev: notices.append(dict(ev.payload or {})) if ev.type == EventType.BUILD_NIGHT_SUMMARY else None
+    )
+
+    async def night() -> None:
+        for _ in range(4):
+            await night_routes.night_pass(desk.app.state.d)
+            if notices:
+                break
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 30
+        while len(phone.sent) == before and loop.time() < end:
+            await asyncio.sleep(0.05)
+
+    asyncio.run(night())
+    tasks = {t["words"]: t for t in N.list_tasks(desk.p.engine)}
+    local = tasks["Fix the Hartley ledger script PROBEWORDS"]
+    assert local["local_only"] is True and local["state"] == N.FAILED, local
+    assert not local["thread_id"] and not local["morning"], local  # no session, no morning facts
+    assert tasks["Tidy the CONTROLWORDS readme"]["state"] == N.FAILED
+    (notice,) = notices
+    blob = json.dumps(notice)
+    assert "CONTROLWORDS" in blob, blob  # the control: a plain task is named
+    assert "PROBEWORDS" not in blob and "Hartley" not in blob, blob
+    assert M.LOCAL_ONLY_TITLE in blob, blob
+    sent = "\n".join(phone.sent[before:])
+    assert "CONTROLWORDS" in sent, sent
+    assert "PROBEWORDS" not in sent and "Hartley" not in sent and M.LOCAL_ONLY_LINE in sent, sent
+    # On this PC the Last night view still shows the task in full.
+    (summary,) = M.list_summaries(desk.p.engine)
+    assert any("PROBEWORDS" in r["title"] and r["local_only"] for r in summary["rows"]), summary["rows"]
 
 
 def test_a_rule_local_only_work_made_is_named_by_its_kind_alone_in_its_report_and_its_alert(desk, monkeypatch):
