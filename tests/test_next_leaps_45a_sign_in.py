@@ -18,7 +18,11 @@ one is refused in words), the token ONLY in the vault (a sentinel sweep over
 config.toml, the logs, the events, the database bytes and every answer),
 renewal before it runs out, a 401 then one renewal then success, a failed
 renewal saying "needs you to sign in again" with the same press, one renewal
-at a time per extension, and a redirect to another host refused.
+at a time per extension (and a stuck one holds no other call), a redirect to
+another host refused, every fetch cut off by the clock (a server that answers
+a byte at a time), only an IP loopback or "localhost" counted as this PC, the
+press reading "signed in" only once the reload listed the tools, and plain
+reasons on screen (never a server's code or a library's error name).
 """
 
 from __future__ import annotations
@@ -29,7 +33,9 @@ import hashlib
 import http.client
 import json
 import logging
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -168,7 +174,7 @@ class _Fake(BaseHTTPRequestHandler):
             return self._json(401, {"error": "invalid_client"})
         if form.get("grant_type") == "authorization_code":
             q = s.codes.pop(form.get("code", ""), None)
-            if q is None:
+            if q is None or s.refuse_code:
                 return self._json(400, {"error": "invalid_grant"})
             challenge = base64.urlsafe_b64encode(
                 hashlib.sha256(form.get("code_verifier", "").encode("ascii")).digest()
@@ -249,6 +255,7 @@ def fake():
     server.issued = server.refreshed = server.refresh_started = 0
     server.expires_in = 3600
     server.refuse_refresh = False
+    server.refuse_code = False
     server.deny = False
     server.offer_registration = True
     server.prm_redirect = ""
@@ -542,6 +549,7 @@ def test_a_failed_renewal_says_sign_in_again_with_the_same_press(client, fake):
     result = _call(client, "x")
     assert not result.ok
     assert SIGN_IN_AGAIN in (result.error or "")
+    assert "SignInNeeded" not in (result.error or ""), result.error
     # Marked in the data, and both chat lanes leave the press to its row.
     assert result.data == {"sign_in": {"server": "hosted", "again": True}}
     door = failure_door_for("mcp__hosted__echo", {"text": "x"}, result)
@@ -561,28 +569,93 @@ def test_a_failed_renewal_says_sign_in_again_with_the_same_press(client, fake):
     assert _call(client, "back").ok
 
 
+class _SpyLock:
+    """The extension's renewal lock, which says when a call reaches it (on
+    the fake's own condition, so one wait sees either event)."""
+
+    def __init__(self, cond: threading.Condition) -> None:
+        self._lock = threading.Lock()
+        self.cond = cond
+        self.reached = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        with self.cond:
+            self.reached += 1
+            self.cond.notify_all()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+
 def test_one_renewal_at_a_time_per_extension(client, fake, clock):
     fake.expires_in = 120
     _signed_in(client, fake, [])
     clock.now += 100
+    spy = _SpyLock(fake.cond)
+    sign_in._REFRESH_LOCKS["hosted"] = spy
     source = sign_in.token_source_for(_entry(client, "hosted"), client.app.state.platform.secrets.get)
     fake.hold = threading.Event()
     got: list[str] = []
-    first = threading.Thread(target=lambda: got.append(source.current()))
+    first = threading.Thread(target=lambda: got.append(source.current()), daemon=True)
     first.start()
     with fake.cond:
         assert fake.cond.wait_for(lambda: fake.refresh_started >= 1, timeout=10)
-    second = threading.Thread(target=lambda: got.append(source.current()))
+    second = threading.Thread(target=lambda: got.append(source.current()), daemon=True)
     second.start()
-    # Without the per-extension lock the second call would start its own
-    # renewal here; with it, it waits for the first.
+    # The second call has reached the extension's lock (it waits there), or,
+    # without that lock, has started a renewal of its own: either is seen.
     with fake.cond:
-        fake.cond.wait_for(lambda: fake.refresh_started >= 2, timeout=1.0)
+        assert fake.cond.wait_for(lambda: spy.reached >= 2 or fake.refresh_started >= 2, timeout=10)
     fake.hold.set()
     first.join(10)
     second.join(10)
+    assert not first.is_alive() and not second.is_alive()
     assert fake.refresh_started == 1, "a second renewal ran beside the first"
     assert got == [f"{ACCESS}-2", f"{ACCESS}-2"]
+
+
+def _in_thread(fn):
+    """``(finished, the answer or the error)`` of *fn* run in its own thread
+    (a call that waits forever leaves the test, not the run, hanging)."""
+    out: list = []
+
+    def run():
+        try:
+            out.append(("ok", fn()))
+        except BaseException as exc:  # noqa: BLE001 — handed back to the test
+            out.append(("raised", exc))
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(10)
+    return (not t.is_alive()), (out[0] if out else None)
+
+
+def test_a_renewal_that_does_not_answer_never_holds_the_other_calls(client, fake, clock, monkeypatch):
+    """Another call's renewal is stuck (it holds the extension's lock): a
+    call waits RENEW_WAIT_S at most, then uses a token that has not run out,
+    or says it needs a sign-in again; nothing waits forever."""
+    fake.expires_in = 120
+    _signed_in(client, fake, [])
+    clock.now += 100  # due for renewal (20 s left), not run out
+    monkeypatch.setattr(sign_in, "RENEW_WAIT_S", 0.2)
+    source = sign_in.token_source_for(_entry(client, "hosted"), client.app.state.platform.secrets.get)
+    stuck = sign_in._refresh_lock("hosted")
+    assert stuck.acquire(timeout=5)
+    try:
+        finished, answer = _in_thread(source.current)
+        assert finished, "a call waited on a stuck renewal"
+        assert answer == ("ok", f"{ACCESS}-1")
+        finished, answer = _in_thread(lambda: source.after_unauthorized(f"{ACCESS}-1"))
+        assert finished and answer == ("ok", False)
+        clock.now += 60  # now it has run out
+        finished, answer = _in_thread(source.current)
+        assert finished and answer[0] == "raised" and isinstance(answer[1], sign_in.SignInNeeded)
+        assert SIGN_IN_AGAIN in str(answer[1])
+    finally:
+        stuck.release()
+    assert fake.refresh_started == 0
 
 
 # --------------------------------------------------------------------------- #
@@ -628,6 +701,84 @@ def test_pressing_deny_on_the_page_says_so_and_stores_nothing(client, fake):
     assert "did not allow it" in page
     assert client.get("/mcp/servers/hosted/sign-in").json()["state"] == "failed"
     assert client.app.state.platform.secrets.get_oauth("mcp.hosted.oauth") is None
+
+
+def test_a_refused_sign_in_says_why_in_plain_words_never_the_servers_code(client, fake):
+    """The sign-in server's own codes (invalid_grant, server_error) stay in
+    the log; the page and the press read a plain reason."""
+    answers: list[str] = []
+    _add(client, fake, answers)
+    started = _start(client, answers)
+    fake.refuse_code = True  # the token address refuses the code it is given
+    page = _browser(fake, started["address"], client, answers).replace("&#x27;", "'")
+    assert "did not finish the sign-in (the sign-in was already used or ran out)" in page
+    assert "invalid_grant" not in page and "HTTP" not in page
+    where = client.get("/mcp/servers/hosted/sign-in").json()
+    assert where["state"] == "failed" and "invalid_grant" not in where["words"]
+    # The page itself refused, with a code: a plain reason, never the code.
+    again = _start(client, answers)
+    state = parse_qs(urlparse(again["address"]).query)["state"][0]
+    back = client.get(f"/oauth/mcp-hosted/callback?error=server_error&state={state}").text.replace("&#x27;", "'")
+    assert "page did not sign you in (its sign-in server had a problem)" in back
+    assert "server_error" not in back
+    # A code with no plain words for it is no reason at all, never shown.
+    third = _start(client, answers)
+    state = parse_qs(urlparse(third["address"]).query)["state"][0]
+    odd = client.get(f"/oauth/mcp-hosted/callback?error=made_up_code&state={state}").text.replace("&#x27;", "'")
+    assert "page did not sign you in. Press" in odd and "made_up_code" not in odd
+
+
+# --------------------------------------------------------------------------- #
+# The press reads "signed in" only once the extension's tools are listed.
+# --------------------------------------------------------------------------- #
+def test_the_press_reads_signed_in_only_once_the_reload_has_finished(client, fake, monkeypatch):
+    """While the extension is reloaded after the return, the press still
+    reads "waiting": it stops asking (and the page re-reads its Tools list)
+    only once the tools are there, with their count."""
+    from iron_jarvis.mcp import pack_door
+
+    answers: list[str] = []
+    _add(client, fake, answers)
+    started = _start(client, answers)
+    real = pack_door.install_config
+    during: list[dict] = []
+
+    def reload_watched(*args, **kwargs):
+        # The press's ask, from inside the reload.
+        during.append(client.get("/mcp/servers/hosted/sign-in").json())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pack_door, "install_config", reload_watched)
+    page = _browser(fake, started["address"], client, answers)
+    assert "Signed in to this PC" in page and "1 tool from hosted is ready" in page
+    assert len(during) == 1, during
+    assert during[0]["state"] == "waiting", during
+    assert "tools_loaded" not in during[0]
+    after = client.get("/mcp/servers/hosted/sign-in").json()
+    assert after["state"] == "signed_in" and after["tools_loaded"] == 1, after
+    # ...and the row it re-reads then holds the tools.
+    assert _row(client, "hosted")["tool_names"] == ["echo"]
+
+
+def test_a_reload_that_raises_never_leaves_the_press_waiting(client, fake, monkeypatch):
+    from iron_jarvis.daemon.routes.mcp_sign_in import NOT_RELOADED
+    from iron_jarvis.mcp import pack_door
+
+    answers: list[str] = []
+    _add(client, fake, answers)
+    started = _start(client, answers)
+
+    def reload_fails(*args, **kwargs):
+        raise RuntimeError("the reload broke")
+
+    monkeypatch.setattr(pack_door, "install_config", reload_fails)
+    page = _browser(fake, started["address"], client, answers)
+    # The sign-in is kept, and the page says the extension did not start.
+    assert "Signed in to this PC" in page and NOT_RELOADED in page
+    assert "the reload broke" not in page
+    where = client.get("/mcp/servers/hosted/sign-in").json()
+    assert where["state"] == "signed_in" and where["tools_loaded"] == 0, where
+    assert client.app.state.platform.secrets.get_oauth("mcp.hosted.oauth") is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -707,10 +858,151 @@ def test_the_sign_in_descriptions_are_data_never_shown(client, fake):
     assert sign_in.company_of("https://login.example.co.uk/authorize") == "Example"
 
 
+def test_a_shared_hosting_platform_is_never_named_as_the_company():
+    """An extension hosted at <someone>.<platform> signs in with that
+    someone: "Sign in with Vercel" would name a company the user is not
+    signing in with."""
+    assert sign_in.company_of("https://acme-mcp.workers.dev/authorize") == "Acme-mcp"
+    assert sign_in.company_of("https://login.acme.vercel.app/authorize") == "Acme"
+    assert sign_in.company_of("https://acme.github.io/oauth/authorize") == "Acme"
+    assert sign_in.company_of("https://svc-12ab-uc.a.run.app/authorize") == "Svc-12ab-uc"
+    # A company's own host is read as before.
+    assert sign_in.company_of("https://auth.vercel.com/authorize") == "Vercel"
+
+
 def test_plain_http_is_refused_for_an_extension_not_on_this_pc():
     with pytest.raises(sign_in.SignInError) as caught:
         sign_in.discover("http://mcp.example.test/mcp")
     assert "not a secure web address" in caught.value.words
+
+
+@pytest.mark.parametrize(
+    "url, here",
+    [
+        ("http://127.0.0.1:9/mcp", True),
+        ("http://127.8.9.10/mcp", True),
+        ("http://[::1]:9/mcp", True),
+        ("http://localhost:9/mcp", True),
+        # A NAME that only starts with "127." resolves wherever its owner
+        # points it: not this PC, so no plain http and not "this PC".
+        ("http://127.attacker.example/mcp", False),
+        ("http://127.0.0.1.attacker.example/mcp", False),
+        ("http://localhost.attacker.example/mcp", False),
+    ],
+)
+def test_only_this_pcs_own_loopback_counts_as_this_pc(url, here):
+    assert sign_in.is_loopback_url(url) is here
+    assert (sign_in.company_of(url) == "this PC") is here
+    if here:
+        assert sign_in._check_url(url, allow_http=True) == url
+        return
+    with pytest.raises(sign_in.SignInError) as caught:
+        sign_in._check_url(url, allow_http=True)
+    assert "not a secure web address" in caught.value.words
+    # Refused before anything is fetched (no name is looked up).
+    with pytest.raises(sign_in.SignInError) as caught:
+        sign_in.discover(url)
+    assert "not a secure web address" in caught.value.words
+
+
+# --------------------------------------------------------------------------- #
+# Every fetch is bounded by the clock, not only per read.
+# --------------------------------------------------------------------------- #
+class _Trickle(BaseHTTPRequestHandler):
+    """A sign-in server that answers one byte at a time: its answer's first
+    lines ("head") or its body ("body"). Each byte comes well inside one read
+    wait, so only a bound on the whole fetch stops it."""
+
+    def log_message(self, *args):  # noqa: D401 — quiet test output
+        pass
+
+    def do_GET(self):  # noqa: N802
+        s = self.server
+        try:
+            if s.part == "head":
+                self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                tail = b"X-Pad: " + b"a" * 200 + b"\r\nContent-Length: 2\r\n\r\n{}"
+            else:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+                payload = b'{"pad": "' + b"a" * 200 + b'"}'
+                self.wfile.write(b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n")
+                tail = payload
+            for i in range(len(tail)):
+                if s.stop.wait(0.1):  # paced, and ends at once on teardown
+                    return
+                self.wfile.write(tail[i : i + 1])
+        except OSError:
+            return  # the client hung up: what a bounded fetch does
+
+
+@pytest.fixture
+def trickle():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Trickle)
+    server.daemon_threads = True
+    server.part = "body"
+    server.stop = threading.Event()
+    host, port = server.server_address[:2]
+    server.base = f"http://{host}:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.stop.set()
+        server.shutdown()
+        server.server_close()
+
+
+def _fetch_slow(trickle) -> tuple[float, sign_in.SignInError]:
+    began = time.monotonic()
+    with pytest.raises(sign_in.SignInError) as caught:
+        sign_in._fetch("GET", f"{trickle.base}/slow", allow_http=True, deadline=time.monotonic() + 1.0)
+    return time.monotonic() - began, caught.value
+
+
+@pytest.mark.parametrize("part", ["head", "body"])
+def test_a_server_that_answers_a_little_at_a_time_is_cut_off_at_the_deadline(trickle, part):
+    trickle.part = part
+    took, err = _fetch_slow(trickle)
+    assert err.status == 504 and "it took too long" in err.words, err.words
+    # A 1 s deadline; the whole answer would take over 20 s.
+    assert took < 5.0, took
+
+
+def test_the_answers_pieces_are_checked_against_the_deadline_too(trickle, monkeypatch):
+    """Even where closing the connection would not end a read, each piece of
+    the answer is checked against the fetch's time as it arrives."""
+
+    class _StandsStill:
+        daemon = True
+
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def cancel(self) -> None:
+            pass
+
+    monkeypatch.setattr(sign_in, "_cutoff_timer", _StandsStill)
+    trickle.part = "body"
+    took, err = _fetch_slow(trickle)
+    assert err.status == 504 and "it took too long" in err.words, err.words
+    assert took < 5.0, took
+
+
+def test_a_connection_that_fails_is_said_in_plain_words():
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()  # nothing listens there now
+    with pytest.raises(sign_in.SignInError) as caught:
+        sign_in._fetch("GET", f"http://127.0.0.1:{port}/x", allow_http=True, deadline=time.monotonic() + 8.0)
+    words = caught.value.words
+    assert "could not be reached to sign in (" in words, words
+    # A plain reason, never the network library's name for it.
+    assert "Error" not in words and "Timeout" not in words, words
 
 
 def test_a_token_is_never_sent_to_an_address_it_was_not_issued_for(client, fake):

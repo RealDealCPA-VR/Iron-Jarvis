@@ -451,7 +451,12 @@ class MCPRemoteTool(Tool):
             # an episode is announced as `mcp.pack_failed` on the bus the
             # call was made under — a pack that dies mid-session must reach
             # the bell and the Tools row, not only the model.
-            text = _mask_text(f"{type(exc).__name__}: {exc}")
+            if isinstance(exc, SignInNeeded) and not exc.bare:
+                # Next leaps 45-a: its own words are the whole message (no
+                # engine name in front of "needs you to sign in again").
+                text = _mask_text(str(exc))
+            else:
+                text = _mask_text(f"{type(exc).__name__}: {exc}")
             payload = note_call_failure(self.server_name, text, publish=False)
             if payload is not None:
                 await _announce_pack_failed(payload, getattr(ctx, "event_bus", None))

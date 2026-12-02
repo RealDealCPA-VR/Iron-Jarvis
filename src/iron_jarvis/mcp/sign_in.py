@@ -13,11 +13,14 @@ PKCE), done by Iron Jarvis itself:
   path first). That description names the sign-in server, whose own
   description is read next (``/.well-known/oauth-authorization-server``, then
   OpenID's). EVERY fetch is bounded (:data:`FETCH_TIMEOUT_S`, the whole
-  discovery :data:`DISCOVERY_BUDGET_S`, :data:`BODY_MAX` bytes), runs off the
+  discovery :data:`DISCOVERY_BUDGET_S`, :data:`BODY_MAX` bytes) by the CLOCK,
+  not only per read: a server that answers a little at a time is cut off at
+  the deadline (:func:`_fetch`). It runs off the
   event loop (the routes are sync ``def`` s on the worker pool; the transport
   calls run on ``asyncio.to_thread``), follows a redirect only to the SAME
   host and only for a read, and goes only to ``https`` (plain ``http`` only on
-  this PC's own loopback, and only for an extension that is itself on it).
+  this PC's own loopback, an IP address such as ``127.0.0.1`` or ``::1`` or
+  the name ``localhost``, and only for an extension that is itself on it).
   What it reads is DATA: only named fields of the right type are used, never
   shown to a model, and the one name shown on screen (the company) comes from
   the sign-in page's HOST, never from the server's own words.
@@ -38,8 +41,9 @@ PKCE), done by Iron Jarvis itself:
   §2.2), and that address never carries a token.
 * **Renewal** (:class:`TokenSource`). The transport asks for the token on
   every call; one about to run out (:data:`REFRESH_SKEW_S`) is renewed first,
-  ONE renewal at a time per extension (a second caller waits and reads the
-  renewed one). A 401 during use gets one renewal and one repeat of the call
+  ONE renewal at a time per extension (a second caller waits, at most
+  :data:`RENEW_WAIT_S`, and reads the renewed one). A 401 during use gets one
+  renewal and one repeat of the call
   (``client.HttpTransport.request``); a renewal that fails says "needs you to
   sign in again" with the same press, never a silent stall.
 * **A stray request never ends a sign-in** (``docs/rules/connections.md``):
@@ -55,6 +59,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import re
 import secrets as _secrets
@@ -89,6 +94,10 @@ PENDING_TTL_S = 600.0
 PENDING_MAX = 32
 #: A token that runs out within this many seconds is renewed before use.
 REFRESH_SKEW_S = 60.0
+#: A call waits at most this long for another call's renewal of the same
+#: extension (one renewal is one bounded fetch, so it is never reached in
+#: practice); past it, a token that has not run out is used as it is.
+RENEW_WAIT_S = 2 * FETCH_TIMEOUT_S
 #: A discovery is reused by the press for this long after the add made it.
 DISCOVERY_TTL_S = 600.0
 
@@ -131,8 +140,11 @@ NO_PKCE = (
 )
 EXPIRED = "This sign-in took longer than 10 minutes, so it was not finished. Press Sign in with {company} again."
 DENIED = "You did not allow it on {company}'s page, so nothing was signed in. Press Sign in with {company} to try again."
-REFUSED_BY_PAGE = "{company}'s page did not sign you in ({code}). Press Sign in with {company} to try again."
-NOT_FINISHED = "{company} did not finish the sign-in ({code}). Press Sign in with {company} to try again."
+#: ``{why}`` is "" or `` (<a plain reason>)`` (:func:`_plain_why`): the
+#: server's own code is never shown, only logged.
+REFUSED_BY_PAGE = "{company}'s page did not sign you in{why}. Press Sign in with {company} to try again."
+NOT_FINISHED = "{company} did not finish the sign-in{why}. Press Sign in with {company} to try again."
+NOT_KEPT = "Iron Jarvis could not keep the sign-in on this PC. Press Sign in with {company} again."
 STRAY = (
     "This sign-in was not started by Iron Jarvis, or it has already finished. Go back to Iron Jarvis "
     "and press Sign in there."
@@ -146,7 +158,38 @@ NOT_SAFE = (
     "use it. Add the extension's key or token instead: Edit on its row in Tools."
 )
 UNREACHABLE = "{host} could not be reached to sign in ({why}). Check the connection and press Sign in again."
+TOOK_TOO_LONG = "it took too long"
 NOT_SIGNED_IN = "Not signed in yet."
+
+#: A sign-in server's error codes (RFC 6749 §5.2, RFC 7591 §3.2.2, OpenID),
+#: said in plain words. A code not listed here is shown as no reason at all.
+_PLAIN_REASONS: dict[str, str] = {
+    "invalid_grant": "the sign-in was already used or ran out",
+    "invalid_client": "it did not recognise Iron Jarvis",
+    "unauthorized_client": "it does not let Iron Jarvis sign in this way",
+    "invalid_scope": "it refused what Iron Jarvis asked to reach",
+    "invalid_target": "it refused the extension's address",
+    "invalid_request": "it refused the request",
+    "unsupported_grant_type": "it does not offer this kind of sign-in",
+    "unsupported_response_type": "it does not offer this kind of sign-in",
+    "invalid_redirect_uri": "it refused Iron Jarvis's return address",
+    "invalid_client_metadata": "it refused Iron Jarvis's details",
+    "server_error": "its sign-in server had a problem",
+    "temporarily_unavailable": "its sign-in server is busy",
+    "login_required": "it wants you to sign in on its page first",
+    "consent_required": "it wants you to allow it on its page first",
+    "interaction_required": "it wants you on its page first",
+    "no_code": "its page sent nothing back",
+}
+
+
+def _plain_why(code: str = "", status: int | None = None) -> str:
+    """`` (<plain reason>)`` for a sign-in server's error *code* or HTTP
+    *status*, else "" (the code itself is never shown)."""
+    reason = _PLAIN_REASONS.get(str(code or ""), "")
+    if not reason and isinstance(status, int) and status >= 500:
+        reason = _PLAIN_REASONS["server_error"]
+    return f" ({reason})" if reason else ""
 
 
 class SignInError(Exception):
@@ -211,8 +254,17 @@ def client_id_document() -> dict[str, Any]:
 # Addresses.
 # --------------------------------------------------------------------------- #
 def _is_loopback_host(host: str | None) -> bool:
+    """True only for this PC's own loopback: an IP ADDRESS that is loopback
+    (``127.0.0.1``, any ``127.x.y.z``, ``::1``) or the exact name
+    ``localhost``. A DNS name that merely starts with ``127.`` resolves
+    wherever its owner points it, so it is not this PC."""
     h = (host or "").strip("[]").lower()
-    return h in ("localhost", "::1") or h.startswith("127.")
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 def is_loopback_url(url: str) -> bool:
@@ -288,11 +340,48 @@ def covers(resource: str, url: str) -> bool:
 
 _SECOND_LEVEL = frozenset({"co", "com", "org", "net", "gov", "ac", "edu", "ne", "or"})
 
+#: Hosting platforms whose addresses are ``<someone>.<platform>``: the
+#: company is that someone, never the platform (an extension hosted on
+#: ``acme.vercel.app`` signs in with Acme, not with Vercel).
+_SHARED_HOSTING = (
+    "workers.dev",
+    "pages.dev",
+    "vercel.app",
+    "netlify.app",
+    "github.io",
+    "herokuapp.com",
+    "onrender.com",
+    "fly.dev",
+    "deno.dev",
+    "railway.app",
+    "azurewebsites.net",
+    "a.run.app",
+    "web.app",
+    "firebaseapp.com",
+    "appspot.com",
+    "cloudfunctions.net",
+    "glitch.me",
+    "replit.app",
+    "repl.co",
+    "modal.run",
+    "ngrok.app",
+    "ngrok-free.app",
+    "ngrok.io",
+    "trycloudflare.com",
+)
+
+
+def _company_word(label: str) -> str:
+    word = re.sub(r"[^a-z0-9-]", "", label)[:40]
+    return (word[:1].upper() + word[1:]) if word else "the extension"
+
 
 def company_of(url_or_host: str) -> str:
     """The company a sign-in page belongs to, from its HOST only (the server's
     own words never name it): ``mcp.notion.com`` -> "Notion",
-    ``login.example.co.uk`` -> "Example"; an address on this PC is "this PC"."""
+    ``login.example.co.uk`` -> "Example", ``acme-mcp.workers.dev`` ->
+    "Acme-mcp" (a shared hosting platform is never the company); an address
+    on this PC is "this PC"."""
     host = _host_of(url_or_host) if "://" in str(url_or_host) else str(url_or_host or "").lower()
     host = host.strip("[]")
     if not host:
@@ -301,18 +390,26 @@ def company_of(url_or_host: str) -> str:
         return "this PC"
     if re.fullmatch(r"[0-9.]+|[0-9a-f]*:[0-9a-f:]*", host):
         return host
+    host = host.rstrip(".")
+    for suffix in _SHARED_HOSTING:
+        if host.endswith("." + suffix):
+            return _company_word(host[: -len(suffix) - 1].split(".")[-1])
     labels = [x for x in host.split(".") if x]
     if len(labels) >= 2:
         labels = labels[:-1]
         if len(labels) >= 2 and labels[-1] in _SECOND_LEVEL:
             labels = labels[:-1]
-    word = re.sub(r"[^a-z0-9-]", "", labels[-1] if labels else host)[:40]
-    return (word[:1].upper() + word[1:]) if word else "the extension"
+    return _company_word(labels[-1] if labels else host)
 
 
 # --------------------------------------------------------------------------- #
 # One bounded fetch.
 # --------------------------------------------------------------------------- #
+#: Closes a fetch's connection when its time is up (``threading.Timer``; a
+#: test stands it still to prove the answer's pieces are checked as well).
+_cutoff_timer: Callable[..., Any] = threading.Timer
+
+
 def _remaining(deadline: float | None) -> float:
     if deadline is None:
         return FETCH_TIMEOUT_S
@@ -334,7 +431,15 @@ def _fetch(
     the SAME scheme, host and port; a send follows none. Every address passes
     :func:`_check_url`. A body that is not a JSON object reads as ``{}``.
     Raises :class:`SignInError` (no server text in it) when the address is
-    refused, the server cannot be reached or the answer is too large."""
+    refused, the server cannot be reached or the answer is too large.
+
+    The bound is on the CLOCK, not only on each read (httpx's timeout limits
+    one read, so a server that sends a byte now and then would never trip
+    it): each hop ends at ``min(FETCH_TIMEOUT_S, what is left of deadline)``.
+    The answer's pieces are checked against that time as they arrive, and a
+    timer closes the connection at that time, which also ends a wait for the
+    answer's first line (on Windows at once; elsewhere at the next byte, or
+    after one read wait at most)."""
     import httpx  # lazy, as the transport does
 
     current = _check_url(url, allow_http=allow_http)
@@ -342,16 +447,31 @@ def _fetch(
     for _hop in range(REDIRECTS_MAX + 1):
         left = _remaining(deadline)
         if left <= 0:
-            raise SignInError(UNREACHABLE.format(host=_host_of(current), why="it took too long"), status=504)
+            raise SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)
         bound = min(FETCH_TIMEOUT_S, left)
+        hop_end = time.monotonic() + bound
         loopback = is_loopback_url(current)
+        client = httpx.Client(
+            follow_redirects=False,
+            timeout=httpx.Timeout(bound, connect=min(CONNECT_TIMEOUT_S, bound)),
+            # A loopback sign-in server is never reached through a proxy.
+            trust_env=not loopback,
+        )
+        cut = threading.Event()
+
+        def _cut_off(client: Any = client, cut: threading.Event = cut) -> None:
+            cut.set()
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 — closing is all it is for
+                pass
+
+        timer = _cutoff_timer(bound, _cut_off)
+        timer.daemon = True
+        timer.start()
+        too_long = SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)
         try:
-            with httpx.Client(
-                follow_redirects=False,
-                timeout=httpx.Timeout(bound, connect=min(CONNECT_TIMEOUT_S, bound)),
-                # A loopback sign-in server is never reached through a proxy.
-                trust_env=not loopback,
-            ) as client:
+            with client:
                 kwargs: dict[str, Any] = {"headers": send_headers}
                 if form is not None:
                     kwargs["data"] = form
@@ -370,6 +490,8 @@ def _fetch(
                         continue
                     raw = bytearray()
                     for chunk in response.iter_bytes():
+                        if time.monotonic() > hop_end:
+                            raise too_long
                         raw.extend(chunk)
                         if len(raw) > BODY_MAX:
                             raise SignInError(
@@ -378,14 +500,21 @@ def _fetch(
                             )
         except SignInError:
             raise
-        except httpx.TimeoutException:
-            raise SignInError(
-                UNREACHABLE.format(host=_host_of(current), why="it did not answer in time"), status=504
-            ) from None
-        except httpx.HTTPError as exc:
-            raise SignInError(
-                UNREACHABLE.format(host=_host_of(current), why=type(exc).__name__), status=502
-            ) from None
+        except Exception as exc:  # noqa: BLE001 — named below, never shown as is
+            if cut.is_set() or time.monotonic() > hop_end:
+                raise too_long from None
+            if isinstance(exc, httpx.TimeoutException):
+                raise SignInError(
+                    UNREACHABLE.format(host=_host_of(current), why="it did not answer in time"), status=504
+                ) from None
+            if isinstance(exc, httpx.HTTPError):
+                log.info("a sign-in fetch to %s failed (%s)", _host_of(current), type(exc).__name__)
+                raise SignInError(
+                    UNREACHABLE.format(host=_host_of(current), why="the connection failed"), status=502
+                ) from None
+            raise
+        finally:
+            timer.cancel()
         try:
             data = json.loads(bytes(raw).decode("utf-8", "replace")) if raw else {}
         except ValueError:
@@ -586,25 +715,13 @@ class _ResolverVault:
         return False
 
 
-#: The vault bound by the platform (``platform.build_platform``): the
-#: fallback when a transport is built from a bare resolver.
-_VAULT: Any = None
-
-
-def bind(vault: Any) -> None:
-    """Bind the platform's vault (``secrets.SecretsManager``)."""
-    global _VAULT
-    _VAULT = vault
-
-
 def vault_from(resolver: Any) -> Any:
-    """The vault behind *resolver* (``platform.secrets.get``'s manager), the
-    bound one, or a read-only stand-in."""
+    """The vault behind *resolver* (every real caller passes
+    ``platform.secrets.get``, whose manager is the vault), else a read-only
+    stand-in."""
     owner = getattr(resolver, "__self__", None)
     if owner is not None and callable(getattr(owner, "get_oauth", None)) and callable(getattr(owner, "set_oauth", None)):
         return owner
-    if _VAULT is not None:
-        return _VAULT
     return _ResolverVault(resolver) if callable(resolver) else None
 
 
@@ -726,8 +843,9 @@ def _register(disc: Discovery, redirect: str, *, deadline: float | None) -> dict
     )
     client_id = _str_field(data, "client_id", 512)
     if status not in (200, 201) or not client_id:
-        code = _error_code(data) or f"HTTP {status}"
-        raise SignInError(NOT_FINISHED.format(company=disc.company, code=code), status=502)
+        code = _error_code(data)
+        log.info("a sign-in registration with %s was refused (%s, HTTP %s)", disc.company, code or "no code", status)
+        raise SignInError(NOT_FINISHED.format(company=disc.company, why=_plain_why(code, status)), status=502)
     secret = _str_field(data, "client_secret", 2048)
     method = _str_field(data, "token_endpoint_auth_method", 64) or ("client_secret_basic" if secret else "none")
     expires = data.get("client_secret_expires_at")
@@ -775,9 +893,8 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
             try:
                 vault.set_oauth(client_name(name), client, description=f"Extension {name}: its sign-in app")
             except Exception as exc:  # noqa: BLE001 — names only
-                raise SignInError(
-                    f"The vault could not keep the sign-in ({type(exc).__name__}). Press Sign in again.", status=503
-                ) from None
+                log.warning("extension %r: the vault could not keep its sign-in app (%s)", name, type(exc).__name__)
+                raise SignInError(NOT_KEPT.format(company=disc.company), status=503) from None
     elif disc.document_ok and CLIENT_ID_DOCUMENT_PUBLISHED:
         redirect = document_redirect(port)
         client = {
@@ -889,7 +1006,9 @@ def pending_name(state: str) -> str:
 def complete(vault: Any, name: str, *, state: str, code: str, error: str = "") -> dict[str, Any]:
     """Finish the sign-in *state* of extension *name* with the *code* its
     page returned: exchange it (bounded), keep the token in the vault. Answers
-    ``{company}``. A state that is not a pending one of *name* raises
+    ``{company}``; the sign-in still reads "waiting" until the caller has
+    reloaded the extension and called :func:`note_loaded`. A state that is
+    not a pending one of *name* raises
     :class:`StraySignIn` and changes nothing (every pending sign-in keeps
     waiting); an expired, refused or failed one raises :class:`SignInError`
     with the words to show. BLOCKING (bounded)."""
@@ -905,14 +1024,16 @@ def complete(vault: Any, name: str, *, state: str, code: str, error: str = "") -
         raise SignInError(words, status=400)
     if error:
         clean = error if re.fullmatch(r"[a-z0-9_.-]{1,60}", error) else "an unknown reason"
-        words = DENIED.format(company=company) if clean == "access_denied" else REFUSED_BY_PAGE.format(
-            company=company, code=clean
-        )
+        if clean == "access_denied":
+            words = DENIED.format(company=company)
+        else:
+            log.info("extension %r: the sign-in page refused it (%s)", name, clean)
+            words = REFUSED_BY_PAGE.format(company=company, why=_plain_why(clean))
         _note(name, "failed", words, company=company)
         raise SignInError(words, status=400)
     client = _get(vault, client_name(name))
     if not client or not code:
-        words = NOT_FINISHED.format(company=company, code="no code came back")
+        words = NOT_FINISHED.format(company=company, why=_plain_why("no_code"))
         _note(name, "failed", words, company=company)
         raise SignInError(words, status=400)
     form = {
@@ -937,34 +1058,45 @@ def complete(vault: Any, name: str, *, state: str, code: str, error: str = "") -
         raise
     record = _token_record(data) if status == 200 else None
     if record is None:
-        words = NOT_FINISHED.format(company=company, code=_error_code(data) or f"HTTP {status}")
+        code = _error_code(data)
+        log.info("extension %r: the sign-in exchange was refused (%s, HTTP %s)", name, code or "no code", status)
+        words = NOT_FINISHED.format(company=company, why=_plain_why(code, status))
         _note(name, "failed", words, company=company)
         raise SignInError(words, status=502)
     try:
         vault.set_oauth(token_name(name), record, description=f"Extension {name}: its sign-in")
     except Exception as exc:  # noqa: BLE001 — names only
-        words = f"The vault could not keep the sign-in ({type(exc).__name__}). Press Sign in with {company} again."
+        log.warning("extension %r: the vault could not keep its sign-in (%s)", name, type(exc).__name__)
+        words = NOT_KEPT.format(company=company)
         _note(name, "failed", words, company=company)
         raise SignInError(words, status=503) from None
-    _note(name, "signed_in", "", company=company)
+    # Still "waiting" to the press: the extension is reloaded next
+    # (``routes/mcp_sign_in.finish``), and only :func:`note_loaded`, once its
+    # tools are listed, says "signed_in". A press that read "signed_in" now
+    # would stop asking and re-read a Tools list that is not reloaded yet.
+    _note(name, "waiting", "", company=company)
     log.info("extension %r: signed in with %s", name, company)
     return {"company": company}
 
 
 def note_loaded(name: str, tools: int, words: str = "") -> None:
-    """After the reload that followed a sign-in: how many tools answered."""
+    """After the reload that followed a sign-in (it has finished): the
+    sign-in now reads "signed_in", with how many tools answered."""
     with _LOCK:
         rec = dict(_STATUS.get(name) or {})
+        rec["state"] = "signed_in"
+        rec["at"] = _clock()
         rec["tools_loaded"] = int(tools)
-        if words:
-            rec["words"] = words
+        rec["words"] = str(words or "")
         _STATUS[name] = rec
 
 
 def status(vault: Any, cfg: dict[str, Any]) -> dict[str, Any]:
     """What extension row *cfg*'s sign-in shows: ``{state, company, words,
-    tools_loaded?}`` with ``state`` "waiting" (its page is open), "signed_in",
-    "failed" (``words`` say why and what to press) or "needed"."""
+    tools_loaded?}`` with ``state`` "waiting" (its page is open, or the
+    extension is being reloaded after the return), "signed_in" (the reload
+    has finished: ``tools_loaded`` says what it holds), "failed" (``words``
+    say why and what to press) or "needed"."""
     name = str(cfg.get("name") or "")
     company = row_company(cfg)
     with _LOCK:
@@ -1132,19 +1264,33 @@ class TokenSource:
     def current(self) -> str:
         token = self._usable(_get(self._vault, token_name(self.name)))
         if _expiring(token):
-            with _refresh_lock(self.name):
+            lock = _refresh_lock(self.name)
+            if not lock.acquire(timeout=RENEW_WAIT_S):
+                # Another call's renewal did not answer in time: like a
+                # renewal that could not reach the token address, a token
+                # that has not run out is used while it lasts.
+                if not _expiring(token, 0.0):
+                    return str(token["access_token"])
+                raise SignInNeeded(self.label, again=True)
+            try:
                 # One renewal at a time: a caller that waited reads the token
                 # the first one renewed and does not renew it again.
                 token = self._usable(_get(self._vault, token_name(self.name)))
                 if _expiring(token):
                     token = _renew(self._vault, self.name, token, self.label, keep_if_valid=True)
+            finally:
+                lock.release()
         return str(token["access_token"])
 
     def after_unauthorized(self, sent: str) -> bool:
         """The server refused the token *sent* (401): renew once. True when a
         different token is now in hand (renewed here, or by another call
-        meanwhile); False when it could not be renewed."""
-        with _refresh_lock(self.name):
+        meanwhile); False when it could not be renewed (or another call's
+        renewal did not answer within :data:`RENEW_WAIT_S`)."""
+        lock = _refresh_lock(self.name)
+        if not lock.acquire(timeout=RENEW_WAIT_S):
+            return False
+        try:
             token = _get(self._vault, token_name(self.name))
             if not token or not token.get("access_token"):
                 return False
@@ -1155,6 +1301,8 @@ class TokenSource:
             except SignInNeeded:
                 return False
             return True
+        finally:
+            lock.release()
 
 
 def token_source_for(cfg: dict[str, Any], resolver: Any) -> TokenSource:
@@ -1191,7 +1339,6 @@ __all__ = [
     "StraySignIn",
     "TokenSource",
     "begin",
-    "bind",
     "client_id_document",
     "client_name",
     "company_of",

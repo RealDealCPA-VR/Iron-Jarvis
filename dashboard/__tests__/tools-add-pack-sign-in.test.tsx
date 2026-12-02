@@ -32,6 +32,9 @@ const api = vi.hoisted(() => {
     startResult: null as Record<string, unknown> | null,
     startError: null as Error | null,
     where: { state: "waiting" } as Record<string, unknown>,
+    sources: [] as Record<string, unknown>[],
+    preview: { servers: [], unrecognised: false } as Record<string, unknown>,
+    apply: { added: [], skipped: [] } as Record<string, unknown>,
   };
 });
 
@@ -48,12 +51,14 @@ vi.mock("@/lib/api", () => ({
     if (path === "/mcp/servers") return { servers: api.servers };
     if (path === "/mcp/catalog") return { catalog: [] };
     if (path === "/tools/custom") return { tools: [] };
-    if (path === "/mcp/import/sources") return { sources: [] };
+    if (path === "/mcp/import/sources") return { sources: api.sources };
     if (path.endsWith("/sign-in")) return api.where;
     return {};
   },
   post: async (path: string, body?: unknown) => {
     api.posts.push({ path, body });
+    if (path === "/mcp/import/preview") return api.preview;
+    if (path === "/mcp/import/apply") return api.apply;
     if (path === "/mcp/servers") return { ...api.addResult, name: (body as { name: string }).name };
     if (path.endsWith("/sign-in")) {
       if (api.startError) throw api.startError;
@@ -106,6 +111,9 @@ beforeEach(() => {
   api.startResult = { name: "notion", state: "waiting", address: ADDRESS, company: "Notion" };
   api.startError = null;
   api.where = { state: "waiting", company: "Notion" };
+  api.sources = [];
+  api.preview = { servers: [], unrecognised: false };
+  api.apply = { added: [], skipped: [] };
   opened.length = 0;
   vi.spyOn(window, "open").mockImplementation((...args: unknown[]) => {
     opened.push(args);
@@ -223,6 +231,85 @@ describe("Paste its address, sign in, done", () => {
     expect((await within(door).findByTestId("sign-in-failed-notion")).textContent).toContain("not published yet");
     expect(opened).toEqual([]);
   });
+});
+
+/** An extension reached by its address, as the paste and import doors list it. */
+function notionRow(source: string) {
+  return {
+    name: "notion",
+    transport: "http",
+    command: null,
+    args: [],
+    url: "https://mcp.notion.com/mcp",
+    header_names: [],
+    env_keys: [],
+    secret_keys: [],
+    exists: false,
+    runtime_ready: true,
+    launcher_note: null,
+    source,
+    origin: source,
+  };
+}
+
+describe("an extension that signs in, added by pasting or from another app", () => {
+  it.each(["paste", "sources"])(
+    "the %s door's press, once signed in, has the page re-read its Tools list",
+    async (door) => {
+      api.preview = { servers: [notionRow("paste")], unrecognised: false };
+      api.sources = [
+        {
+          source: "claude-desktop",
+          label: "Claude Desktop",
+          origin: "C:\\AppData\\Claude\\claude_desktop_config.json",
+          readable: true,
+          note: "",
+          servers: [notionRow("claude-desktop")],
+        },
+      ];
+      api.apply = {
+        added: [
+          {
+            name: "notion",
+            tools_loaded: 0,
+            note: "saved — it needs you to sign in with Notion: press Sign in with Notion",
+            state: "failed",
+            sign_in: { needed: true, company: "Notion" },
+          },
+        ],
+        skipped: [],
+      };
+      const onAdded = vi.fn();
+      render(<AddPack onAdded={onAdded} />);
+      if (door === "paste") {
+        fireEvent.click(screen.getByTestId("add-pack-door-paste"));
+        const box = await screen.findByTestId("add-pack-paste");
+        fireEvent.change(box, { target: { value: "https://mcp.notion.com/mcp" } });
+        fireEvent.blur(box);
+        await screen.findByTestId("import-row-notion");
+        fireEvent.click(screen.getByTestId("add-pack-apply"));
+      } else {
+        await screen.findByTestId("import-row-notion");
+        fireEvent.click(screen.getByTestId("import-source-apply-claude-desktop"));
+      }
+      const outcome = await screen.findByTestId("import-result-notion");
+      expect(outcome.getAttribute("data-outcome")).toBe("sign-in");
+      // The add itself re-read the list once.
+      expect(onAdded).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(within(outcome).getByTestId("sign-in-notion"));
+      await within(outcome).findByTestId("sign-in-waiting-notion");
+      api.where = { state: "signed_in", company: "Notion", tools_loaded: 2 };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(words.SIGN_IN_POLL_MS);
+      });
+      expect((await within(outcome).findByTestId("sign-in-done-notion")).textContent).toBe(
+        "Signed in to Notion. 2 tools ready.",
+      );
+      // ...and the sign-in has it re-read again, so the row below lists the tools.
+      expect(onAdded).toHaveBeenCalledTimes(2);
+    },
+  );
 });
 
 describe("its row in Tools when the sign-in runs out", () => {

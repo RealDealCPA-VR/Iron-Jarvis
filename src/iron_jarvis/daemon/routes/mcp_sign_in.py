@@ -33,6 +33,8 @@ log = get_logger("daemon.mcp_sign_in")
 
 #: The port the desktop app serves Iron Jarvis on when a request does not say.
 _DEFAULT_PORT = 8787
+#: Why an extension did not start when its reload after a sign-in raised.
+NOT_RELOADED = "it could not be started after the sign-in"
 
 
 def _row(d: Any, name: str) -> dict[str, Any] | None:
@@ -44,8 +46,10 @@ def _row(d: Any, name: str) -> dict[str, Any] | None:
 
 def own_port(request: Request) -> int:
     """The port this Iron Jarvis answers on, for the return address: the
-    socket the request came in on when it is this PC's loopback, else the
-    desktop app's setting (``IJ_DAEMON_PORT``), else 8787."""
+    socket the request came in on when it is this PC's loopback, else
+    ``IJ_DAEMON_PORT`` (the variable ``desktop/main.js`` and the dev scripts
+    read to move the daemon; the daemon inherits it from their environment
+    when it is set), else 8787."""
     import os
 
     server = request.scope.get("server")
@@ -99,7 +103,14 @@ def finish(d: Any, name: str, *, code: str, state: str, error: str = "") -> dict
     the vault, the row marked as one that signs in through the browser, the
     extension reloaded. Answers ``{company, tools_loaded, reason}``. Raises
     ``sign_in.SignInError`` (``StraySignIn`` for a state that is not a
-    pending one of *name*)."""
+    pending one of *name*).
+
+    The press keeps reading "waiting" through the reload: only once it has
+    finished does ``note_loaded`` say "signed_in" (with the tool count), so
+    the press stops asking and re-reads a Tools list that already holds the
+    extension's tools. A reload that raised is a reload that did not start
+    (:data:`NOT_RELOADED`): the sign-in is kept and the press is never left
+    waiting."""
     from ...mcp import pack_door, sign_in
 
     row = _row(d, name)
@@ -111,8 +122,12 @@ def finish(d: Any, name: str, *, code: str, state: str, error: str = "") -> dict
     if not sign_in.is_sign_in_row(row) or sign_in.row_company(row) != company:
         row = sign_in.mark_row(row, company)
     errors: dict[str, dict[str, Any]] = {}
-    loaded = pack_door.install_config(d.platform, row, persist=d._persist_config, load=True, errors=errors)
-    reason = str((errors.get(name) or {}).get("reason") or "")
+    try:
+        loaded = int(pack_door.install_config(d.platform, row, persist=d._persist_config, load=True, errors=errors))
+        reason = str((errors.get(name) or {}).get("reason") or "")
+    except Exception as exc:  # noqa: BLE001 — said in words, never the error's text
+        log.warning("extension %r: it could not be started after its sign-in (%s)", name, type(exc).__name__)
+        loaded, reason = 0, NOT_RELOADED
     sign_in.note_loaded(name, loaded, "" if loaded else reason)
     return {"company": company, "tools_loaded": loaded, "reason": reason}
 

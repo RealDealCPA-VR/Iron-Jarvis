@@ -434,11 +434,15 @@ function ApplyOutcome({
   result,
   rowsHere,
   toolNames,
+  onSignedIn,
 }: {
   result: ApplyResult;
   rowsHere: boolean;
   /** The door's one read of GET /mcp/servers (useToolNames). */
   toolNames: Record<string, string[]> | null;
+  /** Next leaps 45-a: a sign-in finished from this outcome (the page
+   *  re-reads its Tools list, as after an add). */
+  onSignedIn?: () => void;
 }) {
   const anyStarted = result.added.some((a) => !packDidNotStart(a));
   return (
@@ -459,7 +463,7 @@ function ApplyOutcome({
             >
               <span className="font-mono font-semibold text-zinc-100">{a.name}</span>
               <span>{addedNeedsSignInWords(signIn.company ?? "")}</span>
-              <SignInPress name={a.name} company={signIn.company ?? ""} quiet />
+              <SignInPress name={a.name} company={signIn.company ?? ""} onSignedIn={onSignedIn} quiet />
             </div>
           );
         }
@@ -702,7 +706,9 @@ function PasteDoor({ onAdded, rowsHere }: { onAdded: () => void; rowsHere: boole
           </button>
         </div>
       )}
-      {result && <ApplyOutcome result={result} rowsHere={rowsHere} toolNames={toolNames} />}
+      {result && (
+        <ApplyOutcome result={result} rowsHere={rowsHere} toolNames={toolNames} onSignedIn={onAdded} />
+      )}
     </div>
   );
 }
@@ -827,7 +833,9 @@ function SourceGroup({
           <ErrorNote>{error}</ErrorNote>
         </div>
       )}
-      {result && <ApplyOutcome result={result} rowsHere={rowsHere} toolNames={toolNames} />}
+      {result && (
+        <ApplyOutcome result={result} rowsHere={rowsHere} toolNames={toolNames} onSignedIn={onAdded} />
+      )}
     </div>
   );
 }
