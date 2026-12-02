@@ -3923,6 +3923,12 @@ def register(app: FastAPI, d) -> None:
         from .. import chat_kept as _kept
 
         await asyncio.to_thread(_kept.home_turn, d.platform.engine, turn_id, tid)
+        # Next leaps 40-b: the calls the first reply made before this link
+        # name the chat now named (the reply's changes are listed by its turn
+        # and chat; rows written after it take the live id). Never raises.
+        from ...settings import records_day as _day
+
+        await asyncio.to_thread(_day.home_turn, d.platform.engine, turn_id, tid)
         # Idea 39 (39-a, review): a schedule, watcher, workflow run or night
         # task a new chat's first turn set up before this link reports to the
         # chat now named.
@@ -5632,8 +5638,12 @@ async def chat_stream(
             # ledger rows, process tools and kept programs). MIRROR NOTE
             # (lock-step): chat_turn.run_chat_turn.
             workspace=tool_ws, session_id=_tool_session, agent_run_id=_tool_session,
-            # v1.276.0 — lock-step: the sidebar's turn id, for the risk door's
-            # resolver; "" for the chat page (the ask stays a queue row).
+            # v1.276.0 — lock-step: the page's named turn (the chat page's,
+            # the sidebar's, a pane's; "" when the caller names none). The
+            # risk door's resolver answers only for it, and next leaps 40-b:
+            # `registry.invoke` stamps every call's ledger row with it (and
+            # `thread_id` below), so the reply lists and undoes ITS changes
+            # (`GET /changes?turn_id=`). MIRROR NOTE: chat_turn.run_chat_turn.
             turn_id=str(getattr(body, "turn_id", "") or ""),
             # Redesign S3 — lock-step: per-device settings land on this device.
             device_id=str(getattr(body, "device_id", "") or ""),

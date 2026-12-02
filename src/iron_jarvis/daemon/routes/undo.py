@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from pathlib import Path
 from typing import Any
 
@@ -562,6 +562,36 @@ def register(app: FastAPI, d) -> None:
         return await asyncio.to_thread(
             RD.day_changes, d.platform.engine, day, home=cfg.home,
             keep_days=getattr(cfg, "event_retention_days", 0),
+        )
+
+    @app.get("/changes")
+    async def changes_of_reply(
+        turn_id: list[str] = Query(default=[]), thread_id: str = "", session_id: str = "",
+    ) -> dict[str, Any]:
+        """Next leaps 40-b (R3.34): what ONE chat reply changed — the calls
+        stamped with its turn (``turn_id``, repeated for a continued reply's
+        earlier turns) in its chat (``thread_id``) — or a run delivered into
+        the chat (``session_id``), in 40-a's shape
+        (``records_day.turn_changes``). ``stamped`` False: no call carries
+        the turn (an older reply), so the page keeps its time window. Read
+        off the loop; for the person's own screen (names, never a value)."""
+        from ...settings import records_day as RD
+
+        turns = [str(t or "").strip() for t in turn_id if str(t or "").strip()]
+        sid = str(session_id or "").strip()
+        if not turns and not sid:
+            raise HTTPException(status_code=422, detail="send turn_id (the reply's turn) or session_id (a run)")
+        if len(turns) > RD.TURN_IDS_MAX:
+            raise HTTPException(
+                status_code=422,
+                detail=f"At most {RD.TURN_IDS_MAX} turns of one reply can be read at once; this named {len(turns)}.",
+            )
+        if any(len(t) > RD.TURN_ID_CHARS for t in turns) or len(sid) > RD.TURN_ID_CHARS \
+                or len(str(thread_id or "")) > RD.TURN_ID_CHARS:
+            raise HTTPException(status_code=422, detail=f"an id is at most {RD.TURN_ID_CHARS} characters")
+        return await asyncio.to_thread(
+            RD.turn_changes, d.platform.engine, turns, thread_id=str(thread_id or "").strip(),
+            session_id=sid, home=d.platform.config.home,
         )
 
     @app.get("/changes/{action_id}/before-after")

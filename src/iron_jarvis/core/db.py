@@ -170,6 +170,55 @@ def _ensure_indexes(engine: Engine) -> None:
                 pass
 
 
+#: Next leaps 40-b: the reply's stamp on every tool call
+#: (``ToolInvocation.turn_id`` / ``thread_id``). NOT in :data:`_HOT_INDEXES`:
+#: building an index reads the WHOLE table, and the tool-call table is the
+#: largest one an old install has (measured: 1.5 s for 300,000 rows, more
+#: from a cold disk), so ``init_db`` never builds them and start-up is never
+#: held up. The daemon builds them beside start-up, on a worker thread
+#: (``daemon/app._turn_stamp_indexes_boot``). PARTIAL (``WHERE … IS NOT
+#: NULL``): every row an older version wrote has no stamp, so nothing of the
+#: old table is written into them, and ``turn_id = ?`` / ``IN (…)`` still
+#: use them. Until they exist a reply's changes are read without them.
+TURN_STAMP_INDEXES = (
+    ("ix_toolinvocation_turn_id", "toolinvocation", "turn_id"),
+    ("ix_toolinvocation_thread_id", "toolinvocation", "thread_id"),
+)
+
+
+def ensure_turn_stamp_indexes(engine: Engine) -> list[str]:
+    """Build the missing :data:`TURN_STAMP_INDEXES`; returns the names it
+    built (``[]`` when they were there). BLOCKING (one read of the table per
+    missing index): callers run it on a worker thread, never on the event
+    loop and never in ``init_db``. Never raises."""
+    built: list[str] = []
+    try:
+        with engine.connect() as conn:
+            have = {
+                str(r[0])
+                for r in conn.execute(
+                    text("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'toolinvocation'")
+                )
+            }
+        for name, table, column in TURN_STAMP_INDEXES:
+            if name in have:
+                continue
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({column}) "
+                            f"WHERE {column} IS NOT NULL"
+                        )
+                    )
+                built.append(name)
+            except Exception:  # noqa: BLE001 — a reply's changes are still read without it
+                logger.warning("could not build the index %s", name, exc_info=True)
+    except Exception:  # noqa: BLE001
+        logger.warning("could not check the reply-stamp indexes", exc_info=True)
+    return built
+
+
 #: The FTS5 virtual table behind history search (``src/iron_jarvis/search/``).
 #: Deliberately created with RAW DDL and deliberately NOT a SQLModel
 #: ``table=True`` model: ``_reconcile_additive_columns`` walks

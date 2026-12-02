@@ -15459,8 +15459,12 @@ async def run_chat_turn(
             # ledger rows, process tools and kept programs). MIRROR NOTE
             # (lock-step): stream copy in routes/chat.py.
             workspace=tool_ws, session_id=_tool_session, agent_run_id=_tool_session,
-            # v1.276.0 — lock-step: the sidebar's turn id, for the risk door's
-            # resolver; "" for the chat page (the ask stays a queue row).
+            # v1.276.0 — lock-step: the caller's named turn ("" when it names
+            # none: the phone). Next leaps 40-b: `registry.invoke` stamps
+            # every call's ledger row with it (and `thread_id` below), so the
+            # reply lists and undoes ITS changes (`GET /changes?turn_id=`).
+            # The risk door asks no resolver here (`cannot_ask`). MIRROR
+            # NOTE: routes/chat.py's stream lane.
             turn_id=str(getattr(body, "turn_id", "") or ""),
             # v1.449.0 (G54): this lane draws no card, so the website risk
             # door refuses in plain words here (MIRROR NOTE: the stream lane

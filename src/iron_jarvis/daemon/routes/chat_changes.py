@@ -52,7 +52,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import literal_column
+from sqlalchemy import literal_column, or_
 from sqlmodel import select
 
 from ...core.db import session_scope
@@ -111,6 +111,12 @@ class ChatChangesBody(BaseModel):
     #: "build:<thread id>" (a build turn's writes are journaled under it).
     #: Anything else is a 422.
     session_id: str = ""
+    #: Next leaps 40-b: the reply's own turn(s), for a reply made before
+    #: replies were stamped (``GET /changes?turn_id=`` said ``stamped:
+    #: false``). Its window then leaves out every row stamped with ANOTHER
+    #: turn: another reply's change is never this reply's. Empty (a coding
+    #: session, a pane, an older page): the window reads as before.
+    turn_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
 def _naive_utc(dt: datetime) -> datetime:
@@ -215,18 +221,32 @@ def _read_capped(path: Path) -> tuple[bytes | None, bool]:
         return None, False
 
 
-def _journal_rows(engine, lo: datetime, hi: datetime, session: str = CHAT_SESSION) -> list[dict[str, Any]]:
+def _journal_rows(
+    engine, lo: datetime, hi: datetime, session: str = CHAT_SESSION, own_turns: "list[str] | None" = None,
+) -> list[dict[str, Any]]:
     """The window's successful chat file-write rows, oldest first, as plain
-    values (SQLModel attributes expire after the session closes)."""
+    values (SQLModel attributes expire after the session closes). 40-b:
+    ``own_turns`` — the rows stamped with another turn are left out (a row
+    with no stamp is an older reply's, and stays)."""
     out: list[dict[str, Any]] = []
     with session_scope(engine) as db:
-        rows = db.exec(
+        stmt = (
             select(UndoJournal, ToolInvocation)
             .where(UndoJournal.action_id == ToolInvocation.id)
             .where(UndoJournal.session_id == session)
             .where(ToolInvocation.created_at >= lo)
             .where(ToolInvocation.created_at <= hi)
-            .order_by(ToolInvocation.created_at, _ROWID)  # type: ignore[arg-type]
+        )
+        if own_turns:
+            stmt = stmt.where(
+                or_(
+                    ToolInvocation.turn_id.is_(None),  # type: ignore[union-attr]
+                    ToolInvocation.turn_id == "",
+                    ToolInvocation.turn_id.in_(own_turns),  # type: ignore[union-attr]
+                )
+            )
+        rows = db.exec(
+            stmt.order_by(ToolInvocation.created_at, _ROWID)  # type: ignore[arg-type]
             .limit(MAX_ROWS)
         ).all()
         for j, inv in rows:
@@ -260,19 +280,21 @@ def changes_session(session_id: str) -> str:
 
 def collect_changes(
     engine, home: str | Path, since: datetime, until: datetime | None, paths: list[str],
-    session: str = CHAT_SESSION,
+    session: str = CHAT_SESSION, turn_ids: "list[str] | None" = None,
 ) -> dict[str, Any]:
-    """THE body of ``POST /chat/changes`` (sync; the route offloads it)."""
+    """THE body of ``POST /chat/changes`` (sync; the route offloads it).
+    ``turn_ids`` (40-b): the reply's own turns; another turn's rows stay out."""
     lo = _naive_utc(since) - TURN_SLACK
     hi = _naive_utc(until or datetime.now(timezone.utc)) + TURN_SLACK
     if hi < lo:
         raise HTTPException(status_code=422, detail="until is before since")
     wanted = {_key(p) for p in paths if isinstance(p, str) and p.strip()}
+    own = sorted({str(t).strip() for t in (turn_ids or []) if str(t or "").strip()})
 
     # Group the rows by resolved target, keeping first + last per file.
     files: dict[str, dict[str, Any]] = {}
     order: list[str] = []
-    for row in _journal_rows(engine, lo, hi, session):
+    for row in _journal_rows(engine, lo, hi, session, own):
         meta = read_envelope(row)
         ws = meta.get("workspace")
         if not isinstance(ws, str) or not ws:
@@ -467,4 +489,5 @@ def register(app: FastAPI, d) -> None:
             body.until,
             list(body.paths),
             session,
+            list(body.turn_ids),
         )

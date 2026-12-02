@@ -429,7 +429,8 @@ def _times(did: str, n: int) -> str:
 
 
 def cannot_rows(
-    db: Any, engine: Any, since: datetime, until: datetime | None, *, session_ids: Any = None
+    db: Any, engine: Any, since: datetime, until: datetime | None, *, session_ids: Any = None,
+    turn: Any = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """The calls of ``[since, until)`` that have no Undo — what left this
     PC or ran, and what Iron Jarvis keeps no way back for
@@ -440,8 +441,9 @@ def cannot_rows(
     a change whose before-copy could not be taken (its ledger row carries
     the registry's ``CAPTURE_FAILED_NOTE`` and there is no Undo row) is here
     too, with :data:`NO_COPY_TAKEN_WHY`, so the day never leaves it off.
-    Names and plain words only — never a call's arguments. Blocking;
-    bounded (``CANNOT_ROWS``)."""
+    40-b: ``turn`` (``(turn_ids, thread_id)``) narrows them to one reply's
+    calls (:func:`turn_where`). Names and plain words only — never a call's
+    arguments. Blocking; bounded (``CANNOT_ROWS``)."""
     from sqlalchemy import exists
     from sqlmodel import select
 
@@ -455,6 +457,8 @@ def cannot_rows(
             stmt = stmt.where(ToolInvocation.created_at < until)
         if session_ids is not None:
             stmt = stmt.where(ToolInvocation.session_id.in_(sorted(set(session_ids))))  # type: ignore[attr-defined]
+        if turn is not None:
+            stmt = turn_where(stmt, *turn)
         return stmt.order_by(ToolInvocation.created_at.desc()).limit(CANNOT_ROWS + 1)  # type: ignore[attr-defined]
 
     plain = _bounded(
@@ -678,6 +682,161 @@ def day_changes(
         "more": bool(more or more_cannot),
         "cleared": cleared_note(cut, days, since, until, day=day, listed_before=_older_listed(rows + cannot, cut)),
     }
+
+
+# --------------------------------------------------------------------------
+# one reply (next leaps 40-b, R3.34): what the reply under it changed
+# --------------------------------------------------------------------------
+
+#: The most turns one ask names: a reply continued again and again keeps
+#: each of its turns (the page's ``earlierTurnIds``).
+TURN_IDS_MAX = 20
+#: The longest turn or chat id an ask may name (``registry.STAMP_CHARS``).
+TURN_ID_CHARS = 200
+
+
+def turn_where(stmt: Any, turn_ids: Any, thread_id: Any = "") -> Any:
+    """*stmt* narrowed to ONE reply's calls: stamped with one of *turn_ids*
+    and, when the page names its chat, made in that chat or before the chat
+    had an id (a new chat's first reply, until the link names it): a turn id
+    is the caller's own choice, so another chat that sent the same one is
+    not this reply. Pure."""
+    from sqlalchemy import or_
+
+    from ..core.models import ToolInvocation
+
+    stmt = stmt.where(ToolInvocation.turn_id.in_(sorted({str(t) for t in turn_ids})))  # type: ignore[union-attr]
+    thread = str(thread_id or "").strip()
+    if thread:
+        stmt = stmt.where(
+            or_(
+                ToolInvocation.thread_id == thread,
+                ToolInvocation.thread_id == "",
+                ToolInvocation.thread_id.is_(None),  # type: ignore[union-attr]
+            )
+        )
+    return stmt
+
+
+def _not_irreversible() -> Any:
+    from sqlalchemy import func
+
+    from ..core.models import ToolInvocation
+
+    return func.lower(func.coalesce(ToolInvocation.reversibility, "")) != Reversibility.IRREVERSIBLE.value
+
+
+def turn_changes(
+    engine: Any, turn_ids: Any = (), *, thread_id: Any = "", session_id: Any = "", home: Any = None,
+) -> dict[str, Any]:
+    """What ONE reply changed (40-b), in 40-a's shape: ``{turn_ids,
+    session_id, stamped, groups: [{source, rows}], cannot, count, can, more,
+    cannot_more}``.
+
+    By turn: every journaled change the reply's calls made — stamped with one
+    of *turn_ids* (a continued reply names each of its turns) in its chat
+    (:func:`turn_where`) — settings, keys, records, memory notes and files,
+    newest first (the order "Undo all" puts them back), whenever they were
+    made. ``stamped`` is False when NO call carries one of them: a reply made
+    before replies were stamped, which the page keeps on its time window
+    (``POST /chat/changes``). By *session_id* instead: a run delivered into
+    the chat, its own changes and its helpers' (:func:`run_family`), the same
+    way. ``cannot`` is what the reply did that has no Undo (a message sent, a
+    command run), each with its reason, listed apart and never offered an
+    Undo. At most :data:`PAGE_MAX` changes are listed (``more`` beyond: the
+    page then offers no "Undo all", which would not be all). Names only, for
+    the person's own screen: a key is named, never shown (``change_row``).
+    Blocking; bounded."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..core.models import ToolInvocation, UndoJournal
+
+    turns = list(dict.fromkeys(
+        str(t).strip()[:TURN_ID_CHARS] for t in (turn_ids or ()) if str(t or "").strip()
+    ))[:TURN_IDS_MAX]
+    sid = str(session_id or "").strip()
+    out: dict[str, Any] = {"turn_ids": turns, "session_id": sid, "stamped": False, "groups": [], "cannot": [],
+                           "count": 0, "can": 0, "more": False, "cannot_more": False}
+    if not turns and not sid:
+        return out
+    now = datetime.now(timezone.utc)
+    turn = (turns, thread_id) if turns else None
+    with session_scope(engine) as db:
+        session_ids: list[str] | None = None
+        if turn is not None:
+            stamped = db.exec(turn_where(select(ToolInvocation.id), *turn).limit(1)).first() is not None
+        else:
+            session_ids = run_family(db, sid)
+            stamped = True
+        out["stamped"] = stamped
+        if not stamped:
+            return out
+        stmt = (
+            select(ToolInvocation, UndoJournal)
+            .where(UndoJournal.action_id == ToolInvocation.id)
+            .where(ToolInvocation.undo_of == None)  # noqa: E711
+            .where(_not_irreversible())
+        )
+        stmt = turn_where(stmt, *turn) if turn is not None else stmt.where(
+            ToolInvocation.session_id.in_(sorted(set(session_ids or [])))  # type: ignore[attr-defined]
+        )
+        pairs = db.exec(
+            stmt.order_by(ToolInvocation.created_at.desc(), ToolInvocation.id.desc())  # type: ignore[attr-defined]
+            .limit(PAGE_MAX + 1)
+        ).all()
+        more = len(pairs) > PAGE_MAX
+        pairs = pairs[:PAGE_MAX]
+        local = H.local_only_rows(db, engine, [inv for inv, _j in pairs])
+        rows = []
+        for inv, j in pairs:
+            row = H.change_row(inv, j, now, local_work=inv.id in local, home=home)
+            row["hour"] = _hour_of(row)
+            row["clock"] = clock(inv.created_at)
+            row["has_before_after"] = row["kind"] in ("file", "setting", "record", "memory")
+            rows.append(row)
+        cannot, more_cannot = cannot_rows(db, engine, _EVER, None, session_ids=session_ids, turn=turn)
+        sources = sources_for(db, {r["session_id"] for r in rows} | {c["session_id"] for c in cannot}, engine=engine)
+    groups: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        sid_of = row["session_id"]
+        groups.setdefault(sid_of, {"source": sources.get(sid_of) or {}, "rows": []})["rows"].append(row)
+    for c in cannot:
+        c["source"] = sources.get(c["session_id"]) or {}
+    out.update(
+        groups=list(groups.values()), cannot=cannot, count=len(rows),
+        can=sum(1 for r in rows if r["state"] == "can"), more=bool(more), cannot_more=bool(more_cannot),
+    )
+    return out
+
+
+def home_turn(engine: Any, turn_id: Any, thread_id: Any) -> int:
+    """40-b: a new chat's first reply is asked before the chat has an id, so
+    the calls it made before the page linked it (``POST /chat/turns/{id}/
+    thread``) name no chat; they name the chat now named (only rows that
+    name none). Returns how many. BLOCKING; never raises."""
+    turn = str(turn_id or "").strip()[:TURN_ID_CHARS]
+    thread = str(thread_id or "").strip()[:TURN_ID_CHARS]
+    if not turn or not thread:
+        return 0
+    try:
+        from sqlalchemy import or_, update
+
+        from ..core.db import session_scope
+        from ..core.models import ToolInvocation
+
+        with session_scope(engine) as db:
+            res = db.exec(  # type: ignore[call-overload]
+                update(ToolInvocation)
+                .where(ToolInvocation.turn_id == turn)
+                .where(or_(ToolInvocation.thread_id.is_(None), ToolInvocation.thread_id == ""))  # type: ignore[union-attr]
+                .values(thread_id=thread)
+            )
+            db.commit()
+            return int(getattr(res, "rowcount", 0) or 0)
+    except Exception:  # noqa: BLE001 — a reply's changes are still listed by its turn
+        log.warning("could not name the chat on a reply's changes", exc_info=True)
+        return 0
 
 
 def for_model(row: dict[str, Any], recall_local: bool) -> dict[str, Any]:

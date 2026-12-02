@@ -113,6 +113,10 @@ export interface TurnChangesArgs {
    *  session's turn (its tool calls run under its own id). Absent = the
    *  chat's ("chat"), exactly as before. */
   sessionId?: string;
+  /** Next leaps 40-b: the reply's own turns, for a reply made before
+   *  replies were stamped: the window then leaves out every other reply's
+   *  stamped rows. Absent = the window reads exactly as before. */
+  turnIds?: string[];
 }
 
 /** The rows plus whether the daemon listed only the first files. */
@@ -131,6 +135,7 @@ export async function fetchTurnChangeSet(args: TurnChangesArgs): Promise<TurnCha
   if (args.until !== undefined) body.until = iso(args.until);
   if (args.paths && args.paths.length) body.paths = args.paths;
   if (args.sessionId) body.session_id = args.sessionId;
+  if (args.turnIds && args.turnIds.length) body.turn_ids = args.turnIds;
   // v1.459.0: a READ (the Changes pane, a reply's files) — its server error
   // raises the page's banner like any other read (lib/api `pageRead`).
   const raw = await post<unknown>("/chat/changes", body, { pageRead: true });

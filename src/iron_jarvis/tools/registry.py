@@ -569,6 +569,34 @@ def _stamp_workspace(desc: "dict[str, Any]", workspace: Any) -> "dict[str, Any]"
     return {**desc, "pre_inline": json.dumps(meta)}
 
 
+#: The longest turn or chat id a ledger row keeps (the page's own ids are
+#: far shorter; a caller's own choice is cut, never refused).
+STAMP_CHARS = 200
+
+
+def turn_stamp(ctx: Any) -> "tuple[str | None, str | None]":
+    """Next leaps 40-b: ``(turn_id, thread_id)`` a call's ledger row carries —
+    the chat reply it belongs to (``ctx.turn_id``: BOTH chat lanes fill it
+    from the page's named turn, MIRROR NOTE) and the saved chat. A new
+    chat's first reply is asked before the chat has an id; the chat it is
+    linked to while it runs (``core.turn_ref``, the LIVE id) is taken then,
+    and ``records_day.home_turn`` names it on the rows written before the
+    link. None for each that is unknown (an agent run, a schedule, a page:
+    no reply made the call). Pure but for that one read; never raises."""
+    turn = str(getattr(ctx, "turn_id", "") or "").strip()[:STAMP_CHARS]
+    thread = str(getattr(ctx, "thread_id", "") or "").strip()[:STAMP_CHARS]
+    if turn and not thread:
+        try:
+            from ..core.turn_ref import CURRENT
+
+            ref = CURRENT.get()
+            if ref is not None and ref.turn_id == turn:
+                thread = str(ref.thread_id() or "").strip()[:STAMP_CHARS]
+        except Exception:  # noqa: BLE001 — the link names it later
+            thread = ""
+    return (turn or None, thread or None)
+
+
 def _journal_row(ctx: ToolContext, name: str, inv_id: str, undo: "dict[str, Any]") -> "dict[str, Any]":
     """The ``UndoJournal`` row for a captured inverse, as the ORM would write
     it (one shape for the intent's row and the finished row's)."""
@@ -2666,6 +2694,8 @@ class ToolRegistry:
         # row IS that intent's record and the intent goes in the same commit.
         clears_intent = inv_id is not None
         inv_id = inv_id or new_id("tool")
+        # Next leaps 40-b: the reply (and its chat) this call belongs to.
+        stamp_turn, stamp_thread = turn_stamp(ctx)
         # The row as the ORM would write it, inserted plainly (v1.471.0,
         # `core.db.row_values`): this runs after EVERY tool call.
         record = row_values(
@@ -2692,6 +2722,8 @@ class ToolRegistry:
             rehearsed=bool(rehearsed),
             would=str(would or ""),
             wrote=str(wrote or "")[:1000],
+            turn_id=stamp_turn,
+            thread_id=stamp_thread,
         )
         journal: "dict[str, Any] | None" = None
         if undo:

@@ -52,7 +52,9 @@ vi.mock("@/lib/api", () => ({
   API_BASE: "",
   ijToken: () => "",
   get: async (path: string) => {
-    const r = H.api.getResponses[path];
+    // 40-b: a reply's turn ask (`GET /changes?turn_id=…`) is answered by
+    // one entry, whatever the turn the page minted.
+    const r = path.startsWith("/changes?") ? H.api.getResponses["/changes?"] : H.api.getResponses[path];
     if (r === undefined) throw new H.FakeApiError(`unmocked GET ${path}`, 404);
     return r;
   },
@@ -412,6 +414,11 @@ describe("on the chat page (calm chat W3-2)", () => {
 
   it("a reply whose turn wrote a file asks once and shows the line under it", async () => {
     H.stream.extra = { documents: [MEMO], timing: TIMING };
+    // Next leaps 40-b: the reply carries the turn the page minted, so it is
+    // asked about BY ITS TURN first (leap-40b-reply-changes.test.tsx pins
+    // that line); a turn the daemon holds no stamp for keeps this window,
+    // asked with the reply's own turn.
+    H.api.getResponses["/changes?"] = { stamped: false, groups: [], cannot: [], count: 0, can: 0, more: false };
     render(<ChatPage />);
     const text = await send("tidy the memo", "Noted.");
     const reply = text.closest('[data-testid="reply"]') as HTMLElement;
@@ -423,6 +430,7 @@ describe("on the chat page (calm chat W3-2)", () => {
       since: "2026-10-09T12:00:00.000Z",
       until: "2026-10-09T12:00:14.000Z",
       paths: [MEMO],
+      turn_ids: [expect.stringMatching(/^chat-/)],
     });
     // The page re-renders (saves, a second turn) and still never asks again.
     H.stream.extra = {};

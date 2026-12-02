@@ -169,7 +169,7 @@ import { codeParts, paneHref, useCliSignIn } from "@/lib/cliSignIn";
 import { ThinkingDisclosure } from "@/components/chat/ThinkingDisclosure";
 import { LiveToolRows, WorkLine, WorkRow } from "@/components/chat/WorkLine";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
-import { turnWindow } from "@/lib/turnChanges";
+import { replyTurnAsk, turnWindow } from "@/lib/turnChanges";
 import { FollowupChips } from "@/components/chat/FollowupChips";
 import { DockAsk } from "@/components/chat/DockAsk";
 import type { UseExtension } from "@/components/chat/ApprovalCard";
@@ -1091,6 +1091,10 @@ interface ChatMessage {
    *  is in a chat ONCE per turn (lib/turnRejoin `mergeByTurn`), and a
    *  question is answered only by its own turn. Absent on older messages. */
   turnId?: string;
+  /** Next leaps 40-b: a CONTINUED reply's earlier turns (the cut reply's,
+   *  lib/continueReply), so the line under it lists what every part of it
+   *  changed. Absent on a reply that was never continued. */
+  earlierTurnIds?: string[];
   /** "daemon": the daemon wrote this reply into the chat itself (nobody was
    *  following it when it ended). The page's own message for the same turn
    *  replaces it. */
@@ -3890,9 +3894,18 @@ const MessageRow = memo(function MessageRow({
           daemon is asked once, when the reply is on screen, by the turn's
           stored start and end (so a reopened chat shows it too). */}
       {/* 48-a: not under an earlier message (its Undo would act from a
-          message the chat has long moved past). */}
+          message the chat has long moved past). Next leaps 40-b: a reply
+          with its turn is asked BY ITS TURN — every setting, record, memory
+          note and file its own calls changed, one line with See them and
+          Undo all; an older reply keeps the window. Not while the reply is
+          still being written (it is not done changing things). */}
       {!readOnly && (
-        <ReplyChanges turn={turnWindow(m, prevUserAt)} undoFor={h.undoFor} onUndo={h.undoWrite} />
+        <ReplyChanges
+          turn={turnWindow(m, prevUserAt)}
+          ask={replyTurnAsk(m, threadId, isLast && busy)}
+          undoFor={h.undoFor}
+          onUndo={h.undoWrite}
+        />
       )}
       {/* Calm chat W1-4 (v1.326.0): ONE quiet row of 28px ghost buttons right
           under the reply: Copy, Try again, 👍 / 👎, read aloud, save to the

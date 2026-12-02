@@ -780,6 +780,23 @@ async def _kept_results_boot_tidy(platform) -> int:
         return 0
 
 
+async def _turn_stamp_indexes_boot(platform) -> list[str]:
+    """Next leaps 40-b: build the reply stamp's two indexes (``core.db.
+    ensure_turn_stamp_indexes``) BESIDE start-up, on a worker thread: on an
+    old install the first build reads the whole tool-call table, which
+    ``init_db`` must never do. Waited for at most 120 s (the thread finishes
+    by itself). Never raises."""
+    from ..core.db import ensure_turn_stamp_indexes
+
+    try:
+        return list(await asyncio.wait_for(asyncio.to_thread(ensure_turn_stamp_indexes, platform.engine), 120.0))
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — a reply's changes are read without them
+        log.warning("the reply-stamp indexes were not built at start-up", exc_info=True)
+        return []
+
+
 async def _sealed_rooms_boot_tidy(platform) -> int:
     """29-a: remove the sealed rooms this home left running (``sandbox/room.
     sweep``: only ``ij-room-<this home's tag>-…``), bounded. Never raises."""
@@ -2134,6 +2151,9 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # left behind) runs BESIDE start-up, never in it: it reads every kept
         # result's record, which took seconds on a large store.
         bg_tasks["kept_results_tidy"] = asyncio.create_task(_kept_results_boot_tidy(platform))
+        # Next leaps 40-b: the reply stamp's indexes, built beside start-up
+        # (the first build on an old install reads the whole tool-call table).
+        bg_tasks["turn_stamp_indexes"] = asyncio.create_task(_turn_stamp_indexes_boot(platform))
         # Next leaps 19-b: a Rehearse press the stopped daemon never finished
         # left a claim on its offer; every one is cleared, off the loop.
         bg_tasks["schedule_offer_claims"] = asyncio.create_task(_offer_claims_boot_tidy(platform))
