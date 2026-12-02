@@ -451,6 +451,18 @@ class ToolInvocation(SQLModel, table=True):
     #: (a bare name, a relative path, or nothing for "the one in front").
     #: "" for every other row. Additive.
     wrote: str = ""
+    #: Next leaps 40-b: the chat REPLY this call belongs to — the page's
+    #: named turn (``ToolContext.turn_id``, which BOTH chat lanes fill from
+    #: ``body.turn_id``) — and the saved chat it was asked in, written by
+    #: ``registry.invoke``. ``GET /changes?turn_id=`` lists one reply's
+    #: changes by them. None on every older row and on every call no reply
+    #: made (an agent run, a schedule, a page). Additive and nullable: an
+    #: existing database gains them at start-up (``_reconcile_additive_
+    #: columns``); their PARTIAL indexes are built beside start-up, never in
+    #: it (``core.db.ensure_turn_stamp_indexes``), so they are not
+    #: ``index=True`` here.
+    turn_id: str | None = None
+    thread_id: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
 
 

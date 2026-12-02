@@ -1,57 +1,106 @@
 "use client";
 
 /**
- * ReplyChanges (v1.328.0, calm chat W3-2) — the "2 files changed +14 −3" line
- * under a chat reply whose turn wrote or edited files.
+ * ReplyChanges (v1.328.0, calm chat W3-2) — the line under a chat reply that
+ * changed something.
+ *
+ * Next leaps 40-b (R3.34): a reply that carries its turn (`ask`, from
+ * `replyTurnAsk`: the page's `turnId`, a continued reply's earlier turns, and
+ * its chat) is asked about BY ITS TURN (`GET /changes?turn_id=`): every
+ * setting, key, record, memory note and file its own calls changed, a reply
+ * that only edited a file included, drawn as ONE line with See them and Undo
+ * all (`ReplyChangeLine`). A reply that changed nothing draws nothing. An
+ * OLDER reply, made before replies were stamped (the daemon answers
+ * `stamped: false`), keeps today's time window ("2 files changed +14 −3",
+ * `ChangedFiles`), asked with its own turns so another reply's changes are
+ * never shown under it. A reply with no turn at all (a coding session's, a
+ * terminal's, a reply older still) keeps the window exactly as before.
  *
  * LAZY: nothing is asked until the reply is on screen (an
  * IntersectionObserver on this element), and then once per reply through
- * `lib/turnChanges` (a map keyed by the turn's window, in-flight asks joined).
- * Without an IntersectionObserver nothing is asked at all: "on screen" cannot
- * be known, and every browser the app runs in has one. A reply that wrote
- * nothing gets no window and so never asks. Render never waits: the line
- * appears when the answer lands, and a failed ask draws nothing.
+ * `lib/turnChanges` (maps keyed by the turn and by the window, in-flight
+ * asks joined). Without an IntersectionObserver nothing is asked at all:
+ * "on screen" cannot be known, and every browser the app runs in has one. A
+ * reply that ran no tool has no ask and no window, and so never asks. Render
+ * never waits: the line appears when the answer lands, and a failed ask draws
+ * nothing.
  *
- * A saved chat reopened later asks again by the timing stored on the message
- * (the map lives only as long as the page).
+ * A saved chat reopened later asks again (the maps live only as long as the
+ * page).
  */
 
 import { useEffect, useRef, useState } from "react";
 import type { TurnChangesArgs, TurnChangeSet } from "./ChangedFiles";
 import { ChangedFiles, type ChangeUndoState } from "./ChangedFiles";
+import { ReplyChangeLine } from "./ReplyChangeLine";
 import {
+  forgetReplyChanges,
   forgetTurnChanges,
+  loadReplyChanges,
   loadTurnChanges,
+  peekReplyChanges,
   peekTurnChanges,
+  replyChangesKey,
   turnChangesKey,
+  type ReplyChangeSet,
+  type ReplyTurnAsk,
 } from "@/lib/turnChanges";
+
+type Got =
+  | { key: string; kind: "reply"; set: ReplyChangeSet }
+  | { key: string; kind: "files"; set: TurnChangeSet };
+
+/** The window an older reply asks with: its own turns ride along, so the
+ *  daemon leaves every other reply's stamped rows out (40-b). */
+function windowOf(turn: TurnChangesArgs | null, ask: ReplyTurnAsk | null | undefined): TurnChangesArgs | null {
+  if (!turn) return null;
+  return ask && ask.turnIds.length ? { ...turn, turnIds: ask.turnIds } : turn;
+}
+
+/** What is already held for this reply, with no request. */
+function held(key: string, turn: TurnChangesArgs | null, ask: ReplyTurnAsk | null | undefined): Got | null {
+  if (!key) return null;
+  if (ask) {
+    const r = peekReplyChanges(ask);
+    if (!r) return null;
+    if (r.stamped) return { key, kind: "reply", set: r };
+    const w = windowOf(turn, ask);
+    const f = w ? peekTurnChanges(w) : undefined;
+    return f ? { key, kind: "files", set: f } : null;
+  }
+  const f = turn ? peekTurnChanges(turn) : undefined;
+  return f ? { key, kind: "files", set: f } : null;
+}
 
 export function ReplyChanges({
   turn,
+  ask,
   undoFor,
   onUndo,
 }: {
-  /** The turn's window (`turnWindow`); null = the reply wrote nothing. */
+  /** The turn's window (`turnWindow`); null = the reply reported no file. */
   turn: TurnChangesArgs | null;
+  /** 40-b: the reply's own turns and chat (`replyTurnAsk`); null or absent
+   *  = no turn to ask by (the window alone, as before). */
+  ask?: ReplyTurnAsk | null;
   /** The chat's undo journal match for a file (the receipt's `undoFor`). */
   undoFor?: (path: string) => ChangeUndoState | null | undefined;
   /** The chat's one undo implementation (the receipt's `onUndo`). */
   onUndo?: (actionId: string, path: string) => void | Promise<void>;
 }) {
-  const key = turn ? turnChangesKey(turn) : "";
+  const key = ask ? replyChangesKey(ask) : turn ? turnChangesKey(turn) : "";
   const turnRef = useRef(turn);
   turnRef.current = turn;
+  const askRef = useRef(ask);
+  askRef.current = ask;
   const boxRef = useRef<HTMLDivElement>(null);
-  // The window that has been on screen (per window, so a row handed another
+  // The reply that has been on screen (per key, so a row handed another
   // reply waits for that one to be seen too).
   const [seenKey, setSeenKey] = useState("");
   const seen = !!key && seenKey === key;
-  // The answer, tagged with the window it answers, so a row that is handed a
+  // The answer, tagged with the reply it answers, so a row that is handed a
   // different reply (a chat switch keeps the row) never shows the old one.
-  const [got, setGot] = useState<{ key: string; set: TurnChangeSet } | null>(() => {
-    const held = turn ? peekTurnChanges(turn) : undefined;
-    return held ? { key, set: held } : null;
-  });
+  const [got, setGot] = useState<Got | null>(() => held(key, turn, ask));
   // Bumped after an Undo so the rows are read again.
   const [round, setRound] = useState(0);
 
@@ -72,11 +121,21 @@ export function ReplyChanges({
 
   useEffect(() => {
     const w = turnRef.current;
-    if (!key || !seen || !w) return;
+    const a = askRef.current;
+    if (!key || !seen) return;
     let alive = true;
-    loadTurnChanges(w)
+    const read = async (): Promise<Got | null> => {
+      if (a) {
+        const r = await loadReplyChanges(a);
+        if (r.stamped) return { key, kind: "reply", set: r };
+        const fw = windowOf(w, a);
+        return fw ? { key, kind: "files", set: await loadTurnChanges(fw) } : null;
+      }
+      return w ? { key, kind: "files", set: await loadTurnChanges(w) } : null;
+    };
+    read()
       .then((r) => {
-        if (alive) setGot({ key, set: r });
+        if (alive && r) setGot(r);
       })
       .catch(() => {
         // Nothing to show: a reply without its changes line reads as before.
@@ -87,19 +146,31 @@ export function ReplyChanges({
   }, [key, seen, round]);
 
   if (!key) return null;
-  const set = got && got.key === key ? got.set : (turn && peekTurnChanges(turn)) || null;
+  const now = got && got.key === key ? got : held(key, turn, ask);
   return (
     <div ref={boxRef} data-testid="reply-changes">
-      {set && set.changes.length > 0 && (
+      {now?.kind === "reply" && now.set.changes.length > 0 && (
+        <div className="mt-1">
+          <ReplyChangeLine
+            set={now.set}
+            onChanged={() => {
+              const a = askRef.current;
+              if (a) forgetReplyChanges(a);
+              setRound((n) => n + 1);
+            }}
+          />
+        </div>
+      )}
+      {now?.kind === "files" && now.set.changes.length > 0 && (
         <div className="mt-1">
           <ChangedFiles
-            changes={set.changes}
-            more={set.more}
+            changes={now.set.changes}
+            more={now.set.more}
             undoFor={undoFor}
             onUndo={onUndo}
             onUndone={() => {
-              const w = turnRef.current;
-              if (w) forgetTurnChanges(w);
+              const fw = windowOf(turnRef.current, askRef.current);
+              if (fw) forgetTurnChanges(fw);
               setRound((n) => n + 1);
             }}
           />

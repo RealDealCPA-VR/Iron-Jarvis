@@ -827,6 +827,44 @@ shown nothing new.
 
 ---
 
+## Undo under the reply that made the change (v1.653.0)
+
+Under a chat reply that changed something, one quiet line now says what it
+changed, whatever it was: **Changed 3 things: 2 files, 1 setting**. It covers
+settings, keys, records (a schedule, a rule, a saved workflow…) and memory
+notes as well as files, and a reply that only edited a file. A reply that
+changed nothing has no line. You do nothing different: every reply from now
+on has it.
+
+- **See them** lists the changes, newest first. What the reply did that has
+  no Undo (a message sent, a command run) comes first, under **Can't be
+  undone**, each with its reason. Each change has its time, **Before and
+  after** (read on this PC from Iron Jarvis's own copy, never sent anywhere;
+  a key is named, never shown) and its own **Undo** (two presses).
+- **Undo all** asks once. Its confirmation lists every change by name: first
+  what stays as it is and why, then each change that goes back, newest
+  first. They go back through the same Undo as everywhere else, newest
+  first, so a file the reply changed three times returns to how it was
+  before the first. A change that was edited again since is left as it is
+  and named ("Not put back: plan.txt (it was changed again since…)"); the
+  rest still go back. When the reply changed one thing, the press says
+  **Undo**.
+- A reply that made more than 100 changes offers no **Undo all** (it would
+  not be all): undo them on **Activity › Your day**, in parts.
+- A reply that was cut off and continued is one reply: its line lists what
+  every part of it changed.
+- **Older replies**, from before this version, keep the line they had: the
+  files they changed ("2 files changed +14 −3"), never another reply's.
+- **In chat**, "what did you just change?" lists the recent changes, and
+  "undo those" puts them back through one card that names each of them, as
+  Your day's chat does.
+
+**Good to know.** The line is read only when the reply is on screen, once.
+Coding sessions keep their own files line. On a phone the line and the list
+wrap to the screen's width.
+
+---
+
 ## A suggestion about your work shows in the chat for that folder (v1.652.0)
 
 A suggestion Iron Jarvis noticed in your work (see "Iron Jarvis notices
@@ -6237,7 +6275,8 @@ could not name them all, there is no card, nothing is undone, and the reply
 says to undo them on Your day in parts.
 
 **Good to know.** The day is this PC's day. All chat replies are one group,
-"In chat", for now. "Undo everything from a run" includes the helpers that
+"In chat", for now (what ONE reply changed is under that reply, v1.652.0).
+"Undo everything from a run" includes the helpers that
 run started. A run with more than 100 changes is undone on this page in
 parts, or with Revert on the run's own page. What Iron Jarvis is told about
 the day is names only, never a file's contents or a setting's value, and a

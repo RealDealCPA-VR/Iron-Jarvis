@@ -32,6 +32,18 @@ export interface ContinuableMessage {
    *  hidden turn is folded away. `GET /autonomy/metrics` counts each as a
    *  nudge the person had to give. Absent = never continued. */
   continuedPresses?: number;
+  /** The turn this reply came from (lib/turnRejoin `mintTurnId`). */
+  turnId?: string;
+  /** Next leaps 40-b: the turns of the replies merged INTO this one, the
+   *  earliest first — the merged reply carries the newest turn's id, so the
+   *  line under it asks for these too and lists what every part changed. */
+  earlierTurnIds?: string[];
+}
+
+/** The cut reply's own turns, then its earlier ones (40-b). */
+function turnsOf(m: ContinuableMessage): string[] {
+  const earlier = Array.isArray(m.earlierTurnIds) ? m.earlierTurnIds.filter((t) => typeof t === "string" && t) : [];
+  return typeof m.turnId === "string" && m.turnId ? [...earlier, m.turnId] : earlier;
 }
 
 /** A reply's Continue-press count; 0 when it has none (or a bad value). */
@@ -76,9 +88,12 @@ export function mergeContinuation<T extends ContinuableMessage>(list: T[]): T[] 
   // v1.325.0: the cut reply may hold other versions (a Try again) — the merged
   // reply takes its place, so it keeps them.
   const fork = (cut as T & { branch?: unknown }).branch;
+  // 40-b: the merged reply is the newest turn's; the cut reply's turns stay.
+  const earlier = Array.from(new Set(turnsOf(cut).filter((t) => t !== reply.turnId)));
   const merged: T = {
     ...reply,
     ...(fork !== undefined ? { branch: fork } : {}),
+    ...(earlier.length ? { earlierTurnIds: earlier } : {}),
     content: joinContinuation(cut.content, reply.content),
     toolsUsed: union(cut.toolsUsed, reply.toolsUsed),
     documents: union(cut.documents, reply.documents),
