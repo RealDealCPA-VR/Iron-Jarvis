@@ -555,13 +555,12 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
                 header = auth.get("header", "Authorization")
                 fmt = auth.get("format", "Bearer {value}")
                 headers[header] = fmt.format(value=value)
-        # 45-a: no credential of any kind (no auth, no secret header, no
-        # secret in the address): a 401 may mean a browser sign-in is wanted.
-        bare = token_source is None and not (
-            (isinstance(auth, dict) and (auth.get("secret") or auth.get("value")))
-            or header_secrets
-            or cfg.get("url_secret")
-        )
+        # 45-a: no credential of any kind, in any way a row holds one
+        # (``secrets.holds_credential``, the one rule): a 401 may mean a
+        # browser sign-in is wanted.
+        from .secrets import holds_credential as _holds_credential
+
+        bare = token_source is None and not _holds_credential(cfg)
         # The READ timeout is per call (v1.322.0): `MCPClient` hands the
         # transport what is left of the registry deadline (`config.
         # tool_call_timeout_s`) — the same single bound a stdio pack obeys —

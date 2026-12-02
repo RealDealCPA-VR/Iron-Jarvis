@@ -22,8 +22,11 @@ at a time per extension (and a stuck one holds no other call), a redirect to
 another host refused, every fetch cut off by the clock (a server that answers
 a byte at a time), only an IP loopback or "localhost" counted as this PC, the
 press reading "signed in" only once the reload listed the tools, an extension
-that holds its own key (an auth value, a secret-named header, a secret in the
-address) never offered the press and never losing that key, and plain
+that holds its own key in any way a row holds one (an auth value, a
+secret-named header, a secret in the address, a Cookie, and a key a row saved
+before the door's split keeps in plain text: ``secrets.holds_credential``,
+the one rule) never offered the press, never losing that key and sending it
+again once it works, and plain
 reasons on screen (never a server's code or a library's error name).
 """
 
@@ -91,6 +94,20 @@ class _Fake(BaseHTTPRequestHandler):
     @property
     def fake(self):
         return self.server  # type: ignore[return-value]
+
+    def _key(self) -> str:
+        """The key this request carries, wherever an extension may take one:
+        the Authorization header's bearer, an X-Api-Key header, a ``session``
+        cookie or an ``api_key`` in its address ("" when none)."""
+        auth = self.headers.get("Authorization") or ""
+        if auth.startswith("Bearer "):
+            return auth[len("Bearer "):]
+        if self.headers.get("X-Api-Key"):
+            return str(self.headers.get("X-Api-Key"))
+        cookie = self.headers.get("Cookie") or ""
+        if cookie.startswith("session="):
+            return cookie[len("session="):]
+        return (parse_qs(urlparse(self.path).query).get("api_key") or [""])[0]
 
     # -- GET ------------------------------------------------------------------
     def _meta(self, issuer: str) -> dict:
@@ -163,8 +180,7 @@ class _Fake(BaseHTTPRequestHandler):
             return
         if url.path == "/mcp":
             # Its event stream, asked for with no token: the same 401.
-            auth = self.headers.get("Authorization") or ""
-            s.mcp_tokens.append(auth[len("Bearer "):] if auth.startswith("Bearer ") else "")
+            s.mcp_tokens.append(self._key())
             return self._refuse()
         if url.path == "/deep":
             # JSON nested deeper than the reader follows (well under BODY_MAX).
@@ -248,8 +264,7 @@ class _Fake(BaseHTTPRequestHandler):
 
     def _mcp(self, raw: bytes):
         s = self.fake
-        auth = self.headers.get("Authorization") or ""
-        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        token = self._key()
         s.mcp_tokens.append(token)
         if token not in s.valid:
             return self._refuse()
@@ -1459,6 +1474,56 @@ def test_a_retry_or_switch_whose_sign_in_iron_jarvis_cannot_use_keeps_todays_row
 PASTED_KEY = "ij45a-pasted-key-sentinel"
 PASTED_HEADER = "ij45a-pasted-header-sentinel"
 PASTED_ADDRESS = "ij45a-pasted-address-sentinel"
+PASTED_COOKIE = "ij45a-pasted-cookie-sentinel"
+#: A key a row keeps in plain text: saved before v1.343.0 (headers) or
+#: v1.351.0 (addresses), not moved by the boot migration, or edited by hand.
+KEPT_HEADER = "ij45a-kept-header-sentinel"
+KEPT_ADDRESS = "ij45a-kept-address-sentinel"
+
+
+@pytest.mark.parametrize(
+    "row, holds",
+    [
+        ({"auth": {"header": "Authorization", "format": "Bearer {value}", "secret": "mcp.k.auth.value"}}, True),
+        ({"auth": {"header": "Authorization", "format": "Bearer {value}", "value": "ij45a-words"}}, True),
+        ({"header_secrets": {"X-Api-Key": "mcp.k.header.X-Api-Key"}}, True),
+        ({"url_secret": "mcp.k.url"}, True),
+        # A secret-named header kept in plain text, written the everyday ways.
+        ({"headers": {"Authorization": "Bearer ij45a-words"}}, True),
+        ({"headers": {"authorization": "Bearer ij45a-words"}}, True),
+        ({"headers": {"X-API-KEY": "ij45a-words"}}, True),
+        ({"headers": {"x-api-key": "ij45a-words"}}, True),
+        ({"headers": {" X-Auth-Token ": "ij45a-words"}}, True),
+        ({"headers": {"Proxy-Authorization": "Basic ij45a-words"}}, True),
+        # A Cookie is the user's own session (counted on purpose).
+        ({"headers": {"Cookie": "session=ij45a-words"}}, True),
+        ({"headers": {"cookie": "session=ij45a-words"}}, True),
+        # A secret still inside the address (not moved to the vault yet).
+        ({"url": "https://h.example/mcp?api_key=ij45a-words"}, True),
+        ({"url": "https://h.example/mcp?token=ij45a-words&x=1"}, True),
+        ({"url": "https://me:ij45a-words@h.example/mcp"}, True),
+        # No credential: nothing, an empty value, a plain header, a masked
+        # placeholder, an auth with no value, a browser sign-in.
+        ({}, False),
+        ({"headers": {"Authorization": ""}}, False),
+        ({"headers": {"Accept-Language": "en"}}, False),
+        ({"url": "https://h.example/mcp"}, False),
+        ({"url": "http://127.0.0.1:18999/mcp"}, False),
+        ({"url": "https://h.example/mcp?api_key=***"}, False),
+        ({"auth": {"header": "Authorization", "format": "Bearer {value}"}}, False),
+        ({"auth": {"oauth": "mcp.k.oauth", "company": "h.example"}}, False),
+    ],
+)
+def test_one_rule_says_whether_an_extension_holds_its_own_credential(row, holds):
+    """``secrets.holds_credential`` is the ONE rule the transport's ``bare``
+    reads (and through it the add, Retry, the switch and chat's restart): every
+    way a stored row holds a credential, each written the everyday ways."""
+    from iron_jarvis.mcp.secrets import holds_credential
+
+    cfg = {"name": "k", "transport": "http", "url": "https://h.example/mcp", **row}
+    assert holds_credential(cfg) is holds, cfg
+    transport = mcp_tools_mod._build_transport(cfg, lambda name: "ij45a-vault-words")
+    assert transport.bare is (not holds and not row.get("auth", {}).get("oauth")), cfg
 
 
 class _KeptLogs(logging.Handler):
@@ -1475,13 +1540,30 @@ class _KeptLogs(logging.Handler):
             self.lines.append(record.getMessage())
 
 
-@pytest.mark.parametrize("how", ["an-auth-value", "a-secret-named-header", "a-secret-in-the-address"])
+#: Every way a row holds the user's own credential (``secrets.holds_credential``):
+#: added through the door (the vault shapes, and a Cookie the door keeps plain),
+#: or placed in config as a row saved before the split sits there (plain text).
+HELD_SHAPES = [
+    "an-auth-value",
+    "a-secret-named-header",
+    "a-secret-in-the-address",
+    "a-cookie",
+    "a-secret-named-header-kept-in-plain-text",
+    "a-secret-in-the-address-not-moved-yet",
+]
+
+
+@pytest.mark.parametrize("how", HELD_SHAPES)
 def test_an_extension_that_holds_a_credential_keeps_it_and_is_never_offered_the_sign_in(client, fake, how):
     """A 401 to an extension that holds the user's own key is that key being
-    refused: the add, Retry, the switch turned off and on, and chat's restart
-    keep the key on its row and in the vault, never ask the extension for its
-    sign-in description, never offer the press, and ring the bell with
-    today's reason and fix ("Change its key or token ... then press Retry")."""
+    refused: the add, Retry, an edit, the switch turned off and on, and chat's
+    restart keep the key on its row (and in the vault where it is kept there),
+    never ask the extension for its sign-in description, never offer the
+    press, and ring the bell with today's reason and fix ("Change its key or
+    token ... then press Retry"). Once the key works again, a Retry SENDS it
+    and loads the tools. The same for every way a row holds one: added
+    through the door, or kept in plain text by a row saved before the door
+    split it (placed in config, as the Retry test's saved-before case)."""
     from iron_jarvis.tools.selfcare import PackRestartTool
 
     p = client.app.state.platform
@@ -1494,29 +1576,46 @@ def test_an_extension_that_holds_a_credential_keeps_it_and_is_never_offered_the_
         lg.setLevel(logging.DEBUG)
     try:
         body: dict = {"name": "keyed", "transport": "http", "url": f"{fake.base}/mcp"}
+        placed: dict | None = None
         if how == "an-auth-value":
             body["auth"] = {"header": "Authorization", "format": "Bearer {value}", "value": PASTED_KEY}
             field, pasted = "auth", PASTED_KEY
         elif how == "a-secret-named-header":
             body["headers"] = {"X-Api-Key": PASTED_HEADER}
             field, pasted = "header_secrets", PASTED_HEADER
-        else:
+        elif how == "a-secret-in-the-address":
             body["url"] = f"{fake.base}/mcp?api_key={PASTED_ADDRESS}"
             field, pasted = "url_secret", PASTED_ADDRESS
+        elif how == "a-cookie":
+            body["headers"] = {"Cookie": f"session={PASTED_COOKIE}"}
+            field, pasted = "headers", PASTED_COOKIE
+        elif how == "a-secret-named-header-kept-in-plain-text":
+            placed = {**body, "headers": {"Authorization": f"Bearer {KEPT_HEADER}"}}
+            field, pasted = "headers", KEPT_HEADER
+        else:
+            placed = {**body, "url": f"{fake.base}/mcp?api_key={KEPT_ADDRESS}"}
+            field, pasted = "url", KEPT_ADDRESS
+        #: The shapes that keep the credential in the row itself (config.toml).
+        plain = field in ("headers", "url")
         answers: list[str] = []
         bells = _bells(client)
 
-        res = client.post("/mcp/servers", json=body)
-        answers.append(res.text)
-        assert res.status_code == 200, res.text
-        added = res.json()
-        assert "sign_in" not in added and added["tools_loaded"] == 0, added
-        assert "the extension refused our credentials" in (added["note"] or ""), added
-        assert _bells(client) > bells
+        if placed is None:
+            res = client.post("/mcp/servers", json=body)
+            answers.append(res.text)
+            assert res.status_code == 200, res.text
+            added = res.json()
+            assert "sign_in" not in added and added["tools_loaded"] == 0, added
+            assert "the extension refused our credentials" in (added["note"] or ""), added
+            assert _bells(client) > bells
+        else:
+            # As a row saved before this release sits in config.toml.
+            p.config.mcp_servers = [placed]
 
-        # The add kept the credential where it keeps it: in the vault, the row
-        # naming its vault row only.
+        # The credential is where the row keeps it: in the vault with the row
+        # naming its vault row only, or (plain shapes) on the row itself.
         entry = _entry(client, "keyed")
+        vault_row = ""
         if how == "an-auth-value":
             vault_row = entry["auth"]["secret"]
             assert entry["auth"] == {"header": "Authorization", "format": "Bearer {value}", "secret": vault_row}
@@ -1525,18 +1624,22 @@ def test_an_extension_that_holds_a_credential_keeps_it_and_is_never_offered_the_
             assert "auth" not in entry and set(entry["header_secrets"]) == {"X-Api-Key"}, entry
             vault_row = entry["header_secrets"]["X-Api-Key"]
             assert p.secrets.get(vault_row) == PASTED_HEADER
-        else:
+        elif how == "a-secret-in-the-address":
             assert "auth" not in entry and PASTED_ADDRESS not in entry["url"], entry
             vault_row = entry["url_secret"]
             assert p.secrets.get(vault_row) == f"{fake.base}/mcp?api_key={PASTED_ADDRESS}"
-        held = {k: entry.get(k) for k in ("auth", "header_secrets", "url_secret", "url")}
+        else:
+            assert "auth" not in entry and "header_secrets" not in entry and "url_secret" not in entry, entry
+            assert pasted in json.dumps(entry[field]), entry
+        held = {k: entry.get(k) for k in ("auth", "header_secrets", "url_secret", "url", "headers")}
         assert held[field], entry
 
         def keeps_its_own_credential(step: str, *, refused: bool = True) -> None:
             now = _entry(client, "keyed")
             assert {k: now.get(k) for k in held} == held, f"{step}: {now}"
             assert "oauth" not in (now.get("auth") or {}), f"{step}: {now}"
-            assert pasted in str(p.secrets.get(vault_row)), f"{step}: the pasted credential left the vault"
+            if vault_row:
+                assert pasted in str(p.secrets.get(vault_row)), f"{step}: the pasted credential left the vault"
             assert p.secrets.get_oauth(sign_in.token_name("keyed")) is None, step
             row = _row(client, "keyed")
             answers.append(json.dumps(row))
@@ -1547,7 +1650,8 @@ def test_an_extension_that_holds_a_credential_keeps_it_and_is_never_offered_the_
             assert row["reason"] == "the extension refused our credentials", f"{step}: {row}"
             assert row["fix"].startswith("Change its key or token"), f"{step}: {row}"
 
-        keeps_its_own_credential("add")
+        if placed is None:
+            keeps_its_own_credential("add")
 
         # Retry: the row's own fix for a refused key.
         bells = _bells(client)
@@ -1558,6 +1662,15 @@ def test_an_extension_that_holds_a_credential_keeps_it_and_is_never_offered_the_
         assert res.json()["ok"] is False
         assert _bells(client) > bells
         keeps_its_own_credential("retry")
+
+        # An edit (nothing of its credential changed) reloads it through the
+        # edit route's own load.
+        edited = client.patch("/mcp/servers/keyed", json={"transport": "http"})
+        answers.append(edited.text)
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["reloaded"] is False and "sign_in" not in edited.json(), edited.json()
+        assert "the extension refused our credentials" in (edited.json()["note"] or ""), edited.json()
+        keeps_its_own_credential("edit")
 
         # The switch turned off, then on.
         off = client.patch("/mcp/servers/keyed", json={"enabled": False})
@@ -1585,16 +1698,36 @@ def test_an_extension_that_holds_a_credential_keeps_it_and_is_never_offered_the_
         assert _bells(client) > bells
         keeps_its_own_credential("chat's restart")
 
+        # The key works again (the refusal passed, or the company took it
+        # back): a Retry SENDS it, and its tools load.
+        fake.valid.add(pasted)
+        sent = fake.mcp_tokens.count(pasted)
+        res = client.post("/mcp/servers/keyed/reload")
+        answers.append(res.text)
+        assert res.status_code == 200, res.text
+        assert res.json()["ok"] is True and res.json()["tools_loaded"] == 1, res.json()
+        assert fake.mcp_tokens.count(pasted) > sent, "the key was not sent once it worked again"
+        now = _entry(client, "keyed")
+        assert {k: now.get(k) for k in held} == held and "oauth" not in (now.get("auth") or {}), now
+        row = _row(client, "keyed")
+        answers.append(json.dumps(row))
+        assert row["tool_names"] == ["echo"] and "sign_in" not in row, row
+
         # The extension was never asked for its sign-in description.
         assert not [g for g in fake.gets if g.startswith("/.well-known/")], fake.gets
         assert fake.registrations == []
 
-        # What was pasted stays in the vault: never in config.toml, the
-        # database's own bytes, an event, a written log line or an answer.
+        # What was pasted stays where the row keeps it: never in an event, the
+        # database's own bytes, a written log line or an answer, and never in
+        # config.toml when the row keeps it in the vault. A plain shape is in
+        # config.toml by the row's own shape (the door keeps a Cookie plain; a
+        # row saved before the split kept its key there): nothing here moves
+        # it, and it is not lost.
         toml = (Path(p.config.home) / "config.toml").read_text(encoding="utf-8")
+        assert (pasted in toml) is plain
         events = json.dumps([{"type": e.type, "payload": e.payload} for e in list(p.event_bus.history)], default=str)
         db = b"".join(f.read_bytes() for f in Path(p.config.home).glob("ironjarvis.db*"))
-        assert pasted not in toml and pasted not in events and pasted.encode() not in db
+        assert pasted not in events and pasted.encode() not in db
         assert not [line for line in kept.lines if pasted in line]
         assert not [text for text in answers if pasted in text]
     finally:

@@ -223,6 +223,57 @@ def split_url(url: Any) -> tuple[str, str]:
     return shown, (u if shown != u else "")
 
 
+#: Next leaps 45-a: a header that carries the user's own credential although
+#: its NAME is not secret-shaped (:func:`is_secret_key`): ``Cookie``, a
+#: session the user pasted. The doors keep it as they always have (a plain
+#: ``headers`` entry); :func:`holds_credential` counts it.
+_CREDENTIAL_HEADER_NAMES = frozenset({"cookie"})
+
+
+def is_credential_header(name: Any) -> bool:
+    """True when header ``name`` carries a credential: a secret-named header
+    (the doors' own split, :func:`is_secret_key`) or ``Cookie``."""
+    n = str(name or "").strip()
+    return is_secret_key(n) or n.lower() in _CREDENTIAL_HEADER_NAMES
+
+
+def holds_credential(cfg: dict[str, Any] | None) -> bool:
+    """Next leaps 45-a: THE one rule for "this extension holds a credential
+    of the user's own", in every way a stored row can hold one:
+
+    - an auth value: ``auth.secret`` (its vault row, since v1.343.0) or
+      ``auth.value`` (kept inline before);
+    - a credential header (:func:`is_credential_header`) with a value:
+      ``header_secrets`` (vault, since v1.343.0) or a plain ``headers``
+      entry (a row saved before v1.343.0, which the boot migration never
+      moves; a hand-edited config.toml; a ``Cookie``, which the doors keep
+      plain);
+    - a secret in its address: ``url_secret`` (vault, since v1.351.0) or
+      still inside ``url`` (:func:`split_url`: a row the boot migration has
+      not moved yet, for one because the vault refused the write).
+
+    A browser sign-in (``auth.oauth``) is not one: it IS the sign-in.
+    ``mcp/tools._build_transport`` reads this into the transport's ``bare``,
+    and every door that may offer the sign-in (the add, Retry, the switch,
+    chat's restart) reads ``bare`` off the failure, never asking again: a 401
+    to a row that holds a credential is that credential being refused, and
+    the row is never turned into a sign-in row. Never raises."""
+    if not isinstance(cfg, dict):
+        return False
+    auth = cfg.get("auth")
+    if isinstance(auth, dict) and (auth.get("secret") or auth.get("value")):
+        return True
+    if cfg.get("header_secrets") or cfg.get("url_secret"):
+        return True
+    headers = cfg.get("headers")
+    if isinstance(headers, dict):
+        for header_name, value in headers.items():
+            if value is not None and str(value) != "" and is_credential_header(header_name):
+                return True
+    url = cfg.get("url")
+    return bool(url) and bool(split_url(url)[1])
+
+
 def _holds_other(secrets: Any, name: str, value: str) -> bool:
     """True when vault row ``name`` already holds a value OTHER than ``value``
     (a vault that cannot read says no: the row is written as before)."""

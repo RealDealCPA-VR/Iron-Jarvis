@@ -2080,8 +2080,8 @@ class HttpTransport:
         #: The token rides ONE header on each request and is never stored on
         #: this object past the call that read it, logged or put in an error.
         self.token_source = token_source
-        #: The extension holds no credential at all (no auth, no secret
-        #: header, no secret in its address): a 401 then raises
+        #: The extension holds no credential at all (``mcp/secrets.
+        #: holds_credential``, the one rule): a 401 then raises
         #: :class:`SignInNeeded` with ``bare=True`` so the add door can ask
         #: whether it offers a browser sign-in.
         self.bare = bool(bare)

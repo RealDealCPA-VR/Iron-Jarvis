@@ -163,7 +163,10 @@ browser still takes a key or token: **Edit** on its row. So does one whose
 company wants an app registered with it first. A few companies want the app to
 be described by a small public file on its own website; until that file is
 published, Iron Jarvis says so when you add the extension and asks for a key or
-token instead. It never shows a sign-in button that cannot work.
+token instead. It never shows a sign-in button that cannot work. An extension
+that already has your own key, token or cookie keeps it, however long ago you
+added it: when the company refuses it, its row says so and asks you to change
+it, and the sign-in button never takes its place.
 
 **Not checked yet.** This was tested against a stand-in sign-in server on this
 PC, not against a real company's page. The first real sign-in will be yours.
