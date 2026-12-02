@@ -358,6 +358,24 @@ def _patch_paths(journal: UndoJournal) -> tuple[list[str], list[str]]:
     return created, changed
 
 
+def _journal_files(journal: UndoJournal) -> tuple[list[str], list[str]]:
+    """``(created, changed)``: the file paths one undo journal row names, as
+    recorded (absolute). ``([], [])`` for a row that is not a file change.
+    The ONE reading :func:`session_result` and :func:`files_kept` share."""
+    if journal.kind == _CREATED_MANY_KIND:
+        return _envelope_paths(journal), []
+    if journal.kind == _PATCH_KIND:
+        return _patch_paths(journal)
+    path = _envelope_path(journal)
+    if not path:
+        return [], []
+    if journal.kind == _CREATED_KIND:
+        return [path], []
+    if journal.kind == _CHANGED_KIND:
+        return [], [path]
+    return [], []
+
+
 def _rel(path: str, workspace: str) -> str:
     """Workspace-relative when it sits inside one — a card is easier to read as
     ``report.md`` than as a 90-character absolute path. Falls back to the
@@ -805,30 +823,15 @@ def session_result(
                     != Reversibility.IRREVERSIBLE.value
                 ):
                     revertable += 1
-                if journal.kind == _CREATED_MANY_KIND:
-                    for p in _envelope_paths(journal):
-                        rp = _rel(p, workspace)
-                        if rp and rp not in created:
-                            created.append(rp)
-                    continue
-                if journal.kind == _PATCH_KIND:
-                    made, edited = _patch_paths(journal)
-                    for p in made:
-                        rp = _rel(p, workspace)
-                        if rp and rp not in created:
-                            created.append(rp)
-                    for p in edited:
-                        rp = _rel(p, workspace)
-                        if rp and rp not in changed:
-                            changed.append(rp)
-                    continue
-                path = _rel(_envelope_path(journal), workspace)
-                if not path:
-                    continue
-                if journal.kind == _CREATED_KIND and path not in created:
-                    created.append(path)
-                elif journal.kind == _CHANGED_KIND and path not in changed:
-                    changed.append(path)
+                made, edited = _journal_files(journal)
+                for p in made:
+                    rp = _rel(p, workspace)
+                    if rp and rp not in created:
+                        created.append(rp)
+                for p in edited:
+                    rp = _rel(p, workspace)
+                    if rp and rp not in changed:
+                        changed.append(rp)
 
             # A file both created AND edited in one session is a CREATION — that
             # is what the user needs to know about it; listing it twice reads as
@@ -917,6 +920,59 @@ def session_result(
         except Exception:  # noqa: BLE001 — a receipt line, never the result
             pass
     return out
+
+
+def files_kept(engine, session_id: str) -> list[tuple[str, str]]:
+    """Leap 08-a (review 4): the files one session made or changed that still
+    stand by the ledger, as ``(name, full path)`` pairs. ``name`` is what
+    :func:`session_result` lists (relative to the session's folder when the
+    file is inside it); ``full path`` is the path as recorded. Unlike
+    ``session_result`` (whose list "still names what was written"), a file
+    every write of which was undone afterwards is left out. Read-only; ``[]``
+    for an unknown session; at most :data:`_LIST_CAP` files. Raises on a
+    database fault (the caller says it could not check)."""
+    order: list[str] = []
+    standing: set[str] = set()
+    with session_scope(engine) as db:
+        session = db.get(Session, session_id)
+        if session is None:
+            return []
+        workspace = session.workspace_path or ""
+        invocations = list(
+            db.exec(
+                select(ToolInvocation)
+                .where(ToolInvocation.session_id == session_id)
+                .order_by(ToolInvocation.created_at)  # type: ignore[arg-type]
+            )
+        )
+        journals = {
+            j.action_id: j
+            for j in db.exec(
+                select(UndoJournal).where(
+                    UndoJournal.action_id.in_([i.id for i in invocations] or [""])  # type: ignore[union-attr]
+                )
+            )
+        }
+        for inv in invocations:
+            # An undo row and a rehearsed row made nothing (as session_result).
+            if inv.undo_of or getattr(inv, "rehearsed", False):
+                continue
+            journal = journals.get(inv.id)
+            if journal is None:
+                continue
+            made, edited = _journal_files(journal)
+            for p in made + edited:
+                if p not in order:
+                    order.append(p)
+                if inv.undone_at is None:
+                    standing.add(p)
+    kept: list[tuple[str, str]] = []
+    for p in order:
+        if p not in standing:
+            continue
+        full = str(Path(workspace) / p) if workspace else p
+        kept.append((_rel(p, workspace), full))
+    return kept[:_LIST_CAP]
 
 
 #: How many file names a "kept" line names before "and N more".

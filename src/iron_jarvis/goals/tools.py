@@ -65,14 +65,25 @@ def _budget_of(raw: Any) -> "float | None":
 
 
 def goal_cost_words(budget: float, *, checker: bool) -> str:
-    """G10: the card's one line on what a goal from chat may spend, in plain
-    words: its budget in dollars, that its first try starts on the yes, and
-    (when a real model checks it, D-08.1) that the check after each try is
-    one small model call counted in that budget. Pure."""
-    words = f"This goal may use up to ${budget:.2f} in all; its first try starts as soon as you say yes"
+    """G10: the card's words on what a goal from chat may spend, in plain
+    words and only what the engine does: its budget in dollars, checked
+    BEFORE each try (review 4: no try has a dollar cap of its own, so the try
+    that reaches the budget can go past it), that its first try starts on the
+    yes, and (when a real model checks it, D-08.1) that the check after each
+    try is one small model call counted in that budget. Pure."""
+    words = (
+        f"This goal's budget is ${budget:.2f}, checked before each try, so the try that reaches it "
+        "may go past it. Its first try starts as soon as you say yes"
+    )
     if checker:
         words += ", and the check after each try is one small model call, counted in that budget"
     return words + "."
+
+
+def goal_cost_note(budget: float) -> str:
+    """The short form the ledger row and the bell carry (``SpendCheck.
+    cost_note``), with the same promise as :func:`goal_cost_words`. Pure."""
+    return f"budget ${budget:.2f}, checked before each try"
 
 
 def local_only_refusal(platform: Any, agent: str = "") -> str:
@@ -104,8 +115,9 @@ class GoalStartTool(Tool):
         "done: `done_when` says what done looks like (a file it must make, words its report must "
         "say, in quotes: 'report.md is made and it says \"all quotes in\"'), and a second model "
         "tries to prove it is not done (one small model call per try, counted in the budget); with "
-        "no model chosen, only the user can mark it done. It pauses when its `budget` (in dollars, "
-        "default 2) is reached. Asks first; Undo removes the goal. For an intent Jarvis should only "
+        "no model chosen, only the user can mark it done. It pauses once its `budget` (in dollars, "
+        "default 2; checked before each try, so the try that reaches it may go past it) is reached. "
+        "Asks first; Undo removes the goal. For an intent Jarvis should only "
         "keep in mind (never work on), use goal_add."
     )
     permission_key = "goal_start"
@@ -120,7 +132,7 @@ class GoalStartTool(Tool):
             },
             "agent": {"type": "string", "description": "One of the user's own agents, by name; empty = Iron Jarvis."},
             "schedule": {"type": "string", "description": "A cron line for the next tries; empty = only when asked."},
-            "budget": {"type": "number", "exclusiveMinimum": 0, "description": "Dollars it may use in all."},
+            "budget": {"type": "number", "exclusiveMinimum": 0, "description": "Its budget in dollars, checked before each try."},
         },
         "required": ["text"],
     }
@@ -150,7 +162,7 @@ class GoalStartTool(Tool):
         return SpendCheck(
             ask=True,
             words=goal_cost_words(budget, checker=checker),
-            cost_note=f"may use up to ${budget:.2f}",
+            cost_note=goal_cost_note(budget),
             dont_ask_skips=True,
             attended_only=True,
         )

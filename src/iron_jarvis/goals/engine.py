@@ -216,6 +216,14 @@ def _goal_origin(goal_id: str) -> str:
     return f"goal:{goal_id}"[:64]
 
 
+def _names_a_full_path(name: Any) -> bool:
+    """Leap 08-a (review 4): does a check's file name start at a root (a
+    drive, ``C:\\`` or ``C:/``; a leading slash or backslash, a share)
+    rather than inside a try's folder? Pure; the same answer on every OS."""
+    text = str(name or "").strip()
+    return text[:1] in ("/", "\\") or (len(text) > 2 and text[0].isalpha() and text[1] == ":" and text[2] in "/\\")
+
+
 def _after_marker(text: str, index: int) -> str:
     """The judge's reason after its VERDICT marker: separators stripped,
     bounded, first-line-ish. ``""`` when the verdict stood alone."""
@@ -1396,17 +1404,21 @@ class GoalEngine:
 
     # -- the verifier (REUSES the workflows verified-steps machinery) -----------
 
-    def _goal_try_files(self, goal_id: str, exclude: str = "") -> list[str]:
-        """Leap 08-a: the files the goal's OTHER tries made or changed, by
-        the ledger (``outcome.session_result`` of each run stamped
-        ``goal:<id>``, the newest :data:`_EARLIER_TRIES_READ`). A "Done when"
-        file may have been made by an earlier try whose second look refuted
-        it; it still counts. BLOCKING; ``[]`` on any fault."""
+    def _goal_try_files(self, goal_id: str, current: str) -> list[tuple[str, str]]:
+        """Leap 08-a: the files the goal's tries made or changed that still
+        stand, by the ledger (``outcome.files_kept``), as ``(name, full
+        path)`` pairs: THIS try's (``current``) first, then each earlier run
+        stamped ``goal:<id>``, the newest :data:`_EARLIER_TRIES_READ`. A "Done
+        when" file an earlier try made (its second look refuted it) still
+        counts; one the owner undid does not (review 4). BLOCKING. This try's
+        read raises on a fault (the check then says it could not verify); an
+        earlier try that cannot be read is left out."""
+        from sqlmodel import select
+
+        from ..agents import outcome as _outcome
+
+        out = list(_outcome.files_kept(self.p.engine, current))
         try:
-            from sqlmodel import select
-
-            from ..agents import outcome as _outcome
-
             with session_scope(self.p.engine) as db:
                 ids = list(
                     db.exec(
@@ -1416,16 +1428,12 @@ class GoalEngine:
                         .limit(_EARLIER_TRIES_READ)
                     )
                 )
-            out: list[str] = []
             for sid in ids:
-                if sid == exclude:
-                    continue
-                res = _outcome.session_result(self.p.engine, str(sid))
-                out += [str(f) for f in (res.get("files_created") or []) + (res.get("files_changed") or [])]
-            return out[: _CHECKPOINT_MAX_FILES * 4]
+                if str(sid) != current:
+                    out += _outcome.files_kept(self.p.engine, str(sid))
         except Exception:  # noqa: BLE001 — this try's own files still count
             log.warning("goal %s: earlier tries' files not read", goal_id, exc_info=True)
-            return []
+        return out[: _CHECKPOINT_MAX_FILES * 4]
 
     def _verify_checks(self, checks: list, session: Session, *, goal_id: str = "") -> str | None:
         """Evaluate every check via ``WorkflowEngine._expect_failure`` — THE
@@ -1445,14 +1453,18 @@ class GoalEngine:
         if goal_id:
             # Leap 08-a (the adversarial tier of a goal made in chat): a file
             # the "Done when" names counts when ANY of the goal's tries made
-            # it, by the ledger. The same check, the same words; only the
-            # candidates are the goal's, not one try's.
-            base = weng._expect_file_candidates
+            # it and it still stands, by the ledger. The same check, the same
+            # words; only the candidates are the goal's, not one try's.
+            # Review 4: a check that names the file in full ("C:\Clients\
+            # Hartley\Q3 summary.xlsx", Explorer's Copy as path) is matched
+            # against the full paths, never only the names relative to the
+            # try's folder, which a full path can never equal.
 
             def _goal_candidates(step: Any, out: dict) -> tuple[list[str], str]:
-                cands, _source = base(step, out)
-                cands = cands + self._goal_try_files(goal_id, exclude=session.id)
-                return cands, "the ledger-recorded files of this goal's tries"
+                wanted = (step.expect or {}).get("files") or []
+                full = any(_names_a_full_path(f) for f in wanted)
+                pairs = self._goal_try_files(goal_id, session.id)
+                return [p if full else n for n, p in pairs], "the ledger-recorded files of this goal's tries"
 
             weng._expect_file_candidates = _goal_candidates  # type: ignore[method-assign]
         out = {
@@ -1521,12 +1533,19 @@ class GoalEngine:
         files = [str(f) for f in (checkpoint.get("files") or [])][:_CHECKPOINT_MAX_FILES]
         summary = str(checkpoint.get("remaining") or session.summary or "").strip()
         done_when = " ".join(str(getattr(goal, "done_when", "") or "").split())
+        # Review 4: the ledger names a file inside the try's folder by its
+        # name there, so a "Done when" that names it in full can be read
+        # against the folder. The try's own model saw that folder already
+        # (a tool that writes a file reports its full path).
+        folder = str(getattr(session, "workspace_path", "") or "").strip()
         user = (
             f"GOAL CONTRACT:\n{goal.contract_text.strip()}\n\n"
             + (f"DONE WHEN (the owner's words):\n{done_when}\n\n" if done_when else "")
             + "LEDGER-PROVEN RESULTS (deterministic checkpoint):\n"
             f"- files created/changed per the ledger: "
-            f"{', '.join(files) if files else '(none recorded)'}\n\n"
+            f"{', '.join(files) if files else '(none recorded)'}\n"
+            + (f"- the try's folder (a file named above without a folder is in it): {folder}\n" if folder else "")
+            + "\n"
             f"SESSION REPLY (recorded summary):\n{summary or '(empty)'}\n\n"
             "Try to refute that the goal is satisfied. Default to refuted "
             "when uncertain."

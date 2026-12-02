@@ -37,8 +37,12 @@ _MAX_WORDS = 120
 
 #: Words in quotes: "…", '…', “…”, ‘…’.
 _QUOTED = re.compile(r"\"([^\"\n]{2,160})\"|“([^”\n]{2,160})”|‘([^’\n]{2,160})’|(?<![\w])'([^'\n]{2,160})'(?![\w])")
-#: A file name: a stem and an extension of 2-5 characters with a letter.
-_FILE = re.compile(r"(?<![\w./\\-])((?:[\w-]+[\\/])*[\w-][\w.-]*\.([A-Za-z0-9]{2,5}))(?![\w-])")
+#: A file name: a stem and an extension of 2-5 characters with a letter,
+#: under its folders; review 4: those may start at a root (``C:\``, ``/``),
+#: so a full path without quotes is ONE check, not none.
+_FILE = re.compile(
+    r"(?<![\w./\\:-])((?:[A-Za-z]:[\\/]|[\\/])?(?:[\w-]+[\\/])*[\w-][\w.-]*\.([A-Za-z0-9]{2,5}))(?![\w-])"
+)
 #: Extensions that name a web address, not a file ("example.com").
 _NOT_FILES = frozenset({"com", "org", "net", "io", "gov", "edu", "co", "uk", "ai", "dev", "app", "us", "info"})
 

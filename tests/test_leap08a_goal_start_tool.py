@@ -107,10 +107,14 @@ async def test_it_asks_first_and_its_goal_is_the_row_get_goals_returns(tmp_path,
     frames = await _drive_stream(app, _body(ASK), await _approve_noting(app, asked))
 
     assert [a["tool"] for a in asked] == ["goal_start"], "goal_start asks first, on a card"
-    # Review (G10): the card says what it may spend, in dollars, every time.
+    # Review (G10): the card says what it may spend, in dollars, every time,
+    # and (review 4) only what the engine does: the budget is checked before
+    # each try, so the try that reaches it may go past it.
     assert asked[0].get("cost_note") == (
-        "This goal may use up to $3.00 in all; its first try starts as soon as you say yes."
+        "This goal's budget is $3.00, checked before each try, so the try that reaches it may go past it. "
+        "Its first try starts as soon as you say yes."
     ), asked[0]
+    assert "up to" not in asked[0]["cost_note"] and "in all" not in asked[0]["cost_note"]
     assert asked[0].get("can_always") is False
     card = _card(frames, "Goal created")
     assert card["label"] == f"Goal “{ASK}”"
@@ -249,9 +253,12 @@ async def test_a_goal_made_in_chat_for_a_custom_agent_ends_itself_as_satisfied(t
     check = await p.registry.get("goal_start").spend_check(dict(call), _ctx(p, ws))
     assert check is not None and check.ask is True and check.attended_only is True, check
     assert check.words == (
-        "This goal may use up to $4.00 in all; its first try starts as soon as you say yes, "
+        "This goal's budget is $4.00, checked before each try, so the try that reaches it may go past it. "
+        "Its first try starts as soon as you say yes, "
         "and the check after each try is one small model call, counted in that budget."
     ), check.words
+    # The short form the ledger row and the bell carry makes the same promise.
+    assert check.cost_note == "budget $4.00, checked before each try", check.cost_note
     res = await _invoke(p, ws, call)
     assert res.ok, res.error
     assert res.data["verifier"] == "adversarial"
@@ -285,7 +292,7 @@ async def test_undo_removes_the_goal_and_stops_its_try_in_flight(tmp_path, monke
     # Review (G10): a request that names no budget still says the one it
     # gets, on the card, before the yes.
     assert [a["tool"] for a in asked] == ["goal_start"]
-    assert asked[0].get("cost_note", "").startswith("This goal may use up to $2.00 in all;"), asked[0]
+    assert asked[0].get("cost_note", "").startswith("This goal's budget is $2.00, checked before each try,"), asked[0]
     card = _card(frames, "Goal created")
     await asyncio.wait_for(started.wait(), 30)
     (goal_id,) = [g.id for g in p.goal_engine.store.list()]

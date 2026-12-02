@@ -21,12 +21,16 @@ a usage the engine must bill). Pinned:
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlmodel import select
 
 from iron_jarvis.core.db import session_scope
-from iron_jarvis.core.models import Session, SessionStatus
+from iron_jarvis.core.models import Project, Session, SessionStatus, ToolInvocation, UndoJournal
 from iron_jarvis.goals import checker as C
 from iron_jarvis.goals.engine import _JUDGE_SYSTEM, GOAL_SATISFIED, GoalEngine
 from iron_jarvis.goals.store import goal_view
@@ -105,6 +109,14 @@ def test_done_when_words_become_checks_by_code():
     assert C.derive_checks('"Q3 summary.xlsx" exists') == [{"files": ["Q3 summary.xlsx"]}]
     # Not files: a web address, a version, an abbreviation.
     assert C.derive_checks("every quote is in, see example.com, v1.2, e.g. later") == []
+    # Review 4: a full path is ONE check, in quotes (Explorer's Copy as path)
+    # or not; never none, never its last part alone.
+    assert C.derive_checks('"C:\\Clients\\Hartley\\Q3 summary.xlsx" is made') == [
+        {"files": ["C:\\Clients\\Hartley\\Q3 summary.xlsx"]}
+    ]
+    assert C.derive_checks("C:\\Clients\\Hartley\\Q3.xlsx is made") == [{"files": ["C:\\Clients\\Hartley\\Q3.xlsx"]}]
+    assert C.derive_checks("/home/ann/quotes/report.md is made") == [{"files": ["/home/ann/quotes/report.md"]}]
+    assert C.derive_checks("see https://example.com/report.pdf") == []
 
 
 def test_the_default_checker_needs_a_real_model(platform):
@@ -316,3 +328,97 @@ async def test_a_file_an_earlier_try_made_still_counts(engine, platform, orchest
     assert second["ok"] is True
     assert "expected file" not in str(second.get("unmet") or "")
     assert len(seen) == 2  # the check passed on try 1's file, so the judge ran
+
+
+def _making_run(orchestrator, summary: str, name: str = ""):
+    """A completing try that, by the ledger, made ``name`` inside its own
+    folder: the rows a ``write_file`` call leaves (the call, its undo
+    journal with the full path)."""
+    done = _completing_run(orchestrator, summary)
+
+    async def run_session(session_id, **kw):
+        if name:
+            with session_scope(orchestrator.p.engine) as db:
+                row = db.get(Session, session_id)
+                made = str(Path(row.workspace_path) / name)
+                inv = ToolInvocation(
+                    session_id=session_id, agent_run_id="run_l08a", tool="write_file", reversibility="reversible"
+                )
+                db.add(inv)
+                db.add(UndoJournal(
+                    action_id=inv.id, session_id=session_id, tool="write_file", kind="file_delete",
+                    pre_inline=json.dumps({"path": made}),
+                ))
+                db.commit()
+        return await done(session_id, **kw)
+
+    return run_session
+
+
+def _hartley_project(platform, tmp_path) -> Path:
+    folder = tmp_path / "Hartley"
+    folder.mkdir()
+    with session_scope(platform.engine) as db:
+        db.add(Project(id="project_hartley", name="Hartley", root=str(folder)))
+        db.commit()
+    return folder
+
+
+async def test_a_done_when_file_named_in_full_counts_when_made_in_its_folder(
+    engine, platform, orchestrator, monkeypatch, tmp_path
+):
+    """Review 4: "Done when" names the file by its full path, in quotes
+    (Explorer's Copy as path). The try works in that folder (the goal's
+    project) and makes the file there; the ledger names it by its name in
+    the folder. The check passes and the goal ends itself, never trying on
+    until its budget runs out."""
+    _agent(platform)
+    folder = _hartley_project(platform, tmp_path)
+    target = folder / "Q3 summary.xlsx"
+    goal = await _chat_goal(
+        engine, platform, done_when=f'"{target}" is made', agent_name="remy", project_id="project_hartley"
+    )
+    assert goal.decoded_verifier()["checks"] == [{"files": [str(target)]}]
+    monkeypatch.setattr(orchestrator, "run_session", _making_run(orchestrator, "Made the Q3 summary.", "Q3 summary.xlsx"))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    with session_scope(platform.engine) as db:
+        row = db.get(Session, result["session_id"])
+    assert Path(row.workspace_path) == folder, "the try worked in the goal's folder"
+    assert "expected file" not in str(result.get("unmet") or ""), result
+    assert result["satisfied"] is True, result
+    assert engine.store.get(goal.id).state == "satisfied"
+    # The second model is told the folder the ledger's names are in.
+    brief = seen[0]["kw"]["messages"][0].content
+    assert f"the try's folder (a file named above without a folder is in it): {folder}" in brief
+
+
+async def test_a_file_the_owner_undid_no_longer_counts(engine, platform, orchestrator, monkeypatch, tmp_path):
+    """Review 4: try 1 made the "Done when" file and the owner undid it. At
+    try 2 (which made nothing) it no longer counts: the check fails and the
+    second model is not asked."""
+    _agent(platform)
+    _hartley_project(platform, tmp_path)
+    goal = await _chat_goal(
+        engine, platform, done_when="report.md is made", agent_name="remy", project_id="project_hartley"
+    )
+    seen: list = []
+    _judge(platform, monkeypatch, "REFUTED", seen=seen)
+    monkeypatch.setattr(orchestrator, "run_session", _making_run(orchestrator, "Wrote the report.", "report.md"))
+    first = await engine.run_iteration(goal.id)
+    assert first["ok"] is True and len(seen) == 1, first  # the file counted at try 1
+    with session_scope(platform.engine) as db:
+        (inv,) = db.exec(select(ToolInvocation).where(ToolInvocation.session_id == first["session_id"]))
+        inv.undone_at = datetime.now(timezone.utc)  # the owner pressed Undo on it
+        db.add(inv)
+        db.commit()
+    monkeypatch.setattr(orchestrator, "run_session", _making_run(orchestrator, "Looked again."))
+
+    second = await engine.run_iteration(goal.id)
+
+    assert second["ok"] is True and second["satisfied"] is False
+    assert str(second.get("unmet") or "").startswith("expected file 'report.md' was not found"), second
+    assert len(seen) == 1, "a failed check never asks the second model"
