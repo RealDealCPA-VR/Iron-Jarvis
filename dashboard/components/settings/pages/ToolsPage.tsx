@@ -2397,7 +2397,10 @@ export default function ToolsPage() {
                     className="rounded-xl border border-white/[0.06] bg-white/[0.015] px-3.5 py-2.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1">
+                      {/* Its words keep a real width on a phone: at 390 px the
+                          switch, Edit, Test and Remove wrap under them instead
+                          of squeezing a sign-in line into one word a line. */}
+                      <div className="min-w-[12rem] flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <Server size={13} className="text-accent-soft" />
                           <span className="font-mono text-sm font-semibold text-zinc-100">

@@ -157,6 +157,14 @@ NOT_SAFE = (
     "The sign-in uses an address that is not a secure web address ({host}), so Iron Jarvis does not "
     "use it. Add the extension's key or token instead: Edit on its row in Tools."
 )
+#: An address no request can be built to (``https://a..b``, a tab in it, a
+#: port past 65535): its text is not repeated, it is the server's data.
+UNREADABLE_ADDRESS = (
+    "The sign-in names an address Iron Jarvis cannot read, so it does not use it. Add the "
+    "extension's key or token instead: Edit on its row in Tools."
+)
+#: A sign-in that broke in a way not foreseen here: the press stops waiting.
+STOPPED = "Iron Jarvis could not finish the sign-in. Press Sign in with {company} again."
 UNREACHABLE = "{host} could not be reached to sign in ({why}). Check the connection and press Sign in again."
 TOOK_TOO_LONG = "it took too long"
 NOT_SIGNED_IN = "Not signed in yet."
@@ -296,24 +304,42 @@ def _same_origin(a: str, b: str) -> bool:
         return False
 
 
+def _buildable(url: str) -> bool:
+    """True when the network library can build a request to *url* AND the
+    socket layer can look its host name up: what the sign-in server's
+    description names is data, and an address such as ``https://a..b`` (an
+    empty part in the name) or one with a tab in it would otherwise fail
+    inside the library with its own error instead of being refused in words."""
+    import httpx  # lazy, as the transport does
+
+    try:
+        raw = httpx.URL(str(url)).raw_host.decode("ascii")
+        # What the socket layer does with a name before it looks it up.
+        raw.encode("idna")
+    except (httpx.InvalidURL, UnicodeError, ValueError):
+        return False
+    return True
+
+
 def _check_url(url: str, *, allow_http: bool) -> str:
     """*url* when it is one Iron Jarvis may fetch for a sign-in: ``https``, or
     ``http`` to this PC's own loopback when *allow_http* (an extension that is
-    itself on this PC), with no name or password in it; else
-    :class:`SignInError`."""
+    itself on this PC), with no name or password in it, and one a request can
+    be built to (:func:`_buildable`); else :class:`SignInError`."""
     try:
         p = urlparse(str(url))
         host = p.hostname or ""
         has_userinfo = bool(p.username or p.password)
+        _ = p.port  # a port out of range raises here, not in the library
     except ValueError:
-        raise SignInError(NOT_SAFE.format(host="an unreadable address")) from None
+        raise SignInError(UNREADABLE_ADDRESS) from None
     if has_userinfo or not host:
         raise SignInError(NOT_SAFE.format(host=host or "an unreadable address"))
-    if p.scheme == "https":
-        return str(url)
-    if p.scheme == "http" and allow_http and _is_loopback_host(host):
-        return str(url)
-    raise SignInError(NOT_SAFE.format(host=host))
+    if not (p.scheme == "https" or (p.scheme == "http" and allow_http and _is_loopback_host(host))):
+        raise SignInError(NOT_SAFE.format(host=host))
+    if not _buildable(url):
+        raise SignInError(UNREADABLE_ADDRESS)
+    return str(url)
 
 
 def resource_of(url: str) -> str:
@@ -431,7 +457,8 @@ def _fetch(
     the SAME scheme, host and port; a send follows none. Every address passes
     :func:`_check_url`. A body that is not a JSON object reads as ``{}``.
     Raises :class:`SignInError` (no server text in it) when the address is
-    refused, the server cannot be reached or the answer is too large.
+    refused, the server cannot be reached or the answer is too large, and for
+    ANY other error the network library raises: nothing else leaves it.
 
     The bound is on the CLOCK, not only on each read (httpx's timeout limits
     one read, so a server that sends a byte now and then would never trip
@@ -451,12 +478,18 @@ def _fetch(
         bound = min(FETCH_TIMEOUT_S, left)
         hop_end = time.monotonic() + bound
         loopback = is_loopback_url(current)
-        client = httpx.Client(
-            follow_redirects=False,
-            timeout=httpx.Timeout(bound, connect=min(CONNECT_TIMEOUT_S, bound)),
-            # A loopback sign-in server is never reached through a proxy.
-            trust_env=not loopback,
-        )
+        try:
+            client = httpx.Client(
+                follow_redirects=False,
+                timeout=httpx.Timeout(bound, connect=min(CONNECT_TIMEOUT_S, bound)),
+                # A loopback sign-in server is never reached through a proxy.
+                trust_env=not loopback,
+            )
+        except Exception as exc:  # noqa: BLE001 — e.g. a proxy setting it cannot read
+            log.info("a sign-in fetch to %s could not start (%s)", _host_of(current), type(exc).__name__)
+            raise SignInError(
+                UNREACHABLE.format(host=_host_of(current), why="the connection failed"), status=502
+            ) from None
         cut = threading.Event()
 
         def _cut_off(client: Any = client, cut: threading.Event = cut) -> None:
@@ -507,17 +540,21 @@ def _fetch(
                 raise SignInError(
                     UNREACHABLE.format(host=_host_of(current), why="it did not answer in time"), status=504
                 ) from None
-            if isinstance(exc, httpx.HTTPError):
-                log.info("a sign-in fetch to %s failed (%s)", _host_of(current), type(exc).__name__)
-                raise SignInError(
-                    UNREACHABLE.format(host=_host_of(current), why="the connection failed"), status=502
-                ) from None
-            raise
+            # Anything else the library or the socket layer raised (an address
+            # it cannot build, a name it cannot look up, its own bug) is said
+            # in the same plain words: its name goes to the log, never its text.
+            log.info("a sign-in fetch to %s failed (%s)", _host_of(current), type(exc).__name__)
+            if isinstance(exc, (httpx.InvalidURL, UnicodeError)):
+                raise SignInError(UNREADABLE_ADDRESS, status=502) from None
+            raise SignInError(
+                UNREACHABLE.format(host=_host_of(current), why="the connection failed"), status=502
+            ) from None
         finally:
             timer.cancel()
         try:
             data = json.loads(bytes(raw).decode("utf-8", "replace")) if raw else {}
-        except ValueError:
+        except (ValueError, RecursionError):
+            # Not JSON, or nested past what the reader follows: no fields.
             data = {}
         return status, (data if isinstance(data, dict) else {})
     raise SignInError(OTHER_HOST.format(host=_host_of(current)), status=502)
@@ -909,7 +946,11 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
             "token_endpoint": disc.token_endpoint,
             "server_url": url,
         }
-        vault.set_oauth(client_name(name), client, description=f"Extension {name}: its sign-in app")
+        try:
+            vault.set_oauth(client_name(name), client, description=f"Extension {name}: its sign-in app")
+        except Exception as exc:  # noqa: BLE001 — names only
+            log.warning("extension %r: the vault could not keep its sign-in app (%s)", name, type(exc).__name__)
+            raise SignInError(NOT_KEPT.format(company=disc.company), status=503) from None
     elif disc.document_ok:
         raise SignInError(DOCUMENT_NOT_PUBLISHED.format(company=disc.company))
     else:
@@ -1079,6 +1120,29 @@ def complete(vault: Any, name: str, *, state: str, code: str, error: str = "") -
     return {"company": company}
 
 
+def abandon(name: str, state: str) -> str:
+    """The return for *state* broke in a way not foreseen here (the callback
+    caught an error that is not a :class:`SignInError`): the press stops
+    waiting and reads "failed" with :data:`STOPPED`, which this answers. A
+    stray return changes nothing (``docs/rules/connections.md``): a *state*
+    that is pending for ANOTHER extension, or one that is not pending while
+    another sign-in of *name* still waits for its page, leaves every sign-in
+    as it was."""
+    with _LOCK:
+        pending = _PENDING.get(state) if state else None
+        rec = _STATUS.get(name) or {}
+        company = str((pending or {}).get("company") or rec.get("company") or "the extension")
+        words = STOPPED.format(company=company)
+        if pending is not None:
+            if pending.get("name") != name:
+                return words
+            _PENDING.pop(state, None)
+        elif rec.get("state") != "waiting" or any(p.get("name") == name for p in _PENDING.values()):
+            return words
+        _STATUS[name] = {"state": "failed", "words": words, "at": _clock(), "company": company}
+    return words
+
+
 def note_loaded(name: str, tools: int, words: str = "") -> None:
     """After the reload that followed a sign-in (it has finished): the
     sign-in now reads "signed_in", with how many tools answered."""
@@ -1161,6 +1225,11 @@ def offer_on_add(platform: Any, cfg: dict[str, Any], challenge: str = "", *, per
     except SignInError as exc:
         log.info("extension %r answered 401 and offers no browser sign-in", name)
         return {"offered": False, "why": exc.words}
+    except Exception as exc:  # noqa: BLE001 — the row is saved: today's answer stands
+        # The extension is already saved: an error here must not turn the add's
+        # answer into a refusal of an extension that was in fact kept.
+        log.warning("extension %r: its sign-in description could not be read (%s)", name, type(exc).__name__)
+        return {"offered": False, "why": NO_BROWSER_SIGN_IN}
     remember(name, disc)
     row = mark_row(cfg, disc.company)
     from .pack_door import install_config
@@ -1338,6 +1407,7 @@ __all__ = [
     "SignInNeeded",
     "StraySignIn",
     "TokenSource",
+    "abandon",
     "begin",
     "client_id_document",
     "client_name",

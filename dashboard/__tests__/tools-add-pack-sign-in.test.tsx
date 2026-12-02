@@ -337,6 +337,13 @@ describe("its row in Tools when the sign-in runs out", () => {
     expect(within(line).getByTestId("sign-in-notion").textContent).toContain("Sign in with Notion");
     expect(screen.queryByTestId("mcp-retry-notion")).toBeNull();
     expect(screen.queryByTestId("mcp-last-error-notion")).toBeNull();
+    // The line sits in a column that keeps a real width on a phone (the
+    // row's buttons wrap under it at 390 px, never squeeze it).
+    const row = document.querySelector('[data-pack-row="notion"]') as HTMLElement;
+    const words = row.firstElementChild?.firstElementChild as HTMLElement;
+    expect(words.contains(line)).toBe(true);
+    expect(words.className.split(" ")).toEqual(expect.arrayContaining(["min-w-[12rem]", "flex-1"]));
+    expect(words.className.split(" ")).not.toContain("min-w-0");
     fireEvent.click(within(line).getByTestId("sign-in-notion"));
     await waitFor(() => expect(opened).toEqual([[ADDRESS, "_blank", "noopener,noreferrer"]]));
   });

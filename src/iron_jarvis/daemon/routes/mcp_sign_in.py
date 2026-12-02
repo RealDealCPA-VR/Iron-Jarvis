@@ -136,7 +136,10 @@ def _page(title: str, words: str, ok: bool, status: int) -> HTMLResponse:
     """The page the browser shows on its way back (every value escaped)."""
     color = "#22d3ee" if ok else "#fb7185"
     body = (
-        "<!doctype html><meta charset=utf-8><title>Iron Jarvis</title>"
+        "<!doctype html><meta charset=utf-8>"
+        # A narrow window lays it out at its own width (without this, a phone-
+        # sized view draws it 980 px wide and small).
+        "<meta name=viewport content='width=device-width,initial-scale=1'><title>Iron Jarvis</title>"
         "<body style='background:#0a0a0f;color:#e5e7eb;font-family:system-ui;"
         "display:grid;place-items:center;min-height:100vh;margin:0;padding:16px;box-sizing:border-box'>"
         f"<div style='text-align:center;max-width:32rem'><div style='font-size:42px;color:{color}'>"
@@ -168,7 +171,9 @@ def callback_page(d: Any, provider: str, *, code: str, state: str, error: str = 
         return _page("Not signed in", exc.words, False, exc.status if exc.status < 500 else 400)
     except Exception as exc:  # noqa: BLE001 — the page says it in words, never the error's text
         log.warning("extension %r: a sign-in could not be finished (%s)", name, type(exc).__name__)
-        return _page("Not signed in", "The sign-in could not be finished. Press Sign in again.", False, 500)
+        # The press stops waiting and says the same words (a stray return
+        # still changes nothing: ``sign_in.abandon``).
+        return _page("Not signed in", sign_in.abandon(name, state), False, 500)
     company, loaded = out["company"], int(out["tools_loaded"])
     if loaded:
         words = (
