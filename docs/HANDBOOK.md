@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.649.0 (2026-11-19).*
+holds itself to. Current as of v1.650.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Add an extension by its address, then sign in once (v1.648.0)
+## Add an extension by its address, then sign in once (v1.650.0)
 
 An extension a company runs on the web can now be added by its address alone,
 with one sign-in on that company's own page in your browser: there is no key

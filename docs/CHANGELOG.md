@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.650.0
+
+**Add an extension by its address, then sign in once.** An extension a company runs on the web can now be added by its address alone, with one sign-in on that company's own page in your browser: there is no key to copy and no app to register.
+
 ## v1.649.0
 
 **A goal has an owner, finishes itself, and stops at its budget.** Say "keep chasing the suppliers until every quote is in" in chat and Iron Jarvis offers to **start a goal**, on a card you approve once.
@@ -77,7 +81,3 @@
 ## v1.634.0
 
 **Your own model can do this skill.** If you have a model running on this PC or on your own network (Ollama, LM Studio or a similar model server), the night review now does one more thing for a new skill that did the job all three times: it **tries the skill three times on your own model too**, on the same throwaway copy of your files.
-
-## v1.633.0
-
-**Change one part of a document, beside the chat.** A Word document or a markdown file that a chat made or was given now opens beside the chat on the **canvas**: the document as a page you can select in.
