@@ -330,14 +330,14 @@ async def test_a_file_an_earlier_try_made_still_counts(engine, platform, orchest
     assert len(seen) == 2  # the check passed on try 1's file, so the judge ran
 
 
-def _making_run(orchestrator, summary: str, name: str = ""):
-    """A completing try that, by the ledger, made ``name`` inside its own
-    folder: the rows a ``write_file`` call leaves (the call, its undo
-    journal with the full path)."""
+def _making_run(orchestrator, summary: str, *names: str):
+    """A completing try that, by the ledger, made each of ``names`` inside
+    its own folder: the rows a ``write_file`` call leaves (the call, its
+    undo journal with the full path)."""
     done = _completing_run(orchestrator, summary)
 
     async def run_session(session_id, **kw):
-        if name:
+        for name in names:
             with session_scope(orchestrator.p.engine) as db:
                 row = db.get(Session, session_id)
                 made = str(Path(row.workspace_path) / name)
@@ -422,3 +422,128 @@ async def test_a_file_the_owner_undid_no_longer_counts(engine, platform, orchest
     assert second["ok"] is True and second["satisfied"] is False
     assert str(second.get("unmet") or "").startswith("expected file 'report.md' was not found"), second
     assert len(seen) == 1, "a failed check never asks the second model"
+
+
+def test_an_unquoted_file_name_counts_by_the_owners_own_words():
+    """Review 5: without quotes the code cannot tell where a file's name
+    starts ("Q3 summary.xlsx" or "summary.xlsx"), so the check lists each
+    name the owner's own words give, ending at the file name: any ONE of them
+    counts, nothing else. A full path names its one file; a product name with
+    a dot is no file; quotes name it exactly. The card says which names."""
+    q3 = [{"files": ["Q3 summary.xlsx"], "any_of": ["Q3 summary.xlsx", "summary.xlsx"]}]
+    assert C.derive_checks("Q3 summary.xlsx is made") == q3
+    # Joining words and "the file" are where a name cannot start.
+    assert C.derive_checks("the tests pass and the file Q3 summary.xlsx is made") == q3
+    assert C.derive_checks("The Hartley engagement letter.docx is saved") == [{
+        "files": ["Hartley engagement letter.docx"],
+        "any_of": ["Hartley engagement letter.docx", "engagement letter.docx", "letter.docx"],
+    }]
+    # A full path with a space in the file's name: that one file, never its last word.
+    assert C.derive_checks("C:\\Clients\\Hartley\\Q3 summary.xlsx is made") == [
+        {"files": ["C:\\Clients\\Hartley\\Q3 summary.xlsx"]}
+    ]
+    assert C.derive_checks("/home/ann/Q3 summary.xlsx is made") == [{"files": ["/home/ann/Q3 summary.xlsx"]}]
+    assert C.derive_checks("C:\\Client files\\Hartley\\Q3 summary.xlsx is made") == [
+        {"files": ["C:\\Client files\\Hartley\\Q3 summary.xlsx"]}
+    ]
+    # Nothing before a drive belongs to a full path.
+    assert C.derive_checks("a copy goes to C:\\Clients\\Hartley\\Q3.xlsx") == [
+        {"files": ["C:\\Clients\\Hartley\\Q3.xlsx"]}
+    ]
+    # A folder piece is in every name.
+    assert C.derive_checks("reports/Q3 summary.xlsx is made") == [{"files": ["reports/Q3 summary.xlsx"]}]
+    # A product name with a dot is not a file a try must make; in quotes it is.
+    assert C.derive_checks("the migration is finished and the Node.js tests pass") == []
+    assert C.derive_checks("the Next.js app builds") == []
+    assert C.derive_checks("the node.js tests pass") == []
+    assert C.derive_checks('"App.js" is made') == [{"files": ["App.js"]}]
+    assert C.derive_checks("index.js is made") == [{"files": ["index.js"]}]
+    # Quotes name it exactly: one name, nothing before it.
+    assert C.derive_checks('the file "Q3 summary.xlsx" is made') == [{"files": ["Q3 summary.xlsx"]}]
+    assert C.checks_words(q3) == "the file Q3 summary.xlsx (or summary.xlsx) is made"
+    assert C.checks_words(C.derive_checks("The Hartley engagement letter.docx is saved")) == (
+        "the file Hartley engagement letter.docx (or the same name without its first words, "
+        "down to letter.docx) is made"
+    )
+
+
+@pytest.mark.parametrize(
+    ("done_when", "made"),
+    [
+        ("Q3 summary.xlsx is made", "Q3 summary.xlsx"),
+        # The words before the name may not be part of it: the name alone counts.
+        ("the Q3 report.md is made", "report.md"),
+    ],
+)
+async def test_an_unquoted_file_name_with_a_space_finishes_the_goal(
+    engine, platform, orchestrator, monkeypatch, tmp_path, done_when, made
+):
+    """Review 5: the natural input, no quotes. The try makes the file; the
+    check passes, the second model is still asked, and the goal ends itself
+    (before: it looked for summary.xlsx alone and tried on until its budget
+    paused it, with Mark done refused)."""
+    _agent(platform)
+    _hartley_project(platform, tmp_path)
+    goal = await _chat_goal(engine, platform, done_when=done_when, agent_name="remy", project_id="project_hartley")
+    monkeypatch.setattr(orchestrator, "run_session", _making_run(orchestrator, "Made it.", made))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert "expected file" not in str(result.get("unmet") or ""), result
+    assert result["satisfied"] is True, result
+    assert len(seen) == 1, "the second model still has to fail to prove it not done"
+    assert engine.store.get(goal.id).state == "satisfied"
+
+
+async def test_an_unquoted_full_path_with_a_space_finishes_the_goal(
+    engine, platform, orchestrator, monkeypatch, tmp_path
+):
+    """Review 5: "C:\\Clients\\Hartley\\Q3 summary.xlsx is made", no quotes. The
+    check is that full path (not "summary.xlsx"); the try makes the file in
+    that folder and the goal ends itself."""
+    _agent(platform)
+    folder = _hartley_project(platform, tmp_path)
+    target = folder / "Q3 summary.xlsx"
+    goal = await _chat_goal(
+        engine, platform, done_when=f"{target} is made", agent_name="remy", project_id="project_hartley"
+    )
+    assert goal.decoded_verifier()["checks"] == [{"files": [str(target)]}]
+    monkeypatch.setattr(orchestrator, "run_session", _making_run(orchestrator, "Made it.", "Q3 summary.xlsx"))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert result["satisfied"] is True, result
+    assert len(seen) == 1 and engine.store.get(goal.id).state == "satisfied"
+
+
+async def test_a_try_that_made_a_different_file_does_not_finish_the_goal(
+    engine, platform, orchestrator, monkeypatch, tmp_path
+):
+    """Review 5, the other direction: "Q3 summary.xlsx is made", and the try
+    made Q2 summary.xlsx and Draft Q3 summary.xlsx (names that merely end the
+    same way). Neither counts: the check fails, saying which names it looked
+    for, and the second model is not asked."""
+    _agent(platform)
+    _hartley_project(platform, tmp_path)
+    goal = await _chat_goal(
+        engine, platform, done_when="Q3 summary.xlsx is made", agent_name="remy", project_id="project_hartley"
+    )
+    monkeypatch.setattr(
+        orchestrator, "run_session",
+        _making_run(orchestrator, "Made the summaries.", "Q2 summary.xlsx", "Draft Q3 summary.xlsx"),
+    )
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert result["ok"] is True and result["satisfied"] is False, result
+    unmet = str(result.get("unmet") or "")
+    assert unmet.startswith("expected file 'Q3 summary.xlsx' was not found"), unmet
+    assert "(nor 'summary.xlsx')" in unmet, unmet
+    assert seen == [], "a failed check never asks the second model"
+    assert engine.store.get(goal.id).state == "active"

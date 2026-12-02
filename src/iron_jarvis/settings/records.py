@@ -4051,8 +4051,8 @@ class GoalUpdateTool(_GoalTool):
         "(`status` paused), resumed (active), stopped (stopped) or marked done (done) when only "
         "the user can finish it (goal_list says so), `report_here`: true "
         "makes each try report in THIS chat, false stops its reports (Stop reporting), and "
-        "`budget`: Add budget, the dollars it may use in all (more than it has used; a goal "
-        "that paused at its budget carries on). The user approves on a card; the change has an Undo."
+        "`budget`: Add budget, its budget in dollars, checked before each try (more than it has "
+        "used; a goal that paused at its budget carries on). The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",

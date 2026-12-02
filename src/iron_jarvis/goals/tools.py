@@ -112,8 +112,8 @@ class GoalStartTool(Tool):
         "tests pass'). One of the user's own agents (`agent`, by its name; none = Iron Jarvis) "
         "works on it in tries; the first try starts at once and `schedule` (a cron line such as "
         "'0 9 * * *', daily at 9) brings the next ones. After each try Jarvis checks whether it is "
-        "done: `done_when` says what done looks like (a file it must make, words its report must "
-        "say, in quotes: 'report.md is made and it says \"all quotes in\"'), and a second model "
+        "done: `done_when` says what done looks like (a file it must make and words its report must "
+        "say, each in quotes: '\"Q3 summary.xlsx\" is made and it says \"all quotes in\"'), and a second model "
         "tries to prove it is not done (one small model call per try, counted in the budget); with "
         "no model chosen, only the user can mark it done. It pauses once its `budget` (in dollars, "
         "default 2; checked before each try, so the try that reaches it may go past it) is reached. "
@@ -128,7 +128,10 @@ class GoalStartTool(Tool):
             "text": {"type": "string", "description": "The goal, in the user's own words."},
             "done_when": {
                 "type": "string",
-                "description": "What done looks like: a file it must make, words in quotes its report must say.",
+                "description": (
+                    "What done looks like: a file it must make and words its report must say, each in "
+                    "quotes, as the user said them ('\"Q3 summary.xlsx\" is made and it says \"all quotes in\"')."
+                ),
             },
             "agent": {"type": "string", "description": "One of the user's own agents, by name; empty = Iron Jarvis."},
             "schedule": {"type": "string", "description": "A cron line for the next tries; empty = only when asked."},
@@ -186,7 +189,9 @@ class GoalStartTool(Tool):
         schedule = _clean(args.get("schedule"), 120)
         budget = _budget_of(args.get("budget"))
         if budget is None:
-            return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
+            return ToolResult(
+                ok=False, error="budget is the goal's budget in dollars, checked before each try, as a number above 0."
+            )
 
         from ..providers.egress import local_only_now
         from . import checker as C

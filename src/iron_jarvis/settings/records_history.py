@@ -756,7 +756,9 @@ async def _add_contract_budget(
     except (TypeError, ValueError):
         dollars = 0.0
     if not dollars > 0:
-        return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
+        return ToolResult(
+            ok=False, error="budget is the goal's budget in dollars, checked before each try, as a number above 0."
+        )
     name = _contract_name(before, goal_id)
     try:
         prior = json.loads(before.get("budget_json") or "{}")

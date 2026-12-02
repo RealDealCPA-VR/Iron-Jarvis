@@ -134,8 +134,8 @@ job waiting for an answer — one quiet line appears above the chat box, with
 Say "keep chasing the suppliers until every quote is in" in chat and Iron
 Jarvis offers to **start a goal**, on a card you approve once. The card names
 **Who works on it** (one of your own agents, or Iron Jarvis), **Done when**
-(what finished looks like, in your words: a file it must make, words in
-quotes its report must say), the budget (in dollars, $2.00 when you name
+(what finished looks like, in your words: a file it must make and words its
+report must say, each best in quotes), the budget (in dollars, $2.00 when you name
 none, with the check after each try counted in it), and the schedule for
 later tries. The budget is checked before each try, so the try that reaches
 it may go past it; the card says so. After your yes the first try starts at
@@ -149,7 +149,10 @@ once.
   the $0.41 used, 4 checks"). With no AI model chosen, nothing can check it, so
   the goal says **Only you can mark this done**: press **Mark done** on its
   card on Autonomy (or say "the quotes goal is done" in chat) when it is.
-  Mark done has an Undo.
+  Mark done has an Undo. A file name in quotes counts only as written.
+  Without quotes it may start with the words before it, so "Q3 summary.xlsx
+  is made" counts Q3 summary.xlsx or summary.xlsx (never Q2 summary.xlsx),
+  and the goal's card names each one.
 - **It stops at its budget.** When a try reaches the budget, the goal pauses
   itself and says so once, on the bell and in the chat it came from: "Budget
   reached: $5.00 of $5.00. Add more?". Its schedule waits too. **Add budget**

@@ -451,3 +451,27 @@ async def test_with_emergency_stop_on_it_never_says_its_first_try_started(tmp_pa
     assert "Its first try was asked to start now" in res2.output, res2.output
     assert len(tries) == 1
     await asyncio.wait_for(tries[0], 30)
+
+
+@pytest.mark.asyncio
+async def test_the_budget_words_the_model_reads_say_what_the_card_says(tmp_path):
+    """Review 5 (note 2): every text the model reads about a goal's budget
+    says what goal_start's card says, "checked before each try", never a cap
+    ("the dollars it may use in all"): goal_start's and goal_update's
+    descriptions and both refusals of a budget that is not above 0."""
+    from iron_jarvis.goals.tools import GoalStartTool
+    from iron_jarvis.settings.records_history import _add_contract_budget
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    for words in (
+        GoalStartTool.description,
+        GoalStartTool.input_schema["properties"]["budget"]["description"],
+        records.GoalUpdateTool.description,
+    ):
+        assert "checked before each try" in words and "in all" not in words, words
+    said = "budget is the goal's budget in dollars, checked before each try, as a number above 0."
+    res = await GoalStartTool(p).execute({"text": ASK, "budget": -1}, _ctx(p, str(tmp_path)))
+    assert res.ok is False and res.error == said
+    res = await _add_contract_budget(None, None, "goal_l08a", {}, 0)
+    assert res.ok is False and res.error == said

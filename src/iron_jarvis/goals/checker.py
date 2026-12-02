@@ -54,6 +54,56 @@ def _clean(text: str) -> str:
 #: A file name in quotes may hold spaces ("Q3 summary.xlsx").
 _QUOTED_FILE = re.compile(r"((?:[^\n\"]*)\.([A-Za-z0-9]{2,5}))")
 
+#: Review 5: product names written like files ("the Node.js tests pass",
+#: "the Next.js app builds"). Without quotes, a capitalised word or one of
+#: these before ``.js`` is a name, not a file a try must make; in quotes it
+#: is a file ("App.js").
+_JS_NAMES = frozenset({"node", "next", "nuxt", "vue", "react", "express", "angular", "ember", "three", "chart", "d3", "p5", "nest"})
+
+#: Review 5: an unquoted file name may start with the words right before it
+#: ("Q3 summary.xlsx"), and the code cannot tell where, so the check counts
+#: each name the owner's own words give. These words are where a name never
+#: starts: a joining word, "is", "the file", a verb that says what is done
+#: with it. A name holding one of them needs quotes. Casefolded.
+_NAME_STOPS = frozenset(
+    {
+        "the", "a", "an", "and", "or", "but", "nor", "then", "so", "if", "when", "once", "until",
+        "after", "before", "while", "because", "is", "are", "was", "were", "be", "been", "being",
+        "has", "have", "had", "will", "would", "should", "must", "can", "could", "it", "its", "it's",
+        "this", "that", "these", "those", "there", "my", "our", "your", "their", "his", "her", "them",
+        "they", "we", "i", "you", "he", "she", "file", "files", "named", "called", "as", "in", "into",
+        "make", "makes", "made", "write", "writes", "wrote", "written", "save", "saves", "saved",
+        "create", "creates", "created", "produce", "produces", "produced", "generate", "generates",
+        "generated", "say", "says", "said", "contain", "contains", "put", "puts", "send", "sends",
+        "sent", "exist", "exists", "add", "adds", "added",
+    }
+)
+#: At most this many words before an unquoted name may be part of it (a
+#: folder piece of a path, ``Clients\\Q3``, is not counted, up to
+#: :data:`_LEAD_MAX_WORDS` words in all).
+_LEAD_MAX_NAME_WORDS = 3
+_LEAD_MAX_WORDS = 6
+#: Where a part of the sentence ends: a name never reaches past one.
+_CLAUSE_MARKS = frozenset(",;!?()[]{}|\"“”‘’")
+#: The key of a derived check that lists the names any ONE of which counts
+#: (longest first); ``files`` then holds the longest. Goals only: the
+#: workflows ``expect:`` shape (``_coerce_expect``) drops it, leaving the
+#: stricter longest name.
+ANY_OF = "any_of"
+
+
+def names_a_full_path(name: Any) -> bool:
+    """Leap 08-a (review 4): does a file name start at a root (a drive,
+    ``C:\\`` or ``C:/``; a leading slash or backslash, a share) rather than
+    inside a try's folder? The ONE rule: ``derive_checks`` reads a full path
+    by it and the goal engine matches one against full paths by it. Pure;
+    the same answer on every OS."""
+    text = str(name or "").strip()
+    return text[:1] in ("/", "\\") or (len(text) > 2 and text[0].isalpha() and text[1] == ":" and text[2] in "/\\")
+
+
+_rooted = names_a_full_path
+
 
 def _is_file(token: str, *, quoted: bool = False) -> bool:
     m = (_QUOTED_FILE if quoted else _FILE).fullmatch(token.strip())
@@ -63,11 +113,47 @@ def _is_file(token: str, *, quoted: bool = False) -> bool:
     stem = m.group(1)[: -len(ext) - 1]
     if quoted and (not stem.strip() or stem != stem.strip()):
         return False
+    if (
+        not quoted
+        and ext.casefold() == "js"
+        and not any(c in stem for c in "/\\")
+        and (stem[:1].isupper() or stem.casefold() in _JS_NAMES)
+    ):
+        return False
     return (
         any(c.isalpha() for c in ext)
         and any(c.isalpha() for c in stem)
         and ext.lower() not in _NOT_FILES
     )
+
+
+def _names_for(name: str, before: str) -> list[str]:
+    """Review 5: the names an UNQUOTED file name ``name`` may stand for,
+    longest first, from ``before`` (the words right before it): the name
+    with one, two or three of those words, and the name alone, since the code
+    cannot tell where it starts ("the Q3 report.md" may mean report.md).
+    Never a name the owner's words do not give, so a file whose name merely
+    ends the same way ("Q2 summary.xlsx") never counts. A path decides it: a
+    word that starts at a root makes the full path the ONE name (nothing
+    before a drive belongs to it; never its last word alone), and a folder
+    piece (``Clients\\Q3``) must be in every name. Pure."""
+    if _rooted(name) or not before[-1:].isspace():
+        return [name]
+    lead: list[str] = []
+    for word in reversed(before.split()):
+        if len(lead) >= _LEAD_MAX_WORDS or any(c in _CLAUSE_MARKS for c in word) or word[-1:] in ".:":
+            break
+        if word.casefold() in _NAME_STOPS:
+            break
+        lead.append(word)
+        if _rooted(word):
+            return [" ".join([*reversed(lead), name])]
+        if sum(1 for w in lead if not any(c in w for c in "/\\")) >= _LEAD_MAX_NAME_WORDS:
+            break
+    # The nearest folder piece: every name holds it (k > folder); with none
+    # (-1), the name alone (k = 0) is one of them.
+    folder = next((i for i, w in enumerate(lead) if any(c in w for c in "/\\")), -1)
+    return [" ".join([*reversed(lead[:k]), name]) for k in range(len(lead), folder, -1)]
 
 
 def derive_checks(done_when: str) -> list[dict[str, list[str]]]:
@@ -77,9 +163,15 @@ def derive_checks(done_when: str) -> list[dict[str, list[str]]]:
     ledger), and each phrase in quotes that is not a file becomes
     ``{summary_contains: [phrase]}`` (the try's report holds it). The
     workflows ``expect:`` shapes, so the store's write-time rule and the
-    engine's check read them unchanged. ``[]`` when it names neither."""
+    engine's check read them unchanged. ``[]`` when it names neither.
+
+    Review 5: an unquoted name the words right before it may belong to
+    (``Q3 summary.xlsx is made``) is ONE check, ``{files: [longest],
+    any_of: [every name, longest first]}`` (:func:`_names_for`); any one of
+    those names counts (``GoalEngine._verify_checks``). A name in quotes is
+    exactly that name."""
     text = _clean(done_when)
-    files: list[str] = []
+    files: list[list[str]] = []
     words: list[str] = []
     rest = text
     for m in _QUOTED.finditer(text):
@@ -87,26 +179,52 @@ def derive_checks(done_when: str) -> list[dict[str, list[str]]]:
         if not phrase:
             continue
         if _is_file(phrase, quoted=True):
-            if phrase not in files:
-                files.append(phrase)
+            if [phrase] not in files:
+                files.append([phrase])
         elif phrase.casefold() not in (w.casefold() for w in words):
             words.append(phrase[:_MAX_WORDS])
         rest = rest.replace(m.group(0), " ")
     for m in _FILE.finditer(rest):
         name = m.group(1).rstrip(".")
-        if _is_file(name) and name not in files:
-            files.append(name)
-    checks: list[dict[str, list[str]]] = [{"files": [f]} for f in files[:_MAX_EACH]]
+        if not _is_file(name):
+            continue
+        names = _names_for(name, rest[: m.start(1)])
+        if names not in files:
+            files.append(names)
+    checks: list[dict[str, list[str]]] = [
+        {"files": [names[0]], ANY_OF: names} if len(names) > 1 else {"files": names}
+        for names in files[:_MAX_EACH]
+    ]
     checks += [{"summary_contains": [w]} for w in words[:_MAX_EACH]]
     return checks
 
 
+def names_any(check: Any) -> list[str]:
+    """The names any ONE of which a derived check counts (review 5), longest
+    first; ``[]`` for a check without them (its ``files`` are each needed,
+    the workflows way). Pure."""
+    if not isinstance(check, dict) or not isinstance(check.get(ANY_OF), list):
+        return []
+    return [str(n).strip() for n in check[ANY_OF] if str(n).strip()]
+
+
 def checks_words(checks: list[Any]) -> str:
     """The derived checks in plain words ("the file report.md is made, and
-    its report says “all quotes in”"); "" for none. Pure."""
+    its report says “all quotes in”"); "" for none. Review 5: a check with
+    several names says each one that counts ("the file Q3 summary.xlsx (or
+    summary.xlsx) is made"). Pure."""
     parts: list[str] = []
     for check in checks or []:
         if not isinstance(check, dict):
+            continue
+        names = names_any(check)
+        if len(names) == 2:
+            parts.append(f"the file {names[0]} (or {names[1]}) is made")
+            continue
+        if len(names) > 2:
+            parts.append(
+                f"the file {names[0]} (or the same name without its first words, down to {names[-1]}) is made"
+            )
             continue
         for f in check.get("files") or []:
             parts.append(f"the file {f} is made")

@@ -345,7 +345,7 @@ export function GoalContractCard({
               value={doneWhen}
               onChange={(e) => setDoneWhen(e.target.value)}
               aria-label="Done when"
-              placeholder='e.g. report.md is made and it says "all quotes in"'
+              placeholder='e.g. "Q3 summary.xlsx" is made and it says "all quotes in"'
               className="field mt-1 w-full py-1.5 text-[13px]"
             />
           </label>

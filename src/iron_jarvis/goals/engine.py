@@ -217,11 +217,12 @@ def _goal_origin(goal_id: str) -> str:
 
 
 def _names_a_full_path(name: Any) -> bool:
-    """Leap 08-a (review 4): does a check's file name start at a root (a
-    drive, ``C:\\`` or ``C:/``; a leading slash or backslash, a share)
-    rather than inside a try's folder? Pure; the same answer on every OS."""
-    text = str(name or "").strip()
-    return text[:1] in ("/", "\\") or (len(text) > 2 and text[0].isalpha() and text[1] == ":" and text[2] in "/\\")
+    """Leap 08-a (review 4): does a check's file name start at a root?
+    ``goals/checker.names_a_full_path``, the one rule ``derive_checks``
+    reads a full path by too. Pure."""
+    from .checker import names_a_full_path
+
+    return names_a_full_path(name)
 
 
 def _after_marker(text: str, index: int) -> str:
@@ -1460,13 +1461,18 @@ class GoalEngine:
             # against the full paths, never only the names relative to the
             # try's folder, which a full path can never equal.
 
+            read: list = []  # the tries' files, read once for every check
+
             def _goal_candidates(step: Any, out: dict) -> tuple[list[str], str]:
                 wanted = (step.expect or {}).get("files") or []
                 full = any(_names_a_full_path(f) for f in wanted)
-                pairs = self._goal_try_files(goal_id, session.id)
-                return [p if full else n for n, p in pairs], "the ledger-recorded files of this goal's tries"
+                if not read:
+                    read.append(self._goal_try_files(goal_id, session.id))
+                return [p if full else n for n, p in read[0]], "the ledger-recorded files of this goal's tries"
 
             weng._expect_file_candidates = _goal_candidates  # type: ignore[method-assign]
+        from .checker import names_any
+
         out = {
             "session_id": session.id,
             "status": "completed",
@@ -1480,6 +1486,27 @@ class GoalEngine:
                     f"check {i + 1} has no usable expectation, so it cannot be "
                     "verified (and an unverifiable check must not pass)"
                 )
+            # Leap 08-a (review 5): a check derived from an unquoted name
+            # lists the names the owner's words give (``any_of``, longest
+            # first); ONE of them made counts, each matched exactly as a
+            # single name is (the ledger's files, never a name that merely
+            # ends the same way). Its other expectations still all hold.
+            names = names_any(raw) if expect.get("files") else []
+            if names:
+                expect = {k: v for k, v in expect.items() if k != "files"}
+                tried = []
+                for name in names:
+                    problem = weng._expect_failure(
+                        Step(name=f"goal-check-{i + 1}", kind="agent", expect={"files": [name]}), out
+                    )
+                    if problem is None:
+                        break
+                    tried.append(problem)
+                else:
+                    nor = " or ".join(f"'{n}'" for n in names[1:])
+                    return tried[0] + (f" (nor {nor})" if nor else "")
+                if not expect:
+                    continue
             step = Step(name=f"goal-check-{i + 1}", kind="agent", expect=expect)
             problem = weng._expect_failure(step, out)
             if problem:
