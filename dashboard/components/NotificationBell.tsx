@@ -321,6 +321,11 @@ export const BELL_ACTIVITY_TYPES: readonly string[] = [
   // Said at most once a day per rule; the row opens the rule, whose card has
   // Resume and Keep it paused (the stop answer: the rule is switched off).
   "reflex.paused",
+  // Leap 08-a (D-08.3): a goal reached its budget and paused itself — ONE row
+  // per pause (the daemon publishes it only for the write that paused it).
+  // The row opens Autonomy, where Add budget waits; leaving it paused is the
+  // stop answer (nothing more comes until budget is added).
+  "goal.budget_reached",
   // v1.446.0 (review item 21): a folder watcher made a NEW suggestion — a
   // quiet row (a suggestion is not a failure). Deliberation's own proposals
   // (no watcher) stay off the bell, as before.
@@ -779,6 +784,23 @@ export function toActivity(e: IJEvent): ActivityItem | null {
       icon: AlertTriangle,
       title: name ? `Your rule ${name} paused itself` : "A rule paused itself",
       body: `${clip(p.reason) || "It started too often in an hour."} Resume it, or keep it paused.`,
+      attention: true,
+    };
+  }
+  if (e.type === "goal.budget_reached") {
+    // Leap 08-a: a goal reached its budget and paused itself, once. Payload:
+    // {goal_id, name, words, budget, spent}; `words` is the daemon's one
+    // sentence ("Budget reached: $5.00 of $5.00. Add more?"). A goal Local
+    // only work made comes with no name (H-1). The twin of the Autonomy
+    // card's paused line (goals/models.budget_reached_words).
+    const name = typeof p.name === "string" ? p.name.trim() : "";
+    return {
+      id: e.id,
+      ts: e.ts,
+      href: "/autonomy",
+      icon: AlertTriangle,
+      title: name ? `Your goal ${name} paused at its budget` : "A goal paused at its budget",
+      body: `${clip(p.words) || "Budget reached. Add more?"} Add budget on Autonomy, or keep it paused.`,
       attention: true,
     };
   }

@@ -609,6 +609,10 @@ def default_permissions() -> dict[str, str]:
         # autonomy_enabled), so listing/adding goals is allowed.
         "goal_add": "allow",
         "goal_list": "allow",
+        # Leap 08-a (goals/tools.py): goal_start makes a goal one of your
+        # agents works on, starts its first try and spends its budget, so it
+        # asks on a card (with an Undo that removes the goal).
+        "goal_start": "ask",
         # v1.486.0: listing the scheduled tasks only reads.
         "schedule_list": "allow",
         # Leap 05-b: listing what runs on its own (schedules and rules) only reads.

@@ -2387,6 +2387,22 @@ class GoalContractCreate(BaseModel):
     #: Idea 39 (39-a): the saved chat the goal card was pressed in; each try
     #: reports there. "" (a page, an older card) = it reports nowhere.
     chat_thread_id: str = ""
+    #: Leap 08-a: who works on it (one of the user's own agents by name; ""
+    #: = ``agent_type``), checked at the door.
+    agent_name: str = ""
+    #: Leap 08-a: "Done when" in the owner's words. Sent (even "") by the
+    #: chat's goal card: with no ``verifier``, the daemon then picks the
+    #: default checker (D-08.1, ``goals/checker.default_verifier``). None (a
+    #: page, an older card) = the verifier as sent, as before.
+    done_when: str | None = None
+
+
+class GoalBudgetPatch(BaseModel):
+    """Leap 08-a: Add budget — ``PATCH /goals/{id}`` with a new budget
+    (store-validated: bounded, and more than the goal has used). A goal that
+    paused at its budget carries on; one the user paused stays paused."""
+
+    budget: dict[str, Any]
 
 
 class GoalGrantsPatch(BaseModel):

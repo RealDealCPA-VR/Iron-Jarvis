@@ -476,6 +476,8 @@ OTHER_PUBLISHED_TYPES: frozenset[str] = frozenset(
         "goal.satisfied",
         "goal.tripped",
         "goal.stopped",
+        # Leap 08-a: a goal paused itself at its budget (once per pause).
+        "goal.budget_reached",
         "mcp.pack_failed",
         "media.completed",
         "media.failed",

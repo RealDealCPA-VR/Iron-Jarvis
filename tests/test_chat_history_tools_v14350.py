@@ -437,7 +437,8 @@ async def test_a_goal_from_chat_refuses_what_chat_does_not_change(tmp_path):
     p = app.state.platform
     g = _contract(p)
     for args, words in (
-        ({"goal": g.id, "text": "new words"}, "can be paused, resumed, stopped or deleted"),
+        # Leap 08-a: a goal from chat can be given more budget from chat too.
+        ({"goal": g.id, "text": "new words"}, "can be paused, resumed, stopped, given more budget"),
         ({"goal": g.id, "status": "done"}, "marked done by its own check"),
     ):
         p.router.stream = _calls_stream([(GU, args)])

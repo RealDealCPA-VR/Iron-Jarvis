@@ -135,6 +135,8 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         "assign_work",
         "schedule_create",
         "workflow_create",
+        # Leap 08-a: a goal an agent works on unattended, spending its budget.
+        "goal_start",
         "memory_write",
         # Next leaps 15-b: That's wrong changes memory every later run reads.
         "memory_fix",

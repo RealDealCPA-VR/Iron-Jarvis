@@ -436,6 +436,10 @@
       "ok": "checked your goals",
       "failed": "tried a goal check and it failed"
     },
+    "goal_start": {
+      "ok": "started a goal",
+      "failed": "tried a goal start and it failed"
+    },
     "goal_update": {
       "ok": "updated a goal",
       "failed": "tried a goal update and it failed"

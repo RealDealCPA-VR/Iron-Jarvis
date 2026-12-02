@@ -195,7 +195,11 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     "memory_fix": "ask",
 }
 #: The create tools that gained an Undo (their own tiers are unchanged).
-RECORD_CREATE_TOOLS = frozenset({"schedule_create", "workflow_create", "webhook_add", "sentinel_add", "goal_add"})
+#: Leap 08-a: ``goal_start`` (goals/tools.py, ask tier) makes a goal one of
+#: the user's agents keeps at until it is done; its Undo removes the goal.
+RECORD_CREATE_TOOLS = frozenset(
+    {"schedule_create", "workflow_create", "webhook_add", "sentinel_add", "goal_add", "goal_start"}
+)
 #: Tools whose successful result carries a ``record_change`` (the record
 #: tools plus the create tools that gained an Undo).
 RECORD_CARD_TOOLS = frozenset({*RECORD_TOOL_TIERS, *RECORD_CREATE_TOOLS})
@@ -454,6 +458,22 @@ _CREATE_SENTINEL = re.compile(
     re.IGNORECASE,
 )
 _CREATE_GOAL = re.compile(_CREATE_VERB + r"goals?\b" + _NOT_A_GOAL_RECORD, re.IGNORECASE)
+#: Leap 08-a: Add budget to a goal ("add more budget", "raise its budget to
+#: $10", "give it more budget"). Read only beside a goal word.
+_GOAL_BUDGET = re.compile(
+    r"\b(?:add|give|raise|increase|top\s+up|bump|extend)\b[^.?!\n]{0,40}?\bbudget\b|\bmore\s+budget\b",
+    re.IGNORECASE,
+)
+#: Leap 08-a: work the user wants KEPT AT until it is done ("keep chasing the
+#: suppliers until every quote is in", "keep working on the migration until
+#: the tests pass", "don't stop after one go") — ``goal_start``'s job. Linear:
+#: every gap is bounded and stops at a sentence end.
+_KEEP_AT_IT = re.compile(
+    r"\bkeep\s+(?:at\s+(?:it|this|that)|working\s+(?:on|at)|chasing|trying|pushing|going\s+(?:at|on))\b"
+    r"[^.?!\n]{0,80}?\buntil\b"
+    r"|\bdon'?t\s+stop\s+(?:after\s+(?:one|a|the\s+first)\s+(?:go|try|pass|attempt)|until\s+(?:it|this|that|every|all)\b)",
+    re.IGNORECASE,
+)
 #: "Schedule a weekly backup of my settings" — the verb, at the head of a
 #: request.
 _SCHEDULE_VERB = re.compile(
@@ -857,8 +877,19 @@ def _record_tools_named(t: str, *, workflow_names: "list[str] | tuple[str, ...]"
         out.append("goal_list")
         if _GOAL_ACT.search(t):
             out += ["goal_update", "goal_delete"]
+        elif _GOAL_BUDGET.search(t):
+            # Leap 08-a: Add budget ("add more budget to my quotes goal",
+            # "give the goal $10") is goal_update's ``budget``.
+            out.append("goal_update")
         if _CREATE_GOAL.search(t):
             out.append("goal_add")
+            # Leap 08-a: a goal that WORKS (an agent keeps at it until its
+            # check passes) beside the intent the autonomy loop reads; each
+            # tool's description says which is which. Asks on its card.
+            out.append("goal_start")
+    if _KEEP_AT_IT.search(t):
+        # Leap 08-a: "keep at it until it is done" is a goal that works.
+        out += ["goal_list", "goal_start"]
     # v1.442.0 (Wave 7): "a workflow that drafts a reply to EVERY NEW EMAIL
     # from a client" — a standing request about every new arrival is a rule's
     # trigger (a workflow alone never starts by itself).
@@ -4007,9 +4038,10 @@ class GoalUpdateTool(_GoalTool):
         "done, abandoned), `text`, `category`, `priority` 1-5, its autonomy dial "
         "`autonomy_level` (suggest, act_low, act_all) or its budgets (`action_budget`, "
         "`spend_budget` tokens). A GOAL FROM CHAT (goal_list marks it) can only be paused "
-        "(`status` paused), resumed (active) or stopped (stopped), and `report_here`: true "
-        "makes each try report in THIS chat, false stops its reports (Stop reporting). The "
-        "user approves on a card; the change has an Undo."
+        "(`status` paused), resumed (active) or stopped (stopped), `report_here`: true "
+        "makes each try report in THIS chat, false stops its reports (Stop reporting), and "
+        "`budget`: Add budget, the dollars it may use in all (more than it has used; a goal "
+        "that paused at its budget carries on). The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",
@@ -4023,20 +4055,30 @@ class GoalUpdateTool(_GoalTool):
             "action_budget": {"type": "integer", "minimum": 0},
             "spend_budget": {"type": "integer", "minimum": 0},
             "report_here": {"type": "boolean"},
+            # Leap 08-a: Add budget, for a goal from chat (dollars in all).
+            "budget": {"type": "number", "exclusiveMinimum": 0},
         },
         "required": ["goal"],
     }
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         """Idea 39 (39-a): a ``report_here`` change marks its snapshot, so its
-        Undo puts back the chat the goal reported to (and only then)."""
+        Undo puts back the chat the goal reported to (and only then). Leap
+        08-a: a ``budget`` change marks it too, so its Undo puts the budget
+        back (and a goal that paused at its budget pauses again)."""
         out = await super().capture_undo(args, ctx)
-        if out is None or not isinstance(args.get("report_here"), bool):
+        marks = []
+        if isinstance(args.get("report_here"), bool):
+            marks.append(_hist().REPORT_CHANGE_MARK)
+        if args.get("budget") is not None:
+            marks.append(_hist().BUDGET_CHANGE_MARK)
+        if out is None or not marks:
             return out
         try:
             desc = json.loads(out["pre_inline"])
             if desc.get("record") == "goal_contract" and isinstance(desc.get("prior"), dict):
-                desc["prior"][_hist().REPORT_CHANGE_MARK] = True
+                for mark in marks:
+                    desc["prior"][mark] = True
                 out["pre_inline"] = json.dumps(desc, default=str)
         except Exception:  # noqa: BLE001 — the Undo still puts the state back
             pass
@@ -4050,6 +4092,11 @@ class GoalUpdateTool(_GoalTool):
             return ToolResult(ok=False, error=problem)
         if kind == "goal_contract":
             return await _hist().update_goal_contract(self, gid, args, ctx)
+        if args.get("budget") is not None:
+            return ToolResult(
+                ok=False,
+                error="budget (dollars) is for a goal from chat; a standing goal's budget is spend_budget (tokens).",
+            )
         if isinstance(args.get("report_here"), bool):
             return ToolResult(
                 ok=False,
@@ -5005,6 +5052,8 @@ _CREATE_WORDS = {
     "sentinel": "Watcher",
     "goal": "Goal",
     "reflex": "Rule",
+    # Leap 08-a: a goal from chat (goal_start).
+    "goal_contract": "Goal",
 }
 
 

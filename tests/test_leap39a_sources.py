@@ -513,7 +513,9 @@ def test_a_refused_goal_try_is_reported_once_a_day(desk):
     # Plain words in the chat; the engine's own reason stays on the event.
     from iron_jarvis.goals import engine as GE
 
-    assert GE.REFUSED_BUDGET_WORDS in reports[0]["content"]
+    # Leap 08-a: a goal at its budget PAUSES once, and its one report says
+    # so in the card's own sentence (no engine words).
+    assert "Budget reached: $1.00 of $1.00. Add more?" in reports[0]["content"]
     assert "max_dollars" not in reports[0]["content"]
     assert GE.refused_try_words("goal is tripped (circuit breaker: x) — reopen it") == GE.REFUSED_TRIPPED_WORDS
     assert GE.refused_try_words("allowed_grants are not runnable: shell") == GE.REFUSED_TOOLS_WORDS

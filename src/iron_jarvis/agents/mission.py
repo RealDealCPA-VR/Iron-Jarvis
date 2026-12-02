@@ -365,6 +365,8 @@ ASK_WORDS: dict[str, str] = {
     "sentinel_delete": "remove a watcher",
     "goal_update": "change a goal",
     "goal_delete": "drop a goal",
+    # Leap 08-a: a goal one of your agents keeps at until it is done.
+    "goal_start": "start a goal an agent keeps at until it is done",
     "reflex_create": "add a rule that acts on its own",
     "reflex_update": "change a rule that acts on its own",
     "reflex_delete": "remove a rule that acts on its own",
@@ -608,6 +610,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "word_live_edit": ("changed the document open in Word", "change in Word"),
     "excel_sheet_spec": ("captured a sheet's layout", "sheet layout capture"),
     "goal_add": ("added a goal", "goal addition"),
+    # Leap 08-a. Twin: lib/runWords.ts AGENT_TOOLS.
+    "goal_start": ("started a goal", "goal start"),
     "goal_delete": ("dropped a goal", "goal removal"),
     "goal_list": ("checked your goals", "goal check"),
     "schedule_list": ("listed your schedules", "schedule listing"),

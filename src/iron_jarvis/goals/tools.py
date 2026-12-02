@@ -1,0 +1,238 @@
+"""``goal_start``: start, from chat, a goal Jarvis keeps at until it is done
+(leap 08-a, idea 08).
+
+ONE chat door for a goal that WORKS: one of the user's own agents works on
+it in tries, Jarvis decides after each try whether it is done (D-08.1, by
+``goals/checker``: the checks derived by code from "Done when", then a second
+model that tries to prove it is NOT done; with no real model chosen, "Only
+you can mark this done"), and it pauses ONCE when its budget is reached
+(``GoalEngine.run_iteration``). ``goal_add`` keeps recording an intent the
+autonomy loop reads; its description points work that must be kept at here.
+
+Ask tier (a card, in the stream lane; the POST lane cannot show one, so it
+never arms this tool), with an Undo that removes the goal and stops a try in
+flight (``records.restore("goal_contract")`` -> ``GoalEngine.delete_goal``).
+Made inside Local only work, the goal is Local only on every try (H-1's
+knob, ``GoalContractRecord.local_only``), and one whose tries would leave
+this network is refused at the door, never made to fail each try. Its first
+try starts at once, after the card's yes (approve once, then it carries on);
+a schedule, if given, brings the next ones.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from ..core.logging import get_logger
+from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
+
+log = get_logger("goals.tools")
+
+#: The budget a goal from chat gets when the request names none: the chat
+#: card's own default (``GoalContractCard.GOAL_DEFAULT_BUDGET_DOLLARS``),
+#: small enough that a runaway goal is a nuisance, not a bill; said on the
+#: card and in the answer.
+DEFAULT_BUDGET_DOLLARS = 2.0
+
+#: H-1 (as ``scheduling/checks.LOCAL_ONLY_SCHEDULE``): what a goal set up
+#: INSIDE Local only work answers when its tries would leave this network.
+LOCAL_ONLY_GOAL = (
+    "This work is Local only, so a goal it sets up may run only on a model on this PC or your own "
+    "network, and {model} is not one, so every try would be refused. Nothing was made. Name an agent "
+    "that runs on a model on this PC or your network, or set it up from a chat that is not Local only."
+)
+
+#: Who works on it when the request names no agent.
+DEFAULT_WORKER = "Iron Jarvis"
+
+
+def _clean(value: Any, cap: int = 4000) -> str:
+    return " ".join(str(value or "").split())[:cap]
+
+
+class GoalStartTool(Tool):
+    """Start a goal one of the user's agents keeps at until it is done."""
+
+    name = "goal_start"
+    description = (
+        "Start a GOAL Iron Jarvis keeps working at until it is DONE: work the user wants KEPT AT "
+        "('keep chasing the suppliers until every quote is in', 'keep at the migration until the "
+        "tests pass'). One of the user's own agents (`agent`, by its name; none = Iron Jarvis) "
+        "works on it in tries; the first try starts at once and `schedule` (a cron line such as "
+        "'0 9 * * *', daily at 9) brings the next ones. After each try Jarvis checks whether it is "
+        "done: `done_when` says what done looks like (a file it must make, words its report must "
+        "say, in quotes: 'report.md is made and it says \"all quotes in\"'), and a second model "
+        "tries to prove it is not done (one small model call per try, counted in the budget); with "
+        "no model chosen, only the user can mark it done. It pauses when its `budget` (in dollars, "
+        "default 2) is reached. Asks first; Undo removes the goal. For an intent Jarvis should only "
+        "keep in mind (never work on), use goal_add."
+    )
+    permission_key = "goal_start"
+    reversibility = Reversibility.REVERSIBLE
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "The goal, in the user's own words."},
+            "done_when": {
+                "type": "string",
+                "description": "What done looks like: a file it must make, words in quotes its report must say.",
+            },
+            "agent": {"type": "string", "description": "One of the user's own agents, by name; empty = Iron Jarvis."},
+            "schedule": {"type": "string", "description": "A cron line for the next tries; empty = only when asked."},
+            "budget": {"type": "number", "exclusiveMinimum": 0, "description": "Dollars it may use in all."},
+        },
+        "required": ["text"],
+    }
+
+    def __init__(self, platform) -> None:
+        self.platform = platform
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        # The store mints the goal's id, so the capture is named after the
+        # write (``bind_created``); Undo removes the goal (and stops its try).
+        from ..settings.records import capture_create_undo
+
+        return await capture_create_undo(self.platform, "goal_contract", "", pending=True)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        engine = getattr(self.platform, "goal_engine", None)
+        if engine is None:
+            return ToolResult(ok=False, error="Goals are not available right now.")
+        text = _clean(args.get("text"))
+        if not text:
+            return ToolResult(ok=False, error="A goal needs its words: what should be kept at until it is done.")
+        done_when = _clean(args.get("done_when"), 400)
+        agent = _clean(args.get("agent"), 80)
+        schedule = _clean(args.get("schedule"), 120)
+        raw_budget = args.get("budget")
+        if raw_budget in (None, ""):
+            budget = DEFAULT_BUDGET_DOLLARS
+        else:
+            try:
+                budget = float(raw_budget)
+            except (TypeError, ValueError):
+                return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
+            if not budget > 0:
+                return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
+
+        from ..providers.egress import local_only_now
+        from . import checker as C
+
+        # H-1: made inside Local only work, it is Local only on every try.
+        local_only = local_only_now()
+
+        def _plan() -> tuple[dict[str, Any], str, str]:
+            if local_only:
+                from ..scheduling.checks import _shown_model
+                from ..scheduling.offers import _model_stays_home
+
+                provider, model = C.work_model(self.platform, agent)
+                if not _model_stays_home(self.platform, provider, model):
+                    return {}, "", LOCAL_ONLY_GOAL.format(model=_shown_model(self.platform, provider, model))
+            verifier, words = C.default_verifier(self.platform, done_when, agent_name=agent)
+            return verifier, words, ""
+
+        verifier, checker_words, problem = await asyncio.to_thread(_plan)
+        if problem:
+            return ToolResult(ok=False, error=problem)
+
+        from ..agents.chat_delivery import report_chat_for, stamp_when_linked
+
+        # Idea 39 (39-a): made in a chat, each try reports there.
+        report_chat = await asyncio.to_thread(report_chat_for, self.platform, ctx)
+        try:
+            record = await engine.create_goal(
+                name=text[:60],
+                contract_text=text,
+                agent_name=agent,
+                project_id=getattr(ctx, "project_id", None) or None,
+                schedule=schedule,
+                budget={"max_dollars": budget},
+                verifier=verifier,
+                origin="chat",
+                chat_thread_id=report_chat,
+                done_when=done_when,
+                local_only=local_only,
+            )
+        except ValueError as exc:
+            return ToolResult(ok=False, error=str(exc))
+
+        reports = bool(getattr(record, "chat_thread_id", ""))
+        if not reports:
+            # A NEW chat's first turn: it reports there once the page names it.
+            reports = await stamp_when_linked(self.platform, ctx, "goal", record.id)
+        worker = agent or DEFAULT_WORKER
+        lines = [
+            f"Who works on it: {worker}",
+            f"Done when: {done_when}" if done_when else "Done when: not said",
+            checker_words,
+            f"Budget: ${budget:.2f}, checked before every try; it pauses when it is reached",
+        ]
+        card_new = "; ".join(lines[:2] + [f"budget ${budget:.2f}"])
+        data: dict[str, Any] = {
+            "goal_id": record.id,
+            "verifier": verifier.get("kind"),
+            "agent": worker,
+            "done_when": done_when,
+            "reports_here": reports,
+        }
+        try:
+            from ..scheduling.tools import REPORTS_HERE_CARD
+            from ..settings.records import bind_created, create_card
+
+            bind_created(record.id)
+            card = create_card(
+                "goal_contract", record.id,
+                f"{card_new} · {REPORTS_HERE_CARD}" if reports else card_new,
+                label=f"Goal “{record.name}”",
+            )
+        except Exception:  # noqa: BLE001 — a card never fails the tool
+            card = None
+        if card:
+            data["record_change"] = card
+        started = self._start_first_try(engine, record.id)
+        timing = (
+            "Its first try starts now"
+            + (f"; the next ones follow its schedule ({schedule})" if schedule else "; press Run now on Autonomy for another")
+            if started
+            else "Its first try could not start now; press Run now on Autonomy"
+        )
+        from ..scheduling.tools import REPORTS_HERE_WORDS
+
+        output = (
+            f"Started the goal '{record.name}'. " + ". ".join(lines) + f". {timing}."
+            + (f" It {REPORTS_HERE_WORDS.removeprefix('it ')}." if reports else "")
+        )
+        return ToolResult(ok=True, output=output, data=data)
+
+    def _start_first_try(self, engine: Any, goal_id: str) -> bool:
+        """The goal's FIRST try, now, in the background (the card's yes was
+        the consent: approve once, then it carries on). Through the
+        daemon's managed launcher when there is one (registered for cancel
+        and a clean shutdown), else a bare task. Every gate of a try still
+        applies inside (``run_iteration``: Emergency stop, the budget, the
+        agent). True when it was launched; never raises."""
+        try:
+            coro = engine.run_iteration(goal_id)
+            orch = getattr(self.platform, "orchestrator", None)
+            spawn = getattr(orch, "spawn_managed", None)
+            if callable(spawn):
+                return spawn(f"goal-start:{goal_id}", coro) is not None
+            task = asyncio.ensure_future(coro)
+            _FIRST_TRIES.add(task)
+            task.add_done_callback(_FIRST_TRIES.discard)
+            return True
+        except Exception:  # noqa: BLE001 — the goal is made; Run now still works
+            log.warning("goal %s: its first try did not start", goal_id, exc_info=True)
+            return False
+
+
+#: Strong refs to first tries started with no managed launcher (bare
+#: platforms), until they settle.
+_FIRST_TRIES: set = set()
+
+
+def goal_start_tools(platform) -> list[Tool]:
+    """The goal tools bound to the assembled ``platform``."""
+    return [GoalStartTool(platform)]

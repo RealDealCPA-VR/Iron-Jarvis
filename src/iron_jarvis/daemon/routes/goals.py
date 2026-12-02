@@ -65,7 +65,7 @@ from ...core.failures import plain_failure
 from ...core.logging import get_logger
 from ...goals.models import GOAL_STATES, GoalContractRecord, grants_violation
 from ...goals.store import goal_view
-from ..schemas import GoalContractCreate, GoalGrantsPatch
+from ..schemas import GoalBudgetPatch, GoalContractCreate, GoalGrantsPatch
 
 log = get_logger("daemon.goals")
 
@@ -563,6 +563,20 @@ def register(app: FastAPI, d) -> None:
         fields["chat_thread_id"] = await asyncio.to_thread(
             stampable_chat, d.platform.engine, fields.get("chat_thread_id")
         )
+        done_when = fields.pop("done_when", None)
+        if done_when is not None:
+            # Leap 08-a (D-08.1): the chat's goal card sends "Done when" and
+            # no verifier: Jarvis decides it is done (the checks derived from
+            # those words, then a second model that tries to prove it is not),
+            # or, with no real model chosen, only the owner can.
+            fields["done_when"] = str(done_when)
+            if fields.get("verifier") is None:
+                from ...goals.checker import default_verifier
+
+                verifier, _words = await asyncio.to_thread(
+                    default_verifier, d.platform, str(done_when), agent_name=str(fields.get("agent_name") or "")
+                )
+                fields["verifier"] = verifier
         try:
             record = await _engine().create_goal(**fields, origin="api")
         except ValueError as exc:
@@ -571,6 +585,35 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail=plain_failure("That goal could not be saved.", exc))
         # Review: the payload reads SQLite (asks, the chat's title): off the loop.
         return {"goal": await asyncio.to_thread(_payload, record)}
+
+    @app.patch("/goals/{goal_id}")
+    def patch_goal_contract(goal_id: str, body: GoalBudgetPatch) -> dict[str, Any]:
+        """Leap 08-a: Add budget. The new budget through the store's rule
+        (bounded, and more than the goal has used: a 400 in the store's own
+        words otherwise); a goal that PAUSED AT ITS BUDGET carries on, one
+        the user paused stays paused (``GoalEngine.add_budget``, the door
+        chat's ``goal_update`` ``budget`` runs too). Recorded with its Undo
+        (the budget and the pause back), as chat's change is."""
+        _record_or_404(goal_id)
+        from ...settings import page_records as _pr
+        from ...settings.records_history import BUDGET_CHANGE_MARK
+
+        try:
+            prior = _pr.snapshot(d.platform, "goal_contract", goal_id)
+        except Exception:  # noqa: BLE001 — no snapshot: nothing to record
+            prior = None
+        try:
+            record = _engine().add_budget(goal_id, body.budget)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=plain_failure("That goal's budget was not changed.", exc))
+        action_id = ""
+        if isinstance(prior, dict):
+            action_id = _pr.journal_removal(
+                d.platform, tool="goal_update", record="goal_contract", name=goal_id,
+                prior={**prior, BUDGET_CHANGE_MARK: True},
+                summary=f"Added budget to the goal '{prior.get('name') or goal_id}'.",
+            )
+        return {"goal": _payload(record), **({"action_id": action_id} if action_id else {})}
 
     @app.post("/goals/{goal_id}/run")
     async def run_goal_contract(goal_id: str) -> dict[str, Any]:

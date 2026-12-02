@@ -52,14 +52,28 @@ from ..core.logging import get_logger
 from .models import (
     BREAKER_MAX_FAILURES,
     BREAKER_WINDOW_S,
+    BUDGET_REACHED,
     GOAL_STATES,
     GOAL_TRANSITIONS,
+    PAUSED_BY_BUDGET,
     GoalContractRecord,
+    budget_reached_words,
     budget_violation,
     grants_violation,
+    used_words,
 )
 
 log = get_logger("goals.store")
+
+
+def _raw_spent(record: GoalContractRecord) -> dict[str, Any]:
+    """The row's ``spent_json`` as stored (``decoded_spent`` serves the
+    counters only). ``{}`` for garbage."""
+    try:
+        raw = json.loads(record.spent_json or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 #: Engines whose table has been ensured (idempotent DDL — this only skips the
 #: re-run). A WeakSet of the ENGINES, not ``id(engine)``: ids are recycled after
@@ -207,10 +221,17 @@ class GoalStore:
         verifier: dict[str, Any] | None = None,
         origin: str = "",
         chat_thread_id: str = "",
+        agent_name: str = "",
+        done_when: str = "",
+        local_only: bool = False,
     ) -> GoalContractRecord:
         """Validate + persist one goal (raises ``ValueError`` with the reason).
         ``chat_thread_id`` (idea 39, 39-a): the chat it was set up from, where
-        each try reports (the route stamps only a saved chat)."""
+        each try reports (the route stamps only a saved chat). Leap 08-a:
+        ``agent_name`` (who works on it; the engine checks it can take a goal
+        before this is called), ``done_when`` (the words its checks came
+        from) and ``local_only`` (made inside Local only work: every try runs
+        Local only)."""
         contract = str(contract_text or "").strip()
         if not contract:
             raise ValueError("a goal needs contract_text — the goal, stated checkably")
@@ -240,6 +261,9 @@ class GoalStore:
             ),
             origin=str(origin or "").strip()[:64],
             chat_thread_id=str(chat_thread_id or "").strip(),
+            agent_name=" ".join(str(agent_name or "").split())[:80],
+            done_when=" ".join(str(done_when or "").split())[:400],
+            local_only=local_only is True,
         )
         with session_scope(self.engine) as db:
             db.add(record)
@@ -373,12 +397,101 @@ class GoalStore:
                     )
                 )
             row.state = to_state
+            # Leap 08-a: any other state change ends a budget pause, so a goal
+            # the user pauses later is never said to be out of budget.
+            breaker = row.decoded_breaker()
+            if breaker.pop("paused_by", None) is not None:
+                row.breaker_json = json.dumps(breaker)
             row.updated_at = utcnow()
             db.add(row)
             db.commit()
             db.refresh(row)
         self._sync_schedule(row.id, row.schedule, row.state)
         return row
+
+    def pause_for_budget(self, goal_id: str) -> tuple[GoalContractRecord | None, bool]:
+        """Leap 08-a: an ACTIVE goal whose budget is reached pauses itself:
+        ``state="paused"``, ``breaker_json.last_reason = "budget reached"``
+        and the ``paused_by`` mark, in ONE write, compare-and-set on the
+        state. Returns ``(record, paused_now)``: ``paused_now`` is True only
+        for the write that moved it, so the notice is published ONCE however
+        many fires or tries reach the gate. The schedule row is disabled with
+        it (enabled iff active), so no fire follows. Never raises for a
+        missing goal (``(None, False)``)."""
+        with session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                return None, False
+            if row.state != "active":
+                return row, False
+            breaker = row.decoded_breaker()
+            breaker["last_reason"] = BUDGET_REACHED
+            breaker["paused_by"] = PAUSED_BY_BUDGET
+            row.breaker_json = json.dumps(breaker)
+            row.state = "paused"
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+        self._sync_schedule(row.id, row.schedule, row.state)
+        return row, True
+
+    def set_budget(self, goal_id: str, budget: dict[str, Any]) -> GoalContractRecord:
+        """Leap 08-a: Add budget. Replaces the goal's budget through the ONE
+        write-time rule (:func:`budget_violation`), and refuses a bound at or
+        below what the goal has already used (it would pause again at once;
+        the sentence says what it used). The state is not touched here: the
+        caller resumes. Raises ``ValueError`` with the reason."""
+        problem = budget_violation(budget)
+        if problem:
+            raise ValueError(problem)
+        with session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                raise ValueError(f"no such goal: {goal_id}")
+            from .models import budget_exceeded
+
+            if budget_exceeded(budget, row.decoded_spent()):
+                raise ValueError(
+                    "that budget is not more than this goal has already used "
+                    f"({used_words(budget, row.decoded_spent())}); give it more than that"
+                )
+            row.budget_json = json.dumps(budget)
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            return row
+
+    def add_checker_spend(
+        self, goal_id: str, *, tokens: int = 0, dollars: float = 0.0
+    ) -> GoalContractRecord | None:
+        """Leap 08-a (D-08.1): bill ONE checker call (the second model that
+        tries to prove the goal is not done) against the goal's budget: its
+        tokens and dollars are added to the goal's own counters AND to the
+        ``checker_*`` counters the card shows, in one write. Not an
+        iteration; the accounted session stamp is left as it is."""
+        with session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                return None
+            raw = _raw_spent(row)
+            spent = row.decoded_spent()
+            tok = max(0, int(tokens or 0))
+            usd = max(0.0, float(dollars or 0.0))
+            spent["tokens"] = int(spent["tokens"]) + tok
+            spent["dollars"] = round(float(spent["dollars"]) + usd, 6)
+            spent["checker_tokens"] = int(spent["checker_tokens"]) + tok
+            spent["checker_dollars"] = round(float(spent["checker_dollars"]) + usd, 6)
+            spent["checker_calls"] = int(spent["checker_calls"]) + 1
+            if raw.get("last_session_id"):
+                spent["last_session_id"] = raw["last_session_id"]
+            row.spent_json = json.dumps(spent)
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            return row
 
     def reopen(self, goal_id: str) -> GoalContractRecord:
         """The EXPLICIT resurrection: any non-active goal → active.
@@ -571,9 +684,28 @@ def goal_view(record: GoalContractRecord) -> dict[str, Any]:
         # not on ledger-proven checks, and the card must say so — "a model
         # said so" must never read like "the ledger proved it".
         verifier["judged_note"] = "satisfied by model judgment — no deterministic checks"
+    spent = record.decoded_spent()
+    budget = record.decoded_budget()
+    # Leap 08-a: a goal paused at its budget says so in ONE sentence ("Budget
+    # reached: $5.00 of $5.00. Add more?"); a pause by the user's own hand
+    # says nothing here.
+    paused_reason = budget_reached_words(budget, spent) if record.paused_for_budget() else None
+    from .checker import verifier_words as _checker_words
+
     return {
         "id": record.id,
         "name": record.name,
+        # Leap 08-a: who works on it ("" = the goal's own agent type), the
+        # words "Done when" was given, and whether it runs Local only.
+        "agent_name": str(getattr(record, "agent_name", "") or ""),
+        "done_when": str(getattr(record, "done_when", "") or ""),
+        "local_only": bool(getattr(record, "local_only", False)),
+        "paused_reason": paused_reason,
+        # Leap 08-a: the budget used, in words, per bound ("" = unlimited),
+        # and who decides it is done, in words ("Only you can mark this
+        # done.", or the checks and the second model with its cost).
+        "used_words": used_words(budget, spent),
+        "checker_words": _checker_words(record.decoded_verifier()),
         # Idea 39 (39-a): the chat its tries report to ("" = none).
         "chat_thread_id": str(getattr(record, "chat_thread_id", "") or ""),
         "contract_text": record.contract_text,
@@ -581,8 +713,8 @@ def goal_view(record: GoalContractRecord) -> dict[str, Any]:
         "project_id": record.project_id,
         "schedule": record.schedule,
         "allowed_grants": record.decoded_grants(),
-        "budget": record.decoded_budget(),
-        "spent": record.decoded_spent(),
+        "budget": budget,
+        "spent": spent,
         "verifier": verifier,
         "state": record.state,
         "trip_reason": reason if tripped else None,

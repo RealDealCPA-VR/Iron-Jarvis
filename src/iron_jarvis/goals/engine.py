@@ -73,7 +73,7 @@ from typing import Any
 from ..core.logging import get_logger
 from ..core.models import AgentType, Session, SessionStatus
 from ..core.db import session_scope
-from .models import GoalContractRecord, budget_exceeded, grants_violation
+from .models import GoalContractRecord, budget_exceeded, budget_reached_words, grants_violation
 from .store import GoalStore
 
 log = get_logger("goals.engine")
@@ -91,6 +91,19 @@ GOAL_REPORT_NOT_YET = "Not yet"
 GOAL_SATISFIED = "goal.satisfied"
 GOAL_TRIPPED = "goal.tripped"
 GOAL_STOPPED = "goal.stopped"
+#: Leap 08-a (D-08.3): a goal reached its budget and PAUSED itself — published
+#: ONCE per pause (``GoalStore.pause_for_budget`` is compare-and-set), never
+#: once per fire. The bell's row (Add budget on Autonomy, or keep it paused)
+#: and the goal's chat say it; it is not sent to the phone by default (G6).
+GOAL_BUDGET_REACHED = "goal.budget_reached"
+
+#: Leap 08-a: the agent a goal names cannot take this try (paused, out of its
+#: allowance, supervisor-based, gone). The try is refused in the agent's own
+#: sentence (``agents/resolve``: "remy is paused: day off"), the breaker is NOT
+#: struck (the world is not broken, the agent is resting) and the goal stays
+#: active. A goal is never MADE for such an agent: these words lead the
+#: create door's refusal.
+AGENT_REFUSED_LEAD = "That agent cannot work on a goal now"
 
 
 def _chat_of(goal: Any) -> dict[str, str]:
@@ -138,6 +151,9 @@ _CONTINUE_INSTRUCTION = (
 #: prompt, so it is budgeted like any other injected context).
 _CHECKPOINT_MAX_FILES = 50
 _CHECKPOINT_MAX_REMAINING = 2000
+#: Leap 08-a: how many of a goal's newest tries a "Done when" file is looked
+#: for in (bounded: one ledger read each).
+_EARLIER_TRIES_READ = 20
 
 #: The breaker reason for a goal whose iteration session died with the daemon.
 #: v1.354.0 (G30): in the app's name, the words the run's own summary uses
@@ -238,6 +254,14 @@ class GoalEngine:
         #: premise ``add_spend`` rests on). In-memory on purpose: a restart
         #: releases it, and :meth:`rehydrate` owns the durable half.
         self._iterating: set[str] = set()
+        #: Leap 08-a: the agent each IN-FLIGHT try runs as (resolved at its
+        #: gate), keyed by goal id; read by :meth:`_iterate` and
+        #: :meth:`_run_session`, dropped when the try ends.
+        self._who: dict[str, Any] = {}
+        #: Leap 08-a: the agent of each running try, keyed by SESSION id, so
+        #: :meth:`_run_session` (the test seam, one argument) runs it as that
+        #: agent.
+        self._who_by_session: dict[str, Any] = {}
         #: Strong refs to fire-and-forget event tasks published from sync
         #: contexts (rehydrate), until they settle — the orchestrator pattern.
         self._event_tasks: set[asyncio.Task] = set()
@@ -263,7 +287,17 @@ class GoalEngine:
         refuses the whole create rather than selling a cadence that never
         fires).
         """
-        record = self.store.create(**kwargs)
+        agent = " ".join(str(kwargs.get("agent_name") or "").split())
+        if agent:
+            # Leap 08-a: who works on it is checked NOW (the same helper a try
+            # uses), so a goal is never made for an agent that is gone,
+            # supervisor-based, paused or out of its allowance: refused in
+            # the agent's own words. Off the loop (an agent read).
+            why = await asyncio.to_thread(self._agent_refusal, agent)
+            if why:
+                raise ValueError(why)
+        # Off the loop (SQLite, and the scheduler row a schedule adds).
+        record = await asyncio.to_thread(lambda: self.store.create(**kwargs))
         await self.p.event_bus.publish(
             GOAL_CREATED,
             {
@@ -322,14 +356,45 @@ class GoalEngine:
             return self.store.reopen(goal_id)
         return self.store.transition(goal_id, "active")
 
+    def add_budget(self, goal_id: str, budget: dict[str, Any]) -> GoalContractRecord:
+        """Leap 08-a: Add budget — the ONE door ``PATCH /goals/{id}`` and
+        chat's ``goal_update`` (a goal from chat, ``budget``) both run: the
+        new budget through the store's write-time rule (more than it has
+        used), then a goal that PAUSED AT ITS BUDGET resumes (its schedule
+        fires again). A goal paused by the user's own hand stays paused.
+        Raises ``ValueError`` with the reason. Blocking (SQLite)."""
+        before = self.store.get(goal_id)
+        if before is None:
+            raise ValueError(f"no such goal: {goal_id}")
+        record = self.store.set_budget(goal_id, budget)
+        if before.paused_for_budget():
+            record = self.store.transition(goal_id, "active")
+        return record
+
     def delete_goal(self, goal_id: str) -> list[str] | None:
         """``DELETE /goals/{id}`` (lifted v1.435.0, the route and chat's
         ``goal_delete`` both call it): the row and its schedule go, and the
         goal's standing grants are revoked (v1.299.0 — a goal-scoped grant
         has no other reader). Returns the revoked grant ids, or None when
-        there is no such goal. Blocking (SQLite)."""
+        there is no such goal. Blocking (SQLite).
+
+        Leap 08-a: a try IN FLIGHT is cancelled too (the checkpoint's
+        ``running_session_id``), so the Undo of ``goal_start`` (which starts
+        the first try at once) removes the goal AND stops its work, never
+        leaving a run that spends for a goal that is gone."""
+        before = self.store.get(goal_id)
+        running_sid = (
+            str(before.decoded_checkpoint().get("running_session_id") or "") if before is not None else ""
+        )
         if not self.store.remove(goal_id):
             return None
+        if running_sid:
+            try:
+                self.orch.cancel_session(running_sid)
+            except (KeyError, ValueError):
+                pass  # already finished
+            except Exception:  # noqa: BLE001 — the goal is gone either way
+                log.exception("could not cancel deleted goal %s's running try %s", goal_id, running_sid)
         revoked: list[str] = []
         grants = getattr(self.p, "grants", None)
         if grants is not None:
@@ -340,6 +405,67 @@ class GoalEngine:
             except Exception:  # noqa: BLE001 — the goal is gone; say what was not revoked
                 log.exception("standing grants of %s not revoked", goal_id)
         return revoked
+
+    # -- who works on it (leap 08-a) --------------------------------------------
+
+    def _resolve_who(self, goal: GoalContractRecord) -> Any:
+        """WHO runs this goal's try: its ``agent_name`` resolved at THIS try
+        through the one helper a schedule's and a rule's fire use
+        (``agents/resolve.resolve_for_unattended``, ``who="goal"``): a custom
+        agent with its definition, its own model pair, its job card and its
+        allowance, a model team member held to its own model; else the goal's
+        ``agent_type`` (builder), exactly as before. Raises
+        ``UnattendedRefusal`` with the sentence. BLOCKING (an agent read)."""
+        from ..agents.resolve import resolve_for_unattended
+
+        return resolve_for_unattended(
+            self.p,
+            str(getattr(goal, "agent_name", "") or ""),
+            who="goal",
+            default=_agent_type(goal.agent_type),
+        )
+
+    def _agent_refusal(self, agent_name: str) -> str:
+        """The sentence that refuses ``agent_name`` for a goal, or "" when it
+        can take one (the create door). BLOCKING; never raises but for the
+        refusal it returns."""
+        from ..agents.resolve import UnattendedRefusal, resolve_for_unattended
+
+        try:
+            resolve_for_unattended(self.p, agent_name, who="goal")
+        except UnattendedRefusal as exc:
+            return f"{AGENT_REFUSED_LEAD}: {exc}."
+        except Exception as exc:  # noqa: BLE001 — unsure: refuse, in words
+            return f"{AGENT_REFUSED_LEAD}: it could not be read ({type(exc).__name__})."
+        return ""
+
+    async def _who_or_refusal(self, goal: GoalContractRecord) -> tuple[Any, str]:
+        """``(who, "")`` or ``(None, sentence)`` for this try, the sentence
+        being the agent's own (``agents/resolve``). Off the loop."""
+        from ..agents.resolve import UnattendedRefusal
+
+        try:
+            return await asyncio.to_thread(self._resolve_who, goal), ""
+        except UnattendedRefusal as exc:
+            return None, str(exc) or "its agent cannot take it"
+        except Exception as exc:  # noqa: BLE001 — never a silent run of another agent
+            log.warning("goal %s: its agent could not be resolved", goal.id, exc_info=True)
+            return None, f"its agent could not be read ({type(exc).__name__})"
+
+    @staticmethod
+    def _who_kwargs(who: Any) -> dict[str, Any]:
+        """The ``create_session`` keywords a resolved agent adds: its model
+        pair, its job card and (a custom agent) its roster name, so its own
+        standing OKs apply beside the goal's. Passed ONLY when set, so a
+        builtin goal's call is byte-identical to before."""
+        out: dict[str, Any] = {}
+        if who is None:
+            return out
+        for key in ("provider", "model", "max_steps", "approval_mode", "agent_name"):
+            value = getattr(who, key, None)
+            if value:
+                out[key] = value
+        return out
 
     def _report_options(self, goal: GoalContractRecord) -> dict[str, Any]:
         """``{"options": {...}}`` for a goal that reports to a chat, else
@@ -362,6 +488,20 @@ class GoalEngine:
         except Exception:  # noqa: BLE001
             log.warning("could not read whether goal %s's chat is Local only", goal.id, exc_info=True)
         return {"options": options}
+
+    def _try_options(self, goal: GoalContractRecord) -> dict[str, Any]:
+        """``{"options": {...}}`` for one try, or ``{}``: the report options
+        (:meth:`_report_options`) and, for a goal made inside Local only
+        work (H-1, leap 08-a: ``GoalContractRecord.local_only``), Local only
+        on EVERY try whatever its chat says now (refused by name at
+        ``create_session`` when its model leaves this network). Only ever
+        turns Local only on. BLOCKING; never raises."""
+        kw = self._report_options(goal)
+        if getattr(goal, "local_only", False) is True:
+            options = dict(kw.get("options") or {})
+            options["local_only"] = True
+            return {"options": options}
+        return kw
 
     async def run_iteration(self, goal_id: str, rehearsal: str = "") -> dict[str, Any]:
         """ONE iteration: gate → spawn → account → verify → checkpoint.
@@ -389,6 +529,20 @@ class GoalEngine:
 
         if goal.state != "active":
             reason = f"goal is {goal.state}"
+            if goal.paused_for_budget():
+                # Leap 08-a (D-08.3): a goal that paused at its budget says so
+                # to whoever asks it to run (Run now, a fire already on its
+                # way), QUIETLY: its ONE notice was sent when it paused, so no
+                # event, no phone line, no chat report repeats it.
+                return {
+                    "ok": False,
+                    "refused": True,
+                    "goal_id": goal.id,
+                    "state": goal.state,
+                    "budget_reached": True,
+                    "reason": "goal is paused: "
+                    + budget_reached_words(goal.decoded_budget(), goal.decoded_spent()),
+                }
             if goal.state == "tripped":
                 breaker = goal.decoded_breaker()
                 why = str(breaker.get("last_reason") or "").strip()
@@ -415,12 +569,22 @@ class GoalEngine:
                 goal, f"allowed_grants are not runnable: {floor_problem}", report=True
             )
 
-        # HARD budget gate, BEFORE anything spawns. The state stays active —
-        # an exhausted budget is a boundary, not a failure.
+        # HARD budget gate, BEFORE anything spawns. An exhausted budget is a
+        # boundary, not a failure: leap 08-a (D-08.3) PAUSES the goal ONCE
+        # (no breaker strike) and says so ONCE, instead of leaving it active
+        # to be refused again at every fire. The pause disables its schedule.
         spent = goal.decoded_spent()
         exhausted = budget_exceeded(goal.decoded_budget(), spent)
         if exhausted:
-            return await self._refuse(goal, exhausted, report=True)
+            paused = await self._pause_at_budget(goal)
+            return {
+                "ok": False,
+                "refused": True,
+                "goal_id": goal.id,
+                "state": paused.state if paused is not None else goal.state,
+                "reason": exhausted,
+                "budget_reached": True,
+            }
 
         if goal.id in self._iterating:
             return await self._refuse(
@@ -433,15 +597,105 @@ class GoalEngine:
         _why = _stop(_goal_origin(goal.id)) if callable(_stop) else ""
         if _why:
             return await self._refuse(goal, _why)
+        # Leap 08-a: WHO works on it, resolved at THIS try (an edit to the
+        # agent applies to later tries). An agent that cannot take it (paused,
+        # out of its allowance, supervisor-based, gone) refuses in its own
+        # words: no session, no breaker strike, the goal stays active.
+        who, why_not = await self._who_or_refusal(goal)
+        if why_not:
+            return await self._refuse(goal, why_not, report=True)
         self._iterating.add(goal.id)
         try:
+            self._who[goal.id] = who
             result = await self._iterate(goal, iteration=int(spent["iterations"]) + 1)
         finally:
             self._iterating.discard(goal.id)
+            self._who.pop(goal.id, None)
         # Idea 39 (39-a): a goal set up from a chat reports each try there,
         # ONCE, after its checks (its run writes nothing itself).
         await self._report_try(goal, result)
+        # Leap 08-a: the try that REACHED the budget pauses the goal right
+        # away (a satisfied goal is done and is left alone), so no further
+        # fire is even attempted; one notice.
+        if isinstance(result, dict) and not result.get("satisfied"):
+            live = await asyncio.to_thread(self.store.get, goal.id)
+            if (
+                live is not None
+                and live.state == "active"
+                and budget_exceeded(live.decoded_budget(), live.decoded_spent())
+            ):
+                paused = await self._pause_at_budget(live)
+                if paused is not None:
+                    result = {**result, "state": paused.state, "budget_reached": True}
         return result
+
+    async def _pause_at_budget(self, goal: GoalContractRecord) -> "GoalContractRecord | None":
+        """Leap 08-a: pause ``goal`` at its budget (``GoalStore.
+        pause_for_budget``, compare-and-set) and, ONLY for the write that
+        moved it, publish ONE ``goal.budget_reached`` (the bell's row) and
+        write ONE report into the goal's chat: "Budget reached: $5.00 of
+        $5.00. Add more?". A second fire, a race or a Run now finds it paused
+        and says nothing new. Returns the record after; never raises."""
+        try:
+            record, now = await asyncio.to_thread(self.store.pause_for_budget, goal.id)
+        except Exception:  # noqa: BLE001 — the gate still refused the try
+            log.warning("goal %s could not pause at its budget", goal.id, exc_info=True)
+            return None
+        if record is None or not now:
+            return record
+        words = budget_reached_words(record.decoded_budget(), record.decoded_spent())
+        home = bool(getattr(record, "local_only", False))
+        payload: dict[str, Any] = {
+            "goal_id": record.id,
+            # H-1: a goal Local only work made is never named on a notice
+            # (its name was written by that work, and a notice may travel).
+            "name": "" if home else record.name,
+            "words": words,
+            "budget": record.decoded_budget(),
+            "spent": record.decoded_spent(),
+            **_chat_of(record),
+        }
+        try:
+            await self.p.event_bus.publish(GOAL_BUDGET_REACHED, payload)
+        except Exception:  # noqa: BLE001 — the pause stands
+            log.warning("goal %s: budget notice not published", record.id, exc_info=True)
+        await self._report_budget(record, words)
+        return record
+
+    async def _report_budget(self, goal: GoalContractRecord, words: str) -> None:
+        """ONE report of a budget pause in the goal's chat ("Needs you" and
+        the budget sentence), keyed by the pause so it is written once.
+        Never raises."""
+        try:
+            from ..agents import chat_delivery as _cd
+            from ..agents.outcome import WORD_NEEDS_YOU
+
+            chat = await asyncio.to_thread(_cd.report_target_of, self.p.engine, "goal", goal.id)
+            if not chat:
+                return
+            name_home = await asyncio.to_thread(self._name_home, goal, chat)
+            at = goal.updated_at.isoformat() if goal.updated_at else ""
+            report = {
+                "kind": "goal", "name": "" if name_home else goal.name, "id": goal.id, "href": "/autonomy",
+                "outcome": WORD_NEEDS_YOU, "reason": words,
+                "key": f"goal:{goal.id}:budget:{at}",
+            }
+            await asyncio.to_thread(_cd.report_to_chat, self.p, chat, report)
+        except Exception:  # noqa: BLE001 — the pause stands
+            log.warning("goal %s could not report its budget pause", goal.id, exc_info=True)
+
+    def _name_home(self, goal: GoalContractRecord, chat: str) -> bool:
+        """H-1: a goal Local only work made reports into a chat that is NOT
+        Local only (read now) without its words or its name. BLOCKING; a
+        read that fails is not Local only, so the words stay home."""
+        if not getattr(goal, "local_only", False):
+            return False
+        try:
+            from ..providers.egress import thread_local_only
+
+            return not thread_local_only(self.p.engine, chat)
+        except Exception:  # noqa: BLE001
+            return True
 
     async def _rehearse_try(self, goal: GoalContractRecord, rehearsal: str) -> dict[str, Any]:
         """Leap 06-b: ONE try of ``goal`` as a REHEARSAL. The same gates a
@@ -485,9 +739,14 @@ class GoalEngine:
         _why = _stop(_goal_origin(goal.id)) if callable(_stop) else ""
         if _why:
             return refused(_why)
+        # Leap 08-a: the rehearsal runs as the goal's own agent, refused in
+        # the same words a real try is.
+        who, why_not = await self._who_or_refusal(goal)
+        if why_not:
+            return refused(why_not)
         from ..agents import chat_delivery as _cd
 
-        report_kw = await asyncio.to_thread(self._report_options, goal)
+        report_kw = await asyncio.to_thread(self._try_options, goal)
         options: dict[str, Any] = {_rehearsal.REHEARSAL_OPTION: rehearsal}
         if (report_kw.get("options") or {}).get("local_only"):
             options["local_only"] = True  # Local only stays local
@@ -501,12 +760,14 @@ class GoalEngine:
             )
         session = await self.orch.create_session(
             self._compose_task(goal),
-            _agent_type(goal.agent_type),
+            who.agent_type if who is not None else _agent_type(goal.agent_type),
             project_id=goal.project_id,
             allow_tools=goal.decoded_grants(),
             origin=_goal_origin(goal.id),
             options=options,
+            **self._who_kwargs(who),
         )
+        self._who_by_session[session.id] = who
         try:
             session = await self._run_session(session)
         except asyncio.CancelledError:
@@ -518,6 +779,8 @@ class GoalEngine:
             row = self._session_row(session.id) or session
             return {"ok": False, "goal_id": goal.id, "session_id": session.id, "status": "failed",
                     "reason": _breaker_reason(exc, row, self.p)}
+        finally:
+            self._who_by_session.pop(session.id, None)
         completed = session.status is SessionStatus.COMPLETED
         return {"ok": completed, "goal_id": goal.id, "session_id": session.id,
                 "status": "completed" if completed else "failed"}
@@ -529,7 +792,9 @@ class GoalEngine:
         nothing. Never raises."""
         from ..agents import chat_delivery as _cd
 
-        if not isinstance(result, dict) or result.get("status") == "cancelled":
+        if not isinstance(result, dict) or result.get("status") == "cancelled" or result.get("refused"):
+            # A refused try (leap 08-a: its model refused by name inside the
+            # try) was said by its own refusal report.
             return
         # Review: read where the goal reports NOW (Stop reporting pressed
         # while the try ran holds this report), not the row loaded before it.
@@ -540,17 +805,26 @@ class GoalEngine:
         try:
             row = await asyncio.to_thread(self._session_row, sid) if sid else None
             summary = str(getattr(row, "summary", "") or "").strip()
+            # H-1 / leap 08-a: a goal Local only work made keeps its try's
+            # words and its own name out of a chat that is not Local only.
+            home = await asyncio.to_thread(self._name_home, goal, chat)
+            if home:
+                summary = _cd.LOCAL_ONLY_RUN_WORDS
             if result.get("satisfied"):
                 outcome, reason = GOAL_REPORT_SATISFIED, ""
+            elif result.get("status") == "completed" and result.get("only_you"):
+                # Leap 08-a (D-08.1): no model checks it, so the try's report
+                # says who may end it, never a verdict.
+                outcome, reason = GOAL_REPORT_NOT_YET, str(result["only_you"])
             elif result.get("status") == "completed":
                 unmet = str(result.get("unmet") or result.get("pending") or "").strip()
                 outcome = GOAL_REPORT_NOT_YET
-                reason = f"Not satisfied yet: {unmet}" if unmet else "Not satisfied yet."
+                reason = f"Not satisfied yet: {unmet}" if unmet and not home else "Not satisfied yet."
             else:
                 outcome = "Failed"
                 reason = str(result.get("reason") or "").strip() or "The try did not finish."
             report = {
-                "kind": "goal", "name": goal.name, "id": goal.id, "href": "/autonomy",
+                "kind": "goal", "name": "" if home else goal.name, "id": goal.id, "href": "/autonomy",
                 "run_id": sid, "outcome": outcome, "reason": reason, "words": summary,
                 "key": f"goal:{goal.id}:{sid or result.get('iteration')}",
             }
@@ -560,7 +834,7 @@ class GoalEngine:
             # pass (``workmap.recap._low_trust``).
             receipt = await self._try_receipt(sid) if sid else None
             if receipt is not None:
-                report["receipt"] = receipt
+                report["receipt"] = _cd.receipt_kept_home(receipt) if home else receipt
             await asyncio.to_thread(_cd.report_to_chat, self.p, chat, report)
         except Exception:  # noqa: BLE001 — the goal's own record stands
             log.warning("goal %s could not report its try", goal.id, exc_info=True)
@@ -592,18 +866,41 @@ class GoalEngine:
         # that chat, the GOAL writes the report (``by: source``), and a Local
         # only chat keeps the try Local only. Passed only then, so every
         # other goal's call is as before.
-        report_kw = await asyncio.to_thread(self._report_options, goal)
-        session = await self.orch.create_session(
-            task_text,
-            _agent_type(goal.agent_type),
-            project_id=goal.project_id,  # context spine, threaded
-            allow_tools=goal.decoded_grants(),
-            origin=_goal_origin(goal.id),
-            **report_kw,
-        )
+        # H-1 / leap 08-a: a goal made inside Local only work runs Local only
+        # on every try (``_try_options``).
+        report_kw = await asyncio.to_thread(self._try_options, goal)
+        # Leap 08-a: the agent resolved at this try's gate (``run_iteration``);
+        # a bare ``_iterate`` caller resolves here (refusals were said there).
+        who = self._who.get(goal.id)
+        from ..providers.egress import LocalOnlyRefused
+
+        try:
+            session = await self.orch.create_session(
+                task_text,
+                who.agent_type if who is not None else _agent_type(goal.agent_type),
+                project_id=goal.project_id,  # context spine, threaded
+                allow_tools=goal.decoded_grants(),
+                origin=_goal_origin(goal.id),
+                **report_kw,
+                # Leap 08-a: its model pair, job card and (a custom agent)
+                # roster name, so its own OKs apply beside the goal's. Passed
+                # only when set: a builtin goal's call is as before.
+                **self._who_kwargs(who),
+            )
+        except LocalOnlyRefused as exc:
+            # H-1 / leap 08-a: a Local only goal whose model would leave this
+            # network is refused BY NAME before any session exists: nothing
+            # was sent, no spend, no breaker strike (the model is the
+            # problem, not the world), said once a day in its chat.
+            return await self._refuse(goal, str(exc), report=True)
+        self._who_by_session[session.id] = who
         await self.p.event_bus.publish(
             GOAL_ITERATION_STARTED,
-            {"goal_id": goal.id, "iteration": iteration, "agent": goal.agent_type},
+            {
+                "goal_id": goal.id,
+                "iteration": iteration,
+                "agent": (getattr(who, "agent_name", None) or goal.agent_type),
+            },
             session_id=session.id,
         )
         # Durable mid-iteration marker: rehydrate() reconciles this honestly
@@ -735,6 +1032,7 @@ class GoalEngine:
         satisfied = False
         unmet = ""
         pending = ""
+        only_you = ""
         tripped = False
         if completed:
             # A completed iteration ends the run of failures (AE5): the
@@ -752,7 +1050,10 @@ class GoalEngine:
                 # pass, exactly as tier 1 — and a failed check saves the judge
                 # call), THEN the refute-framed judge. Judged: the judge alone.
                 if kind == "adversarial" and verifier["checks"]:
-                    unmet = self._verify_checks(verifier["checks"], session) or ""
+                    # Off the loop: the ledger reads of every try.
+                    unmet = await asyncio.to_thread(
+                        lambda: self._verify_checks(verifier["checks"], session, goal_id=goal.id)
+                    ) or ""
                 if not unmet:
                     verdict, detail = await self._judge_satisfaction(goal, session)
                     if verdict == "satisfied":
@@ -767,7 +1068,12 @@ class GoalEngine:
                         )
             # kind "manual": NEVER auto-satisfies — only the user's explicit
             # decision (the route) moves it. The iteration result still says
-            # what happened.
+            # what happened, and (leap 08-a, D-08.1) its report says who may
+            # end it: "Only you can mark this done."
+            if kind == "manual":
+                from .checker import ONLY_YOU
+
+                only_you = f"{ONLY_YOU}."
             if may_satisfy and live_state == "active":
                 self.store.transition(goal.id, "satisfied")
                 satisfied = True
@@ -821,6 +1127,7 @@ class GoalEngine:
             "satisfied": satisfied,
             **({"unmet": unmet} if unmet else {}),
             **({"pending": pending} if pending else {}),
+            **({"only_you": only_you} if only_you else {}),
             **({"note": note} if note else {}),
             **({"waited_s": round(waited, 3)} if waited > 0 else {}),
             "spent": current.decoded_spent() if current else {},
@@ -875,7 +1182,23 @@ class GoalEngine:
         """Await ONE created session end to end (split out so tests can
         substitute the run). Registered with the orchestrator so a cancel can
         find it — the workflows ``_run_agent_step`` pattern."""
-        task = asyncio.ensure_future(self.orch.run_session(session.id))
+        # Leap 08-a: the try runs AS its agent, the way a rule's run does
+        # (``ReflexRouter._run_as``): a model team member held to its own
+        # model, a custom agent with its definition, else exactly
+        # ``run_session(id)`` as before.
+        who = self._who_by_session.pop(session.id, None)
+        if getattr(who, "member", None) is not None:
+            from ..agents import model_team as _mt
+
+            coro = _mt.run_as_member(
+                self.p, who.member,
+                lambda: self.orch.run_session(session.id, definition=who.definition),
+            )
+        elif getattr(who, "definition", None) is not None:
+            coro = self.orch.run_session(session.id, definition=who.definition)
+        else:
+            coro = self.orch.run_session(session.id)
+        task = asyncio.ensure_future(coro)
         self.orch.register_running(session.id, task)
         return await task
 
@@ -917,8 +1240,9 @@ class GoalEngine:
             day = _cd._now().date().isoformat()  # noqa: SLF001 — the reports' one clock
             words = refused_try_words(reason)
             digest = hashlib.sha1(words.encode("utf-8", "replace")).hexdigest()[:12]
+            name_home = await asyncio.to_thread(self._name_home, goal, chat)
             report = {
-                "kind": "goal", "name": goal.name, "id": goal.id, "href": "/autonomy",
+                "kind": "goal", "name": "" if name_home else goal.name, "id": goal.id, "href": "/autonomy",
                 "outcome": WORD_NEEDS_YOU, "reason": words,
                 "key": f"goal:{goal.id}:refused:{day}:{digest}",
             }
@@ -930,6 +1254,11 @@ class GoalEngine:
 
     def _compose_task(self, goal: GoalContractRecord) -> str:
         parts = [goal.contract_text.strip()]
+        done_when = " ".join(str(getattr(goal, "done_when", "") or "").split())
+        if done_when:
+            # Leap 08-a: what "done" means, in the owner's words (bounded at
+            # the store), so the try works toward the check that ends it.
+            parts.append(f"Done when: {done_when}")
         checkpoint = goal.decoded_checkpoint()
         last_sid = str(checkpoint.get("last_session_id") or "")
         if last_sid:
@@ -979,7 +1308,38 @@ class GoalEngine:
 
     # -- the verifier (REUSES the workflows verified-steps machinery) -----------
 
-    def _verify_checks(self, checks: list, session: Session) -> str | None:
+    def _goal_try_files(self, goal_id: str, exclude: str = "") -> list[str]:
+        """Leap 08-a: the files the goal's OTHER tries made or changed, by
+        the ledger (``outcome.session_result`` of each run stamped
+        ``goal:<id>``, the newest :data:`_EARLIER_TRIES_READ`). A "Done when"
+        file may have been made by an earlier try whose second look refuted
+        it; it still counts. BLOCKING; ``[]`` on any fault."""
+        try:
+            from sqlmodel import select
+
+            from ..agents import outcome as _outcome
+
+            with session_scope(self.p.engine) as db:
+                ids = list(
+                    db.exec(
+                        select(Session.id)
+                        .where(Session.origin == _goal_origin(goal_id))
+                        .order_by(Session.created_at.desc())  # type: ignore[attr-defined]
+                        .limit(_EARLIER_TRIES_READ)
+                    )
+                )
+            out: list[str] = []
+            for sid in ids:
+                if sid == exclude:
+                    continue
+                res = _outcome.session_result(self.p.engine, str(sid))
+                out += [str(f) for f in (res.get("files_created") or []) + (res.get("files_changed") or [])]
+            return out[: _CHECKPOINT_MAX_FILES * 4]
+        except Exception:  # noqa: BLE001 — this try's own files still count
+            log.warning("goal %s: earlier tries' files not read", goal_id, exc_info=True)
+            return []
+
+    def _verify_checks(self, checks: list, session: Session, *, goal_id: str = "") -> str | None:
         """Evaluate every check via ``WorkflowEngine._expect_failure`` — THE
         workflows implementation, not a re-derivation: files match the
         session's ledger-recorded created/changed lists and
@@ -994,6 +1354,19 @@ class GoalEngine:
         from ..workflows.engine import Step, WorkflowEngine, _coerce_expect
 
         weng = WorkflowEngine(self.p, self._orch)
+        if goal_id:
+            # Leap 08-a (the adversarial tier of a goal made in chat): a file
+            # the "Done when" names counts when ANY of the goal's tries made
+            # it, by the ledger. The same check, the same words; only the
+            # candidates are the goal's, not one try's.
+            base = weng._expect_file_candidates
+
+            def _goal_candidates(step: Any, out: dict) -> tuple[list[str], str]:
+                cands, _source = base(step, out)
+                cands = cands + self._goal_try_files(goal_id, exclude=session.id)
+                return cands, "the ledger-recorded files of this goal's tries"
+
+            weng._expect_file_candidates = _goal_candidates  # type: ignore[method-assign]
         out = {
             "session_id": session.id,
             "status": "completed",
@@ -1046,36 +1419,55 @@ class GoalEngine:
 
         The evidence brief is the DETERMINISTIC CHECKPOINT — the ledger's
         files + the recorded summary — composed by code, so the judge attacks
-        the record, not the doer's prose about the record. The judge's own
-        tokens are not billed to the goal budget in G2 (one one-shot per
-        iteration; stated, not hidden).
+        the record, not the doer's prose about the record.
+
+        LEAP 08-a (D-08.1): the judge's call IS billed to the goal's budget —
+        its tokens and dollars are added to the goal's counters and to the
+        ``checker_*`` counters the goal card shows (:meth:`_bill_checker`),
+        whatever its verdict. A goal made in Local only work (or a try that
+        ran Local only) is judged inside ``local_only_scope(True)``: its
+        words never leave this network for a verdict. The "Done when" words
+        ride the brief.
         """
         checkpoint = (self.store.get(goal.id) or goal).decoded_checkpoint()
         files = [str(f) for f in (checkpoint.get("files") or [])][:_CHECKPOINT_MAX_FILES]
         summary = str(checkpoint.get("remaining") or session.summary or "").strip()
+        done_when = " ".join(str(getattr(goal, "done_when", "") or "").split())
         user = (
             f"GOAL CONTRACT:\n{goal.contract_text.strip()}\n\n"
-            "LEDGER-PROVEN RESULTS (deterministic checkpoint):\n"
+            + (f"DONE WHEN (the owner's words):\n{done_when}\n\n" if done_when else "")
+            + "LEDGER-PROVEN RESULTS (deterministic checkpoint):\n"
             f"- files created/changed per the ledger: "
             f"{', '.join(files) if files else '(none recorded)'}\n\n"
             f"SESSION REPLY (recorded summary):\n{summary or '(empty)'}\n\n"
             "Try to refute that the goal is satisfied. Default to refuted "
             "when uncertain."
         )
+        home = bool(getattr(goal, "local_only", False))
+        if not home:
+            try:
+                from ..scheduling.knobs import session_options
+
+                home = session_options(session).get("local_only") is True
+            except Exception:  # noqa: BLE001 — unsure: judge Local only
+                home = True
         try:
             from ..providers.adapters.base import LLMMessage
+            from ..providers.egress import local_only_now, local_only_scope
 
-            route = await asyncio.wait_for(
-                self.p.router.complete(
-                    provider=session.provider or None,
-                    model=session.model or None,
-                    system=_JUDGE_SYSTEM,
-                    messages=[LLMMessage(role="user", content=user)],
-                    tools=[],
-                    session_id=session.id,
-                ),
-                _JUDGE_TIMEOUT_S,
-            )
+            # Only ever narrows: an outer Local only scope stays on.
+            with local_only_scope(home or local_only_now()):
+                route = await asyncio.wait_for(
+                    self.p.router.complete(
+                        provider=session.provider or None,
+                        model=session.model or None,
+                        system=_JUDGE_SYSTEM,
+                        messages=[LLMMessage(role="user", content=user)],
+                        tools=[],
+                        session_id=session.id,
+                    ),
+                    _JUDGE_TIMEOUT_S,
+                )
         except Exception as exc:  # noqa: BLE001 — no judge is a pending verdict
             return (
                 "pending",
@@ -1083,6 +1475,7 @@ class GoalEngine:
             )
         if str(getattr(route, "provider", "") or "") == "mock":
             return "pending", VERIFICATION_PENDING_NOTE
+        await self._bill_checker(goal, route)
         text = (getattr(route.response, "text", "") or "").strip()
         upper = text.upper()
         i_ref = upper.find("VERDICT: REFUTED")
@@ -1096,6 +1489,27 @@ class GoalEngine:
             "the judge's verdict was unreadable — refusing to satisfy "
             f"(reply began: {text[:160]!r})",
         )
+
+    async def _bill_checker(self, goal: GoalContractRecord, route: Any) -> None:
+        """Leap 08-a: add ONE checker call's cost to the goal's budget (the
+        call's recorded usage priced by ``eval.pricing.step_cost``: the
+        provider's own figure when it gave one, else the price table). Off
+        the loop; never raises (a lost bill is logged, the verdict stands)."""
+        try:
+            from ..eval import pricing
+
+            response = getattr(route, "response", None)
+            usage = getattr(response, "usage", None)
+            usage = usage if isinstance(usage, dict) else {}
+            tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+            dollars = pricing.step_cost(
+                str(getattr(route, "provider", "") or ""), str(getattr(route, "model", "") or ""), usage
+            )
+            await asyncio.to_thread(
+                lambda: self.store.add_checker_spend(goal.id, tokens=tokens, dollars=dollars)
+            )
+        except Exception:  # noqa: BLE001
+            log.warning("goal %s: the checker's cost was not counted", goal.id, exc_info=True)
 
     # -- restart survival --------------------------------------------------------
 

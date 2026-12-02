@@ -259,6 +259,9 @@ EVENT_WORDS: dict[str, str] = {
     "goal.satisfied": "A goal was satisfied",
     "goal.tripped": "A goal's breaker tripped",
     "goal.stopped": "A goal was stopped",
+    # Leap 08-a: words for the Activity page and a subscribed destination; the
+    # kind is not sent to the phone by default (the bell says it, once a pause).
+    "goal.budget_reached": "A goal paused at its budget",
     "mcp.pack_failed": "A tool extension failed",
     "media.completed": "A picture, video or sound is ready",
     "media.failed": "A picture, video or sound could not be made",

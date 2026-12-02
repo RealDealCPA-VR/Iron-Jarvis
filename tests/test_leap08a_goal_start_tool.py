@@ -1,0 +1,341 @@
+"""Leap 08-a: ``goal_start`` — ONE chat door for a goal that works.
+
+Through the real daemon: the real stream lane (a scripted model calls the
+tool, the card is answered through ``/chat/approvals``, the Undo through
+``POST /undo/{id}``), the real registry, the real goal engine and the real
+``GET /goals``. The only stand-ins: the model's words, the try's run
+(``orchestrator.run_session``) and, where a real model is chosen, the
+checker's one call. Pinned:
+
+* it ASKS first (a card); the goal it makes is the row ``GET /goals``
+  returns, with who works on it, "Done when", its budget and its checker;
+  its first try starts at once; its Undo removes the goal;
+* the arming: the stream lane offers it for "keep at it until it is done" and
+  "set a goal …"; the POST lane, which cannot show a card, never does;
+* made inside Local only work it is Local only on every try, and one whose
+  tries would leave this network is refused at the door, nothing made;
+* an agent that cannot take it is refused at the door, in words;
+* DONE WHEN (the phase's own): a goal made in chat for a custom agent ends
+  itself as satisfied.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import Session, SessionStatus
+from iron_jarvis.daemon import chat_turn as CT
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.goals.engine import _JUDGE_SYSTEM
+from iron_jarvis.providers import egress
+from iron_jarvis.settings import records
+from iron_jarvis.tools.base import ToolContext
+from tests.test_chat_approvals_v1187 import _drive_stream
+from tests.test_settings_chat_tools_v1321 import _body, _calls_stream, _undo_card
+from tests.test_settings_records_v1321 import _approve_all, _card
+
+pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(120)]
+
+ASK = "keep chasing the suppliers until every quote is in"
+MODEL = "claude-haiku-test"
+
+
+def _first_tries(p, monkeypatch) -> list:
+    """The goal's first tries the tool launches, through the REAL managed
+    launcher (watched, never stubbed), so a test can await them."""
+    tasks: list = []
+    real = p.orchestrator.spawn_managed
+
+    def spy(key, coro):
+        task = real(key, coro)
+        if str(key).startswith("goal-start:") and task is not None:
+            tasks.append(task)
+        return task
+
+    monkeypatch.setattr(p.orchestrator, "spawn_managed", spy)
+    return tasks
+
+
+def _completing_run(p, summary="Chased two suppliers."):
+    async def run_session(session_id, **kw):
+        with session_scope(p.engine) as db:
+            row = db.get(Session, session_id)
+            row.status = SessionStatus.COMPLETED
+            row.summary = summary
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            db.expunge(row)
+        return row
+
+    return run_session
+
+
+def _goal_sessions(p, goal_id):
+    with session_scope(p.engine) as db:
+        return list(db.exec(select(Session).where(Session.origin == f"goal:{goal_id}")))
+
+
+@pytest.mark.asyncio
+async def test_it_asks_first_and_its_goal_is_the_row_get_goals_returns(tmp_path, monkeypatch):
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    args = {"text": ASK, "done_when": 'quotes.xlsx is made and it says "all quotes in"', "budget": 3}
+    p.router.stream = _calls_stream([("goal_start", args)])
+    tries = _first_tries(p, monkeypatch)
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    seen: list[str] = []
+
+    frames = await _drive_stream(app, _body(ASK), await _approve_all(app, seen))
+
+    assert seen == ["goal_start"], "goal_start asks first, on a card"
+    card = _card(frames, "Goal created")
+    assert card["label"] == f"Goal “{ASK}”"
+    assert "Who works on it: Iron Jarvis" in card["new"] and "budget $3.00" in card["new"]
+    client = TestClient(app)
+    (goal,) = client.get("/goals").json()["goals"]
+    assert goal["contract_text"] == ASK and goal["origin"] == "chat"
+    assert goal["agent_name"] == "" and goal["done_when"] == args["done_when"]
+    assert goal["budget"] == {"max_dollars": 3.0}
+    # No real model is chosen here (the demo model): only the owner ends it.
+    assert goal["verifier"]["kind"] == "manual"
+    assert goal["checker_words"] == "Only you can mark this done."
+    # Its first try started at once (after the card's yes).
+    assert len(tries) == 1
+    await asyncio.wait_for(tries[0], 30)
+    assert len(_goal_sessions(p, goal["id"])) == 1
+    assert client.get(f"/goals/{goal['id']}").json()["goal"]["spent"]["iterations"] == 1
+
+    # Its Undo removes the goal (and its schedule, and stops a try in flight).
+    await _undo_card(app, card)
+    assert client.get("/goals").json()["goals"] == []
+
+
+def test_the_stream_lane_offers_it_and_the_post_lane_never_does(tmp_path):
+    app = create_app(str(tmp_path))
+    d = app.state.d
+    for text in (
+        ASK,
+        "keep working on the migration until the tests pass",
+        "don't stop after one go",
+        "set a goal to finish the Johnson audit",
+    ):
+        assert "goal_start" in records.record_tools_for(text), text
+        assert "goal_start" in CT.settings_ask_tools(d, text, [], []), text
+        # The POST lane serves the phone and API callers: no card there.
+        assert "goal_start" not in CT.post_record_tools(d, text, []), text
+    for text in (
+        "my goal this year is to run a marathon",
+        "keep the lights on",
+        "what goals do I have?",
+        "keep it short",
+    ):
+        assert "goal_start" not in records.record_tools_for(text), text
+    tool = app.state.platform.registry.get("goal_start")
+    assert app.state.platform.permissions.mode_for(tool.perm_key()).value == "ask"
+
+
+def _ctx(p, ws) -> ToolContext:
+    return ToolContext(
+        workspace=ws, session_id="session_l08a", agent_run_id="run_l08a", config=p.config,
+        event_bus=p.event_bus, engine=p.engine, turn_id="turn-l08a", thread_id="",
+    )
+
+
+async def _invoke(p, ws, args, *, local_only=False):
+    if local_only:
+        with egress.local_only_scope(True):
+            return await p.registry.invoke("goal_start", args, _ctx(p, ws), p.permissions, session_allow=["goal_start"])
+    return await p.registry.invoke("goal_start", args, _ctx(p, ws), p.permissions, session_allow=["goal_start"])
+
+
+@pytest.mark.asyncio
+async def test_made_in_local_only_work_it_is_local_only_on_every_try(tmp_path, monkeypatch):
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    ws = tmp_path / "work"
+    ws.mkdir()
+    p.config.default_provider, p.config.default_model = "mock", ""
+    tries = _first_tries(p, monkeypatch)
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    res = await _invoke(p, ws, {"text": ASK}, local_only=True)
+    assert res.ok, res.error
+    goal = p.goal_engine.store.get(res.data["goal_id"])
+    assert goal.local_only is True
+    await asyncio.wait_for(tries[0], 30)
+    second = await p.goal_engine.run_iteration(goal.id)  # a later try, outside any scope
+    assert second["ok"] is True
+    from iron_jarvis.scheduling.knobs import session_options
+
+    rows = _goal_sessions(p, goal.id)
+    assert len(rows) == 2 and all(session_options(r).get("local_only") is True for r in rows)
+
+    # A model off this network: refused at the door, in words; nothing made.
+    p.config.default_provider, p.config.default_model = "anthropic", MODEL
+    before = len(p.goal_engine.store.list())
+    refused = await _invoke(p, ws, {"text": "keep at it until it is done"}, local_only=True)
+    assert not refused.ok
+    assert refused.error.startswith("This work is Local only, so a goal it sets up may run only on a model")
+    assert "Nothing was made." in refused.error
+    assert len(p.goal_engine.store.list()) == before
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_cannot_take_it_is_refused_at_the_door(tmp_path, monkeypatch):
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    ws = tmp_path / "work"
+    ws.mkdir()
+    p.agents_registry.register("remy", "You chase quotes.", ["read_file"])
+    p.agents_registry.set_paused("remy", "day off")
+    tries = _first_tries(p, monkeypatch)
+    res = await _invoke(p, ws, {"text": ASK, "agent": "remy"})
+    assert not res.ok and res.error == "That agent cannot work on a goal now: remy is paused: day off."
+    assert p.goal_engine.store.list() == [] and tries == []
+
+
+@pytest.mark.asyncio
+async def test_a_goal_made_in_chat_for_a_custom_agent_ends_itself_as_satisfied(tmp_path, monkeypatch):
+    """The phase's DONE WHEN: chat makes it, the custom agent works it, Jarvis
+    decides it is done — the check from "Done when" passes and the second
+    model fails to prove it is not done."""
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    ws = tmp_path / "work"
+    ws.mkdir()
+    p.agents_registry.register("remy", "You chase quotes.", ["read_file"], provider="anthropic", model=MODEL)
+    tries = _first_tries(p, monkeypatch)
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p, "Every supplier replied: all quotes in."))
+    judged: list = []
+
+    async def complete(**kw):
+        assert kw.get("system") == _JUDGE_SYSTEM, "only the checker may call a model here"
+        judged.append(kw)
+        return SimpleNamespace(
+            response=SimpleNamespace(text="VERDICT: SATISFIED — the record holds it",
+                                     usage={"input_tokens": 900, "output_tokens": 60}),
+            provider="anthropic", model=MODEL,
+        )
+
+    monkeypatch.setattr(p.router, "complete", complete)
+    res = await _invoke(p, ws, {"text": ASK, "agent": "remy", "done_when": 'it says "all quotes in"', "budget": 4})
+    assert res.ok, res.error
+    assert res.data["verifier"] == "adversarial"
+    assert "a second model tries to prove it is not done" in res.output
+    await asyncio.wait_for(tries[0], 30)
+    goal = p.goal_engine.store.get(res.data["goal_id"])
+    assert goal.state == "satisfied"
+    (row,) = _goal_sessions(p, goal.id)
+    assert row.agent_name == "custom:remy" and (row.provider, row.model) == ("anthropic", MODEL)
+    assert len(judged) == 1 and goal.decoded_spent()["checker_calls"] == 1
+    sat = [e for e in p.event_bus.history if e.type == "goal.satisfied" and e.payload.get("goal_id") == goal.id]
+    assert len(sat) == 1
+
+
+@pytest.mark.asyncio
+async def test_undo_removes_the_goal_and_stops_its_try_in_flight(tmp_path, monkeypatch):
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    p.router.stream = _calls_stream([("goal_start", {"text": ASK})])
+    tries = _first_tries(p, monkeypatch)
+    started = asyncio.Event()
+
+    async def held_run(session_id, **kw):
+        started.set()
+        await asyncio.sleep(3600)  # a try still working when Undo is pressed
+
+    monkeypatch.setattr(p.orchestrator, "run_session", held_run)
+    seen: list[str] = []
+    frames = await _drive_stream(app, _body(ASK), await _approve_all(app, seen))
+    card = _card(frames, "Goal created")
+    await asyncio.wait_for(started.wait(), 30)
+    (goal_id,) = [g.id for g in p.goal_engine.store.list()]
+    (row,) = _goal_sessions(p, goal_id)
+
+    await _undo_card(app, card)
+
+    assert p.goal_engine.store.list() == []
+    # The try was stopped, not left spending for a goal that is gone.
+    result = await asyncio.wait_for(tries[0], 30)
+    assert result["status"] == "cancelled", result
+    with session_scope(p.engine) as db:
+        assert db.get(Session, row.id).status is SessionStatus.CANCELLED
+
+
+def _plain_chat(p, tid="thread-l08a-plain"):
+    from iron_jarvis.core.models import ChatThreadRecord
+
+    with session_scope(p.engine) as db:
+        db.add(ChatThreadRecord(id=tid, title="Plain", messages_json="[]", setup_json="{}"))
+        db.commit()
+    return tid
+
+
+def _reports(p, tid):
+    import json
+
+    from iron_jarvis.core.models import ChatThreadRecord
+
+    with session_scope(p.engine) as db:
+        msgs = json.loads(db.get(ChatThreadRecord, tid).messages_json or "[]")
+    return [m for m in msgs if isinstance(m, dict) and m.get("reportFrom")]
+
+
+@pytest.mark.asyncio
+async def test_a_local_only_goal_reports_no_words_or_name_into_a_chat_that_is_not(tmp_path, monkeypatch):
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    chat = _plain_chat(p)
+    goal = await p.goal_engine.create_goal(
+        name="Hartley PROBE-NAME", contract_text="Chase the Hartley invoice.", budget={"max_dollars": 1},
+        chat_thread_id=chat, local_only=True, origin="chat",
+    )
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p, "Found PROBE-WORDS in the ledger."))
+    p.goal_engine.store.add_spend(goal.id, dollars=0.5, iterations=0)
+    await p.goal_engine.run_iteration(goal.id)
+    p.goal_engine.store.add_spend(goal.id, dollars=0.5, iterations=0)
+    await p.goal_engine.run_iteration(goal.id)  # at its budget: pauses, one notice
+    reports = _reports(p, chat)
+    assert reports, "the goal reports into its chat"
+    for r in reports:
+        assert "PROBE-WORDS" not in r["content"] and "PROBE-NAME" not in r["content"], r["content"]
+        assert r["reportFrom"]["name"] == ""
+    reached = [e for e in p.event_bus.history if e.type == "goal.budget_reached"]
+    assert len(reached) == 1 and reached[0].payload["name"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_local_only_goal_whose_agent_leaves_the_network_is_refused_by_name(tmp_path, monkeypatch):
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.agents_registry.register("remy", "You chase quotes.", ["read_file"], provider="anthropic", model=MODEL)
+    chat = _plain_chat(p)
+    goal = await p.goal_engine.create_goal(
+        name="quotes", contract_text="Chase quotes.", budget={"max_dollars": 1}, agent_name="remy", local_only=True,
+        chat_thread_id=chat,
+    )
+
+    async def never(*a, **k):
+        raise AssertionError("nothing may run: the model leaves this network")
+
+    monkeypatch.setattr(p.orchestrator, "run_session", never)
+    for _ in range(3):
+        result = await p.goal_engine.run_iteration(goal.id)
+        assert result["refused"] is True and "local only" in result["reason"].lower(), result
+    after = p.goal_engine.store.get(goal.id)
+    assert after.state == "active" and int(after.decoded_breaker().get("consecutive") or 0) == 0
+    assert _goal_sessions(p, goal.id) == []  # refused before any session row
+    # Said ONCE in its chat (once a day) as "Needs you" with the model named,
+    # never again as a failed try (a try that never ran did not fail).
+    (said,) = _reports(p, chat)
+    assert said["reportFrom"]["outcome"] == "Needs you", said
+    assert "local only" in said["content"].lower() and "Failed" not in said["content"], said["content"]

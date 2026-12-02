@@ -3461,6 +3461,12 @@ def build_platform(
     platform.intent = IntentEngine(platform)
     for tool in goal_tools(platform):
         platform.registry.register(tool)
+    # Leap 08-a: goal_start, the chat door for a goal one of the user's agents
+    # keeps at until it is done (asks first; Undo removes the goal).
+    from .goals.tools import goal_start_tools
+
+    for tool in goal_start_tools(platform):
+        platform.registry.register(tool)
     event_bus.add_handler(platform.intent.on_event)
 
     # EMERGENCY STOP STOPS WHAT IS RUNNING (v1.351.0, readiness audit G13).

@@ -64,10 +64,14 @@ import {
   tripReason,
   verifierWords,
   goalDollars,
+  whoWorksOnIt,
+  checkerCost,
+  budgetPause,
   type GoalRecord,
   type GoalState,
   type GoalAskStats,
 } from "@/components/GoalsStrip";
+import { GoalBudgetAdd } from "@/components/GoalBudgetAdd";
 
 /* -------------------------------------------------------------------------- */
 /*  Local types (mirror the daemon's motivation endpoints)                     */
@@ -1386,6 +1390,29 @@ function GoalsSection() {
                       {spentVsBudget(g)} · {scheduleWords(g.schedule)} ·{" "}
                       {g.last_run_at ? `last ran ${timeAgo(g.last_run_at)}` : "never run"}
                     </div>
+                    {/* Leap 08-a: who works on it, what done means, who decides
+                        it is done, and the checker's part of the spend (it is
+                        counted against the budget). Each wraps at 390 px. */}
+                    <dl
+                      data-testid={`goal-lines-${g.id}`}
+                      className="mt-1.5 space-y-0.5 break-words text-[11px] text-zinc-500"
+                    >
+                      <div>
+                        <dt className="inline text-zinc-600">Who works on it: </dt>
+                        <dd className="inline">{whoWorksOnIt(g)}</dd>
+                      </div>
+                      {g.done_when ? (
+                        <div>
+                          <dt className="inline text-zinc-600">Done when: </dt>
+                          <dd className="inline">{g.done_when}</dd>
+                        </div>
+                      ) : null}
+                      {g.checker_words ? <div data-testid={`goal-checker-${g.id}`}>{g.checker_words}</div> : null}
+                      {checkerCost(g) ? <div data-testid={`goal-checker-cost-${g.id}`}>{checkerCost(g)}</div> : null}
+                    </dl>
+                    {budgetPause(g) ? (
+                      <GoalBudgetAdd goal={g} onChanged={goals.reload} />
+                    ) : null}
                     {/* Idea 39 (39-a): set up in a chat, each try reports there. */}
                     <ReportsTo kind="goal" id={g.id} to={g.reports_to} onChanged={goals.reload} />
                     {g.state === "tripped" && (

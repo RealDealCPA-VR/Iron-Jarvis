@@ -177,6 +177,8 @@ export const EVENT_WORDS: Record<string, string> = {
   "goal.satisfied": "A goal was satisfied",
   "goal.tripped": "A goal's breaker tripped",
   "goal.stopped": "A goal was stopped",
+  // Leap 08-a: a goal paused itself at its budget (once per pause).
+  "goal.budget_reached": "A goal paused at its budget",
   "mcp.pack_failed": "A tool extension failed",
   "media.completed": "A picture, video or sound is ready",
   "media.failed": "A picture, video or sound could not be made",
@@ -453,8 +455,11 @@ export function eventDetail(type: string, payload: Record<string, unknown> | nul
     case "goal.satisfied":
     case "goal.tripped":
     case "goal.stopped":
+    case "goal.budget_reached":
       add(pick(p, "name"));
       if (type === "goal.tripped" || type === "goal.iteration_refused") add(pick(p, "reason"));
+      // Leap 08-a: "Budget reached: $5.00 of $5.00. Add more?"
+      if (type === "goal.budget_reached") add(pick(p, "words"));
       break;
     case "build.account_limit":
     case "build.resumed":

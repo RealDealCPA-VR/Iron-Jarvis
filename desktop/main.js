@@ -5080,6 +5080,7 @@ const TOOL_WORDS_BUILTIN = {
   goal_add: "add a goal",
   goal_delete: "drop a goal",
   goal_list: "check your goals",
+  goal_start: "start a goal an agent keeps at until it is done",
   goal_update: "change a goal",
   grant_revoke: "take back an always-allow",
   grep: "search files",

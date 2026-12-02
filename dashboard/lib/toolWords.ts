@@ -78,6 +78,8 @@ const WORDS: Record<string, string> = {
   sentinel_delete: "remove a watcher",
   goal_update: "change a goal",
   goal_delete: "drop a goal",
+  // Leap 08-a: a goal one of your agents keeps at until it is done.
+  goal_start: "start a goal an agent keeps at until it is done",
   reflex_create: "add a rule that acts on its own",
   reflex_update: "change a rule that acts on its own",
   reflex_delete: "remove a rule that acts on its own",

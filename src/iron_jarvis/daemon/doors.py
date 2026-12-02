@@ -119,6 +119,8 @@ _CATALOG: dict[str, dict[str, str]] = {
     },
     "reflex_create": {"href": "/reflex", "label": "See your new rule"},
     "goal_add": {"href": "/autonomy", "label": "See your goal"},
+    # Leap 08-a: a goal from chat is on Autonomy, with who works on it.
+    "goal_start": {"href": "/autonomy", "label": "See your goal"},
     "sentinel_add": {"href": "/sentinels", "label": "See your new watcher"},
     "persona_create": {"href": "/settings?focus=default_persona", "label": "See your personas in Settings"},
     "skill_create": {"href": "/skills", "label": "See your new skill"},

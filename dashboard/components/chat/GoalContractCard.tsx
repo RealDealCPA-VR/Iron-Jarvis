@@ -8,6 +8,15 @@
 // goal, deterministically derived from the turn's own user message, ending in
 // one decision: Create.
 //
+// Leap 08-a: two more lines — "Who works on it" (one of your own agents, or
+// Iron Jarvis) and "Done when" (what done looks like, in your words). The
+// card sends `done_when` and NO verifier, so the daemon picks who decides it
+// is done (D-08.1, goals/checker.default_verifier): Jarvis — the checks it
+// derives from those words, then a second model that tries to prove it is
+// NOT done, one small model call per try counted in the budget — or, with no
+// model chosen, "Only you can mark this done". The answer's `checker_words`
+// say which, after Create.
+//
 // THE BAR for the chip (deliberately high): a chip that fires on trivial Q&A
 // trains the user to ignore EVERY chip, so the heuristic is deterministic,
 // narrow, and honest — explicit recurring vocabulary in the USER'S OWN words
@@ -20,16 +29,16 @@
 // message — never model-written. The wire contract (backend lands in
 // parallel; the local types below are this file's own):
 //   POST /goals {name, contract_text, project_id?, schedule?,
-//                budget:{max_dollars…}, verifier:{kind:"manual"}} -> {goal}
+//                budget:{max_dollars…}, agent_name?, done_when} -> {goal}
 // The deny floor (shell/repl/browser/web_action/mcp_call) is unrepresentable
 // in this body ON PURPOSE and refused server-side — the card grants NOTHING;
 // asks flow to the bell/phone like any run.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Check, DoorOpen, Loader2, Target, X } from "lucide-react";
 
-import { ApiError, post } from "@/lib/api";
+import { ApiError, get, post } from "@/lib/api";
 import { REPORTS_HERE } from "@/lib/reports";
 
 /* ------------------------------------------------------------------------ */
@@ -148,6 +157,28 @@ export const GOAL_GUARANTEES =
  *  should be small enough that a runaway run is a nuisance, not a bill. */
 export const GOAL_DEFAULT_BUDGET_DOLLARS = 2;
 
+/** Leap 08-a: who decides it is done, said BEFORE Create (the daemon's
+ *  answer says which applied, after). Pinned by the card's test. */
+export const GOAL_DONE_WHEN_NOTE =
+  "Jarvis checks it after each try: what you wrote here, then a second model " +
+  "tries to prove it is not done (one small model call per try, counted in the " +
+  "budget). With no model chosen, only you can mark it done.";
+
+/** Leap 08-a: the agents a goal can be given (`GET /agents`): your own,
+ *  never one based on the supervisor (it cannot take a goal) and never a
+ *  paused one (the daemon would refuse it in words). */
+export function goalAgents(
+  rows: ReadonlyArray<{ name?: unknown; base_type?: unknown; paused?: unknown }> | null | undefined,
+): string[] {
+  const out: string[] = [];
+  for (const r of rows ?? []) {
+    const name = typeof r?.name === "string" ? r.name.trim() : "";
+    if (!name || r.base_type === "supervisor" || r.paused) continue;
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------------ */
 /* The card                                                                  */
 /* ------------------------------------------------------------------------ */
@@ -173,6 +204,25 @@ export function GoalContractCard({
   const [contract, setContract] = useState(() => goalContractFrom(userText));
   const [schedule, setSchedule] = useState(() => suggestSchedule(userText));
   const [budget, setBudget] = useState(String(GOAL_DEFAULT_BUDGET_DOLLARS));
+  // Leap 08-a: who works on it ("" = Iron Jarvis) and what done looks like.
+  const [agent, setAgent] = useState("");
+  const [doneWhen, setDoneWhen] = useState("");
+  const [agents, setAgents] = useState<string[]>([]);
+  /** The daemon's words on who decides it is done, after Create. */
+  const [checker, setChecker] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    get<{ dynamic?: Array<{ name?: unknown; base_type?: unknown; paused?: unknown }> }>("/agents")
+      .then((r) => {
+        if (live) setAgents(goalAgents(r?.dynamic));
+      })
+      .catch(() => {
+        /* no list: Iron Jarvis works on it */
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState(false);
   /** Idea 39 (39-a, review): the daemon's answer says whether the goal
@@ -190,19 +240,25 @@ export function GoalContractCard({
     setError(null);
     try {
       // The exact wire body — NOTHING granted (`allowed_grants` deliberately
-      // absent: asks flow to notifications like any run), verifier manual,
-      // budget a single dollar cap checked before every run.
+      // absent: asks flow to notifications like any run), budget a single
+      // dollar cap checked before every run. Leap 08-a: `done_when` always
+      // (even ""), and NO verifier — the daemon picks who decides it is done.
       const body: Record<string, unknown> = {
         name: name.trim(),
         contract_text: contract.trim(),
         budget: { max_dollars: budgetNum },
-        verifier: { kind: "manual" },
+        done_when: doneWhen.trim(),
       };
+      if (agent) body.agent_name = agent;
       if (schedule.trim()) body.schedule = schedule.trim();
       if (projectId) body.project_id = projectId;
       if (chatThreadId) body.chat_thread_id = chatThreadId;
-      const made = await post<{ goal?: { reports_to?: { thread_id?: string } | null } }>("/goals", body);
+      const made = await post<{
+        goal?: { reports_to?: { thread_id?: string } | null; checker_words?: string | null };
+      }>("/goals", body);
       setReportsHere(Boolean(made?.goal?.reports_to?.thread_id));
+      const said = made?.goal?.checker_words;
+      setChecker(typeof said === "string" && said.trim() ? said.trim() : null);
       setCreated(true);
     } catch (e) {
       // Errors verbatim — the daemon's sentence, not a paraphrase.
@@ -260,6 +316,41 @@ export function GoalContractCard({
           />
         </label>
 
+        {/* Leap 08-a: the two new lines. Side by side on a wide card, one
+            above the other at 390 px (flex-wrap with a min width). */}
+        <div className="flex flex-wrap gap-2.5">
+          <label className="block min-w-[180px] flex-1">
+            <span className="text-[11px] uppercase tracking-[0.08em] text-zinc-500">
+              Who works on it
+            </span>
+            <select
+              value={agent}
+              onChange={(e) => setAgent(e.target.value)}
+              aria-label="Who works on it"
+              className="field mt-1 w-full py-1.5 text-[13px]"
+            >
+              <option value="">Iron Jarvis</option>
+              {agents.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block min-w-[180px] flex-[2]">
+            <span className="text-[11px] uppercase tracking-[0.08em] text-zinc-500">
+              Done when
+            </span>
+            <input
+              value={doneWhen}
+              onChange={(e) => setDoneWhen(e.target.value)}
+              aria-label="Done when"
+              placeholder='e.g. report.md is made and it says "all quotes in"'
+              className="field mt-1 w-full py-1.5 text-[13px]"
+            />
+          </label>
+        </div>
+
         <div className="flex flex-wrap gap-2.5">
           <label className="block min-w-[180px] flex-1">
             <span className="text-[11px] uppercase tracking-[0.08em] text-zinc-500">
@@ -296,10 +387,9 @@ export function GoalContractCard({
           </p>
         )}
 
-        <p className="text-[12px] leading-snug text-zinc-500">
-          Verifier: manual — you mark it satisfied; automatic checks can be
-          added later. No tools are pre-granted: if a run needs one, the ask
-          reaches your notifications like any other run.
+        <p data-testid="goal-done-when-note" className="text-[12px] leading-snug text-zinc-500">
+          {GOAL_DONE_WHEN_NOTE} No tools are pre-granted: if a run needs one,
+          the ask reaches your notifications like any other run.
         </p>
       </div>
 
@@ -324,6 +414,11 @@ export function GoalContractCard({
               {reportsHere ? (
                 <span data-testid="goal-reports-here" className="text-[12px] text-zinc-400">
                   {REPORTS_HERE}
+                </span>
+              ) : null}
+              {checker ? (
+                <span data-testid="goal-checker-words" className="basis-full text-[12px] text-zinc-400">
+                  {checker}
                 </span>
               ) : null}
               <Link

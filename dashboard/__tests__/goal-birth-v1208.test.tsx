@@ -16,8 +16,9 @@
  *    manual);
  *  - the budget default is TIGHT ($2, checked before every run), visible,
  *    and editable;
- *  - Create POSTs the EXACT wire body to /goals — nothing granted, verifier
- *    manual, budget a single dollar cap checked before every run;
+ *  - Create POSTs the EXACT wire body to /goals — nothing granted, "Done
+ *    when" and no verifier (leap 08-a: the daemon decides who checks it),
+ *    budget a single dollar cap checked before every run;
  *  - the guarantees sentence at the button is pinned VERBATIM — no rewrite
  *    may quietly soften it;
  *  - a rejected create shows the daemon's error verbatim; success shows the
@@ -221,17 +222,19 @@ describe("the card — pre-filled review, one decision", () => {
     expect(screen.getByRole("button", { name: "Create goal" })).toBeDisabled();
   });
 
-  it("Create POSTs the EXACT wire body — nothing granted, verifier manual", async () => {
+  it("Create POSTs the EXACT wire body — nothing granted, and (leap 08-a) Done when with no verifier", async () => {
     openCard(RECURRING_ASK, "p1");
     fireEvent.click(screen.getByRole("button", { name: "Create goal" }));
     await waitFor(() => expect(api.posts.length).toBe(1));
     expect(api.posts[0].path).toBe("/goals");
+    // Leap 08-a (D-08.1): no verifier on the wire — the daemon picks who
+    // decides it is done from `done_when` (sent even when empty).
     expect(api.posts[0].body).toEqual({
       name: "summarize the inbox",
       contract_text: goalContractFrom(RECURRING_ASK),
       schedule: "0 9 * * *",
       budget: { max_dollars: 2 },
-      verifier: { kind: "manual" },
+      done_when: "",
       project_id: "p1",
     });
   });

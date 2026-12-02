@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A goal has an owner, finishes itself, and stops at its budget (v1.649.0)
+
+Say "keep chasing the suppliers until every quote is in" in chat and Iron
+Jarvis offers to **start a goal**, on a card you approve once. The card names
+**Who works on it** (one of your own agents, or Iron Jarvis), **Done when**
+(what finished looks like, in your words: a file it must make, words in
+quotes its report must say), the budget, and the schedule for later tries.
+After your yes the first try starts at once.
+
+- **It finishes itself.** After each try Jarvis checks the "Done when" (the
+  file was made, the words are in its report), then a second model tries to
+  prove it is NOT done. Only when that fails does the goal end as done. That
+  check is one small model call per try, and its cost is counted in the
+  goal's budget: the goal's card on **Autonomy** shows it ("Checker: $0.03 of
+  the $0.41 used, 4 checks"). With no AI model chosen, nothing can check it, so
+  the goal says **Only you can mark this done**.
+- **It stops at its budget.** When a try reaches the budget, the goal pauses
+  itself and says so once, on the bell and in the chat it came from: "Budget
+  reached: $5.00 of $5.00. Add more?". Its schedule waits too. **Add budget**
+  on its card (or "add more budget to my quotes goal" in chat) lets it carry
+  on; leaving it paused is fine, nothing more is said. Each has an Undo.
+- **Its agent is yours.** A goal given to one of your agents runs each try as
+  that agent, on its own model and within its own allowance. If the agent is
+  paused or out of its allowance, the try does not run and says why; nothing
+  counts as a failure.
+- A goal made in a **Local only** chat runs Local only on every try, and so
+  does its check. The **Make it a goal** card under a reply has the same two
+  lines.
+
+---
+
 ## A change that may be making things worse says so, and offers to undo (v1.648.0)
 
 When a change you accepted on Improvements (an agent's new instructions, an

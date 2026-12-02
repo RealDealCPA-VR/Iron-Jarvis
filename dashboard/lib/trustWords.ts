@@ -95,6 +95,8 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       "sentinel_update",
       "sentinel_delete",
       "goal_add",
+      // Leap 08-a: a goal an agent works on, unattended, with a budget.
+      "goal_start",
       "goal_update",
       "goal_delete",
     ],

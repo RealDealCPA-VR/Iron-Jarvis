@@ -54,12 +54,18 @@ export interface GoalBudget {
   max_wallclock_s?: number | null;
 }
 
-/** Accumulated counters (`spent_json`); `iterations` counts but never gates. */
+/** Accumulated counters (`spent_json`); `iterations` counts but never gates.
+ *  Leap 08-a: `checker_*` is the part of the spend the checker made (the
+ *  second model that tries to prove the goal is not done) — already INSIDE
+ *  `tokens`/`dollars`, counted against the budget. */
 export interface GoalSpent {
   tokens?: number;
   dollars?: number;
   wallclock_s?: number;
   iterations?: number;
+  checker_tokens?: number;
+  checker_dollars?: number;
+  checker_calls?: number;
 }
 
 /** Per-tool ask receipts (v1.209.0 `ask_stats`): what the goal asked for and
@@ -93,6 +99,18 @@ export interface GoalRecord {
   trip_reason?: string | null;
   /** Idea 39 (39-a): the chat its tries report to (null = none). */
   reports_to?: { thread_id: string; title: string } | null;
+  /** Leap 08-a: who works on it — one of your agents by name ("" = Iron
+   *  Jarvis), what "done" means in your words, and who decides it is done,
+   *  in words ("Only you can mark this done.", or the checks and the second
+   *  model with its cost). */
+  agent_name?: string | null;
+  done_when?: string | null;
+  checker_words?: string | null;
+  /** Leap 08-a: set only while the goal is paused AT ITS BUDGET: "Budget
+   *  reached: $5.00 of $5.00. Add more?" (a pause by your own hand is null). */
+  paused_reason?: string | null;
+  /** Leap 08-a: made in Local only work, so every try runs Local only. */
+  local_only?: boolean | null;
   breaker?: { reason?: string | null } | null;
   /** v1.209.0: per-tool ask receipts, keyed by tool name. DETAIL ROUTE ONLY:
    *  the list route deliberately omits this (routes/goals.py `_payload` —
@@ -163,6 +181,35 @@ export function verifierWords(v?: GoalVerifier | null): string | null {
       // An unknown kind is shown raw, never guessed into a nicer sentence.
       return `verified by ${kind}`;
   }
+}
+
+/** Leap 08-a: who works on a goal, in the card's words. */
+export const GOAL_DEFAULT_WORKER = "Iron Jarvis";
+
+export function whoWorksOnIt(g: Pick<GoalRecord, "agent_name">): string {
+  const n = typeof g.agent_name === "string" ? g.agent_name.trim() : "";
+  return n || GOAL_DEFAULT_WORKER;
+}
+
+/** Leap 08-a: the part of a goal's spend its checker made, counted against
+ *  its budget ("Checker: $0.03 of the $0.41 used, 4 checks"), or null when
+ *  it made none. */
+export function checkerCost(g: Pick<GoalRecord, "spent">): string | null {
+  const sp = g.spent ?? {};
+  const calls = typeof sp.checker_calls === "number" ? sp.checker_calls : 0;
+  if (calls <= 0) return null;
+  const n = `${calls} ${calls === 1 ? "check" : "checks"}`;
+  const dollars = typeof sp.checker_dollars === "number" ? sp.checker_dollars : 0;
+  if (dollars > 0) return `Checker: ${goalDollars(dollars)} of the ${goalDollars(sp.dollars)} used, ${n}`;
+  const tokens = typeof sp.checker_tokens === "number" ? sp.checker_tokens : 0;
+  return `Checker: ${goalTokensCompact(tokens)} of the ${goalTokensCompact(sp.tokens)} tokens used, ${n}`;
+}
+
+/** Leap 08-a: the paused-at-budget sentence, or null (never for a goal the
+ *  user paused by hand: the daemon sends it only for a budget pause). */
+export function budgetPause(g: Pick<GoalRecord, "state" | "paused_reason">): string | null {
+  const r = g.paused_reason;
+  return g.state === "paused" && typeof r === "string" && r.trim() ? r.trim() : null;
 }
 
 /** The breaker reason of a tripped goal, or null. Never paraphrased. */
@@ -298,7 +345,7 @@ export function useLiveGoals(): ApiState<{ goals: GoalRecord[] }> {
 
 /** Sort rank: bad news leads. Stable sort keeps server order within groups. */
 function rank(g: GoalRecord): number {
-  return g.state === "tripped" || g.state === "failed" ? 0 : 1;
+  return g.state === "tripped" || g.state === "failed" || budgetPause(g) !== null ? 0 : 1;
 }
 
 export function GoalsStrip() {
@@ -307,8 +354,14 @@ export function GoalsStrip() {
   // Only what still needs eyes: active work, and anything broken. While the
   // list is loading or unreachable we also show nothing — absence makes no
   // claim, unlike an empty-state sentence rendered off a guess.
+  // Leap 08-a: a goal that paused AT ITS BUDGET needs eyes too (it paused
+  // itself, not by your hand): it shows with its reason until budget is
+  // added or it is stopped.
   const shown = [...list]
-    .filter((g) => g.state === "active" || g.state === "tripped" || g.state === "failed")
+    .filter(
+      (g) =>
+        g.state === "active" || g.state === "tripped" || g.state === "failed" || budgetPause(g) !== null,
+    )
     .sort((a, b) => rank(a) - rank(b));
   if (shown.length === 0) return null;
 
@@ -318,7 +371,8 @@ export function GoalsStrip() {
         Goals
       </span>
       {shown.map((g) => {
-        const warn = g.state === "tripped" || g.state === "failed";
+        const paused = budgetPause(g);
+        const warn = g.state === "tripped" || g.state === "failed" || paused !== null;
         const pill = warn
           ? "border-rose-500/30 bg-rose-500/[0.07] text-rose-200 hover:bg-rose-500/[0.12]"
           : "border-accent/25 bg-accent/[0.06] text-zinc-200 hover:bg-accent/[0.1]";
@@ -330,14 +384,14 @@ export function GoalsStrip() {
             data-goal-pill
             data-state={g.state}
             data-tone={warn ? "warn" : "ok"}
-            title={`${g.name} — ${g.state} · ${spentVsBudget(g)} · open Autonomy`}
+            title={`${g.name} — ${paused ?? g.state} · ${spentVsBudget(g)} · open Autonomy`}
             className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs transition-colors ${pill}`}
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
             <span className="max-w-[11rem] truncate font-medium">{g.name}</span>
             <span className="tabular-nums text-[10px] opacity-80">{spentMini(g)}</span>
             <span className="text-[10px] opacity-60">
-              {g.last_run_at ? timeAgo(g.last_run_at) : "never ran"}
+              {paused ? "Budget reached" : g.last_run_at ? timeAgo(g.last_run_at) : "never ran"}
             </span>
           </Link>
         );

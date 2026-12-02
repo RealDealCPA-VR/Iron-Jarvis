@@ -154,7 +154,7 @@ _RECORD_TOOLS: dict[str, frozenset[str]] = {
     "destination": frozenset({"channel_connect", "channel_toggle", "channel_remove", "channel_alerts"}),
     "webhook": frozenset({"webhook_add", "webhook_update", "webhook_delete"}),
     "watcher": frozenset({"sentinel_add", "sentinel_update", "sentinel_delete"}),
-    "goal": frozenset({"goal_add", "goal_update", "goal_delete"}),
+    "goal": frozenset({"goal_add", "goal_start", "goal_update", "goal_delete"}),
     "rule": frozenset({"reflex_create", "reflex_update", "reflex_delete"}),
     "grant": frozenset({"grant_revoke"}),
     "project": frozenset({"project_create", "project_update", "project_archive", "project_focus"}),

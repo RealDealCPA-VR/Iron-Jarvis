@@ -1932,6 +1932,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'which goals are still active',
         'what have I set as goals',
     ),
+    'goal_start': (
+        'keep at this until it is done',
+        'keep chasing the suppliers until every quote is in',
+        'have my agent keep working on this until it is finished',
+        "don't stop after one go, keep going",
+        'work on this goal until the check passes',
+        'start a goal with a budget',
+        'keep trying until the report is made',
+        'give this to my agent and stop when it is done',
+    ),
     'goal_update': (
         'change one of my goals',
         'pause that goal for now',

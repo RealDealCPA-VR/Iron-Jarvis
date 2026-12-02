@@ -209,10 +209,16 @@ async def test_budget_gate_refuses_before_spawning(
 
     assert result["refused"] is True and result["ok"] is False
     assert bound_name in result["reason"]  # names the exact exhausted bound
-    assert engine.store.get(goal.id).state == "active"  # a budget is not a failure
-    refusals = _events(platform, GOAL_ITERATION_REFUSED, goal.id)
-    assert refusals and bound_name in refusals[-1].payload["reason"]
-    assert refusals[-1].payload["name"] == "g"  # the notifier's phone lines
+    # Leap 08-a (D-08.3): a budget is not a failure (no breaker strike), and
+    # the goal now PAUSES itself once instead of staying active to be refused
+    # at every fire; ONE goal.budget_reached says so (tests/test_leap08a_
+    # budget_pause.py pins the once).
+    after = engine.store.get(goal.id)
+    assert after.state == "paused" and after.paused_for_budget()
+    assert int(after.decoded_breaker().get("consecutive") or 0) == 0
+    reached = _events(platform, "goal.budget_reached", goal.id)
+    assert len(reached) == 1 and reached[0].payload["name"] == "g"
+    assert reached[0].payload["words"].startswith("Budget reached: ")
 
 
 # ---------------------------------------------------------------------------

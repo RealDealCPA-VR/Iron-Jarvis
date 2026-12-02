@@ -227,7 +227,9 @@ def test_run_refusal_is_a_200_result_not_an_error(client, goal_engine):
     result = r.json()
     assert result["ok"] is False and result["refused"] is True
     assert "max_tokens" in result["reason"]
-    assert result["state"] == "active"  # a budget is a boundary, not a failure
+    # A budget is a boundary, not a failure: leap 08-a pauses the goal at it
+    # (once; no breaker strike) instead of leaving it active.
+    assert result["state"] == "paused" and result["budget_reached"] is True
 
 
 # --------------------------------------------------------------------------- #
@@ -331,15 +333,18 @@ def test_the_two_goal_surfaces_never_leak_into_each_other(dual_client):
     assert legacy_ids == [legacy["id"]]  # and no contracts on the legacy one
 
     # The legacy shapes no longer answer at /goals: the intent body is a 422
-    # (contract_text is required here) and the intent PATCH has no method —
-    # /goals/{id} only takes DELETE on the new surface.
+    # (contract_text is required here), and so is the intent PATCH — leap
+    # 08-a's PATCH /goals/{id} is Add budget, and an intent dial is not its
+    # shape (``budget`` is required), so nothing of the legacy goal changes.
     assert dual_client.post("/goals", json={"text": "keep tidy"}).status_code == 422
     assert (
         dual_client.patch(
             f"/goals/{legacy['id']}", json={"autonomy_level": "act_low"}
         ).status_code
-        == 405
+        == 422
     )
+    legacy_after = [g for g in dual_client.get("/autonomy/goals").json()["goals"] if g["id"] == legacy["id"]]
+    assert legacy_after and legacy_after[0]["autonomy_level"] == legacy["autonomy_level"]
 
 
 # --------------------------------------------------------------------------- #

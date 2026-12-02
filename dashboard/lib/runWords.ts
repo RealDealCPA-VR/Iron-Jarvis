@@ -172,6 +172,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   word_live_edit: { did: "Changed the document open in Word", noun: "change in Word", nouns: "changes in Word" },
   excel_sheet_spec: { did: "Captured a sheet's layout", noun: "sheet layout capture" },
   goal_add: { did: "Added a goal", noun: "goal addition" },
+  // Leap 08-a. Twin: agents/mission._RUN_TOOL_WORDS.
+  goal_start: { did: "Started a goal", noun: "goal start" },
   goal_delete: { did: "Dropped a goal", noun: "goal removal" },
   goal_list: { did: "Checked your goals", noun: "goal check" },
   schedule_list: { did: "Listed your schedules", noun: "schedule listing" },

@@ -455,6 +455,12 @@ _OFF_ROSTER_BY_DESIGN = {
     # chat arms them (settings.records_memory.memory_tools_for); an agent run
     # has no such list. Pinned by tests/test_next_leaps_15b_fix.py.
     "memory_used", "memory_fix",
+    # Leap 08-a: goal_start makes a goal one of the user's agents keeps at,
+    # starting its first try and spending its budget: the owner's own
+    # request, on a card. Chat arms it (settings.records.record_tools_for);
+    # an agent run never starts unattended work of its own this way. Pinned
+    # by tests/test_leap08a_goal_start_tool.py.
+    "goal_start",
 }
 
 #: The eight that CHANGE something, named once so the exemption above and the

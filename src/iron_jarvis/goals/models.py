@@ -111,7 +111,21 @@ BUDGET_BOUNDS: tuple[tuple[str, str], ...] = (
 #:   auto-satisfies a manual goal.
 VERIFIER_KINDS: tuple[str, ...] = ("checks", "adversarial", "judged", "manual")
 
-_ZERO_SPENT = {"tokens": 0, "dollars": 0.0, "wallclock_s": 0.0, "iterations": 0}
+#: Leap 08-a (D-08.1): what a goal's checker (the second model that tries to
+#: prove a goal is NOT done) has cost, kept INSIDE the four counters it is
+#: also added to (it is counted against the goal's budget) so the goal card
+#: can say which part of the spend was the checker's. Additive keys of
+#: ``spent_json``; an older row reads 0.
+_ZERO_CHECKER = {"checker_tokens": 0, "checker_dollars": 0.0, "checker_calls": 0}
+
+_ZERO_SPENT = {"tokens": 0, "dollars": 0.0, "wallclock_s": 0.0, "iterations": 0, **_ZERO_CHECKER}
+
+#: Leap 08-a: the breaker's word for a goal that paused itself at its budget
+#: (``breaker_json.last_reason``), and the mark that says the pause was the
+#: budget's, not the user's (``breaker_json.paused_by``; any other state
+#: change clears it).
+BUDGET_REACHED = "budget reached"
+PAUSED_BY_BUDGET = "budget"
 
 
 class GoalContractRecord(SQLModel, table=True):
@@ -181,6 +195,21 @@ class GoalContractRecord(SQLModel, table=True):
     #: Leap 06-b: when the user pressed Keep it on a rehearsal of this goal
     #: (None = never). Additive column (auto-reconciled).
     rehearsed_at: datetime | None = None
+    #: Leap 08-a: WHO works on it — one of the user's own agents by name (a
+    #: custom agent, resolved at every try through
+    #: ``agents/resolve.resolve_for_unattended``: held to its own model and
+    #: allowance, refused in words when it is paused, supervisor-based or
+    #: gone), or a builtin type's value. "" = ``agent_type`` as before.
+    #: Additive column (auto-reconciled; NULL on an older row reads "").
+    agent_name: str = ""
+    #: Leap 08-a: the "Done when" words the goal was made with (shown on its
+    #: card; its checks were derived from them by code, ``goals/checker``).
+    #: "" = none given. Additive column.
+    done_when: str = ""
+    #: H-1 / leap 08-a: made inside Local only work, so every try runs Local
+    #: only (and its checker with it), whatever becomes of its chat. Only
+    #: ever turned ON, and only when the record is made. Additive column.
+    local_only: bool = False
 
     # -- never-raising decoded views ---------------------------------------
     # (the store's loads must not die on a hand-edited or half-written row)
@@ -206,6 +235,11 @@ class GoalContractRecord(SQLModel, table=True):
             except (TypeError, ValueError):
                 pass
         return out
+
+    def paused_for_budget(self) -> bool:
+        """Leap 08-a: is this goal paused BECAUSE its budget was reached
+        (not by the user's own hand)? Never raises."""
+        return self.state == "paused" and self.decoded_breaker().get("paused_by") == PAUSED_BY_BUDGET
 
     def decoded_verifier(self) -> dict[str, Any]:
         val = _loads(self.verifier_json, {})
@@ -307,6 +341,39 @@ def budget_violation(budget: Any) -> str:
             "genuinely intended"
         )
     return ""
+
+
+def _hours(seconds: float) -> str:
+    h = max(0.0, float(seconds or 0)) / 3600
+    return f"{round(h) if h >= 10 else round(h, 1):g}h"
+
+
+def used_words(budget: Any, spent: dict[str, Any]) -> str:
+    """Leap 08-a: what a goal has used against EACH bound it has, in the
+    goal card's own words ("$5.00 of $5.00", "120,000 of 100,000 tokens",
+    "2.1h of 2h"), joined with " and ". "" for an unlimited or unbounded
+    budget. Pure; never raises."""
+    if not isinstance(budget, dict) or budget.get("unlimited"):
+        return ""
+    parts: list[str] = []
+    try:
+        if budget.get("max_dollars") is not None:
+            parts.append(f"${float(spent.get('dollars') or 0):.2f} of ${float(budget['max_dollars']):.2f}")
+        if budget.get("max_tokens") is not None:
+            parts.append(f"{int(spent.get('tokens') or 0):,} of {int(float(budget['max_tokens'])):,} tokens")
+        if budget.get("max_wallclock_s") is not None:
+            parts.append(f"{_hours(spent.get('wallclock_s') or 0)} of {_hours(float(budget['max_wallclock_s']))}")
+    except (TypeError, ValueError):
+        return ""
+    return " and ".join(parts)
+
+
+def budget_reached_words(budget: Any, spent: dict[str, Any]) -> str:
+    """Leap 08-a: the ONE sentence a goal that paused at its budget says, on
+    its card, in its chat and on the bell: "Budget reached: $5.00 of $5.00.
+    Add more?". Pure; never raises."""
+    used = used_words(budget, spent)
+    return f"Budget reached: {used}. Add more?" if used else "Budget reached. Add more?"
 
 
 def budget_exceeded(budget: dict[str, Any], spent: dict[str, Any]) -> str:

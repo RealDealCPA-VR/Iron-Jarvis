@@ -1,0 +1,245 @@
+"""Leap 08-a (D-08.1): a goal made in chat FINISHES ITSELF when its checks
+pass and a second model that tries to prove it is NOT done fails to; with no
+real model chosen it stays open and says "Only you can mark this done".
+
+Through the real goal engine, the real store, the real ``create_session`` and
+the real ``POST /goals`` default (``goals/checker.default_verifier``). Stand-
+ins: the try's run (``orchestrator.run_session``, so no model works) and the
+checker's ONE call (``router.complete`` answering only the judge's brief, with
+a usage the engine must bill). Pinned:
+
+* "Done when" words become checks BY CODE (a file, words in quotes);
+* checks pass and the judge does not refute: SATISFIED, ``goal.satisfied``;
+* the judge refutes: not satisfied, the reason recorded;
+* the checker's cost is counted against the goal's budget (and shown apart
+  on the card): a judge call that crosses the budget pauses the goal;
+* no real model chosen: ``manual`` — the try completes, the goal stays
+  active, and its report says only the owner can mark it done; never a
+  silent checks-only verdict;
+* a goal made in Local only work is judged inside the Local only scope.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.models import Session, SessionStatus
+from iron_jarvis.goals import checker as C
+from iron_jarvis.goals.engine import _JUDGE_SYSTEM, GOAL_SATISFIED, GoalEngine
+from iron_jarvis.goals.store import goal_view
+
+MODEL = "claude-haiku-test"
+
+
+@pytest.fixture
+def engine(platform, orchestrator):
+    return GoalEngine(platform, orchestrator)
+
+
+def _agent(platform, provider="anthropic", model=MODEL):
+    return platform.agents_registry.register(
+        "remy", "You chase supplier quotes.", ["read_file"], provider=provider, model=model
+    )
+
+
+def _completing_run(orchestrator, summary: str, tokens=(2000, 300)):
+    async def run_session(session_id, **kw):
+        with session_scope(orchestrator.p.engine) as db:
+            row = db.get(Session, session_id)
+            row.status = SessionStatus.COMPLETED
+            row.summary = summary
+            row.input_tokens, row.output_tokens = tokens
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            db.expunge(row)
+        return row
+
+    return run_session
+
+
+def _judge(platform, monkeypatch, verdict: str, *, usage=(1000, 100), seen=None):
+    """Answer ONLY the checker's call (its exact brief); every other call
+    (a real demo-model run's own) goes through to the real router."""
+    real = platform.router.complete
+
+    async def complete(**kw):
+        if kw.get("system") != _JUDGE_SYSTEM:
+            return await real(**kw)
+        if seen is not None:
+            from iron_jarvis.providers.egress import local_only_now
+
+            seen.append({"kw": kw, "local_only": local_only_now()})
+        return SimpleNamespace(
+            response=SimpleNamespace(
+                text=f"VERDICT: {verdict} — read the record",
+                usage={"input_tokens": usage[0], "output_tokens": usage[1]},
+            ),
+            provider="anthropic",
+            model=MODEL,
+        )
+
+    monkeypatch.setattr(platform.router, "complete", complete)
+
+
+def _events(platform, type_, goal_id):
+    return [e for e in platform.event_bus.history if e.type == type_ and e.payload.get("goal_id") == goal_id]
+
+
+def test_done_when_words_become_checks_by_code():
+    assert C.derive_checks('report.md is made and it says "all quotes in"') == [
+        {"files": ["report.md"]},
+        {"summary_contains": ["all quotes in"]},
+    ]
+    assert C.derive_checks('"Q3 summary.xlsx" exists') == [{"files": ["Q3 summary.xlsx"]}]
+    # Not files: a web address, a version, an abbreviation.
+    assert C.derive_checks("every quote is in, see example.com, v1.2, e.g. later") == []
+
+
+def test_the_default_checker_needs_a_real_model(platform):
+    platform.config.default_provider = "mock"
+    verifier, words = C.default_verifier(platform, 'it says "all quotes in"')
+    assert verifier == {"kind": "manual"}
+    assert words.startswith("Only you can mark this done")
+    _agent(platform)
+    verifier, words = C.default_verifier(platform, 'it says "all quotes in"', agent_name="remy")
+    assert verifier == {"kind": "adversarial", "checks": [{"summary_contains": ["all quotes in"]}]}
+    assert "a second model tries to prove it is not done" in words and "counted in the budget" in words
+
+
+async def _chat_goal(engine, platform, done_when='its report says "all quotes in"', budget=None, **kw):
+    verifier, _ = C.default_verifier(platform, done_when, agent_name=kw.get("agent_name", ""))
+    return await engine.create_goal(
+        name="quotes", contract_text="Get every supplier quote in.",
+        budget=budget or {"max_dollars": 5}, verifier=verifier, done_when=done_when, origin="chat", **kw,
+    )
+
+
+async def test_checks_pass_and_the_judge_does_not_refute_satisfied(engine, platform, orchestrator, monkeypatch):
+    _agent(platform)
+    goal = await _chat_goal(engine, platform, agent_name="remy")
+    assert goal.decoded_verifier()["kind"] == "adversarial"
+    monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, "Done: all quotes in."))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+
+    result = await engine.run_iteration(goal.id)
+
+    assert result["satisfied"] is True, result
+    after = engine.store.get(goal.id)
+    assert after.state == "satisfied"
+    assert _events(platform, GOAL_SATISFIED, goal.id)
+    # The checker's brief names what done means, and it ran on the try's own model.
+    brief = seen[0]["kw"]["messages"][0].content
+    assert 'DONE WHEN (the owner\'s words):\nits report says "all quotes in"' in brief
+    assert (seen[0]["kw"]["provider"], seen[0]["kw"]["model"]) == ("anthropic", MODEL)
+    spent = after.decoded_spent()
+    assert spent["checker_calls"] == 1 and spent["checker_tokens"] == 1100
+    assert spent["tokens"] == 2300 + 1100  # counted against the budget
+
+
+async def test_a_failed_check_never_asks_the_judge(engine, platform, orchestrator, monkeypatch):
+    _agent(platform)
+    goal = await _chat_goal(engine, platform, agent_name="remy")
+    monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, "Chased two of five."))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+    result = await engine.run_iteration(goal.id)
+    assert result["satisfied"] is False and "all quotes in" in result["unmet"]
+    assert seen == [] and engine.store.get(goal.id).decoded_spent()["checker_calls"] == 0
+    assert engine.store.get(goal.id).state == "active"
+
+
+async def test_the_judge_refutes_and_its_cost_still_counts(engine, platform, orchestrator, monkeypatch):
+    _agent(platform)
+    goal = await _chat_goal(engine, platform, agent_name="remy")
+    monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, "All quotes in, I think."))
+    _judge(platform, monkeypatch, "REFUTED")
+    result = await engine.run_iteration(goal.id)
+    assert result["satisfied"] is False and result["unmet"].startswith("judge refuted satisfaction")
+    after = engine.store.get(goal.id)
+    assert after.state == "active"
+    spent = after.decoded_spent()
+    # $1/M in, $5/M out on the judge's 1000 + 100 tokens.
+    assert spent["checker_dollars"] == pytest.approx(0.0015)
+    assert spent["dollars"] >= spent["checker_dollars"]
+    view = goal_view(after)
+    assert view["spent"]["checker_calls"] == 1
+    assert "a second model tries to prove it is not done" in view["checker_words"]
+
+
+async def test_the_checkers_cost_can_reach_the_budget(engine, platform, orchestrator, monkeypatch):
+    """The try alone stays under; its checker's call crosses: the goal pauses."""
+    _agent(platform)
+    goal = await _chat_goal(engine, platform, agent_name="remy", budget={"max_tokens": 3000})
+    monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, "all quotes in", tokens=(2000, 300)))
+    _judge(platform, monkeypatch, "REFUTED", usage=(600, 200))
+    result = await engine.run_iteration(goal.id)
+    assert result.get("budget_reached") is True and result["state"] == "paused"
+    after = engine.store.get(goal.id)
+    assert after.paused_for_budget()
+    assert goal_view(after)["paused_reason"] == "Budget reached: 3,100 of 3,000 tokens. Add more?"
+
+
+async def test_no_real_model_stays_open_and_says_so(engine, platform, orchestrator, monkeypatch):
+    from iron_jarvis.agents import chat_delivery as CD
+
+    platform.config.default_provider = "mock"
+    goal = await _chat_goal(engine, platform)
+    assert goal.decoded_verifier() == {"kind": "manual", "checks": []}
+    assert goal_view(goal)["checker_words"] == "Only you can mark this done."
+    reports: list = []
+    monkeypatch.setattr(CD, "report_target_of", lambda *a, **k: "thread_quotes")
+    monkeypatch.setattr(CD, "report_to_chat", lambda p, chat, report, **k: reports.append(report) or {"ok": True})
+    monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, "all quotes in"))
+
+    async def no_model(**kw):
+        raise AssertionError("with no real model chosen, no checker call is made")
+
+    monkeypatch.setattr(platform.router, "complete", no_model)
+    for _ in range(2):
+        result = await engine.run_iteration(goal.id)
+        assert result["ok"] is True and result["satisfied"] is False
+    assert engine.store.get(goal.id).state == "active"  # never a silent verdict
+    assert reports and reports[-1]["reason"] == "Only you can mark this done."
+
+
+async def test_a_local_only_goal_is_judged_local_only(engine, platform, orchestrator, monkeypatch):
+    from iron_jarvis.providers import egress
+
+    _agent(platform)
+    goal = await _chat_goal(engine, platform, agent_name="remy", local_only=True)
+    monkeypatch.setattr(egress, "stays_on_this_network", lambda *a, **k: True)  # remy's model is "home"
+    monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, "all quotes in"))
+    seen: list = []
+    _judge(platform, monkeypatch, "SATISFIED", seen=seen)
+    result = await engine.run_iteration(goal.id)
+    assert result["satisfied"] is True
+    assert seen and seen[0]["local_only"] is True
+    with session_scope(platform.engine) as db:
+        row = db.get(Session, result["session_id"])
+    from iron_jarvis.scheduling.knobs import session_options
+
+    assert session_options(row).get("local_only") is True  # every try runs Local only
+
+
+async def test_a_file_an_earlier_try_made_still_counts(engine, platform, orchestrator, monkeypatch):
+    """A "Done when" file made by try 1 (by the ledger; the demo model's run
+    writes RESULT.md) counts at try 2, which made nothing: the check passes
+    and the second model is asked again."""
+    goal = await engine.create_goal(
+        name="report", contract_text="Create a file summarizing the task.", budget={"max_tokens": 10_000_000},
+        verifier={"kind": "adversarial", "checks": [{"files": ["RESULT.md"]}]}, done_when="RESULT.md is made",
+    )
+    seen: list = []
+    _judge(platform, monkeypatch, "REFUTED", seen=seen)
+    first = await engine.run_iteration(goal.id)  # the real demo-model run: it writes RESULT.md
+    assert first["ok"] is True and len(seen) == 1, first
+    monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, "Looked again."))
+    second = await engine.run_iteration(goal.id)
+    assert second["ok"] is True
+    assert "expected file" not in str(second.get("unmet") or "")
+    assert len(seen) == 2  # the check passed on try 1's file, so the judge ran

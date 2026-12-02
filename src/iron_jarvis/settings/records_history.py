@@ -265,8 +265,8 @@ _STATUS_TO_STATES = {
 }
 _CONTRACT_DATES = ("created_at", "updated_at", "last_run_at")
 CONTRACT_FIELDS_REFUSAL = (
-    "A goal from chat can be paused, resumed, stopped or deleted from here. Its contract, "
-    "schedule and budget are not changed from chat."
+    "A goal from chat can be paused, resumed, stopped, given more budget (budget, in dollars) "
+    "or deleted from here. Its contract and schedule are not changed from chat."
 )
 CONTRACT_DONE_REFUSAL = (
     "A goal from chat is marked done by its own check, not by hand. Stop it instead if no "
@@ -424,6 +424,26 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
             row.state = str(prior.get("state") or row.state)
             if row.state == "tripped" and prior.get("breaker_json"):
                 row.breaker_json = str(prior.get("breaker_json"))
+            if prior.get(BUDGET_CHANGE_MARK) and prior.get("budget_json"):
+                # Leap 08-a: the Undo of Add budget puts the budget back.
+                row.budget_json = str(prior.get("budget_json"))
+            if row.state != "tripped":
+                # Leap 08-a: a goal put back PAUSED AT ITS BUDGET is marked so
+                # again (merged into today's breaker: its failures are the
+                # engine's); any other state carries no budget mark.
+                try:
+                    was = json.loads(prior.get("breaker_json") or "{}")
+                except (TypeError, ValueError):
+                    was = {}
+                breaker = row.decoded_breaker()
+                had = (breaker.get("paused_by"), breaker.get("last_reason"))
+                if row.state == "paused" and isinstance(was, dict) and was.get("paused_by"):
+                    breaker["paused_by"] = was.get("paused_by")
+                    breaker["last_reason"] = was.get("last_reason") or breaker.get("last_reason")
+                else:
+                    breaker.pop("paused_by", None)
+                if (breaker.get("paused_by"), breaker.get("last_reason")) != had:
+                    row.breaker_json = json.dumps(breaker)
             from ..core.ids import utcnow
 
             row.updated_at = utcnow()
@@ -493,6 +513,10 @@ def _describe_contract(c: dict[str, Any] | None) -> str | None:
 #: changes where a goal from chat reports, so its Undo puts the chat back
 #: (an Undo of a pause alone never re-points reports the user stopped since).
 REPORT_CHANGE_MARK = "_report_change"
+#: Leap 08-a: the snapshot marker of a ``goal_update`` that ADDS BUDGET, so
+#: its Undo puts the budget back (and the budget pause with it); an Undo of a
+#: pause alone never touches the budget.
+BUDGET_CHANGE_MARK = "_budget_change"
 
 
 async def update_goal_contract(
@@ -517,13 +541,21 @@ async def update_goal_contract(
     ]
     status = str(args.get("status") or "").strip().lower()
     report_here = args.get("report_here")
+    raw_budget = args.get("budget")
     if others:
         return ToolResult(ok=False, error=CONTRACT_FIELDS_REFUSAL)
+    if raw_budget is not None:
+        # Leap 08-a: Add budget — its own call (it may resume the goal), the
+        # same door as the Autonomy page's Add budget (``GoalEngine.add_budget``).
+        if status or isinstance(report_here, bool):
+            return ToolResult(ok=False, error="Add budget on its own; change the rest in another step.")
+        return await _add_contract_budget(tool, eng, goal_id, before, raw_budget)
     if not status and not isinstance(report_here, bool):
         return ToolResult(
             ok=False,
             error="Say what to do with it: status paused, active (resume) or stopped, "
-            "or report_here (true: report each try in this chat; false: Stop reporting).",
+            "report_here (true: report each try in this chat; false: Stop reporting), "
+            "or budget (Add budget, in dollars).",
         )
     if status == "done":
         return ToolResult(ok=False, error=CONTRACT_DONE_REFUSAL)
@@ -599,6 +631,64 @@ async def update_goal_contract(
             )
         },
     )
+
+
+async def _add_contract_budget(
+    tool: Any, eng: Any, goal_id: str, before: dict[str, Any], raw: Any
+) -> ToolResult:
+    """Leap 08-a: Add budget from chat — the dollars a goal from chat may use
+    in all, through ``GoalEngine.add_budget`` (more than it has used; a goal
+    that paused at its budget carries on, its schedule firing again). The
+    goal's other bounds are kept. Undo puts the budget (and the pause) back."""
+    try:
+        dollars = float(raw)
+    except (TypeError, ValueError):
+        dollars = 0.0
+    if not dollars > 0:
+        return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
+    name = before.get("name") or goal_id
+    try:
+        prior = json.loads(before.get("budget_json") or "{}")
+    except (TypeError, ValueError):
+        prior = {}
+    budget = {k: v for k, v in (prior if isinstance(prior, dict) else {}).items() if k != "unlimited"}
+    budget["max_dollars"] = round(dollars, 2)
+    try:
+        record = await asyncio.to_thread(eng.add_budget, goal_id, budget)
+    except ValueError as exc:
+        return ToolResult(ok=False, error=f"The goal from chat '{name}' kept its budget: {exc}.")
+    after = await asyncio.to_thread(snap_goal_contract, tool.platform, goal_id)
+    resumed = str(before.get("state") or "") == "paused" and record.state == "active"
+    from ..goals.models import used_words
+
+    used = used_words(record.decoded_budget(), record.decoded_spent())
+    return ToolResult(
+        ok=True,
+        output=(
+            f"Added budget to the goal from chat '{name}': ${dollars:.2f} in all"
+            + (f" ({used} used)" if used else "")
+            + (". It carries on; its next try runs when it is next due." if resumed else ".")
+        ),
+        data={
+            "record_change": tool._card(
+                "Goal changed", f"Goal from chat “{name}”",
+                _budget_words(before), _budget_words(after), f"goal.{goal_id}",
+            )
+        },
+    )
+
+
+def _budget_words(c: dict[str, Any] | None) -> str | None:
+    """A goal from chat's state and dollar budget, for its change card."""
+    if c is None:
+        return None
+    try:
+        budget = json.loads(c.get("budget_json") or "{}")
+    except (TypeError, ValueError):
+        budget = {}
+    dollars = budget.get("max_dollars") if isinstance(budget, dict) else None
+    words = CONTRACT_STATE_WORDS.get(str(c.get("state") or ""), str(c.get("state") or ""))
+    return words + (f", budget ${float(dollars):.2f}" if dollars is not None else "")
 
 
 async def delete_goal_contract(tool: Any, goal_id: str) -> ToolResult:
