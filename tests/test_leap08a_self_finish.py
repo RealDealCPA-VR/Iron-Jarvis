@@ -190,7 +190,11 @@ async def test_no_real_model_stays_open_and_says_so(engine, platform, orchestrat
     platform.config.default_provider = "mock"
     goal = await _chat_goal(engine, platform)
     assert goal.decoded_verifier() == {"kind": "manual", "checks": []}
-    assert goal_view(goal)["checker_words"] == "Only you can mark this done."
+    # Review: the label names the step that really exists (Mark done).
+    assert goal_view(goal)["checker_words"] == (
+        "Only you can mark this done. Press Mark done on Autonomy, or say it is done in chat."
+    )
+    assert goal_view(goal)["can_mark_done"] is True
     reports: list = []
     monkeypatch.setattr(CD, "report_target_of", lambda *a, **k: "thread_quotes")
     monkeypatch.setattr(CD, "report_to_chat", lambda p, chat, report, **k: reports.append(report) or {"ok": True})
@@ -204,7 +208,9 @@ async def test_no_real_model_stays_open_and_says_so(engine, platform, orchestrat
         result = await engine.run_iteration(goal.id)
         assert result["ok"] is True and result["satisfied"] is False
     assert engine.store.get(goal.id).state == "active"  # never a silent verdict
-    assert reports and reports[-1]["reason"] == "Only you can mark this done."
+    assert reports and reports[-1]["reason"] == (
+        "Only you can mark this done. Press Mark done on Autonomy, or say it is done in chat."
+    )
 
 
 async def test_a_local_only_goal_is_judged_local_only(engine, platform, orchestrator, monkeypatch):

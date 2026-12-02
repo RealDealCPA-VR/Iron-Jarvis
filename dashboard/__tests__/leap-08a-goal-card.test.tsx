@@ -88,6 +88,7 @@ vi.mock("next/link", async () => {
 
 import AutonomyPage from "@/app/autonomy/page";
 import { GoalBudgetAdd, suggestedBudget } from "@/components/GoalBudgetAdd";
+import { GoalMarkDone, MARKED_DONE_SAID, MARK_DONE_LABEL, offersMarkDone } from "@/components/GoalMarkDone";
 import {
   GoalsStrip,
   budgetPause,
@@ -302,6 +303,83 @@ describe("the Autonomy page's goal card", () => {
     expect(pausedBox.textContent).toContain(PAUSED_WORDS);
     expect(within(pausedBox).getByRole("button", { name: "Add budget" })).toBeInTheDocument();
     expect(screen.queryByTestId("goal-budget-paused-g_a")).toBeNull();
+  });
+
+  it("a goal paused AT ITS BUDGET has one answer, Add budget: no Resume beside it (review, G4)", async () => {
+    prime([
+      goal({ id: "g_p", name: "inbox", state: "paused", paused_reason: PAUSED_WORDS, spent: { dollars: 5 } }),
+      goal({ id: "g_u", name: "resting", state: "paused", paused_reason: null }),
+    ]);
+    render(<AutonomyPage />);
+    const budgeted = await screen.findByTestId("goal-card-g_p");
+    expect(within(budgeted).getByRole("button", { name: "Add budget" })).toBeInTheDocument();
+    expect(within(budgeted).queryByRole("button", { name: /resume/i })).toBeNull();
+    // A goal you paused by hand keeps its Resume.
+    const mine = screen.getByTestId("goal-card-g_u");
+    expect(within(mine).getByRole("button", { name: /resume/i })).toBeInTheDocument();
+  });
+});
+
+/* ------------------------------------------------------------- Mark done */
+describe("Mark done, for a goal only you can finish (review)", () => {
+  const only = goal({
+    id: "g_m",
+    name: "quotes",
+    state: "active",
+    can_mark_done: true,
+    checker_words: "Only you can mark this done. Press Mark done on Autonomy, or say it is done in chat.",
+  });
+
+  it("is a real press: POST /goals/{id}/done, then Undo through the record of changes", async () => {
+    api.postResponses["/goals/g_m/done"] = { goal: { id: "g_m", state: "satisfied" }, action_id: "act_9" };
+    const changed = vi.fn();
+    render(<GoalMarkDone goal={only} onChanged={changed} />);
+    fireEvent.click(screen.getByRole("button", { name: MARK_DONE_LABEL }));
+    const said = await screen.findByTestId("goal-marked-done-g_m");
+    expect(said.textContent).toContain(MARKED_DONE_SAID);
+    expect(api.posts.map((p) => p.path)).toEqual(["/goals/g_m/done"]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(said).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(api.posts.map((p) => p.path)).toEqual(["/goals/g_m/done", "/undo/act_9"]));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: MARK_DONE_LABEL })).toBeInTheDocument();
+  });
+
+  it("shows the daemon's refusal verbatim", async () => {
+    api.postResponses["/goals/g_m/done"] = new api.FakeApiError("a satisfied goal cannot be marked done", 409);
+    render(<GoalMarkDone goal={only} />);
+    fireEvent.click(screen.getByRole("button", { name: MARK_DONE_LABEL }));
+    expect(await screen.findByText("a satisfied goal cannot be marked done")).toBeInTheDocument();
+  });
+
+  it("is never offered for a goal Jarvis checks, nor one already done", () => {
+    expect(offersMarkDone({ can_mark_done: false })).toBe(false);
+    expect(offersMarkDone({})).toBe(false);
+    const { container } = render(
+      <GoalMarkDone goal={goal({ id: "g_c", name: "checked", state: "active", can_mark_done: false })} />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("sits on the Autonomy card of a goal only you can finish", async () => {
+    api.responses["/goals/digest?hours=24"] = { digest: { goals: [], since: "2026-12-01T09:00:00Z" } };
+    api.responses["/autonomy"] = {
+      enabled: true, level: "suggest", dry_run: false, kill_switch: false, tick_seconds: 900,
+      max_actions_per_day: 20, max_tokens_per_day: 200000, used_actions_24h: 0, used_tokens_24h: 0,
+      active_goals: 1, pending_proposals: 0,
+    };
+    api.responses["/autonomy/goals"] = { goals: [] };
+    api.responses["/proposals?status=pending"] = { proposals: [] };
+    api.responses["/autonomy/briefing"] = {
+      text: "quiet", active_goals: 0, recent_actions: 0, pending_proposals: 0, pushed: null,
+    };
+    api.responses["/goals"] = {
+      goals: [only, goal({ id: "g_c", name: "checked", state: "active", can_mark_done: false })],
+    };
+    render(<AutonomyPage />);
+    const card = await screen.findByTestId("goal-card-g_m");
+    expect(within(card).getByRole("button", { name: MARK_DONE_LABEL })).toBeInTheDocument();
+    expect(within(screen.getByTestId("goal-card-g_c")).queryByRole("button", { name: MARK_DONE_LABEL })).toBeNull();
   });
 });
 

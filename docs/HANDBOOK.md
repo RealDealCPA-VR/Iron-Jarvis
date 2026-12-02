@@ -144,7 +144,9 @@ After your yes the first try starts at once.
   check is one small model call per try, and its cost is counted in the
   goal's budget: the goal's card on **Autonomy** shows it ("Checker: $0.03 of
   the $0.41 used, 4 checks"). With no AI model chosen, nothing can check it, so
-  the goal says **Only you can mark this done**.
+  the goal says **Only you can mark this done**: press **Mark done** on its
+  card on Autonomy (or say "the quotes goal is done" in chat) when it is.
+  Mark done has an Undo.
 - **It stops at its budget.** When a try reaches the budget, the goal pauses
   itself and says so once, on the bell and in the chat it came from: "Budget
   reached: $5.00 of $5.00. Add more?". Its schedule waits too. **Add budget**
@@ -152,11 +154,15 @@ After your yes the first try starts at once.
   on; leaving it paused is fine, nothing more is said. Each has an Undo.
 - **Its agent is yours.** A goal given to one of your agents runs each try as
   that agent, on its own model and within its own allowance. If the agent is
-  paused or out of its allowance, the try does not run and says why; nothing
-  counts as a failure.
+  paused or out of its allowance, the try does not run and says why, once;
+  it says nothing more until something changes. Nothing counts as a failure.
 - A goal made in a **Local only** chat runs Local only on every try, and so
-  does its check. The **Make it a goal** card under a reply has the same two
-  lines.
+  does its check, even after you stop its reports or turn Local only off for
+  that chat. The **Make it a goal** card under a reply has the same two
+  lines, and the same rule.
+- **Ask about it in chat.** "Why did my quotes goal stop?" or "what has it
+  cost?" is answered from the goal itself: who works on it, Done when, what
+  it has used, why it paused, and what its check cost.
 
 ---
 

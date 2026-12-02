@@ -111,6 +111,9 @@ export interface GoalRecord {
   paused_reason?: string | null;
   /** Leap 08-a: made in Local only work, so every try runs Local only. */
   local_only?: boolean | null;
+  /** Leap 08-a (review): only you can finish it and it is still running or
+   *  paused, so its card offers Mark done (`POST /goals/{id}/done`). */
+  can_mark_done?: boolean | null;
   breaker?: { reason?: string | null } | null;
   /** v1.209.0: per-tool ask receipts, keyed by tool name. DETAIL ROUTE ONLY:
    *  the list route deliberately omits this (routes/goals.py `_payload` —

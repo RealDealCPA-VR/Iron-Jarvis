@@ -106,7 +106,9 @@ async def test_it_asks_first_and_its_goal_is_the_row_get_goals_returns(tmp_path,
     assert goal["budget"] == {"max_dollars": 3.0}
     # No real model is chosen here (the demo model): only the owner ends it.
     assert goal["verifier"]["kind"] == "manual"
-    assert goal["checker_words"] == "Only you can mark this done."
+    assert goal["checker_words"] == (
+        "Only you can mark this done. Press Mark done on Autonomy, or say it is done in chat."
+    )
     # Its first try started at once (after the card's yes).
     assert len(tries) == 1
     await asyncio.wait_for(tries[0], 30)
@@ -339,3 +341,71 @@ async def test_a_local_only_goal_whose_agent_leaves_the_network_is_refused_by_na
     (said,) = _reports(p, chat)
     assert said["reportFrom"]["outcome"] == "Needs you", said
     assert "local only" in said["content"].lower() and "Failed" not in said["content"], said["content"]
+    # Review (D-08.3): one event too, not one per fire; and never its name.
+    refused = [e for e in p.event_bus.history if e.type == "goal.iteration_refused" and e.payload.get("goal_id") == goal.id]
+    assert len(refused) == 1 and refused[0].payload["name"] == "", [e.payload for e in refused]
+
+
+@pytest.mark.asyncio
+async def test_a_card_made_goal_in_a_local_only_chat_stays_local_only(tmp_path, monkeypatch):
+    """Review: the chat's Make it a goal card (``POST /goals``) pressed in a
+    Local only chat makes a Local only goal: its tries stay Local only after
+    Stop reporting and after the chat itself stops being Local only. One
+    whose model would leave this network is refused at the door, in words."""
+    from iron_jarvis.agents.chat_delivery import set_report_target
+    from iron_jarvis.scheduling.knobs import session_options
+
+    app = create_app(str(tmp_path))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    chat = _plain_chat(p, "thread-l08a-local")
+    assert egress.set_thread_local_only(p.engine, chat, True) is not None
+    client = TestClient(app)
+    body = {"name": "quotes", "contract_text": "Chase quotes.", "budget": {"max_dollars": 2},
+            "done_when": "", "chat_thread_id": chat}
+    r = client.post("/goals", json=body)
+    assert r.status_code == 200, r.text
+    goal_id = r.json()["goal"]["id"]
+    assert r.json()["goal"]["local_only"] is True
+    # Stop reporting, and the chat is no longer Local only: still Local only.
+    assert set_report_target(p.engine, "goal", goal_id, "").get("ok")
+    egress.set_thread_local_only(p.engine, chat, False)
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    assert (await p.goal_engine.run_iteration(goal_id))["ok"] is True
+    (row,) = _goal_sessions(p, goal_id)
+    assert session_options(row).get("local_only") is True
+    # A card in a plain chat is not stamped (only ever turned ON).
+    plain = client.post("/goals", json={**body, "chat_thread_id": _plain_chat(p, "thread-l08a-plain2")})
+    assert plain.status_code == 200 and plain.json()["goal"]["local_only"] is False
+    # A model off this network: nothing is made, said in words.
+    egress.set_thread_local_only(p.engine, chat, True)
+    p.config.default_provider, p.config.default_model = "anthropic", MODEL
+    before = len(p.goal_engine.store.list())
+    refused = client.post("/goals", json=body)
+    assert refused.status_code == 400
+    assert refused.json()["detail"].startswith("This work is Local only, so a goal it sets up may run only on a model")
+    assert len(p.goal_engine.store.list()) == before
+
+
+@pytest.mark.asyncio
+async def test_with_emergency_stop_on_it_never_says_its_first_try_started(tmp_path, monkeypatch):
+    """Review: Emergency stop refuses every try, so the answer says the first
+    try did not start (and why), and no try is launched."""
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    ws = tmp_path / "work"
+    ws.mkdir()
+    p.config.default_provider, p.config.default_model = "mock", ""
+    tries = _first_tries(p, monkeypatch)
+    p.config.autonomy_kill_switch = True
+    res = await _invoke(p, ws, {"text": ASK})
+    assert res.ok, res.error
+    assert "Its first try did not start" in res.output and "starts now" not in res.output, res.output
+    assert "asked to start" not in res.output
+    assert tries == []
+    p.config.autonomy_kill_switch = False
+    monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
+    res2 = await _invoke(p, ws, {"text": "keep at the migration until the tests pass"})
+    assert "Its first try was asked to start now" in res2.output, res2.output
+    assert len(tries) == 1
+    await asyncio.wait_for(tries[0], 30)

@@ -563,6 +563,26 @@ def register(app: FastAPI, d) -> None:
         fields["chat_thread_id"] = await asyncio.to_thread(
             stampable_chat, d.platform.engine, fields.get("chat_thread_id")
         )
+        if fields["chat_thread_id"]:
+            # Leap 08-a (review, H-1's knob): a goal made from a Local only
+            # chat (its Make it a goal card) is Local only on EVERY try, and
+            # its check with it, whatever becomes of that chat later (Stop
+            # reporting, Local only turned off, the chat deleted). Read off
+            # the loop; only ever turned ON.
+            from ...providers.egress import thread_local_only
+
+            if await asyncio.to_thread(thread_local_only, d.platform.engine, fields["chat_thread_id"]):
+                fields["local_only"] = True
+                # The same door goal_start keeps: a goal whose every try
+                # would be refused (its model leaves this network) is not
+                # made at all, said in words.
+                from ...goals.tools import local_only_refusal
+
+                problem = await asyncio.to_thread(
+                    local_only_refusal, d.platform, str(fields.get("agent_name") or "")
+                )
+                if problem:
+                    raise HTTPException(status_code=400, detail=problem)
         done_when = fields.pop("done_when", None)
         if done_when is not None:
             # Leap 08-a (D-08.1): the chat's goal card sends "Done when" and
@@ -614,6 +634,35 @@ def register(app: FastAPI, d) -> None:
                 summary=f"Added budget to the goal '{prior.get('name') or goal_id}'.",
             )
         return {"goal": _payload(record), **({"action_id": action_id} if action_id else {})}
+
+    @app.post("/goals/{goal_id}/done")
+    async def mark_goal_contract_done(goal_id: str) -> dict[str, Any]:
+        """Leap 08-a (review): Mark done, for a goal ONLY ITS OWNER can
+        finish ("Only you can mark this done"). ``GoalEngine.mark_done`` (the
+        door chat's ``goal_update`` ``status: done`` runs too): satisfied,
+        its schedule stopped, a try in flight cancelled; a goal Jarvis checks
+        or one already finished is a 409 in words. Recorded with its Undo
+        (the goal back as it was: running or paused, its schedule with it)."""
+        await asyncio.to_thread(_record_or_404, goal_id)
+        from ...settings import page_records as _pr
+
+        try:
+            prior = await asyncio.to_thread(_pr.snapshot, d.platform, "goal_contract", goal_id)
+        except Exception:  # noqa: BLE001 — no snapshot: nothing to record
+            prior = None
+        try:
+            record = await _engine().mark_done(goal_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=plain_failure("That goal was not marked done.", exc))
+        action_id = ""
+        if isinstance(prior, dict):
+            action_id = await asyncio.to_thread(
+                lambda: _pr.journal_removal(
+                    d.platform, tool="goal_update", record="goal_contract", name=goal_id, prior=prior,
+                    summary=f"Marked the goal '{prior.get('name') or goal_id}' done.",
+                )
+            )
+        return {"goal": await asyncio.to_thread(_payload, record), **({"action_id": action_id} if action_id else {})}
 
     @app.post("/goals/{goal_id}/run")
     async def run_goal_contract(goal_id: str) -> dict[str, Any]:

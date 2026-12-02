@@ -208,7 +208,10 @@ async def test_budget_gate_refuses_before_spawning(
     result = await engine.run_iteration(goal.id)
 
     assert result["refused"] is True and result["ok"] is False
-    assert bound_name in result["reason"]  # names the exact exhausted bound
+    # The engine's words name the exact exhausted bound; leap 08-a (review):
+    # the reason whoever asked reads is the pause's one sentence.
+    assert bound_name in result["exhausted"]
+    assert result["reason"].startswith("Budget reached: ") and bound_name not in result["reason"]
     # Leap 08-a (D-08.3): a budget is not a failure (no breaker strike), and
     # the goal now PAUSES itself once instead of staying active to be refused
     # at every fire; ONE goal.budget_reached says so (tests/test_leap08a_

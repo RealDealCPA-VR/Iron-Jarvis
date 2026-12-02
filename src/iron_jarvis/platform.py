@@ -2957,6 +2957,12 @@ def build_platform(
                 # v1.358.0 (lane 8A): nothing ran, so the row says Skipped
                 # (``skipped``), never "ok"/"Done".
                 fired["outcome"] = _run_outcome.STATUS_SKIPPED
+                if result.get("quiet"):
+                    # Leap 08-a (review, D-08.3): the engine already said this
+                    # refusal (its agent is paused, its model would leave this
+                    # network) and nothing has changed since, so this fire
+                    # keeps its line to the row: no phone, no chat report.
+                    fired["quiet"] = True
                 return _run_outcome.goal_skipped_detail(reason)
             iteration = int(result.get("iteration") or 0)
             detail = f"goal iteration {iteration} completed"
@@ -3125,7 +3131,7 @@ def build_platform(
             status = _run_outcome.fire_status(fired.get("outcome"))
             _record_outcome(task.name, status, detail, fired["session_id"])
             await _tell_rules_it_ended(task, status, detail, fired)
-            if status != _run_outcome.STATUS_CANCELLED:
+            if status != _run_outcome.STATUS_CANCELLED and not fired.get("quiet"):
                 _deliver_outcome(
                     task, payload, status, _phone_words(kept_home, fired, detail),
                     bell_says=_bell_says(fired, status),

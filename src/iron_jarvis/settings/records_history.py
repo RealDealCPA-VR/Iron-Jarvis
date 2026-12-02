@@ -265,14 +265,10 @@ _STATUS_TO_STATES = {
 }
 _CONTRACT_DATES = ("created_at", "updated_at", "last_run_at")
 CONTRACT_FIELDS_REFUSAL = (
-    "A goal from chat can be paused, resumed, stopped, given more budget (budget, in dollars) "
-    "or deleted from here. Its contract and schedule are not changed from chat."
+    "A goal from chat can be paused, resumed, stopped, given more budget (budget, in dollars), "
+    "marked done when only you can finish it, or deleted from here. Its contract and schedule "
+    "are not changed from chat."
 )
-CONTRACT_DONE_REFUSAL = (
-    "A goal from chat is marked done by its own check, not by hand. Stop it instead if no "
-    "more work should happen on it."
-)
-
 
 def _goal_engine(platform: Any) -> Any:
     try:
@@ -299,32 +295,90 @@ def contract_rows(platform: Any, status: Any = None) -> list[dict[str, Any]]:
         records = store.list()
     except Exception:  # noqa: BLE001
         return []
+    from ..goals.store import goal_view
+    from ..providers.egress import local_only_now
+
+    here_local = local_only_now()
     for rec in records:
         if states is not None and rec.state not in states:
             continue
         contract = " ".join(str(rec.contract_text or "").split())
+        try:
+            view = goal_view(rec)
+        except Exception:  # noqa: BLE001 — the row still lists, with less
+            view = {}
+        # H-1 / leap 08-a (review): a goal Local only work made keeps its
+        # words home: in a chat that is not Local only it is listed by its id
+        # and state only, never its name, contract or "Done when".
+        home = bool(getattr(rec, "local_only", False)) and not here_local
         out.append(
             {
                 "id": rec.id,
-                "name": rec.name,
+                "name": "A Local only goal" if home else rec.name,
                 "state": rec.state,
                 "state_words": CONTRACT_STATE_WORDS.get(rec.state, rec.state),
                 "schedule": rec.schedule or "",
-                "contract": contract if len(contract) <= 160 else contract[:159].rstrip() + "…",
+                "contract": "" if home else (contract if len(contract) <= 160 else contract[:159].rstrip() + "…"),
                 "kind": "goal_from_chat",
+                # Leap 08-a (review, G9): what this release adds to a goal,
+                # so chat answers "who works on it / why did it stop / what
+                # has it cost" from the record, never a guess.
+                "agent": " ".join(str(getattr(rec, "agent_name", "") or "").split()),
+                "done_when": "" if home else str(view.get("done_when") or ""),
+                "used": str(view.get("used_words") or ""),
+                "paused_reason": str(view.get("paused_reason") or ""),
+                "checker": str(view.get("checker_words") or ""),
+                "checker_cost": _checker_cost_words(rec.decoded_spent()),
+                "can_mark_done": bool(view.get("can_mark_done")),
             }
         )
     return out
 
 
+def _checker_cost_words(spent: dict[str, Any]) -> str:
+    """The checker's part of a goal's spend ("the checker used $0.03 of the
+    $0.41 in 4 checks"), the Autonomy card's ``checkerCost`` in chat's
+    words; "" when it made none. Pure."""
+    try:
+        calls = int(spent.get("checker_calls") or 0)
+        if calls <= 0:
+            return ""
+        n = f"{calls} check{'s' if calls != 1 else ''}"
+        dollars = float(spent.get("checker_dollars") or 0)
+        if dollars > 0:
+            return f"the checker used ${dollars:.2f} of the ${float(spent.get('dollars') or 0):.2f} in {n}"
+        tokens = int(spent.get("checker_tokens") or 0)
+        return f"the checker used {tokens:,} of the {int(spent.get('tokens') or 0):,} tokens in {n}"
+    except (TypeError, ValueError):
+        return ""
+
+
 def contract_lines(rows: list[dict[str, Any]]) -> list[str]:
-    """``goal_list``'s lines for the contracts (empty for none)."""
+    """``goal_list``'s lines for the contracts (empty for none). Leap 08-a
+    (review, G9): each line says who works on it, "Done when", what it has
+    used of its budget, why it paused at its budget (Add budget) and who
+    decides it is done, with the checker's part of the spend."""
     if not rows:
         return []
-    lines = ["Goals from chat (each runs as agent work; pause, resume, stop or delete one by its id):"]
+    lines = [
+        "Goals from chat (each runs as agent work; pause, resume, stop or delete one by its id; "
+        "add budget to one that paused at its budget; mark done one only you can finish):"
+    ]
     for r in rows:
         tail = f", on schedule {r['schedule']}" if r["schedule"] else ""
-        lines.append(f"- [goal from chat, {r['state_words']}] {r['name']} (id {r['id']}){tail}")
+        line = f"- [goal from chat, {r['state_words']}] {r['name']} (id {r['id']}){tail}"
+        extra = [f"who works on it: {r.get('agent') or 'Iron Jarvis'}"]
+        if r.get("done_when"):
+            extra.append(f"done when: {r['done_when']}")
+        if r.get("used"):
+            extra.append(f"used {r['used']}")
+        if r.get("paused_reason"):
+            extra.append(f"paused: {r['paused_reason']}")
+        if r.get("checker"):
+            extra.append(str(r["checker"]).rstrip("."))
+        if r.get("checker_cost"):
+            extra.append(str(r["checker_cost"]))
+        lines.append(line + ". " + "; ".join(extra) + ".")
     return lines
 
 
@@ -558,7 +612,29 @@ async def update_goal_contract(
             "or budget (Add budget, in dollars).",
         )
     if status == "done":
-        return ToolResult(ok=False, error=CONTRACT_DONE_REFUSAL)
+        if isinstance(report_here, bool):
+            return ToolResult(ok=False, error="Mark it done on its own; change the rest in another step.")
+        # Leap 08-a (review): a goal ONLY ITS OWNER can finish is marked done
+        # here, through the door the Autonomy page's Mark done runs
+        # (``GoalEngine.mark_done``); its Undo puts it back as it was. The
+        # store's ONE rule refuses a goal Jarvis checks, in its own words
+        # (``goals/store.DONE_BY_ITS_CHECK``).
+        name = before.get("name") or goal_id
+        try:
+            await eng.mark_done(goal_id)
+        except ValueError as exc:
+            return ToolResult(ok=False, error=f"The goal from chat '{name}' was not marked done: {exc}.")
+        after = await asyncio.to_thread(snap_goal_contract, platform, goal_id)
+        return ToolResult(
+            ok=True,
+            output=f"Marked the goal from chat '{name}' done. Its schedule stopped; Undo puts it back as it was.",
+            data={
+                "record_change": tool._card(
+                    "Goal changed", f"Goal from chat “{name}”", _describe_contract(before),
+                    _describe_contract(after), f"goal.{goal_id}",
+                )
+            },
+        )
     from ..agents.chat_delivery import report_chat_for, set_report_target
 
     report_chat = ""

@@ -65,6 +65,15 @@ from .models import (
 
 log = get_logger("goals.store")
 
+#: Leap 08-a (review): why a goal Jarvis checks is not marked done by hand
+#: (:meth:`GoalStore.mark_done` takes only a goal only its owner can finish).
+DONE_BY_ITS_CHECK = (
+    "Jarvis checks this goal after each try and ends it when its check passes, so it is not "
+    "marked done by hand. Stop it instead if no more work should happen on it"
+)
+#: Leap 08-a (review): who finished a goal only its owner could finish.
+MARKED_DONE_WORDS = "You marked this done."
+
 
 def _raw_spent(record: GoalContractRecord) -> dict[str, Any]:
     """The row's ``spent_json`` as stored (``decoded_spent`` serves the
@@ -436,6 +445,76 @@ class GoalStore:
         self._sync_schedule(row.id, row.schedule, row.state)
         return row, True
 
+    def mark_done(self, goal_id: str) -> GoalContractRecord:
+        """Leap 08-a (review): the owner marks a goal ONLY THEY can finish
+        (``verifier.kind == "manual"``, "Only you can mark this done") done:
+        ``active`` or ``paused`` -> ``satisfied`` in ONE write, the budget
+        mark cleared, the schedule disabled with it (enabled iff active). A
+        goal Jarvis checks ends by its own check, never by this door; a
+        finished, stopped or tripped goal cannot be marked done. Raises
+        ``ValueError`` with the sentence."""
+        with session_scope(self.engine) as db:
+            row = db.get(GoalContractRecord, goal_id)
+            if row is None:
+                raise ValueError(f"no such goal: {goal_id}")
+            if str(row.decoded_verifier().get("kind") or "manual") != "manual":
+                raise ValueError(DONE_BY_ITS_CHECK)
+            if row.state not in ("active", "paused"):
+                raise ValueError(f"a {row.state} goal cannot be marked done")
+            row.state = "satisfied"
+            breaker = row.decoded_breaker()
+            if breaker.pop("paused_by", None) is not None:
+                row.breaker_json = json.dumps(breaker)
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+        self._sync_schedule(row.id, row.schedule, row.state)
+        return row
+
+    def note_refusal(self, goal_id: str, reason: str) -> bool:
+        """Leap 08-a (review, D-08.3): remember why the goal's last try was
+        refused while it stays ACTIVE (its agent is paused or out of its
+        allowance, its model would leave this network). True only when the
+        reason is NEW (compare-and-set on ``breaker_json.refused``), so the
+        refusal is said ONCE per reason, not at every fire; a try that runs
+        clears it (:meth:`clear_refusal`), so a later refusal speaks again.
+        Never raises (False: nothing is said twice when unsure)."""
+        said = " ".join(str(reason or "").split())[:400]
+        try:
+            with session_scope(self.engine) as db:
+                row = db.get(GoalContractRecord, goal_id)
+                if row is None:
+                    return False
+                breaker = row.decoded_breaker()
+                if breaker.get("refused") == said:
+                    return False
+                breaker["refused"] = said
+                row.breaker_json = json.dumps(breaker)
+                db.add(row)
+                db.commit()
+            return True
+        except Exception:  # noqa: BLE001 — unsure: say it (the old behaviour)
+            log.warning("goal %s: its refusal could not be noted", goal_id, exc_info=True)
+            return True
+
+    def clear_refusal(self, goal_id: str) -> None:
+        """A try RAN: forget the last refusal, so the next one is said.
+        Writes only when there is one. Never raises."""
+        try:
+            with session_scope(self.engine) as db:
+                row = db.get(GoalContractRecord, goal_id)
+                if row is None:
+                    return
+                breaker = row.decoded_breaker()
+                if breaker.pop("refused", None) is None:
+                    return
+                row.breaker_json = json.dumps(breaker)
+                db.add(row)
+                db.commit()
+        except Exception:  # noqa: BLE001
+            log.warning("goal %s: its last refusal could not be cleared", goal_id, exc_info=True)
+
     def set_budget(self, goal_id: str, budget: dict[str, Any]) -> GoalContractRecord:
         """Leap 08-a: Add budget. Replaces the goal's budget through the ONE
         write-time rule (:func:`budget_violation`), and refuses a bound at or
@@ -692,6 +771,11 @@ def goal_view(record: GoalContractRecord) -> dict[str, Any]:
     paused_reason = budget_reached_words(budget, spent) if record.paused_for_budget() else None
     from .checker import verifier_words as _checker_words
 
+    checker_words = _checker_words(record.decoded_verifier())
+    if record.state == "satisfied" and record.decoded_verifier().get("kind") == "manual":
+        # Leap 08-a (review): a goal only its owner could finish, finished:
+        # by their own press (the engine never satisfies one).
+        checker_words = MARKED_DONE_WORDS
     return {
         "id": record.id,
         "name": record.name,
@@ -705,7 +789,11 @@ def goal_view(record: GoalContractRecord) -> dict[str, Any]:
         # and who decides it is done, in words ("Only you can mark this
         # done.", or the checks and the second model with its cost).
         "used_words": used_words(budget, spent),
-        "checker_words": _checker_words(record.decoded_verifier()),
+        "checker_words": checker_words,
+        # Leap 08-a (review): the Mark done press is offered (a goal only its
+        # owner can finish, still running or paused).
+        "can_mark_done": record.state in ("active", "paused")
+        and record.decoded_verifier().get("kind") == "manual",
         # Idea 39 (39-a): the chat its tries report to ("" = none).
         "chat_thread_id": str(getattr(record, "chat_thread_id", "") or ""),
         "contract_text": record.contract_text,

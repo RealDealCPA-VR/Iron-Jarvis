@@ -72,6 +72,7 @@ import {
   type GoalAskStats,
 } from "@/components/GoalsStrip";
 import { GoalBudgetAdd } from "@/components/GoalBudgetAdd";
+import { GoalMarkDone } from "@/components/GoalMarkDone";
 
 /* -------------------------------------------------------------------------- */
 /*  Local types (mirror the daemon's motivation endpoints)                     */
@@ -1589,6 +1590,10 @@ function GoalsSection() {
                       every non-active state, and satisfied/failed/stopped are
                       terminal except through the explicit /reopen door. */}
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {/* Leap 08-a (review): a goal only you can finish has a
+                        real Mark done (with its Undo); one Jarvis checks
+                        never shows it. */}
+                    <GoalMarkDone goal={g} onChanged={goals.reload} />
                     {g.state === "active" && (
                       <Button
                         variant="soft"
@@ -1663,7 +1668,10 @@ function GoalsSection() {
                         )}
                       </Button>
                     )}
-                    {(g.state === "paused" || g.state === "tripped") && (
+                    {/* Leap 08-a (review, G4): a goal paused AT ITS BUDGET has
+                        one answer, Add budget (above); Resume without more
+                        budget would only pause it again at its next try. */}
+                    {(g.state === "tripped" || (g.state === "paused" && !budgetPause(g))) && (
                       <Button
                         variant="soft"
                         size="sm"

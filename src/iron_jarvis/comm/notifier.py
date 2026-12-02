@@ -96,7 +96,10 @@ def _goal_label(payload: dict) -> str:
     fallbacks stay for the records that predate it and for defensive parsing
     of a hand-fed event: a v1.208.0 EventRecord replayed through a formatter
     has no ``name``, and an id names the exact goal, uglily — better than
-    inventing one."""
+    inventing one. Leap 08-a (review): a goal Local only work made comes with
+    no name and ``local_only`` (H-1), and is said to be one."""
+    if not str(payload.get("name") or "").strip() and payload.get("local_only") is True:
+        return "a Local only goal"
     return (
         str(payload.get("name") or "").strip()
         or str(payload.get("goal_id") or "").strip()

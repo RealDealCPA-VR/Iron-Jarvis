@@ -224,6 +224,12 @@
       "desktop": "drop a goal"
     },
     {
+      "tool": "goal_start",
+      "kind": "table",
+      "card": "start a goal an agent keeps at until it is done",
+      "desktop": "start a goal an agent keeps at until it is done"
+    },
+    {
       "tool": "reflex_create",
       "kind": "table",
       "card": "add a rule that acts on its own",

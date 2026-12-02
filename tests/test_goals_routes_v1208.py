@@ -226,7 +226,10 @@ def test_run_refusal_is_a_200_result_not_an_error(client, goal_engine):
     assert r.status_code == 200, r.text
     result = r.json()
     assert result["ok"] is False and result["refused"] is True
-    assert "max_tokens" in result["reason"]
+    # Leap 08-a (review): Run now reads the pause's own sentence; the gate's
+    # words ("max_tokens") stay on the engine's answer for whoever reads it.
+    assert result["reason"] == "Budget reached: 5 of 5 tokens. Add more?"
+    assert "max_tokens" in result["exhausted"]
     # A budget is a boundary, not a failure: leap 08-a pauses the goal at it
     # (once; no breaker strike) instead of leaving it active.
     assert result["state"] == "paused" and result["budget_reached"] is True

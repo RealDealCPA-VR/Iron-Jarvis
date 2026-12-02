@@ -23,6 +23,10 @@ from typing import Any
 ONLY_YOU = "Only you can mark this done"
 #: Why, in one clause, when no real model is chosen.
 ONLY_YOU_WHY = "no model is chosen to check it"
+#: Leap 08-a (review): HOW, in the step that really exists — the Mark done
+#: press on its Autonomy card (``POST /goals/{id}/done``) or chat's
+#: ``goal_update`` ``status: done``; both have an Undo.
+ONLY_YOU_HOW = "Press Mark done on Autonomy, or say it is done in chat"
 #: What the checker costs, said wherever the default is offered.
 CHECKER_COST = "one small model call per try, counted in the budget"
 
@@ -149,7 +153,7 @@ def default_verifier(platform: Any, done_when: str, *, agent_name: str = "") -> 
     except Exception:  # noqa: BLE001
         provider = ""
     if not real_model(provider):
-        return {"kind": "manual"}, f"{ONLY_YOU} ({ONLY_YOU_WHY})."
+        return {"kind": "manual"}, f"{ONLY_YOU} ({ONLY_YOU_WHY}). {ONLY_YOU_HOW}."
     checks = derive_checks(done_when)
     said = checks_words(checks)
     lead = f"Jarvis checks it after each try: {said}, then" if said else "After each try,"
@@ -165,7 +169,7 @@ def verifier_words(verifier: Any) -> str:
     v = verifier if isinstance(verifier, dict) else {}
     kind = str(v.get("kind") or "manual")
     if kind == "manual":
-        return f"{ONLY_YOU}."
+        return f"{ONLY_YOU}. {ONLY_YOU_HOW}."
     said = checks_words(v.get("checks") or [])
     if kind == "checks":
         return f"Jarvis checks it after each try: {said}." if said else "Jarvis checks it after each try."

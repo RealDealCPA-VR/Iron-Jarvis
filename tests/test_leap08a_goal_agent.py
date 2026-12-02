@@ -126,8 +126,10 @@ async def test_a_paused_agent_refuses_in_words_and_strikes_no_breaker(engine, pl
     assert after.decoded_breaker().get("failures") == []
     assert after.decoded_spent()["iterations"] == 0
     assert _sessions(platform, goal.id) == []
+    # Review (D-08.3): said ONCE, not at every fire; nothing changed since.
     refusals = _events(platform, GOAL_ITERATION_REFUSED, goal.id)
-    assert refusals and refusals[-1].payload["reason"] == "remy is paused: day off"
+    assert len(refusals) == 1, [e.payload for e in refusals]
+    assert refusals[0].payload["reason"] == "remy is paused: day off"
 
     # Resumed, the next try runs as remy again.
     platform.agents_registry.resume("remy")
@@ -135,6 +137,70 @@ async def test_a_paused_agent_refuses_in_words_and_strikes_no_breaker(engine, pl
     monkeypatch.setattr(orchestrator, "run_session", _completing_run(orchestrator, seen))
     assert (await engine.run_iteration(goal.id))["ok"] is True
     assert _sessions(platform, goal.id)[0].agent_name == "custom:remy"
+
+    # Something changed (a try ran): the next day off is said again, once.
+    platform.agents_registry.set_paused("remy", "day off")
+    for _ in range(3):
+        assert (await engine.run_iteration(goal.id))["refused"] is True
+    assert len(_events(platform, GOAL_ITERATION_REFUSED, goal.id)) == 2
+    # And a NEW reason is news too.
+    platform.agents_registry.resume("remy")
+    platform.agents_registry.remove("remy")
+    assert (await engine.run_iteration(goal.id))["refused"] is True
+    assert len(_events(platform, GOAL_ITERATION_REFUSED, goal.id)) == 3
+
+
+@pytest.mark.usefixtures("no_network")
+@pytest.mark.timeout(120)
+async def test_fires_while_its_agent_rests_say_it_once_and_never_name_a_local_only_goal(tmp_path, monkeypatch):
+    """Review (D-08.3, G6): through the REAL scheduler fire (APScheduler's
+    entrypoint, ``Scheduler._fire``), an hourly goal whose agent has a day
+    off says so ONCE — one event, one phone line from the fire — and the
+    fires after it keep to the Schedules row. The goal Local only work made
+    is never named on a notice."""
+    import asyncio
+
+    from iron_jarvis.comm.notifier import _goal_label
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    try:
+        _agent(p)
+        goal = await p.goal_engine.create_goal(
+            name="quotes", contract_text="Get every supplier quote in.", budget=BUDGET,
+            agent_name="remy", schedule="0 * * * *", local_only=True,
+        )
+        p.agents_registry.set_paused("remy", "day off")
+        sent: list = []
+        monkeypatch.setattr(p.notifier, "notify", lambda *a, **k: sent.append((a, k)) or {})
+
+        async def never(*a, **k):
+            raise AssertionError("a resting agent's try must not start a session")
+
+        monkeypatch.setattr(p.orchestrator, "run_session", never)
+        name = f"goal:{goal.id}"
+        await asyncio.to_thread(p.scheduler._fire, name)
+        said_first = len(sent)
+        assert said_first >= 1, "the first refusal is said"
+        for _ in range(3):
+            await asyncio.to_thread(p.scheduler._fire, name)
+        refusals = _events(p, GOAL_ITERATION_REFUSED, goal.id)
+        assert len(refusals) == 1, [e.payload for e in refusals]
+        assert len(sent) == said_first, sent[said_first:]
+        # Every fire is still on the row: skipped, in the agent's words.
+        row = p.scheduler.get(name)
+        assert row.enabled is True and "remy is paused: day off" in row.last_detail
+        # H-1: no name on the notice, and the phone line says what it is.
+        payload = refusals[0].payload
+        assert payload["name"] == "" and payload["local_only"] is True
+        assert _goal_label(payload) == "a Local only goal"
+        assert all("quotes" not in str(a) for a, _k in sent), sent
+    finally:
+        try:
+            p.scheduler.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 async def test_a_supervisor_based_or_deleted_agent_is_refused_at_the_try(engine, platform):

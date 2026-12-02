@@ -51,6 +51,22 @@ def _clean(value: Any, cap: int = 4000) -> str:
     return " ".join(str(value or "").split())[:cap]
 
 
+def local_only_refusal(platform: Any, agent: str = "") -> str:
+    """H-1: :data:`LOCAL_ONLY_GOAL` when a Local only goal's tries would run
+    on a model off this network (so every try would be refused), else "".
+    The one rule ``goal_start`` and ``POST /goals`` (the chat's Make it a
+    goal card in a Local only chat) both refuse at the door with. BLOCKING
+    (an agent read)."""
+    from ..scheduling.checks import _shown_model
+    from ..scheduling.offers import _model_stays_home
+    from .checker import work_model
+
+    provider, model = work_model(platform, agent)
+    if _model_stays_home(platform, provider, model):
+        return ""
+    return LOCAL_ONLY_GOAL.format(model=_shown_model(platform, provider, model))
+
+
 class GoalStartTool(Tool):
     """Start a goal one of the user's agents keeps at until it is done."""
 
@@ -124,12 +140,9 @@ class GoalStartTool(Tool):
 
         def _plan() -> tuple[dict[str, Any], str, str]:
             if local_only:
-                from ..scheduling.checks import _shown_model
-                from ..scheduling.offers import _model_stays_home
-
-                provider, model = C.work_model(self.platform, agent)
-                if not _model_stays_home(self.platform, provider, model):
-                    return {}, "", LOCAL_ONLY_GOAL.format(model=_shown_model(self.platform, provider, model))
+                problem = local_only_refusal(self.platform, agent)
+                if problem:
+                    return {}, "", problem
             verifier, words = C.default_verifier(self.platform, done_when, agent_name=agent)
             return verifier, words, ""
 
@@ -191,13 +204,23 @@ class GoalStartTool(Tool):
             card = None
         if card:
             data["record_change"] = card
-        started = self._start_first_try(engine, record.id)
-        timing = (
-            "Its first try starts now"
-            + (f"; the next ones follow its schedule ({schedule})" if schedule else "; press Run now on Autonomy for another")
-            if started
-            else "Its first try could not start now; press Run now on Autonomy"
-        )
+        # Review: Emergency stop refuses every try, so the answer never says
+        # a try "starts now" that its first gate would refuse.
+        held = self._emergency_stop(engine, record.id)
+        started = False if held else self._start_first_try(engine, record.id)
+        if held:
+            timing = (
+                f"Its first try did not start: {held.rstrip('.')}. Once Emergency stop is off, "
+                + (f"its schedule ({schedule}) brings the tries, or press Run now on Autonomy" if schedule
+                   else "press Run now on Autonomy")
+            )
+        elif started:
+            timing = "Its first try was asked to start now" + (
+                f"; the next ones follow its schedule ({schedule})" if schedule
+                else "; press Run now on Autonomy for another"
+            )
+        else:
+            timing = "Its first try could not start now; press Run now on Autonomy"
         from ..scheduling.tools import REPORTS_HERE_WORDS
 
         output = (
@@ -205,6 +228,18 @@ class GoalStartTool(Tool):
             + (f" It {REPORTS_HERE_WORDS.removeprefix('it ')}." if reports else "")
         )
         return ToolResult(ok=True, output=output, data=data)
+
+    @staticmethod
+    def _emergency_stop(engine: Any, goal_id: str) -> str:
+        """Emergency stop's sentence when it is on (a try would be refused at
+        its first gate, ``run_iteration``), else "". Never raises."""
+        try:
+            from .engine import _goal_origin
+
+            stop = getattr(engine.orch, "emergency_stop_reason", None)
+            return str(stop(_goal_origin(goal_id)) or "") if callable(stop) else ""
+        except Exception:  # noqa: BLE001 — unsure: the try's own gate still holds
+            return ""
 
     def _start_first_try(self, engine: Any, goal_id: str) -> bool:
         """The goal's FIRST try, now, in the background (the card's yes was

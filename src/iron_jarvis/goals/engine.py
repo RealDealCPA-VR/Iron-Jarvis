@@ -106,6 +106,28 @@ GOAL_BUDGET_REACHED = "goal.budget_reached"
 AGENT_REFUSED_LEAD = "That agent cannot work on a goal now"
 
 
+#: H-1 / leap 08-a (review): what a Local only goal's breaker notice says in
+#: place of the try's own words (a notice may leave this PC).
+LOCAL_ONLY_TRIPPED_WORDS = "its tries failed several times in a row"
+
+
+def _notice_name(goal: Any) -> dict[str, Any]:
+    """H-1 / leap 08-a (review): the ``name`` a goal's event carries (the
+    phone and the bell read it). A goal Local only work made is never named
+    on a notice (its name was written by that work, and a notice may travel):
+    ``{"name": "", "local_only": True}``, as ``goal.budget_reached`` does.
+    Pure."""
+    if getattr(goal, "local_only", False) is True:
+        return {"name": "", "local_only": True}
+    return {"name": goal.name}
+
+
+def _tripped_reason(goal: Any, reason: str) -> str:
+    """The breaker reason a ``goal.tripped`` notice may carry: a Local only
+    goal's stays on its card (the try's words are its run's). Pure."""
+    return LOCAL_ONLY_TRIPPED_WORDS if getattr(goal, "local_only", False) is True else reason
+
+
 def _chat_of(goal: Any) -> dict[str, str]:
     """Idea 39 (39-a): ``{"chat_thread_id": id}`` for a goal set up from a
     chat (its try's event then names the chat its report went to), ``{}``
@@ -302,7 +324,7 @@ class GoalEngine:
             GOAL_CREATED,
             {
                 "goal_id": record.id,
-                "name": record.name,
+                **_notice_name(record),
                 "state": record.state,
                 "schedule": record.schedule,
                 "verifier_kind": record.decoded_verifier()["kind"],
@@ -369,6 +391,30 @@ class GoalEngine:
         record = self.store.set_budget(goal_id, budget)
         if before.paused_for_budget():
             record = self.store.transition(goal_id, "active")
+        return record
+
+    async def mark_done(self, goal_id: str) -> GoalContractRecord:
+        """Leap 08-a (review): Mark done — the ONE door ``POST
+        /goals/{id}/done`` and chat's ``goal_update`` ``status: done`` both
+        run, for a goal ONLY ITS OWNER can finish ("Only you can mark this
+        done": ``verifier.kind == "manual"``). ``GoalStore.mark_done`` moves
+        it to ``satisfied`` (its schedule stops) and refuses, in words, a goal
+        Jarvis checks or one already finished. A try IN FLIGHT is cancelled,
+        as Stop does (done means no more work on it). The owner's own press
+        rings nothing (no ``goal.satisfied`` to the phone). Raises
+        ``ValueError`` with the sentence."""
+        before = await asyncio.to_thread(self.store.get, goal_id)
+        if before is None:
+            raise ValueError(f"no such goal: {goal_id}")
+        running_sid = str(before.decoded_checkpoint().get("running_session_id") or "")
+        record = await asyncio.to_thread(self.store.mark_done, goal_id)
+        if running_sid:
+            try:
+                self.orch.cancel_session(running_sid)
+            except (KeyError, ValueError):
+                pass  # already finished
+            except Exception:  # noqa: BLE001 — the goal is done either way
+                log.exception("could not cancel goal %s's running try %s", goal_id, running_sid)
         return record
 
     def delete_goal(self, goal_id: str) -> list[str] | None:
@@ -582,7 +628,14 @@ class GoalEngine:
                 "refused": True,
                 "goal_id": goal.id,
                 "state": paused.state if paused is not None else goal.state,
-                "reason": exhausted,
+                # Review: the release's own sentence ("Budget reached: $5.00
+                # of $5.00. Add more?"), which the fire's row and its one
+                # phone line quote, never the gate's "max_dollars" words
+                # (those stay in ``exhausted`` for whoever reads the engine).
+                "reason": budget_reached_words(
+                    (paused or goal).decoded_budget(), (paused or goal).decoded_spent()
+                ),
+                "exhausted": exhausted,
                 "budget_reached": True,
             }
 
@@ -603,7 +656,8 @@ class GoalEngine:
         # words: no session, no breaker strike, the goal stays active.
         who, why_not = await self._who_or_refusal(goal)
         if why_not:
-            return await self._refuse(goal, why_not, report=True)
+            # Said ONCE per reason (review, D-08.3), never at every fire.
+            return await self._refuse_once(goal, why_not)
         self._iterating.add(goal.id)
         try:
             self._who[goal.id] = who
@@ -891,9 +945,11 @@ class GoalEngine:
             # H-1 / leap 08-a: a Local only goal whose model would leave this
             # network is refused BY NAME before any session exists: nothing
             # was sent, no spend, no breaker strike (the model is the
-            # problem, not the world), said once a day in its chat.
-            return await self._refuse(goal, str(exc), report=True)
+            # problem, not the world), said ONCE per reason (review, D-08.3).
+            return await self._refuse_once(goal, str(exc))
         self._who_by_session[session.id] = who
+        # A try RUNS: the last refusal is forgotten, so a later one is said.
+        await asyncio.to_thread(self.store.clear_refusal, goal.id)
         await self.p.event_bus.publish(
             GOAL_ITERATION_STARTED,
             {
@@ -975,8 +1031,9 @@ class GoalEngine:
                         # The phone lines read the NAME — a Telegram ping
                         # saying "goal_3f9a1c tripped" is a lookup chore, not
                         # a notification (the digest agent's finding).
-                        "name": goal.name,
-                        "reason": reason,
+                        # H-1: never a Local only goal's name or words.
+                        **_notice_name(goal),
+                        "reason": _tripped_reason(goal, reason),
                         "failures": len(record.decoded_breaker().get("failures", [])),
                     },
                     session_id=session.id,
@@ -1071,9 +1128,11 @@ class GoalEngine:
             # what happened, and (leap 08-a, D-08.1) its report says who may
             # end it: "Only you can mark this done."
             if kind == "manual":
-                from .checker import ONLY_YOU
+                from .checker import verifier_words
 
-                only_you = f"{ONLY_YOU}."
+                # "Only you can mark this done. Press Mark done …" (review:
+                # the step that really exists, on Autonomy and in chat).
+                only_you = verifier_words(verifier)
             if may_satisfy and live_state == "active":
                 self.store.transition(goal.id, "satisfied")
                 satisfied = True
@@ -1081,7 +1140,7 @@ class GoalEngine:
                     GOAL_SATISFIED,
                     # "name" rides along for the notifier's phone lines —
                     # payload.name first, goal_id as the honest fallback.
-                    {"goal_id": goal.id, "name": goal.name, "iteration": iteration},
+                    {"goal_id": goal.id, **_notice_name(goal), "iteration": iteration},
                     session_id=session.id,
                 )
         else:
@@ -1092,8 +1151,8 @@ class GoalEngine:
                     GOAL_TRIPPED,
                     {
                         "goal_id": goal.id,
-                        "name": goal.name,  # the notifier's phone lines
-                        "reason": reason,
+                        **_notice_name(goal),  # the notifier's phone lines
+                        "reason": _tripped_reason(goal, reason),
                         "failures": len(record.decoded_breaker().get("failures", [])),
                     },
                     session_id=session.id,
@@ -1210,14 +1269,36 @@ class GoalEngine:
         await self.p.event_bus.publish(
             GOAL_ITERATION_REFUSED,
             # "name" for the notifier's phone lines (payload.name preferred,
-            # goal_id the honest fallback).
-            {"goal_id": goal.id, "name": goal.name, "reason": reason, **_chat_of(goal)},
+            # goal_id the honest fallback). H-1 / leap 08-a (review): never a
+            # Local only goal's name.
+            {"goal_id": goal.id, **_notice_name(goal), "reason": reason, **_chat_of(goal)},
         )
         if report:
             await self._report_refused(goal, reason)
         return {
             "ok": False,
             "refused": True,
+            "goal_id": goal.id,
+            "state": goal.state,
+            "reason": reason,
+        }
+
+    async def _refuse_once(self, goal: GoalContractRecord, reason: str) -> dict[str, Any]:
+        """Leap 08-a (review, D-08.3): a refusal that leaves the goal ACTIVE
+        and will meet every fire until the world changes (its agent is paused
+        or out of its allowance, its model would leave this network) is SAID
+        ONCE per reason: the event, the chat report and the schedule fire's
+        own line (``quiet`` tells the fire to keep it) speak only when the
+        reason is new (``GoalStore.note_refusal``, compare-and-set on the
+        row, not a timer). A try that runs clears it, so the next refusal is
+        said again. The answer to whoever asked (Run now) always says why."""
+        new = await asyncio.to_thread(self.store.note_refusal, goal.id, reason)
+        if new:
+            return await self._refuse(goal, reason, report=True)
+        return {
+            "ok": False,
+            "refused": True,
+            "quiet": True,
             "goal_id": goal.id,
             "state": goal.state,
             "reason": reason,
@@ -1573,7 +1654,7 @@ class GoalEngine:
                     GOAL_TRIPPED,
                     {
                         "goal_id": goal.id,
-                        "name": goal.name,  # the notifier's phone lines
+                        **_notice_name(goal),  # the notifier's phone lines
                         "reason": _INTERRUPTED_REASON,
                         "failures": len(record.decoded_breaker().get("failures", [])),
                     },

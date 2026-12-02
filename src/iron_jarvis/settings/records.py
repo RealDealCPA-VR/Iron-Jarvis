@@ -464,6 +464,15 @@ _GOAL_BUDGET = re.compile(
     r"\b(?:add|give|raise|increase|top\s+up|bump|extend)\b[^.?!\n]{0,40}?\bbudget\b|\bmore\s+budget\b",
     re.IGNORECASE,
 )
+#: Leap 08-a (review): the owner says a goal only they can finish is done
+#: ("mark my quotes goal done", "the quotes goal is done") — goal_update's
+#: ``status: done`` (it asks on its card; a goal Jarvis checks is refused
+#: there in words). Read only beside a goal word. Linear: bounded gaps.
+_GOAL_DONE = re.compile(
+    r"\bmark\b[^.?!\n]{0,40}?\bgoals?\b[^.?!\n]{0,12}?\b(?:as\s+)?(?:done|finished|complete[d]?)\b"
+    r"|\bgoals?\s+(?:is|are|has\s+been|have\s+been)\s+(?:now\s+)?(?:done|finished|complete[d]?)\b",
+    re.IGNORECASE,
+)
 #: Leap 08-a: work the user wants KEPT AT until it is done ("keep chasing the
 #: suppliers until every quote is in", "keep working on the migration until
 #: the tests pass", "don't stop after one go") — ``goal_start``'s job. Linear:
@@ -877,9 +886,10 @@ def _record_tools_named(t: str, *, workflow_names: "list[str] | tuple[str, ...]"
         out.append("goal_list")
         if _GOAL_ACT.search(t):
             out += ["goal_update", "goal_delete"]
-        elif _GOAL_BUDGET.search(t):
+        elif _GOAL_BUDGET.search(t) or _GOAL_DONE.search(t):
             # Leap 08-a: Add budget ("add more budget to my quotes goal",
-            # "give the goal $10") is goal_update's ``budget``.
+            # "give the goal $10") is goal_update's ``budget``; (review) "the
+            # quotes goal is done" is its ``status: done`` (Mark done).
             out.append("goal_update")
         if _CREATE_GOAL.search(t):
             out.append("goal_add")
@@ -4038,7 +4048,8 @@ class GoalUpdateTool(_GoalTool):
         "done, abandoned), `text`, `category`, `priority` 1-5, its autonomy dial "
         "`autonomy_level` (suggest, act_low, act_all) or its budgets (`action_budget`, "
         "`spend_budget` tokens). A GOAL FROM CHAT (goal_list marks it) can only be paused "
-        "(`status` paused), resumed (active) or stopped (stopped), `report_here`: true "
+        "(`status` paused), resumed (active), stopped (stopped) or marked done (done) when only "
+        "the user can finish it (goal_list says so), `report_here`: true "
         "makes each try report in THIS chat, false stops its reports (Stop reporting), and "
         "`budget`: Add budget, the dollars it may use in all (more than it has used; a goal "
         "that paused at its budget carries on). The user approves on a card; the change has an Undo."

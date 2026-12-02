@@ -30,6 +30,8 @@ const H = vi.hoisted(() => ({
 
 vi.mock("@/lib/api", () => ({
   ApiError: class ApiError extends Error {},
+  // Leap 08-a: the goal card lists your agents ("Who works on it") on mount.
+  get: vi.fn(async () => ({ dynamic: [] })),
   post: vi.fn(async (path: string, body: unknown) => {
     H.posts.push({ path, body });
     if (path === "/goals") return H.goalAnswer;

@@ -435,11 +435,17 @@ async def test_deleting_a_goal_from_chat_and_undo_brings_back_row_schedule_and_g
 async def test_a_goal_from_chat_refuses_what_chat_does_not_change(tmp_path):
     app = _app(tmp_path, [])
     p = app.state.platform
-    g = _contract(p)
+    # Leap 08-a (review): a goal Jarvis CHECKS is never marked done by hand
+    # (one only its owner can finish is: tests/test_leap08a_mark_done.py).
+    g = p.goal_engine.store.create(
+        name="Bookkeeping catch-up", contract_text="Bookkeeping catch-up: post every bank line",
+        budget={"max_tokens": 5000}, schedule="0 9 * * *",
+        verifier={"kind": "checks", "checks": [{"files": ["ledger.xlsx"]}]},
+    )
     for args, words in (
         # Leap 08-a: a goal from chat can be given more budget from chat too.
         ({"goal": g.id, "text": "new words"}, "can be paused, resumed, stopped, given more budget"),
-        ({"goal": g.id, "status": "done"}, "marked done by its own check"),
+        ({"goal": g.id, "status": "done"}, "ends it when its check passes, so it is not marked done by hand"),
     ):
         p.router.stream = _calls_stream([(GU, args)])
         frames = await _drive_stream(app, _body("change the bookkeeping goal"), _approver(app, []))

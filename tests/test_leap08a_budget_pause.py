@@ -122,6 +122,14 @@ async def test_five_fires_at_the_budget_pause_once_and_say_it_once(desk, monkeyp
     # this time"), ONCE — the four fires after it never ran.
     assert GOAL_BUDGET_REACHED not in DEFAULT_ALERT_EVENTS
     assert len(sent) == 1, sent
+    # Review: that one line, and the Schedules row, say the release's own
+    # sentence, never the gate's engine words ("max_dollars").
+    line = str(sent[0][0][0])
+    assert "Budget reached: $5.00 of $5.00. Add more?" in line, line
+    assert "max_dollars" not in line and "exhausted" not in line, line
+    row = p.scheduler.get(name)
+    assert "Budget reached: $5.00 of $5.00. Add more?" in row.last_detail, row.last_detail
+    assert "max_dollars" not in row.last_detail
     # A Run now pressed on it afterwards is refused in words, QUIETLY.
     again = await p.goal_engine.run_iteration(goal.id)
     assert again["refused"] is True and "Budget reached" in again["reason"]

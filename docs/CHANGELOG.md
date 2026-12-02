@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.649.0
+
+**A goal has an owner, finishes itself, and stops at its budget.** Say "keep chasing the suppliers until every quote is in" in chat and Iron Jarvis offers to **start a goal**, on a card you approve once.
+
 ## v1.648.0
 
 **A change that may be making things worse says so, and offers to undo.** When a change you accepted on Improvements (an agent's new instructions, an improved skill, a working habit) is followed by worse work, its result under **Results of changes you accepted** now says so: **This change may be making things worse: 4 of 10 without help since, 7 of 10 before.**
@@ -77,7 +81,3 @@
 ## v1.633.0
 
 **Change one part of a document, beside the chat.** A Word document or a markdown file that a chat made or was given now opens beside the chat on the **canvas**: the document as a page you can select in.
-
-## v1.632.0
-
-**Edits that land.** When a model changes a file, it has to say exactly which text to replace.
