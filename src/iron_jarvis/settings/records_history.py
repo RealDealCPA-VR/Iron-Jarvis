@@ -296,9 +296,12 @@ def contract_rows(platform: Any, status: Any = None) -> list[dict[str, Any]]:
     except Exception:  # noqa: BLE001
         return []
     from ..goals.store import goal_view
-    from ..providers.egress import local_only_now
+    from ..providers.egress import may_recall_local_only_chats
 
-    here_local = local_only_now()
+    # H-1's rule for listers (schedule_list, start_list): only a turn that
+    # itself stays on this network sees a Local only record's words; a
+    # message sent with the one-message OK does not (review, 08-a round 3).
+    here_local = may_recall_local_only_chats()
     for rec in records:
         if states is not None and rec.state not in states:
             continue
@@ -586,6 +589,25 @@ REPORT_CHANGE_MARK = "_report_change"
 BUDGET_CHANGE_MARK = "_budget_change"
 
 
+def _contract_name(before: dict[str, Any], goal_id: str) -> str:
+    """What a chat answer calls a goal from chat. H-1 (review, 08-a round
+    3): a goal Local only work made is never named to a turn that may not
+    recall Local only chats (``goal_list``'s rule,
+    ``egress.may_recall_local_only_chats``): it is "A Local only goal" and
+    its id. Never raises; unsure keeps the name home."""
+    name = before.get("name") or goal_id
+    if not before.get("local_only"):
+        return name
+    try:
+        from ..providers.egress import may_recall_local_only_chats
+
+        if may_recall_local_only_chats():
+            return name
+    except Exception:  # noqa: BLE001 — unsure: the name stays home
+        pass
+    return f"A Local only goal ({goal_id})"
+
+
 async def update_goal_contract(
     tool: Any, goal_id: str, args: dict[str, Any], ctx: "ToolContext | None" = None
 ) -> ToolResult:
@@ -632,7 +654,7 @@ async def update_goal_contract(
         # (``GoalEngine.mark_done``); its Undo puts it back as it was. The
         # store's ONE rule refuses a goal Jarvis checks, in its own words
         # (``goals/store.DONE_BY_ITS_CHECK``).
-        name = before.get("name") or goal_id
+        name = _contract_name(before, goal_id)
         try:
             await eng.mark_done(goal_id)
         except ValueError as exc:
@@ -656,7 +678,7 @@ async def update_goal_contract(
         report_chat = await asyncio.to_thread(report_chat_for, platform, ctx)
     if report_here is True and not report_chat:
         return ToolResult(ok=False, error="Reports go to a saved chat on the Chat page; this one cannot take them.")
-    name = before.get("name") or goal_id
+    name = _contract_name(before, goal_id)
     state = str(before.get("state") or "")
     running = ""
     did = ""
@@ -735,7 +757,7 @@ async def _add_contract_budget(
         dollars = 0.0
     if not dollars > 0:
         return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
-    name = before.get("name") or goal_id
+    name = _contract_name(before, goal_id)
     try:
         prior = json.loads(before.get("budget_json") or "{}")
     except (TypeError, ValueError):
@@ -793,7 +815,7 @@ async def delete_goal_contract(tool: Any, goal_id: str) -> ToolResult:
     revoked = await asyncio.to_thread(eng.delete_goal, goal_id)
     if revoked is None:
         return ToolResult(ok=False, error=f"There is no goal {goal_id!r} — goal_list shows each goal's id.")
-    name = before.get("name") or goal_id
+    name = _contract_name(before, goal_id)
     took = f" and took back its {len(revoked)} always-allow{'s' if len(revoked) != 1 else ''}" if revoked else ""
     return ToolResult(
         ok=True,

@@ -25,7 +25,7 @@ import asyncio
 from typing import Any
 
 from ..core.logging import get_logger
-from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
+from ..tools.base import Reversibility, SpendCheck, Tool, ToolContext, ToolResult
 
 log = get_logger("goals.tools")
 
@@ -49,6 +49,30 @@ DEFAULT_WORKER = "Iron Jarvis"
 
 def _clean(value: Any, cap: int = 4000) -> str:
     return " ".join(str(value or "").split())[:cap]
+
+
+def _budget_of(raw: Any) -> "float | None":
+    """The dollars a call's ``budget`` gives: :data:`DEFAULT_BUDGET_DOLLARS`
+    when it names none, ``None`` when it is not a number above 0 (``execute``
+    refuses it in words). The one reading the card and the tool share."""
+    if raw in (None, ""):
+        return DEFAULT_BUDGET_DOLLARS
+    try:
+        budget = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return budget if budget > 0 else None
+
+
+def goal_cost_words(budget: float, *, checker: bool) -> str:
+    """G10: the card's one line on what a goal from chat may spend, in plain
+    words: its budget in dollars, that its first try starts on the yes, and
+    (when a real model checks it, D-08.1) that the check after each try is
+    one small model call counted in that budget. Pure."""
+    words = f"This goal may use up to ${budget:.2f} in all; its first try starts as soon as you say yes"
+    if checker:
+        words += ", and the check after each try is one small model call, counted in that budget"
+    return words + "."
 
 
 def local_only_refusal(platform: Any, agent: str = "") -> str:
@@ -104,6 +128,33 @@ class GoalStartTool(Tool):
     def __init__(self, platform) -> None:
         self.platform = platform
 
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> "SpendCheck | None":
+        """G10 (review, 08-a round 3): the card says what the goal may spend
+        (its budget, the default when the request names none, and the
+        checker's one small model call per try), every time: no "Always", no
+        Auto judge, an unattended run refuses (unattended work that spends,
+        like the night shift's queue). "Don't ask" keeps its own posture.
+        ``None`` for a call ``execute`` refuses in words (the ordinary card)."""
+        if not _clean(args.get("text")):
+            return None
+        budget = _budget_of(args.get("budget"))
+        if budget is None:
+            return None
+        from . import checker as C
+
+        try:
+            provider, _model = await asyncio.to_thread(C.work_model, self.platform, _clean(args.get("agent"), 80))
+            checker = C.real_model(provider)
+        except Exception:  # noqa: BLE001 — unsure: say the checker's cost too
+            checker = True
+        return SpendCheck(
+            ask=True,
+            words=goal_cost_words(budget, checker=checker),
+            cost_note=f"may use up to ${budget:.2f}",
+            dont_ask_skips=True,
+            attended_only=True,
+        )
+
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         # The store mints the goal's id, so the capture is named after the
         # write (``bind_created``); Undo removes the goal (and stops its try).
@@ -121,16 +172,9 @@ class GoalStartTool(Tool):
         done_when = _clean(args.get("done_when"), 400)
         agent = _clean(args.get("agent"), 80)
         schedule = _clean(args.get("schedule"), 120)
-        raw_budget = args.get("budget")
-        if raw_budget in (None, ""):
-            budget = DEFAULT_BUDGET_DOLLARS
-        else:
-            try:
-                budget = float(raw_budget)
-            except (TypeError, ValueError):
-                return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
-            if not budget > 0:
-                return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
+        budget = _budget_of(args.get("budget"))
+        if budget is None:
+            return ToolResult(ok=False, error="budget is the dollars the goal may use in all, as a number above 0.")
 
         from ..providers.egress import local_only_now
         from . import checker as C

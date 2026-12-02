@@ -207,6 +207,52 @@ async def test_fires_while_its_agent_rests_say_it_once_and_never_name_a_local_on
             pass
 
 
+@pytest.mark.timeout(120)
+async def test_two_tries_of_one_goal_at_once_start_one_session(engine, platform, orchestrator, monkeypatch):
+    """Review (08-a round 3): the try reads who works on it off the loop (a
+    thread hop) before it starts. A second try of the SAME goal arriving
+    meanwhile (goal_start's first try and a Run now, a fire and a Run now) is
+    refused "already running": one session, one try counted against one
+    budget row, never two."""
+    import asyncio
+
+    _agent(platform)
+    goal = await engine.create_goal(
+        name="quotes", contract_text="Get every supplier quote in.", budget=BUDGET, agent_name="remy"
+    )
+    seen: list = []
+    inner = _completing_run(orchestrator, seen)
+    started: list = []
+    release = asyncio.Event()
+    two_started = asyncio.Event()
+
+    async def held(session_id, **kw):
+        started.append(session_id)
+        if len(started) >= 2:
+            two_started.set()
+        await release.wait()
+        return await inner(session_id, **kw)
+
+    monkeypatch.setattr(orchestrator, "run_session", held)
+    tries = [asyncio.ensure_future(engine.run_iteration(goal.id)) for _ in range(2)]
+    # Wait for the thing asserted: one try answered, or (the bug) both tries
+    # holding a session of their own.
+    waiter = asyncio.ensure_future(two_started.wait())
+    await asyncio.wait([*tries, waiter], timeout=60, return_when=asyncio.FIRST_COMPLETED)
+    release.set()
+    results = await asyncio.gather(*tries)
+    waiter.cancel()
+
+    ran = [r for r in results if r.get("ok") is True]
+    refused = [r for r in results if r.get("refused") is True]
+    assert len(ran) == 1 and len(refused) == 1, results
+    assert refused[0]["reason"] == "an iteration is already running for this goal"
+    assert len(_sessions(platform, goal.id)) == 1
+    assert len(started) == 1
+    assert engine.store.get(goal.id).decoded_spent()["iterations"] == 1
+    assert engine._iterating == set() and engine._who == {}
+
+
 async def test_a_supervisor_based_or_deleted_agent_is_refused_at_the_try(engine, platform):
     _agent(platform)
     goal = await engine.create_goal(

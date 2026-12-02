@@ -21,6 +21,8 @@ model is called. Pinned:
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -177,6 +179,44 @@ def test_goal_list_keeps_a_local_only_goals_words_home(desk):
     assert "PROBE-NAME" in inside and "PROBE-DONE" in inside
 
 
+def test_goal_update_answers_never_name_a_local_only_goal_outside_local_only_work(desk):
+    """Review (08-a round 3): goal_list calls a Local only goal "A Local only
+    goal"; goal_update's answers (Add budget, pause, resume, Mark done) do not
+    say its name back into the same kind of turn either. Inside Local only
+    work (no one-message OK) its name is said as before."""
+    app, p = desk
+    import asyncio
+
+    from iron_jarvis.providers import egress
+
+    goal = asyncio.run(p.goal_engine.create_goal(
+        name="Hartley PROBE-NAME", contract_text="Chase the PROBE-WORDS invoice.", budget={"max_dollars": 5},
+        local_only=True,
+    ))
+    tool = p.registry.get("goal_update")
+    said = f"A Local only goal ({goal.id})"
+    def plain():
+        return contextlib.nullcontext()
+
+    def once():
+        return egress.local_only_scope(True, allowed_once="anthropic")
+
+    for scope, args in (
+        (plain, {"goal": goal.id, "budget": 9}),
+        (once, {"goal": goal.id, "status": "paused"}),
+        (plain, {"goal": goal.id, "status": "active"}),
+        (once, {"goal": goal.id, "status": "done"}),
+    ):
+        with scope():
+            res = asyncio.run(tool.execute(dict(args), None))
+        assert res.ok, (args, res.error)
+        assert "PROBE-NAME" not in res.output and said in res.output, (args, res.output)
+    with egress.local_only_scope(True):
+        res = asyncio.run(tool.execute({"goal": goal.id, "status": "active"}, None))
+    assert res.ok, res.error
+    assert "Hartley PROBE-NAME" in res.output, res.output
+
+
 def test_goal_list_keeps_a_local_only_goals_checks_home(desk):
     """Review: a goal Jarvis checks carries checks derived from its "Done
     when" (a client's file name, a quoted phrase) in its checker sentence;
@@ -200,6 +240,15 @@ def test_goal_list_keeps_a_local_only_goals_checks_home(desk):
         assert probe not in out, out
     # It still says who decides it is done, without the checks.
     assert "Jarvis checks it after each try, then a second model tries to prove it is not done" in line, line
+    # Review (08-a round 3): a Local only chat's message sent with the
+    # one-message OK goes to a model off this network; H-1's lister rule
+    # (egress.may_recall_local_only_chats) keeps the words home there too.
+    with egress.local_only_scope(True, allowed_once="anthropic"):
+        once = _goal_list(p)
+    (line,) = [ln for ln in once.splitlines() if goal.id in ln]
+    assert "A Local only goal" in line, line
+    for probe in ("PROBE-NAME", "PROBE-WORDS", "PROBE-SECRET-PHRASE", "HARTLEY-FILE"):
+        assert probe not in once, once
     with egress.local_only_scope(True):
         inside = _goal_list(p)
     assert "HARTLEY-FILE.xlsx" in inside and "PROBE-SECRET-PHRASE" in inside, inside

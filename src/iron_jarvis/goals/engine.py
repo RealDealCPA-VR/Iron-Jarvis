@@ -655,17 +655,23 @@ class GoalEngine:
         # agent applies to later tries). An agent that cannot take it (paused,
         # out of its allowance, supervisor-based, gone) refuses in its own
         # words: no session, no breaker strike, the goal stays active.
-        who, why_not = await self._who_or_refusal(goal)
-        if why_not:
-            # Said ONCE per reason (review, D-08.3), never at every fire.
-            return await self._refuse_once(goal, why_not)
+        # The try is marked running BEFORE that read (a thread hop): a second
+        # try of this goal arriving during it (goal_start's first try and a
+        # Run now, a fire and a Run now) meets "already running" above, never
+        # a second session against one budget row (review, 08-a round 3).
         self._iterating.add(goal.id)
+        why_not = ""
         try:
-            self._who[goal.id] = who
-            result = await self._iterate(goal, iteration=int(spent["iterations"]) + 1)
+            who, why_not = await self._who_or_refusal(goal)
+            if not why_not:
+                self._who[goal.id] = who
+                result = await self._iterate(goal, iteration=int(spent["iterations"]) + 1)
         finally:
             self._iterating.discard(goal.id)
             self._who.pop(goal.id, None)
+        if why_not:
+            # Said ONCE per reason (review, D-08.3), never at every fire.
+            return await self._refuse_once(goal, why_not)
         # Idea 39 (39-a): a goal set up from a chat reports each try there,
         # ONCE, after its checks (its run writes nothing itself).
         await self._report_try(goal, result)

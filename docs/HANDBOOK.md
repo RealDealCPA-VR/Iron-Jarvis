@@ -135,8 +135,10 @@ Say "keep chasing the suppliers until every quote is in" in chat and Iron
 Jarvis offers to **start a goal**, on a card you approve once. The card names
 **Who works on it** (one of your own agents, or Iron Jarvis), **Done when**
 (what finished looks like, in your words: a file it must make, words in
-quotes its report must say), the budget, and the schedule for later tries.
-After your yes the first try starts at once.
+quotes its report must say), the budget (what it may spend in all, in
+dollars, $2.00 when you name none, with the check after each try counted in
+it), and the schedule for later tries. After your yes the first try starts at
+once.
 
 - **It finishes itself.** After each try Jarvis checks the "Done when" (the
   file was made, the words are in its report), then a second model tries to
