@@ -450,7 +450,9 @@ def test_a_habit_removed_since_is_refused(desk):
 # 3. no safe way back: said, with its own page
 # --------------------------------------------------------------------------- #
 def test_a_kind_with_no_way_back_says_so_and_links_its_own_page(desk):
-    # An improvement approved before its version before was kept: no record.
+    # An improvement approved before its version before was kept: no record
+    # (its file is in the skills folder, as every approval writes one).
+    _own_skill(desk, "old-tidy", "Tidy the folder.")
     pid = _approve_skill(desk, "old-tidy", kind="refine")
     for i in range(10):
         _use(desk, "old-tidy", ACCEPTED_AT - timedelta(days=5) + timedelta(hours=5 * i), ok=i < 8)
@@ -975,6 +977,69 @@ def test_the_one_undos_own_refusal_is_said_in_plain_words(desk, monkeypatch):
     r = _undo(desk, rid)
     assert r.status_code == 409 and r.json()["detail"] == UC.ALREADY_UNDONE, r.text
     assert _row_of(desk, rid).undone_at is None  # the claim was given back
+
+
+def test_an_improved_skill_taken_out_of_use_no_longer_warns(desk):
+    """Review round 3: an improved skill archived on the Skills page (the
+    skills' tidy-up moves it the same way) is no longer in the owner's skills
+    folder. Its result stops warning and offers neither answer, no night
+    tells it, and a press is refused with that plain sentence (never
+    put_back's "changed again since"). Restore brings it, and the warning,
+    back."""
+    rid, _original = _worse_refine(desk)
+    assert _result(desk, rid)["warning"] is True
+    r = desk.client.post("/skills/curator/sort-reports/archive")
+    assert r.status_code == 200, r.text
+    assert not _skill_file(desk, "sort-reports").exists()
+    gone = UC.SKILL_GONE.format(name="sort-reports")
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    for press in (_undo, _keep):
+        got = press(desk, rid)
+        assert got.status_code == 409 and got.json()["detail"] == gone, got.text
+    assert _row_of(desk, rid).undone_at is None and _row_of(desk, rid).kept_at is None
+    # The next count changes nothing; nor does a row with no way back read yet.
+    R.refresh(desk.engine, now=LATER)
+    _offers_nothing(_result(desk, rid))
+    _forget_the_way(desk, rid)
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    # Restore on the Skills page: in use again, and so is the warning.
+    assert desk.client.post("/skills/curator/sort-reports/restore").status_code == 200
+    assert _skill_file(desk, "sort-reports").is_file()
+    assert _result(desk, rid)["warning"] is True
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 1
+
+
+def test_an_improved_skill_archived_as_undo_is_pressed_is_said_so(desk, monkeypatch):
+    """Should the live read miss it (archived as Undo is pressed), the one
+    Undo's own refusal for a missing file is said as that same sentence."""
+    rid, _original = _worse_refine(desk)
+    assert desk.client.post("/skills/curator/sort-reports/archive").status_code == 200
+    monkeypatch.setattr(UC, "taken_back", lambda db, row, way=None: "")
+    r = _undo(desk, rid)
+    assert r.status_code == 409 and r.json()["detail"] == UC.SKILL_GONE.format(name="sort-reports"), r.text
+    assert "changed again since" not in r.text
+    assert _row_of(desk, rid).undone_at is None  # the claim was given back
+
+
+def test_an_old_improvement_taken_out_of_use_no_longer_warns(desk):
+    """One approved before its version before was kept (no change record):
+    its file is found in the owner's skills folder, by its name."""
+    _own_skill(desk, "old-tidy", "Tidy the folder.")
+    pid = _approve_skill(desk, "old-tidy", kind="refine")
+    for i in range(10):
+        _use(desk, "old-tidy", ACCEPTED_AT - timedelta(days=5) + timedelta(hours=5 * i), ok=i < 8)
+    for i in range(10):
+        _use(desk, "old-tidy", ACCEPTED_AT + timedelta(hours=4 * (i + 1)), ok=i < 3)
+    R.refresh(desk.engine, now=LATER)
+    rid = f"skill_refine:{pid}"
+    assert _result(desk, rid)["warning"] is True
+    assert desk.client.post("/skills/curator/old-tidy/archive").status_code == 200
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    r = _undo(desk, rid)
+    assert r.status_code == 409 and r.json()["detail"] == UC.SKILL_GONE.format(name="old-tidy"), r.text
 
 
 def test_instructions_put_back_by_hand_no_longer_warn(desk):

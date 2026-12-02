@@ -52,7 +52,9 @@ a verdict). An unexpected failure is said in plain words
 NO LONGER IN FORCE (review round 2): a change the owner already took back
 somewhere else (a habit removed on the Model team page, an improvement
 undone from Activity, an agent's instructions put back to what they were,
-the agent gone) or that a later change they accepted replaced never warns:
+the agent gone, an improved skill no longer in the skills folder: archived
+on the Skills page or by the skills' tidy-up, review round 3) or that a
+later change they accepted replaced never warns:
 :func:`warns` asks the stored half (:func:`ended_words`: the after side
 ended "removed" or "next"), and everyone who shows or tells a warning asks
 the live half (:func:`taken_back`, read from the change's own record): the
@@ -114,6 +116,7 @@ ALREADY_REMOVED = "This working habit was already removed."
 ALREADY_UNDONE = "This improvement was already undone, so there is nothing to put back."
 ALREADY_PUT_BACK = "{name}'s instructions are already what they were before you accepted this."
 AGENT_GONE = "The agent {name} no longer exists, so there is nothing to put back."
+SKILL_GONE = "The skill {name} is no longer in your skills folder, so there is nothing to put back."
 REPLACED = ("A later change you accepted replaced this one, so there is nothing to undo here. Its own page has "
             "its history.")
 
@@ -274,12 +277,49 @@ def _later_accepted(db: Any, row: Any) -> bool:
     return found is not None
 
 
+def _skill_file(db: Any, row: Any, way: dict[str, Any]) -> "Path | None":
+    """The SKILL.md an improved skill's approval wrote: the path its own
+    change record keeps (``skill_restore``: the file ``put_back`` reads),
+    else ``<home>/skills/<name>/SKILL.md`` for one approved before its
+    version before was kept (the home is the database's folder, as
+    ``core/db`` finds the undo store). None when it cannot be told (then it
+    is taken as in force). BLOCKING."""
+    from ..core.models import UndoJournal
+    from ..skills.loader import SKILL_FILE, slugify
+
+    action = str(way.get("action_id") or "")
+    journal = db.get(UndoJournal, action) if action else None
+    if journal is not None:
+        raw = str(loads(journal.pre_inline).get("path") or "")
+        if raw and Path(raw).is_absolute():
+            return Path(raw)
+    name = str(getattr(row, "target", "") or "")
+    database = str(getattr(db.get_bind().url, "database", "") or "")
+    if not name or not database or database == ":memory:":
+        return None
+    root = Path(database).parent / "skills"
+    return root / slugify(name) / SKILL_FILE if root.is_dir() else None
+
+
+def skill_gone(db: Any, row: Any, way: dict[str, Any]) -> str:
+    """:data:`SKILL_GONE` when an improved skill is no longer in the owner's
+    skills folder (archived on the Skills page or by the skills' tidy-up,
+    or removed): it is out of use, and its version before has nothing to be
+    put back over. "" otherwise. BLOCKING."""
+    path = _skill_file(db, row, way)
+    if path is None or path.is_file():
+        return ""
+    return SKILL_GONE.format(name=_name(str(getattr(row, "target", "") or "")))
+
+
 def taken_back(db: Any, row: Any, way: "dict[str, Any] | None" = None) -> str:
     """The LIVE half of "no longer in force", read from the change's own
     record in ``db``: the sentence a press is refused with, or "" while the
     change is in force. A working habit removed on its own screen
     (:data:`ALREADY_REMOVED`); an improved skill whose approval was undone
-    from Activity (:data:`ALREADY_UNDONE`); an agent whose instructions are
+    from Activity (:data:`ALREADY_UNDONE`) or that is no longer in the
+    skills folder (:data:`SKILL_GONE`: archived, by hand or by the tidy-up;
+    Restore brings it and its warning back); an agent whose instructions are
     back to what they were before (:data:`ALREADY_PUT_BACK`) or that is gone
     (:data:`AGENT_GONE`); a change replaced by a later one you accepted
     (:data:`REPLACED`). A hand edit on top of the change is NOT this: the
@@ -305,6 +345,9 @@ def taken_back(db: Any, row: Any, way: "dict[str, Any] | None" = None) -> str:
         inv = db.get(ToolInvocation, action) if action else None
         if inv is not None and inv.undone_at is not None:
             return ALREADY_UNDONE
+        gone = skill_gone(db, row, way)
+        if gone:
+            return gone
         return REPLACED if _later_accepted(db, row) else ""
     if kind == M.KIND_COACH:
         from ..agents.dynamic_models import DynamicAgentRecord as A
@@ -421,6 +464,19 @@ def _taken_back_now(engine: Any, row: ChangeResultRecord, way: dict[str, Any]) -
             return taken_back(db, row, way)
     except Exception:  # noqa: BLE001
         log.warning("change results: whether %s is still in force could not be read", row.id, exc_info=True)
+        return ""
+
+
+def _skill_gone_now(engine: Any, row: ChangeResultRecord, way: dict[str, Any]) -> str:
+    """:func:`skill_gone` on its own session; "" when it cannot be read
+    (logged: the one Undo's own words are said instead). BLOCKING; never
+    raises."""
+    try:
+        with session_scope(engine) as db:
+            return skill_gone(db, row, way)
+    except Exception:  # noqa: BLE001
+        log.warning("change results: whether the skill of %s is still in use could not be read", row.id,
+                    exc_info=True)
         return ""
 
 
@@ -589,8 +645,12 @@ async def _undo_refine(d: Any, row: ChangeResultRecord, way: dict[str, Any]) -> 
         raw = " ".join(str(exc.detail or "").split())
         # THE one Undo's own short refusals are said in plain words here
         # (never "Not done: action already undone" on the card or in chat);
-        # its sentences (put_back's "changed again since") are kept as said.
-        words = _ONE_UNDO_WORDS.get(raw.lower()) or (CANNOT if status == 422 else raw or UNDO_FAILED)
+        # its sentences (put_back's "changed again since") are kept as said,
+        # except for a skill no longer in the skills folder (archived as Undo
+        # was pressed): put_back says "changed again since" of a missing
+        # file too, and it was not changed.
+        gone = await asyncio.to_thread(_skill_gone_now, d.platform.engine, row, way)
+        words = gone or _ONE_UNDO_WORDS.get(raw.lower()) or (CANNOT if status == 422 else raw or UNDO_FAILED)
         raise Refused(words, status, home) from None
     said = " ".join(str(out.get("output") or "").split())
     words = (said[:1].upper() + said[1:] + ".") if said else f"Put back the earlier version of the skill {row.target}."
@@ -685,8 +745,8 @@ def keep_accepted_change(engine: Any, result_id: str, *, now: Any = None) -> dic
 
 __all__ = [
     "AGENT_GONE", "ALREADY_PUT_BACK", "ALREADY_REMOVED", "ALREADY_UNDONE", "CANNOT", "ENDS_OUT_OF_FORCE",
-    "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NOT_WARNING", "NO_COPY_KEPT", "REPLACED", "Refused", "UNDO_FAILED",
-    "UNDO_LABEL", "UNDO_NOTES", "UNDO_UNCONFIRMED", "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT", "WAY_JOURNAL",
-    "WAY_NONE", "WAY_NOT_READ", "answers", "ended_words", "keep_accepted_change", "loads", "taken_back",
-    "undo_accepted_change", "warns", "way_of",
+    "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NOT_WARNING", "NO_COPY_KEPT", "REPLACED", "Refused", "SKILL_GONE",
+    "UNDO_FAILED", "UNDO_LABEL", "UNDO_NOTES", "UNDO_UNCONFIRMED", "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT",
+    "WAY_JOURNAL", "WAY_NONE", "WAY_NOT_READ", "answers", "ended_words", "keep_accepted_change", "loads",
+    "skill_gone", "taken_back", "undo_accepted_change", "warns", "way_of",
 ]
