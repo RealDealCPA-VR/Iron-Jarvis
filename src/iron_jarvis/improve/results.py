@@ -751,11 +751,13 @@ def _not_read(row: ChangeResultRecord, check: "dict[str, Any] | None") -> bool:
     return row.kind in (check.get("stores") or []) and not _settled(row) and not _undone(row)
 
 
-def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any] | None" = None) -> dict[str, Any]:
+def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any] | None" = None,
+                way: "dict[str, Any] | None" = None) -> dict[str, Any]:
     """One result as ``GET /improvements`` carries it. Its words are built
     from its stored numbers (``metrics.judge``); a result never measured
     says so and has NO numbers. ``check`` (:func:`last_check`): a result
-    whose record the last count could not read says so."""
+    whose record the last count could not read says so. ``way``: its way
+    back read on the spot when the row has none yet (:func:`page`)."""
     moment = M.naive(now) or M.naive(utcnow())
     before = M.Side.from_view(_loads(row.before_json))
     after_raw = _loads(row.after_json)
@@ -771,7 +773,7 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
         "checked_at": row.checked_at.isoformat() if row.checked_at else "",
         "state": row.state, "verdict": row.verdict, "home": home,
         "warning": warning, "kept": row.kept_at is not None, "undone": row.undone_at is not None,
-        **UC.answers(row.id, UC.loads(row.undo_json), warning, home),
+        **UC.answers(row.id, UC.loads(row.undo_json) or dict(way or {}), warning, home),
     }
     if row.state == M.WAITING or before is None or after is None:
         words = (NOT_READ_YET.format(day=M.day_words((check or {}).get("at"), moment)) if unread
@@ -796,12 +798,38 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
 def _undone_words(row: ChangeResultRecord, moment: Any) -> str:
     """18-b: an undone change says when, and what the undo did ("Undone on
     3 April. Put back the instructions research had before …"); "" for any
-    other."""
+    other. An undo that was pressed but whose outcome was never written
+    (the app stopped in the middle, or its words could not be kept) never
+    reads "Undone": it says so (``undo_change.UNDO_UNCONFIRMED``)."""
     if row.undone_at is None:
         return ""
+    day = M.day_words(row.undone_at, moment)
     did = " ".join(str(row.undone_words or "").split())
-    head = f"Undone on {M.day_words(row.undone_at, moment)}."
-    return f"{head} {did}" if did else head
+    if not did:
+        return UC.UNDO_UNCONFIRMED.format(day=day)
+    return f"Undone on {day}. {did}"
+
+
+def _missing_ways(db: Any, rows: list[ChangeResultRecord]) -> dict[str, dict[str, Any]]:
+    """18-b: ``{result id: its way back}`` for each WARNING result whose row
+    has none yet (``{}``: a row 18-a made before 18-b, until the next count
+    writes it), read from the record on the spot (``undo_change.way_of``),
+    so it is never "can't be undone" while its way back is merely unread.
+    Nothing is written (the count writes it). A read that fails leaves it
+    out: that result offers Keep it only. BLOCKING; never raises."""
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not UC.warns(row) or UC.loads(row.undo_json):
+            continue
+        try:
+            out[row.id] = UC.way_of(db, row.kind, row.ref)
+        except Exception:  # noqa: BLE001 — Keep it only, until it is read
+            log.warning("change results: the way back of %s could not be read", row.id, exc_info=True)
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -887,6 +915,7 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
         ))
         for row in rows:
             db.expunge(row)
+        ways = _missing_ways(db, rows)
     try:
         check = last_check(engine)
     except Exception:  # noqa: BLE001 — the inbox names it (its own read of the check)
@@ -895,7 +924,7 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
         try:
-            out.append(result_view(row, moment, check))
+            out.append(result_view(row, moment, check, ways.get(row.id)))
         except Exception:  # noqa: BLE001 — one odd row never hides the rest
             log.warning("change results: one result could not be shown", exc_info=True)
     return out

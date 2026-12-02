@@ -28,7 +28,12 @@ What is pinned, each with the way it would fail:
   that rings with it as its title;
 * chat answers through the result's own route, on a card;
 * NO CODE PATH CALLS AN UNDO WITHOUT THE ROUTE (a source scan; a mutation
-  that calls it from the night review's pass turns it red).
+  that calls it from the night review's pass turns it red);
+* the review: a way back not read yet (a row 18-a made before 18-b) is read
+  on the spot and never "can't be undone"; one that could not be read offers
+  Keep it only; an unexpected failure is said in plain words; an undo whose
+  outcome was never written never reads "Undone"; the route undoes only a
+  result that warns.
 """
 
 from __future__ import annotations
@@ -722,6 +727,150 @@ def test_chat_undoes_through_the_results_own_route(desk, monkeypatch):
     # A result with no warning cannot be answered from chat.
     again = asyncio.run(tool.execute({"id": rid, "answer": "keep"}, _ctx(desk)))
     assert not again.ok and "Call change_results" in again.error
+
+
+# --------------------------------------------------------------------------- #
+# 8. the review: a way back not read yet, plain words, an unconfirmed undo,
+#    and the route undoes only what the page offers
+# --------------------------------------------------------------------------- #
+def _forget_the_way(desk, rid: str) -> None:
+    """As every row 18-a made before 18-b: no way back yet (``{}``)."""
+    with session_scope(desk.engine) as db:
+        row = db.get(ChangeResultRecord, rid)
+        row.undo_json = "{}"
+        db.add(row)
+        db.commit()
+
+
+def test_a_way_back_not_read_yet_is_read_on_the_spot_never_cant_be_undone(desk, monkeypatch):
+    """A worse result whose row has no way back yet (made by 18-a before this
+    release; filled only at the next count) offers its Undo, never "This one
+    can't be undone here."; the page writes nothing; the undo works."""
+    rid = _worse_coach(desk)
+    _forget_the_way(desk, rid)
+    got = _result(desk, rid)
+    assert got["warning"] is True and got["cannot"] is None, got
+    assert got["undo"] is not None and got["undo"]["note"] == UC.UNDO_NOTES[UC.WAY_COACH]
+    assert _on_the_page(desk, rid, monkeypatch)["cannot"] is None
+    assert UC.loads(_row_of(desk, rid).undo_json) == {}  # a read writes nothing
+    r = _undo(desk, rid)
+    assert r.status_code == 200, r.text
+    assert _instructions(desk) == BEFORE_TEXT
+
+
+def test_an_improved_skill_whose_way_back_is_not_read_yet_is_offered_its_undo(desk):
+    rid, original = _worse_refine(desk)
+    action = UC.loads(_row_of(desk, rid).undo_json)["action_id"]
+    _forget_the_way(desk, rid)
+    got = _result(desk, rid)
+    assert got["cannot"] is None and got["undo"]["note"] == UC.UNDO_NOTES[UC.WAY_JOURNAL], got
+    r = _undo(desk, rid)
+    assert r.status_code == 200, r.text
+    assert r.json()["journal"] == action
+    assert _skill_file(desk, "sort-reports").read_bytes() == original
+
+
+def test_a_habit_whose_way_back_is_not_read_yet_is_offered_and_removed(desk):
+    """A habit's note is found by its result's own ref (the coach proposal),
+    on the page and by the undo itself."""
+    from iron_jarvis.agents.team_notes import TeamNote
+
+    rid = _habit(desk)
+    _forget_the_way(desk, rid)
+    got = _result(desk, rid, datetime.now(timezone.utc).replace(tzinfo=None))
+    assert got["cannot"] is None and got["undo"] is not None and got["undo"]["confirm"] is True, got
+    r = _undo(desk, rid)
+    assert r.status_code == 200, r.text
+    with session_scope(desk.engine) as db:
+        note = db.exec(select(TeamNote).where(TeamNote.proposal_id == "coach_habit9")).first()
+        assert note.removed_at is not None
+
+
+def test_a_way_back_that_could_not_be_read_offers_keep_only_and_says_why(desk, monkeypatch):
+    """The read itself fails: Keep it only on the page (never "can't be
+    undone"), chat says it could not be read, the route refuses with the
+    same words, and nothing changed."""
+    rid = _worse_coach(desk)
+    _forget_the_way(desk, rid)
+
+    def unreadable(*_a, **_k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(UC, "way_of", unreadable)
+    got = _result(desk, rid)
+    assert got["warning"] is True and got["undo"] is None and got["cannot"] is None, got
+    assert got["keep"] is not None
+    assert UC.answers(rid, {}, True, got["home"]) == {"undo": None, "keep": got["keep"], "cannot": None}
+    r = _undo(desk, rid)
+    assert r.status_code == 503 and r.json()["detail"] == UC.WAY_NOT_READ, r.text
+    monkeypatch.setattr(R, "utcnow", lambda: LATER)
+    out = asyncio.run(desk.platform.registry.get("suggestion_answer").execute({"id": rid, "answer": "undo"},
+                                                                               _ctx(desk)))
+    assert not out.ok and out.error == UC.WAY_NOT_READ, out.error
+    assert _instructions(desk) == AFTER_TEXT
+    assert _row_of(desk, rid).undone_at is None
+
+
+def test_an_unexpected_failure_is_said_in_plain_words(desk, monkeypatch):
+    """Never an exception's name on screen ("…(OperationalError)")."""
+    from sqlalchemy.exc import OperationalError
+
+    rid = _worse_coach(desk)
+
+    def boom(platform, row):
+        raise OperationalError("UPDATE agent", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(UC, "_undo_coach", boom)
+    r = _undo(desk, rid)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "That change could not be undone."
+    assert "Error" not in r.text and "database" not in r.text
+    row = _row_of(desk, rid)
+    assert row.undone_at is None and UC.warns(row)  # the claim was given back
+    assert _instructions(desk) == AFTER_TEXT
+
+
+def test_an_undo_whose_outcome_was_never_written_never_reads_undone(desk):
+    """Claimed, but the app stopped before the kind finished (or its words
+    could not be kept): it says so, never "Undone on …"."""
+    rid = _worse_coach(desk)
+    with session_scope(desk.engine) as db:
+        row = db.get(ChangeResultRecord, rid)
+        row.undone_at, row.undone_words = LATER - timedelta(days=1), None
+        db.add(row)
+        db.commit()
+    got = _result(desk, rid)
+    assert got["words"] == ("Undo was pressed on 29 March, but what it did was not recorded. Open its page to "
+                            "check."), got["words"]
+    assert got["undo"] is None and got["keep"] is None and got["home"]["href"].startswith("/agents")
+    # Written: it reads "Undone on …" with what it did.
+    with session_scope(desk.engine) as db:
+        row = db.get(ChangeResultRecord, rid)
+        row.undone_words = "Put back the instructions Research had before you accepted this on 12 March."
+        db.add(row)
+        db.commit()
+    assert _result(desk, rid)["words"].startswith("Undone on 29 March. Put back the instructions Research had")
+
+
+def test_the_route_undoes_only_a_result_that_warns(desk):
+    """The page and chat offer Undo only while the warning shows; the route
+    agrees (a new skill's archive aside: it never has a verdict)."""
+    pid = _accept_through_the_coach(desk)
+    _ten(desk, ACCEPTED_AT - timedelta(days=6), good=6)
+    _ten(desk, ACCEPTED_AT + timedelta(hours=1), good=9)
+    R.refresh(desk.engine, now=LATER)
+    rid = f"coach:{pid}"
+    r = _undo(desk, rid)
+    assert r.status_code == 409 and r.json()["detail"] == UC.NOT_WARNING, r.text
+    assert _instructions(desk) == AFTER_TEXT and _row_of(desk, rid).undone_at is None
+
+
+def test_a_kept_result_is_not_undone_by_the_route(desk):
+    rid = _worse_coach(desk)
+    assert _keep(desk, rid).status_code == 200
+    r = _undo(desk, rid)
+    assert r.status_code == 409 and r.json()["detail"] == UC.NOT_WARNING, r.text
+    assert _instructions(desk) == AFTER_TEXT and _row_of(desk, rid).undone_at is None
 
 
 def test_the_words_that_arm_the_answer():

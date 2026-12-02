@@ -534,9 +534,12 @@ class SuggestionAnswerTool(Tool):
             )
         press = r.get(answer)
         if not isinstance(press, dict):
+            from ..improve.undo_change import WAY_NOT_READ
+
             cannot = r.get("cannot") if isinstance(r.get("cannot"), dict) else {}
-            return ToolResult(ok=False, error=str(cannot.get("words") or "It cannot be answered that way here."),
-                              data={"door": HREF})
+            # A way back merely not read yet is never "can't be undone".
+            fallback = WAY_NOT_READ if answer == "undo" else "It cannot be answered that way here."
+            return ToolResult(ok=False, error=str(cannot.get("words") or fallback), data={"door": HREF})
         path = str(press.get("path") or "")
         if not _OWN_ROUTE.fullmatch(path):
             return ToolResult(ok=False, error="This result's answer has no address chat can use.")

@@ -39,6 +39,15 @@ the result's row is made, read from the record):
 * ``none``: no safe way back here (an improvement approved before its
   version before was kept). It says :data:`CANNOT` and links its own page;
   it never offers an Undo that cannot be performed.
+* ``{}`` (not read yet: a row 18-a made before this release, until the next
+  count): ``results.page`` reads it on the spot, and the undo does too. A
+  way whose read FAILED is never :data:`CANNOT`: Keep it only, until it is
+  read (chat says :data:`WAY_NOT_READ`).
+
+The route undoes only what the page offers: a result that warns
+(:data:`NOT_WARNING`), except a new skill's archive (a new skill never has
+a verdict). An unexpected failure is said in plain words
+(``core/failures.plain_failure``), never an exception's name.
 
 KEEP IT (:func:`keep_accepted_change`) hides the warning and the counting
 goes on: the result reads its numbers again, with no buttons.
@@ -73,6 +82,17 @@ KEEP_LABEL = "Keep it"
 KEEP_NOTE = "The warning goes; Iron Jarvis goes on counting the work before and after."
 #: A kind with no safe way back here (never an Undo that cannot be done).
 CANNOT = "This one can't be undone here."
+#: Its way back could not be read just now (never "can't be undone").
+WAY_NOT_READ = ("Iron Jarvis could not read how to undo this change just now, so nothing was changed. Try again "
+                "later, or open its page.")
+#: Any other failure while undoing (the raw text goes to the log only).
+UNDO_FAILED = "That change could not be undone."
+#: The route undoes only what the page offers: a result that warns.
+NOT_WARNING = ("This result does not say the change may be making things worse, so Undo is not offered for it. "
+               "Its own page has its history.")
+#: An undo that was pressed but whose outcome was never written (the app
+#: stopped in the middle, or its words could not be kept): never "Undone".
+UNDO_UNCONFIRMED = "Undo was pressed on {day}, but what it did was not recorded. Open its page to check."
 #: What Keep it says once pressed.
 KEPT_WORDS = "Kept. The warning is gone, and Iron Jarvis goes on counting."
 
@@ -136,10 +156,30 @@ def _journal_of(db: Any, proposal_id: str) -> str:
     return str(found or "")
 
 
+def _note_of(db: Any, ref: str) -> str:
+    """A working habit's own ``TeamNote`` id, from its result's ``ref`` (the
+    coach proposal it was accepted from, or the note's own id when it has
+    none: ``results._habit_changes``), or ""."""
+    from sqlalchemy import or_
+
+    from ..agents.team_notes import TeamNote as T
+
+    if not ref:
+        return ""
+    found = db.exec(
+        select(T.id).where(or_(T.proposal_id == str(ref), T.id == str(ref)))
+        .order_by(T.accepted_at.desc()).limit(1)  # type: ignore[attr-defined]
+    ).first()
+    return str(found or "")
+
+
 def way_of(db: Any, kind: str, ref: str, key: str = "") -> dict[str, Any]:
     """The way back for one accepted change (``undo_json``), read from the
-    record in ``db``. BLOCKING; RAISES when the record cannot be read (the
-    caller keeps ``{}`` and reads it again next time)."""
+    record in ``db``. A working habit's note is ``key`` when the count knows
+    it, else read by ``ref`` (a row 18-a made before 18-b has no way yet,
+    and the page and the undo read it on the spot). BLOCKING; RAISES when
+    the record cannot be read (the caller keeps ``{}`` and reads it again
+    next time)."""
     if kind == M.KIND_COACH:
         return {"way": WAY_COACH}
     if kind == M.KIND_SKILL:
@@ -147,8 +187,9 @@ def way_of(db: Any, kind: str, ref: str, key: str = "") -> dict[str, Any]:
     if kind == M.KIND_REFINE:
         action = _journal_of(db, ref)
         return {"way": WAY_JOURNAL, "action_id": action} if action else {"way": WAY_NONE, "why": NO_COPY_KEPT}
-    if kind == M.KIND_HABIT and key:
-        return {"way": WAY_HABIT, "note": str(key)}
+    if kind == M.KIND_HABIT:
+        note = str(key or "") or _note_of(db, ref)
+        return {"way": WAY_HABIT, "note": note} if note else {"way": WAY_NONE, "why": ""}
     return {"way": WAY_NONE, "why": ""}
 
 
@@ -177,7 +218,9 @@ def answers(result_id: str, way: dict[str, Any], warning: bool, home: "dict[str,
     Only while its warning shows: Undo when its way back can be performed
     (a working habit's asks twice, as on its own screen), Keep it always,
     and for a kind with no way back here :data:`CANNOT` with its own page
-    instead of an Undo. PURE."""
+    instead of an Undo. A way NOT READ YET (``{}``: the page's own read of
+    it failed) is never "can't be undone": Keep it only, until it is read.
+    PURE."""
     none: dict[str, Any] = {"undo": None, "keep": None, "cannot": None}
     if not warning or not _ID.fullmatch(str(result_id or "")):
         return none
@@ -186,6 +229,8 @@ def answers(result_id: str, way: dict[str, Any], warning: bool, home: "dict[str,
     if w in WAYS:
         undo = _press(result_id, "undo", UNDO_LABEL, UNDO_NOTES[w], confirm=w == WAY_HABIT)
         return {"undo": undo, "keep": keep, "cannot": None}
+    if not w:
+        return {"undo": None, "keep": keep, "cannot": None}
     return {"undo": None, "keep": keep, "cannot": {"words": CANNOT, "home": home}}
 
 
@@ -428,8 +473,16 @@ async def undo_accepted_change(d: Any, result_id: str) -> dict[str, Any]:
     row = await asyncio.to_thread(_get, engine, rid)
     if row.undone_at is not None:
         raise Refused("This change was already undone.", 409)
-    way = await asyncio.to_thread(_way, engine, row)
+    try:
+        way = await asyncio.to_thread(_way, engine, row)
+    except Exception:  # noqa: BLE001 — said, never "can't be undone"
+        log.warning("change results: the way back of %s could not be read", rid, exc_info=True)
+        raise Refused(WAY_NOT_READ, 503, _home(row)) from None
     w = str(way.get("way") or "")
+    if not warns(row) and w != WAY_ARCHIVE:
+        # Only what the page and chat offer: a result that warns. (A new
+        # skill never has a verdict; its archive is served as it is.)
+        raise Refused(NOT_WARNING, 409, _home(row))
     if w not in WAYS:
         raise Refused(CANNOT, 422, _home(row))
     if not await asyncio.to_thread(_claim, engine, rid, utcnow()):
@@ -446,10 +499,12 @@ async def undo_accepted_change(d: Any, result_id: str) -> dict[str, Any]:
     except Refused:
         await asyncio.to_thread(_give_back, engine, rid)
         raise
-    except Exception as exc:  # noqa: BLE001 — said, never a 500 with a trace
+    except Exception as exc:  # noqa: BLE001 — said in plain words, never a 500 with a trace
         await asyncio.to_thread(_give_back, engine, rid)
         log.warning("change results: %s could not be undone", rid, exc_info=True)
-        raise Refused(f"That change could not be undone ({type(exc).__name__}).", 409, _home(row)) from None
+        from ..core.failures import plain_failure
+
+        raise Refused(plain_failure(UNDO_FAILED, exc), 409, _home(row)) from None
     try:
         await asyncio.to_thread(_done, engine, rid, words)
     except Exception:  # noqa: BLE001 — undone; only its words on the result are lost
@@ -483,7 +538,8 @@ def keep_accepted_change(engine: Any, result_id: str, *, now: Any = None) -> dic
 
 
 __all__ = [
-    "CANNOT", "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NO_COPY_KEPT", "Refused", "UNDO_LABEL", "UNDO_NOTES",
-    "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT", "WAY_JOURNAL", "WAY_NONE", "answers",
-    "keep_accepted_change", "loads", "undo_accepted_change", "warns", "way_of",
+    "CANNOT", "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NOT_WARNING", "NO_COPY_KEPT", "Refused", "UNDO_FAILED",
+    "UNDO_LABEL", "UNDO_NOTES", "UNDO_UNCONFIRMED", "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT", "WAY_JOURNAL",
+    "WAY_NONE", "WAY_NOT_READ", "answers", "keep_accepted_change", "loads", "undo_accepted_change", "warns",
+    "way_of",
 ]

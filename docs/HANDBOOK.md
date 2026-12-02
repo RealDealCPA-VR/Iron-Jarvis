@@ -161,7 +161,8 @@ say "since" and "before", never "because": the work itself may have changed.
   Improvements to see it.
 - **In chat.** "Did that change help?" shows the warning; "undo the change I
   accepted, it's making things worse" or "keep that change anyway" answers it
-  on a card, through the same Undo and Keep it as the page.
+  on a card, through the same Undo and Keep it as the page. Undoing a working
+  habit from chat asks once, on that card.
 
 ---
 
