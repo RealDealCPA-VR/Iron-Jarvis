@@ -27,7 +27,9 @@ that loads the model, embeds :data:`PROBE_PASSAGES` and reports, as one JSON
 line, the memory the model added to the process at its peak. The daemon
 starts it through ``core/procs`` in the background lane, bounded
 (``memory/builtin_embedder.PROBE_S``), so the cost the offer shows is
-MEASURED on this PC, never a published figure.
+MEASURED on this PC, never a published figure. The peak is the child's OWN
+(:func:`_peak`): on Linux never ``ru_maxrss``, which carries the peak of the
+process that started it (H-2).
 
 This module imports only the standard library at the top (numpy and
 onnxruntime inside the functions that need them), so the fetch script can
@@ -397,15 +399,47 @@ def _rss() -> int:
         return 0
 
 
+#: Where Linux keeps this process's own memory figures.
+PROC_STATUS = "/proc/self/status"
+
+
+def _own_peak_linux(path: str = PROC_STATUS) -> int:
+    """Linux: the most memory THIS process has held since its program
+    started, ``VmHWM`` (the high-water mark of its resident memory) in
+    :data:`PROC_STATUS`, in bytes. 0 when it cannot be read.
+
+    Never ``getrusage``'s ``ru_maxrss`` here (H-2): Linux hands a program the
+    peak of the process that started it (``exec`` keeps the old figure), so a
+    probe child started by the daemon, or by a test worker, read its
+    STARTER's size (1.7 GB on GitHub's Linux runner) and search by meaning
+    never turned itself on. ``VmHWM`` belongs to the memory ``exec`` gave
+    this program, so it counts nothing of the starter's."""
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                if line.startswith(b"VmHWM:"):
+                    fields = line.split()
+                    # "VmHWM:     123456 kB": the kernel always says kB.
+                    if len(fields) == 3 and fields[2] == b"kB" and fields[1].isdigit():
+                        return int(fields[1]) * 1024
+                    return 0
+    except (OSError, ValueError):
+        return 0
+    return 0
+
+
 def _peak() -> int:
     """The most memory this process has held so far (Windows: the peak
-    working set, what Task Manager's peak shows; elsewhere the most resident
+    working set, what Task Manager's peak shows; Linux: this process's own
+    high-water mark, :func:`_own_peak_linux`; elsewhere the most resident
     memory). 0 when it cannot be read."""
     try:
         if sys.platform == "win32":
             import psutil  # noqa: PLC0415
 
             return int(getattr(psutil.Process().memory_info(), "peak_wset", 0) or 0)
+        if sys.platform.startswith("linux"):
+            return _own_peak_linux()
         import resource  # noqa: PLC0415
 
         peak = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
@@ -417,9 +451,11 @@ def _peak() -> int:
 def probe(folder: "str | os.PathLike[str]") -> dict[str, Any]:
     """Load the model, embed :data:`PROBE_PASSAGES`, and say what it took:
     ``{ok, dim, passages, memory_bytes, base_bytes, peak_bytes, disk_bytes,
-    seconds}``, or ``{ok: False, why}``. ``memory_bytes`` is the peak minus
-    the process's memory before the runtime was loaded: what the model adds
-    to a process that already runs (the daemon)."""
+    seconds}``, or ``{ok: False, why}``. ``memory_bytes`` is THIS process's
+    peak minus its memory before the runtime was loaded: what the model adds
+    to a process that already runs (the daemon), whoever started it. A peak
+    that cannot be read gives no figure (None: "not measured"), never the
+    memory held at the end, which can be less than the peak."""
     import time  # noqa: PLC0415
 
     from .core._numpy import np  # noqa: PLC0415,F401 — the daemon has it already: not the model's cost
@@ -436,13 +472,14 @@ def probe(folder: "str | os.PathLike[str]") -> dict[str, Any]:
         dims = {len(model.embed(p)) for p in PROBE_PASSAGES}
     except ModelError as exc:
         return {"ok": False, "why": str(exc)}
-    peak = max(_peak(), _rss())
+    own_peak = _peak()
+    peak = max(own_peak, _rss())
     if dims != {DIM}:
         return {"ok": False, "why": "its answer could not be used"}
-    added = peak - before if before and peak > before else None
+    added = peak - before if before and own_peak and peak > before else None
     return {
         "ok": True, "dim": DIM, "passages": len(PROBE_PASSAGES),
-        "memory_bytes": added, "base_bytes": before or None, "peak_bytes": peak or None,
+        "memory_bytes": added, "base_bytes": before or None, "peak_bytes": (peak or None) if own_peak else None,
         "disk_bytes": folder_bytes(base), "seconds": round(time.monotonic() - started, 2),
     }
 

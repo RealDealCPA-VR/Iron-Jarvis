@@ -12,7 +12,9 @@ and the master plan's row R3.21 with D-16.1 and D-16.2):
 * two sentences that share no word but mean the same score above an
   unrelated one, on a held-out list that is never tuned to;
 * the cost is measured by a probe CHILD started through ``core/procs``
-  (bounded, the background lane), kept per model file and app version;
+  (bounded, the background lane), kept per model file and app version; the
+  figure is the child's OWN peak, whoever started it (H-2: on Linux it read
+  the starter's size), and a peak not read is "not measured";
 * ``negligible`` (D-16.1) at its edges on 4, 8, 16 and 64 GB;
 * it unloads after ten idle minutes (an injected clock);
 * never on without a Yes, except by the negligible rule: then once, through
@@ -344,6 +346,89 @@ def test_the_measured_cost_is_the_childs_figure_and_the_folders_size(monkeypatch
     # A new app version measures again.
     monkeypatch.setattr(BE, "app_version", lambda: "99.0.0")
     assert M._needs_measure(cost) is True
+
+
+# ---- H-2: the probe child's figure is its OWN, whoever started it ---------------
+#: The starter's memory in the H-2 test: three times the line, far more than
+#: the model's figure may be, and light on a runner and on this PC (held only
+#: for the few seconds the probe takes).
+BIG_STARTER = 3 * M.NEGLIGIBLE_MEMORY
+
+
+def _python_json(code: str, timeout: float = 180) -> dict:
+    """Run *code* in a fresh Python; its last stdout line is JSON."""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=timeout, cwd=str(ROOT))
+    lines = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+    assert proc.returncode == 0 and lines, proc.stderr.decode("utf-8", "replace")[-1500:]
+    return json.loads(lines[-1])
+
+
+def test_a_probe_child_started_by_a_big_process_reports_what_the_model_adds_not_its_starter(model_dir):
+    """H-2. On Linux ``ru_maxrss`` carried the starter's peak into the probe
+    child, so a probe started by the daemon or a test worker read its
+    STARTER's size (1,709,428,736 bytes on GitHub's Linux runner) and search
+    by meaning never turned itself on there. A starter that holds three times
+    the line starts the probe the product's way (``run_probe``: ``core/procs``,
+    the background lane): the figure stays under the line, and the child's
+    peak under what its starter holds."""
+    code = (
+        "import json\n"
+        "from iron_jarvis import meaning_model as mm\n"
+        "from iron_jarvis.memory import builtin_embedder as BE\n"
+        f"held = b'\\x01' * {BIG_STARTER}\n"  # every byte written: really held
+        "held_now = mm._rss()\n"
+        f"got = BE.run_probe({str(model_dir)!r}, fresh=True)\n"
+        "print(json.dumps({'starter_rss': held_now, 'held': len(held), 'got': got}))\n"
+    )
+    out = _python_json(code)
+    starter, got = out["starter_rss"], out["got"]
+    assert starter >= BIG_STARTER, out  # the starter really holds far more than the line
+    assert got["ok"] is True and got["dim"] == 384, got
+    assert isinstance(got["memory_bytes"], int) and 0 < got["memory_bytes"] <= M.NEGLIGIBLE_MEMORY, got
+    assert got["base_bytes"] < got["peak_bytes"] < starter, got  # its own peak, never its starter's
+
+
+def test_the_peak_is_this_process_own_high_water_mark_never_what_it_holds_at_the_end():
+    """H-2, the other side: the figure must never read SMALLER than the
+    truth. A fresh process that held 200 MB and gave it back reads a peak
+    about 200 MB over its start, though what it holds at the end is far
+    less; and its start reads nothing of the test worker that started it."""
+    size = 200 * MB
+    code = (
+        "import json\n"
+        "from iron_jarvis import meaning_model as mm\n"
+        "start = mm._peak()\n"
+        f"held = b'\\x01' * {size}\n"
+        "del held\n"
+        "print(json.dumps({'start': start, 'peak': mm._peak(), 'now': mm._rss()}))\n"
+    )
+    out = _python_json(code)
+    assert out["start"] > 0 and out["now"] > 0, out
+    assert out["peak"] - out["start"] >= size * 0.9, out
+    assert out["now"] < out["peak"] - size // 2, out  # given back: the memory now is not the peak
+
+
+def test_a_peak_that_cannot_be_read_is_not_measured_never_the_memory_held_at_the_end(model_dir, monkeypatch):
+    monkeypatch.setattr(mm, "_peak", lambda: 0)
+    got = mm.probe(model_dir)
+    assert got["ok"] is True and got["dim"] == 384, got
+    assert got["memory_bytes"] is None and got["peak_bytes"] is None, got
+    monkeypatch.setattr(BE, "find", lambda: model_dir)
+    monkeypatch.setattr(BE, "run_probe", lambda folder, timeout=BE.PROBE_S: dict(got))
+    cost = BE.measure()
+    assert cost["works"] is True and cost["memory_measured"] is False and cost["memory_bytes"] is None
+    assert M.negligible(cost, 64 * GB) is False  # never turned on by itself on a figure not read
+
+
+def test_the_linux_reading_is_vmhwm_in_kb_and_anything_else_reads_nothing(tmp_path):
+    status = tmp_path / "status"
+    status.write_bytes(b"Name:\tpython\nVmPeak:\t  999999 kB\nVmHWM:\t   123456 kB\nVmRSS:\t  100000 kB\n")
+    assert mm._own_peak_linux(str(status)) == 123456 * 1024
+    for other in (b"VmRSS:\t 100 kB\n", b"VmHWM:\t 12 MB\n", b"VmHWM:\t x kB\n", b"VmHWM:\n", b""):
+        status.write_bytes(other)
+        assert mm._own_peak_linux(str(status)) == 0, other
+    assert mm._own_peak_linux(str(tmp_path / "missing")) == 0
+    assert mm.PROC_STATUS == "/proc/self/status"
 
 
 @pytest.mark.parametrize("ram_gb", [4, 8, 16, 64])
