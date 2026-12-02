@@ -1805,9 +1805,23 @@ class WorkflowEngine:
                     if isinstance(out, dict) and str(out.get("summary") or "").strip():
                         body = str(out.get("summary") or "")
                         break
+            # H-1 review: a Local only run (``create_record``: its workflow was
+            # saved in Local only work, or it was started inside Local only
+            # work) reporting into a chat that is not Local only, read NOW (a
+            # read that fails is not Local only), says how it ended and the
+            # fixed words, never its steps' names or words, its workflow's
+            # name or a receipt's words (05-b review 5's rule).
+            home = False
+            if getattr(rec, "local_only", False) is True:
+                from ..providers.egress import thread_local_only
+
+                home = not await asyncio.to_thread(thread_local_only, self.platform.engine, chat)
+            if home:
+                workflow_name, lead, body = "", "", _cd.LOCAL_ONLY_RUN_WORDS
             report = {
                 "kind": "workflow", "name": workflow_name, "id": run_id, "href": "/workflows",
                 "outcome": word, "reason": lead, "words": body, "key": f"workflow:{run_id}",
+                **({_cd.REPORT_NAME_HOME: True} if getattr(rec, "local_only", False) is True else {}),
             }
             # Review (39-a, round 3): a step that ran at low trust (it read
             # flagged content; a later step may carry its words) marks the
@@ -1821,7 +1835,7 @@ class WorkflowEngine:
             ]
             receipt = await asyncio.to_thread(_cd.low_trust_receipt, self.platform.engine, ran)
             if receipt is not None:
-                report["receipt"] = receipt
+                report["receipt"] = _cd.receipt_kept_home(receipt) if home else receipt
             await asyncio.to_thread(_cd.report_to_chat, self.platform, chat, report)
         except Exception:  # noqa: BLE001 — the run's own record stands
             log.warning("workflow run %s could not report to its chat", run_id, exc_info=True)

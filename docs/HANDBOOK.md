@@ -131,14 +131,15 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ## What Local only work sets up stays Local only (v1.645.1)
 
-A schedule, rule, saved workflow, goal or night task made by **Local only**
-work now stays **Local only** itself, whatever becomes of the chat it reports
-to: it runs only on a model on your PC or network (any other model is refused
-by name), and its words stay out of a chat that is not Local only and out of
-your phone's messages. A schedule that could never run that way is not made,
-and one that is made can always be paused. A change Iron Jarvis makes to a
-document open in Word or a workbook open in Excel, and a version put back over
-a file, are now in its record of file changes, which the safety rules check.
+A schedule, rule, saved workflow, goal, watcher or night task made by **Local
+only** work now stays **Local only** itself, whatever becomes of the chat it
+reports to: it runs only on a model on your PC or network (any other model is
+refused by name), and when it reports into a chat that is not Local only it
+says how it went, never what it was asked or what it found. A schedule that
+could never run that way is not made, and one that is made can always be
+paused. A change Iron Jarvis makes to a document open in Word or a workbook
+open in Excel, and a version put back over a file, are now in its record of
+file changes, which the safety rules check.
 
 ---
 

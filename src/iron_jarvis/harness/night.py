@@ -752,13 +752,19 @@ def report_ended(engine: Any, task_id: str, *, event_bus: Any = None) -> dict[st
         if not chat or task["state"] not in _REPORT_WORDS:
             return {"ok": False, "why": "nothing to report"}
         morning = task.get("morning") if isinstance(task.get("morning"), dict) else {}
-        local_only = morning.get("local_only") is True
+        # H-1: or queued inside Local only work (its own mark: a task that
+        # ended before its session wrote any morning facts too).
+        local_only = morning.get("local_only") is True or task.get("local_only") is True
         private = False
         if local_only:
             from ..providers.egress import thread_local_only
 
             private = not thread_local_only(engine, chat)
-        parts = [f"“{' '.join(task['words'].split())[:200]}” in {task['folder']}."]
+        # H-1 review: into a chat that is not Local only, a Local only task
+        # is named only as one, and its words and folder stay out (a Local
+        # only run linked to an ordinary chat may have queued it: they were
+        # never written there).
+        parts = [] if private else [f"“{' '.join(task['words'].split())[:200]}” in {task['folder']}."]
         parts.extend(report_checks(morning))
         if private:
             parts.append(LOCAL_ONLY_REPORT_WORDS)
@@ -770,14 +776,14 @@ def report_ended(engine: Any, task_id: str, *, event_bus: Any = None) -> dict[st
                 text = " ".join(str(note.get("text") or "").split())
                 if text:
                     parts.append(text)
+        from .night_morning import LOCAL_ONLY_TITLE
+
         report = {
-            "kind": "night", "name": " ".join(task["words"].split())[:60], "id": task["id"],
-            "href": "/chat?view=code", "outcome": _REPORT_WORDS[task["state"]],
+            "kind": "night", "name": LOCAL_ONLY_TITLE if private else " ".join(task["words"].split())[:60],
+            "id": task["id"], "href": "/chat?view=code", "outcome": _REPORT_WORDS[task["state"]],
             "words": " ".join(parts), "key": f"night:{task['id']}",
         }
         if local_only:
-            from .night_morning import LOCAL_ONLY_TITLE
-
             # The bell's notice may reach the phone: never a Local only
             # task's words (``night_morning.shared_row``).
             report["notice_name"] = LOCAL_ONLY_TITLE

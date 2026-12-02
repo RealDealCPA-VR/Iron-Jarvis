@@ -71,6 +71,13 @@ class SentinelRecord(SQLModel, table=True):
     #: of its own: the rule's run reports). Additive columns.
     mode: str = "suggest"
     rule_id: str = Field(default="", index=True)
+    #: H-1 review: made INSIDE Local only work, so its task is that work's
+    #: words: its suggestion is Local only (the Yes's run is refused by name
+    #: off this network, ``motivation/notices.mint_watcher``) and its report
+    #: into a chat that is not Local only says no names and no task. Only
+    #: ever turned on; removing the watcher is the way out. Additive; NULL on
+    #: an older table reads as off.
+    local_only: bool | None = Field(default=False)
     created_at: datetime = Field(default_factory=utcnow)
 
     def decoded_config(self) -> dict:

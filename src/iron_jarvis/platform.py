@@ -2185,7 +2185,13 @@ def build_platform(
         # (v1.358.0) / "finished, but part of it failed", never "done" over a
         # run that fell short ("done" and "FAILED" are unchanged).
         head = _run_outcome.delivery_head(status)
-        message = f"Schedule “{task.name}”: {head}" + (f" — {excerpt}" if excerpt else "")
+        # H-1 review: a Local only schedule's name was written by the Local
+        # only work that made it, so this line (it reaches the phone) names it
+        # only as one, as a Local only night task's notice does.
+        from .scheduling.tools import LOCAL_ONLY_SCHEDULE_TITLE
+
+        named = LOCAL_ONLY_SCHEDULE_TITLE if payload.get("local_only") is True else f"Schedule “{task.name}”"
+        message = f"{named}: {head}" + (f" — {excerpt}" if excerpt else "")
         try:
             targets = list(payload.get("notify_channels") or platform.notifier.channels())
             if bell_says:
@@ -2418,25 +2424,33 @@ def build_platform(
             _run_outcome.STATUS_DID_NOTHING: _oc.WORD_DID_NOTHING,
             _run_outcome.STATUS_SKIPPED: "Skipped",
         }.get(status, _oc.WORD_FAILED)
-        words = detail
-        if fired.get("local_only") and fired.get("workflow_run"):
-            # H-1: a Local only schedule's workflow RAN, and this line may
-            # quote its steps (the step that stopped it, the ones it went on
-            # past): into a chat that is not Local only it says the fixed
-            # words instead, as a Local only run's own report does (05-b
-            # review 5). A chat that cannot be read is not Local only.
+        words, name = detail, task.name
+        if fired.get("local_only"):
+            # H-1: a Local only schedule (Local only work made it, so that
+            # work wrote its name too) reporting into a chat that is not
+            # Local only is named by its kind alone (H-1 review), and when
+            # its workflow RAN, this line, which may quote its steps (the step
+            # that stopped it, the ones it went on past), says the fixed words
+            # instead, as a Local only run's own report does (05-b review 5).
+            # A fire refused before any run keeps Iron Jarvis's own reason. A
+            # chat that cannot be read is not Local only.
             from .providers.egress import thread_local_only
 
             if not await asyncio.to_thread(thread_local_only, platform.engine, chat):
-                words = _cd.LOCAL_ONLY_RUN_WORDS
+                name = ""
+                if fired.get("workflow_run"):
+                    words = _cd.LOCAL_ONLY_RUN_WORDS
         report = {
             "kind": "schedule",
-            "name": task.name,
+            "name": name,
             "id": task.id,
             "href": "/schedules",
             "outcome": word,
             "words": words,
             "key": f"schedule:{task.id}:{fire_key}",
+            # H-1 review: the bell's notice (it may reach the phone) never
+            # names a Local only schedule.
+            **({_cd.REPORT_NAME_HOME: True} if fired.get("local_only") else {}),
         }
         try:
             await asyncio.to_thread(_cd.report_to_chat, platform, chat, report)
@@ -2610,7 +2624,10 @@ def build_platform(
 
                 _report = fire_options.get(_cd_home.REPORT_OPTION)
                 if isinstance(_report, dict):
-                    fire_options[_cd_home.REPORT_OPTION] = {**_report, _cd_home.REPORT_WORDS_HOME: True}
+                    # H-1 review: and its name, which that work wrote.
+                    fire_options[_cd_home.REPORT_OPTION] = {
+                        **_report, _cd_home.REPORT_WORDS_HOME: True, _cd_home.REPORT_NAME_HOME: True,
+                    }
             if rehearsal_id:
                 # Leap 06-a: the run carries its rehearsal; the person who
                 # pressed Rehearse started it (passed only then).
@@ -2653,6 +2670,9 @@ def build_platform(
                     knob["context_from"],
                     event_bus=platform.event_bus,
                     session_id=session.id,
+                    # H-1 review 2: a Local only result reaches a Local only fire only.
+                    local_only=fire_options.get("local_only") is True
+                    or _knobs.session_options(session).get("local_only") is True,
                 )
                 extras.append(block)
                 if note:

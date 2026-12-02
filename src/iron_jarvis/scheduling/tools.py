@@ -283,7 +283,11 @@ class ScheduleListTool(Tool):
         lines: list[str] = []
         results: list[dict[str, Any]] = []
         for rec in rows:
-            when, does = when_words(rec), _does_words(rec)
+            # H-1 review: a Local only schedule's task words reach only a turn
+            # that may be handed a Local only chat's text (and a query cannot
+            # match them either).
+            when = when_words(rec)
+            does = f"does: {LOCAL_ONLY_DOES}" if kept_home_from_turn(rec) else _does_words(rec)
             text = f"{rec.name} {does}".lower()
             if words and not all(w in text for w in words):
                 continue
@@ -330,6 +334,33 @@ def stamp_local_only(payload: Any) -> Any:
     if not local_only_now():
         return payload
     return {**(payload if isinstance(payload, dict) else {}), "local_only": True}
+
+
+#: H-1 review: how a Local only schedule (``payload.local_only``) is named in
+#: its fire's line to every destination (the phone included): never by the
+#: name the Local only work that made it gave it (the night tasks' rule,
+#: ``night_morning.LOCAL_ONLY_TITLE``).
+LOCAL_ONLY_SCHEDULE_TITLE = "A Local only schedule"
+#: H-1 review: what a Local only record does, said to a turn that may not be
+#: handed a Local only chat's text (``egress.may_recall_local_only_chats``):
+#: ``schedule_list`` and ``start_list`` (05-b review 4's rule).
+LOCAL_ONLY_DOES = "a Local only task"
+
+
+def kept_home_from_turn(rec: Any) -> bool:
+    """H-1 review: must ``rec`` (a schedule) keep what it does out of THIS
+    turn's answer? It is Local only (``payload.local_only``; a payload that
+    cannot be read counts as Local only) and the turn may not be handed a
+    Local only chat's text. Never raises."""
+    from ..providers.egress import may_recall_local_only_chats
+
+    if may_recall_local_only_chats():
+        return False
+    try:
+        payload = rec.decoded_payload()
+    except Exception:  # noqa: BLE001 - unreadable: fail closed
+        return True
+    return isinstance(payload, dict) and payload.get("local_only") is True
 
 
 #: Idea 39 (39-a): the words on a create card when the record reports here.

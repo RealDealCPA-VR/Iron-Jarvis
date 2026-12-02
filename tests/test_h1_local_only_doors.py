@@ -165,9 +165,19 @@ def test_a_schedule_a_local_only_run_makes_runs_local_only_and_a_cloud_model_is_
     assert row.last_status == "error" and not row.last_session_id, (row.last_status, row.last_detail)
     assert _sessions(desk, "schedule:hartley-reminder") == [], "no run was made"
     # No run existed, so the phone line may say Iron Jarvis's own reason (the
-    # model it refused by name), never the task's words.
-    (line,) = [m for m in sent if "hartley-reminder" in m]
+    # model it refused by name), never the task's words, and (H-1 review 2)
+    # never the name the Local only run gave the schedule. MUTATION (red):
+    # name it in ``_deliver_outcome``.
+    from iron_jarvis.scheduling.tools import LOCAL_ONLY_SCHEDULE_TITLE
+
+    (line,) = [m for m in sent if m.startswith(LOCAL_ONLY_SCHEDULE_TITLE)]
     assert "nothing was sent to" in line and "PROBE" not in line, line
+    assert not any("hartley" in m.lower() for m in sent), sent
+    # Its report into the ordinary chat (the fire's own, no run existed):
+    # named by its kind alone. MUTATION (red): keep ``task.name`` in
+    # ``_schedule_report``.
+    (said,) = [m for m in _chat_lines(desk) if (m.get("reportFrom") or {}).get("kind") == "schedule"]
+    assert said["content"].startswith("From your schedule.") and "hartley" not in json.dumps(said).lower(), said
     # A "when another task fails" rule hears this end as Local only work's
     # (its own words, ``does``, are that work's), though no run existed.
     # MUTATION (red): drop ``_schedule_kept_home`` in ``ending_of_schedule``.
@@ -235,11 +245,13 @@ def test_a_local_only_schedule_can_always_be_paused_from_the_schedules_page(desk
     """H-1 review: the default model moved to the cloud after a Local only
     run made the schedule; the page's pause and a new time land nothing new,
     so they are never refused (they were 409, "Nothing was made"); an edit
-    of its words is still judged (19-b). Through the REAL route. MUTATION
-    (red): drop ``same`` in ``checks.check_payload``."""
+    of its words is still judged (19-b), in the EDIT's own words (review 2:
+    the offer's sentence spoke of "your newest chat" and "Nothing was
+    made"). Through the REAL route. MUTATION (red): drop ``same`` in
+    ``checks.check_payload``; give an edit ``LOCAL_ONLY_OFF_NETWORK``."""
     import httpx
 
-    from iron_jarvis.scheduling import offers
+    from iron_jarvis.scheduling import checks
 
     assert call(desk, "schedule_create", {"name": "kept", "run_at": "2099-01-01T09:00:00", "task": TASK},
                 local_only=True).ok
@@ -256,34 +268,50 @@ def test_a_local_only_schedule_can_always_be_paused_from_the_schedules_page(desk
     moved = asyncio.run(patch({"run_at": "2099-02-01T09:00:00"}))
     assert moved.status_code == 200, moved.text
     reworded = asyncio.run(patch({"payload_set": {"task": "Something else"}}))
-    assert reworded.status_code == 409 and reworded.json()["detail"] == offers.LOCAL_ONLY_OFF_NETWORK
+    edit_words = (
+        "This schedule is Local only, so it may run only on a model on this PC or your own network, and "
+        f"{egress.friendly_name('openai')} (gpt-5) is not one, so every run would be refused. Nothing was changed. "
+        "Name a model on this PC or your network for it."
+    )
+    assert checks.LOCAL_ONLY_SCHEDULE_EDIT.format(model=f"{egress.friendly_name('openai')} (gpt-5)") == edit_words
+    assert reworded.status_code == 409 and reworded.json()["detail"] == edit_words, reworded.text
     assert _schedule_payload(desk, "kept") == {"task": TASK, "local_only": True}
+    # chat's schedule_update from a chat that is not Local only: the same words.
+    upd = call(desk, "schedule_update", {"name": "kept", "payload": {"task": "Something else"}}, local_only=False)
+    assert not upd.ok and upd.error == edit_words, upd.error
 
 
 def test_a_local_only_schedules_words_stay_off_the_phone_and_out_of_a_chat_that_is_not_local_only(desk, monkeypatch):
     """Its run's own report says the fixed words in the ordinary chat, and the
-    phone / desktop line says how it ended with no words. MUTATION (red):
-    drop the ``REPORT_WORDS_HOME`` mark in ``_dispatch_scheduled`` -> the run's
-    words reach the chat; pass ``detail`` for ``kept_home`` -> they reach the
-    phone."""
+    phone / desktop line says how it ended with no words; (review 2) neither
+    says the name the Local only run gave it. MUTATION (red): drop the
+    ``REPORT_WORDS_HOME`` mark in ``_dispatch_scheduled`` -> the run's words
+    reach the chat; drop ``REPORT_NAME_HOME`` there, or its reading in
+    ``chat_delivery.report_line_for_session`` -> the name does; pass
+    ``detail`` for ``kept_home`` -> the words reach the phone."""
+    from iron_jarvis.scheduling.tools import LOCAL_ONLY_SCHEDULE_TITLE
+
     sent: list[str] = []
     monkeypatch.setattr(desk.p.notifier, "notify", lambda message, channels=None, **kw: sent.append(message) or {})
-    assert call(desk, "schedule_create", {"name": "kept", "run_at": "2099-01-01T09:00:00", "task": TASK},
+    assert call(desk, "schedule_create", {"name": "hartley-kept", "run_at": "2099-01-01T09:00:00", "task": TASK},
                 local_only=True).ok
     assert call(desk, "schedule_create", {"name": "told", "run_at": "2099-01-01T09:00:00", "task": TASK},
                 local_only=False).ok
-    asyncio.run(desk.p.scheduler.run_now("kept"))
-    (run,) = _sessions(desk, "schedule:kept")
+    asyncio.run(desk.p.scheduler.run_now("hartley-kept"))
+    (run,) = _sessions(desk, "schedule:hartley-kept")
     assert session_options(run)["local_only"] is True
     with session_scope(desk.p.engine) as db:
         run = db.get(Session, run.id)
         db.expunge(run)
     out = cd.deliver_session_line(desk.p.engine, run)
     assert out.get("ok"), out
-    line = [m for m in _chat_lines(desk) if (m.get("reportFrom") or {}).get("name") == "kept"][-1]
+    sid = desk.p.scheduler.get("hartley-kept").id
+    line = [m for m in _chat_lines(desk) if (m.get("reportFrom") or {}).get("id") == sid][-1]
     assert cd.LOCAL_ONLY_RUN_WORDS in line["content"] and "PROBE-H1-WORDS" not in json.dumps(line), line
-    kept_line = [m for m in sent if "“kept”" in m]
+    assert line["content"].startswith("From your schedule.") and "hartley" not in json.dumps(line).lower(), line
+    kept_line = [m for m in sent if m.startswith(LOCAL_ONLY_SCHEDULE_TITLE)]
     assert kept_line and all("—" not in m and "PROBE" not in m for m in kept_line), kept_line
+    assert not any("hartley" in m.lower() for m in sent), sent
     # The control: the same schedule made outside Local only work is told.
     asyncio.run(desk.p.scheduler.run_now("told"))
     told_line = [m for m in sent if "“told”" in m]
@@ -559,3 +587,289 @@ def test_a_night_task_queued_inside_local_only_work_runs_its_session_local_only(
     # (what every turn of it reads), with no flag on the request.
     row = S.create(desk.p.engine, str(repo), "night", setup)
     assert asyncio.run(egress.effective_local_only(desk.p.engine, None, row.id)) is True
+
+
+# --------------------------------------------------------------------------- #
+# H-1 review 2: what each record SAYS into a chat that is not Local only
+# --------------------------------------------------------------------------- #
+
+
+def _reports(desk, kind: str, tid: str = PLAIN) -> list[dict]:
+    return [m for m in _chat_lines(desk, tid) if (m.get("reportFrom") or {}).get("kind") == kind]
+
+
+def test_a_workflow_saved_in_local_only_work_reports_no_words_into_a_chat_that_is_not_local_only(desk, monkeypatch):
+    """The reviewer's probe: saved inside Local only work, then RUN from the
+    ordinary chat (``workflow_run``, outside any scope), its end's report in
+    that chat says how it ended and the fixed words: never its steps'
+    summary, its steps' names or its workflow's name. The control: a plain
+    workflow run the same way is told. MUTATION (red): drop ``home`` in
+    ``WorkflowEngine._report_end``."""
+    from iron_jarvis.workflows.models import WorkflowRunRecord
+    from iron_jarvis.workflows.tools import WorkflowRunTool
+
+    steps = [{"name": "Chase PROBE", "kind": "agent", "agent": "builder", "task": TASK}]
+    assert call(desk, "workflow_create", {"name": "hartley-chase", "steps": steps}, local_only=True).ok
+    assert call(desk, "workflow_create", {"name": "plain-chase", "steps": steps}, local_only=False).ok
+    launched: list = []
+    monkeypatch.setattr(WorkflowRunTool, "_launch", lambda self, coro, run_id: launched.append(coro) or object())
+
+    async def run(name: str) -> None:
+        res = await desk.p.registry.invoke("workflow_run", {"name": name}, _ctx(desk), desk.p.permissions,
+                                           session_allow=["workflow_run"])
+        assert res.ok, res.error
+        await launched.pop()
+
+    asyncio.run(run("hartley-chase"))
+    with session_scope(desk.p.engine) as db:
+        (rec,) = list(db.exec(select(WorkflowRunRecord)))
+        db.expunge(rec)
+    assert rec.local_only is True and rec.status == "completed", rec.status
+    said = json.loads(rec.outputs_json)["Chase PROBE"]["summary"]
+    assert said.strip()
+    (line,) = _reports(desk, "workflow")
+    assert cd.LOCAL_ONLY_RUN_WORDS in line["content"], line
+    blob = json.dumps(line)
+    assert said not in blob and "PROBE" not in blob and "hartley" not in blob.lower(), line
+    assert line["content"].startswith("From your workflow.") and line["reportFrom"]["name"] == ""
+    # The control: the plain workflow, run the same way, is told.
+    asyncio.run(run("plain-chase"))
+    told = _reports(desk, "workflow")[-1]
+    assert "plain-chase" in told["content"] and cd.LOCAL_ONLY_RUN_WORDS not in told["content"], told
+
+
+def test_a_night_task_local_only_work_queued_reports_no_words_into_a_chat_that_is_not_local_only(desk):
+    """The reviewer's probe: queued by ``night_task_add`` inside Local only
+    work from a run linked to the ordinary chat, it ends (before any morning
+    facts were written: the task's own mark decides) and reports to that
+    chat: named only as a Local only task, never its words or its folder.
+    MUTATION (red): drop ``task.get("local_only")`` in
+    ``night.report_ended``, or its ``parts = []`` / ``LOCAL_ONLY_TITLE``."""
+    from sqlalchemy import update
+
+    from iron_jarvis.harness import night as N
+    from iron_jarvis.harness.night_morning import LOCAL_ONLY_TITLE
+    from tests.test_build_git_v1375 import make_repo
+
+    repo = make_repo(desk.tmp / "shop")
+    res = call(desk, "night_task_add", {"words": "Fix the Hartley ledger script PROBEWORDS", "folder": str(repo)},
+               local_only=True)
+    assert res.ok, res.error
+    (task,) = N.list_tasks(desk.p.engine)
+    assert task["local_only"] is True
+    with session_scope(desk.p.engine) as db:
+        db.exec(update(N.NightTaskRecord).where(N.NightTaskRecord.id == task["id"])
+                .values(state=N.RUNNING, chat_thread_id=PLAIN))
+        db.commit()
+    assert N.finish_task(desk.p.engine, task["id"], N.DONE, event_bus=desk.p.event_bus) is True
+    (line,) = _reports(desk, "night")
+    blob = json.dumps(line)
+    assert "PROBEWORDS" not in blob and "Hartley" not in blob and str(repo) not in blob and "shop" not in blob, line
+    assert line["reportFrom"]["name"] == LOCAL_ONLY_TITLE and N.LOCAL_ONLY_REPORT_WORDS in line["content"], line
+
+
+def test_a_rule_local_only_work_made_is_named_by_its_kind_alone_in_its_report_and_its_alert(desk, monkeypatch):
+    """Its run's report into the ordinary chat names it by its kind alone
+    (``REPORT_NAME_HOME``), while a 05-b rule made in that chat keeps its
+    name; its "couldn't start" alert (it reaches the phone) never names it.
+    MUTATION (red): drop ``REPORT_NAME_HOME`` in ``ReflexRouter._run_session``,
+    or the blank ``rule`` in ``_announce_failure``."""
+    from iron_jarvis.comm.notifier import _title_only, format_event
+    from iron_jarvis.core.events import EventType
+
+    desk.router._launch = lambda coro, _sid: coro.close()
+    rule = _rule(desk, "Hartley reminder", local_only=True)
+    plain = _rule(desk, "Tell me plainly", local_only=False)
+    seen = spy_sessions(desk, monkeypatch)
+    assert asyncio.run(desk.router.execute(rule, {"text": "x"})).get("ok")
+    report = seen[-1]["options"][cd.REPORT_OPTION]
+    assert report[cd.REPORT_WORDS_HOME] is True and report[cd.REPORT_NAME_HOME] is True
+    assert asyncio.run(desk.router.execute(plain, {"text": "x", "local_only": "1"})).get("ok")
+    assert cd.REPORT_NAME_HOME not in seen[-1]["options"][cd.REPORT_OPTION], "05-b: its name was written there"
+    # (The report line reads the mark in ``chat_delivery``, the schedule's
+    # test above.) The alert:
+    events: list[tuple[str, dict]] = []
+    real = desk.p.event_bus.publish
+
+    async def publish(etype, payload=None, **kw):
+        events.append((str(etype), dict(payload or {})))
+        return await real(etype, payload, **kw)
+
+    monkeypatch.setattr(desk.p.event_bus, "publish", publish)
+    far = _rule(desk, "Hartley hand-off", local_only=True, action="remote_agent", target="far-box")
+    assert not asyncio.run(desk.router.execute(far, {"text": "x"})).get("ok")
+    (failed,) = [p for t, p in events if t == EventType.REFLEX_FAILED]
+    assert failed["rule"] == "" and failed["local_only"] is True, failed
+    # As the notifier says it (its Local only reading leaves the reason out).
+    said = format_event(_title_only({"type": EventType.REFLEX_FAILED, "payload": failed}))
+    assert said == "A rule couldn't start", said
+
+
+def test_a_watcher_local_only_work_made_runs_its_suggestion_local_only_and_reports_no_names(desk, monkeypatch, tmp_path):
+    """The watcher door (the review: it CAN send Local only words to a model:
+    its suggestion's Yes runs its task). Made through the REAL registry
+    inside Local only work from a run linked to the ordinary chat: marked;
+    its suggestion is Local only, and the Yes's run is refused by name on a
+    cloud model; its report into the ordinary chat says how many files,
+    never their names, its name or its task. Outside Local only work:
+    unmarked. MUTATION (red): drop the stamp in ``SentinelAddTool.execute``,
+    ``rec.local_only`` in ``notices.mint_watcher``, or ``home`` in
+    ``SentinelService.report_to_chat``."""
+    from iron_jarvis.motivation.notices import mint_watcher
+    from iron_jarvis.sentinels.service import LOCAL_ONLY_WATCHER_WORDS
+
+    folder = tmp_path / "Hartley intake"
+    folder.mkdir()
+    res = call(desk, "sentinel_add", {"name": "hartley-watch", "path": str(folder), "task": TASK}, local_only=True)
+    assert res.ok, res.error
+    other = tmp_path / "plain"
+    other.mkdir()
+    assert call(desk, "sentinel_add", {"name": "plain-watch", "path": str(other), "task": "Tidy it"},
+                local_only=False).ok
+    rec = desk.p.sentinels.get("hartley-watch")
+    assert rec.local_only is True and desk.p.sentinels.get("plain-watch").local_only is False
+    assert rec.chat_thread_id == PLAIN
+    changed = [{"path": str(folder / "Hartley_1040.pdf")}]
+    from iron_jarvis.core.events import EventType
+
+    events: list[tuple[str, dict]] = []
+    real = desk.p.event_bus.publish
+
+    async def publish(etype, payload=None, **kw):
+        events.append((str(etype), dict(payload or {})))
+        return await real(etype, payload, **kw)
+
+    monkeypatch.setattr(desk.p.event_bus, "publish", publish)
+    proposal = mint_watcher(desk.p, rec, changed)
+    assert proposal is not None and proposal.local_only is True
+    # Its notice carries the bus's Local only stamp (no alert or webhook
+    # carries its words). MUTATION (red): drop the stamp in ``_announce``.
+    (told,) = [p for t, p in events if t == EventType.AUTONOMY_PROPOSED]
+    assert told.get("local_only") is True, told
+    plain_prop = mint_watcher(desk.p, desk.p.sentinels.get("plain-watch"), [{"path": str(other / "a.txt")}])
+    assert plain_prop is not None and plain_prop.local_only is False
+    # The Yes, while the default model is in the cloud: refused by name.
+    desk.p.intent.orchestrator = desk.p.orchestrator
+    desk.p.config.default_provider, desk.p.config.default_model = "openai", "gpt-5"
+    seen = spy_sessions(desk, monkeypatch)
+    with pytest.raises(egress.LocalOnlyRefused) as refused:
+        asyncio.run(desk.p.intent.approve(proposal.id))
+    assert refused.value.provider == "openai" and seen[-1]["options"]["local_only"] is True
+    # Its report into the ordinary chat.
+    out = desk.p.sentinels.report_to_chat(rec, changed, suggested=True)
+    assert out["reported"], out
+    (line,) = _reports(desk, "watcher")
+    blob = json.dumps(line)
+    assert "Hartley" not in blob and "hartley" not in blob and "PROBE" not in blob, line
+    assert LOCAL_ONLY_WATCHER_WORDS in line["content"] and "1 new or changed file." in line["content"], line
+    assert line["content"].startswith("From your watcher."), line
+
+
+def test_chat_lists_say_a_local_only_schedules_task_only_to_local_only_work(desk):
+    """``schedule_list`` and ``start_list`` (05-b review 4's rule): a turn
+    that may not be handed a Local only chat's text hears "a Local only
+    task", never its words, and a query cannot match them; Local only work
+    hears them. MUTATION (red): drop ``kept_home_from_turn`` in
+    ``ScheduleListTool.execute``, or the gate in ``starts.list_starts``."""
+    assert call(desk, "schedule_create", {"name": "hartley-kept", "run_at": "2099-01-01T09:00:00", "task": TASK},
+                local_only=True).ok
+    assert call(desk, "schedule_create", {"name": "plants", "run_at": "2099-01-01T09:00:00",
+                                          "task": "Water the plants"}, local_only=False).ok
+    rule = _rule(desk, "Tell me", local_only=True)
+    plain_list = call(desk, "schedule_list", {}, local_only=False)
+    assert plain_list.ok and "PROBE" not in plain_list.output and "a Local only task" in plain_list.output
+    assert "Water the plants" in plain_list.output
+    assert "Water the plants" in call(desk, "schedule_list", {"query": "plants"}, local_only=False).output
+    hidden = call(desk, "schedule_list", {"query": "PROBE-H1-WORDS"}, local_only=False)
+    assert "No scheduled task matches" in hidden.output, hidden.output
+    assert "PROBE-H1-WORDS" in call(desk, "schedule_list", {}, local_only=True).output
+    starts = call(desk, "start_list", {}, local_only=False)
+    assert starts.ok and "PROBE" not in starts.output and "A Local only task." in starts.output, starts.output
+    assert rule.name in starts.output
+    assert "PROBE-H1-WORDS" in call(desk, "start_list", {}, local_only=True).output
+
+
+def test_an_undo_of_a_removal_brings_a_record_back_local_only(desk, tmp_path):
+    """No door turns Local only off, an Undo included: a rule, a workflow, a
+    goal and a watcher Local only work made come back Local only when their
+    removal is undone (the snapshot carries it; a restore only ever turns it
+    on). MUTATION (red): drop ``local_only`` in any ``snap_*`` or
+    ``restore_*``."""
+    from iron_jarvis.motivation.models import GoalRecord
+    from iron_jarvis.settings import records as R
+    from iron_jarvis.workflows.store import WorkflowStore
+
+    rule = _rule(desk, "Tell me", local_only=True)
+    steps = [{"name": "Sum", "kind": "agent", "agent": "builder", "task": TASK}]
+    assert call(desk, "workflow_create", {"name": "books", "steps": steps}, local_only=True).ok
+    gid = call(desk, "goal_add", {"text": TASK}, local_only=True).data["id"]
+    folder = tmp_path / "in"
+    folder.mkdir()
+    assert call(desk, "sentinel_add", {"name": "watch", "path": str(folder), "task": TASK}, local_only=True).ok
+
+    snaps = {
+        "rule": R.snap_reflex(desk.p, rule.id), "workflow": R.snap_workflow(desk.p, "books"),
+        "goal": R.snap_goal(desk.p, gid), "watcher": R.snap_sentinel(desk.p, "watch"),
+    }
+    assert all(s and s.get("local_only") is True for s in snaps.values()), snaps
+    desk.p.reflex.remove(rule.id)
+    WorkflowStore(desk.p.engine).remove("books")
+    with session_scope(desk.p.engine) as db:
+        db.delete(db.get(GoalRecord, gid))
+        db.commit()
+    desk.p.sentinels.remove("watch")
+    R.restore_reflex(desk.p, rule.id, snaps["rule"])
+    R.restore_workflow(desk.p, "books", snaps["workflow"])
+    R.restore_goal(desk.p, gid, snaps["goal"])
+    R.restore_sentinel(desk.p, "watch", snaps["watcher"])
+    assert desk.p.reflex.get(rule.id).local_only is True
+    assert WorkflowStore(desk.p.engine).get("books").local_only is True
+    assert desk.p.intent.get_goal(gid).local_only is True
+    assert desk.p.sentinels.get("watch").local_only is True
+
+
+def test_an_earlier_result_of_local_only_work_reaches_only_a_local_only_fire():
+    """``context_from`` (review 2's note): another schedule's last run said
+    something; when that schedule or that run is Local only, a fire that is
+    not Local only is told it was left out. MUTATION (red): drop the gate in
+    ``knobs.earlier_result``."""
+    from iron_jarvis.scheduling import knobs
+
+    def scheduler(payload: dict):
+        rec = SimpleNamespace(last_session_id="s1", decoded_payload=lambda: payload)
+        return SimpleNamespace(get=lambda name: rec)
+
+    def orch(options: dict):
+        prev = SimpleNamespace(summary="PROBE what the Hartley run found", options_json=json.dumps(options),
+                               finished_at=None, created_at=None)
+        return SimpleNamespace(get_session=lambda sid: prev)
+
+    for payload, options in (({"local_only": True}, {}), ({}, {"local_only": True})):
+        block, note = knobs.earlier_result(scheduler(payload), orch(options), "hartley")
+        assert "PROBE" not in block and note == "the earlier result from hartley is Local only, so it was left out"
+        block, note = knobs.earlier_result(scheduler(payload), orch(options), "hartley", local_only=True)
+        assert "PROBE" in block and note == ""
+    block, _ = knobs.earlier_result(scheduler({}), orch({}), "hartley")
+    assert "PROBE" in block, "a plain result reaches a plain fire, as before"
+
+
+def test_a_schedule_for_a_custom_agent_is_judged_by_that_agents_own_model(desk):
+    """Review 2's note: a Local only run makes a schedule for a custom agent
+    on a model that stays home while the default model is in the cloud: it is
+    made (the fire runs on the agent's model), and one for an agent on a
+    cloud model is refused, naming THAT model. MUTATION (red): drop the agent
+    in ``checks._fire_model``."""
+    from iron_jarvis.scheduling import checks
+
+    desk.p.agents_registry.register("homebody", "Works here.", ["read_file"], provider="mock", model="mock-1")
+    desk.p.agents_registry.register("roamer", "Works away.", ["read_file"], provider="openai", model="gpt-5")
+    desk.p.config.default_provider, desk.p.config.default_model = "openai", "gpt-5"
+    home = call(desk, "schedule_create", {"name": "home", "run_at": "2099-01-01T09:00:00", "task": TASK,
+                                          "payload": {"agent_type": "homebody"}}, local_only=True)
+    assert home.ok, home.error
+    desk.p.config.default_provider, desk.p.config.default_model = "mock", ""
+    away = call(desk, "schedule_create", {"name": "away", "run_at": "2099-01-01T09:00:00", "task": TASK,
+                                          "payload": {"agent_type": "roamer"}}, local_only=True)
+    assert not away.ok
+    assert away.error == _never_runs(f"{egress.friendly_name('openai')} (gpt-5)", "Nothing was made.",
+                                     checks.LOCAL_ONLY_SCHEDULE_FIX_TASK)

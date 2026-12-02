@@ -52,12 +52,24 @@ def _workflow_steps(platform: Any, payload: dict) -> Any:
 def _fire_model(platform: Any, payload: dict) -> "tuple[str, str]":
     """H-1: ``(provider, model)`` a task fire of ``payload`` would run on, as
     the fire's own door judges it (``orchestrator.create_session``): the
-    payload's pair, else the app's default provider with its default model.
-    A schedule a Local only run made names no model, so its edit is judged by
-    the model it would really use, never refused for naming none. BLOCKING-
-    free; never raises."""
+    payload's pair, else (H-1 review) the custom agent's own pair when it
+    names one (``agents/resolve.resolve_for_unattended``: the payload's
+    provider, else the agent's; the payload's model, else the agent's), else
+    the app's default provider with its default model. A schedule a Local
+    only run made names no model, so its edit is judged by the model it would
+    really use, never refused for naming none. BLOCKING (one agent read);
+    never raises."""
     provider = str(payload.get("provider") or "").strip()
     model = str(payload.get("model") or "").strip()
+    agent = payload.get("agent_type")
+    if isinstance(agent, str) and agent.strip():
+        try:
+            rec = platform.agents_registry.get(agent.strip())
+        except Exception:  # noqa: BLE001 - a builtin, or none: the default
+            rec = None
+        if rec is not None:
+            provider = provider or str(getattr(rec, "provider", "") or "").strip()
+            model = model or str(getattr(rec, "model", "") or "").strip()
     if provider:
         return provider, model
     cfg = getattr(platform, "config", None)
@@ -80,6 +92,17 @@ LOCAL_ONLY_SCHEDULE_FIX_TASK = (
 LOCAL_ONLY_SCHEDULE_FIX_WORKFLOW = (
     " Its steps run on the default model: make a model on this PC or your network the default, or set it "
     "up from a chat that is not Local only."
+)
+#: H-1 review 2: what an EDIT of a schedule that already runs Local only
+#: answers when its new words or model would leave this network (the page's
+#: form, chat's ``schedule_update`` from a chat that is not Local only): the
+#: Accept sentence (``offers.LOCAL_ONLY_OFF_NETWORK``) is about an offer and
+#: "your newest chat", untrue here. Removing the schedule is the way out of
+#: Local only, so the way out here is a model that stays home.
+LOCAL_ONLY_SCHEDULE_EDIT = (
+    "This schedule is Local only, so it may run only on a model on this PC or your own network, and "
+    "{model} is not one, so every run would be refused. Nothing was changed. Name a model on this PC or "
+    "your network for it."
 )
 #: H-1 review: what a fire's model and words are read from. An edit that
 #: changes none of them (a pause, a new time) lands nothing new to judge.
@@ -111,16 +134,26 @@ def local_only_problem(platform: Any, kind: str, payload: Any, *, nothing: str =
             fix = LOCAL_ONLY_SCHEDULE_FIX_WORKFLOW
         else:
             return ""
-        from ..providers.egress import friendly_name
         from .offers import _model_stays_home
 
         if _model_stays_home(platform, provider, model):
             return ""
-        name = friendly_name(provider, getattr(platform, "providers", None)) if provider else "the default model"
-        shown = f"{name} ({model})" if model else name
+        shown = _shown_model(platform, provider, model)
     except Exception:  # noqa: BLE001 - unsure: it does not stay home
         shown, fix = "the model it would use", ""
     return LOCAL_ONLY_SCHEDULE.format(model=shown, nothing=nothing) + fix
+
+
+def _shown_model(platform: Any, provider: str, model: str) -> str:
+    """The model a refusal names: "OpenAI (gpt-5)", or "the default model"
+    when no provider is known. Never raises."""
+    try:
+        from ..providers.egress import friendly_name
+
+        name = friendly_name(provider, getattr(platform, "providers", None)) if provider else "the default model"
+    except Exception:  # noqa: BLE001
+        name = provider or "the default model"
+    return f"{name} ({model})" if model else name
 
 
 def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_user: bool = True) -> None:
@@ -233,8 +266,13 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
             # time, "report here") lands nothing new, so it is never refused
             # here: a pause always works. Its fire still refuses by name.
             same = was_home and all(payload.get(k) == stored.get(k) for k in _FIRE_KEYS)
-            if not same and not _model_stays_home(platform, *_fire_model(platform, payload)):
-                raise ScheduleRefused(status_code=409, detail=LOCAL_ONLY_OFF_NETWORK)
+            pair = _fire_model(platform, payload)
+            if not same and not _model_stays_home(platform, *pair):
+                # H-1 review 2: an edit says its own sentence; Accept and
+                # Rehearse (no row yet) keep the offer's.
+                detail = (LOCAL_ONLY_SCHEDULE_EDIT.format(model=_shown_model(platform, *pair)) if was_home
+                          else LOCAL_ONLY_OFF_NETWORK)
+                raise ScheduleRefused(status_code=409, detail=detail)
     # v1.299.0: the knobs, ONE rule set (scheduling/knobs.validate_knobs)
     # for POST, PATCH and the agent-made tool. A route is the user.
     try:

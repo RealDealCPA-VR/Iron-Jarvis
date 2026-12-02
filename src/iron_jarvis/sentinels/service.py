@@ -47,6 +47,11 @@ NETWORK_WATCH = (
     "That path is on a network location, so a watcher cannot watch it. "
     "Pick a folder on this PC."
 )
+#: H-1 review: the end of a Local only watcher's report into a chat that is
+#: not Local only (``SentinelRecord.local_only``).
+LOCAL_ONLY_WATCHER_WORDS = (
+    "It was set up in Local only work, so the files' names and its task stay on this PC."
+)
 
 
 class SentinelService:
@@ -128,11 +133,13 @@ class SentinelService:
         chat_thread_id: str = "",
         mode: str = "suggest",
         rule_id: str = "",
+        local_only: bool = False,
     ) -> SentinelRecord:
         """Persist a new watcher. Raises ``ValueError`` on a bad kind / dup name.
 
         ``chat_thread_id`` (idea 39, 39-a): the chat it was set up from; what it
-        notices is reported there, at most once an hour (D-39.3).
+        notices is reported there, at most once an hour (D-39.3). ``local_only``
+        (H-1 review): made inside Local only work.
 
         For ``kind="file"`` supply ``path`` (a file, directory, or glob) and an
         optional ``glob`` pattern relative to it. Adding a sentinel NEVER scans or
@@ -168,6 +175,7 @@ class SentinelService:
             chat_thread_id=str(chat_thread_id or "").strip(),
             mode=mode,
             rule_id=str(rule_id or "").strip(),
+            local_only=local_only is True,
         )
         with session_scope(self.engine) as db:
             db.add(rec)
@@ -660,14 +668,30 @@ class SentinelService:
             names = [Path(p).name or p for p in pending]
             shown = ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
             n = len(names)
-            words = f"{n} new or changed file{'' if n == 1 else 's'} in {rec.name}: {shown}."
-            if suggested:
-                suggestion = " ".join(str(rec.task or "a look at what changed").split()).rstrip(".")
-                words += f" Suggested: {suggestion}. It waits for your approval on the Autonomy page."
+            # H-1 review: a watcher Local only work made, reporting into a chat
+            # that is not Local only (read NOW; a read that fails is not Local
+            # only), says how many files, never their names, its name or its
+            # task (that work's words).
+            home = False
+            if getattr(rec, "local_only", False) is True:
+                from ..providers.egress import thread_local_only
+
+                home = not thread_local_only(self.engine, chat)
+            if home:
+                words = f"{n} new or changed file{'' if n == 1 else 's'}."
+                if suggested:
+                    words += " Its suggestion waits for your approval on the Autonomy page."
+                words += " " + LOCAL_ONLY_WATCHER_WORDS
+            else:
+                words = f"{n} new or changed file{'' if n == 1 else 's'} in {rec.name}: {shown}."
+                if suggested:
+                    suggestion = " ".join(str(rec.task or "a look at what changed").split()).rstrip(".")
+                    words += f" Suggested: {suggestion}. It waits for your approval on the Autonomy page."
             report = {
-                "kind": "watcher", "name": rec.name, "id": rec.id, "href": "/autonomy",
+                "kind": "watcher", "name": "" if home else rec.name, "id": rec.id, "href": "/autonomy",
                 "outcome": "Noticed", "words": words,
                 "key": f"watcher:{rec.id}:{now.isoformat()}",
+                **({_cd.REPORT_NAME_HOME: True} if getattr(rec, "local_only", False) is True else {}),
             }
             platform = type("_P", (), {"engine": self.engine, "event_bus": self.event_bus})()
             _cd.report_to_chat(platform, chat, report)

@@ -746,7 +746,9 @@ def mint_watcher(platform: Any, rec: Any, changed: list[dict], now: "datetime | 
                 since_fact,
                 _fact(f"Watched folder: {where}", link="/sentinels") if folder else None,
             ),
-            rationale=rationale, local_only=False, how=HOW_RUN,
+            # H-1 review: a watcher Local only work made (its task is that
+            # work's words): the Yes's run is Local only (``_execute``).
+            rationale=rationale, local_only=getattr(rec, "local_only", False) is True, how=HOW_RUN,
             task=str(getattr(rec, "task", "") or ""),
             agent_type=str(getattr(rec, "agent_type", "") or "builder"),
             risk=str(getattr(rec, "risk", "") or "low"),

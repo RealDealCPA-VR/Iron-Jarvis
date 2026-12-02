@@ -1132,6 +1132,8 @@ def snap_workflow(platform: Any, name: str) -> dict[str, Any] | None:
         "description": rec.description or "",
         "steps": steps,
         "project_id": store.get_project_id(rec.name) or "",
+        # H-1 review 2: an Undo of its removal brings it back Local only.
+        **({"local_only": True} if getattr(rec, "local_only", False) is True else {}),
     }
 
 
@@ -1143,7 +1145,10 @@ def restore_workflow(platform: Any, name: str, prior: dict[str, Any] | None, now
         return f"undo: removed the workflow '{now}'"
     if now != name and store.get(now) is not None and store.get(name) is None:
         store.patch(now, new_name=name)
-    store.save(name, prior.get("steps") or [], prior.get("description") or "", project_id=prior.get("project_id") or "")
+    # H-1 review 2: Local only comes back with it (only ever on: ``save``
+    # never turns it off).
+    store.save(name, prior.get("steps") or [], prior.get("description") or "", project_id=prior.get("project_id") or "",
+               local_only=prior.get("local_only") is True)
     return f"undo: restored the workflow '{name}'"
 
 
@@ -1782,6 +1787,8 @@ def snap_sentinel(platform: Any, name: str) -> dict[str, Any] | None:
         # Leap 05-a (review): a rule's own watcher comes back as the rule's.
         "mode": str(getattr(rec, "mode", "") or "suggest"),
         "rule_id": str(getattr(rec, "rule_id", "") or ""),
+        # H-1 review 2: an Undo of its removal brings it back Local only.
+        **({"local_only": True} if getattr(rec, "local_only", False) is True else {}),
     }
 
 
@@ -1816,6 +1823,8 @@ def restore_sentinel(platform: Any, name: str, prior: dict[str, Any] | None) -> 
         row.agent_type = prior.get("agent_type") or "builder"
         row.risk = prior.get("risk") or "low"
         row.enabled = bool(prior.get("enabled", True))
+        if prior.get("local_only") is True:
+            row.local_only = True  # H-1 review 2: only ever on
         if "mode" in prior:
             # Leap 05-a (review): a rule's own watcher stays the rule's.
             row.mode = str(prior.get("mode") or "suggest")
@@ -1854,6 +1863,8 @@ def snap_goal(platform: Any, goal_id: str) -> dict[str, Any] | None:
         last_acted_at=_iso(rec.last_acted_at),
         created_at=_iso(rec.created_at),
     )
+    if getattr(rec, "local_only", False) is True:
+        out["local_only"] = True  # H-1 review 2: an Undo brings it back Local only
     return out
 
 
@@ -1905,6 +1916,8 @@ def restore_goal(platform: Any, goal_id: str, prior: dict[str, Any] | None) -> s
         for f in _GOAL_FIELDS:
             if f in prior:
                 setattr(row, f, prior[f])
+        if prior.get("local_only") is True:
+            row.local_only = True  # H-1 review 2: only ever on
         db.add(row)
         db.commit()
         return f"undo: {'recreated' if recreated else 'restored'} the goal '{prior.get('text')}'"
@@ -2008,6 +2021,8 @@ def snap_reflex(platform: Any, rule_id: str) -> dict[str, Any] | None:
         paused_at=_iso(getattr(r, "paused_at", None)),
         paused_reason=getattr(r, "paused_reason", None) if getattr(r, "paused_at", None) else None,
     )
+    if getattr(r, "local_only", False) is True:
+        out["local_only"] = True  # H-1 review 2: an Undo brings it back Local only
     return out
 
 
@@ -2051,6 +2066,8 @@ def restore_reflex(platform: Any, rule_id: str, prior: dict[str, Any] | None) ->
                 continue
             if f in prior:
                 setattr(row, f, prior[f])
+        if prior.get("local_only") is True:
+            row.local_only = True  # H-1 review 2: only ever on
         # Leap 05-a (review): a rule that had paused itself is paused again,
         # as it was (the Undo of "resume it", of its removal). A snapshot
         # with no pause leaves the rule's pause as it is now: an Undo never

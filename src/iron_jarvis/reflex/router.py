@@ -971,7 +971,13 @@ class ReflexRouter:
 
             report = options.get(_cd.REPORT_OPTION)
             if isinstance(report, dict):
-                options[_cd.REPORT_OPTION] = {**report, _cd.REPORT_WORDS_HOME: True}
+                options[_cd.REPORT_OPTION] = {
+                    **report, _cd.REPORT_WORDS_HOME: True,
+                    # H-1 review: a rule Local only work made is named by its
+                    # kind alone there (that work wrote its name); a rule
+                    # made in that chat keeps its name (05-b review 5).
+                    **({_cd.REPORT_NAME_HOME: True} if rule_is_local_only(rule) else {}),
+                }
         extra: dict[str, Any] = {}
         root = str(getattr(rule, "workspace_root", "") or "").strip()
         if root:
@@ -1149,16 +1155,21 @@ class ReflexRouter:
         bus = getattr(self.p, "event_bus", None)
         if bus is None:
             return
+        # H-1 review: a rule Local only work made is never named in this
+        # alert (it reaches the phone: "A rule couldn't start"), and the
+        # bus's Local only stamp keeps its reason out.
+        home = rule_is_local_only(rule)
         try:
             await bus.publish(
                 EventType.REFLEX_FAILED,
                 {
-                    "rule": rule.name,
+                    "rule": "" if home else rule.name,
                     "rule_id": rule.id,
                     "source": rule.source,
                     "action": rule.action,
-                    "target": rule.target,
+                    "target": "" if home else rule.target,
                     "reason": (reason or CANNOT_START_WORDS)[:300],
+                    **({"local_only": True} if home else {}),
                 },
             )
         except Exception:  # noqa: BLE001 — the bus must never block a reflex

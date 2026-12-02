@@ -597,14 +597,20 @@ def test_claims_are_cleared_at_start_up(desk):
 def test_an_edit_cannot_move_a_local_only_schedule_off_this_network(desk):
     from iron_jarvis.settings.records import ScheduleUpdateTool
 
+    from iron_jarvis.scheduling import checks
+
     sched = _accepted_local(desk)
+    # H-1 review 2: an EDIT says its own sentence (the offer's speaks of "your
+    # newest chat" and "Nothing was made", untrue on an edit).
+    edit_words = checks.LOCAL_ONLY_SCHEDULE_EDIT.format(
+        model=checks._shown_model(desk.platform, "claude-cli", "claude-sonnet-4-6"))
     res = call(desk, "PATCH", f"/schedules/{sched.name}",
                {"payload_set": {"provider": "claude-cli", "model": "claude-sonnet-4-6"}})
-    assert res.status_code == 409 and res.json()["detail"] == O.LOCAL_ONLY_OFF_NETWORK
+    assert res.status_code == 409 and res.json()["detail"] == edit_words
     out = asyncio.run(ScheduleUpdateTool(desk.platform).execute(
         {"name": sched.name, "payload": {"task": WORDS, "provider": "claude-cli", "model": "claude-sonnet-4-6"}},
         SimpleNamespace()))
-    assert not out.ok and out.error == O.LOCAL_ONLY_OFF_NETWORK
+    assert not out.ok and out.error == edit_words
     payload = json.loads(desk.platform.scheduler.get(sched.name).payload_json)
     assert (payload["provider"], payload["model"]) == ("ollama", "qwen3:8b")
     # a change that stays home is still fine

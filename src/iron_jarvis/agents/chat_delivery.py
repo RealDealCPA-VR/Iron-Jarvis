@@ -453,6 +453,14 @@ REPORT_BY_SOURCE = "source"
 #: task's report does (``harness/night.LOCAL_ONLY_REPORT_WORDS``).
 REPORT_WORDS_HOME = "words_home"
 LOCAL_ONLY_RUN_WORDS = "It ran Local only, so what it found stays with its run on this PC."
+#: H-1 review: ``report_from.name_home`` (always beside
+#: :data:`REPORT_WORDS_HOME`) on the run of a record that Local only work
+#: MADE (a schedule, a rule): its name was written by that work, so its report
+#: into a chat that is not Local only names it by its kind alone ("From your
+#: schedule."), and the bell's notice, which may reach the phone, never names
+#: it. A rule made in an ordinary chat that hears a Local only end (05-b) keeps
+#: its name: it was written in that chat.
+REPORT_NAME_HOME = "name_home"
 
 #: What a kept-home receipt keeps: the card's verdict, counts and tool names,
 #: and ``session_id`` (the card's link to the run). Every field that holds
@@ -666,6 +674,8 @@ def report_line_for_session(
     from .outcome import result_line, run_ending
 
     home = bool(source.get(REPORT_WORDS_HOME)) and not chat_local_only
+    # H-1 review: a record Local only work made is named by its kind alone.
+    name = "" if home and source.get(REPORT_NAME_HOME) else source.get("name")
     ending = run_ending(session)
     # The intelligence plan, release 4: the badge word is the run's RESULT
     # LINE ("Done. 1 step could not be checked." when a plan step's check did
@@ -676,7 +686,7 @@ def report_line_for_session(
     summary = str(getattr(session, "summary", "") or "").strip()
     report = {
         "kind": source.get("kind"),
-        "name": source.get("name"),
+        "name": name,
         "id": source.get("id"),
         "href": source.get("href"),
         "run_id": sid,
@@ -730,7 +740,8 @@ def _write_report(
     # Review: the bell's notices may reach the phone, so a source whose words
     # must stay on this PC (a Local only night task) names itself there only
     # by ``notice_name``; the chat line keeps the record's own name.
-    name = _one_line(source.get("notice_name") or source.get("name"), 120)
+    # H-1 review: and a record Local only work made is never named there.
+    name = "" if source.get(REPORT_NAME_HOME) else _one_line(source.get("notice_name") or source.get("name"), 120)
     rid = str(source.get("id") or "")
     if not out.get("ok") and out.get("why") == "no such chat":
         # Review: clear the link only while it still names THIS chat (a run

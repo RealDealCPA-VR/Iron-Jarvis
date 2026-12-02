@@ -972,6 +972,15 @@ def _schedule_kept_home(task: Any) -> bool:
     return isinstance(payload, dict) and payload.get("local_only") is True
 
 
+def _kept_home_or_unread(task: Any) -> bool:
+    """H-1 review: :func:`_schedule_kept_home`, with a payload that cannot be
+    read counted as Local only (fail closed). Never raises."""
+    try:
+        return _schedule_kept_home(task)
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _schedule_does(task: Any) -> str:
     """What a schedule does, in one line from its own record (a task's
     words, the workflow it runs): the rule's work is told it."""
@@ -1269,6 +1278,12 @@ def list_starts(
             # Review: a workflow schedule names its workflow (the schedule
             # list's words read only ``payload.name``: "Runs a workflow.").
             does = _schedule_does(rec) or _does_words(rec)
+            if not details and _kept_home_or_unread(rec):
+                # H-1 review: a Local only schedule's words (Local only work
+                # wrote them) reach only a turn that may be handed them.
+                from ..scheduling.tools import LOCAL_ONLY_DOES
+
+                does = LOCAL_ONLY_DOES
             # The time in words; the stored cron line stays on Schedules.
             when = re.sub(r"\s*\(cron [^)]*\)$", "", when_words(rec)).strip()
             rows.append({
@@ -1293,6 +1308,12 @@ def list_starts(
             if want and not (rule.action == "workflow" and " ".join(str(rule.target or "").split()).casefold() == want):
                 continue
             words = describe_for(platform, rule)
+            if not details and getattr(rule, "local_only", False) is True:
+                # H-1 review: a rule Local only work made (its folder, its
+                # match and its task are that work's words), likewise.
+                from ..scheduling.tools import LOCAL_ONLY_DOES
+
+                words = {"when_words": "", "does_words": LOCAL_ONLY_DOES[:1].upper() + LOCAL_ONLY_DOES[1:] + "."}
             rows.append({
                 "id": rule.id,
                 "kind": kind_of(str(rule.source or "")),

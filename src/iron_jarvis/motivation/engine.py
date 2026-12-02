@@ -394,6 +394,12 @@ class IntentEngine:
             # watcher's suggestion is a "notice" of kind new_files since 03-a.
             watcher = rec.source == "sentinel" or getattr(rec, "kind", "") == "new_files"
             payload["sentinel" if watcher else "producer"] = producer[:200]
+        if getattr(rec, "local_only", False) is True:
+            # H-1 review: a Local only suggestion's notice carries the bus's
+            # Local only stamp, so no alert or webhook carries its words.
+            from ..core.events import LOCAL_ONLY_KEY
+
+            payload[LOCAL_ONLY_KEY] = True
         try:
             coro = bus.publish(EventType.AUTONOMY_PROPOSED, payload)
         except Exception:  # noqa: BLE001

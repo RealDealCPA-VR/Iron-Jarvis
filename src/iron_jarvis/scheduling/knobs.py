@@ -312,12 +312,16 @@ def earlier_result(
     *,
     event_bus: Any = None,
     session_id: str | None = None,
+    local_only: bool = False,
 ) -> tuple[str, str]:
     """``(prompt_block, note)`` for ``context_from``: the other schedule's last
     session summary, capped to :data:`EARLIER_RESULT_CAP` and scanned under
     the source ``earlier result from <name>``. When the schedule, its session
     or its summary is missing the block is the one-line note and ``note``
-    carries the same sentence for ``last_detail``. BLOCKING (two DB reads)."""
+    carries the same sentence for ``last_detail``. H-1 review 2: a result
+    of Local only work (the other schedule is Local only, or that run was)
+    reaches only a fire that is Local only itself (``local_only``); any
+    other fire is told it was left out. BLOCKING (two DB reads)."""
     from ..core.promptguard import guard
 
     missing = f"no earlier result from {other} yet"
@@ -327,6 +331,17 @@ def earlier_result(
     summary = str(getattr(prev, "summary", "") or "").strip() if prev is not None else ""
     if not summary:
         return f"({missing})", missing
+    if not local_only:
+        try:
+            payload = rec.decoded_payload() if hasattr(rec, "decoded_payload") else {}
+            home = (isinstance(payload, dict) and payload.get("local_only") is True) or (
+                session_options(prev).get("local_only") is True
+            )
+        except Exception:  # noqa: BLE001 - unreadable: fail closed
+            home = True
+        if home:
+            kept = f"the earlier result from {other} is Local only, so it was left out"
+            return f"({kept})", kept
     text = guard(
         summary,
         source=f"earlier result from {other}",

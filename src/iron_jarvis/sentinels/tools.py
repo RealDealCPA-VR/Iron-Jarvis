@@ -90,6 +90,11 @@ class SentinelAddTool(Tool):
 
         # Review: a NEW chat's first turn reads its chat through the turn.
         report_chat = await asyncio.to_thread(report_chat_for, self.platform, ctx)
+        # H-1 review: made inside Local only work, its task is that work's
+        # words: its suggestion's run is Local only, and its reports into a
+        # chat that is not Local only keep its names and task home.
+        from ..providers.egress import local_only_now
+
         try:
             rec = self.platform.sentinels.add(
                 args.get("name") or "",
@@ -100,6 +105,7 @@ class SentinelAddTool(Tool):
                 agent_type=args.get("agent_type", "builder"),
                 risk=args.get("risk", "low"),
                 **({"chat_thread_id": report_chat} if report_chat else {}),
+                **({"local_only": True} if local_only_now() else {}),
             )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
