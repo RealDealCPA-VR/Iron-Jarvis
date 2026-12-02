@@ -1,0 +1,194 @@
+"use client";
+
+/**
+ * Next leaps 45-a: the ONE press that signs in to an extension reached by its
+ * web address: "Sign in with <company>". The add door's outcome and the
+ * extension's row in Tools both draw it (the same press when a sign-in runs
+ * out: "needs you to sign in again").
+ *
+ *   press   -> POST /mcp/servers/{name}/sign-in answers the company's own page
+ *              (`address`); it opens in the user's own browser
+ *              (window.open: the desktop app hands it to the system browser,
+ *              desktop/main.js setWindowOpenHandler -> openExternalIfSafe).
+ *   waiting -> "Waiting for your browser…": GET /mcp/servers/{name}/sign-in
+ *              every SIGN_IN_POLL_MS while this line is on screen and the page
+ *              is visible, and at once when the window gets the focus back;
+ *              it stops at "signed_in" (the tools are listed), at a failure
+ *              (the daemon's words, and the press again), or after
+ *              SIGN_IN_WAIT_LIMIT_MS.
+ *
+ * No token ever reaches the page: the daemon keeps it in its vault and
+ * answers only the address to open.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import { LogIn } from "lucide-react";
+import { ApiError, get, post } from "@/lib/api";
+import { LoaderInline } from "@/components/ui";
+import {
+  SIGN_IN_POLL_MS,
+  SIGN_IN_WAIT_LIMIT_MS,
+  STOP_WAITING,
+  notFinishedWords,
+  openAgainLabel,
+  signInLabel,
+  signedInWords,
+  waitingWords,
+  type SignInStart,
+  type SignInWhere,
+} from "@/lib/signInWords";
+
+type Phase = "idle" | "starting" | "waiting" | "done" | "failed";
+
+function errorText(err: unknown): string {
+  return err instanceof ApiError ? err.message : String(err);
+}
+
+export function SignInPress({
+  name,
+  company,
+  onSignedIn,
+  quiet = false,
+}: {
+  name: string;
+  company: string;
+  /** Called once the sign-in finished (re-read the rows). */
+  onSignedIn?: () => void;
+  /** The row's small press (the add door's is the main button). */
+  quiet?: boolean;
+}) {
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [words, setWords] = useState("");
+  const [address, setAddress] = useState("");
+  const [who, setWho] = useState(company);
+  const [tools, setTools] = useState<number | undefined>(undefined);
+  const signedIn = useRef(onSignedIn);
+  signedIn.current = onSignedIn;
+  const path = `/mcp/servers/${encodeURIComponent(name)}/sign-in`;
+
+  async function press() {
+    if (phase === "starting") return;
+    setPhase("starting");
+    setWords("");
+    try {
+      const res = await post<SignInStart>(path);
+      setAddress(res.address);
+      if (res.company) setWho(res.company);
+      window.open(res.address, "_blank", "noopener,noreferrer");
+      setPhase("waiting");
+    } catch (err) {
+      setWords(errorText(err));
+      setPhase("failed");
+    }
+  }
+
+  useEffect(() => {
+    if (phase !== "waiting") return;
+    let live = true;
+    let asking = false;
+    const started = Date.now();
+    async function check() {
+      if (!live || asking) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (Date.now() - started > SIGN_IN_WAIT_LIMIT_MS) {
+        setWords(notFinishedWords(who));
+        setPhase("failed");
+        return;
+      }
+      asking = true;
+      try {
+        const st = await get<SignInWhere>(path);
+        if (!live) return;
+        if (st.state === "signed_in") {
+          setTools(typeof st.tools_loaded === "number" ? st.tools_loaded : undefined);
+          setPhase("done");
+          signedIn.current?.();
+        } else if (st.state !== "waiting") {
+          setWords(st.words || notFinishedWords(who));
+          setPhase("failed");
+        }
+      } catch {
+        // A missed read is asked again on the next tick.
+      } finally {
+        asking = false;
+      }
+    }
+    const id = window.setInterval(() => void check(), SIGN_IN_POLL_MS);
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [phase, path, who]);
+
+  if (phase === "done") {
+    return (
+      <span role="status" data-testid={`sign-in-done-${name}`} className="text-[12px] text-tone-success">
+        {signedInWords(who, tools)}
+      </span>
+    );
+  }
+
+  const button = (
+    <button
+      type="button"
+      data-testid={`sign-in-${name}`}
+      onClick={() => void press()}
+      disabled={phase === "starting" || phase === "waiting"}
+      className={
+        quiet
+          ? "inline-flex items-center gap-1 rounded-md border border-amber-400/30 bg-amber-400/[0.08] px-2 py-0.5 text-[11px] font-medium text-amber-100 transition-colors hover:bg-amber-400/[0.14] disabled:opacity-50"
+          : "btn-accent"
+      }
+    >
+      {phase === "starting" ? (
+        <LoaderInline label="Opening" />
+      ) : (
+        <>
+          <LogIn size={quiet ? 11 : 14} aria-hidden /> {signInLabel(who)}
+        </>
+      )}
+    </button>
+  );
+
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid={`sign-in-area-${name}`}>
+      {phase !== "waiting" && button}
+      {phase === "waiting" && (
+        <>
+          <span role="status" data-testid={`sign-in-waiting-${name}`} className="text-[12px] text-zinc-300">
+            {waitingWords(who)}
+          </span>
+          {address && (
+            <a
+              href={address}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid={`sign-in-open-again-${name}`}
+              className="text-[12px] font-medium text-accent-soft underline underline-offset-2"
+            >
+              {openAgainLabel(who)}
+            </a>
+          )}
+          <button
+            type="button"
+            data-testid={`sign-in-stop-${name}`}
+            onClick={() => setPhase("idle")}
+            className="text-[12px] font-medium text-zinc-400 hover:text-zinc-200"
+          >
+            {STOP_WAITING}
+          </button>
+        </>
+      )}
+      {phase === "failed" && words && (
+        <span role="alert" data-testid={`sign-in-failed-${name}`} className="w-full text-[12px] text-tone-warn">
+          {words}
+        </span>
+      )}
+    </span>
+  );
+}

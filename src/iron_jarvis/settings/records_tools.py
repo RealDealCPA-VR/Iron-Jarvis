@@ -1176,7 +1176,18 @@ class McpServerAddTool(R._RecordTool):
         _note(after=comparable(row))
         entry = result["added"]
         loaded = int(entry.get("tools_loaded") or 0)
-        if loaded:
+        sign = entry.get("sign_in") if isinstance(entry.get("sign_in"), dict) else None
+        if sign and sign.get("needed"):
+            # Next leaps 45-a: it signs in on its company's own page, which
+            # only the user can do; the press is on its row in Tools.
+            company = str(sign.get("company") or "the company")
+            state = "needs a sign-in"
+            output = (
+                f"Added the extension {name!r}. It signs in on {company}'s own page: the user presses "
+                f"\"Sign in with {company}\" on its row in Tools, then Allow on that page, and its tools are "
+                "ready. The sign-in never passes through the chat."
+            )
+        elif loaded:
             state = f"{loaded} tool{'s' if loaded != 1 else ''}"
             output = f"Added the extension {name!r} ({state}). Jarvis can use its tools now."
         else:

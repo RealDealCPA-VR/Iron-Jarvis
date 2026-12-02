@@ -332,6 +332,12 @@ _BROWSER_FIX_HREF = "/computeruse"
 #: OAuth app by design), so the refusal's fix is that page.
 _APPS_FIX_HREF = "/settings?section=connections-apps"
 
+#: Next leaps 45-a: where an extension that signs in through the browser is
+#: signed in again: its row under Connected extensions in Tools (the add
+#: area's own link, ``dashboard/lib/addPackWords.TOOLS_ROWS_HREF``).
+SIGN_IN_AGAIN_HREF = "/tools?focus=packs"
+SIGN_IN_AGAIN_LABEL = "Sign in again in Tools"
+
 
 def failure_door_for(tool_name: str, args: Any, result: Any) -> dict[str, str] | None:
     """The door a FAILED ``tool_name`` call leaves: a button to the fix, or
@@ -397,6 +403,14 @@ def failure_door_for(tool_name: str, args: Any, result: Any) -> dict[str, str] |
             label = _BROWSER_FIX_DOORS.get(code)
             if label:
                 return {"href": _BROWSER_FIX_HREF, "label": label}
+            return None
+        if name.startswith("mcp__"):
+            # Next leaps 45-a: an extension whose browser sign-in ran out
+            # (marked in the result's data by ``mcp.tools.MCPRemoteTool``,
+            # never read off its words) leaves the press to its row in Tools.
+            data = getattr(result, "data", None)
+            if isinstance(data, dict) and isinstance(data.get("sign_in"), dict):
+                return {"href": SIGN_IN_AGAIN_HREF, "label": SIGN_IN_AGAIN_LABEL}
             return None
         if name == "app_connect":
             from ..connectors.catalog import get_connector, get_link_card

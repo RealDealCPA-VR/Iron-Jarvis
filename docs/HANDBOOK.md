@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Add an extension by its address, then sign in once (v1.648.0)
+
+An extension a company runs on the web can now be added by its address alone,
+with one sign-in on that company's own page in your browser: there is no key
+to copy and no app to register.
+
+**Add it.** Open **Tools**, and under **Add a tool** choose **Paste its
+address**. Paste the extension's web address (the company's help page gives
+it; it often ends in `/mcp`) and press **Add this server**. When the extension
+wants you to sign in, Iron Jarvis says so and shows **Sign in with** and the
+company's name, for example **Sign in with Notion**.
+
+**Sign in.** Press it. The company's own sign-in page opens in your browser,
+and the app says **Waiting for your browser**. Sign in there if it asks, and
+press **Allow**. Come back to Iron Jarvis: the extension's tools are listed and
+ready in chat. Finish within 10 minutes; a sign-in left longer says so, and
+you press the button again.
+
+**Where the sign-in is kept.** In Iron Jarvis's encrypted vault on this PC:
+never in its settings file, never in a chat, never in its logs. It renews
+itself while you work. If it runs out and cannot renew (you signed out at the
+company, or took the access back), the extension's row in Tools says it
+**needs you to sign in again**, with the same **Sign in with** button, and a
+chat that tried to use it shows **Sign in again in Tools**. Removing the
+extension removes its sign-in too.
+
+**When it does not apply.** An extension that does not offer a sign-in in your
+browser still takes a key or token: **Edit** on its row. A few companies want
+the app to be described by a small public file on its own website; until that
+file is published, Iron Jarvis says so and asks for a key or token instead.
+
+**Not checked yet.** This was tested against a stand-in sign-in server on this
+PC, not against a real company's page. The first real sign-in will be yours.
+
+---
+
 ## A goal has an owner, finishes itself, and stops at its budget (v1.649.0)
 
 Say "keep chasing the suppliers until every quote is in" in chat and Iron

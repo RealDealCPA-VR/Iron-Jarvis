@@ -281,6 +281,24 @@ def _web_services(d: Any, config: Any) -> list[dict[str, str]]:
     return out
 
 
+#: Next leaps 45-a: an extension signed in through the browser renews its
+#: sign-in at its company's sign-in server, by host.
+EXTENSION_SIGNS_IN = " It also reaches {host} by itself, to renew its sign-in."
+
+
+def _sign_in_host(d: Any, row: dict[str, Any]) -> str:
+    """The host an extension signed in through the browser renews its sign-in
+    at ("" for any other, or when it is not signed in). Never raises."""
+    try:
+        from ...mcp import sign_in
+
+        if not sign_in.is_sign_in_row(row):
+            return ""
+        return sign_in.sign_in_host(getattr(d.platform, "secrets", None), str(row.get("name") or ""))
+    except Exception:  # noqa: BLE001 — a summary line never breaks the page
+        return ""
+
+
 def _extensions(d: Any, config: Any) -> list[dict[str, str]]:
     from ...mcp.tools import pack_enabled, pack_grants_auto
     from ...settings import schema
@@ -300,6 +318,11 @@ def _extensions(d: Any, config: Any) -> list[dict[str, str]]:
             where, words = ON_THIS_PC_PROGRAM, asked + EXTENSION_PROGRAM
         else:
             where, words = _host(row.get("url")), _new_place(EXTENSION, asked)
+            # Next leaps 45-a: one signed in through the browser also reaches
+            # its sign-in server by itself (to renew the sign-in).
+            signs_in = _sign_in_host(d, row)
+            if signs_in and signs_in != where:
+                words += EXTENSION_SIGNS_IN.format(host=signs_in)
         if where:
             out.append(_row(EXTENSION, row.get("name"), where, ask, words))
     return out

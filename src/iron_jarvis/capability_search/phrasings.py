@@ -1742,6 +1742,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'show me the steps behind this figure',
         'what happens to the total if this changes',
     ),
+    'extension_sign_in': (
+        'sign in to my Notion extension',
+        'the extension wants me to log in again',
+        'reconnect my hosted extension',
+        'how do I log in to this extension',
+        'my extension sign-in expired',
+        'where is the sign in button for an extension',
+        'connect an extension with my company account',
+        'log back in to the tool I added',
+    ),
     'extra_skill_paths': (
         'Add more folders to look for skills',
         'Point it to other skill folders',

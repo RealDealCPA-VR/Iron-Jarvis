@@ -356,6 +356,55 @@ class MCPServerStopped(MCPError):
     may have had side effects before the server died (v1.291.0, io-06)."""
 
 
+#: Next leaps 45-a: the words an extension reached by its address says when
+#: it needs the user's sign-in (``mcp/sign_in``). The Tools row, the load
+#: record's reason and chat's failed call all read these, never a second
+#: wording.
+SIGN_IN_FIRST = "needs you to sign in"
+SIGN_IN_AGAIN = "needs you to sign in again"
+
+
+class SignInNeeded(MCPError):
+    """An extension reached by its address answered 401, or its sign-in ran
+    out and could not renew itself (next leaps 45-a).
+
+    ``again``: a sign-in existed and could not be renewed ("needs you to sign
+    in again"). ``bare``: the extension holds no credential of any kind, so a
+    browser sign-in may be what it wants (``mcp/sign_in.offer_on_add`` asks
+    its sign-in description); its words keep "401" so the classifier still
+    reads it as refused credentials until a sign-in is found. ``challenge``:
+    the server's ``WWW-Authenticate`` header, cut — the server's words, read
+    as data. The message never carries a token."""
+
+    def __init__(self, label: str, *, again: bool = False, bare: bool = False, challenge: str = "") -> None:
+        self.again = bool(again)
+        self.bare = bool(bare)
+        self.challenge = str(challenge or "")[:2000]
+        if bare:
+            words = f"{label} answered HTTP 401 Unauthorized: it wants a sign-in or a key"
+        else:
+            words = f"{label} {SIGN_IN_AGAIN if again else SIGN_IN_FIRST}"
+        super().__init__(words)
+
+
+def _http_401(exc: BaseException) -> "tuple[bool, str]":
+    """``(True, the WWW-Authenticate header)`` when *exc* is an HTTP 401 answer
+    (httpx's ``HTTPStatusError``, or any error carrying a ``response`` whose
+    ``status_code`` is 401); ``(False, "")`` otherwise. Never raises."""
+    try:
+        response = getattr(exc, "response", None)
+    except Exception:  # noqa: BLE001 — a property that raises reads as no answer
+        response = None
+    status = getattr(response, "status_code", None)
+    if status != 401:
+        return False, ""
+    try:
+        header = response.headers.get("www-authenticate", "") or ""
+    except Exception:  # noqa: BLE001
+        header = ""
+    return True, str(header)[:2000]
+
+
 # --------------------------------------------------------------------------- #
 # The client.
 # --------------------------------------------------------------------------- #
@@ -2019,9 +2068,23 @@ class HttpTransport:
         connect_timeout: float = HTTP_CONNECT_TIMEOUT_S,
         client_factory: Callable[[], Any] | None = None,
         name: str | None = None,
+        token_source: Any = None,
+        bare: bool = False,
     ) -> None:
         self.url = url
         self.headers = dict(headers or {})
+        #: Next leaps 45-a: an extension the user signed in to in the browser
+        #: (``mcp/sign_in.TokenSource``): ``current()`` answers the access
+        #: token (renewing one about to run out, one renewal at a time per
+        #: extension), ``after_unauthorized(sent)`` renews once after a 401.
+        #: The token rides ONE header on each request and is never stored on
+        #: this object past the call that read it, logged or put in an error.
+        self.token_source = token_source
+        #: The extension holds no credential at all (no auth, no secret
+        #: header, no secret in its address): a 401 then raises
+        #: :class:`SignInNeeded` with ``bare=True`` so the add door can ask
+        #: whether it offers a browser sign-in.
+        self.bare = bool(bare)
         #: Default READ timeout (seconds; ``None`` = unbounded) for a call that
         #: carries no deadline of its own.
         self.timeout = timeout
@@ -2166,7 +2229,7 @@ class HttpTransport:
         """The pack's name for ``interact`` (the client sets it)."""
         return self.pack_name or self.name or "mcp"
 
-    def _base_headers(self) -> dict[str, str]:
+    def _base_headers(self, bearer: str = "") -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -2174,6 +2237,9 @@ class HttpTransport:
         }
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
+        if bearer:
+            # Next leaps 45-a: the signed-in token of THIS call (never kept).
+            headers["Authorization"] = f"Bearer {bearer}"
         return headers
 
     def _capture_session(self, response: Any) -> None:
@@ -2185,7 +2251,7 @@ class HttpTransport:
         if sid:
             self._session_id = sid
 
-    def _answer(self, client: Any, msg: dict[str, Any]) -> None:
+    def _answer(self, client: Any, msg: dict[str, Any], bearer: str = "") -> None:
         """POST our reply to a server→client request back to the endpoint.
         Best-effort: a failed reply is logged, never fails OUR call (the
         server may still answer it). The reply comes from ``interact``
@@ -2197,7 +2263,7 @@ class HttpTransport:
             response = client.post(
                 self.url,
                 json=reply,
-                headers=self._base_headers(),
+                headers=self._base_headers(bearer),
                 timeout=self._timeout(self.connect_timeout),
             )
             status = getattr(response, "status_code", 200)
@@ -2216,15 +2282,16 @@ class HttpTransport:
         *,
         capture_session: bool = False,
         keepalive: Callable[[], None] | None = None,
+        bearer: str = "",
     ) -> dict[str, Any]:
         """POST one request; return the JSON-RPC message that answers it."""
         rid = payload["id"]
-        headers = self._base_headers()
+        headers = self._base_headers(bearer)
         timeout = self._timeout(read)
         token = _progress_token(payload.get("params"))
 
         def on_request(msg: dict[str, Any]) -> None:
-            self._answer(client, msg)
+            self._answer(client, msg, bearer)
 
         def on_notification(msg: dict[str, Any]) -> None:
             handle_notification(self._pack(), msg)
@@ -2287,7 +2354,7 @@ class HttpTransport:
                 ) from exc
             raise
 
-    def _handshake(self, client: Any, read: float | None) -> None:
+    def _handshake(self, client: Any, read: float | None, bearer: str = "") -> None:
         """The streamable-HTTP session dance: initialize → capture the session
         id → notifications/initialized. Best-effort on the notification (some
         servers 202/204/405 it); the session id is the part that matters."""
@@ -2301,7 +2368,7 @@ class HttpTransport:
                 "clientInfo": {"name": "iron-jarvis", "version": "1.0"},
             },
         )
-        msg = self._exchange(client, payload, read, capture_session=True)
+        msg = self._exchange(client, payload, read, capture_session=True, bearer=bearer)
         result = _extract_result(msg)  # surface protocol errors
         (
             self.server_instructions,
@@ -2312,7 +2379,7 @@ class HttpTransport:
             client.post(
                 self.url,
                 json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-                headers=self._base_headers(),
+                headers=self._base_headers(bearer),
                 timeout=self._timeout(self.connect_timeout),
             )
         except Exception:  # noqa: BLE001 — notification delivery is best-effort
@@ -2330,16 +2397,47 @@ class HttpTransport:
         """One JSON-RPC call. ``timeout`` is this call's READ timeout
         (``...`` = the transport default, ``None`` = unbounded); ``keepalive``
         is called on progress for this call's ``progressToken``. Calls run
-        concurrently; only the first one handshakes."""
+        concurrently; only the first one handshakes.
+
+        Next leaps 45-a: an extension signed in through the browser sends the
+        token its :attr:`token_source` answers (renewed when about to run
+        out). A 401 is answered by ONE renewal and ONE repeat of the call (a
+        401 means the server did not act on it); a second 401, or a renewal
+        that fails, raises :class:`SignInNeeded` ("needs you to sign in
+        again"), never a silent stall. A 401 to an extension with no
+        credential at all raises it with ``bare=True``."""
         read = self.timeout if timeout is ... else timeout
         client = self._ensure_client()
-        with self._lock:
-            if not self._initialized and method != "initialize":
-                self._timed(lambda: self._handshake(client, read), read)
-            self._id += 1
-            payload = _envelope(self._id, method, params)
-        return _extract_result(
-            self._timed(
-                lambda: self._exchange(client, payload, read, keepalive=keepalive), read
-            )
-        )
+        source = self.token_source
+        for attempt in range(2):
+            # Raises SignInNeeded before anything is sent when there is no
+            # sign-in to send, or it ran out and could not be renewed.
+            bearer = str(source.current()) if source is not None else ""
+            try:
+                with self._lock:
+                    if not self._initialized and method != "initialize":
+                        self._timed(lambda: self._handshake(client, read, bearer), read)
+                    self._id += 1
+                    payload = _envelope(self._id, method, params)
+                return _extract_result(
+                    self._timed(
+                        lambda: self._exchange(
+                            client, payload, read, keepalive=keepalive, bearer=bearer
+                        ),
+                        read,
+                    )
+                )
+            except SignInNeeded:
+                raise
+            except Exception as exc:
+                refused, challenge = _http_401(exc)
+                if not refused:
+                    raise
+                if source is None:
+                    if self.bare:
+                        raise SignInNeeded(self.label, bare=True, challenge=challenge) from None
+                    raise
+                if attempt == 0 and source.after_unauthorized(bearer):
+                    continue
+                raise SignInNeeded(self.label, again=True, challenge=challenge) from None
+        raise SignInNeeded(self.label, again=True)  # pragma: no cover — the loop returns or raises

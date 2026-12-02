@@ -44,7 +44,9 @@ export type ImportRow = PreviewRow & { program?: string | null; host?: string | 
 export const DOOR_LABELS = {
   sources: "Bring your tools from Claude, Codex, Cursor…",
   paste: "Paste from a website or README (advanced)",
-  http: "HTTP server",
+  // Next leaps 45-a: an extension reached by its web address (it read "HTTP
+  // server"); one that signs in through the browser is added from here.
+  http: "Paste its address",
 } as const;
 
 /** Where the paste door's rows came from, said in the row's words. */

@@ -54,6 +54,13 @@
       },
       {
         "door": {
+          "href": "/tools",
+          "label": "Sign in to it in Tools"
+        },
+        "id": "extension_sign_in"
+      },
+      {
+        "door": {
           "href": "/connections",
           "install": "claude",
           "label": "Install Claude Code for me"

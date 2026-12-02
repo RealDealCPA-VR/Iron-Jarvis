@@ -22,9 +22,12 @@ from ..core.logging import get_logger
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 from .client import (
     HTTP_CONNECT_TIMEOUT_S,
+    SIGN_IN_AGAIN,
+    SIGN_IN_FIRST,
     FakeTransport,
     HttpTransport,
     MCPClient,
+    SignInNeeded,
     StdioTransport,
 )
 
@@ -452,6 +455,13 @@ class MCPRemoteTool(Tool):
             payload = note_call_failure(self.server_name, text, publish=False)
             if payload is not None:
                 await _announce_pack_failed(payload, getattr(ctx, "event_bus", None))
+            if isinstance(exc, SignInNeeded) and not exc.bare:
+                # Next leaps 45-a: marked in the result's data (never read off
+                # its words) so both chat lanes leave the press to sign in
+                # again (``daemon/doors.failure_door_for``).
+                return ToolResult(
+                    ok=False, error=text, data={"sign_in": {"server": self.server_name, "again": exc.again}}
+                )
             return ToolResult(ok=False, error=text)
 
         # The pack ANSWERED: the episode (if any) is over. A tool-level
@@ -522,7 +532,15 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
                 if value:
                     headers[str(header_name)] = value
         auth = cfg.get("auth")
-        if isinstance(auth, dict):
+        token_source = None
+        if isinstance(auth, dict) and auth.get("oauth"):
+            # Next leaps 45-a: an extension signed in through the browser.
+            # The token is read from the vault on each call (renewed when it
+            # is about to run out), never put on the row or in these headers.
+            from .sign_in import token_source_for as _token_source_for
+
+            token_source = _token_source_for(cfg, secret_resolver)
+        elif isinstance(auth, dict):
             value = None
             if auth.get("secret") and secret_resolver is not None:
                 value = secret_resolver(auth["secret"])
@@ -532,6 +550,13 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
                 header = auth.get("header", "Authorization")
                 fmt = auth.get("format", "Bearer {value}")
                 headers[header] = fmt.format(value=value)
+        # 45-a: no credential of any kind (no auth, no secret header, no
+        # secret in the address): a 401 may mean a browser sign-in is wanted.
+        bare = token_source is None and not (
+            (isinstance(auth, dict) and (auth.get("secret") or auth.get("value")))
+            or header_secrets
+            or cfg.get("url_secret")
+        )
         # The READ timeout is per call (v1.322.0): `MCPClient` hands the
         # transport what is left of the registry deadline (`config.
         # tool_call_timeout_s`) — the same single bound a stdio pack obeys —
@@ -549,6 +574,8 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
             headers=headers,
             connect_timeout=HTTP_CONNECT_TIMEOUT_S,
             name=str(cfg.get("name") or "") or None,
+            token_source=token_source,
+            bare=bare,
         )
 
     # Default: stdio subprocess.
@@ -1039,6 +1066,16 @@ def classify_load_failure(cfg: dict[str, Any] | None, error: str | None) -> dict
     if elsewhere:
         return elsewhere
 
+    # NEXT LEAPS 45-a: an extension signed in through the browser that needs
+    # the user's sign-in (never signed in, or it ran out and could not renew
+    # itself). The fix is the row's own press, which opens that company's
+    # page; only a row that signs in that way is read so (``sign_in_words``).
+    from .sign_in import sign_in_words as _sign_in_words
+
+    signed = _sign_in_words(cfg, raw)
+    if signed is not None:
+        return signed
+
     # THE PACKAGE DOES NOT EXIST (v1.350.1). npx / uvx could not find the
     # package the pack names, so the "server" that exited was the installer.
     # Checked before the crash branch: that text is a crash too, but "read
@@ -1217,7 +1254,15 @@ def _record_load(
             _LOAD_CFGS[name] = dict(cfg)
         _ANNOUNCED.discard(name)
         announce = None
-        if error:
+        # Next leaps 45-a: an extension that was never signed in says so on
+        # its row (and the add answer); it is no failure to ring the bell
+        # for. One whose sign-in RAN OUT ("again") is announced as before.
+        from .sign_in import is_sign_in_row as _is_sign_in_row
+
+        first_sign_in = (
+            bool(error) and _is_sign_in_row(cfg) and SIGN_IN_FIRST in error and SIGN_IN_AGAIN not in error
+        )
+        if error and not first_sign_in:
             _ANNOUNCED.add(name)
             announce = {
                 "name": name,
@@ -1226,7 +1271,42 @@ def _record_load(
                 "fix": verdict["fix"],
             }
     if announce is not None:
-        _publish_pack_failed(announce, None)
+        held = _HELD_ANNOUNCEMENTS.get()
+        if held is not None and _BARE_401_WORDS in str(error or ""):
+            # Next leaps 45-a: the add door is still asking whether this
+            # extension signs in through the browser; it announces this
+            # failure itself only when it does not (``hold_announcements``).
+            held[name] = announce
+        else:
+            _publish_pack_failed(announce, None)
+
+
+#: Next leaps 45-a: the words of a 401 from an extension that holds no
+#: credential (``client.SignInNeeded(bare=True)``).
+_BARE_401_WORDS = "it wants a sign-in or a key"
+#: While the add door loads an extension reached by its address, a 401 from
+#: one that holds no credential is kept here instead of ringing the bell: the
+#: door asks for its sign-in description first, and announces it only when
+#: no browser sign-in is offered (the bell then reads as it always did).
+_HELD_ANNOUNCEMENTS: ContextVar["dict[str, dict[str, Any]] | None"] = ContextVar(
+    "mcp_held_announcements", default=None
+)
+
+
+def hold_announcements() -> Any:
+    """Start keeping bare-401 announcements in this context; answers the
+    token :func:`release_announcements` takes."""
+    return _HELD_ANNOUNCEMENTS.set({})
+
+
+def release_announcements(token: Any, *, publish: "set[str] | frozenset[str]" = frozenset()) -> None:
+    """Stop keeping them; the held announcements of the names in *publish*
+    go out now (the others were answered by a sign-in and never ring)."""
+    held = _HELD_ANNOUNCEMENTS.get() or {}
+    _HELD_ANNOUNCEMENTS.reset(token)
+    for name, payload in held.items():
+        if name in publish:
+            _publish_pack_failed(payload, None)
 
 
 def _publish_pack_failed(payload: dict[str, Any], event_bus: Any) -> None:
@@ -1879,6 +1959,15 @@ def _load_one_server(
                 "fix": verdict["fix"],
                 "stderr_tail": tail,
             }
+            cause = getattr(exc, "cause", None)
+            if isinstance(cause, SignInNeeded):
+                # Next leaps 45-a: the add door reads this (never the words)
+                # to ask the extension's sign-in description.
+                errors[name]["sign_in"] = {
+                    "bare": cause.bare,
+                    "again": cause.again,
+                    "challenge": cause.challenge,
+                }
         if record:
             # `cfg` names the launcher, which is what makes the reason
             # actionable (v1.256.0, R-02) — without it the classifier can

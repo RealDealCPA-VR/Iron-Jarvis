@@ -441,6 +441,10 @@ def pack_vault_names(secrets: Any, server: str, cfg: dict[str, Any] | None = Non
     known.append(cfg.get("url_secret"))
     if isinstance(cfg.get("auth"), dict):
         known.append(cfg["auth"].get("secret"))
+        # Next leaps 45-a: a browser sign-in's token and its client id.
+        oauth = cfg["auth"].get("oauth")
+        if oauth:
+            known += [oauth, f"{oauth}.client"]
     for value in known:
         sname = str(value or "")
         if sname.startswith(prefix) and sname not in names:

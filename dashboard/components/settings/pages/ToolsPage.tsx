@@ -71,6 +71,8 @@ import {
 import { EnableDialog, type EnablePlan } from "@/components/tools/EnableDialog";
 import { PermissionsPanel } from "@/components/tools/PermissionsPanel";
 import { AddPack } from "@/components/tools/AddPack";
+import { SignInPress } from "@/components/tools/SignInPress";
+import { needsSignInLine, rowSignIn } from "@/lib/signInWords";
 import { mentionsNode } from "@/lib/addPackWords";
 import { EditPack, type EditSaved } from "@/components/tools/EditPack";
 import { ExtensionSettings, type ExtensionPolicy } from "@/components/tools/ExtensionSettings";
@@ -326,6 +328,9 @@ interface McpServer {
   headers?: Record<string, unknown> | null;
   /** v1.343.0: the auth shape with `value_set`, never the value. */
   auth?: Record<string, unknown> | null;
+  /** Next leaps 45-a: present only for an extension that signs in through
+   *  the browser (lib/signInWords.rowSignIn reads it). */
+  sign_in?: { company?: string; signed_in?: boolean; needed?: boolean } | null;
   cwd?: string | null;
   /** v1.356.0 (G78): false = the user switched it off (its row reads
    *  `state: "off"`): kept with its settings and keys, never loaded. Absent
@@ -2352,6 +2357,10 @@ export default function ToolsPage() {
                 const broken = state === "failed" || state === "failing";
                 const problem = !off && (broken || !!s.last_error);
                 const showRetry = !off && (broken || loaded === 0);
+                // Next leaps 45-a: it signs in through the browser and needs
+                // the user: the press replaces Retry (a Retry cannot sign in).
+                const signIn = rowSignIn(s);
+                const needsSignIn = !off && !!signIn?.needed;
                 const stateWords =
                   off
                     ? PACK_OFF_WORD
@@ -2520,7 +2529,24 @@ export default function ToolsPage() {
                         {/* v1.229.0 (audit U4): the REASON a pack holds no tools.
                             "0 tools loaded" alone read as a fact of life; the
                             daemon had the exception text all along. */}
-                        {problem && (
+                        {/* Next leaps 45-a: it signs in through the browser
+                            and needs the user (never signed in, or the
+                            sign-in ran out): the same press as the add door. */}
+                        {needsSignIn && signIn && (
+                          <div
+                            data-testid={`mcp-sign-in-${s.name}`}
+                            className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-amber-200"
+                          >
+                            <span className="min-w-0">{needsSignInLine(s.name, s.reason)}</span>
+                            <SignInPress
+                              name={s.name}
+                              company={signIn.company}
+                              onSignedIn={() => void reloadServers()}
+                              quiet
+                            />
+                          </div>
+                        )}
+                        {problem && !needsSignIn && (
                           <div
                             data-testid={`mcp-last-error-${s.name}`}
                             className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-amber-200"
@@ -2568,7 +2594,7 @@ export default function ToolsPage() {
                             <LastOutput tail={s.stderr_tail} testId={`mcp-stderr-${s.name}`} />
                           </div>
                         )}
-                        {!problem && showRetry && state !== "starting" && (
+                        {!problem && showRetry && state !== "starting" && !needsSignIn && (
                           <div
                             data-testid={`mcp-no-tools-${s.name}`}
                             className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-zinc-400"

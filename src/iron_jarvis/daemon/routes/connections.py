@@ -1654,7 +1654,13 @@ def register(app: FastAPI, d) -> None:
         }
 
     @app.get("/oauth/{provider}/callback")
-    def oauth_callback(provider: str, code: str = "", state: str = "") -> HTMLResponse:
+    def oauth_callback(provider: str, code: str = "", state: str = "", error: str = "") -> HTMLResponse:
+        if provider == "mcp" or provider.startswith("mcp-"):
+            # Next leaps 45-a: the return from an extension's own sign-in
+            # page (``routes/mcp_sign_in``); no provider is named "mcp…".
+            from .mcp_sign_in import callback_page
+
+            return callback_page(d, provider, code=code, state=state, error=error)
         try:
             try:
                 d.platform.connections.complete_oauth(provider, code=code, state=state)

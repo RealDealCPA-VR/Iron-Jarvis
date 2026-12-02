@@ -93,6 +93,13 @@ def vault_refs(cfg: dict[str, Any] | None) -> list[str]:
     for value in (row.get("url_secret"), (row.get("auth") or {}).get("secret") if isinstance(row.get("auth"), dict) else None):
         if value and str(value) not in names:
             names.append(str(value))
+    # Next leaps 45-a: a row signed in through the browser names its token's
+    # row; the client id's row sits beside it (``mcp.sign_in.client_name``).
+    oauth = (row.get("auth") or {}).get("oauth") if isinstance(row.get("auth"), dict) else None
+    if oauth:
+        for value in (str(oauth), f"{oauth}.client"):
+            if value not in names:
+                names.append(value)
     return names
 
 
@@ -417,7 +424,32 @@ def add_pack(
     # it advertises now is what the user is connecting; a reconnect
     # (`replace`) is diffed against it.
     errors: dict[str, dict[str, Any]] = {}
-    loaded = install_config(platform, cfg, persist=persist, load=True, errors=errors)
+    from . import tools as _tools
+
+    # Next leaps 45-a: an extension added by its address with no credential
+    # that answers 401 is asked for its sign-in description; one that offers
+    # a browser sign-in becomes a sign-in row (saved, and its row says "needs
+    # you to sign in" with the press). One that does not keeps today's
+    # answer and today's bell, byte for byte (its 401 is held until then).
+    held = _tools.hold_announcements() if is_http else None
+    announce: set[str] = {name}
+    sign_in_offer: dict[str, Any] | None = None
+    try:
+        loaded = install_config(platform, cfg, persist=persist, load=True, errors=errors)
+        hint = (errors.get(name) or {}).get("sign_in") if not loaded else None
+        if is_http and enabled and isinstance(hint, dict) and hint.get("bare"):
+            from .sign_in import offer_on_add
+
+            offered = offer_on_add(platform, cfg, str(hint.get("challenge") or ""), persist=persist)
+            if offered.get("offered"):
+                cfg = dict(offered["cfg"])
+                announce = set()
+                loaded = int(offered.get("tools_loaded") or 0)
+                if not loaded:
+                    sign_in_offer = {"needed": True, "company": str(offered.get("company") or "")}
+    finally:
+        if held is not None:
+            _tools.release_announcements(held, publish=announce)
     if old_row is not None:
         # A reconnect: vault rows the old row named and the new one does not
         # are the old pack's leftovers (a renamed key, an old Directory
@@ -434,6 +466,9 @@ def add_pack(
     note = None
     if not enabled:
         note = PACK_SAVED_OFF_NOTE
+    elif sign_in_offer is not None:
+        company = sign_in_offer["company"]
+        note = f"saved — it needs you to sign in with {company}: press Sign in with {company}"
     elif not loaded:
         failure = errors.get(name)
         if failure is not None:
@@ -461,6 +496,8 @@ def add_pack(
         **({"launcher": body.launcher} if npm_door else {}),
         # v1.356.0 (G78): present only for a pack saved switched off.
         **({"enabled": False} if not enabled else {}),
+        # Next leaps 45-a: present only when it signs in through the browser.
+        **({"sign_in": sign_in_offer} if sign_in_offer is not None else {}),
     }
 
 
@@ -590,6 +627,11 @@ def remove_pack(platform: Any, name: str, *, persist: Persist | None = None) -> 
     # loading kept reading as "ok" (the background loader only forgot it for
     # a pack deleted WHILE starting).
     forget_load_record(name)
+    # Next leaps 45-a: and its sign-in state in memory (a waiting sign-in of
+    # a removed extension can no longer finish).
+    from .sign_in import forget as _forget_sign_in
+
+    _forget_sign_in(name)
     return {
         "removed": name,
         "tools_unloaded": unloaded,

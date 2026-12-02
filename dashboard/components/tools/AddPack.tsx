@@ -70,7 +70,9 @@ import {
   type ImportRow,
 } from "@/lib/addPackWords";
 import { transportTitle, webAddressWords } from "@/lib/extensionWords";
+import { addedNeedsSignInWords } from "@/lib/signInWords";
 import { StatusChip } from "./chips";
+import { SignInPress } from "./SignInPress";
 import { RUNTIME_HELP } from "./meta";
 import {
   httpServerBody,
@@ -445,6 +447,22 @@ function ApplyOutcome({
         // v1.356.0 (G78): added switched off (it was off in its app) — saved,
         // not started on purpose: never the warn triangle.
         const off = addedSwitchedOff(a);
+        // Next leaps 45-a: added, and it signs in through the browser.
+        const signIn = (a as { sign_in?: { needed?: boolean; company?: string } | null }).sign_in;
+        if (!off && signIn?.needed) {
+          return (
+            <div
+              key={`added:${a.name}`}
+              data-testid={`import-result-${a.name}`}
+              data-outcome="sign-in"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-zinc-300"
+            >
+              <span className="font-mono font-semibold text-zinc-100">{a.name}</span>
+              <span>{addedNeedsSignInWords(signIn.company ?? "")}</span>
+              <SignInPress name={a.name} company={signIn.company ?? ""} quiet />
+            </div>
+          );
+        }
         const notStarted = !off && packDidNotStart(a);
         const { head, tail } = splitRowTail(addedButNotStarted(a.note));
         const names = toolNamesLine(toolNames?.[a.name]);
@@ -949,6 +967,8 @@ function HttpDoor({ onAdded }: { onAdded: () => void }) {
   const [ok, setOk] = useState<string | null>(null);
   // v1.351.0 (G08): saved, but it loaded no tools: the warn note, not ok.
   const [warn, setWarn] = useState<string | null>(null);
+  // Next leaps 45-a: added, and it signs in through the browser: the press.
+  const [signIn, setSignIn] = useState<{ name: string; company: string } | null>(null);
   const nextId = useState(() => ({ n: 1 }))[0];
 
   const derived = nameFromUrl(url);
@@ -962,12 +982,18 @@ function HttpDoor({ onAdded }: { onAdded: () => void }) {
     setError(null);
     setOk(null);
     setWarn(null);
+    setSignIn(null);
     try {
-      const res = await post<{ name: string; tools_loaded: number; note?: string | null }>(
-        "/mcp/servers",
-        httpServerBody({ name: finalName, url, transport, headers, token }),
-      );
-      if (packDidNotStart(res)) {
+      const res = await post<{
+        name: string;
+        tools_loaded: number;
+        note?: string | null;
+        sign_in?: { needed?: boolean; company?: string } | null;
+      }>("/mcp/servers", httpServerBody({ name: finalName, url, transport, headers, token }));
+      if (res.sign_in?.needed) {
+        // 45-a: it signs in through the browser: one press, then Allow there.
+        setSignIn({ name: res.name, company: res.sign_in.company ?? "" });
+      } else if (packDidNotStart(res)) {
         setWarn(addedButNotStarted(res.note, `"${res.name}"`));
       } else {
         setOk(
@@ -1134,6 +1160,15 @@ function HttpDoor({ onAdded }: { onAdded: () => void }) {
       {warn && (
         <div className="mt-2" data-testid="add-pack-http-warn">
           <WarnNote>{warn}</WarnNote>
+        </div>
+      )}
+      {signIn && (
+        <div className="mt-3 space-y-2" data-testid="add-pack-http-sign-in">
+          <p className="text-[13px] text-zinc-300">
+            <span className="font-mono font-semibold text-zinc-100">{signIn.name}</span>{" "}
+            {addedNeedsSignInWords(signIn.company)}
+          </p>
+          <SignInPress name={signIn.name} company={signIn.company} onSignedIn={onAdded} />
         </div>
       )}
     </div>

@@ -187,6 +187,10 @@ DOOR_ROWS: list[tuple[str, str]] = [
     # the owner's press on that app's row under Other tools, never chat's.
     ("let Claude desktop hand you tasks", "app_tasks_on"),
     ("allow Codex to give Jarvis work", "app_tasks_on"),
+    # Next leaps 45-a: an extension signs in on its company's own page, with
+    # the press on its row in Tools; never through the chat.
+    ("sign in to my Notion extension again", "extension_sign_in"),
+    ("the Linear extension wants me to log in", "extension_sign_in"),
 ]
 
 #: (sentence, the thing it asks for that Iron Jarvis does not offer)

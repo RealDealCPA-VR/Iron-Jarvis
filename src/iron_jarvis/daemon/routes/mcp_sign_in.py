@@ -1,0 +1,182 @@
+"""Signing in to an extension reached by its address (next leaps 45-a).
+
+* ``POST /mcp/servers/{name}/sign-in`` starts it: the company's sign-in page
+  to open in the user's own browser (``{address, company}``). Blocking and
+  bounded (``mcp/sign_in``), so a sync ``def`` on the worker pool, never the
+  event loop.
+* ``GET /mcp/servers/{name}/sign-in`` says where it stands (``waiting``,
+  ``signed_in``, ``failed`` with the words, ``needed``): the dashboard asks
+  it only while its "waiting for your browser" line is on screen.
+* The return from the company's page, ``GET /oauth/mcp-<name>/callback``
+  (and the public description's ``/oauth/mcp/callback``), is answered by
+  :func:`callback_page`. ``routes/connections.oauth_callback`` owns the
+  ``/oauth/{provider}/callback`` path (registered first) and hands these two
+  here. The path is exempt from the install token (``daemon/auth``); the
+  state is the check, and a stray one changes nothing.
+
+No answer carries a token, a refresh token or a client secret; the start's
+address carries the client id because the company's page needs it.
+"""
+
+from __future__ import annotations
+
+import html as _html
+import json
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
+
+from ...core.logging import get_logger
+
+log = get_logger("daemon.mcp_sign_in")
+
+#: The port the desktop app serves Iron Jarvis on when a request does not say.
+_DEFAULT_PORT = 8787
+
+
+def _row(d: Any, name: str) -> dict[str, Any] | None:
+    for s in getattr(d.platform.config, "mcp_servers", None) or []:
+        if isinstance(s, dict) and str(s.get("name") or "") == name:
+            return json.loads(json.dumps(s))
+    return None
+
+
+def own_port(request: Request) -> int:
+    """The port this Iron Jarvis answers on, for the return address: the
+    socket the request came in on when it is this PC's loopback, else the
+    desktop app's setting (``IJ_DAEMON_PORT``), else 8787."""
+    import os
+
+    server = request.scope.get("server")
+    if isinstance(server, (tuple, list)) and len(server) == 2 and isinstance(server[1], int):
+        host = str(server[0] or "")
+        if host in ("127.0.0.1", "::1", "localhost") or host.startswith("127."):
+            return int(server[1])
+    env = (os.environ.get("IJ_DAEMON_PORT") or "").strip()
+    return int(env) if env.isdigit() else _DEFAULT_PORT
+
+
+def _vault(d: Any) -> Any:
+    return d.platform.secrets
+
+
+def start(d: Any, name: str, port: int) -> dict[str, Any]:
+    """The body of ``POST /mcp/servers/{name}/sign-in``."""
+    from ...mcp import sign_in
+
+    row = _row(d, name)
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such server")
+    if str(row.get("transport") or "stdio").lower() not in ("http", "sse"):
+        raise HTTPException(
+            status_code=409,
+            detail="Only an extension reached by its web address signs in through your browser.",
+        )
+    from ...mcp.tools import pack_enabled
+
+    if not pack_enabled(row):
+        raise HTTPException(status_code=409, detail="This extension is switched off. Switch it on first.")
+    try:
+        out = sign_in.begin(_vault(d), row, port=port)
+    except sign_in.SignInError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.words)
+    return {"name": name, "state": "waiting", "address": out["address"], "company": out["company"]}
+
+
+def where(d: Any, name: str) -> dict[str, Any]:
+    """The body of ``GET /mcp/servers/{name}/sign-in``."""
+    from ...mcp import sign_in
+
+    row = _row(d, name)
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such server")
+    return sign_in.status(_vault(d), row)
+
+
+def finish(d: Any, name: str, *, code: str, state: str, error: str = "") -> dict[str, Any]:
+    """Finish a sign-in that came back from the company's page: the token to
+    the vault, the row marked as one that signs in through the browser, the
+    extension reloaded. Answers ``{company, tools_loaded, reason}``. Raises
+    ``sign_in.SignInError`` (``StraySignIn`` for a state that is not a
+    pending one of *name*)."""
+    from ...mcp import pack_door, sign_in
+
+    row = _row(d, name)
+    if row is None:
+        # The extension was removed while its page was open: nothing to keep.
+        raise sign_in.StraySignIn()
+    result = sign_in.complete(_vault(d), name, state=state, code=code, error=error)
+    company = result["company"]
+    if not sign_in.is_sign_in_row(row) or sign_in.row_company(row) != company:
+        row = sign_in.mark_row(row, company)
+    errors: dict[str, dict[str, Any]] = {}
+    loaded = pack_door.install_config(d.platform, row, persist=d._persist_config, load=True, errors=errors)
+    reason = str((errors.get(name) or {}).get("reason") or "")
+    sign_in.note_loaded(name, loaded, "" if loaded else reason)
+    return {"company": company, "tools_loaded": loaded, "reason": reason}
+
+
+def _page(title: str, words: str, ok: bool, status: int) -> HTMLResponse:
+    """The page the browser shows on its way back (every value escaped)."""
+    color = "#22d3ee" if ok else "#fb7185"
+    body = (
+        "<!doctype html><meta charset=utf-8><title>Iron Jarvis</title>"
+        "<body style='background:#0a0a0f;color:#e5e7eb;font-family:system-ui;"
+        "display:grid;place-items:center;min-height:100vh;margin:0;padding:16px;box-sizing:border-box'>"
+        f"<div style='text-align:center;max-width:32rem'><div style='font-size:42px;color:{color}'>"
+        f"{'&#10003;' if ok else '&#10005;'}</div><h1 style='font-size:18px;margin:8px 0'>{_html.escape(title)}</h1>"
+        f"<p style='line-height:1.5'>{_html.escape(words)}</p></div></body>"
+    )
+    return HTMLResponse(
+        body,
+        status_code=status,
+        headers={
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def callback_page(d: Any, provider: str, *, code: str, state: str, error: str = "") -> HTMLResponse:
+    """The return from the company's page (``provider`` is ``mcp-<name>``, or
+    ``mcp`` for the public description's one address, whose state names the
+    extension)."""
+    from ...mcp import sign_in
+
+    name = provider[4:] if provider.startswith("mcp-") else sign_in.pending_name(state)
+    try:
+        out = finish(d, name, code=code, state=state, error=error)
+    except sign_in.SignInError as exc:
+        return _page("Not signed in", exc.words, False, exc.status if exc.status < 500 else 400)
+    except Exception as exc:  # noqa: BLE001 — the page says it in words, never the error's text
+        log.warning("extension %r: a sign-in could not be finished (%s)", name, type(exc).__name__)
+        return _page("Not signed in", "The sign-in could not be finished. Press Sign in again.", False, 500)
+    company, loaded = out["company"], int(out["tools_loaded"])
+    if loaded:
+        words = (
+            f"{loaded} tool{'' if loaded == 1 else 's'} from {name} "
+            f"{'is' if loaded == 1 else 'are'} ready in Iron Jarvis. You can close this tab."
+        )
+    else:
+        why = out.get("reason") or "it did not start"
+        words = f"But {name} did not start: {why}. See its row in Tools. You can close this tab."
+    return _page(f"Signed in to {company}", words, True, 200)
+
+
+def register(app: FastAPI, d: Any) -> None:
+    @app.post("/mcp/servers/{name}/sign-in")
+    def mcp_sign_in_start(name: str, request: Request) -> dict[str, Any]:
+        """Start the browser sign-in of extension ``name``: answers the
+        company's page to open (``address``) and ``company``."""
+        return start(d, name, own_port(request))
+
+    @app.get("/mcp/servers/{name}/sign-in")
+    def mcp_sign_in_where(name: str) -> dict[str, Any]:
+        """Where extension ``name``'s sign-in stands."""
+        return where(d, name)
+
+
+__all__ = ["callback_page", "finish", "own_port", "register", "start", "where"]

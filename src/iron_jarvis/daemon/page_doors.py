@@ -95,6 +95,10 @@ SECRETS_HREF = "/secrets"
 MEMORY_HREF = "/memory"
 PROJECTS_HREF = "/projects"
 TEMPLATES_HREF = "/templates"
+#: Next leaps 45-a: Tools, where an extension's row and its "Sign in with
+#: <company>" press are (an alias, so its bare path: the place
+#: ``mcp_server_add``'s own door already uses).
+EXTENSIONS_HREF = "/tools"
 
 #: The guides the Help page serves (``routes/helpdocs._DOCS``; pinned equal).
 HELP_GUIDES: tuple[str, ...] = ("handbook", "recommended-settings", "local-models", "own-apps", "changelog")
@@ -540,6 +544,20 @@ _NOT_A_GRANT = re.compile(
 _SENTENCE = re.compile(r"[^.!?\n]{1,600}")
 
 
+#: Next leaps 45-a: signing in (again) to an extension ("sign in to my Notion
+#: extension again", "the Linear extension wants me to log in"). The
+#: browser's add-on is not one ("my Chrome extension").
+_SIGN_IN_WORD = r"\b(?:sign|log)(?:ged)?[ -]?(?:back\s+)?in\b"
+_AN_EXTENSION = r"(?<!browser )(?<!chrome )(?<!edge )(?<!firefox )\bextensions?\b"
+_EXTENSION_SIGN_IN_RULES = tuple(
+    re.compile(r, re.IGNORECASE)
+    for r in (
+        _SIGN_IN_WORD + _GAP + _AN_EXTENSION,
+        _AN_EXTENSION + _GAP + _SIGN_IN_WORD,
+    )
+)
+
+
 def _any(rules: tuple[re.Pattern[str], ...]) -> Callable[[str], bool]:
     return lambda t: any(r.search(t) for r in rules)
 
@@ -719,6 +737,19 @@ STEPS: tuple[PageStep, ...] = (
         "Connect, its Sign in to Microsoft button opens a terminal with a web address and a code, and the "
         "user signs in there with their main account, in a private browser window. "
         f"{_NOT_FOR_THEM}.",
+    ),
+    PageStep(
+        # Next leaps 45-a: an extension reached by its web address signs in
+        # on its company's own page, in the user's own browser; the press is
+        # on its row in Tools. The sign-in never passes through the chat.
+        "extension_sign_in", EXTENSIONS_HREF, "Sign in to it in Tools",
+        "An extension reached by its web address (one a company runs, such as Notion's) signs in on that "
+        "company's own page, in the user's own browser: the user presses \"Sign in with <company>\" on the "
+        "extension's row in Tools, then Allow on that page, and its tools are ready. When a sign-in runs out "
+        "and cannot renew itself, the row says it needs the user to sign in again, with the same press. An "
+        "extension is added by its address in Tools › Add a tool › Paste its address (or with mcp_server_add "
+        "when it is offered in this reply). Iron Jarvis cannot sign in for the user, and no sign-in passes "
+        f"through the chat. {_NOT_FOR_THEM}.",
     ),
     PageStep(
         # v1.455.0 (readiness Wave G, item 23): "Install Codex for me" — the
@@ -958,6 +989,8 @@ _STEP_RULES: dict[str, Callable[[str], bool]] = {
     "accounts": _any(_ACCOUNT_RULES),
     "vendor_approval": _vendor_approval,
     "signin_microsoft": _any(_M365_RULES),
+    # Next leaps 45-a.
+    "extension_sign_in": _any(_EXTENSION_SIGN_IN_RULES),
     "install_claude_code": _any(_install_rules(_CLAUDE)),
     "install_codex": _any(_install_rules(_CODEX)),
     "signin_claude_code": _any(_cli_rules(_CLAUDE, bare="claude")),

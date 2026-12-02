@@ -1009,6 +1009,8 @@ def _apply_specs(
                     if result.get("enabled") is False
                     else status.get("state") or ("ok" if tools_loaded else "failed")
                 ),
+                # Next leaps 45-a: only for one that signs in through the browser.
+                **({"sign_in": result["sign_in"]} if isinstance(result.get("sign_in"), dict) else {}),
             }
         )
     return {"added": added, "skipped": skipped}
@@ -1273,9 +1275,29 @@ def mcp_server_row(d, s: dict[str, Any]) -> dict[str, Any]:
     _auth_set = False
     if isinstance(_row.get("auth"), dict):
         _auth_set = bool(_row["auth"].get("value") or _row["auth"].get("secret"))
+        # Next leaps 45-a: `oauth` (a browser sign-in's token) is a vault
+        # NAME too, so it stays out of the row like `secret`.
         _row["auth"] = {
-            k: v for k, v in _row["auth"].items() if k not in ("value", "secret")
+            k: v for k, v in _row["auth"].items() if k not in ("value", "secret", "oauth")
         } | {"value_set": _auth_set}
+    _sign_in: dict[str, Any] = {}
+    from ...mcp import sign_in as _sign_in_mod
+
+    if _sign_in_mod.is_sign_in_row(s):
+        # Next leaps 45-a (additive, a browser sign-in's row only): the press
+        # "Sign in with <company>" shows while it needs the user's sign-in.
+        _have = _sign_in_mod.signed_in(getattr(d.platform, "secrets", None), str(name))
+        _words = str((status or {}).get("last_error") or "") if status else ""
+        _needed = (not _have) or (
+            _sign_in_mod.SIGN_IN_FIRST in _words and str((status or {}).get("state") or "") in ("failed", "failing")
+        )
+        _sign_in = {
+            "sign_in": {
+                "company": _sign_in_mod.row_company(s),
+                "signed_in": bool(_have),
+                "needed": bool(_needed and _enabled),
+            }
+        }
     return {
         **_row,
         # Rows saved by the marketplace connect flow OMIT env/args
@@ -1334,7 +1356,7 @@ def mcp_server_row(d, s: dict[str, Any]) -> dict[str, Any]:
         {"launch": dict(status["launch"])}
         if status and isinstance(status.get("launch"), dict)
         else {}
-    )
+    ) | _sign_in
 
 
 #: The keys that make up a pack row's SHAPE (stdio or http). Anything else a

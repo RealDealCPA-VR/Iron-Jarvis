@@ -4777,6 +4777,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
     _skill_bundles_routes.register(app, d)
     _routes.agents.register(app, d)
+    # Next leaps 45-a: signing in to an extension reached by its address.
+    from .routes import mcp_sign_in as _mcp_sign_in_routes
+
+    _mcp_sign_in_routes.register(app, d)
     _routes.reflex.register(app, d)
     # Leap 06-a: rehearse a rule or a schedule, and read its report.
     _routes.rehearsals.register(app, d)
