@@ -42,9 +42,9 @@ export const BELL_SWITCHES: readonly BellSwitch[] = [
     key: "night_review_notice",
     label: "Tell me in the bell what the night review found",
     hint:
-      "One row in the bell the morning after the night review made suggestions, and one line under " +
-      "your next chat reply until you read either. Off: they still wait in Improvements, and nothing " +
-      "rings.",
+      "One row in the bell the morning after the night review made suggestions or found a change you " +
+      "accepted that may be making things worse, and one line under your next chat reply about its " +
+      "suggestions until you read either. Off: they still wait in Improvements, and nothing rings.",
     defaultOn: true,
     where: "bell",
   },
@@ -52,9 +52,10 @@ export const BELL_SWITCHES: readonly BellSwitch[] = [
     key: "night_review_phone",
     label: "Send the night review's count to my phone",
     hint:
-      "One message the morning after the night review made suggestions: how many still wait, never what " +
-      "they say. It goes to each of your destinations except This PC and any you limited to chosen " +
-      "alerts; the Notifications card names them. Off until you turn it on.",
+      "One message the morning after the night review made suggestions or found a change you accepted " +
+      "that may be making things worse: how many of each, never what they say or which change. It goes " +
+      "to each of your destinations except This PC and any you limited to chosen alerts; the " +
+      "Notifications card names them. Off until you turn it on.",
     defaultOn: false,
     where: "phone",
   },

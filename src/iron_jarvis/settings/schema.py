@@ -1141,9 +1141,9 @@ SETTINGS: tuple[SettingDef, ...] = (
     # settings/BellNotices, SettingsHome CONTROLLED_IN_SECTION). Its words
     # are pinned equal to this row's (bell-notices-17a.test.tsx).
     S("night_review_notice", "Tell me in the bell what the night review found", "connections", "bool",
-      "One row in the bell the morning after the night review made suggestions, and one line under "
-      "your next chat reply until you read either. Off: they still wait in Improvements, and nothing "
-      "rings.",
+      "One row in the bell the morning after the night review made suggestions or found a change you "
+      "accepted that may be making things worse, and one line under your next chat reply about its "
+      "suggestions until you read either. Off: they still wait in Improvements, and nothing rings.",
       tier="allow", section="Notifications",
       aliases=("night review notice", "night review bell", "stop telling me about the night review")),
     # 17-b (D-17.3): the night review's ONE message a night to the phone, the
@@ -1151,9 +1151,10 @@ SETTINGS: tuple[SettingDef, ...] = (
     # it on from chat asks every time. Drawn on the same Notifications card
     # (settings/BellNotices), its one control.
     S("night_review_phone", "Send the night review's count to my phone", "connections", "bool",
-      "One message the morning after the night review made suggestions: how many still wait, never what "
-      "they say. It goes to each of your destinations except This PC and any you limited to chosen "
-      "alerts; the Notifications card names them. Off until you turn it on.",
+      "One message the morning after the night review made suggestions or found a change you accepted "
+      "that may be making things worse: how many of each, never what they say or which change. It goes "
+      "to each of your destinations except This PC and any you limited to chosen alerts; the "
+      "Notifications card names them. Off until you turn it on.",
       tier="allow", floor_when=(True,), section="Notifications",
       aliases=("night review on my phone", "night review phone message", "text me the night review")),
     # Next leaps 15-a (master plan R2.7, decision D-15.1): the "From memory"

@@ -149,6 +149,11 @@ say "since" and "before", never "because": the work itself may have changed.
   the skill yourself after accepting, Undo refuses and says why, and changes
   nothing.
 - **Keep it** hides the warning. Iron Jarvis goes on counting, quietly.
+- **A change you already took back stops warning.** If you removed the habit
+  on the Model team page, undid the improvement from Activity, put the
+  instructions back yourself, removed the agent, or accepted a later change
+  to the same agent or skill, the result keeps its plain numbers, with no
+  Undo, and the night review does not tell it.
 - **Some changes can't be undone here.** A skill improved before Iron Jarvis
   kept the version before says **This one can't be undone here.** with the
   link to its own page.

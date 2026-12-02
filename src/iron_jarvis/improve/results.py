@@ -54,7 +54,10 @@ THE RULES, each pinned in ``tests/test_next_leaps_18a_results.py``:
   is not counted again. The night review's notice and phone line tell a
   worse result once (:func:`assign_worse`, :func:`worse_of_night`,
   :func:`mark_seen`). The undo itself is ``undo_change``'s, reached only
-  through its route.
+  through its route. A change no longer in force (taken back on its own
+  screen or from Activity, or replaced by a later change you accepted:
+  ``undo_change.ended_words`` stored, ``undo_change.taken_back`` live, read
+  by :func:`page` and both night reads) never warns and is never told.
 * :func:`page` is ``GET /improvements``'s ``results``: at most
   :data:`SHOWN`, newest first, of the changes accepted in the last
   :data:`LOOK_DAYS` days, each with its words built by code from the
@@ -752,12 +755,14 @@ def _not_read(row: ChangeResultRecord, check: "dict[str, Any] | None") -> bool:
 
 
 def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any] | None" = None,
-                way: "dict[str, Any] | None" = None) -> dict[str, Any]:
+                way: "dict[str, Any] | None" = None, gone: bool = False) -> dict[str, Any]:
     """One result as ``GET /improvements`` carries it. Its words are built
     from its stored numbers (``metrics.judge``); a result never measured
     says so and has NO numbers. ``check`` (:func:`last_check`): a result
     whose record the last count could not read says so. ``way``: its way
-    back read on the spot when the row has none yet (:func:`page`)."""
+    back read on the spot when the row has none yet (:func:`page`).
+    ``gone``: its change is no longer in force (``undo_change.taken_back``,
+    read by :func:`page`): no warning, no answers, 18-a's own words."""
     moment = M.naive(now) or M.naive(utcnow())
     before = M.Side.from_view(_loads(row.before_json))
     after_raw = _loads(row.after_json)
@@ -765,8 +770,9 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
     unread = _not_read(row, check)
     home = _home(row)
     # 18-b: a worse result's warning and its answers; a kept or undone one
-    # says so (the words below), with no answers.
-    warning = UC.warns(row) and before is not None and after is not None
+    # says so (the words below), with no answers; one whose change is no
+    # longer in force (taken back elsewhere, or replaced) keeps 18-a's words.
+    warning = UC.warns(row) and not gone and before is not None and after is not None
     base = {
         "id": row.id, "kind": row.kind, "ref": row.ref, "target": row.target, "title": _title(row),
         "accepted_at": row.accepted_at.isoformat() if row.accepted_at else "",
@@ -832,17 +838,57 @@ def _missing_ways(db: Any, rows: list[ChangeResultRecord]) -> dict[str, dict[str
     return out
 
 
+def _gone(db: Any, rows: list[ChangeResultRecord], ways: dict[str, dict[str, Any]], *,
+          unread: "set[str] | None" = None) -> set[str]:
+    """18-b review round 2: the ids of the WARNING rows whose change is no
+    longer in force, read live from each change's own record
+    (``undo_change.taken_back``: taken back on its own screen or from
+    Activity, or replaced by a later change you accepted). A read that fails
+    is logged and its id added to ``unread`` (the caller decides). BLOCKING;
+    never raises."""
+    out: set[str] = set()
+    for row in rows:
+        if not UC.warns(row):
+            continue
+        try:
+            if UC.taken_back(db, row, UC.loads(row.undo_json) or ways.get(row.id) or {}):
+                out.add(row.id)
+        except Exception:  # noqa: BLE001
+            log.warning("change results: whether %s is still in force could not be read", row.id, exc_info=True)
+            if unread is not None:
+                unread.add(row.id)
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # 18-b: the night review tells a worse result once (BLOCKING)
 # --------------------------------------------------------------------------- #
 def _warning_now():  # noqa: ANN202 — a SQL condition
     """The SQL twin of ``undo_change.warns``: worse, counted, neither kept nor
-    undone."""
-    from sqlalchemy import and_
+    undone, and its after side did not end by removal or by the next change
+    (``undo_change.ended_words``). The live half (``taken_back``) is asked of
+    the rows it finds (:func:`_still_warning`)."""
+    from sqlalchemy import and_, case, func, or_
 
     R = ChangeResultRecord
+    ended = case((func.json_valid(R.after_json) == 1, func.json_extract(R.after_json, "$.ended")), else_=None)
     return and_(R.verdict == M.WORSE, R.state == M.READY, R.kept_at.is_(None),  # type: ignore[union-attr]
-                R.undone_at.is_(None))  # type: ignore[union-attr]
+                R.undone_at.is_(None),  # type: ignore[union-attr]
+                or_(ended.is_(None), ended.notin_(UC.ENDS_OUT_OF_FORCE)))
+
+
+def _still_warning(db: Any, rows: list[ChangeResultRecord], *, unread_warns: bool) -> list[ChangeResultRecord]:
+    """The rows whose change is still in force (:func:`_gone`). One whose
+    record cannot be read is kept when ``unread_warns`` (it was found in
+    force when its night took it on), else left out (the next night reads
+    it again). BLOCKING; never raises."""
+    unread: set[str] = set()
+    gone = _gone(db, rows, {}, unread=unread)
+    return [r for r in rows if r.id not in gone and (unread_warns or r.id not in unread)]
 
 
 def assign_worse(engine: Any, night: str, *, now: Any = None) -> int:
@@ -857,11 +903,21 @@ def assign_worse(engine: Any, night: str, *, now: Any = None) -> int:
     assert moment is not None
     R = ChangeResultRecord
     with session_scope(engine) as db:
-        res = db.exec(
-            update(R)  # type: ignore[call-overload]
-            .where(_warning_now())
+        found = list(db.exec(
+            select(R).where(_warning_now())
             .where(R.told_night.is_(None))  # type: ignore[union-attr]
             .where(R.accepted_at >= moment - timedelta(days=LOOK_DAYS))  # type: ignore[operator]
+        ))
+        # Review round 2: a change no longer in force (taken back on its own
+        # screen or from Activity, or replaced) is never told.
+        ids = [r.id for r in _still_warning(db, found, unread_warns=False)]
+        if not ids:
+            return 0
+        res = db.exec(
+            update(R)  # type: ignore[call-overload]
+            .where(R.id.in_(ids))  # type: ignore[attr-defined]
+            .where(_warning_now())
+            .where(R.told_night.is_(None))  # type: ignore[union-attr]
             .values(told_night=str(night))
         )
         db.commit()
@@ -870,15 +926,12 @@ def assign_worse(engine: Any, night: str, *, now: Any = None) -> int:
 
 def worse_of_night(engine: Any, night: str) -> int:
     """How many of the worse results night ``night`` tells still warn (one
-    kept or undone since is no longer told). BLOCKING; raises."""
-    from sqlalchemy import func
-
+    kept, undone, taken back elsewhere or replaced since is no longer told).
+    BLOCKING; raises."""
     R = ChangeResultRecord
     with session_scope(engine) as db:
-        got = db.exec(
-            select(func.count()).select_from(R).where(R.told_night == str(night)).where(_warning_now())
-        ).one()
-    return int(got or 0)
+        rows = list(db.exec(select(R).where(R.told_night == str(night)).where(_warning_now())))
+        return len(_still_warning(db, rows, unread_warns=True))
 
 
 def mark_seen(engine: Any, night: str, *, at: Any = None) -> int:
@@ -916,6 +969,10 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
         for row in rows:
             db.expunge(row)
         ways = _missing_ways(db, rows)
+        # Review round 2: no longer in force (read live): no warning. A read
+        # that fails keeps the warning (its stored half says it warns); the
+        # press reads it again.
+        gone = _gone(db, rows, ways)
     try:
         check = last_check(engine)
     except Exception:  # noqa: BLE001 — the inbox names it (its own read of the check)
@@ -924,7 +981,7 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
         try:
-            out.append(result_view(row, moment, check, ways.get(row.id)))
+            out.append(result_view(row, moment, check, ways.get(row.id), gone=row.id in gone))
         except Exception:  # noqa: BLE001 — one odd row never hides the rest
             log.warning("change results: one result could not be shown", exc_info=True)
     return out

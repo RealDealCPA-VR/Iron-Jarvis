@@ -49,6 +49,18 @@ The route undoes only what the page offers: a result that warns
 a verdict). An unexpected failure is said in plain words
 (``core/failures.plain_failure``), never an exception's name.
 
+NO LONGER IN FORCE (review round 2): a change the owner already took back
+somewhere else (a habit removed on the Model team page, an improvement
+undone from Activity, an agent's instructions put back to what they were,
+the agent gone) or that a later change they accepted replaced never warns:
+:func:`warns` asks the stored half (:func:`ended_words`: the after side
+ended "removed" or "next"), and everyone who shows or tells a warning asks
+the live half (:func:`taken_back`, read from the change's own record): the
+page (``results.page``), the night's notice and phone line
+(``results.assign_worse`` / ``worse_of_night``) and both routes. Such a
+result keeps 18-a's own words and offers neither answer; a press is
+refused with one of its sentences (:data:`ALREADY_REMOVED`, …).
+
 KEEP IT (:func:`keep_accepted_change`) hides the warning and the counting
 goes on: the result reads its numbers again, with no buttons.
 
@@ -95,6 +107,15 @@ NOT_WARNING = ("This result does not say the change may be making things worse, 
 UNDO_UNCONFIRMED = "Undo was pressed on {day}, but what it did was not recorded. Open its page to check."
 #: What Keep it says once pressed.
 KEPT_WORDS = "Kept. The warning is gone, and Iron Jarvis goes on counting."
+#: A change NO LONGER IN FORCE (:func:`taken_back`, :func:`ended_words`):
+#: its result keeps 18-a's own words, offers neither answer and is never
+#: told at night; a press is refused with one of these.
+ALREADY_REMOVED = "This working habit was already removed."
+ALREADY_UNDONE = "This improvement was already undone, so there is nothing to put back."
+ALREADY_PUT_BACK = "{name}'s instructions are already what they were before you accepted this."
+AGENT_GONE = "The agent {name} no longer exists, so there is nothing to put back."
+REPLACED = ("A later change you accepted replaced this one, so there is nothing to undo here. Its own page has "
+            "its history.")
 
 WAY_COACH, WAY_ARCHIVE, WAY_JOURNAL, WAY_HABIT, WAY_NONE = "coach", "archive", "journal", "habit", "none"
 #: The ways an Undo can be performed by (``none`` cannot).
@@ -201,11 +222,107 @@ def loads(text: Any) -> dict[str, Any]:
     return got if isinstance(got, dict) else {}
 
 
+#: Why an after side ended that means the change is no longer in force:
+#: the habit was removed, or the next accepted change of the same thing
+#: replaced it (``metrics.Counted.ended``, kept in ``after_json``).
+ENDS_OUT_OF_FORCE = (M.ENDED_REMOVED, M.ENDED_NEXT)
+
+
+def ended_words(row: Any) -> str:
+    """The STORED half of "no longer in force": the after side ended
+    "removed" (:data:`ALREADY_REMOVED`) or "next" (:data:`REPLACED`), as the
+    last count wrote it; "" otherwise. PURE."""
+    ended = str(loads(getattr(row, "after_json", None)).get("ended") or "")
+    if ended == M.ENDED_REMOVED:
+        return ALREADY_REMOVED
+    if ended == M.ENDED_NEXT:
+        return REPLACED
+    return ""
+
+
 def warns(row: Any) -> bool:
     """The result says "This change may be making things worse": a worse
-    verdict on a counted result the owner neither kept nor undid."""
+    verdict on a counted result the owner neither kept nor undid, whose
+    change was still in force when it was last counted (:func:`ended_words`).
+    Whoever shows or tells a warning also asks :func:`taken_back` (the live
+    half: taken back since, on its own screen or from Activity)."""
     return (str(getattr(row, "verdict", "") or "") == M.WORSE and str(getattr(row, "state", "") or "") == M.READY
-            and getattr(row, "kept_at", None) is None and getattr(row, "undone_at", None) is None)
+            and getattr(row, "kept_at", None) is None and getattr(row, "undone_at", None) is None
+            and not ended_words(row))
+
+
+def _later_accepted(db: Any, row: Any) -> bool:
+    """A later change of the same thing was accepted after this one (any
+    time, not only inside its after side): this one was replaced."""
+    accepted = M.naive(getattr(row, "accepted_at", None))
+    if accepted is None:
+        return False
+    if row.kind == M.KIND_COACH:
+        from ..coach.models import ACCEPTED, KIND_TEAM_NOTE, CoachProposalRecord as C
+
+        found = db.exec(
+            select(C.id).where(C.agent == str(row.target or ""), C.status == ACCEPTED, C.kind != KIND_TEAM_NOTE)
+            .where(C.id != str(row.ref or "")).where(C.decided_at > accepted).limit(1)  # type: ignore[operator]
+        ).first()
+        return found is not None
+    from ..skills.learning_models import SkillProposalRecord as P
+
+    found = db.exec(
+        select(P.id).where(P.skill_name == str(row.target or ""), P.status == "approved")
+        .where(P.id != str(row.ref or "")).where(P.decided_at > accepted).limit(1)  # type: ignore[operator]
+    ).first()
+    return found is not None
+
+
+def taken_back(db: Any, row: Any, way: "dict[str, Any] | None" = None) -> str:
+    """The LIVE half of "no longer in force", read from the change's own
+    record in ``db``: the sentence a press is refused with, or "" while the
+    change is in force. A working habit removed on its own screen
+    (:data:`ALREADY_REMOVED`); an improved skill whose approval was undone
+    from Activity (:data:`ALREADY_UNDONE`); an agent whose instructions are
+    back to what they were before (:data:`ALREADY_PUT_BACK`) or that is gone
+    (:data:`AGENT_GONE`); a change replaced by a later one you accepted
+    (:data:`REPLACED`). A hand edit on top of the change is NOT this: the
+    change is still partly in force, and its Undo is refused as changed
+    since, in words. BLOCKING; RAISES when the record cannot be read."""
+    kind = str(getattr(row, "kind", "") or "")
+    ref = str(getattr(row, "ref", "") or "")
+    way = way or {}
+    if kind == M.KIND_HABIT:
+        from ..agents.team_notes import TeamNote
+
+        note_id = str(way.get("note") or "") or _note_of(db, ref)
+        note = db.get(TeamNote, note_id) if note_id else None
+        return ALREADY_REMOVED if note is not None and note.removed_at is not None else ""
+    if kind == M.KIND_REFINE:
+        from ..core.models import ToolInvocation
+        from ..skills.learning_models import SkillProposalRecord
+
+        prop = db.get(SkillProposalRecord, ref)
+        if prop is not None and str(prop.status or "") != "approved":
+            return ALREADY_UNDONE
+        action = str(way.get("action_id") or "")
+        inv = db.get(ToolInvocation, action) if action else None
+        if inv is not None and inv.undone_at is not None:
+            return ALREADY_UNDONE
+        return REPLACED if _later_accepted(db, row) else ""
+    if kind == M.KIND_COACH:
+        from ..agents.dynamic_models import DynamicAgentRecord as A
+        from ..coach.models import CoachProposalRecord
+
+        prop = db.get(CoachProposalRecord, ref)
+        if prop is None:
+            return ""  # no record: its Undo says it can't be undone here
+        name = _name(str(getattr(row, "target", "") or prop.target))
+        now = db.exec(select(A.system_prompt).where(A.name == str(prop.target or ""))).first()
+        if now is None:
+            return AGENT_GONE.format(name=name)
+        if _later_accepted(db, row):
+            return REPLACED
+        before, after = str(prop.before or ""), str(prop.after or "")
+        if before != after and str(now or "") == before:
+            return ALREADY_PUT_BACK.format(name=name)
+    return ""
 
 
 def _press(result_id: str, verb: str, label: str, note: str, *, confirm: bool = False) -> dict[str, Any]:
@@ -293,6 +410,18 @@ def _way(engine: Any, row: ChangeResultRecord) -> dict[str, Any]:
         return way
     with session_scope(engine) as db:
         return way_of(db, row.kind, row.ref)
+
+
+def _taken_back_now(engine: Any, row: ChangeResultRecord, way: dict[str, Any]) -> str:
+    """:func:`taken_back` on its own session; "" when the record cannot be
+    read (logged: each kind's own check still refuses a change that is gone
+    or changed since). BLOCKING; never raises."""
+    try:
+        with session_scope(engine) as db:
+            return taken_back(db, row, way)
+    except Exception:  # noqa: BLE001
+        log.warning("change results: whether %s is still in force could not be read", row.id, exc_info=True)
+        return ""
 
 
 def _home(row: ChangeResultRecord) -> "dict[str, str] | None":
@@ -438,6 +567,10 @@ def _undo_habit(platform: Any, row: ChangeResultRecord, way: dict[str, Any]) -> 
     return (f"{words} {extra}" if extra else words), ""
 
 
+#: ``routes/undo.perform_undo``'s short refusals, in plain words.
+_ONE_UNDO_WORDS = {"action already undone": ALREADY_UNDONE, "unknown action": CANNOT}
+
+
 async def _undo_refine(d: Any, row: ChangeResultRecord, way: dict[str, Any]) -> tuple[str, str]:
     """Put back an improved skill's version before, through THE one Undo
     (its own change record; a person pressed it)."""
@@ -452,8 +585,13 @@ async def _undo_refine(d: Any, row: ChangeResultRecord, way: dict[str, Any]) -> 
     try:
         out = await perform_undo(d, action, pressed=True)
     except HTTPException as exc:
-        raise Refused(str(exc.detail or "That change could not be undone."), int(exc.status_code or 409),
-                      home) from None
+        status = int(exc.status_code or 409)
+        raw = " ".join(str(exc.detail or "").split())
+        # THE one Undo's own short refusals are said in plain words here
+        # (never "Not done: action already undone" on the card or in chat);
+        # its sentences (put_back's "changed again since") are kept as said.
+        words = _ONE_UNDO_WORDS.get(raw.lower()) or (CANNOT if status == 422 else raw or UNDO_FAILED)
+        raise Refused(words, status, home) from None
     said = " ".join(str(out.get("output") or "").split())
     words = (said[:1].upper() + said[1:] + ".") if said else f"Put back the earlier version of the skill {row.target}."
     return f"{words} Activity › Your day lists it.", action
@@ -479,6 +617,11 @@ async def undo_accepted_change(d: Any, result_id: str) -> dict[str, Any]:
         log.warning("change results: the way back of %s could not be read", rid, exc_info=True)
         raise Refused(WAY_NOT_READ, 503, _home(row)) from None
     w = str(way.get("way") or "")
+    # No longer in force (taken back elsewhere, or replaced): said, never an
+    # Undo that would be refused as it goes.
+    gone = ended_words(row) or await asyncio.to_thread(_taken_back_now, engine, row, way)
+    if gone:
+        raise Refused(gone, 409, _home(row))
     if not warns(row) and w != WAY_ARCHIVE:
         # Only what the page and chat offer: a result that warns. (A new
         # skill never has a verdict; its archive is served as it is.)
@@ -523,6 +666,9 @@ def keep_accepted_change(engine: Any, result_id: str, *, now: Any = None) -> dic
         raise Refused("This change was undone, so there is nothing to keep.", 409)
     if row.kept_at is not None:
         return {"ok": True, "id": rid, "words": KEPT_WORDS}
+    gone = ended_words(row) or _taken_back_now(engine, row, loads(row.undo_json))
+    if gone:
+        raise Refused(gone, 409, _home(row))
     if not warns(row):
         raise Refused("This result does not say the change may be making things worse, so there is nothing to "
                       "keep it from.", 409)
@@ -538,8 +684,9 @@ def keep_accepted_change(engine: Any, result_id: str, *, now: Any = None) -> dic
 
 
 __all__ = [
-    "CANNOT", "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NOT_WARNING", "NO_COPY_KEPT", "Refused", "UNDO_FAILED",
+    "AGENT_GONE", "ALREADY_PUT_BACK", "ALREADY_REMOVED", "ALREADY_UNDONE", "CANNOT", "ENDS_OUT_OF_FORCE",
+    "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NOT_WARNING", "NO_COPY_KEPT", "REPLACED", "Refused", "UNDO_FAILED",
     "UNDO_LABEL", "UNDO_NOTES", "UNDO_UNCONFIRMED", "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT", "WAY_JOURNAL",
-    "WAY_NONE", "WAY_NOT_READ", "answers", "keep_accepted_change", "loads", "undo_accepted_change", "warns",
-    "way_of",
+    "WAY_NONE", "WAY_NOT_READ", "answers", "ended_words", "keep_accepted_change", "loads", "taken_back",
+    "undo_accepted_change", "warns", "way_of",
 ]

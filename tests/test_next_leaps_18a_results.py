@@ -257,8 +257,12 @@ def test_a_change_that_made_things_worse_is_only_shown(desk):
     """A worse result changes nothing but its row: the accepted suggestion
     stays accepted and nothing else is touched (18-b offers the undo, and
     only the owner's press does it). 18-b (moved on purpose): its words are
-    the warning, built from the same numbers."""
+    the warning, built from the same numbers. 18-b review round 2 (moved on
+    purpose): the agent exists with the accepted instructions, as the real
+    accept requires (a change whose agent is gone is no longer in force, and
+    does not warn)."""
     pid = _accept_coach(desk)
+    desk.platform.agents_registry.register("Research", "new", [])
     _ten(desk, ACCEPTED_AT - timedelta(days=6), good=6)
     _ten(desk, ACCEPTED_AT + timedelta(hours=1), good=4)
     R.refresh(desk.engine, now=LATER)

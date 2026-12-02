@@ -309,6 +309,9 @@ def test_two_presses_at_once_undo_once(desk, monkeypatch):
     stale = _row_of(desk, rid)  # read before the first press lands
     assert _undo(desk, rid).status_code == 200
     monkeypatch.setattr(UC, "_get", lambda engine, result_id: stale)
+    # …and read the instructions before the first press put them back (the
+    # live "already put back" read sees them as the accept left them).
+    monkeypatch.setattr(UC, "taken_back", lambda db, row, way=None: "")
     again = _undo(desk, rid)
     assert again.status_code == 409 and again.json()["detail"] == "This change was already undone.", again.text
     assert _instructions(desk) == BEFORE_TEXT
@@ -871,6 +874,180 @@ def test_a_kept_result_is_not_undone_by_the_route(desk):
     r = _undo(desk, rid)
     assert r.status_code == 409 and r.json()["detail"] == UC.NOT_WARNING, r.text
     assert _instructions(desk) == AFTER_TEXT and _row_of(desk, rid).undone_at is None
+
+
+# --------------------------------------------------------------------------- #
+# 9. review round 2: a change no longer in force (taken back on its own
+#    screen or from Activity, or replaced by a later change you accepted)
+#    no longer warns, offers nothing and is never told at night
+# --------------------------------------------------------------------------- #
+def _offers_nothing(got: dict) -> None:
+    assert got["warning"] is False, got
+    assert got["undo"] is None and got["keep"] is None and got["cannot"] is None, got
+    assert not got["words"].startswith(M.WORSE_HEAD), got["words"]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def test_a_worse_habit_removed_on_its_own_screen_no_longer_warns(desk, monkeypatch):
+    """The Model team page flags a worse habit and its Remove takes it back:
+    the result stops warning at once (read from the habit's own record, not
+    only at the next count), Undo and Keep are refused in plain words, and
+    no night tells it."""
+    rid = _habit(desk)
+    assert _result(desk, rid, _now())["warning"] is True
+    way = UC.loads(_row_of(desk, rid).undo_json)
+    assert desk.client.post(f"/team/notes/{way['note']}/remove").status_code == 200
+    _offers_nothing(_result(desk, rid, _now()))
+    assert R.assign_worse(desk.engine, NIGHT) == 0
+    r = _undo(desk, rid)
+    assert r.status_code == 409 and r.json()["detail"] == UC.ALREADY_REMOVED, r.text
+    k = _keep(desk, rid)
+    assert k.status_code == 409 and k.json()["detail"] == UC.ALREADY_REMOVED, k.text
+    assert _row_of(desk, rid).undone_at is None and _row_of(desk, rid).kept_at is None
+    # Chat finds nothing to answer.
+    monkeypatch.setattr(R, "utcnow", _now)
+    out = asyncio.run(desk.platform.registry.get("suggestion_answer").execute({"id": rid, "answer": "undo"},
+                                                                               _ctx(desk)))
+    assert not out.ok and "Call change_results" in out.error, out.error
+
+
+def test_a_habit_removed_after_the_night_took_it_on_is_not_told(desk):
+    rid = _habit(desk)
+    assert R.assign_worse(desk.engine, NIGHT) == 1
+    assert R.worse_of_night(desk.engine, NIGHT) == 1
+    way = UC.loads(_row_of(desk, rid).undo_json)
+    assert desk.client.post(f"/team/notes/{way['note']}/remove").status_code == 200
+    assert R.worse_of_night(desk.engine, NIGHT) == 0  # the bell and the phone say nothing of it
+
+
+def test_an_improved_skill_undone_from_activity_no_longer_warns(desk):
+    """Its approval undone with Activity's own Undo: the next count drops it
+    (its draft reads ``undone``), and its result must not go on warning with
+    an Undo that would be refused."""
+    rid, original = _worse_refine(desk)
+    action = UC.loads(_row_of(desk, rid).undo_json)["action_id"]
+    assert _result(desk, rid)["warning"] is True
+    back = desk.client.post(f"/undo/{action}")
+    assert back.status_code == 200, back.text
+    assert _skill_file(desk, "sort-reports").read_bytes() == original
+    R.refresh(desk.engine, now=LATER)
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    r = _undo(desk, rid)
+    assert r.status_code == 409 and r.json()["detail"] == UC.ALREADY_UNDONE, r.text
+    assert "action already undone" not in r.text
+    assert _row_of(desk, rid).undone_at is None
+
+
+def test_an_improvement_undone_from_activity_is_read_from_either_record(desk):
+    """Either record is enough: its draft reads ``undone`` (read even with no
+    way back read yet, as a night reads a row 18-a made), or only its change
+    record is undone (the draft could not be marked: ``put_back`` logs it)."""
+    rid, _original = _worse_refine(desk)
+    way = UC.loads(_row_of(desk, rid).undo_json)
+    assert desk.client.post(f"/undo/{way['action_id']}").status_code == 200
+    # (a) the draft says undone; the row has no way back yet.
+    _forget_the_way(desk, rid)
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    # (b) the draft still says approved; its change record says undone.
+    with session_scope(desk.engine) as db:
+        prop = db.get(SkillProposalRecord, rid.split(":", 1)[1])
+        prop.status = "approved"
+        db.add(prop)
+        row = db.get(ChangeResultRecord, rid)
+        row.undo_json = json.dumps(way)
+        db.add(row)
+        db.commit()
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+
+
+def test_the_one_undos_own_refusal_is_said_in_plain_words(desk, monkeypatch):
+    """Should the live read miss it (two presses at once), THE one Undo's own
+    "action already undone" never reaches the card or chat as it is."""
+    rid, _original = _worse_refine(desk)
+    action = UC.loads(_row_of(desk, rid).undo_json)["action_id"]
+    assert desk.client.post(f"/undo/{action}").status_code == 200
+    monkeypatch.setattr(UC, "taken_back", lambda db, row, way=None: "")
+    r = _undo(desk, rid)
+    assert r.status_code == 409 and r.json()["detail"] == UC.ALREADY_UNDONE, r.text
+    assert _row_of(desk, rid).undone_at is None  # the claim was given back
+
+
+def test_instructions_put_back_by_hand_no_longer_warn(desk):
+    rid = _worse_coach(desk)
+    r = desk.client.put(f"/agents/{AGENT}/files/instructions", json={"text": BEFORE_TEXT})
+    assert r.status_code == 200, r.text
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    got = _undo(desk, rid)
+    assert got.status_code == 409 and got.json()["detail"] == UC.ALREADY_PUT_BACK.format(name=AGENT), got.text
+    assert _instructions(desk) == BEFORE_TEXT
+
+
+def test_a_change_whose_agent_was_removed_no_longer_warns(desk):
+    rid = _worse_coach(desk)
+    r = desk.client.delete(f"/agents/{AGENT}")
+    assert r.status_code == 200, r.text
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    got = _undo(desk, rid)
+    assert got.status_code == 409 and got.json()["detail"] == UC.AGENT_GONE.format(name=AGENT), got.text
+    # Its own removal undone from Activity: the agent is back with the
+    # accepted instructions, and the warning with it.
+    assert desk.client.post(f"/undo/{r.json()['action_id']}").status_code == 200
+    assert _result(desk, rid)["warning"] is True
+
+
+def test_a_coach_change_replaced_by_a_later_one_no_longer_warns(desk):
+    """A later change you accepted for the same agent replaced it: no
+    warning, no Undo (it would be refused as changed since)."""
+    rid = _worse_coach(desk)
+    assert _result(desk, rid)["warning"] is True
+    with session_scope(desk.engine) as db:
+        db.add(CoachProposalRecord(agent=ROSTER, target=AGENT, kind="instructions", before=AFTER_TEXT,
+                                   after="Newer words.", status="accepted",
+                                   decided_at=ACCEPTED_AT + timedelta(days=16)))
+        db.commit()
+    R.refresh(desk.engine, now=LATER)
+    _offers_nothing(_result(desk, rid))
+    assert R.assign_worse(desk.engine, NIGHT, now=LATER) == 0
+    got = _undo(desk, rid)
+    assert got.status_code == 409 and got.json()["detail"] == UC.REPLACED, got.text
+
+
+def test_an_after_side_that_ended_by_removal_or_the_next_change_never_warns(desk):
+    """The stored half of the rule (``warns`` and its SQL twin agree): a
+    result whose after side ended "removed" or "next" is not in force."""
+    for ended in (M.ENDED_REMOVED, M.ENDED_NEXT):
+        rid = f"coach:ended_{ended}"
+        with session_scope(desk.engine) as db:
+            db.add(ChangeResultRecord(
+                id=rid, kind=M.KIND_COACH, ref=rid.split(":", 1)[1], target="custom:sorter",
+                accepted_at=_now() - timedelta(days=10), metric=M.HANDS_OFF, state=M.READY, verdict=M.WORSE,
+                before_json=json.dumps({"n": 10, "good": 7, "words": ""}),
+                after_json=json.dumps({"n": 10, "good": 4, "words": "", "ended": ended, "final": True}),
+                undo_json=json.dumps({"way": UC.WAY_COACH}),
+            ))
+            db.commit()
+        assert not UC.warns(_row_of(desk, rid)), ended
+        _offers_nothing(_result(desk, rid, _now()))
+    assert R.assign_worse(desk.engine, NIGHT) == 0
+
+
+def test_the_switches_say_the_worse_line_too():
+    """D-18.2 puts the worse line on the phone only under the switch the
+    owner turned on: its words (and the bell's) say so (G10)."""
+    from iron_jarvis.settings.schema import SETTINGS
+
+    hints = {s.key: s.help for s in SETTINGS if s.key in ("night_review_notice", "night_review_phone")}
+    assert len(hints) == 2
+    for key, hint in hints.items():
+        assert "a change you accepted that may be making things worse" in hint, (key, hint)
+    assert "never what they say or which change" in hints["night_review_phone"]
 
 
 def test_the_words_that_arm_the_answer():
