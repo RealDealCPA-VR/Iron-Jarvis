@@ -210,6 +210,11 @@ WHY_CUT_OFF = "the night window closed before the review finished"
 #: does)``. Ideas 19, 20 and 21 add rows (and a runner in ``_RUNNERS``).
 PROPOSERS: tuple[tuple[str, str], ...] = (
     ("tool_failures", "the tool-failure scan: a tool that kept failing this week (no model)"),
+    # Next leaps 21-a: problems Iron Jarvis's coding sessions ran into this
+    # week (``agents/fix_request.gather``, no model) become "Fixes to Iron
+    # Jarvis itself" (``improve/self_fix``); only with Self-development on.
+    # The tool-failure scan above makes the same kind of item for a tool.
+    ("self_fix", "fixes to Iron Jarvis itself: problems its coding sessions ran into this week (no model)"),
     ("coach", "the coach: a custom agent with a pattern in yesterday's runs"),
     ("skill", "one skill draft that was waiting to be written"),
     # Next leaps 19-a: the same kind of task asked for in chat on three
@@ -610,6 +615,9 @@ def match(platform: Any, start: datetime, end: datetime, night: str = "") -> lis
     jobs: list[dict[str, Any]] = []
     if getattr(platform, "improvement", None) is not None:
         jobs.append({"key": "tool_failures", "proposer": "tool_failures", "target": ""})
+    if getattr(getattr(platform, "config", None), "self_dev_enabled", False) is True:
+        # 21-a: only with Self-development on (the owner's switch).
+        jobs.append({"key": "self_fix", "proposer": "self_fix", "target": ""})
     jobs += _coach_jobs(platform, start, end)
     jobs += _skill_jobs(platform, night)
     jobs += _repeat_jobs(platform, end, night)
@@ -813,8 +821,8 @@ def _gate(platform: Any, job: dict[str, Any], night: str) -> Callable[..., Await
 
 
 async def _run_tool_failures(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
-    from ..improvement.engine import _tool_name
-    from ..motivation.models import ProposalRecord
+    from . import self_fix
+    from .models import SelfFixRecord
 
     improvement = getattr(platform, "improvement", None)
     if improvement is None:
@@ -823,21 +831,36 @@ async def _run_tool_failures(platform: Any, job: dict[str, Any], night: str) -> 
     def scan() -> list[dict[str, Any]]:
         # Only a suggestion THIS scan made is the night's. The scan also hands
         # back the id of one made earlier this week for the same failures
-        # (one per week, ``_mint_failure_proposal``): still waiting (the daily
-        # scan made it) or already answered. Every id from before counts as
-        # old, whatever its status.
+        # (one per week, ``improve/self_fix``): still waiting (the daily scan
+        # made it) or already answered. Every id from before counts as old,
+        # whatever its status. 21-a: the scan's suggestion is a fix to Iron
+        # Jarvis itself (kind ``self_fix``), never a maintainer task.
         with session_scope(platform.engine) as db:
-            before = set(db.exec(select(ProposalRecord.id)))
+            before = set(db.exec(select(SelfFixRecord.id)))
         found = list(improvement.scan_tool_failures() or [])
-        return [f for f in found if f.get("proposal_id") and f["proposal_id"] not in before]
+        ids = [str(f["self_fix_id"]) for f in found if f.get("self_fix_id") and f["self_fix_id"] not in before]
+        why = self_fix.made_why(platform.engine, ids)
+        return [{"kind": "self_fix", "ref": i, "why": why.get(i, "")} for i in ids]
 
-    new = await asyncio.to_thread(scan)
-    made = []
-    for f in new:
-        name = _tool_name(str(f.get("tool") or "")) or "A tool"
-        name = name[0].upper() + name[1:]
-        made.append({"kind": "wants", "ref": str(f["proposal_id"]),
-                     "why": f"{name} failed {int(f.get('failures') or 0)} times in the last week."})
+    made = await asyncio.to_thread(scan)
+    return _entry(job, MADE if made else NOTHING), made
+
+
+async def _run_self_fix(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
+    """21-a: the coding sessions' problems of the week become fixes to Iron
+    Jarvis itself (no model, nothing sent; ``improve/self_fix``)."""
+    from . import self_fix
+
+    config = getattr(platform, "config", None)
+    if getattr(config, "self_dev_enabled", False) is not True:
+        return _entry(job, NOTHING), []
+
+    def make() -> list[dict[str, Any]]:
+        ids = self_fix.make_from_fix_request(platform.engine, config)
+        why = self_fix.made_why(platform.engine, ids)
+        return [{"kind": "self_fix", "ref": i, "why": why.get(i, "")} for i in ids]
+
+    made = await asyncio.to_thread(make)
     return _entry(job, MADE if made else NOTHING), made
 
 
@@ -1843,6 +1866,8 @@ def _disarm(token: Any) -> None:
 
 _RUNNERS: dict[str, Callable[[Any, dict[str, Any], str], Awaitable[tuple[dict[str, Any], list]]]] = {
     "tool_failures": _run_tool_failures,
+    # 21-a: no model.
+    "self_fix": _run_self_fix,
     "coach": _run_coach,
     "skill": _run_skill,
     # 19-a: a chat candidate is drafted by the same runner (the skill
@@ -2451,12 +2476,15 @@ def _pending_models() -> dict[str, tuple[Any, Any]]:
     from ..motivation.models import ProposalRecord
     from ..scheduling.offers import WAITING as OFFER_WAITING, ScheduleOfferRecord
     from ..skills.learning_models import SkillProposalRecord
+    from .models import FIX_WAITING, SelfFixRecord
 
     return {
         "schedule_offer": (ScheduleOfferRecord, OFFER_WAITING),
         "coach": (CoachProposalRecord, PENDING),
         "skill": (SkillProposalRecord, "pending"),
         "wants": (ProposalRecord, "pending"),
+        # 21-a: a fix to Iron Jarvis itself.
+        "self_fix": (SelfFixRecord, FIX_WAITING),
     }
 
 

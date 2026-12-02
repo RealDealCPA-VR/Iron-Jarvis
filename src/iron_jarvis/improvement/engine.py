@@ -23,12 +23,12 @@ scores. It does four things, ordered from cheapest/always-on to gated:
    suggestions (a sharper lesson, a prompt tweak, a missing tool). It applies
    NOTHING — humans decide.
 4. :meth:`scan_tool_failures` — clusters recurring tool failures and, past a
-   threshold, mints a SUGGEST-ONLY :class:`ProposalRecord` recommending a
-   Maintainer fix. It NEVER spawns a session; the existing self-dev path (gated by
-   ``config.self_dev_enabled`` + human approval) runs it only if the user approves.
+   threshold, with Self-development on, makes ONE "Fixes to Iron Jarvis itself"
+   suggestion with its evidence (next leaps 21-a, ``improve/self_fix``; before
+   21-a a maintainer ``ProposalRecord``). It NEVER spawns or queues anything.
 
 Offline + safe by design: 1 + 2 are deterministic DB logic; 3 is mock-safe with a
-heuristic fallback and applies nothing; 4 only writes a proposal row.
+heuristic fallback and applies nothing; 4 only writes a suggestion row.
 """
 
 from __future__ import annotations
@@ -72,8 +72,6 @@ _FAIL_THRESHOLD = 3
 #: v1.507.0 (north-star plan 7.2): the days of failures one scan reads — "a
 #: tool that failed repeatedly in a week".
 _FAIL_DAYS = 7
-#: Ledger rows named in a failure suggestion's task, at most.
-_FAIL_LINES = 8
 
 #: v1.507.0 (north-star plan 7.3): the reflector's answer when no real model
 #: answered (none connected, the demo model, or the call failed).
@@ -841,12 +839,13 @@ class ImprovementEngine:
         days: int = _FAIL_DAYS,
         now: datetime | None = None,
     ) -> list[dict]:
-        """Cluster recurring tool failures; mint a SUGGEST-ONLY proposal per cluster.
+        """Cluster recurring tool failures; make a SUGGESTION per fixable cluster.
 
-        NEVER spawns a session. Each proposal recommends a Maintainer fix and is
-        HIGH risk (so even with autonomy on it can never auto-execute); spawning is
-        gated by ``config.self_dev_enabled`` + human approval via the existing
-        self-dev path. Returns one summary dict per cluster past ``threshold``.
+        NEVER spawns or queues anything. Next leaps 21-a: a cluster of real
+        faults (with Self-development on) becomes a "Fixes to Iron Jarvis
+        itself" item (``improve/self_fix``; its id is ``self_fix_id``), whose
+        Fix it tonight is refused in this version with one sentence. Returns
+        one summary dict per cluster past ``threshold``.
 
         v1.507.0 (north-star plan 7.2): run once a day by the daemon
         (``daemon/app._tool_failure_pass``). Only failures of the last
@@ -955,10 +954,9 @@ class ImprovementEngine:
             log.info("tool failures: %d unclassified this week (not suggested): %s",
                      sum(unclassified.values()), self.last_unclassified)
         self_dev = bool(getattr(self.p.config, "self_dev_enabled", False))
-        # Problem reports, Phase 1: a "fix Iron Jarvis's own code" suggestion
-        # only where it can run — Self-development on AND a checkout of Iron
-        # Jarvis found (``core/self_dev``). An installed app has no source, so
-        # it is never offered one it could never act on.
+        # Problem reports, Phase 1: a "fix Iron Jarvis's own code" task could
+        # run only with Self-development on AND a checkout found
+        # (``core/self_dev``); said in the answer for the caller.
         can_fix = self_dev_available(self.p.config)
         out: list[dict] = []
         for tool, fails in sorted(failed.items(), key=lambda kv: (-len(kv[1]), kv[0])):
@@ -969,15 +967,21 @@ class ImprovementEngine:
             # Iron Jarvis's own code can fix (problem reports, Phase 1; the
             # repeated mistakes wait for Phase 2's weekly report).
             fixable = faults.get(tool, 0) >= threshold
-            proposal_id = (
-                self._mint_failure_proposal(tool, fails, self_dev, since=since) if can_fix and fixable else None
+            # Next leaps 21-a: a fix to Iron Jarvis itself is a SUGGESTION
+            # with its evidence (``improve/self_fix``), made only with
+            # Self-development on (the owner's switch, checked there) —
+            # never a maintainer task that runs on Approve.
+            self_fix_id = (
+                self._mint_failure_proposal(tool, fails, self_dev, since=since, until=moment,
+                                            threshold=threshold)
+                if fixable else None
             )
             out.append(
                 {
                     "tool": tool,
                     "failures": len(fails),
                     "faults": faults.get(tool, 0),
-                    "proposal_id": proposal_id,
+                    "self_fix_id": self_fix_id,
                     "self_dev_enabled": self_dev,
                     "self_dev_available": can_fix,
                 }
@@ -985,56 +989,26 @@ class ImprovementEngine:
         return out
 
     def _mint_failure_proposal(
-        self, tool: str, fails: list[ToolInvocation], self_dev: bool, *, since: datetime
+        self, tool: str, fails: list[ToolInvocation], self_dev: bool, *, since: datetime,
+        until: datetime | None = None, threshold: int = _FAIL_THRESHOLD,
     ) -> str | None:
-        """Create (or reuse) a suggest-only Maintainer proposal. Never spawns.
+        """Make (or reuse) the "Fixes to Iron Jarvis itself" item for a tool
+        that kept failing. Never spawns, never queues.
 
-        v1.507.0 (north-star plan 7.2): in the app's words (the tool by its own
-        name, never its id), with the failures as evidence: how many, where
-        (chats, coding sessions, agent runs) and when on screen; the ledger
-        rows (never what the tool answered) in the task the maintainer is given. ONE
-        per week of failures: one still waiting is reused, and one made (or
-        answered) since the window's start is not made again — a "Reject" is
-        not asked again for the same failures."""
-        intent = getattr(self.p, "intent", None)
-        name = _tool_name(tool)
-        title = f"Find out why {name} keeps failing"
-        count = len(fails)
-        if intent is None:
-            log.warning("tool-failure cluster (%s x%d) but no intent engine", tool, count)
-            return None
-        try:
-            from ..motivation.models import ProposalRecord
+        Next leaps 21-a (on purpose, build-out plan R3.32): this wrote a
+        maintainer ``ProposalRecord`` ("Find out why X keeps failing", whose
+        Approve started an agent run at once). It now writes a ``selffix``
+        row through ``improve/self_fix.make_from_tool``: the tool by its own
+        name, the failures as masked evidence, a masked report with Local
+        only and low-trust work left out, and Fix it tonight / Not now. ONE
+        per tool per week of failures: one still waiting is reused, and one
+        made (or answered) since the window's start is not made again — a
+        "Not now" is not asked again for the same failures. ``self_fix``
+        itself refuses with Self-development off (the one check, pinned)."""
+        from ..improve import self_fix
 
-            with session_scope(self.engine) as db:  # one per week of failures
-                existing = db.exec(
-                    select(ProposalRecord)
-                    .where(ProposalRecord.title == title, ProposalRecord.source == "event")
-                    .where(
-                        (ProposalRecord.status == "pending") | (ProposalRecord.created_at >= since)
-                    )
-                    .order_by(ProposalRecord.created_at.desc())
-                ).first()
-                if existing is not None:
-                    return existing.id
-            rec = intent._create_proposal(
-                goal_id=None,
-                title=title,
-                rationale=_failure_rationale(fails),
-                agent_type="maintainer",
-                task=(
-                    f"Investigate and fix the recurring failures of the '{tool}' tool "
-                    "in Iron Jarvis. Keep the change small, match the surrounding "
-                    "style, and leave the test suite green.\n\n"
-                    + _failure_lines(fails)
-                ),
-                risk="high",  # high risk => never auto-executes under any dial
-                source="event",
-            )
-            return rec.id
-        except Exception:  # noqa: BLE001 - a bad mint must never break the scan
-            log.exception("failed to mint tool-failure proposal for %s", tool)
-            return None
+        return self_fix.make_from_tool(self.engine, self.p.config, tool, since=since,
+                                       until=until or utcnow(), threshold=threshold)
 
     # -- cadence helper (run once a day by the daemon) ----------------------
 
@@ -1060,46 +1034,6 @@ def _tool_name(tool: str) -> str:
         return tool_own_name(tool) or "a tool"
     except Exception:  # noqa: BLE001 - wording only
         return " ".join(str(tool or "").replace("_", " ").split()) or "a tool"
-
-
-def _where_word(session_id: str) -> str:
-    sid = str(session_id or "")
-    if sid == "chat":
-        return "chat"
-    if sid.startswith("build:"):
-        return "coding session"
-    return "agent run"
-
-
-def _failure_rationale(fails: list[ToolInvocation]) -> str:
-    """The suggestion's evidence on screen: how many failures, where, when."""
-    n = len(fails)
-    where = Counter(_where_word(f.session_id) for f in fails)
-    parts = [f"{c} in {w}s" if c != 1 else f"1 in a {w}" for w, c in sorted(where.items(), key=lambda kv: -kv[1])]
-    last = max((f.created_at for f in fails if f.created_at is not None), default=None)
-    when = f", most recently on {last.strftime('%d %b')}" if last is not None else ""
-    return (
-        f"It failed {n} times in the last {_FAIL_DAYS} days ({', '.join(parts)}){when}. "
-        "Approving asks the maintainer agent to find out why and suggest a fix to Iron Jarvis's "
-        "own code, which you review before anything changes."
-    )
-
-
-def _failure_lines(fails: list[ToolInvocation]) -> str:
-    """The failures for the maintainer: each ledger row, when and where.
-
-    Lead review: what the tool ANSWERED is left out on purpose. This text
-    is an agent's TASK, and a tool's output (a fetched page's error text,
-    a file's first line) is data, never instructions — in a task it would
-    be read as the owner's own words. The rows are named, so the output is
-    read from Activity, where it is shown as what a tool answered."""
-    lines = ["The failures (Activity rows, newest first):"]
-    for f in fails[:_FAIL_LINES]:
-        at = f.created_at.isoformat(timespec="minutes") if f.created_at is not None else ""
-        lines.append(f"- {f.id} at {at} ({_where_word(f.session_id)})")
-    if len(fails) > _FAIL_LINES:
-        lines.append(f"- and {len(fails) - _FAIL_LINES} more")
-    return "\n".join(lines)
 
 
 def _trend(recent: list[float]) -> float:

@@ -35,6 +35,11 @@
  * main button; a working habit's asks twice) and Keep it, each its own
  * route; what the route did is said in the page's note, then the list is
  * read again. Nothing undoes itself.
+ *
+ * 21-a: a fix to Iron Jarvis itself shows its evidence, Fix it tonight
+ * (blocked in this version, its one sentence shown before any press), Not
+ * now, a quiet "Copy the report" that reads the item's own masked report
+ * only when pressed, and a link to the setting that changes why it waits.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -73,6 +78,8 @@ import {
   reportCopy,
   reportOpenUrl,
   reportPreview,
+  selfFixReport,
+  selfFixReportText,
   resultAnswerWords,
   decodeNightReview,
   groupsToShow,
@@ -208,6 +215,35 @@ function PressButton({
   );
 }
 
+/** Next leaps 21-a: "Copy the report" on a fix to Iron Jarvis itself. Reads
+ *  the item's own masked report (a GET) only when pressed, and copies it;
+ *  nothing is sent and nothing changes. */
+function CopySelfFixReportButton({ path, label, busy }: { path: string; label: string; busy: boolean }) {
+  const [state, setState] = useState<"" | "reading" | "yes" | "no">("");
+  async function copy() {
+    setState("reading");
+    try {
+      const report = selfFixReportText(await get<unknown>(path));
+      if (!report) throw new Error("no report");
+      await navigator.clipboard.writeText(report);
+      setState("yes");
+    } catch {
+      setState("no");
+    }
+  }
+  return (
+    <button
+      type="button"
+      data-testid="improvement-self-fix-copy"
+      disabled={busy || state === "reading"}
+      onClick={() => void copy()}
+      className={DECLINE_CLASS}
+    >
+      {state === "yes" ? "Copied" : state === "no" ? "Could not copy" : label}
+    </button>
+  );
+}
+
 /** Problem reports 2c: the report and its link, to pass on without a
  *  GitHub account. Copies only; nothing is sent. */
 function CopyReportButton({ text, busy }: { text: string; busy: boolean }) {
@@ -310,6 +346,7 @@ function ImprovementCard({
   const night = nightWhy(item);
   const preview = reportPreview(item);
   const copyText = reportCopy(item);
+  const selfFix = selfFixReport(item);
   return (
     <li
       data-testid={`improvement-${item.id}`}
@@ -397,6 +434,7 @@ function ImprovementCard({
           </button>
         ) : null}
         {copyText ? <CopyReportButton text={copyText} busy={busy} /> : null}
+        {selfFix ? <CopySelfFixReportButton path={selfFix.path} label={selfFix.label} busy={busy} /> : null}
         {item.home ? (
           <Link
             href={item.home.href}

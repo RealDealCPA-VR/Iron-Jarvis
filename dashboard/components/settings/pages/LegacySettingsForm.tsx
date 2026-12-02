@@ -392,12 +392,12 @@ const FIELDS: FieldDef[] = [
   },
   {
     key: "self_dev_root",
-    label: "Self-development repo root",
+    // Next leaps 21-a: the schema row's own words (VOCABULARY.md "source folder"), read at once.
+    label: "Iron Jarvis source folder",
     type: "text",
     section: "advanced",
-    restart: true,
     placeholder: "C:\\path\\to\\Iron-Jarvis",
-    hint: "Path to the Iron Jarvis repo. Only needed when running from an installed package.",
+    hint: "The folder that holds a copy of Iron Jarvis's own source code, for fixes to Iron Jarvis itself.",
   },
   {
     key: "sandbox_runtime",

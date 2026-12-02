@@ -167,6 +167,61 @@ class ChangeResultCheck(SQLModel, table=True):
     id: str = Field(default="last", primary_key=True)
     at: datetime = Field(default_factory=utcnow)
     outcome_json: str = "{}"
+    #: 21-a, additive (nullable on an existing table): the FIRST count on
+    #: this PC, kept by every later one, so "the results have run for two
+    #: weeks" (D-21.1) is read from this PC's own record. A row an older
+    #: version wrote has none: its ``at`` is taken then (never earlier than
+    #: the truth).
+    first_at: datetime | None = None
 
 
-__all__ = ["ChangeResultCheck", "ChangeResultRecord", "DONE", "NightReviewRecord", "RUNNING", "SKIPPED", "WAITING"]
+#: 21-a: the states of a fix to Iron Jarvis itself. 21-a uses ``waiting``
+#: and ``declined`` only; the rest are 21-b's (the night task) and 21-c's.
+FIX_WAITING, FIX_DECLINED = "waiting", "declined"
+FIX_STATUSES = (FIX_WAITING, "queued", "running", "ready", "failed", FIX_DECLINED, "kept", "thrown_away")
+
+
+class SelfFixRecord(SQLModel, table=True):
+    """ONE suggested fix to Iron Jarvis's OWN code (next leaps 21-a,
+    ``improve/self_fix``), with its evidence. A suggestion only: nothing here
+    runs, queues or changes anything.
+
+    * ``source``: ``fix_request`` (a problem Iron Jarvis's coding sessions
+      ran into, ``agents/fix_request``), ``tool_failures`` (a tool that kept
+      failing in chats and agent runs, from the daily scan) or ``missing``
+      (20-c, later).
+    * ``key``: what makes it ONE problem (``tool:<tool>``, or the fix
+      request's kind and shape); one per key per week.
+    * ``count``: the failures the report holds (Local only and low-trust
+      work left out).
+    * ``evidence_json``: at most six masked lines; ``report_md``: the masked,
+      scanned report, fenced as data, at most 16,000 characters.
+    * ``status``: ``waiting`` | ``declined`` (Not now) in 21-a; ``queued`` …
+      ``thrown_away`` are 21-b's. ``night_task_id``, ``thread_id``,
+      ``branch``, ``commit_sha`` and ``facts_json`` are 21-b's too.
+    """
+
+    __tablename__ = "selffix"
+
+    id: str = Field(primary_key=True)
+    title: str = ""
+    source: str = Field(default="", index=True)
+    key: str = Field(default="", index=True)
+    tool: str = ""
+    count: int = 0
+    evidence_json: str = "[]"
+    report_md: str = ""
+    status: str = Field(default=FIX_WAITING, index=True)
+    night_task_id: str = ""
+    thread_id: str = ""
+    branch: str = ""
+    commit_sha: str = ""
+    facts_json: str = "{}"
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    decided_at: datetime | None = None
+
+
+__all__ = [
+    "ChangeResultCheck", "ChangeResultRecord", "DONE", "FIX_DECLINED", "FIX_STATUSES", "FIX_WAITING",
+    "NightReviewRecord", "RUNNING", "SKIPPED", "SelfFixRecord", "WAITING",
+]

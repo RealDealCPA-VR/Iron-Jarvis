@@ -1291,9 +1291,15 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("self_dev_enabled", "Self-development", "system", "bool",
       "Let Iron Jarvis edit its own source code (always review-gated).", tier="ask-floor",
       restart=True, advanced=True, section="Self-development"),
-    S("self_dev_root", "Self-development repo folder", "system", "string",
-      "Path to the Iron Jarvis repo.", tier="ask-floor", restart=True, advanced=True,
-      section="Self-development"),
+    # Next leaps 21-a: "source folder" (VOCABULARY.md). Read live by
+    # ``improve/self_fix`` and ``core/self_dev`` (no restart); a folder that
+    # does not hold a copy of Iron Jarvis's source is refused when it is saved
+    # (``settings/writer``), and the Settings row picks it with the folder
+    # picker (dashboard ``SettingRow``).
+    S("self_dev_root", "Iron Jarvis source folder", "system", "string",
+      "The folder that holds a copy of Iron Jarvis's own source code, for fixes to Iron Jarvis itself. "
+      "It takes effect at once.", tier="ask-floor", advanced=True,
+      section="Self-development", aliases=("Self-development repo folder", "source folder")),
     S("backup_mirror_dir", "Backup copy folder", "system", "string",
       "Also copy every backup to this folder (another drive, a synced folder).", tier="ask",
       section="Backups", aliases=("backup folder",),

@@ -13,6 +13,13 @@ Tell a real Iron Jarvis problem from everything else, and never offer a
   Maintainer suggestion, and the ones already waiting are left out of
   Improvements behind one line, not declined.
 
+Next leaps 21-a (on purpose, build-out plan R3.32): the scan's suggestion is
+now a fix to Iron Jarvis itself (``improve/self_fix``, ``self_fix_id``),
+never a Maintainer task. It is made only with Self-development on (an
+installed app with it off still gets nothing); with it on and no checkout it
+IS made, and asks for the source folder or offers the masked report
+(D-21.1). ``tests/test_next_leaps_21a_self_fix.py`` pins it in full.
+
 Self-development availability is read through the REAL ``core/self_dev``
 here (running from source, the walk up finds this checkout), never stubbed.
 """
@@ -29,8 +36,9 @@ from sqlmodel import select
 
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.ids import utcnow
-from iron_jarvis.core.models import ToolInvocation
+from iron_jarvis.core.models import Session, ToolInvocation
 from iron_jarvis.harness import failure_kind as FK
+from iron_jarvis.improve.models import SelfFixRecord
 from iron_jarvis.motivation.models import ProposalRecord
 from iron_jarvis.platform import build_platform
 
@@ -52,11 +60,20 @@ def platform(tmp_path):
 
 
 def _fail(platform, tool: str, n: int, output: str, *, args: dict | None = None) -> None:
+    """``n`` failed calls, each in an agent run of its own (21-a reads a
+    run's own record: its Local only flag and trust)."""
     with session_scope(platform.engine) as db:
         for i in range(n):
-            db.add(ToolInvocation(session_id=f"s{i}", agent_run_id="r", tool=tool, ok=False, output=output,
+            sid = f"{tool}-s{i}"
+            db.add(Session(id=sid, task="t"))
+            db.add(ToolInvocation(session_id=sid, agent_run_id="r", tool=tool, ok=False, output=output,
                                   args_json=json.dumps(args or {}), created_at=NOW - timedelta(minutes=i)))
         db.commit()
+
+
+def _fixes(platform) -> list[SelfFixRecord]:
+    with session_scope(platform.engine) as db:
+        return list(db.exec(select(SelfFixRecord)))
 
 
 def _proposals(platform) -> list[ProposalRecord]:
@@ -140,8 +157,9 @@ def test_a_missing_ability_and_a_real_fault_are_counted(platform):
     _fail(platform, "web_fetch", 3, APP_TRACE)
     out = platform.improvement.scan_tool_failures(now=NOW)
     assert sorted((c["tool"], c["failures"]) for c in out) == [("excel_live_edit", 3), ("web_fetch", 3)]
-    assert all(c["proposal_id"] and c["self_dev_available"] for c in out)
-    assert len(_proposals(platform)) == 2
+    assert all(c["self_fix_id"] and c["self_dev_available"] for c in out)
+    # 21-a: fixes to Iron Jarvis itself, never Maintainer tasks.
+    assert len(_fixes(platform)) == 2 and _proposals(platform) == []
 
 
 def test_unfixed_model_mistakes_are_counted_but_never_a_fix_the_code_suggestion(platform):
@@ -151,27 +169,33 @@ def test_unfixed_model_mistakes_are_counted_but_never_a_fix_the_code_suggestion(
     _fail(platform, "read_file", 5, "no such file: C:/x/missing.ts", args={"path": "C:/x/missing.ts"})
     (cluster,) = platform.improvement.scan_tool_failures(now=NOW)
     assert (cluster["tool"], cluster["failures"], cluster["faults"]) == ("read_file", 5, 0)
-    assert cluster["proposal_id"] is None
-    assert _proposals(platform) == []
+    assert cluster["self_fix_id"] is None
+    assert _proposals(platform) == [] and _fixes(platform) == []
 
 
 def test_an_installed_app_never_gets_a_fix_its_own_code_suggestion(platform):
     assert platform.config.self_dev_enabled is False  # the default, every installed app
     _fail(platform, "web_fetch", 4, APP_TRACE)
     (cluster,) = platform.improvement.scan_tool_failures(now=NOW)
-    assert cluster["failures"] == 4 and cluster["proposal_id"] is None
+    assert cluster["failures"] == 4 and cluster["self_fix_id"] is None
     assert cluster["self_dev_available"] is False
-    assert _proposals(platform) == []
+    assert _proposals(platform) == [] and _fixes(platform) == []
 
 
-def test_self_development_on_but_no_checkout_makes_no_suggestion(platform, monkeypatch):
-    """An installed app with the setting on: there is no source to edit."""
+def test_self_development_on_but_no_checkout_makes_the_fix_that_asks_for_the_folder(platform, monkeypatch):
+    """An installed app with the setting on: there is no source to edit.
+    21-a (on purpose): the fix to Iron Jarvis itself IS made, and its Fix it
+    tonight asks for the source folder or offers the masked report."""
+    from iron_jarvis.improve import self_fix
+
     _self_dev_on(platform)
     monkeypatch.setattr("iron_jarvis.core.self_dev.iron_jarvis_repo_root", lambda _c=None: None)
     _fail(platform, "web_fetch", 4, APP_TRACE)
     (cluster,) = platform.improvement.scan_tool_failures(now=NOW)
-    assert cluster["proposal_id"] is None and cluster["self_dev_available"] is False
+    assert cluster["self_fix_id"] and cluster["self_dev_available"] is False
     assert _proposals(platform) == []
+    (it,) = [i for i in collect.collect(SimpleNamespace(platform=platform))["items"] if i["kind"] == "self_fix"]
+    assert it["accept"]["blocked"] == self_fix.NO_FOLDER
 
 
 # --------------------------------------------------------------------------- #

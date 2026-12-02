@@ -108,6 +108,10 @@ KIND_SCHEDULE_OFFER = "schedule_offer"
 KIND_OWN_MODEL = "own_model"
 #: Problem reports 2c: a problem Iron Jarvis could send to its team.
 KIND_REPORT = "report"
+#: Next leaps 21-a: a fix to Iron Jarvis's OWN code, with its evidence
+#: (``improve/self_fix``); Fix it tonight is refused in 21-a, always in one
+#: sentence before the press.
+KIND_SELF_FIX = "self_fix"
 
 #: The groups, in the order the page shows them: ``(kind, heading)``.
 KINDS: tuple[tuple[str, str], ...] = (
@@ -126,6 +130,7 @@ KINDS: tuple[tuple[str, str], ...] = (
     (KIND_TOOL, "Requests for a tool"),
     (KIND_MISSING, "Things you asked for that Iron Jarvis can't do yet"),
     (KIND_REPORT, "Problems you can send to the Iron Jarvis team"),
+    (KIND_SELF_FIX, "Fixes to Iron Jarvis itself"),
     (KIND_NOTICED, "Things Iron Jarvis noticed in your work"),
     (KIND_WANTS, "Things Iron Jarvis wants to do"),
     (KIND_UNASKED, "Offers to stop asking"),
@@ -220,7 +225,8 @@ def item(kind: str, ref: str, *, title: str, about: str = "", why: str = "",
          evidence: list[str] | None = None, created_at: Any = None,
          detail: dict[str, Any] | None = None, accept: dict[str, Any] | None = None,
          decline: dict[str, Any] | None = None, home: str = "",
-         extra: dict[str, Any] | None = None, stop: dict[str, Any] | None = None) -> dict[str, Any]:
+         extra: dict[str, Any] | None = None, stop: dict[str, Any] | None = None,
+         home_label: str = "") -> dict[str, Any]:
     lines = [_one_line(e, LINE_CHARS) for e in (evidence or []) if str(e or "").strip()]
     out = {
         "id": f"{kind}:{ref}",
@@ -234,7 +240,7 @@ def item(kind: str, ref: str, *, title: str, about: str = "", why: str = "",
         "detail": detail,
         "accept": accept,
         "decline": decline,
-        "home": {"href": home, "label": OPEN_LABEL} if home else None,
+        "home": {"href": home, "label": home_label or OPEN_LABEL} if home else None,
         "extra": extra or {},
     }
     if stop is not None:
@@ -1401,6 +1407,45 @@ def _reports(d: Any) -> Read:
     return Read({KIND_REPORT: (_built(rows, report_item, "report"), total)})
 
 
+def self_fix_item(view: dict[str, Any], gate: Any) -> dict[str, Any]:
+    """Next leaps 21-a: ONE fix to Iron Jarvis's own code, with its evidence
+    (``improve/self_fix.view``) and the gate read once for the list
+    (``self_fix.gate``). Fix it tonight is ``blocked`` with the gate's ONE
+    sentence before the press (in 21-a always: with every gate met it says
+    this version cannot fix itself at night, copy the report); Not now is
+    its own route. "Copy the report" reads ``extra.report_path`` (the masked
+    report). The home link is the page that changes the gate, by name."""
+    from ..improve import self_fix as SF
+
+    fid = str(view.get("id") or "")
+    versions = SF.versions_words(getattr(gate, "folder", None))
+    door = getattr(gate, "door", None)
+    return item(
+        KIND_SELF_FIX, fid, title=str(view.get("title") or "A fix to Iron Jarvis itself"),
+        why=" ".join(w for w in (SF.WHY, versions) if w), evidence=list(view.get("evidence") or []),
+        created_at=view.get("created_at"),
+        accept=action(SF.FIX_LABEL, f"/self-fixes/{_seg(fid)}/queue", blocked=str(getattr(gate, "words", "")
+                                                                                   or SF.NOT_YET)),
+        decline=action(SF.NOT_NOW_LABEL, f"/self-fixes/{_seg(fid)}/decline", note=SF.NOT_NOW_NOTE),
+        home=door[0] if door else "", home_label=door[1] if door else "",
+        extra={"report_path": f"/self-fixes/{_seg(fid)}/report", "copy_label": SF.COPY_LABEL,
+               "source": str(view.get("source") or ""), "gate": str(getattr(gate, "code", "") or "")},
+    )
+
+
+def _self_fixes(d: Any) -> Read:
+    """21-a: the fixes to Iron Jarvis itself that wait (``self_fix.waiting``,
+    which RAISES when its table cannot be read). The gate is read once, and
+    only when one waits (a named folder's check runs git)."""
+    from ..improve import self_fix as SF
+
+    rows, total = SF.waiting(d.platform.engine)
+    if not rows:
+        return Read({KIND_SELF_FIX: ([], total)})
+    gate = SF.gate(getattr(d.platform, "config", None), d.platform.engine)
+    return Read({KIND_SELF_FIX: (_built(rows, lambda r: self_fix_item(SF.view(r), gate), "self fix"), total)})
+
+
 def _missing(d: Any) -> Read:
     """20-a: the things the owner asked for that Iron Jarvis has no feature
     for, asked twice or more in 30 days (``misses.waiting``, which RAISES
@@ -1453,6 +1498,7 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_TOOL,), _tools),
     ((KIND_MISSING,), _missing),
     ((KIND_REPORT,), _reports),
+    ((KIND_SELF_FIX,), _self_fixes),
     ((KIND_NOTICED,), _noticed),
     ((KIND_WANTS,), _wants),
     ((KIND_UNASKED,), _unasked),
@@ -1561,5 +1607,5 @@ __all__ = [
     "action", "change_results",
     "client_item", "client_view", "coach_item", "collect", "detail_diff", "detail_text", "folder_label", "item",
     "library_item", "memory_effect", "missing_item", "missing_why", "night_reasons", "noticed_item", "offer_item",
-    "memory_item", "preference_item", "skill_item", "tool_item", "unasked_item", "wants_item",
+    "memory_item", "preference_item", "self_fix_item", "skill_item", "tool_item", "unasked_item", "wants_item",
 ]

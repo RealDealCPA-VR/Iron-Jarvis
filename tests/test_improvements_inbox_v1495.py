@@ -23,6 +23,7 @@ from sqlmodel import select
 from iron_jarvis.capability.models import CapabilityProposalRecord
 from iron_jarvis.capability.store import CapabilityProposalStore
 from iron_jarvis.capability_search.miss_models import CapabilityMiss, MissGroup
+from iron_jarvis.improve.models import SelfFixRecord
 from iron_jarvis.improve.report_models import ProblemReportRecord
 from iron_jarvis.scheduling.offers import ScheduleOfferRecord
 from iron_jarvis.coach.models import CoachProposalRecord
@@ -310,6 +311,19 @@ def seed_report(desk) -> str:
     return fp
 
 
+def seed_self_fix(desk) -> str:
+    """Next leaps 21-a: one fix to Iron Jarvis itself, as the scan writes it
+    (its report is masked when it is made)."""
+    fid = new_id("fix")
+    with session_scope(desk.engine) as db:
+        db.add(SelfFixRecord(id=fid, title="“extract pdf” failed 5 times this week", source="tool_failures",
+                             key="tool:extract_pdf", tool="extract_pdf", count=5,
+                             evidence_json=json.dumps(["5 times in chats, most recently on 2 Dec."]),
+                             report_md="A problem report from Iron Jarvis."))
+        db.commit()
+    return fid
+
+
 def seed_schedule_offer(desk) -> str:
     """Next leaps 19-b: an offer to run a repeated task by itself."""
     from iron_jarvis.scheduling.offers import ScheduleOfferRecord
@@ -337,6 +351,7 @@ def seed_everything(desk):
         "habit": seed_habit(desk), "lesson": seed_lesson(desk), "session_edit": seed_session_edit(desk),
         "memory": seed_memory(desk), "tool": seed_tool(desk), "missing": seed_missing(desk),
         "report": seed_report(desk),
+        "self_fix": seed_self_fix(desk),
         "noticed": seed_noticed(desk),
         "wants": seed_wants(desk),
         "unasked": seed_goal_with_approved_asks(desk),
@@ -541,6 +556,9 @@ def test_every_home_link_is_the_screen_the_suggestion_lives_on(desk):
         "missing": None,
         # Problem reports 2c: a problem to send lives on Improvements itself.
         "report": None,
+        # 21-a: the page that changes why Fix it tonight waits (Self-development
+        # is off in a fresh install).
+        "self_fix": "/settings?focus=self_dev_enabled",
         # 03-a: the piece of work the suggestion is about.
         "noticed": "/chat?thread=t1",
         "wants": "/autonomy",
@@ -742,6 +760,7 @@ TABLES = [
     (CapabilityMiss, ["missing"]),
     (MissGroup, ["missing"]),
     (ProblemReportRecord, ["report"]),
+    (SelfFixRecord, ["self_fix"]),
     (ProposalRecord, ["noticed", "wants"]),
     (GoalContractRecord, ["unasked"]),
     (EventRecord, ["unasked"]),
@@ -802,7 +821,8 @@ def test_reading_the_inbox_changes_nothing(desk):
     seed_everything(desk)
     tables = (LessonRecord, SkillProposalRecord, CoachProposalRecord, HarnessLibraryRecord,
               MemoryProposalRecord, CapabilityProposalRecord, ProposalRecord, EventRecord, GoalContractRecord,
-              WorkClient, WorkClientFolder, CapabilityMiss, MissGroup, ScheduleOfferRecord, ProblemReportRecord)
+              WorkClient, WorkClientFolder, CapabilityMiss, MissGroup, ScheduleOfferRecord, ProblemReportRecord,
+              SelfFixRecord)
 
     def snapshot():
         with session_scope(desk.engine) as db:
@@ -827,13 +847,15 @@ DECLINED = {
     "lesson": (HarnessLibraryRecord, "declined"), "session_edit": (HarnessLibraryRecord, "declined"),
     "memory": (MemoryProposalRecord, "dismissed"), "tool": (CapabilityProposalRecord, "rejected"),
     "wants": (ProposalRecord, "rejected"),
+    # 21-a: Not now on a fix to Iron Jarvis itself.
+    "self_fix": (SelfFixRecord, "declined"),
 }
 
 
 @pytest.mark.parametrize("kind,seed", [
     ("preference", seed_preference), ("client", seed_client), ("skill", seed_skill), ("coach", seed_coach),
     ("habit", seed_habit), ("lesson", seed_lesson), ("session_edit", seed_session_edit), ("memory", seed_memory),
-    ("tool", seed_tool), ("wants", seed_wants),
+    ("tool", seed_tool), ("wants", seed_wants), ("self_fix", seed_self_fix),
 ])
 def test_saying_no_through_the_inbox_is_that_kinds_own_no(desk, kind, seed):
     if kind == "client" and not _clients_routes(desk):

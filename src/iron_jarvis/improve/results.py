@@ -635,7 +635,12 @@ def _save_check(engine: Any, moment: datetime, out: dict[str, Any]) -> None:
     outcome = {"unreadable": list(out.get("unreadable") or []), "not_read": list(out.get("not_read") or []),
                "stores": list(out.get("stores") or [])}
     with session_scope(engine) as db:
-        row = db.get(ChangeResultCheck, CHECK_ID) or ChangeResultCheck(id=CHECK_ID)
+        old = db.get(ChangeResultCheck, CHECK_ID)
+        row = old or ChangeResultCheck(id=CHECK_ID)
+        # 21-a (D-21.1): the first count on this PC is kept. A row an older
+        # version wrote has none: its last count is the earliest one known.
+        if row.first_at is None:
+            row.first_at = old.at if old is not None and old.at is not None else moment
         row.at = moment
         row.outcome_json = json.dumps(outcome)
         db.add(row)

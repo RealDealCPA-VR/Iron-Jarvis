@@ -4877,6 +4877,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import problem_reports as _problem_reports_routes
 
     _problem_reports_routes.register(app, d)
+    # Next leaps 21-a: Fix it tonight (refused in this version, in one
+    # sentence), Not now and Copy the report on a fix to Iron Jarvis itself.
+    from .routes import self_fix as _self_fix_routes
+
+    _self_fix_routes.register(app, d)
     # Next leaps 19-b: Accept, Decline and Rehearse on an offer to run a
     # repeated task by itself (its item on Improvements names them).
     from .routes import schedule_offers as _schedule_offers_routes

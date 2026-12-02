@@ -225,9 +225,9 @@ function NotReadyCard({ data }: { data: SelfDevStatus | null }) {
             </>
           ) : noRepo ? (
             <>
-              Self-development is on, but Iron Jarvis can’t find its own source code. Set{" "}
-              <strong>Self-development repo folder</strong> in Settings › System to a copy of the
-              Iron Jarvis repo, then restart Iron Jarvis so it takes effect.
+              Self-development is on, but Iron Jarvis can’t find its own source code. Choose the{" "}
+              <strong>Iron Jarvis source folder</strong> in Settings › System: the folder that holds a copy
+              of Iron Jarvis’s source code. It takes effect at once.
             </>
           ) : (
             <>

@@ -224,6 +224,24 @@ STAMPS_UNREAD = "which work ran Local only"
 #: stamps every event published under the scope: ``core/events``).
 STAMPED_EVENT_TYPES = ("tool.executed", "tool.denied", "autonomy.nudged")
 
+#: 21-a (next leaps, idea 21): the two scopes :func:`gather` reads. CODING:
+#: the coding sessions and their model team (everything above). EVERYWHERE:
+#: ONE tool's failed calls in plain chat and agent runs, for a fix to Iron
+#: Jarvis's own code (``improve/self_fix``). What the tool was GIVEN and the
+#: rest of what it printed are never read into it: only the error's own line,
+#: by its shape (masked, scanned, fail closed), and where in Iron Jarvis it was
+#: raised, so a coding model sees the error and never a file's text.
+SCOPE_CODING = "coding"
+SCOPE_EVERYWHERE = "everywhere"
+EVERYWHERE_TITLE = "# Fix request: an Iron Jarvis tool that keeps failing"
+EVERYWHERE_INSTRUCTION = (
+    "A tool kept failing in Iron Jarvis's chats and agent runs. Fix it in the Iron Jarvis repository; each "
+    "problem says how often it happened, the error's shape and where in Iron Jarvis it was raised. What the "
+    "tool was given and what it read are left out: they are the user's own files."
+)
+#: The newest failed calls of the one tool read (bounded).
+EVERYWHERE_CALLS = 2_000
+
 
 class UnknownSession(LookupError):
     """``session`` names no coding session (the route answers 404)."""
@@ -1257,6 +1275,10 @@ class Problem:
     #: v1.423.0 (lane D): how "N of M <noun> …" ends ("" = "failed this way"
     #: for a tool, "went this way" otherwise — the older kinds' words).
     verb: str = ""
+    #: 21-a (scope "everywhere"): the module the fault was raised in, read
+    #: from the error's own frames (``failure_kind.shape_id``); it leads
+    #: "Where in Iron Jarvis". "" otherwise.
+    where: str = ""
 
 
 @dataclass
@@ -1313,6 +1335,19 @@ class Gathered:
     scope_local_only: str = ""
     unreadable: list[str] = field(default_factory=list)
     problems: list[Problem] = field(default_factory=list)
+    #: 21-a: the scope read (:data:`SCOPE_CODING`, or :data:`SCOPE_EVERYWHERE`:
+    #: ONE tool's failed calls in plain chat and agent runs, ``tool``), and
+    #: for the latter what it read and what it left out.
+    scope: str = "coding"
+    tool: str = ""
+    chats: int = 0
+    runs: int = 0
+    #: Real faults and missing abilities among the calls read (never a
+    #: model's mistake): what a fix to Iron Jarvis's own code is made from.
+    faults: int = 0
+    local_only_chats_left_out: int = 0
+    local_only_chats_unknown_left_out: int = 0
+    coding_left_out: int = 0
 
 
 # --------------------------------------------------------------------------- #
@@ -1619,10 +1654,18 @@ def _local_only_work(engine: Any, *, threads: list[tuple],
 
 
 def gather(engine: Any, *, days: Any = DEFAULT_DAYS, session: Any = "", now: "datetime | None" = None,
-           version: "str | None" = None, os_name: "str | None" = None) -> Gathered:
+           version: "str | None" = None, os_name: "str | None" = None, scope: str = SCOPE_CODING,
+           tool: str = "") -> Gathered:
     """What the records say (the module docstring). BLOCKING; never raises,
     except :class:`UnknownSession` for a ``session`` that names no coding
-    session (when the sessions could be read)."""
+    session (when the sessions could be read).
+
+    21-a: ``scope="everywhere"`` reads ONE ``tool``'s failed calls in plain
+    chat and agent runs instead (:func:`_gather_everywhere`): the report for
+    a fix to Iron Jarvis's own code made from a tool that kept failing."""
+    if scope == SCOPE_EVERYWHERE:
+        return _gather_everywhere(engine, tool=str(tool or ""), days=days, now=now, version=version,
+                                  os_name=os_name)
     days = clamp_days(days)
     until = (now or _now()).astimezone(timezone.utc)
     since = until - timedelta(days=days)
@@ -2255,6 +2298,233 @@ def gather(engine: Any, *, days: Any = DEFAULT_DAYS, session: Any = "", now: "da
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 21-a: scope "everywhere" — ONE tool in plain chat and agent runs
+# --------------------------------------------------------------------------- #
+
+#: A failure kind (``harness/failure_kind``) -> this report's kind. Only
+#: these are read: a real fault, a missing ability, a model's mistake nobody
+#: put right (``failure_kind.COUNTED``).
+_EVERYWHERE_KINDS = {"harness": "app_fault", "missing": "missing_ability", "model": "model_mistake"}
+#: An exception's own line ("ValueError: …"), never a frame of the trace.
+_EXC_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit|Interrupt|Warning)\b.*$")
+
+
+def error_line(output: Any) -> str:
+    """The ONE line of a failed call that says what went wrong: the
+    exception's own line of a traceback, else the tool's first line. Never
+    the rest of what the tool printed (a file's text can follow it). Raw:
+    the caller shapes and cleans it. Pure."""
+    head, _body = split_failure(output)
+    lines = [ln.strip() for ln in head.splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        if _EXC_LINE.match(ln):
+            return ln
+    for ln in lines:
+        if not ln.startswith(("Traceback (", 'File "')):
+            return ln
+    return ""
+
+
+def _module_path(problem_id: str) -> str:
+    """``harness.ValueError@documents.pdf`` -> ``src/iron_jarvis/documents/pdf.py``
+    (the id is written by ``failure_kind.shape_id`` from the trace's frames,
+    letters, digits, dots and underscores only). "" for any other id."""
+    _head, at, module = str(problem_id or "").partition("@")
+    if not at or not re.fullmatch(r"[A-Za-z0-9_.]{1,80}", module or ""):
+        return ""
+    parts = [p for p in module.split(".") if p]
+    return "src/iron_jarvis/" + "/".join(parts) + ".py" if parts else ""
+
+
+def _where_words(chats: int, runs: int) -> str:
+    """"chats", "agent runs", "chats and agent runs"."""
+    return " and ".join(w for n, w in ((chats, "chats"), (runs, "agent runs")) if n) or "chats"
+
+
+def _gather_everywhere(engine: Any, *, tool: str, days: Any, now: "datetime | None",
+                       version: "str | None", os_name: "str | None") -> Gathered:
+    """21-a: ONE tool's failed calls in plain chat and agent runs, grouped by
+    the error's shape (the module docstring's rules: masked, scanned, fail
+    closed, by :func:`clean`). BLOCKING (SQLite reads, bounded); never raises.
+
+    LEFT OUT, each counted and said: a call refused by a person or a rule (a
+    ``tool.denied`` call, a DENY verdict) is no failure at all; Local only
+    work (a chat call whose own ``tool.executed`` event carries the bus's
+    ``local_only`` stamp, an agent run whose own options say Local only) and,
+    FAIL CLOSED, a chat call whose event was not kept or a call with no
+    record of where it ran; an agent run at LOW trust; a coding session's
+    calls and its helpers' (their own report reads them); a skill tryout's
+    practice run; a probe, a guess (unclassified), a model's mistake it put
+    right, and a failure that was the PC's or a person's (never counted)."""
+    from sqlalchemy import func
+    from sqlmodel import select
+
+    from ..agents.team import MISSION_MEMBER_ORIGIN
+    from ..core.db import session_scope
+    from ..core.models import EventRecord, PermissionMode, Session, ToolInvocation
+    from ..harness import failure_kind as FK
+    from ..harness.helpers import HELPER_ORIGIN
+
+    days = clamp_days(days)
+    until = (now or _now()).astimezone(timezone.utc)
+    since = until - timedelta(days=days)
+    if version is None:
+        try:
+            from .. import __version__ as version  # type: ignore[no-redef]
+        except Exception:  # noqa: BLE001
+            version = "not known"
+    out = Gathered(version=str(version), os=os_name if os_name is not None else os_words(), days=days,
+                   since=since, until=until, scope=SCOPE_EVERYWHERE, tool=clean(tool, NAME_CHARS))
+    if not tool:
+        return out
+    lo, hi = since.replace(tzinfo=None), until.replace(tzinfo=None)
+    try:
+        with session_scope(engine) as db:
+            rows = list(db.exec(
+                select(ToolInvocation.id, ToolInvocation.session_id, ToolInvocation.args_json,
+                       ToolInvocation.output, ToolInvocation.verdict, ToolInvocation.created_at,
+                       Session.id, Session.origin, Session.options_json, Session.trust)
+                .outerjoin(Session, Session.id == ToolInvocation.session_id)
+                .where(ToolInvocation.tool == tool, ToolInvocation.ok == False)  # noqa: E712 - SQL boolean
+                .where(ToolInvocation.created_at >= lo, ToolInvocation.created_at <= hi)
+                .order_by(ToolInvocation.created_at.desc())
+                .limit(EVERYWHERE_CALLS)
+            ))
+            ids = [str(r[0]) for r in rows]
+            denied: set[str] = set()
+            #: invocation id -> its own event said Local only (any value counts).
+            stamped: dict[str, bool] = {}
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                for etype, payload in db.exec(
+                    select(EventRecord.type, EventRecord.payload_json)
+                    .where(EventRecord.type.in_(("tool.executed", "tool.denied")))  # type: ignore[attr-defined]
+                    .where(EventRecord.created_at >= lo)
+                    .where(func.json_valid(EventRecord.payload_json))
+                    .where(func.json_extract(EventRecord.payload_json, "$.invocation_id").in_(chunk))
+                ):
+                    try:
+                        data = json.loads(payload or "{}")
+                    except (TypeError, ValueError):
+                        continue
+                    inv = str(data.get("invocation_id") or "") if isinstance(data, dict) else ""
+                    if not inv:
+                        continue
+                    if str(getattr(etype, "value", etype)) == "tool.denied":
+                        denied.add(inv)
+                    stamped[inv] = stamped.get(inv, False) or ("local_only" in data)
+            sessions = {str(r[1]) for r in rows}
+            worked: dict[str, list[tuple[Any, str]]] = {}
+            if sessions:
+                for sid, args_json, at in db.exec(
+                    select(ToolInvocation.session_id, ToolInvocation.args_json, ToolInvocation.created_at)
+                    .where(ToolInvocation.tool == tool, ToolInvocation.ok == True)  # noqa: E712
+                    .where(ToolInvocation.created_at >= lo, ToolInvocation.created_at <= hi)
+                    .where(ToolInvocation.session_id.in_(sessions))  # type: ignore[attr-defined]
+                    .limit(EVERYWHERE_CALLS * 4)
+                ):
+                    worked.setdefault(str(sid), []).append((at, FK.target_of(tool, args_json)))
+    except Exception:  # noqa: BLE001 — named, never "nothing found"
+        log.warning("fix request (everywhere): the ledger could not be read", exc_info=True)
+        out.unreadable.append("the tool calls")
+        return out
+    groups: dict[tuple[str, str, str], list[tuple[Any, str, str]]] = {}
+    for iid, sid, args_json, output, verdict, at, s_id, origin, options, trust in rows:
+        iid, sid, origin = str(iid), str(sid or ""), str(origin or "")
+        if iid in denied or verdict == PermissionMode.DENY or str(verdict) in ("deny", "PermissionMode.DENY"):
+            continue  # refused, never a failure of the tool
+        if origin.startswith("tryout:"):
+            continue  # a skill's practice on a throwaway copy
+        if sid.startswith("build:") or origin in (HELPER_ORIGIN, MISSION_MEMBER_ORIGIN):
+            out.coding_left_out += 1
+            continue
+        kind = FK.classify(tool, args_json, output)
+        if kind == FK.PROBE:
+            out.probes_left_out += 1
+            continue
+        if kind == FK.UNKNOWN:
+            out.unclassified += 1
+            continue
+        if kind not in _EVERYWHERE_KINDS:
+            continue  # the PC's, a person's, or a command that ran: not Iron Jarvis's code
+        if sid == "chat":
+            if iid not in stamped:
+                out.local_only_chats_unknown_left_out += 1
+                continue
+            if stamped[iid]:
+                out.local_only_chats_left_out += 1
+                continue
+            where = "chat"
+        elif s_id is not None:
+            if str(trust or "").strip().lower() == "low":
+                out.low_trust_left_out += 1
+                continue
+            if _flag_state(_options_flag(options)):
+                out.local_only_runs_left_out += 1
+                continue
+            where = "agent run"
+        else:
+            # A call with no record of where it ran: whether it was Local
+            # only is not known (fail closed).
+            out.local_only_unknown_left_out += 1
+            continue
+        if kind == FK.MODEL:
+            out.model_mistakes += 1
+            target = FK.target_of(tool, args_json)
+            if any(w_at is not None and at is not None and w_at > at and w_target == target
+                   for w_at, w_target in worked.get(sid, ())):
+                out.recovered_left_out += 1
+                continue
+        else:
+            out.faults += 1
+        if where == "chat":
+            out.chats += 1
+        else:
+            out.runs += 1
+        problem = FK.shape_id(tool, args_json, output) or kind
+        line = shape(error_line(output))
+        groups.setdefault((_EVERYWHERE_KINDS[kind], problem, line), []).append((at, sid, where))
+    never = datetime.min.replace(tzinfo=timezone.utc)
+    problems: list[Problem] = []
+    for (rkind, problem, line), items in groups.items():
+        items.sort(key=lambda x: _utc(x[0]) or never, reverse=True)
+        stamps = [t for t in (_utc(x[0]) for x in items) if t is not None]
+        chats = sum(1 for x in items if x[2] == "chat")
+        sessions: list[str] = []
+        for _at, sid, _w in items:
+            ref = short_id(sid)
+            if ref not in sessions:
+                sessions.append(ref)
+        example = clean(line, EXAMPLE_CHARS)
+        problems.append(Problem(
+            kind=rkind, who="", model="", tool=out.tool, shape=problem, surface=_where_words(chats, len(items) - chats),
+            count=len(items), first=min(stamps) if stamps else None, last=max(stamps) if stamps else None,
+            sessions=sessions[:MAX_SESSIONS_SHOWN], example=example,
+            evidence=[{"at": when(_utc(at)), "session": short_id(sid), "tool": out.tool, "args": "",
+                       "error": clean(line, ERROR_CHARS), "note": ""} for at, sid, _w in items[:MAX_EVIDENCE]],
+            where=_module_path(problem) or TOOL_MODULES.get(tool, ""),
+        ))
+    problems.sort(key=lambda p: (-p.count, -(p.last or never).timestamp(), p.shape, p.example))
+    out.problems = problems
+    return out
+
+
+def _options_flag(options: Any) -> Any:
+    """A run's own ``local_only`` from its options column, the way
+    :func:`_local_flag_sql` reads it: 0 when it has none, -1 when its options
+    cannot be read (fail closed)."""
+    if options is None or not str(options).strip():
+        return 0
+    try:
+        got = json.loads(options)
+    except (TypeError, ValueError):
+        return -1
+    if not isinstance(got, dict):
+        return -1
+    return got.get("local_only", 0)
+
+
 #: Where a reviewer's finding happened (the "Where:" line).
 FINDING_SURFACE = "a coding session's team review"
 #: The most findings read (the newest first).
@@ -2603,6 +2873,10 @@ def _local_only_unknown_words(n: int) -> str:
 
 
 def nothing_line(g: Gathered) -> str:
+    if g.scope == SCOPE_EVERYWHERE:
+        extra = f" (could not read: {', '.join(g.unreadable)})" if g.unreadable else ""
+        return (f"Nothing to report: {g.tool or 'the tool'} had no failures Iron Jarvis's own code could cause "
+                f"in chats or agent runs in {_window_words(g.days)}{extra}.")
     if g.scope_local_only:
         # R0.2: ONE session asked for that is (or may be) Local only — said
         # alone, without its title or anything read from it.
@@ -2688,7 +2962,8 @@ def _problem_block(n: int, p: Problem) -> str:
         seen += f"; {p.count} of {p.out_of[0]} {p.out_of[1]} {verb}"
     lines.append(seen + ".")
     who = p.who + (f" ({p.model})" if p.model else "")
-    where = f"- Where: {p.surface}; who: {who}"
+    # 21-a: a problem read everywhere has no "who" (a tool, in chats and runs).
+    where = f"- Where: {p.surface}; who: {who}" if who else f"- Where: {p.surface}"
     if p.tool:
         where += f"; tool: {p.tool}"
     if p.sessions:
@@ -2706,6 +2981,11 @@ def _problem_block(n: int, p: Problem) -> str:
     caller = _HARNESS_MODULES.get(p.who)
     if caller and caller not in owners:
         owners.insert(0, caller)
+    if p.where:
+        # 21-a: where the fault was raised, from its own trace, leads.
+        if p.where in owners:
+            owners.remove(p.where)
+        owners.insert(0, p.where)
     lines.append("- Where in Iron Jarvis: " + ", ".join(f"`{o}`" for o in owners) + ".")
     lines.append("- Evidence:")
     for ev in p.evidence:
@@ -2743,6 +3023,8 @@ def render_listed(g: Gathered, *, max_problems: int = MAX_PROBLEMS,
     button says how many it copied, never the count found)."""
     if not g.problems:
         return nothing_line(g), 0
+    if g.scope == SCOPE_EVERYWHERE:
+        return _render_blocks(_everywhere_head(g), g, max_problems=max_problems, max_chars=max_chars)
     facts = [
         f"- Iron Jarvis version: {g.version}",
         f"- Operating system: {g.os}",
@@ -2797,6 +3079,58 @@ def render_listed(g: Gathered, *, max_problems: int = MAX_PROBLEMS,
     if g.unreadable:
         facts.append(f"- Could not read: {', '.join(g.unreadable)}")
     head = "\n".join([TITLE, "", INSTRUCTION, "", *facts])
+    return _render_blocks(head, g, max_problems=max_problems, max_chars=max_chars)
+
+
+def _everywhere_head(g: Gathered) -> str:
+    """21-a: the head of a report read everywhere (ONE tool): what it covers
+    and, first, everything it left out and why."""
+    calls = " and ".join(
+        part for part in (
+            _plural(g.chats, "failed call") + " in chats" if g.chats else "",
+            (_plural(g.runs, "failed call") if not g.chats else str(g.runs)) + " in agent runs" if g.runs else "",
+        ) if part
+    ) or "no failed calls"
+    facts = [
+        f"- Iron Jarvis version: {g.version}",
+        f"- Operating system: {g.os}",
+        f"- Window: {_window_words(g.days)} ({when(g.since)} to {when(g.until)})",
+        f"- Tool: {g.tool}",
+        f"- Covers: {calls}",
+    ]
+    if g.local_only_chats_left_out:
+        facts.append(f"- Left out: {_plural(g.local_only_chats_left_out, 'failed call')} in Local only chats "
+                     f"({LOCAL_ONLY_WHY})")
+    if g.local_only_runs_left_out:
+        facts.append(f"- Left out: {_plural(g.local_only_runs_left_out, 'failed call')} in agent runs that ran "
+                     f"Local only ({LOCAL_ONLY_WHY})")
+    if g.local_only_chats_unknown_left_out:
+        facts.append(f"- Left out: {_plural(g.local_only_chats_unknown_left_out, 'failed call')} in chats whose "
+                     "Local only setting could not be read")
+    if g.local_only_unknown_left_out:
+        facts.append(f"- Left out: {_plural(g.local_only_unknown_left_out, 'failed call')} with no record of "
+                     "where they ran (whether they were Local only is not known)")
+    if g.low_trust_left_out:
+        facts.append(f"- Left out: {_plural(g.low_trust_left_out, 'failed call')} in agent runs that ran at low "
+                     "trust (Iron Jarvis never reads their text)")
+    if g.coding_left_out:
+        facts.append(f"- Left out: {_plural(g.coding_left_out, 'failed call')} in coding sessions and their "
+                     "helpers (they have their own report)")
+    if g.recovered_left_out:
+        facts.append(f"- Left out: {_plural(g.recovered_left_out, 'failed call')} the model put right itself")
+    if g.probes_left_out:
+        facts.append(f"- Left out: {_plural(g.probes_left_out, 'intentional negative test')}")
+    if g.unclassified:
+        facts.append(f"- Left out: {_plural(g.unclassified, 'failed call')} Iron Jarvis could not place "
+                     "(a guess is never a fix)")
+    if g.unreadable:
+        facts.append(f"- Could not read: {', '.join(g.unreadable)}")
+    return "\n".join([EVERYWHERE_TITLE, "", EVERYWHERE_INSTRUCTION, "", *facts])
+
+
+def _render_blocks(head: str, g: Gathered, *, max_problems: int, max_chars: int) -> tuple[str, int]:
+    """The head, then as many problem blocks as fit in ``max_chars``, then a
+    line for what did not fit."""
     blocks: list[str] = []
     used = len(head)
     listed = 0
@@ -2870,4 +3204,6 @@ __all__ = [
     "finding_kind",
     # R0.2 (Local only work is left out)
     "LOCAL_ONLY_WHY", "SCOPE_LOCAL_ONLY", "SCOPE_LOCAL_ONLY_UNKNOWN", "STAMPED_EVENT_TYPES", "STAMPS_UNREAD",
+    # 21-a (one tool, in chats and agent runs)
+    "EVERYWHERE_INSTRUCTION", "EVERYWHERE_TITLE", "SCOPE_CODING", "SCOPE_EVERYWHERE", "error_line",
 ]

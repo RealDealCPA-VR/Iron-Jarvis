@@ -322,6 +322,24 @@ class ConfigWriter:
             problem = mirror_dir_problem(cfg.home, clean["backup_mirror_dir"])
             if problem:
                 raise SettingError(f"backup copy folder: {problem}")
+        if (clean.get("self_dev_root") and not restoring
+                and clean["self_dev_root"] != self.current("self_dev_root")):
+            # Next leaps 21-a: the source folder must hold a copy of Iron
+            # Jarvis's source (``core/self_dev._is_iron_jarvis_repo``), said
+            # when it is saved, never found out later. Only a CHANGE is judged
+            # (a full Settings save sends it back unchanged); an Undo puts back
+            # what was there. Blocking (it stats two files): off the loop.
+            from pathlib import Path
+
+            from ..core.self_dev import _is_iron_jarvis_repo
+
+            try:
+                ok = _is_iron_jarvis_repo(Path(str(clean["self_dev_root"])).expanduser().resolve())
+            except Exception:  # noqa: BLE001 — a folder that cannot be read is not the source
+                ok = False
+            if not ok:
+                raise SettingError(f"{_label('self_dev_root')}: that folder does not hold a copy of Iron "
+                                   "Jarvis's source code.")
         if clean.get("custom_base_url") and clean["custom_base_url"] != self.current("custom_base_url"):
             # v1.515.0 (second review, the slot group 9 left open): the "your
             # own model server" slot refuses what the Model servers page

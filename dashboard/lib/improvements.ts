@@ -235,7 +235,32 @@ const DECISION_PATHS: RegExp[] = [
   // Next leaps 18-b: Undo this change or Keep it on a result that may be
   // making things worse (the result's id is `<kind>:<ref>`).
   new RegExp(`^/changes/results/(coach|skill|skill_refine|habit):${ID}/(undo|keep)$`),
+  // Next leaps 21-a: Fix it tonight (refused in this version, in one sentence
+  // shown before the press) and Not now on a fix to Iron Jarvis itself.
+  new RegExp(`^/self-fixes/${ID}/(queue|decline)$`),
 ];
+
+/** 21-a: the one address "Copy the report" may read (a GET: it changes
+ *  nothing). */
+const SELF_FIX_REPORT = new RegExp(`^/self-fixes/${ID}/report$`);
+
+/** 21-a: "Copy the report" on a fix to Iron Jarvis itself, when its address
+ *  is the item's own report (null otherwise). */
+export function selfFixReport(item: ImprovementItem): { path: string; label: string } | null {
+  if (item.kind !== "self_fix") return null;
+  const path = text(item.extra.report_path, 300);
+  if (!SELF_FIX_REPORT.test(path) || path !== `/self-fixes/${item.ref}/report`) return null;
+  return { path, label: text(item.extra.copy_label, 60).trim() || SELF_FIX_COPY };
+}
+
+/** 21-a: the press's words when the daemon did not send its own. */
+export const SELF_FIX_COPY = "Copy the report";
+
+/** 21-a: the report's text from its route's answer ("" when it is not one). */
+export function selfFixReportText(answer: unknown): string {
+  const r = record(answer);
+  return r && typeof r.text === "string" ? r.text.slice(0, 16_000) : "";
+}
 
 /** 19-b: the one address Rehearse may post to (not a decision: it changes
  *  nothing and makes no schedule). */

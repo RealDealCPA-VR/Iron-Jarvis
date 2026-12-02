@@ -913,14 +913,25 @@ def _self_dev_can_run(monkeypatch):
 
 def _web_fetch_failed(desk, n: int = 3) -> None:
     """``n`` failed web fetches this week. The scan reads the week before the
-    REAL clock (its own rule)."""
+    REAL clock (its own rule). Next leaps 21-a: each keeps its own
+    ``tool.executed`` event (a chat call's Local only stamp is read there),
+    and Self-development is on (the owner's switch): the scan's suggestion is
+    a fix to Iron Jarvis itself (kind ``self_fix``), no longer a maintainer
+    task (kind ``wants``), on purpose."""
+    from iron_jarvis.core.events import EventType
     from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.core.models import EventRecord
 
+    desk.platform.config.self_dev_enabled = True
     real = utcnow().replace(tzinfo=None)
     with session_scope(desk.engine) as db:
         for i in range(n):
-            db.add(ToolInvocation(session_id="chat", agent_run_id="r", tool="web_fetch", ok=False,
-                                  output=APP_FAULT, created_at=real - timedelta(hours=3, minutes=i)))
+            row = ToolInvocation(session_id="chat", agent_run_id="r", tool="web_fetch", ok=False,
+                                 output=APP_FAULT, created_at=real - timedelta(hours=3, minutes=i))
+            db.add(row)
+            db.add(EventRecord(id=f"ev_{row.id}", type=EventType.TOOL_EXECUTED, session_id="chat",
+                               payload_json=json.dumps({"tool": "web_fetch", "ok": False, "invocation_id": row.id}),
+                               created_at=row.created_at))
         db.commit()
 
 
@@ -929,9 +940,9 @@ def test_the_tool_failure_scan_runs_in_the_review_and_says_why(desk):
     out = _pass(desk)
     assert out["made"] == 1 and desk.router.calls == []
     (made,) = json.loads(_row(desk).made_json)
-    assert made["kind"] == "wants" and made["why"] == "Web fetch failed 3 times in the last week."
+    assert made["kind"] == "self_fix" and made["why"] == "Web fetch failed 3 times in the last week."
     (notice,) = _notices(desk)
-    assert notice["by_kind"] == {"wants": 1}
+    assert notice["by_kind"] == {"self_fix": 1}
     # The day's own scan then leaves that day alone.
     app = importlib.import_module("iron_jarvis.daemon.app")
     assert NR.reviewed_within(desk.engine, hours=24) is True
@@ -940,19 +951,19 @@ def test_the_tool_failure_scan_runs_in_the_review_and_says_why(desk):
     assert ticks == [("tool_failures", True)]
 
 
-@pytest.mark.parametrize("answer", ["rejected", "approved", "pending"])
+@pytest.mark.parametrize("answer", ["declined", "waiting"])
 def test_a_tool_failure_suggestion_made_earlier_this_week_is_not_counted_again(desk, answer):
     """The scan hands back the id of a suggestion made (or answered) earlier
-    this week for the same failures (``_mint_failure_proposal``: one per week
-    of failures). Only one THIS scan made is the night's: one already
-    answered, or still waiting from the daily scan, gives made 0, rings
-    nothing and puts no line on Improvements."""
-    from iron_jarvis.motivation.models import ProposalRecord
+    this week for the same failures (``improve/self_fix``: one per week of
+    failures). Only one THIS scan made is the night's: one already answered,
+    or still waiting from the daily scan, gives made 0, rings nothing and
+    puts no line on Improvements."""
+    from iron_jarvis.improve.models import SelfFixRecord
 
     _web_fetch_failed(desk)
     (found,) = desk.platform.improvement.scan_tool_failures()
     with session_scope(desk.engine) as db:
-        rec = db.get(ProposalRecord, found["proposal_id"])
+        rec = db.get(SelfFixRecord, found["self_fix_id"])
         rec.status = answer
         db.add(rec)
         db.commit()
@@ -966,7 +977,7 @@ def test_a_tool_failure_suggestion_made_earlier_this_week_is_not_counted_again(d
     _pass(desk, now=_local(IN_WINDOW, 8, 0))
     assert _notices(desk) == []
     with session_scope(desk.engine) as db:
-        assert len(list(db.exec(select(ProposalRecord)))) == 1
+        assert len(list(db.exec(select(SelfFixRecord)))) == 1
 
 
 def test_a_waiting_skill_draft_is_written_on_the_run_s_own_model(desk):

@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A fix to Iron Jarvis is a suggestion with its evidence (v1.653.0)
+
+When a tool keeps failing because of Iron Jarvis's **own** code (the PDF
+reader failing on rotated pages five times this week, say), Improvements now
+shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times
+this week", with the evidence lines (how often and where, the error as Iron
+Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two
+answers, **Fix it tonight** and **Not now**. This is for people who work on
+Iron Jarvis's code: it appears only once you turn on **Self-development**
+(Settings › System; it stays off unless you do), and a PC with it off is
+shown nothing new.
+
+- **What changed on purpose.** Before this version, a tool that kept failing
+  became "Find out why X keeps failing" under **Things Iron Jarvis wants to
+  do**, a task for the maintainer agent that started at once when approved.
+  It is now this suggestion instead, and nothing starts by itself. Tasks of
+  the old kind that already wait are left as they were.
+- **Fix it tonight waits, and says why.** This version suggests and runs
+  nothing: the button cannot be pressed yet, and one sentence under it says
+  why. Until you name the folder that holds a copy of Iron Jarvis's source
+  code it reads "Name the folder that holds Iron Jarvis's source code, or
+  copy the problem report to pass on." Then it waits until the night review
+  and the results of changes you accepted have run on this PC for two weeks.
+  After that it says plainly that this version cannot fix itself at night
+  yet: copy the report and give it to a coding session in your source folder.
+  Nothing is ever queued for a night that cannot happen.
+- **Copy the report.** It copies the report a coding agent works from: the
+  error's shape and where in Iron Jarvis it happened, never what the tool was
+  given or what it read. Passwords and keys are hidden, a line that names one
+  of your clients is left out, and work in a **Local only** chat or run, or
+  work that ran at low trust, is left out and counted ("3 more are left out of
+  the report: Local only work stays on this PC.").
+- **Name the source folder** in Settings › System › **Iron Jarvis source
+  folder**: **Choose…** opens the folder picker. A folder that does not hold
+  a copy of Iron Jarvis's source is refused when you save it, and the choice
+  takes effect at once, no restart. If that copy is a different version from
+  the app, the suggestion says both.
+- **Not now** hides it; the same failures are not suggested again this week.
+- **Ask in chat.** "What are you waiting on me for?" lists it with why Fix it
+  tonight waits; "not now to that fix" answers it.
+
+---
+
 ## A suggestion about your work shows in the chat for that folder (v1.652.0)
 
 A suggestion Iron Jarvis noticed in your work (see "Iron Jarvis notices

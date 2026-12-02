@@ -50,13 +50,46 @@ def iron_jarvis_repo_root(config: object | None = None) -> Path | None:
     return None
 
 
+def folder_version(folder: object) -> str:
+    """The version a copy of Iron Jarvis's source says it is (its
+    ``pyproject.toml``'s ``[project] version``), "" when it cannot be read.
+    21-a: shown beside the app's own version, so a fix made in a folder far
+    from the running app says so. Never raises; reads one small file."""
+    try:
+        import tomllib
+
+        text = (Path(str(folder)) / "pyproject.toml").read_text(encoding="utf-8")
+        got = tomllib.loads(text).get("project", {}).get("version", "")
+        version = str(got or "").strip()
+        return version if len(version) <= 40 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def app_version() -> str:
+    try:
+        from .. import __version__
+
+        return str(__version__)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def self_dev_status(config: object) -> dict:
-    """A small status descriptor for the daemon/CLI ``self-dev`` surface."""
+    """A small status descriptor for the daemon/CLI ``self-dev`` surface.
+
+    21-a: ``named`` (an Iron Jarvis source folder is set: ``self_dev_root``),
+    ``folder_version`` (that copy's own version, "" when it is not a copy of
+    the source or cannot be read) beside ``app_version`` (this app's)."""
     enabled = bool(getattr(config, "self_dev_enabled", False))
     root = iron_jarvis_repo_root(config)
+    named = bool(str(getattr(config, "self_dev_root", "") or "").strip())
     return {
         "enabled": enabled,
         "repo_root": str(root) if root is not None else None,
+        "named": named,
+        "folder_version": folder_version(root) if (named and root is not None) else "",
+        "app_version": app_version(),
         "available": enabled and root is not None,
         "reason": (
             "self-dev disabled (set self_dev_enabled = true)"

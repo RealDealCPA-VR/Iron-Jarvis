@@ -213,9 +213,22 @@ def _seed_tool_failures(platform, tool: str, n: int) -> None:
         db.commit()
 
 
-def test_tool_failure_cluster_mints_suggest_only_proposal(platform):
-    assert platform.config.self_dev_enabled is False  # default
+def _run_row(platform, sid: str = "sx") -> None:
+    """The agent run the failures happened in (21-a reads its own record)."""
+    with session_scope(platform.engine) as db:
+        if db.get(Session, sid) is None:
+            db.add(Session(id=sid, task="t"))
+            db.commit()
 
+
+def test_tool_failure_cluster_mints_suggest_only_proposal(platform):
+    """Next leaps 21-a (on purpose): the suggestion is a fix to Iron Jarvis
+    itself (``improve/self_fix``), made only with Self-development on, never
+    a maintainer task; it never spawns or queues anything."""
+    from iron_jarvis.improve.models import SelfFixRecord
+
+    assert platform.config.self_dev_enabled is False  # default
+    _run_row(platform)
     _seed_tool_failures(platform, "shell", 3)  # at threshold
     _seed_tool_failures(platform, "grep", 1)  # below threshold -> ignored
 
@@ -223,29 +236,32 @@ def test_tool_failure_cluster_mints_suggest_only_proposal(platform):
     assert len(clusters) == 1
     cluster = clusters[0]
     assert cluster["tool"] == "shell" and cluster["failures"] == 3
-    assert cluster["proposal_id"] is not None
+    assert cluster["self_fix_id"] is None  # Self-development off: nothing is made
     assert cluster["self_dev_enabled"] is False
 
-    pending = platform.intent.list_proposals(status="pending")
-    assert len(pending) == 1
-    prop = pending[0]
+    platform.config.self_dev_enabled = True
+    (cluster,) = platform.improvement.scan_tool_failures()
+    assert cluster["self_fix_id"] is not None
+    with session_scope(platform.engine) as db:
+        (fix,) = list(db.exec(select(SelfFixRecord)))
     # v1.507.0 (north-star plan 7.2): the tool by its own name, never its id.
-    assert prop.title == "Find out why shell keeps failing"
-    assert prop.source == "event"
-    assert prop.risk == "high"  # high risk => never auto-executes under any dial
-    assert prop.decoded_action()["agent_type"] == "maintainer"
-
-    # SELF-MOD NEVER SPAWNS: no session was created, nothing executed.
+    assert fix.title == "“shell” failed 3 times this week" and fix.status == "waiting"
+    # Never a maintainer task, and SELF-MOD NEVER SPAWNS: no new session, nothing executed.
+    assert platform.intent.list_proposals(status="pending") == []
     assert platform.intent.list_proposals(status="executed") == []
-    assert _count(platform.engine, Session) == 0
+    assert _count(platform.engine, Session) == 1  # the run the failures were in
 
 
 def test_tool_failure_scan_dedupes(platform):
+    from iron_jarvis.improve.models import SelfFixRecord
+
+    platform.config.self_dev_enabled = True
+    _run_row(platform)
     _seed_tool_failures(platform, "shell", 4)
     first = platform.improvement.scan_tool_failures()
     second = platform.improvement.scan_tool_failures()
-    assert first[0]["proposal_id"] == second[0]["proposal_id"]
-    assert len(platform.intent.list_proposals(status="pending")) == 1
+    assert first[0]["self_fix_id"] == second[0]["self_fix_id"]
+    assert _count(platform.engine, SelfFixRecord) == 1
 
 
 # -- 6. HTTP surface ---------------------------------------------------------

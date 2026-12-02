@@ -10,8 +10,65 @@
 import { useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import { providerDisplay, providerHeading } from "@/lib/onboarding";
+import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/FolderChip";
 import { DefaultModelPicker } from "./DefaultModelPicker";
 import { RESTART_WORDS } from "@/lib/restartWords";
+
+/** Next leaps 21-a: settings that hold ONE folder and are picked with the
+ *  folder picker (Windows' own in the desktop app, the app's folder tree in a
+ *  browser) beside the text box: the Iron Jarvis source folder. The daemon's
+ *  own check decides when it is saved (a refusal comes back in its words). */
+export const FOLDER_PICK_KEYS: ReadonlySet<string> = new Set(["self_dev_root"]);
+
+/** The text box and Choose… for a FOLDER_PICK_KEYS setting. */
+function FolderSettingControl({
+  id,
+  value,
+  placeholder,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  placeholder: string;
+  onChange: (v: unknown) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = draft ?? value;
+  const picker = useFolderPicker({
+    folder: value || null,
+    onPick: (path) => {
+      setDraft(path);
+      onChange(path);
+    },
+    testId: `${id}-picker`,
+  });
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <input
+        id={`${id}-control`}
+        aria-labelledby={`${id}-label`}
+        type="text"
+        value={shown}
+        placeholder={placeholder}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          onChange(e.target.value);
+        }}
+        className="field min-w-0 flex-1 py-1.5 text-[13px]"
+      />
+      <button
+        type="button"
+        data-testid={`${id}-choose`}
+        disabled={picker.asking}
+        onClick={() => void picker.choose()}
+        className="shrink-0 rounded-lg px-2 py-1.5 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-50"
+      >
+        {CHOOSE_FOLDER_WORDS}
+      </button>
+      {picker.dialog}
+    </div>
+  );
+}
 
 /** v1.356.0 (G77): where a "restart" setting is applied, said on its tag.
  *  "after a restart" never said HOW; the tag now names the place, and with
@@ -175,6 +232,15 @@ export function SettingRow({
         labelledBy={`${id}-label`}
         provider={modelProvider}
         value={value === null || value === undefined ? "" : String(value)}
+        onChange={onChange}
+      />
+    );
+  } else if (def.type === "string" && FOLDER_PICK_KEYS.has(def.key)) {
+    control = (
+      <FolderSettingControl
+        id={id}
+        value={value === null || value === undefined ? "" : String(value)}
+        placeholder={def.placeholder || ""}
         onChange={onChange}
       />
     );
