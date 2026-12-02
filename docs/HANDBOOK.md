@@ -129,6 +129,19 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## On Linux, search by meaning turns itself on, as on Windows (v1.647.2)
+
+On Linux, search by meaning now turns itself on with **the search model that
+comes with Iron Jarvis** when its cost is small, as it does on Windows: one
+quiet line in the bell, with **Turn off**. Until now the short check that
+measures that cost counted the memory Iron Jarvis itself was using, not only
+what the model adds, so on Linux the figure always read far too high and it
+never turned on by itself. The check now counts only what the model adds. If
+it cannot read the figure, it says the cost is not measured and asks you
+first, as before.
+
+---
+
 ## What Local only work sets up stays Local only (v1.647.1)
 
 A schedule, rule, saved workflow, goal, watcher, night task or queued task

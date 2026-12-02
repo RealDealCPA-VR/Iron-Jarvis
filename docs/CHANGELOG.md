@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.647.2
+
+**On Linux, search by meaning turns itself on, as on Windows.** On Linux, search by meaning now turns itself on with **the search model that comes with Iron Jarvis** when its cost is small, as it does on Windows: one quiet line in the bell, with **Turn off**.
+
 ## v1.647.1
 
 **What Local only work sets up stays Local only.** A schedule, rule, saved workflow, goal, watcher, night task or queued task made by **Local only** work now stays **Local only** itself, whatever becomes of the chat it reports to: it runs only on a model on your PC or network (any other model is refused by name), and when it reports into a chat that is not Local only it says how it went, never what it was asked or what it found.
@@ -77,7 +81,3 @@
 ## v1.631.0
 
 **A new skill that fell short is fixed and tried again.** When the night review tries a new skill on a copy of your files and it falls short, the night review now **fixes the one step where the try went differently from your own work**, then tries the skill three more times.
-
-## v1.630.0
-
-**A model server that only reuses a repeated request.** Some model servers of your own keep just the last request they were sent, and can only reuse it when the next request repeats it whole and adds to the end.
