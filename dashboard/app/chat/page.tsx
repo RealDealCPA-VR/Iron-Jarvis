@@ -612,6 +612,7 @@ import type { StepDetail } from "@/lib/stepDetail";
 import { branchInfo, forkTail, switchBranch, type BranchSet } from "@/lib/branches";
 import { BranchPicker } from "@/components/chat/BranchPicker";
 import { REPLY_ACTION_BTN, REPLY_ACTION_SQUARE } from "@/components/chat/replyActions";
+import { ReplyFixRequest } from "@/components/chat/ReplyFixRequest";
 import { ConversationMap } from "@/components/chat/ConversationMap";
 import { QuoteSelection } from "@/components/chat/QuoteSelection";
 import { RegenerateMenu } from "@/components/chat/RegenerateMenu";
@@ -3967,6 +3968,14 @@ const MessageRow = memo(function MessageRow({
             disabledReason={projectId ? null : "Bind this chat to a project first."}
             onPromote={() => h.promote(m.content)}
           />
+        )}
+        {/* v1.656.0: COPY AS A FIX REQUEST — this one reply, from Iron
+            Jarvis's own records, for the coding agent that fixes Iron Jarvis.
+            A reply of a saved chat that names its turn only; not while the
+            newest reply is still being written (its records are not in yet),
+            and never on an earlier message drawn read-only. */}
+        {m.turnId && threadId && !readOnly && !(isLast && busy) && (
+          <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
         )}
         {/* v1.325.0: the answers a Try again kept, "‹ 1 / 2 ›". */}
         {versions && !readOnly && (

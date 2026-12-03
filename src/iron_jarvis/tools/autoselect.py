@@ -2061,6 +2061,63 @@ _RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
         ),
         {"pdf_arrange": 8, "pdf_split": 6},
     ),
+    # --- several documents INTO ONE PDF (v1.656.0) ------------------------
+    # The rule above measures a DISTANCE (its verb within 40 characters of
+    # "pdf"), and the everyday merge request puts its whole object in that
+    # gap. The owner's own sentence, to a local model in a chat with a folder:
+    #   "combine all the documents in this folder into one PDF that reads
+    #    October Management Report"
+    # has 43 characters between "combine" and "PDF". Measured on v1.655.0 it
+    # gave ['file_search', 'read_document', 'list_folder', 'list_files'] at
+    # every width, and the model answered, truthfully, that it had no tool to
+    # merge with. "put all the documents in this folder into one PDF" missed
+    # the same way and has no verb of the rule above at all.
+    #
+    # THIS RULE READS THE DESTINATION, NOT A DISTANCE: a gathering verb in
+    # imperative position, then "(in)to | in | as" + "one | a single" + "pdf"
+    # before the sentence ends; or "make one PDF from / out of ...". "One PDF"
+    # after a gathering verb is the whole request, so the gap between them can
+    # be as long as a sentence. `[^.!?\n]` keeps it inside ONE sentence: a
+    # verb in an earlier sentence never reaches a "one PDF" in a later one.
+    #
+    # `pdf_arrange` ONLY. No `pdf_split` (it cuts one PDF into several: the
+    # opposite job, and a place it takes is a place a reader loses when a
+    # measured local model is given three tools).
+    #
+    # THE WEIGHT IS 17, AND IT WAS MEASURED, NOT CHOSEN. These sentences
+    # nearly always name a folder, and a named folder stacks several rules on
+    # the tools that find and read: over the eleven sentences in the test,
+    # `file_search` reaches 16 and `list_folder` / `read_document` 14 ("merge
+    # everything in the Downloads folder into a single PDF", "make one PDF out
+    # of all the files in this folder"), with `write_document` at 10 behind
+    # "make" / "create" / "save". At 9, the first weight tried, the merge tool
+    # was FOURTH or FIFTH on three of them: outside the three tools the
+    # narrowest measured model is given, which is the very miss being fixed.
+    # 17 is one above the highest score seen, so the tool the verb names
+    # leads (the anaphor rule's note above: the verb must not be outranked;
+    # ties break alphabetically and `file_search` sorts first, so 16 is not
+    # enough). The finders and the reader keep the places after it.
+    #
+    # NOT HERE: "into one file" / "one document" with no "pdf" (the format is
+    # not said: a Word file is as likely), and a name with a full stop between
+    # the verb and the destination ("combine a.pdf and b.pdf into one PDF":
+    # the rule above reaches that one by its distance).
+    # Pins: tests/test_merge_into_one_pdf_v1656.py.
+    (
+        re.compile(
+            _imperative()
+            + r"(?:merge|combine|join|put|bundle|stitch|consolidate|collate|"
+            r"compile|assemble|gather|save)\b[^.!?\n]{0,160}?"
+            r"\b(?:(?:in)?to|in|as)\s+(?:one|a\s+single)\s+"
+            r"(?:(?:combined|merged|single)\s+)?pdf\b"
+            r"|" + _imperative()
+            + r"(?:make|create|build|produce|generate)\s+(?:me\s+)?"
+            r"(?:one|a\s+single)\s+(?:(?:combined|merged|single)\s+)?pdf\s+"
+            r"(?:out\s+of|from|of|with)\b",
+            re.IGNORECASE,
+        ),
+        {"pdf_arrange": 17},
+    ),
     # --- pages OUT / pages GONE (v1.196.0 round 4) ------------------------
     # The verb list above is about ARRANGEMENT (merge/split/rotate/reorder), and
     # the two commonest page requests in this firm's work are neither. Measured

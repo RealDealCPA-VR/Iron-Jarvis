@@ -129,6 +129,76 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Ask for one PDF and get it, and copy any chat reply as a fix request (v1.656.0)
+
+Asking chat to put several documents "into one PDF" now gives the reply
+the tool that merges PDFs, and every chat reply has a small button, **Copy
+as a fix request**, for a reply that went wrong. You do nothing different to
+get the first; the second is one press.
+
+### One PDF out of several documents
+
+- **What was wrong.** A request such as "combine all the documents in this
+  folder into one PDF" was answered "I can't merge the PDFs: I have no PDF
+  merger tool in this chat". The answer was true: the reply had been handed
+  the tools that find and read files, and not the one that merges PDFs. It
+  happened whenever more than a few words stood between "combine" and
+  "PDF", and with "put … into one PDF" every time.
+- **Now.** Combine, merge, join, put, bundle or save several documents
+  "into one PDF", "into a single PDF", "in one PDF" or "as one PDF", or ask
+  to "make one PDF out of" them, and the reply has the merge tool first,
+  with the tools that find and read your files behind it. That holds for a
+  small model on your own computer too, which is given only a few tools at
+  a time. Your originals are never changed: the merged PDF is a new file.
+- **Not covered.** "Into one file" or "one document" with no "PDF" (the
+  kind of file is not said). And when the documents are not PDFs yet (Word
+  files, say), ask for them to be converted to PDF first: this request alone
+  does not hand the reply the converter.
+
+### Copy as a fix request, under every reply
+
+When a reply in a chat goes wrong (Iron Jarvis says it can't do something
+it should be able to, picks the wrong tool, or stops short), you can hand
+the problem straight to whoever fixes Iron Jarvis. Under each finished
+reply of a saved chat, in the small row with **Copy message**, there is now
+a bug button: **Copy as a fix request**.
+
+- **What it copies.** A short report about that one reply, written from
+  Iron Jarvis's own records: the version and your operating system, when
+  the reply was made and which model answered, what you asked, what Jarvis
+  replied, which tools it had for that reply, and what it did with each one
+  (ran, failed or refused), with each error in its own words. When it
+  looked up what it can do, the report says what it looked up and what it
+  found. Anything Iron Jarvis did not record is said in a line, never made
+  up.
+- **What you add.** The report ends with **What I expected instead:**.
+  Write a sentence there, then paste the whole report to the coding agent
+  that works on Iron Jarvis.
+- **Check it before you paste it anywhere.** It holds your question, file
+  paths and errors from your work. Passwords and keys show as `***`, and
+  anything in the reply that tried to give the model an order is removed.
+- **A line under the button says what happened.** "Copied a fix request
+  for this reply." When some of it was not recorded it adds "Some of it was
+  not recorded; the report says what." When your clipboard cannot be
+  reached, nothing is copied: the report is shown in a box below the reply
+  to select and copy by hand.
+- **Local only chats stay local.** In a chat that is Local only, or that
+  ever answered a message Local only, nothing is copied and the line says
+  so ("This chat is Local only, so nothing from it goes into a fix
+  request."). When Iron Jarvis cannot tell whether a chat is Local only, it
+  treats it as Local only.
+- **A reply that read something untrusted.** When a reply read a web page,
+  a file or an email that tried to give it orders (or the reply was made
+  before v1.653.0, which began keeping that record), the report keeps the
+  facts: the model, the tools and whether each one ran. It leaves out the
+  reply's words, what each tool was given and the errors, and says so.
+- **Where it shows.** Under a finished reply in a saved chat; not while a
+  reply is still being written, and not on the earlier messages shown above
+  a long chat. If the Iron Jarvis running is older than this version, the
+  button hides itself after the first press.
+
+---
+
 ## Jarvis finds your extensions, and the Directory's (v1.655.0)
 
 When Iron Jarvis looks up what it can do for a request (**Feature lookup**,
