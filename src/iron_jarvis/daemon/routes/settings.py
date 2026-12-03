@@ -415,8 +415,14 @@ def register(app: FastAPI, d) -> None:
         paths the Connections / Secrets / Notifications pages use; the reply,
         the ledger and every log say only ``stored`` / ``replaced``. The body
         is read raw on purpose: a FastAPI validation error echoes the input,
-        and this input is a secret."""
-        from ...settings.credentials import CredentialError, CredentialStore
+        and this input is a secret.
+
+        Next leaps 40-b: the card under a reply also sends that reply's
+        ``turn_id`` and ``thread_id`` (names only), which the key's ledger
+        row keeps, so the line under the reply lists it and its Undo all puts
+        it back. A save without them (Connections, the chat box's paste
+        guard) belongs to no reply, as before."""
+        from ...settings.credentials import CredentialError, CredentialStore, card_stamp
 
         try:
             body = await request.json()
@@ -424,8 +430,9 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail="send {name, value}")
         if not isinstance(body, dict) or not isinstance(body.get("name"), str) or not isinstance(body.get("value"), str):
             raise HTTPException(status_code=400, detail="send {name, value}")
+        stamp = card_stamp(body.get("turn_id"), body.get("thread_id"))
         try:
-            return await asyncio.to_thread(CredentialStore(d).store, body["name"], body["value"])
+            return await asyncio.to_thread(CredentialStore(d).store, body["name"], body["value"], stamp=stamp)
         except CredentialError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

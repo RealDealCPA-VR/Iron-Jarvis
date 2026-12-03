@@ -93,12 +93,19 @@ export interface ReplyTurnSource {
   /** "daemon": the daemon wrote this reply into the chat (it carries no
    *  record of its steps, so whether it changed something is not known). */
   savedBy?: string;
+  /** A run's reply delivered into the chat: the run's session (the page's
+   *  key, and the daemon's when it wrote the line, lib/chatReread). */
+  fromSession?: string;
+  sessionId?: string;
 }
 
-/** One reply's turn ask: its turns (the earliest first) and its chat. */
+/** One reply's turn ask: its turns (the earliest first) and its chat. A
+ *  run delivered into the chat has no turn: it is asked by its session
+ *  (`sessionId`, with its helpers), and `turnIds` is empty. */
 export interface ReplyTurnAsk {
   turnIds: string[];
   threadId?: string;
+  sessionId?: string;
 }
 
 /** What one reply changed (`GET /changes?turn_id=`), newest first. */
@@ -127,7 +134,9 @@ export function replyTurnIds(m: ReplyTurnSource): string[] {
  *  it is not done changing things, and an answer read now would be kept),
  *  no turn (an older reply keeps its window), or a reply whose record says
  *  no tool ran (it changed nothing, so nothing is asked). A reply the
- *  daemon wrote home carries no such record and is asked about. */
+ *  daemon wrote home carries no such record and is asked about. A run
+ *  delivered into the chat (no turn, its session) is asked about by its
+ *  session: what it did is not on the reply, so it is asked. */
 export function replyTurnAsk(
   m: ReplyTurnSource,
   threadId?: string | null,
@@ -135,7 +144,12 @@ export function replyTurnAsk(
 ): ReplyTurnAsk | null {
   if (live) return null;
   const turnIds = replyTurnIds(m);
-  if (!turnIds.length) return null;
+  if (!turnIds.length) {
+    const run = [m.fromSession, m.sessionId].find(
+      (x): x is string => typeof x === "string" && x.trim() !== "" && x.length <= ID_CHARS,
+    );
+    return run ? { turnIds: [], sessionId: run } : null;
+  }
   const worked =
     (m.toolsUsed?.length ?? 0) > 0 ||
     (m.documents?.length ?? 0) > 0 ||
@@ -151,7 +165,20 @@ export function replyTurnAsk(
  *  at its first save, after the reply, and that must not ask again (the
  *  chat still rides the request, for the daemon's own filter). */
 export function replyChangesKey(a: ReplyTurnAsk): string {
+  if (!a.turnIds.length && a.sessionId) return ["run", a.sessionId].join("\n");
   return ["reply", ...a.turnIds].join("\n");
+}
+
+/** What the reply's cards have done so far (a key saved on its secure card,
+ *  a card's Undo pressed): when it moves, the line under the reply is read
+ *  again, so a key saved after the reply is on its line. */
+export function cardsRevision(cards: readonly object[]): string {
+  return cards
+    .map((c) => {
+      const r = c as Record<string, unknown>;
+      return `${typeof r.saved === "string" ? r.saved : ""}:${r.undone === true ? "u" : ""}`;
+    })
+    .join(",");
 }
 
 const obj = (v: unknown): Record<string, unknown> =>
@@ -180,8 +207,12 @@ export function decodeReplyChanges(raw: unknown): ReplyChangeSet {
 
 export async function fetchReplyChanges(a: ReplyTurnAsk): Promise<ReplyChangeSet> {
   const q = new URLSearchParams();
-  for (const t of a.turnIds) q.append("turn_id", t);
-  if (a.threadId) q.set("thread_id", a.threadId);
+  if (!a.turnIds.length && a.sessionId) {
+    q.set("session_id", a.sessionId);
+  } else {
+    for (const t of a.turnIds) q.append("turn_id", t);
+    if (a.threadId) q.set("thread_id", a.threadId);
+  }
   return decodeReplyChanges(await get<unknown>(`/changes?${q.toString()}`));
 }
 

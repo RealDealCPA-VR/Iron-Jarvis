@@ -772,6 +772,10 @@ def reconcile_interrupted_tool_calls(engine: Any) -> int:
                         reversibility=it.reversibility,
                         grant_id=it.grant_id,
                         created_at=it.started_at,
+                        # 40-b: still under the reply that made the call, so
+                        # a change it kept is on that reply's line.
+                        turn_id=it.turn_id,
+                        thread_id=it.thread_id,
                     )
                 )
                 recorded += 1
@@ -1988,7 +1992,12 @@ class ToolRegistry:
         replaces this one, ``_record(replace_undo=True)``). Not written when
         the call's finished row already exists (an intent write that landed
         late), so a late write never brings back an inverse the finished
-        call dropped."""
+        call dropped.
+
+        Next leaps 40-b: the intent carries the reply's stamp too, read HERE
+        (the live chat id is a context read, and the intent's own worker
+        does not carry the context), so a call a restart cut off keeps it."""
+        stamp_turn, stamp_thread = turn_stamp(ctx)
 
         def _write() -> None:
             try:
@@ -2008,6 +2017,8 @@ class ToolRegistry:
                 reversibility=rev_value,
                 replay_safe=replay_safe(tool),
                 grant_id=str(grant_id or ""),
+                turn_id=stamp_turn,
+                thread_id=stamp_thread,
             )
             journal = _journal_row(ctx, name, inv_id, undo) if undo else None
             with ctx.engine.begin() as conn:

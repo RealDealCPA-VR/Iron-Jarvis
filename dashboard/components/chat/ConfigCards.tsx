@@ -220,16 +220,35 @@ function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (nex
   );
 }
 
+/** Next leaps 40-b: the reply a card is under — its turn and its chat. */
+export interface CardReply {
+  turnId?: string;
+  threadId?: string | null;
+}
+
+/** The names the secure card's save carries besides the value: the reply's
+ *  turn and chat, so the daemon writes the key's ledger row under that reply
+ *  (`GET /changes?turn_id=` lists it). Nothing without a turn. */
+export function replyStamp(reply: CardReply | null | undefined): { turn_id?: string; thread_id?: string } {
+  const turn = typeof reply?.turnId === "string" ? reply.turnId.trim() : "";
+  if (!turn) return {};
+  const thread = typeof reply?.threadId === "string" ? reply.threadId.trim() : "";
+  return thread ? { turn_id: turn, thread_id: thread } : { turn_id: turn };
+}
+
 export function CredentialCard({
   card,
   onSettle,
   onContinue,
+  reply,
 }: {
   card: SecretRequestCard;
   onSettle: (next: ConfigCard) => void;
   /** v1.351.0 (G15): carry the task on after an app connected. Given only
    *  while the reply holding this card is the newest and no turn runs. */
   onContinue?: () => void;
+  /** Next leaps 40-b: the reply this card is under (`replyStamp`). */
+  reply?: CardReply | null;
 }) {
   const [value, setValue] = useState("");
   const [show, setShow] = useState(false);
@@ -254,6 +273,8 @@ export function CredentialCard({
       }>("/config/secret", {
         name: card.name,
         value,
+        // 40-b: names only — the key is the change of the reply it is under.
+        ...replyStamp(reply),
       });
       if (res.status === "not_saved") {
         setNotSaved(
@@ -448,6 +469,7 @@ export function ConfigCards({
   onSettle,
   onContinue,
   stackScope,
+  reply,
 }: {
   cards: ConfigCard[];
   /** Store a card's new state on the message (Undo pressed, secret saved). */
@@ -458,6 +480,9 @@ export function ConfigCards({
   /** v1.564.0 (idea 31-a): the chat a sorting plan's press belongs to (its
    *  id and Local only), read at the press. */
   stackScope?: () => StackScope;
+  /** Next leaps 40-b: the reply these cards are under (its turn and chat),
+   *  sent with a secure card's save so the key is that reply's change. */
+  reply?: CardReply | null;
 }) {
   if (!cards.length) return null;
   return (
@@ -483,6 +508,7 @@ export function ConfigCards({
             card={c}
             onSettle={(n) => onSettle(i, n)}
             onContinue={onContinue ? () => onContinue(i) : undefined}
+            reply={reply}
           />
         ),
       )}

@@ -19,6 +19,10 @@ scripted model (never the demo) and the real registry:
   made since is refused by name while the rest go back; newest first;
 * what cannot be undone is listed apart and never offered; a key is named,
   never shown;
+* rows the registry does not write carry the stamp too: a key saved on the
+  reply's secure card (through the real card route), a calendar link a
+  reply's call took off, and a call a restart cut off (its intent carries the
+  stamp and the boot reconcile copies it);
 * older replies, which carry no stamp, keep today's time window and never
   show another reply's changes; another chat's rows with the same turn id are
   not this reply's;
@@ -314,22 +318,53 @@ def test_the_stamp_takes_a_new_chats_live_id_for_its_own_turn_only(tmp_path):
     assert len(turn_stamp(long)[0]) == 200
 
 
-def test_a_key_is_named_never_shown(tmp_path):
+def test_a_key_saved_on_a_replys_card_is_under_that_reply_named_never_shown(tmp_path):
+    """The secure card under a reply posts the value with that reply's turn
+    and chat (dashboard ConfigCards → POST /config/secret): the key's own
+    ledger row carries them, so the reply's line lists it, Undo all puts it
+    back, and its value is never in the answer."""
     app, p, _ws = _app(tmp_path)
     client = TestClient(app)
     p.connections._prober = lambda provider, cred: (True, f"{provider} reachable")
-    r = client.post("/config/secret", json={"name": "connection.openai", "value": SECRET})
-    assert r.status_code == 200, r.text
-    with session_scope(p.engine) as db:
-        key = db.exec(select(ToolInvocation).where(ToolInvocation.tool == "set_secret")).first()
-        key.turn_id, key.thread_id = "turn-key", THREAD
-        db.add(key)
-        db.commit()
+    r = client.post(
+        "/config/secret",
+        json={"name": "connection.openai", "value": SECRET, "turn_id": "turn-key", "thread_id": THREAD},
+    )
+    assert r.status_code == 200 and r.json()["status"] == "stored", r.text
+    # A key saved with no reply (Connections, the chat box's paste guard) is
+    # no reply's change; a stamp that is not a string is no stamp.
+    for extra in ({}, {"turn_id": 7, "thread_id": THREAD}):
+        r = client.post("/config/secret", json={"name": "voice_transcribe_key", "value": "plain-words-40b", **extra})
+        assert r.status_code == 200, r.text
     raw = client.get("/changes", params=[("turn_id", "turn-key"), ("thread_id", THREAD)]).text
     body = json.loads(raw)
     (row,) = _rows(body)
-    assert row["kind"] == "setting" and "connection.openai" in row["what"], row
+    assert row["kind"] == "setting" and "connection.openai" in row["what"] and row["state"] == "can", row
     assert SECRET not in raw and SECRET[:12] not in raw
+    assert "voice_transcribe_key" not in raw
+    # Another chat's reply with the same turn id is not this one.
+    assert _rows(_changes(client, "turn-key", thread="chat-other")) == []
+    # Undo all puts it back through the one Undo.
+    out = client.post("/changes/undo", json={"action_ids": [row["id"]]}).json()
+    assert [x["id"] for x in out["reverted"]] == [row["id"]], out
+    (after,) = _rows(_changes(client, "turn-key"))
+    assert after["state"] == "undone", after
+
+
+def test_a_calendar_link_a_reply_took_off_is_under_that_reply(tmp_path):
+    from iron_jarvis.settings import records_apps as RA
+
+    app, p, _ws = _app(tmp_path)
+    link = "https://calendar.example.com/private/link40b/basic.ics"
+    p.secrets.set(RA.CALENDAR_SECRET, link, kind="password")
+    ctx = ToolContext(workspace=tmp_path, session_id="chat", agent_run_id="chat", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine, turn_id="turn-cal", thread_id=THREAD)
+    out = asyncio.run(p.registry.get("app_disconnect").execute({"app": "calendar"}, ctx))
+    assert out.ok, out.error
+    raw = TestClient(app).get("/changes", params=[("turn_id", "turn-cal"), ("thread_id", THREAD)]).text
+    (row,) = _rows(json.loads(raw))
+    assert RA.CALENDAR_SECRET in row["what"] and row["state"] == "can", row
+    assert link not in raw and "link40b" not in raw
 
 
 # --------------------------------------------------------------------------- #
@@ -409,6 +444,38 @@ async def test_a_run_delivered_into_the_chat_is_listed_by_its_session_id(tmp_pat
     assert row["id"] == w and body["groups"][0]["source"]["kind"] == "run", body
 
 
+@pytest.mark.asyncio
+async def test_a_call_a_restart_cut_off_stays_under_its_reply(tmp_path, monkeypatch):
+    """The intent written before the call carries the reply's stamp, and the
+    boot reconcile copies it onto the row it writes: a change the dead call
+    kept is still on the reply's line, so its Undo all is all."""
+    from dataclasses import replace
+
+    import iron_jarvis.tools.registry as registry_mod
+    from iron_jarvis.core.models import ToolIntent
+    from tests.test_north_star_undo_before_v1504 import BIG, NEW, _client, _die_mid_call, _Gate, _setup, _SlowWrite
+
+    tool = _SlowWrite()
+    tool.gate = _Gate(write_first=True)
+    p, perms, ws, ctx = _setup(tmp_path, tool)
+    ctx = replace(ctx, turn_id="turn-cut-off", thread_id=THREAD)
+    target = ws / "ledger.txt"
+    target.write_text(BIG, encoding="utf-8")
+    await _die_mid_call(tool, p, perms, ctx, {"path": "ledger.txt", "content": NEW}, monkeypatch)
+    tool.gate.release.set()
+    with session_scope(p.engine) as db:
+        (intent,) = list(db.exec(select(ToolIntent)))
+        assert (intent.turn_id, intent.thread_id) == ("turn-cut-off", THREAD), "the intent carries the stamp"
+    assert registry_mod.reconcile_interrupted_tool_calls(p.engine) == 1
+    client = _client(p)
+    body = await asyncio.to_thread(_changes, client, "turn-cut-off")
+    (row,) = _rows(body)
+    assert row["id"] == intent.id and row["target"] == "ledger.txt" and row["state"] == "can", row
+    r = await asyncio.to_thread(client.post, "/changes/undo", json={"action_ids": [row["id"]]})
+    assert r.status_code == 200 and [x["id"] for x in r.json()["reverted"]] == [row["id"]], r.text
+    assert target.read_text(encoding="utf-8") == BIG
+
+
 def test_the_route_refuses_what_it_cannot_answer_in_words(tmp_path):
     app, _p, _ws = _app(tmp_path)
     client = TestClient(app)
@@ -474,27 +541,37 @@ def test_the_columns_are_additive_and_their_indexes_are_built_beside_start_up(tm
 
 
 def test_the_daemon_builds_the_indexes_off_the_loop_after_it_starts(tmp_path, monkeypatch):
+    import functools
+    import threading
+
     from iron_jarvis.core import db as core_db
 
     seen: list[str] = []
     real_to_thread = asyncio.to_thread
+    real_ensure = core_db.ensure_turn_stamp_indexes
+    built = threading.Event()
+
+    @functools.wraps(real_ensure)
+    def ensure(engine):
+        try:
+            return real_ensure(engine)
+        finally:
+            built.set()
 
     async def watch(fn, *a, **kw):
         if getattr(fn, "__name__", "") == "ensure_turn_stamp_indexes":
             seen.append("off-loop")
         return await real_to_thread(fn, *a, **kw)
 
+    monkeypatch.setattr(core_db, "ensure_turn_stamp_indexes", ensure)
     monkeypatch.setattr(asyncio, "to_thread", watch)
     app = create_app(str(tmp_path / "home"))
     engine = app.state.platform.engine
     assert not ({"ix_toolinvocation_turn_id"} & _index_names(engine))
     with TestClient(app):
-        for _ in range(200):
-            if "ix_toolinvocation_turn_id" in _index_names(engine):
-                break
-            import time
-
-            time.sleep(0.02)
+        # Waits for the build itself (the boot step queues behind the other
+        # start-up work); only a red run reaches the bound.
+        assert built.wait(60), "the daemon never built the reply-stamp indexes"
     assert seen == ["off-loop"], seen
     assert "ix_toolinvocation_turn_id" in _index_names(engine)
     assert core_db.ensure_turn_stamp_indexes(engine) == []

@@ -125,10 +125,14 @@ vi.mock("react-markdown", () => ({ default: ({ children }: { children?: string }
 vi.mock("remark-gfm", () => ({ default: () => {} }));
 
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
+import { CredentialCard } from "@/components/chat/ConfigCards";
 import { EDITED_SINCE_LINE, STAYS_HEAD } from "@/components/chat/ReplyChangeLine";
 import { mergeContinuation, type ContinuableMessage } from "@/lib/continueReply";
+import type { SecretRequestCard } from "@/lib/configCards";
 import {
+  cardsRevision,
   changedWords,
+  replyChangesKey,
   replyTurnAsk,
   replyTurnIds,
   resetTurnChanges,
@@ -502,6 +506,99 @@ describe("ReplyChanges by the reply's turn", () => {
   });
 });
 
+/* ------------------------------------------- a run delivered into chat -- */
+
+describe("a run delivered into the chat", () => {
+  it("is asked about by its session when it has no turn; a reply with its turn by its turn", () => {
+    expect(replyTurnAsk({ fromSession: "sess-1" }, "chat-1")).toEqual({ turnIds: [], sessionId: "sess-1" });
+    // The daemon's own key for a line it wrote (lib/chatReread).
+    expect(replyTurnAsk({ sessionId: "sess-2" }, "chat-1")).toEqual({ turnIds: [], sessionId: "sess-2" });
+    expect(replyTurnAsk({ turnId: "t9", fromSession: "sess-1", toolsUsed: ["edit_file"] }, "chat-1")).toEqual({
+      turnIds: ["t9"], threadId: "chat-1",
+    });
+    expect(replyTurnAsk({ fromSession: "sess-1" }, "chat-1", true)).toBeNull();
+    // Two runs' answers are kept apart.
+    expect(replyChangesKey({ turnIds: [], sessionId: "sess-1" })).not.toBe(
+      replyChangesKey({ turnIds: [], sessionId: "sess-2" }),
+    );
+  });
+
+  it("asks GET /changes?session_id= and shows the run's line", async () => {
+    render(<ReplyChanges turn={WINDOW} ask={{ turnIds: [], sessionId: "sess-1" }} />);
+    showAll();
+    await waitFor(() =>
+      expect(screen.getByTestId("reply-change-words").textContent).toBe("Changed 3 things: 2 files, 1 setting"),
+    );
+    expect(changeGets()).toEqual(["/changes?session_id=sess-1"]);
+    expect(windowPosts()).toHaveLength(0);
+  });
+});
+
+/* ------------------------------------------- a key saved on its card -- */
+
+const KEY_CARD: SecretRequestCard = {
+  kind: "secret",
+  name: "connection.openai",
+  label: "API key for a model provider: openai",
+  request_id: "seq_40b",
+};
+
+async function saveOnCard(reply?: { turnId?: string; threadId?: string | null }) {
+  H.api.postResponses["/config/secret"] = { status: "stored", action_id: "tool_key" };
+  const onSettle = vi.fn();
+  render(<CredentialCard card={KEY_CARD} onSettle={onSettle} reply={reply} />);
+  const field = screen.getByTestId("credential-card").querySelector("input") as HTMLInputElement;
+  fireEvent.change(field, { target: { value: "plain-words-40b" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save securely" }));
+  await waitFor(() => expect(onSettle).toHaveBeenCalled());
+  return H.api.posts.filter((p) => p.path === "/config/secret").map((p) => p.body);
+}
+
+describe("a key saved on the card under a reply", () => {
+  it("is sent with the reply's turn and chat (names only), so it is that reply's change", async () => {
+    expect(await saveOnCard({ turnId: "turn-1", threadId: "chat-1" })).toEqual([
+      { name: "connection.openai", value: "plain-words-40b", turn_id: "turn-1", thread_id: "chat-1" },
+    ]);
+  });
+
+  it("a card under no reply's turn sends the value alone", async () => {
+    expect(await saveOnCard()).toEqual([{ name: "connection.openai", value: "plain-words-40b" }]);
+    cleanup();
+    H.api.posts.length = 0;
+    expect(await saveOnCard({ turnId: "turn-1", threadId: null })).toEqual([
+      { name: "connection.openai", value: "plain-words-40b", turn_id: "turn-1" },
+    ]);
+  });
+
+  it("the line is read again once a card under the reply did something", async () => {
+    let n = 0;
+    H.api.changes = () =>
+      ++n === 1
+        ? { stamped: true, groups: [], cannot: [], count: 0, can: 0, more: false }
+        : turnAnswer({
+            groups: [{ source: { kind: "chat", name: "In chat", id: "chat" }, rows: [
+              row("tool_key", { kind: "setting", target: "connection.openai", what: "saved the key connection.openai" }),
+            ] }],
+            cannot: [], count: 1, can: 1,
+          });
+    const before = cardsRevision([KEY_CARD]);
+    const { rerender } = render(<ReplyChanges turn={null} ask={ASK} revision={before} />);
+    showAll();
+    await waitFor(() => expect(changeGets()).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.queryByTestId("reply-change-line")).toBeNull();
+    const after = cardsRevision([{ ...KEY_CARD, saved: "stored" }]);
+    expect(after).not.toBe(before);
+    rerender(<ReplyChanges turn={null} ask={ASK} revision={after} />);
+    await waitFor(() => expect(screen.getByTestId("reply-change-words").textContent).toBe("Changed 1 setting"));
+    expect(changeGets()).toHaveLength(2);
+    // The same revision again asks nothing more.
+    rerender(<ReplyChanges turn={null} ask={ASK} revision={after} />);
+    await act(async () => {});
+    expect(changeGets()).toHaveLength(2);
+  });
+});
+
 /* ------------------------------------------------------------ Continue -- */
 
 describe("a continued reply keeps each of its turns", () => {
@@ -571,6 +668,38 @@ describe("on the chat page", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatch(/^\/changes\?turn_id=chat-[^&]+/);
     expect(windowPosts()).toHaveLength(0);
+  });
+
+  it("a key saved on the reply's card carries the reply's turn, and the line is read again with it", async () => {
+    let n = 0;
+    H.api.changes = () =>
+      ++n === 1
+        ? { stamped: true, groups: [], cannot: [], count: 0, can: 0, more: false }
+        : turnAnswer({
+            groups: [{ source: { kind: "chat", name: "In chat", id: "chat" }, rows: [
+              row("tool_key", { kind: "setting", target: "connection.openai", what: "saved the key connection.openai" }),
+            ] }],
+            cannot: [], count: 1, can: 1,
+          });
+    H.api.postResponses["/config/secret"] = { status: "stored", action_id: "tool_key" };
+    H.stream.extra = { tools_used: ["config_secret"], configCards: [KEY_CARD] };
+    render(<ChatPage />);
+    const box = (await screen.findByPlaceholderText(/Message Iron Jarvis/)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "connect my OpenAI" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const form = await screen.findByTestId("credential-card");
+    await waitFor(() => expect(changeGets()).toHaveLength(1));
+    const turn = new URLSearchParams(changeGets()[0].split("?")[1]).get("turn_id");
+    expect(turn).toMatch(/^chat-/);
+    fireEvent.change(form.querySelector("input") as HTMLInputElement, { target: { value: "plain-words-40b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save securely" }));
+    await screen.findByTestId("credential-card-saved");
+    const saved = H.api.posts.filter((p) => p.path === "/config/secret");
+    expect(saved).toHaveLength(1);
+    expect(saved[0].body.turn_id).toBe(turn);
+    expect(saved[0].body.name).toBe("connection.openai");
+    await waitFor(() => expect(screen.getByTestId("reply-change-words").textContent).toBe("Changed 1 setting"));
+    expect(changeGets()).toHaveLength(2);
   });
 
   it("a reply that ran no tool asks nothing", async () => {
