@@ -180,7 +180,7 @@ a goal or a schedule set up from **Local only** work on that model is not made,
 and says so (never that it could never run). The night review, the council's
 reviewer and a team member on that model say the desk stopped sharing too,
 never that it bills per use or runs in the cloud, and the Model team page
-shows that member as not available, with no place or cost.
+shows that member as **Not connected**, with no place or cost.
 
 **Only a model you pick runs on the desk.** Iron Jarvis never chooses one of
 the desk's models by itself: not in place of another model that failed, not as

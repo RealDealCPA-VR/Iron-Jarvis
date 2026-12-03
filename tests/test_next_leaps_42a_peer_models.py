@@ -41,6 +41,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import shutil
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -2045,11 +2046,13 @@ async def test_with_local_only_on_every_other_place_that_names_the_desks_model_s
     scheduled task (the same door), a coding session's reply, a helper on
     the model team, "try it on two models", coding work set to the desk, a
     task from the phone, a night task (started, or queued from a Local only
-    chat), an accepted schedule offer, a chat's one-shot and a document batch
-    each say what
-    really happened, by the computer's name: never "not on this PC or your
-    network", never "for this one message", never an id. Each stays a
-    refusal; nothing reaches the desk's model server."""
+    chat) and an accepted schedule offer each say what really happened, by
+    the computer's name: never "not on this PC or your network", never "for
+    this one message", never an id. A chat's one-shot and a document batch
+    are let through their Local only check here (never the Local only 409);
+    the one-shot's own 400 words are asserted in
+    ``test_every_other_reading_of_a_model_the_desk_stopped_sharing_says_what_really_happened``.
+    Each stays a refusal; nothing reaches the desk's model server."""
     from iron_jarvis.agents import model_team as MT
     from iron_jarvis.daemon.routes import chat as CR
     from iron_jarvis.daemon.routes import documents as DR
@@ -2154,7 +2157,7 @@ async def test_with_local_only_on_every_other_place_that_names_the_desks_model_s
         assert "back up" not in coded
         monkeypatch.setattr(platform.config, "fleet_code_route_enabled", False)
         # A task from the phone (or a night task) on the default; its folder
-        # is taken as usable here (that check has its own pins).
+        # is taken as usable here.
         from iron_jarvis.daemon.routes import night as NR
 
         async def _folder_ok(folder):
@@ -2185,8 +2188,8 @@ async def test_with_local_only_on_every_other_place_that_names_the_desks_model_s
             OF.check(platform, None, "say-hi", {"local_only": True, "provider": prov, "model": LOCAL_MODEL})
         assert offered.value.words == f"{_GONE_WORDS} Nothing was made." and offered.value.status == 409
         # A chat's one-shot (share, remember) with nothing else on this
-        # network, and a document batch on the default: let through to the
-        # refusal by name, never the Local only 409.
+        # network, and a document batch on the default: let through their
+        # Local only check, never the Local only 409.
         assert CR._local_pick_or_refuse(platform, prov, LOCAL_MODEL, "{}") == (prov, LOCAL_MODEL)
         with egress.local_only_scope(True):
             DR._batch_egress_check(platform)
@@ -2360,11 +2363,15 @@ async def test_setting_up_work_or_judging_its_cost_on_a_model_the_desk_stopped_s
         platform = a.state.platform
         config_writer(a.state.d).apply({"default_provider": prov, "default_model": LOCAL_MODEL}, actor="test")
         coder = SimpleNamespace(name="Coder", provider=prov, model=LOCAL_MODEL, account="")
+        # A member whose OWN model is the desk's (a goal may name it).
+        platform.agents_registry.register("Coder", "Writes code.", [], provider=prov, model=LOCAL_MODEL,
+                                          roles=["code"])
         task = {"task": "Say hi", "local_only": True}
         add = {"name": "say-hi", "cron": "0 9 * * *", "kind": "task", "payload": task}
         # While the desk shares: no refusal anywhere (the gone check is ONLY
         # for a model that went).
         assert GT.local_only_refusal(platform, "") == ""
+        assert GT.local_only_refusal(platform, "Coder") == ""
         assert SC.local_only_problem(platform, "task", dict(task)) == ""
         made = await ca.post("/schedules", json=add)
         assert made.status_code == 200, made.text
@@ -2388,6 +2395,11 @@ async def test_setting_up_work_or_judging_its_cost_on_a_model_the_desk_stopped_s
         goal = GT.local_only_refusal(platform, "")
         assert goal == f"{_GONE_WORDS} Nothing was made. Pick another default model in Settings.", goal
         _never_old_words("goal", goal)
+        # ... and on a member whose own model is the desk's: its way on is
+        # another agent (another default would not move it).
+        goal = GT.local_only_refusal(platform, "Coder")
+        assert goal == f"{_GONE_WORDS} Nothing was made. Name an agent that runs on another model.", goal
+        _never_old_words("goal on a member", goal)
         # (2) A schedule set up from Local only work: the schedule tool's check,
         # a task and a workflow ...
         for kind, fix in (("task", "Name another model for it."),
@@ -2435,15 +2447,17 @@ async def test_setting_up_work_or_judging_its_cost_on_a_model_the_desk_stopped_s
 
 async def test_every_other_reading_of_a_model_the_desk_stopped_sharing_says_what_really_happened(tmp_path, lan):
     """Review round 7, the rest of the kind (each asks the one rule first): a
-    member's facts on Settings › Model team (no place, no cost), a planner
-    naming it (never "pay-per-use member"), a seat in a Local only room, a
-    run's receipt (not known, never "cloud"), the night page's cost word, a
-    double-check and a schedule draft (kept home: in doubt nothing is sent),
-    and a chat's one-shot (note 3: never "can't be used right now")."""
+    member's facts on Settings › Model team (no place, no cost; GET /team says
+    it is not available), a planner naming it (never "pay-per-use member"),
+    role routing for a member on its own model and for one with none (on the
+    default), a seat in a Local only room, a run's receipt (not known, never
+    "cloud"), the night page's cost word, a double-check and a schedule draft
+    (kept home: in doubt nothing is sent), and a chat's one-shot and a
+    workflow drafted on it (note 3: never "can't be used right now")."""
     from iron_jarvis.agents import model_team as MT
     from iron_jarvis.agents.threads import LOCAL_ONLY_SAT_OUT_GONE, AgentThreads
     from iron_jarvis.checks import second as SEC
-    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.core.models import AgentType, ChatThreadRecord, Session, SessionStatus
     from iron_jarvis.daemon.routes import night as NR
     from iron_jarvis.daemon.routes.settings import config_writer
     from iron_jarvis.learning import repeats as RP
@@ -2458,10 +2472,21 @@ async def test_every_other_reading_of_a_model_the_desk_stopped_sharing_says_what
             for tid, setup in (("chat_plain", "{}"), ("chat_home", json.dumps({"local_only": True}))):
                 db.add(ChatThreadRecord(id=tid, title="hi", setup_json=setup, messages_json=json.dumps(
                     [{"role": "user", "content": "Say hi"}, {"role": "assistant", "content": "Hi."}])))
+            # A run the desk's model answered (one step), finished.
+            db.add(Session(id="run_on_desk", task="Say hi", agent_type=AgentType.BUILDER, provider=prov,
+                           model=LOCAL_MODEL, status=SessionStatus.COMPLETED))
+            db.add(AgentRun(session_id="run_on_desk", provider=prov, model=LOCAL_MODEL, steps=1))
             db.commit()
         assert SEC.answered_here(platform, prov, LOCAL_MODEL) is True
         platform.agents_registry.register("Coder", "Writes code.", [], provider=prov, model=LOCAL_MODEL,
                                           roles=["code"])
+        # A member with NO model of its own: it runs on the default, the desk's.
+        platform.agents_registry.register("Helper", "Reads.", [], roles=["read"])
+        # While the desk shares: the run went to your network, and Helper takes
+        # a reading piece.
+        r = await ca.get("/sessions/run_on_desk/result")
+        assert r.status_code == 200 and r.json()["on_this_network"] is True, r.text
+        assert MT.route_role(platform, "read", local_only=False).refusal == ""
         await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
         await R.drain_tells()
         await MR.drain_syncs()
@@ -2469,6 +2494,17 @@ async def test_every_other_reading_of_a_model_the_desk_stopped_sharing_says_what
         # Settings › Model team: neither "cloud" nor "billed per use".
         facts = MT.member_facts(platform, coder)
         assert facts is not None and facts["place"] == "" and facts["cost"] == "", facts
+        # ... and the page's own read (GET /team): no place, no cost, and the
+        # member reads not available (the page says "Not connected").
+        r = await ca.get("/team")
+        assert r.status_code == 200, r.text
+        (row,) = [m for m in r.json()["members"] if m["name"] == "Coder"]
+        assert (row["place"], row["cost"], row["available"]) == ("", "", False), row
+        # A run's receipt: where it went is not known now (None), never "cloud"
+        # (False).
+        r = await ca.get("/sessions/run_on_desk/result")
+        assert r.status_code == 200 and r.json()["reached_a_model"] is True, r.text
+        assert r.json()["on_this_network"] is None, r.json()
         # A planner naming the member: what happened, never "pay-per-use member".
         pay = MT.pay_refusal(platform, coder)
         assert pay == ("'Coder' runs on qwen3-coder on desk, and desk no longer shares its models with this "
@@ -2481,6 +2517,15 @@ async def test_every_other_reading_of_a_model_the_desk_stopped_sharing_says_what
             assert routed.refusal.startswith("No team member can take "), routed.refusal
             assert "skipped Coder (desk no longer shares its models with this computer)" in routed.refusal
             _never_old_words("route", routed.refusal)
+        # ... and a member with no model of its own, on the default (the
+        # desk's): skipped by the computer's name too, Local only off and on.
+        lo_words = " (this work is Local only, so only members on this PC or your network were asked)"
+        for lo in (False, True):
+            routed = MT.route_role(platform, "read", local_only=lo)
+            assert routed.refusal == (
+                f"No team member can take reading now{lo_words if lo else ''}: skipped Helper (desk no longer "
+                "shares its models with this computer). Do this piece yourself."), (lo, routed.refusal)
+            _never_old_words("route on the default", routed.refusal)
         # A seat in a Local only room on the default.
         with egress.local_only_scope(True):
             sat = AgentThreads._local_only_sat_out({"name": "Coder"}, {"name": "Coder"}, a.state.d)
@@ -2501,9 +2546,225 @@ async def test_every_other_reading_of_a_model_the_desk_stopped_sharing_says_what
             assert r.status_code == 400, r.text
             assert r.json()["detail"] == f"{_GONE_WORDS} Pick another model and try again.", r.text
             _never_old_words("one-shot", r.json()["detail"])
+        # ... and a workflow drafted on it (``app._build_workflow``, the same
+        # words): never "can't be used right now".
+        r = await ca.post("/workflows/generate", json={"description": "Say hi every morning", "provider": prov,
+                                                        "model": LOCAL_MODEL})
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == f"{_GONE_WORDS} Pick another model and try again.", r.text
+        _never_old_words("workflow draft", r.json()["detail"])
         assert gpu.calls == []
     finally:
         await _close(ca, cb)
+
+
+async def test_team_notes_whose_reviewer_runs_on_a_model_the_desk_stopped_sharing_say_so_and_send_nothing(
+        tmp_path, lan):
+    """Review round 8 (the kind): team notes distilled with a reviewer whose
+    own model is the desk's, after the desk stopped sharing, say so by the
+    computer's name (``team_notes._distill``, asked before Local only), never
+    "not on this PC or your network"; nothing is sent, nothing is minted."""
+    from iron_jarvis.agents import team_notes as TN
+    from tests.test_team_notes_v14230 import REVIEWER, WORKER, _seed
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        platform = a.state.platform
+        platform.agents_registry.register(WORKER, "You write code.", [], roles=["code"])
+        platform.agents_registry.register(REVIEWER, "You review.", [], provider=prov, model=LOCAL_MODEL,
+                                          roles=["review"])
+        # Four confirmed findings across two sessions, from Local only reviews.
+        _seed(platform, tmp_path / "notes", provider=prov, model=LOCAL_MODEL, options={"local_only": True})
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert egress.peer_gone_name(prov, platform.providers) == "desk"
+        out = await TN.distill(platform, WORKER)
+        assert out.reason == TN.REASON_PEER_GONE.format(computer="desk") == (
+            "its reviewer's model is on desk, and desk no longer shares its models with this computer, so "
+            "nothing was sent"), out.reason
+        _never_old_words("team notes", out.reason)
+        assert out.minted == [] and gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+_RECAP_TALK = [
+    ("user", "Please draft the garden club newsletter for May."),
+    ("assistant", "I drafted it with three parts: events, planting tips and new members."),
+    ("user", "Add the plant swap on the 12th to the events."),
+    ("assistant", "Done. The plant swap on the 12th is now the first of the events."),
+]
+
+
+async def test_a_work_recap_on_a_model_the_desk_stopped_sharing_waits_and_sends_nothing(tmp_path, lan, monkeypatch):
+    """Review round 8 (the kind): a work recap of a chat (Local only or not)
+    and of an agent run the desk's model answered WAITS once the desk stops
+    sharing ("the model is not available right now": it may share again),
+    never "bills per use" or "Local only" (a "never"): when it is looked for
+    (``recap._next_chat_job``, ``_next_run_job``) and when a job picked while
+    the desk shared is read again right before anything is sent
+    (``_still_ready``, ``_run_still_ready``). Nothing is sent or written."""
+    from datetime import timedelta
+
+    from iron_jarvis.agents import transcript as T
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.core.models import AgentState, AgentType, ChatThreadRecord, RunTranscript, Session, SessionStatus
+    from iron_jarvis.providers.adapters.base import LLMMessage, ToolCall
+    from iron_jarvis.workmap import recap as RC
+    from iron_jarvis.workmap.index import work_map
+    from iron_jarvis.workmap.models import WorkRecap
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        platform = a.state.platform
+        home = platform.config.home
+        folder = tmp_path / "club"
+        folder.mkdir()
+        RC.reset_calls()
+        # Work recaps on two days ago, the owner's Yes to agent runs an hour ago.
+        (home / RC.MARKER).write_text(json.dumps({
+            "since": (utcnow() - timedelta(days=2)).replace(tzinfo=None).isoformat(),
+            "runs_since": (utcnow() - timedelta(hours=1)).replace(tzinfo=None).isoformat(),
+        }))
+        monkeypatch.setattr(platform.config, "work_recaps_runs", True)
+        monkeypatch.setattr(platform.providers, "available", lambda name: True, raising=False)
+        sent: list[dict[str, Any]] = []
+
+        async def _complete(**kw):
+            sent.append(kw)
+            raise AssertionError("nothing is sent")
+
+        monkeypatch.setattr(platform.router, "complete", _complete)
+        wm = work_map(platform.engine, home)
+
+        def _chat(minutes_ago: float, **setup: Any) -> str:
+            messages = [{"role": r, "content": c, **({"route": {"provider": prov, "model": LOCAL_MODEL,
+                                                                "reason": "default"}} if r == "assistant" else {})}
+                        for r, c in _RECAP_TALK]
+            with session_scope(platform.engine) as db:
+                rec = ChatThreadRecord(title="Newsletter", messages_json=json.dumps(messages),
+                                       setup_json=json.dumps({"workspace_dir": str(folder), **setup}),
+                                       updated_at=utcnow() - timedelta(minutes=minutes_ago))
+                db.add(rec)
+                db.commit()
+                return rec.id
+
+        # An agent run the desk's model answered, finished five minutes ago.
+        finished = (utcnow() - timedelta(minutes=5)).replace(tzinfo=None)
+        with session_scope(platform.engine) as db:
+            sess = Session(task=_RECAP_TALK[0][1], agent_type=AgentType.BUILDER, provider=prov, model=LOCAL_MODEL,
+                           status=SessionStatus.COMPLETED, workspace_path=str(folder), origin="user_task",
+                           outcome="completed", options_json="{}", trust="full", summary=_RECAP_TALK[-1][1],
+                           created_at=finished - timedelta(minutes=3), finished_at=finished)
+            db.add(sess)
+            db.commit()
+            sid = sess.id
+            run = AgentRun(session_id=sid, provider=prov, model=LOCAL_MODEL, state=AgentState.COMPLETED, steps=2,
+                           result=_RECAP_TALK[-1][1], created_at=finished - timedelta(minutes=3), finished_at=finished)
+            db.add(run)
+            db.commit()
+            db.add(RunTranscript(run_id=run.id, session_id=sid, messages_json=json.dumps(T._encode([
+                LLMMessage(role="user", content=_RECAP_TALK[0][1]),
+                LLMMessage(role="assistant", content="I will read last month's newsletter first.",
+                           tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "april.md"})]),
+                LLMMessage(role="tool", content="April: three parts, events first", tool_call_id="c1",
+                           name="read_file"),
+                LLMMessage(role="assistant", content=_RECAP_TALK[1][1]),
+            ]))))
+            db.commit()
+        # While the desk shares, each is a job (picked, not yet sent).
+        wm.refresh(force=True)
+        run_job, _stats = RC.next_job(platform)
+        with session_scope(platform.engine) as db:
+            _why = [(r.id, r.reason) for r in db.exec(select(WorkRecap))]
+        assert run_job is not None and run_job.kind == "run" and run_job.provider == prov, (_stats, _why)
+        home_chat = _chat(30.0, local_only=True)
+        plain_chat = _chat(20.0)
+        wm.refresh(force=True)
+        chat_job, _stats = RC.next_job(platform)
+        assert chat_job is not None and chat_job.ref == plain_chat and chat_job.provider == prov, _stats
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert egress.peer_gone_name(prov, platform.providers) == "desk"
+        # Read again right before anything is sent: wait (never "" = send).
+        assert RC._still_ready(platform, chat_job) == RC.WAIT_PROVIDER
+        assert RC._still_ready(platform, run_job) == RC.WAIT_PROVIDER
+        # Looked for again: both chats and the run wait; none is written down
+        # as never.
+        RC.reset_calls()
+        wm.refresh(force=True)
+        stats = await RC.pass_once(platform)
+        assert stats is not None and "wrote" not in stats, stats
+        assert stats["waiting"] == [RC.WAIT_PROVIDER] * 3 and stats["none"] == 0, stats
+        with session_scope(platform.engine) as db:
+            kept = [(r.id, r.reason) for r in db.exec(select(WorkRecap))]
+        assert kept == [], kept
+        assert sent == [] and gpu.calls == [] and home_chat != plain_chat
+    finally:
+        await _close(ca, cb)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+async def test_a_night_pick_on_a_model_the_desk_stopped_sharing_is_not_started_and_names_no_cost(
+        tmp_path, lan, monkeypatch):
+    """Review round 8 (the kind): a night task tried on two models, one of
+    them the desk's, after the desk stopped sharing (the menu as read a moment
+    before): that pick is not started, says so by the computer's name, and its
+    card names NO cost (``build_attempts.maybe_start``; the shared reader says
+    "pay" for it, which is untrue). The other pick runs. Nothing reaches the
+    desk's model server."""
+    from iron_jarvis.daemon.routes import build_attempts as BAR
+    from iron_jarvis.daemon.routes import night as night_routes
+    from iron_jarvis.harness import night as N
+    from tests.test_build_accounts_v1368 import isolate
+    from tests.test_build_attempts_v1397 import LOCAL, ScriptedModel, World, make_calc_repo
+    from tests.test_build_git_v1375 import no_real_gh
+    from tests.test_night_shift_review_v1398 import _ended
+    from tests.test_third_plan_g21_night_attempts import _card, _item, _night_clock
+
+    no_real_gh(monkeypatch)
+    accounts_home = isolate(tmp_path, monkeypatch)
+    next(accounts_home)
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        platform = a.state.platform
+        mgr = platform.providers
+        _night_clock(monkeypatch)
+        platform.config.default_provider, platform.config.default_model = LOCAL
+        world = World({"ollama": ["Local finished."]})
+        mgr.register("ollama", lambda model=None: ScriptedModel("ollama", model, world))
+        real_available = mgr.available
+        monkeypatch.setattr(mgr, "available", lambda name: True if name == "ollama" else real_available(name))
+        invalidate_model_catalog()
+        menu = [dict(r) for r in selectable_models(a.state.d)] + [
+            {"provider": LOCAL[0], "model": LOCAL[1], "available": True, "on_this_network": True}]
+        assert any(r.get("provider") == prov and r.get("model") == LOCAL_MODEL for r in menu), menu
+        monkeypatch.setattr(BAR, "menu_rows", lambda d: [dict(r) for r in menu])
+        repo = make_calc_repo(tmp_path / "proj")
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert egress.peer_gone_name(prov, mgr) == "desk"
+        task = N.add_task(platform.engine, folder=str(repo), words="write the notes file",
+                          try_on=[{"provider": prov, "model": LOCAL_MODEL}, {"provider": LOCAL[0], "model": LOCAL[1]}])
+        out = await night_routes.night_pass(a.state.d)
+        assert out["started"] == [task["id"]], out
+        ended = await _ended(a, task["id"], 120)
+        card = _card(a, ended)
+        desk = _item(card, prov)
+        assert desk["state"] == "failed" and _GONE_WORDS in desk["words"], desk
+        assert "cost" not in desk, desk  # the card names no cost
+        _never_old_words("night pick", desk["words"])
+        assert _item(card, LOCAL[0])["state"] == "done", card["items"]
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+        next(accounts_home, None)
 
 
 def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_not():
