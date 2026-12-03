@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.657.0
+
+**Undo under the reply that made the change.** Under a chat reply that changed something, one quiet line now says what it changed: **Changed 3 things: 2 files, 1 setting**.
+
 ## v1.656.0
 
 **Ask for one PDF and get it, and copy any chat reply as a fix request.** Asking chat to put several documents "into one PDF" now gives the reply the tool that merges PDFs, and every chat reply has a small button, **Copy as a fix request**, for a reply that went wrong.
@@ -77,7 +81,3 @@
 ## v1.641.0
 
 **Choose where taught work moves to.** A new setting, **Move taught work to** (Settings › Memory & you › Night review), says which model the skills you teach should run on.
-
-## v1.640.0
-
-**Claude listed once, and an old Claude Code says so.** When you are signed in to Claude but have no Anthropic key of your own, the model menu used to show **Anthropic** and **Claude Code** as two groups with the same models: both ran through the same Claude sign-in.

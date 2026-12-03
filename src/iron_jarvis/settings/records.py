@@ -966,15 +966,20 @@ class RecordError(ValueError):
     pass
 
 
-class RecordGone(RecordError):
-    """Next leaps 40-b review 5: an Undo refused for a reason that can never
-    change (the change MADE the record and it was removed since: the Undo only
-    removes). ``why`` is the plain reason the change's row then keeps
-    (:func:`mark_gone`), so it reads as can't be undone and is offered no more."""
+class RecordRefused(RecordError):
+    """Next leaps 40-b: a record's Undo refused, with ``reason``: the plain
+    words Undo all's "Not put back" line says for it, carried as they are
+    (never read back out of the sentence, which holds the record's name)."""
 
-    def __init__(self, words: str, why: str) -> None:
+    def __init__(self, words: str, reason: str) -> None:
         super().__init__(words)
-        self.why = why
+        self.reason = reason
+
+
+class Already(str):
+    """Next leaps 40-b: what :func:`restore` answers when the record already
+    held what its Undo would write back, so nothing was written. Told apart
+    by its type, never by reading the words (they hold the record's name)."""
 
 
 # ------------------------------------------------------------- schedules
@@ -2471,17 +2476,18 @@ LEFT_NAME_KEY = "left_name"
 #: moved since but already holds what the Undo writes back is no change the
 #: Undo would lose (:func:`_moved_since`).
 LEFT_FIELDS_KEY = "left_fields"
-#: 40-b review 5: the day a schedule the change paused "until" turns itself
-#: back on (the scheduler's own ``_resume``): once it has come, that step is
-#: the change's own doing, never a change made since. A date, never a secret.
-LEFT_UNTIL_KEY = "left_until"
-#: 40-b review 5: the row's key for why its Undo is refused for good
-#: (:class:`RecordGone`, :func:`mark_gone`): it then reads as can't be undone.
-GONE_KEY = "gone"
-#: 40-b review 5: what an Undo answers when the record already holds what it
-#: would write back (the pause ended by itself, or the person set it back):
-#: nothing is written and nothing can be lost; never said as "put back".
+#: What an Undo answers when the record already holds what it would write
+#: back: nothing is written and nothing can be lost; never said as "put back".
 ALREADY_WORDS = "was already as it was before this change"
+#: Next leaps 40-b, RULE 2: the ONE sentence for a record that is no longer as
+#: the change left it, whoever or whatever moved it (VOCABULARY.md). It claims
+#: nothing Iron Jarvis cannot know: never who moved it, never a newer change.
+MOVED_WORDS = "is no longer as this change left it, so it is left as it is"
+#: The same sentence, as Undo all's "Not put back" line says it.
+MOVED_REASON = f"it {MOVED_WORDS}"
+#: Next leaps 40-b, RULE 1: a newer recorded change to the same record still
+#: stands, so this one waits for it (newest first, as settings do).
+NEWER_REASON = "undo the newer change to it first: changes to one record go back newest first"
 
 _LEFT_NOUNS = {
     "schedule": "schedule", "workflow": "workflow", "webhook": "webhook", "sentinel": "watcher",
@@ -2553,8 +2559,6 @@ def settle_left(platform: Any, desc: dict[str, Any]) -> None:
         fields = _field_shas(record, snap, meta.get("prior"))
         if fields is not None:
             meta[LEFT_FIELDS_KEY] = fields  # 40-b review 5
-        if record == "schedule" and isinstance(snap, dict) and not snap.get("enabled") and snap.get("resume_at"):
-            meta[LEFT_UNTIL_KEY] = str(snap["resume_at"])  # paused "until": it turns itself back on
         if meta.get("prior") is None and isinstance(snap, dict):
             made = _left_label(record, key, snap)
             if made != key:
@@ -2594,66 +2598,22 @@ def _only_the_link(record: str, now: Any, prior: Any, left: str, chat: str) -> b
     )
 
 
-def _wall_now(platform: Any) -> Any:
-    """The scheduler zone's wall clock now: how a schedule's ``run_at`` and
-    its pause's "until" are stored (the same reading ``_until`` takes). The
-    clock seam the tests move. BLOCKING-free; never raises."""
-    from datetime import datetime as _dt
-
-    tz = getattr(getattr(getattr(platform, "scheduler", None), "scheduler", None), "timezone", None)
-    return _dt.now(tz).replace(tzinfo=None) if tz is not None else _dt.now()
-
-
-def _came(value: Any, wall: Any) -> bool:
-    """Whether the stored wall-clock time *value* is at or before *wall*. Pure."""
-    from datetime import datetime as _dt
-
-    try:
-        return _dt.fromisoformat(str(value)).replace(tzinfo=None) <= wall
-    except (TypeError, ValueError):
-        return False
-
-
-def _without_own_steps(platform: Any, record: str, now: Any, desc: dict[str, Any]) -> Any:
-    """Next leaps 40-b review 5: *now* with the app's OWN steps since put back
-    as the change left them, never read as a change made since: a schedule
-    the change paused "until" a day that has come was turned back on by the
-    scheduler (``scheduling/service._resume``, at that day or at start-up),
-    and a one-time schedule whose time has passed was turned off by the
-    start-up catch-up (``_finish_catch_up``). The person's own Resume BEFORE
-    that day is a change made since. *now* itself when there is none.
-    Reads the clock; never raises."""
-    if record != "schedule" or not isinstance(now, dict):
-        return now
-    wall = _wall_now(platform)
-    until = desc.get(LEFT_UNTIL_KEY)
-    if until and now.get("enabled") is True and not now.get("resume_at") and _came(until, wall):
-        return {**now, "enabled": False, "resume_at": str(until)}
-    if (
-        now.get("trigger_type") == "date" and now.get("enabled") is False and not now.get("resume_at")
-        and now.get("run_at") and _came(now.get("run_at"), wall)
-    ):
-        return {**now, "enabled": True}
-    return now
-
-
-def _moved_since(record: str, now: Any, as_left: Any, prior: Any, desc: dict[str, Any]) -> list[str] | None:
+def _moved_since(record: str, now: Any, prior: Any, desc: dict[str, Any]) -> list[str] | None:
     """Next leaps 40-b review 5: the fields that hold neither what the change
-    left (*as_left*: *now* less the app's own steps) nor what its Undo writes
-    back (*prior*): a change made since that the Undo would lose. A field set
-    back to what it was before is no such change (writing it back changes
-    nothing). None when it cannot be told field by field (a create, a
-    removal, or a row without per-field fingerprints). Pure."""
+    left nor what its Undo writes back (*prior*): what the Undo would lose. A
+    field set back to what it was before is no such field (writing it back
+    changes nothing), whoever set it back. None when it cannot be told field
+    by field (a create, a removal, or a row without per-field fingerprints).
+    Pure."""
     shas = desc.get(LEFT_FIELDS_KEY)
     if not isinstance(shas, dict) or not isinstance(now, dict) or not isinstance(prior, dict):
         return None
-    left_now = _left_view(record, as_left, prior)
     real = _left_view(record, now, prior)
     back = _left_view(record, prior, prior)
     keys = set(shas) | set(real) | set(back)
     return sorted(
         k for k in keys
-        if _sha(left_now.get(k)) != shas.get(k) and _sha(real.get(k)) != _sha(back.get(k))
+        if _sha(real.get(k)) != shas.get(k) and _sha(real.get(k)) != _sha(back.get(k))
     )
 
 
@@ -2665,30 +2625,70 @@ def _json_dict(value: Any) -> dict[str, Any]:
     return out if isinstance(out, dict) else {}
 
 
-def _moved_by_itself(record: str, now: Any, moved: list[str]) -> str:
-    """Next leaps 40-b review 5: how a goal from chat moved on BY ITSELF since,
-    when its state is the one field that moved: the goal engine pauses it at
-    its budget (``GoalStore.pause_for_budget``), stops it after failing again
-    and again (the breaker) or ends it by its own check. "" otherwise: a
-    person's pause, stop or Mark done is a change made since. Pure."""
-    if record != "goal_contract" or moved != ["state"] or not isinstance(now, dict):
-        return ""
-    state = str(now.get("state") or "")
-    if state == "tripped":
-        return "it stopped by itself after failing again and again"
-    if state == "paused" and _json_dict(now.get("breaker_json")).get("paused_by") == "budget":
-        return "it paused itself at its budget"
-    if state == "satisfied" and str(_json_dict(now.get("verifier_json")).get("kind") or "manual") != "manual":
-        return "it finished: its own check found it done"
-    return ""
+def _row_label(record: str, key: str, *snaps: Any, made: Any = "") -> str:
+    """A record's name for a refusal: the name a create kept (``left_name``:
+    a rule or a goal is keyed by its id), else the first name a snapshot
+    holds, else its key. Pure."""
+    return str(made or "").strip() or _left_label(record, key, *snaps)
+
+
+def refuse_newer(engine: Any, action_id: str, at: Any, desc: dict[str, Any]) -> None:
+    """Next leaps 40-b, RULE 1: NEWEST FIRST, BY THE JOURNAL. A change to a
+    record of the kinds that keep ``left`` is undone only when no LATER
+    recorded change to the same record still stands: a ``record_restore``
+    row made after it (by a reply, a run, or a page that journals, such as
+    the Schedules page's removal) that worked, is not itself undone and
+    changed something its Undo writes back. Exactly as settings keep it
+    (``routes/undo._later_setting_changes``). Raises :class:`RecordRefused`
+    naming the record ("undo the newer change to the schedule … first").
+    "The same record": the same kind, and the later row's key is the key this
+    change left it under (a renamed workflow's new name). Names only.
+    BLOCKING (one read of the later record rows)."""
+    record = str(desc.get("record") or "")
+    key = _left_key(desc)
+    if not _left_kept(record) or not key or at is None:
+        return
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..core.models import ToolInvocation, UndoJournal
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(UndoJournal.pre_inline)
+            .where(UndoJournal.action_id == ToolInvocation.id)
+            .where(UndoJournal.kind == RECORD_RESTORE)
+            .where(ToolInvocation.id != str(action_id or ""))
+            .where(ToolInvocation.created_at > at)
+            .where(ToolInvocation.ok == True)  # noqa: E712
+            .where(ToolInvocation.undone_at == None)  # noqa: E711
+            .where(ToolInvocation.undo_of == None)  # noqa: E711
+        ).all()
+    for inline in rows:
+        meta = _json_dict(inline)
+        if str(meta.get("record") or "") != record or str(meta.get("name") or "") != key:
+            continue
+        later_left = meta.get(LEFT_KEY)
+        if isinstance(later_left, str) and later_left == _left_sha(record, meta.get("prior"), meta.get("prior")):
+            continue  # that call left the record as it found it
+        label = _row_label(record, key, desc.get("prior"), meta.get("prior"), made=desc.get(LEFT_NAME_KEY))
+        noun = _LEFT_NOUNS.get(record, "record")
+        raise RecordRefused(
+            f"Undo the newer change to the {noun} “{label}” first: changes to one record go back newest first.",
+            NEWER_REASON,
+        )
 
 
 def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> str:
-    """Raise :class:`RecordError`, by the record's name, when it holds
-    something other than what the change left (``left``) that its Undo would
-    lose. Answers "" to go ahead, or (40-b review 5) the words for a record
-    that already holds what the Undo would write back: nothing is written.
-    BLOCKING."""
+    """Next leaps 40-b, RULE 2: raise :class:`RecordRefused`, by the record's
+    name, when it is no longer as the change left it (``left``) and its Undo
+    would lose what it holds now: ONE sentence (:data:`MOVED_WORDS`) whoever
+    or whatever moved it, never a guess at who. Answers "" to go ahead, or
+    :class:`Already` when the record already holds exactly what the Undo
+    would write back: nothing is written. Kept apart, each exactly true: the
+    late link of a new chat's first reply (:func:`_only_the_link`), a field
+    set back to what it was before (:func:`_moved_since`), and a record no
+    longer there by its key. BLOCKING."""
     left = desc.get(LEFT_KEY)
     record = str(desc.get("record") or "")
     if not isinstance(left, str) or not _left_kept(record):
@@ -2703,89 +2703,54 @@ def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> str:
         return ""
     if _only_the_link(record, now, prior, left, str(desc.get(TURN_CHAT_KEY) or "")):
         return ""
-    label = _left_label(record, key, now, prior)
+    label = _row_label(record, key, now, prior)
     noun = _LEFT_NOUNS.get(record, "record")
     if now is None and prior is None:
-        # The change MADE it and it is gone now: this Undo only removes, so it
-        # can never bring it back, and removing what is already gone is no
-        # work done (never counted as put back).
-        label = str(desc.get(LEFT_NAME_KEY) or "").strip() or label
+        # The change MADE it and it is not there by its key now: this Undo only
+        # removes, so it never brings it back. Refused at the press, never
+        # marked for good: a removal with its own Undo can bring it back.
+        label = _row_label(record, key, prior, made=desc.get(LEFT_NAME_KEY))
         if record == "workflow":
             # Review 5: a workflow is found by its name, and the Workflows
             # page renames one: gone by that name is not gone.
-            raise RecordError(
+            raise RecordRefused(
                 f"The workflow “{label}” is no longer there by that name (renamed or removed since): "
-                "there is nothing to take away under that name."
+                "there is nothing to take away under that name.",
+                "it is no longer there by that name (renamed or removed since), so there was nothing to take away",
             )
-        raise RecordGone(
+        raise RecordRefused(
             f"The {noun} “{label}” was removed since: there is nothing to take away.",
-            "it was removed since, so there is nothing to take away",
+            "it was removed since, so there was nothing to take away",
         )
     if now is None:
         if record == "workflow":
             # Review 5: putting it back would make a second copy of one renamed.
-            raise RecordError(
+            raise RecordRefused(
                 f"The workflow “{label}” is no longer there by that name (renamed or removed since), "
-                "so this Undo would make it again: it is left as it is."
+                "so this Undo would make it again: it is left as it is.",
+                "it is no longer there by that name (renamed or removed since), and this Undo would make it again",
             )
-        raise RecordError(
-            f"The {noun} “{label}” was removed since, so this Undo would bring it back: it is left as it is."
+        raise RecordRefused(
+            f"The {noun} “{label}” was removed since, so this Undo would bring it back: it is left as it is.",
+            "it was removed since, and this Undo would bring it back",
         )
     if isinstance(prior, dict) and _left_sha(record, now, prior) == _left_sha(record, prior, prior):
-        # Review 5: it already holds what this Undo would write back (a pause
-        # that ended by itself, or set back by hand): nothing can be lost.
-        return f"undo: the {noun} “{label}” {ALREADY_WORDS}, so nothing was written"
-    as_left = _without_own_steps(platform, record, now, desc)
-    if as_left is not now and _left_sha(record, as_left, prior) == left:
+        # It already holds exactly what this Undo would write back: nothing
+        # is written, and nothing is said to go back.
+        return Already(f"undo: the {noun} “{label}” {ALREADY_WORDS}, so nothing was written")
+    if _moved_since(record, now, prior, desc) == []:
         return ""
-    moved = _moved_since(record, now, as_left, prior, desc)
-    if moved == []:
-        return ""
-    how = _moved_by_itself(record, now, moved or [])
-    if how:
-        raise RecordError(
-            f"The {noun} “{label}” moved on by itself since ({how}), so this Undo would undo that too: "
-            "it is left as it is."
-        )
-    raise RecordError(
-        f"The {noun} “{label}” was changed since, so this Undo would undo that too: it is left as it is."
-    )
-
-
-def mark_gone(engine: Any, action_id: str, why: str) -> bool:
-    """Next leaps 40-b review 5: keep on the change's own Undo row that its
-    Undo is refused for good (:class:`RecordGone`), with why, so the line
-    under the reply, the day's list and every "Undo all" read it as can't be
-    undone and offer it no more (``records_history.change_row``). A name and
-    a reason, never a value. BLOCKING; never raises."""
-    try:
-        from ..core.db import session_scope
-        from ..core.models import UndoJournal
-
-        with session_scope(engine) as db:
-            row = db.get(UndoJournal, str(action_id or ""))
-            if row is None or row.kind != RECORD_RESTORE:
-                return False
-            meta = json.loads(row.pre_inline or "{}")
-            if not isinstance(meta, dict):
-                return False
-            meta[GONE_KEY] = str(why or "")[:200]
-            row.pre_inline = json.dumps(meta, default=str)
-            db.add(row)
-            db.commit()
-        return True
-    except Exception:  # noqa: BLE001 — the refusal stands either way
-        log.warning("could not keep that change %s can't be undone", action_id, exc_info=True)
-        return False
+    raise RecordRefused(f"The {noun} “{label}” {MOVED_WORDS}.", MOVED_REASON)
 
 
 def restore(platform: Any, desc: dict[str, Any]) -> str:
     """``POST /undo/{id}`` for a ``record_restore`` row. Blocking.
 
-    Next leaps 40-b review 3: never over a change made since
-    (:func:`_refuse_changed_since`). Review 5: a record that already holds
-    what this Undo would write back is written nothing, and says so
-    (:data:`ALREADY_WORDS`)."""
+    Next leaps 40-b: never over a record that is no longer as the change
+    left it (:func:`_refuse_changed_since`, RULE 2; RULE 1, newest first, is
+    :func:`refuse_newer`, which the Undo route runs first). A record that
+    already holds what this Undo would write back is written nothing, and
+    says so (:class:`Already`)."""
     record = str(desc.get("record") or "")
     name = str(desc.get("name") or "")
     prior = desc.get("prior")

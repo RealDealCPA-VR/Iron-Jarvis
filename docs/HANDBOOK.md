@@ -151,19 +151,24 @@ on has it.
   and named ("Not put back: plan.txt (it was changed again since…)"); the
   rest still go back. That holds for a setting too: one you changed again
   since, on the Settings page or in chat, even back to the same value, is
-  left as you set it and named. So does a record the reply changed or made
-  (a schedule, a workflow, a watcher, a rule…): one you changed since, on its
-  own page or in chat, is left as you set it and named, and one the reply
-  made is not removed. What Iron Jarvis does on its own is not your change:
-  a pause "until" a day that ended by itself, or a one-time schedule turned
-  off after its time, still goes back. A record that is already as it was
-  before (the pause ended, or you set it back) says so ("Already as it was
-  before, so nothing needed writing"), never "put back". A goal that
-  finished or stopped by itself since is left as it is, in those words. A
-  workflow you renamed since is "no longer there by that name". Something
-  the reply made that you removed since can't be undone, and from then on
-  the line says so with why and Undo all leaves it out. When the reply
-  changed one thing, the press says **Undo**.
+  left as you set it and named. When the reply changed one thing, the press
+  says **Undo**.
+- **A record** the reply changed or made (a schedule, a workflow, a
+  watcher, a rule…) goes back by two rules. Changes to one record go back
+  newest first: while a newer change to it still stands (from another
+  reply, or a removal on its own page), the older one says "Undo the newer
+  change to the schedule “Monday report” first", and once you undo that
+  newer change, the older one goes back too. And a record that is no longer
+  as the reply left it, whoever or whatever moved it (you on its page, or
+  Iron Jarvis itself, such as a one-time schedule turned off after its
+  time), is left as it is, in one sentence: "The schedule “Monday report”
+  is no longer as this change left it, so it is left as it is." A record
+  that is already exactly as it was before (a pause that ended on its day,
+  or one you set back) says so ("Already as it was before, so nothing
+  needed writing"), never "put back". A workflow you renamed since is "no
+  longer there by that name". Something the reply made that is gone since
+  has "nothing to take away"; if you removed it on its page, undo that
+  removal and the reply's Undo works again.
 - A reply that made more than 100 changes offers no **Undo all** (it would
   not be all): undo them on **Activity › Your day**, in parts.
 - A reply that was cut off and continued is one reply: its line lists what
