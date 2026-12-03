@@ -703,6 +703,11 @@ def test_fix_it_tonight_is_refused_in_its_own_sentence_at_each_gate(desk):
     assert len(set(said)) == len(said) == 6
     for words in said:
         assert len(re.findall(r"[.!?](?:\s|$)", words)) == 1, words  # ONE sentence each
+    # 21-a review: the wait promises no offer this version would never make:
+    # it says too that this version cannot fix itself at night yet.
+    for words in (SF.too_soon_words(None), SF.too_soon_words(13)):
+        assert "this version of Iron Jarvis cannot fix itself at night yet" in words, words
+        assert "offers to fix itself" not in words, words
 
 
 def test_a_source_copy_that_cannot_take_a_branch_says_so(desk):
@@ -846,6 +851,27 @@ def test_chat_lists_it_refuses_fix_it_tonight_in_words_and_says_not_now(desk):
     listed = asyncio.run(SuggestionListTool(desk.platform).execute({}, None))
     assert listed.ok and f"[self_fix:{fix_id}]" in listed.output
     assert "Fixes to Iron Jarvis itself" in listed.output and SF.NO_FOLDER in listed.output
+    # 21-a review: "Copy the report" is reached from chat too (G9, north star
+    # 5; the phone has no page to press): the line names how, the list gives
+    # the SAME masked text the page copies, and the list's door opens
+    # Improvements, the page that can.
+    from iron_jarvis.daemon.doors import door_for
+
+    assert f"copy the report = suggestion_list with report self_fix:{fix_id}" in listed.output
+    assert door_for("suggestion_list", listed) == {"href": "/improvements", "label": "Open Improvements"}
+    page_text = _report(desk, fix_id)
+    got = asyncio.run(SuggestionListTool(desk.platform).execute({"report": f"self_fix:{fix_id}"}, None))
+    assert got.ok, got.error
+    assert got.output.endswith(page_text) and got.output.startswith("The problem report of “"), got.output[:200]
+    assert got.data == {"suggestion": f"self_fix:{fix_id}", "report_chars": len(page_text)}
+    for word in ("hunter2xyz", "Hartleys", "lease.pdf", "C:/Users"):
+        assert word not in got.output, word
+    assert SuggestionListTool.returns_untrusted_content is True  # fenced as data in the turn
+    gone = asyncio.run(SuggestionListTool(desk.platform).execute({"report": "self_fix:fix_nope"}, None))
+    assert gone.ok is False and "is waiting now" in gone.error
+    # Another kind's item has no report to give.
+    other = asyncio.run(SuggestionListTool(desk.platform).execute({"report": f"wants:{fix_id}"}, None))
+    assert other.ok is False
     tool = SuggestionAnswerTool(desk.platform)
     res = asyncio.run(tool.execute({"id": f"self_fix:{fix_id}", "answer": "accept"}, None))
     assert res.ok is False and SF.NO_FOLDER in res.error
@@ -853,6 +879,31 @@ def test_chat_lists_it_refuses_fix_it_tonight_in_words_and_says_not_now(desk):
     res = asyncio.run(tool.execute({"id": f"self_fix:{fix_id}", "answer": "decline"}, None))
     assert res.ok, res.error
     assert [r.status for r in _rows(desk)] == ["declined"]
+    # An answered fix is no longer listed, so chat has no report for it either.
+    after = asyncio.run(SuggestionListTool(desk.platform).execute({"report": f"self_fix:{fix_id}"}, None))
+    assert after.ok is False and "is waiting now" in after.error
+
+
+def test_everyday_words_reach_a_fixs_report_and_nothing_else():
+    """The words that bring the list (a reader, no card) for the fixes to
+    Iron Jarvis and a fix's report; never a bare "fix it" or a report about
+    the user's own work."""
+    from iron_jarvis.inbox.tools import _SELF_FIX_WORDS
+    from iron_jarvis.settings.records import record_tools_for
+
+    for text in ("give me the problem report for that Iron Jarvis fix",
+                 "Can you copy the problem report for the fix so I can paste it into Claude Code?",
+                 "what fixes to Iron Jarvis are waiting?",
+                 "show me Jarvis's own fixes"):
+        got = record_tools_for(text)
+        assert "suggestion_list" in got and "suggestion_answer" not in got, (text, got)
+    # The Handbook's other two phrases (its "Ask in chat" line).
+    assert "suggestion_list" in record_tools_for("What suggestions are waiting?")
+    assert "suggestion_answer" in record_tools_for("decline that suggestion")
+    for text in ("fix the bug in my sales report", "copy the report to my desktop",
+                 "Iron Jarvis fix the typo in this letter", "write a problem statement for the fix",
+                 "the report says the fix worked"):
+        assert not _SELF_FIX_WORDS.search(text), text
 
 
 def test_unknown_and_answered_items_are_refused_by_their_routes(desk):

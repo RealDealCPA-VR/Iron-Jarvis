@@ -958,6 +958,53 @@ def test_the_tool_failure_scan_runs_in_the_review_and_says_why(desk):
     assert ticks == [("tool_failures", True)]
 
 
+def test_coding_session_problems_make_a_fix_in_the_review_and_say_why(desk):
+    """Next leaps 21-a review: the night review's no-model row ``self_fix``
+    runs IN a real pass (Self-development on): three problems a coding
+    session ran into this week make one fix to Iron Jarvis itself, recorded
+    as the night's with why, and no model is asked. A runner that failed
+    would be caught by the pass as "failed" and make nothing: this goes red."""
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.harness import helpers as HELP
+    from iron_jarvis.improve.models import SelfFixRecord
+
+    desk.platform.config.self_dev_enabled = True
+    t0 = utcnow().replace(tzinfo=None) - timedelta(days=1)
+    thread, helper = "chat_a1b2c3d4e5f6", "session_9f8e7d6c5b4a"
+    with session_scope(desk.engine) as db:
+        db.add(ChatThreadRecord(id=thread, title="Fix the cart total", surface="build", messages_json=json.dumps([
+            {"role": "user", "content": "Fix it", "at": t0.isoformat()},
+            {"role": "assistant", "content": "Done.", "at": (t0 + timedelta(minutes=30)).isoformat(),
+             "route": {"provider": "claude-cli", "model": "claude-opus-5-5"}},
+        ]), setup_json=json.dumps({"provider": "claude-cli"}), created_at=t0, updated_at=t0))
+        # A helper that finished (a live one would hold the pass as work).
+        db.add(Session(id=helper, origin=HELP.HELPER_ORIGIN, agent_name="custom:worker", provider="custom",
+                       model="m", trust="full", status=SessionStatus.COMPLETED,
+                       options_json=json.dumps({HELP.BUILD_SESSION_OPTION: thread}),
+                       created_at=t0 + timedelta(minutes=1)))
+        db.add(AgentRun(id="run_lead", session_id="chat", thread_id=thread, provider="claude-cli",
+                        model="claude-opus-5-5", created_at=t0, finished_at=t0 + timedelta(minutes=30)))
+        for i, prog in enumerate(("head", "tail", "head")):
+            db.add(ToolInvocation(
+                id=f"tool_nr{i}", session_id=helper, agent_run_id=helper, tool="shell", ok=False,
+                args_json=json.dumps({"command": f"git log | {prog} -5"}),
+                output=f"exit 255\n[output]\n'{prog}' is not recognized as an internal or external command,",
+                created_at=t0 + timedelta(minutes=2 + i)))
+        db.commit()
+    out = _pass(desk)
+    assert out["made"] == 1 and desk.router.calls == [], out
+    row = _row(desk)
+    (ran,) = [r for r in json.loads(row.ran_json) if r["proposer"] == "self_fix"]
+    assert ran["result"] == NR.MADE, ran
+    with session_scope(desk.engine) as db:
+        (fix,) = list(db.exec(select(SelfFixRecord)))
+    (made,) = json.loads(row.made_json)
+    assert (made["kind"], made["ref"], made["why"]) == ("self_fix", fix.id, f"{fix.title}."), made
+    assert fix.title.startswith("Coding sessions: a command the shell could not find")
+    (notice,) = _notices(desk)
+    assert notice["by_kind"] == {"self_fix": 1}
+
+
 @pytest.mark.parametrize("answer", ["declined", "waiting"])
 def test_a_tool_failure_suggestion_made_earlier_this_week_is_not_counted_again(desk, answer):
     """The scan hands back the id of a suggestion made (or answered) earlier

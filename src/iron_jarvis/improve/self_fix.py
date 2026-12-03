@@ -154,14 +154,18 @@ class Refused(RuntimeError):
 
 
 def too_soon_words(days: "int | None") -> str:
-    """D-21.1's wait, in one sentence: how long both have run so far."""
+    """D-21.1's wait, in one sentence: how long both have run so far, and
+    (21-a review) what really happens in THIS version once they have: it
+    cannot fix itself at night at all yet, so the sentence promises no offer
+    that this version would never make."""
     if days is None:
-        so_far = "and they have not run here yet"
+        so_far = "they have not run here yet"
     else:
-        so_far = f"and so far they have run for {days} day{'' if days == 1 else 's'}"
+        so_far = f"so far they have run for {days} day{'' if days == 1 else 's'}"
     return (
-        "Iron Jarvis offers to fix itself only once its night review and the results of changes you accepted "
-        f"have run on this PC for two weeks, {so_far}."
+        "Fix it tonight needs the night review and the results of changes you accepted to have run on this PC "
+        f"for two weeks ({so_far}), and this version of Iron Jarvis cannot fix itself at night yet: copy the "
+        "report."
     )
 
 

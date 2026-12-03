@@ -152,11 +152,13 @@ shown nothing new.
   nothing: the button cannot be pressed yet, and one sentence under it says
   why. Until you name the folder that holds a copy of Iron Jarvis's source
   code it reads "Name the folder that holds Iron Jarvis's source code, or
-  copy the problem report to pass on." Then it waits until the night review
-  and the results of changes you accepted have run on this PC for two weeks.
-  After that it says plainly that this version cannot fix itself at night
-  yet: copy the report and give it to a coding session in your source folder.
-  Nothing is ever queued for a night that cannot happen.
+  copy the problem report to pass on." Then it says that it also needs the
+  night review and the results of changes you accepted to have run on this
+  PC for two weeks (and how long they have so far), and that this version
+  cannot fix itself at night yet. After the two weeks it still says plainly
+  that this version cannot fix itself at night yet: copy the report and give
+  it to a coding session in your source folder. Nothing is ever queued for a
+  night that cannot happen.
 - **Copy the report.** It copies the report a coding agent works from: the
   error's shape and where in Iron Jarvis it happened, never what the tool was
   given or what it read. Passwords and keys are hidden, a line that names one
@@ -173,8 +175,10 @@ shown nothing new.
   takes effect at once, no restart. If that copy is a different version from
   the app, the suggestion says both.
 - **Not now** hides it; the same failures are not suggested again this week.
-- **Ask in chat.** "What are you waiting on me for?" lists it with why Fix it
-  tonight waits; "not now to that fix" answers it.
+- **Ask in chat.** "What suggestions are waiting?" lists it with why Fix it
+  tonight waits; "give me the problem report for that fix" gives the same
+  report Copy the report copies (from your phone too); "decline that
+  suggestion" answers Not now, after you approve it on a card.
 
 ---
 

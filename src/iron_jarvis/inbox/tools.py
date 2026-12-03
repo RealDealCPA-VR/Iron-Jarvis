@@ -42,6 +42,11 @@ Improvements.
 suggestions LAST night's review made (``extra.night``), each with why it was
 made. "Run the night review now" arms ``night_review_run``
 (``improve/tools``), never on a question.
+
+21-a (``improve/self_fix``): a fix to Iron Jarvis itself is listed with the
+one sentence that says why Fix it tonight waits, and ``suggestion_list`` with
+``report`` (its id) gives its masked problem report, the text the page's
+"Copy the report" copies, so chat and the phone reach it too.
 """
 
 from __future__ import annotations
@@ -76,6 +81,11 @@ NO_RESULTS = (
     "work on both sides."
 )
 RESULTS_UNREADABLE = "The results of changes you accepted could not be read just now."
+#: 21-a: "Copy the report" of a fix to Iron Jarvis itself, from chat.
+REPORT_LEAD = "The problem report of “{}”, the same text Copy the report gives on the Improvements page:"
+REPORT_GONE = ("No fix to Iron Jarvis itself {!r} is waiting now (it may have been answered), so it has no report "
+               "to copy. Call suggestion_list.")
+REPORT_UNREADABLE = "The problem report could not be read just now."
 
 
 def _d(platform: Any) -> Any:
@@ -171,6 +181,9 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
         if isinstance((it.get("extra") or {}).get("rehearse"), dict):
             # 19-b: an offered schedule can be rehearsed first (06-a).
             opts.append(f"rehearse first = the rehearse tool with kind offer and name {it.get('id')}")
+        if (it.get("extra") or {}).get("report_path"):
+            # 21-a: "Copy the report" of a fix to Iron Jarvis itself, in chat.
+            opts.append(f"copy the report = suggestion_list with report {it.get('id')}")
         bits.append("— " + "; ".join(opts) + ".")
     return " ".join(bits)
 
@@ -209,7 +222,9 @@ class SuggestionListTool(Tool):
         "things it wants to do on its own. Each line has the "
         "suggestion's id in brackets; answer one with suggestion_answer. `from_last_night` true lists "
         "only what last night's review made, each with why it was made (\"what did you find last "
-        "night?\"). Reads only."
+        "night?\"). `report` with the id of a fix to Iron Jarvis itself gives that fix's problem report "
+        "instead (Copy the report: masked, for a coding agent; show it to the user whole, in one block they "
+        "can copy). Reads only."
     )
     input_schema = {
         "type": "object",
@@ -217,6 +232,11 @@ class SuggestionListTool(Tool):
             "from_last_night": {
                 "type": "boolean",
                 "description": "Only the suggestions last night's review made that still wait, each with why.",
+            },
+            "report": {
+                "type": "string",
+                "description": "The id of a fix to Iron Jarvis itself (\"self_fix:…\", as the list shows it): "
+                               "give its problem report (Copy the report) instead of the list.",
             },
         },
     }
@@ -237,6 +257,9 @@ class SuggestionListTool(Tool):
         items = list(got.get("items") or [])
         await asyncio.to_thread(wall_noticed, self.platform, items)
         unreadable = [str(u.get("label") or "") for u in got.get("unreadable") or [] if isinstance(u, dict)]
+        rid = str((args or {}).get("report") or "").strip()
+        if rid:
+            return await self._report(items, rid)
         if (args or {}).get("from_last_night") is True:
             return await self._last_night(items, unreadable, LABELS)
         lines: list[str] = []
@@ -304,6 +327,27 @@ class SuggestionListTool(Tool):
         rows = [{"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)} for it in mine[:LIST_MAX]]
         return ToolResult(ok=True, output="\n".join(lines),
                           data={"suggestions": rows, "total": len(mine), "night": night})
+
+    async def _report(self, items: list[dict[str, Any]], rid: str) -> ToolResult:
+        """21-a: "Copy the report" in chat (and so from the phone): the masked
+        problem report of ONE fix to Iron Jarvis itself that waits, the same
+        text the page copies (``improve/self_fix.report``, what the item's own
+        ``extra.report_path`` route answers). D-21.3: it may reach the chat's
+        model (masked, scanned, no Local only or low-trust work, no client's
+        name); it stays fenced as data (``returns_untrusted_content``)."""
+        it = next((i for i in items if str(i.get("id") or "") == rid), None)
+        if it is None or not (it.get("extra") or {}).get("report_path"):
+            return ToolResult(ok=False, error=REPORT_GONE.format(rid), data={"door": HREF})
+        from ..improve import self_fix as SF
+
+        try:
+            text = await asyncio.to_thread(SF.report, self.platform.engine, str(it.get("ref") or ""))
+        except Exception:  # noqa: BLE001 — never an empty report over one that could not be read
+            return ToolResult(ok=False, error=REPORT_UNREADABLE, data={"door": HREF})
+        if not text.strip():
+            return ToolResult(ok=False, error=REPORT_UNREADABLE, data={"door": HREF})
+        out = REPORT_LEAD.format(chat_title(it)) + "\n\n" + text
+        return ToolResult(ok=True, output=out, data={"suggestion": rid, "report_chars": len(text)})
 
 
 def result_line(n: int, r: dict[str, Any]) -> str:
@@ -686,6 +730,20 @@ _RUN_REVIEW_WORDS = re.compile(
 )
 
 
+#: Next leaps 21-a: "give me the problem report for that fix", "what fixes to
+#: Iron Jarvis are waiting?", "the Iron Jarvis fix's report": the fixes to
+#: Iron Jarvis itself and a fix's report (Copy the report). The list only (a
+#: reader); never a bare "fix it" or "copy the report" about the user's work.
+_SELF_FIX_WORDS = re.compile(
+    r"\bfix(?:es)?\s+(?:to|for)\s+(?:iron\s+)?jarvis\b"
+    r"|\b(?:iron\s+jarvis(?:['’]s)?|jarvis['’]s)\s+(?:own\s+)?fix(?:es)?\b"
+    r"(?!\s+(?:my|the|this|that|it|a|an|our|your|these|those)\b)"
+    r"|\bproblem\s+report\b[^.!?\n]{0,40}?\bfix(?:es)?\b"
+    r"|\bfix(?:es)?\b[^.!?\n]{0,40}?\bproblem\s+report\b",
+    re.IGNORECASE,
+)
+
+
 def suggestion_tools_for(text: str) -> list[str]:
     """The suggestion tools a chat message asks for (linear: each pattern's
     gaps are bounded). A question keeps the readers only."""
@@ -698,6 +756,9 @@ def suggestion_tools_for(text: str) -> list[str]:
     if _SUGGESTION_WORDS.search(t):
         out += [LIST, ANSWER]
     if _MISSING_WORDS.search(t) and LIST not in out:
+        out.append(LIST)
+    if _SELF_FIX_WORDS.search(t) and LIST not in out:
+        # 21-a: the fixes to Iron Jarvis itself, and a fix's report.
         out.append(LIST)
     if _ANSWER_WORDS.search(t):
         out += [n for n in (LIST, ANSWER) if n not in out]
@@ -718,4 +779,4 @@ def suggestion_tools_for(text: str) -> list[str]:
 READERS = (LIST, RESULTS)
 
 ALL_PATTERNS = (_SUGGESTION_WORDS, _ANSWER_WORDS, _RESULT_WORDS, _MISSING_WORDS, _LAST_NIGHT_WORDS,
-                _RUN_REVIEW_WORDS, _RESULT_ANSWER_WORDS)
+                _RUN_REVIEW_WORDS, _RESULT_ANSWER_WORDS, _SELF_FIX_WORDS)
