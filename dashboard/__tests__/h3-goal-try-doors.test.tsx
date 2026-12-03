@@ -251,6 +251,28 @@ describe("a goal's try on its run page", () => {
     expect(api.posts).toEqual([`/sessions/${ID}/worklist/reset-failed`]);
   });
 
+  // H-3 review 4: a press that opens nothing (another window opened them
+  // first) never says "re-run"; it says nothing and reads the list again.
+  it("opening nothing says nothing, reads the list again, and the press goes", async () => {
+    api.postAnswers[`/sessions/${ID}/worklist/reset-failed`] = { reset: 0, board_id: "goal:g1" };
+    const { container } = openRunPage(run("goal:g1"), "goal:g1", "open_again");
+    const press = await screen.findByRole("button", { name: openAgainLabel(1) });
+    api.responses[`/worklist/${ID}`] = {
+      board_id: "goal:g1",
+      summary: { board_id: "goal:g1", total: 2, done: 1, failed: 0, pending: 1, doing: 0, remaining: 1, complete: false },
+      items: [
+        { id: "wl_b", key: "supplier B", status: "pending", label: "", note: "no reply", claimed_by: "", result_key: "", updated_at: "2026-12-01T09:03:00Z" },
+      ],
+      clipped: false,
+      failed_door: "open_again",
+    };
+    fireEvent.click(press);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /failed item/ })).toBeNull());
+    expect(screen.queryByTestId("worklist-rerun-note")).toBeNull();
+    expect(container.textContent ?? "").not.toMatch(/re-run|re-open/i);
+    expect(api.posts).toEqual([`/sessions/${ID}/worklist/reset-failed`]);
+  });
+
   it("no press on a list the daemon gives none (a finished, deleted or rehearsed goal's), nor from an older daemon", async () => {
     for (const door of ["", undefined]) {
       openRunPage(run("goal:g1"), "goal:g1", door);

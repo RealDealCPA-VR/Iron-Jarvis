@@ -30,7 +30,10 @@ told (no real model is called):
 * every other run's task is shown exactly as it is;
 * THE NEXT ONE: a scan of ``src/iron_jarvis`` fails when a new place reads a
   run's task without ``shown_task`` (each place that may is listed below with
-  the reason it never reaches the owner).
+  the reason it never reaches the owner), and when a listed place reads it
+  more times than it has reasons for (H-3 review 4: a new event inside the
+  agent loop was absorbed by the loop's model-facing reads). It sees a READ
+  of ``.task``: a value already read and later passed on is the reviewer's.
 """
 
 from __future__ import annotations
@@ -267,96 +270,106 @@ _NOT_A_RUN = "the task of something that is not a run (or a request's own words)
 _NO_GOAL = "a goal's try never reaches it"
 _SHOWN_BELOW = "the column is read, then shown through shown_task below"
 
-#: (file under src/iron_jarvis, function) -> why its raw read of ``.task``
-#: never reaches the owner. Anything else that reads one must show it
-#: through ``goals.goal_list.shown_task``.
-RAW_READS: dict[tuple[str, str], str] = {
-    ("agents/decompose.py", "assemble"): _MODEL,
-    ("agents/decompose.py", "execute_plan"): _MODEL,
-    ("agents/decompose.py", "plan_task"): _MODEL,
-    ("agents/decompose.py", "task_words"): _MODEL,
-    ("agents/mission.py", "mission_view"): _NO_GOAL + " (a mission's own rows)",
-    ("agents/orchestrator.py", "_run_session_body"): _MATCH,
-    ("agents/orchestrator.py", "continue_session"): _MODEL + " (and a goal's try is refused first)",
-    ("agents/orchestrator.py", "rerun_session"): _MODEL + " (and a goal's try is refused first)",
-    ("agents/runtime.py", "_own_client_wall"): _MATCH + " (the client wall)",
-    ("agents/runtime.py", "_person_words"): _MODEL,
-    ("agents/runtime.py", "_project_context"): _MODEL,
-    ("agents/runtime.py", "_run_body"): _MODEL,
-    ("agents/runtime.py", "run_story"): _MODEL,
-    ("agents/runtime.py", "run_story_wall"): _MATCH + " (the client wall)",
-    ("assignments/dispatcher.py", "_start"): _NOT_A_RUN,
-    ("assignments/store.py", "as_dict"): _NOT_A_RUN,
-    ("assignments/store.py", "retry"): _NOT_A_RUN,
-    ("capability/store.py", "proposal_view"): _NOT_A_RUN + " (the model's own words on its request)",
-    ("checks/second.py", "for_run"): _MODEL,
-    ("coach/signals.py", "run_signals"): _MATCH + " (finding a follow-up by its recap)",
-    ("comm/inbound.py", "notify_interrupted"): _NO_GOAL + " (comm: runs only)",
-    ("daemon/app.py", "_sentinel_view"): _NOT_A_RUN,
-    ("daemon/chat_turn.py", "settle_route_for_join"): _NOT_A_RUN,
-    ("daemon/durable_turns.py", "forget_thread"): _NOT_A_RUN,
-    ("daemon/durable_turns.py", "shutdown"): _NOT_A_RUN,
-    ("daemon/routes/agents.py", "run_remote_agent"): _NOT_A_RUN,
-    ("daemon/routes/agents.py", "spawn_door"): _NOT_A_RUN,
-    ("daemon/routes/assignments.py", "create_assignment"): _NOT_A_RUN,
-    ("daemon/routes/autonomy.py", "create_sentinel"): _NOT_A_RUN,
-    ("daemon/routes/build_attempts.py", "council_plan"): _NOT_A_RUN,
-    ("daemon/routes/build_attempts.py", "council_start"): _NOT_A_RUN,
-    ("daemon/routes/build_attempts.py", "maybe_start"): _NOT_A_RUN,
-    ("daemon/routes/build_attempts.py", "request_of"): _NOT_A_RUN,
-    ("daemon/routes/ci_watch.py", "_say_when_free"): _NOT_A_RUN,
-    ("daemon/routes/ci_watch.py", "_wait_turn"): _NOT_A_RUN,
-    ("daemon/routes/ci_watch.py", "run_review"): _NOT_A_RUN,
-    ("daemon/routes/computeruse.py", "computeruse_runs"): _NOT_A_RUN,
-    ("daemon/routes/sessions.py", "_open_session"): _NOT_A_RUN,
-    ("daemon/routes/workflows.py", "create_template"): _NOT_A_RUN,
-    ("daemon/routes/workflows.py", "update_template"): _NOT_A_RUN,
-    ("documents/recording_jobs.py", "_stopped"): _NOT_A_RUN,
-    ("documents/recording_jobs.py", "_track"): _NOT_A_RUN,
-    ("documents/recording_jobs.py", "cancel_all"): _NOT_A_RUN,
-    ("documents/recording_jobs.py", "live_ids"): _NOT_A_RUN,
-    ("documents/recording_jobs.py", "notes_after_yes"): _NOT_A_RUN,
-    ("documents/recording_jobs.py", "reply_stopped"): _NOT_A_RUN,
-    ("documents/recording_jobs.py", "stop"): _NOT_A_RUN,
-    ("eval/autonomy.py", "read_metrics"): _MATCH,
-    ("harness/ask_lead.py", "execute"): _NOT_A_RUN,
-    ("harness/attempts.py", "_body"): _NOT_A_RUN,
-    ("harness/attempts.py", "card_head"): _NOT_A_RUN,
-    ("harness/coach.py", "before_done"): _NOT_A_RUN,
-    ("harness/council.py", "review"): _NOT_A_RUN,
-    ("harness/council.py", "run_review"): _NOT_A_RUN,
-    ("harness/council.py", "run_tool"): _NOT_A_RUN,
-    ("harness/team_talk.py", "due"): _NOT_A_RUN,
-    ("harness_bench/runners.py", "_end_turn_now"): _NOT_A_RUN,
-    ("harness_bench/runners.py", "_run_product"): _NOT_A_RUN,
-    ("harness_bench/runners.py", "_time_limit"): _NOT_A_RUN,
-    ("harness_bench/runners.py", "_turn_ended"): _NOT_A_RUN,
-    ("hosted/carry_on.py", "_loop_for"): _NOT_A_RUN,
-    ("improve/night_review.py", "_skill_jobs"): _NOT_A_RUN + " (a skill suggestion's own words)",
-    ("improve/results.py", "coach_outcomes"): _MATCH,
-    ("learning/repeats.py", "_known"): _NOT_A_RUN,
-    ("learning/repeats.py", "_run_ok"): _NO_GOAL + " (repeats.asked_for)",
-    ("learning/repeats.py", "_run_unit"): _NO_GOAL + " (repeats.asked_for)",
-    ("mcpserver/app_work.py", "held_back"): _MATCH + " (a privacy check reads all of it)",
-    ("motivation/notices.py", "mint"): _NOT_A_RUN,
-    ("motivation/notices.py", "mint_watcher"): _NOT_A_RUN,
-    ("projects/world.py", "_completed"): _NOT_A_RUN,
-    ("projects/world.py", "_snapshot"): _NOT_A_RUN,
-    ("sentinels/service.py", "_propose"): _NOT_A_RUN,
-    ("sentinels/service.py", "report_to_chat"): _NOT_A_RUN,
-    ("settings/records.py", "snap_sentinel"): _NOT_A_RUN,
-    ("skills/learning.py", "_session_raw"): _MATCH + " (a draft's check reads all of it)",
-    ("templates.py", "suggest_from_history"): _MATCH + " (a follow-up's recap is skipped)",
-    ("workflows/checks.py", "_step_texts"): _NOT_A_RUN,
-    ("workflows/engine.py", "_exec_step"): _NOT_A_RUN,
-    ("workflows/engine.py", "_has_runnable_steps"): _NOT_A_RUN,
-    ("workflows/engine.py", "_run_agent_step"): _NOT_A_RUN,
-    ("workflows/engine.py", "_run_notify_step"): _NOT_A_RUN,
-    ("workflows/engine.py", "_step_texts"): _NOT_A_RUN,
-    ("workflows/engine.py", "step_to_dict"): _NOT_A_RUN,
-    ("worklist/store.py", "board_for_root"): _MATCH,
-    ("workmap/collect.py", "build"): _SHOWN_BELOW,
-    ("workmap/recap.py", "_read_run"): _SHOWN_BELOW,
+#: (file under src/iron_jarvis, function) -> why EACH of its raw reads of
+#: ``.task`` never reaches the owner, one reason per read, in line order.
+#: Both the place and the count are pinned (H-3 review 4): a new read inside
+#: a listed function (an event, a notice or a phone line added to the agent
+#: loop's ``_run_body``) is red until it goes through
+#: ``goals.goal_list.shown_task`` or is listed with its own reason.
+RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("agents/decompose.py", "assemble"): (_MODEL,),
+    ("agents/decompose.py", "execute_plan"): (_MODEL,),
+    ("agents/decompose.py", "plan_task"): (_MODEL,),
+    ("agents/decompose.py", "task_words"): (_MODEL,),
+    ("agents/mission.py", "mission_view"): (_NO_GOAL + " (a mission's member rows)", _NO_GOAL + " (a mission's own root)"),
+    ("agents/orchestrator.py", "_run_session_body"): (_MATCH,),
+    ("agents/orchestrator.py", "continue_session"): (_MODEL + " (and a goal's try is refused first)",),
+    ("agents/orchestrator.py", "rerun_session"): (_MODEL + " (and a goal's try is refused first)",),
+    ("agents/runtime.py", "_own_client_wall"): (_MATCH + " (the client wall)",),
+    ("agents/runtime.py", "_person_words"): (_MODEL,),
+    ("agents/runtime.py", "_project_context"): (_MODEL,),
+    ("agents/runtime.py", "_run_body"): (
+        _MODEL + " (the first message)",
+        _MODEL + " (the tools armed for it)",
+        _MODEL + " (whether to offer the tool script)",
+        _MODEL + " (the message after a resume note)",
+        _MODEL + " (the brain turn built for it)",
+        _MODEL + " (memory recalled for it)",
+    ),
+    ("agents/runtime.py", "run_story"): (_MODEL,),
+    ("agents/runtime.py", "run_story_wall"): (_MATCH + " (the client wall)",),
+    ("assignments/dispatcher.py", "_start"): (_NOT_A_RUN,),
+    ("assignments/store.py", "as_dict"): (_NOT_A_RUN,),
+    ("assignments/store.py", "retry"): (_NOT_A_RUN,),
+    ("capability/store.py", "proposal_view"): (_NOT_A_RUN + " (the model's own words on its request)",),
+    ("checks/second.py", "for_run"): (_MODEL,),
+    ("coach/signals.py", "run_signals"): (_MATCH + " (finding a follow-up by its recap)",) * 2,
+    ("comm/inbound.py", "notify_interrupted"): (_NO_GOAL + " (comm: runs only)",),
+    ("daemon/app.py", "_sentinel_view"): (_NOT_A_RUN,),
+    ("daemon/chat_turn.py", "settle_route_for_join"): (_NOT_A_RUN,),
+    ("daemon/durable_turns.py", "forget_thread"): (_NOT_A_RUN,),
+    ("daemon/durable_turns.py", "shutdown"): (_NOT_A_RUN,) * 4,
+    ("daemon/routes/agents.py", "run_remote_agent"): (_NOT_A_RUN,),
+    ("daemon/routes/agents.py", "spawn_door"): (_NOT_A_RUN,),
+    ("daemon/routes/assignments.py", "create_assignment"): (_NOT_A_RUN,),
+    ("daemon/routes/autonomy.py", "create_sentinel"): (_NOT_A_RUN,),
+    ("daemon/routes/build_attempts.py", "council_plan"): (_NOT_A_RUN,),
+    ("daemon/routes/build_attempts.py", "council_start"): (_NOT_A_RUN,) * 2,
+    ("daemon/routes/build_attempts.py", "maybe_start"): (_NOT_A_RUN,),
+    ("daemon/routes/build_attempts.py", "request_of"): (_NOT_A_RUN,),
+    ("daemon/routes/ci_watch.py", "_say_when_free"): (_NOT_A_RUN,),
+    ("daemon/routes/ci_watch.py", "_wait_turn"): (_NOT_A_RUN,),
+    ("daemon/routes/ci_watch.py", "run_review"): (_NOT_A_RUN,),
+    ("daemon/routes/computeruse.py", "computeruse_runs"): (_NOT_A_RUN,),
+    ("daemon/routes/sessions.py", "_open_session"): (_NOT_A_RUN,),
+    ("daemon/routes/workflows.py", "create_template"): (_NOT_A_RUN,) * 2,
+    ("daemon/routes/workflows.py", "update_template"): (_NOT_A_RUN,),
+    ("documents/recording_jobs.py", "_stopped"): (_NOT_A_RUN,),
+    ("documents/recording_jobs.py", "_track"): (_NOT_A_RUN,),
+    ("documents/recording_jobs.py", "cancel_all"): (_NOT_A_RUN,),
+    ("documents/recording_jobs.py", "live_ids"): (_NOT_A_RUN,),
+    ("documents/recording_jobs.py", "notes_after_yes"): (_NOT_A_RUN,),
+    ("documents/recording_jobs.py", "reply_stopped"): (_NOT_A_RUN,),
+    ("documents/recording_jobs.py", "stop"): (_NOT_A_RUN,),
+    ("eval/autonomy.py", "read_metrics"): (_MATCH,),
+    ("harness/ask_lead.py", "execute"): (_NOT_A_RUN,),
+    ("harness/attempts.py", "_body"): (_NOT_A_RUN,),
+    ("harness/attempts.py", "card_head"): (_NOT_A_RUN,),
+    ("harness/coach.py", "before_done"): (_NOT_A_RUN,),
+    ("harness/council.py", "review"): (_NOT_A_RUN,),
+    ("harness/council.py", "run_review"): (_NOT_A_RUN,),
+    ("harness/council.py", "run_tool"): (_NOT_A_RUN,) * 2,
+    ("harness/team_talk.py", "due"): (_NOT_A_RUN,),
+    ("harness_bench/runners.py", "_end_turn_now"): (_NOT_A_RUN,),
+    ("harness_bench/runners.py", "_run_product"): (_NOT_A_RUN,) * 3,
+    ("harness_bench/runners.py", "_time_limit"): (_NOT_A_RUN,),
+    ("harness_bench/runners.py", "_turn_ended"): (_NOT_A_RUN,),
+    ("hosted/carry_on.py", "_loop_for"): (_NOT_A_RUN,),
+    ("improve/night_review.py", "_skill_jobs"): (_NOT_A_RUN + " (a skill suggestion's own words)",),
+    ("improve/results.py", "coach_outcomes"): (_MATCH,),
+    ("learning/repeats.py", "_known"): (_NOT_A_RUN,),
+    ("learning/repeats.py", "_run_ok"): (_NO_GOAL + " (repeats.asked_for)",),
+    ("learning/repeats.py", "_run_unit"): (_NO_GOAL + " (repeats.asked_for)",),
+    ("mcpserver/app_work.py", "held_back"): (_MATCH + " (a privacy check reads all of it)",),
+    ("motivation/notices.py", "mint"): (_NOT_A_RUN,),
+    ("motivation/notices.py", "mint_watcher"): (_NOT_A_RUN,),
+    ("projects/world.py", "_completed"): (_NOT_A_RUN,),
+    ("projects/world.py", "_snapshot"): (_NOT_A_RUN,),
+    ("sentinels/service.py", "_propose"): (_NOT_A_RUN,),
+    ("sentinels/service.py", "report_to_chat"): (_NOT_A_RUN,),
+    ("settings/records.py", "snap_sentinel"): (_NOT_A_RUN,),
+    ("skills/learning.py", "_session_raw"): (_MATCH + " (a draft's check reads all of it)",),
+    ("templates.py", "suggest_from_history"): (_MATCH + " (a follow-up's recap is skipped)",) * 3,
+    ("workflows/checks.py", "_step_texts"): (_NOT_A_RUN,) * 2,
+    ("workflows/engine.py", "_exec_step"): (_NOT_A_RUN,),
+    ("workflows/engine.py", "_has_runnable_steps"): (_NOT_A_RUN,),
+    ("workflows/engine.py", "_run_agent_step"): (_NOT_A_RUN,),
+    ("workflows/engine.py", "_run_notify_step"): (_NOT_A_RUN,) * 2,
+    ("workflows/engine.py", "_step_texts"): (_NOT_A_RUN,),
+    ("workflows/engine.py", "step_to_dict"): (_NOT_A_RUN,),
+    ("worklist/store.py", "board_for_root"): (_MATCH,),
+    ("workmap/collect.py", "build"): (_SHOWN_BELOW,),
+    ("workmap/recap.py", "_read_run"): (_SHOWN_BELOW,),
 }
 
 
@@ -418,6 +431,22 @@ def test_every_place_that_reads_a_runs_task_shows_it_in_the_owners_words():
         + ". If it reaches the owner (a page, a card, a hover, the phone, a report, a chat "
         "answer, memory), pass it through shown_task(task, origin) / shown_task_of(row), so a "
         "goal's try reads in its goal's own words. If it never does, add it to RAW_READS with why."
+    )
+    # H-3 review 4: the COUNT too, so a new read inside a listed function is
+    # not absorbed by that function's reasons (runtime._run_body publishes
+    # the agent.started event a few lines above its six model-facing reads).
+    recount = {
+        k: (len(found[k]), len(RAW_READS[k]), sorted(found[k]))
+        for k in found
+        if k in RAW_READS and len(found[k]) != len(RAW_READS[k])
+    }
+    assert not recount, (
+        "A listed place now reads a run's task raw a different number of times than RAW_READS "
+        "gives reasons for, as (found, listed, lines): "
+        + "; ".join(f"{f} {fn}(): {v}" for (f, fn), v in sorted(recount.items()))
+        + ". A new read is a new place: if it reaches the owner (an event, a notice, the phone, a "
+        "page, a report), pass it through shown_task(task, origin) / shown_task_of(row); if it "
+        "never does, add its own reason to that entry. A read taken out: take its reason off."
     )
     gone = sorted(k for k in RAW_READS if k not in found)
     assert not gone, f"These no longer read a run's task raw; take them off RAW_READS: {gone}"

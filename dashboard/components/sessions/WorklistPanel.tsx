@@ -196,18 +196,21 @@ export function WorklistPanel({
         {},
       );
       const n = Number(r?.reset ?? 0);
-      if (n <= 0) {
-        setRerunNote({ text: "Nothing to re-run — no failed items were re-opened." });
-        return;
-      }
       if (openOnly) {
-        setRerunNote({ text: openedAgainWords(n) });
+        // H-3 review 4: when nothing was opened (another window opened them
+        // first) it says nothing; the list, read again, shows them among
+        // still to do and the press goes. Never "re-run" on a goal's list.
+        if (n > 0) setRerunNote({ text: openedAgainWords(n) });
         try {
           const res = await get<WorklistResponse>(`/worklist/${sessionId}`);
           setBoard(res ?? null);
         } catch {
           /* the note already says what happened */
         }
+        return;
+      }
+      if (n <= 0) {
+        setRerunNote({ text: "Nothing to re-run — no failed items were re-opened." });
         return;
       }
       setRerun("continue");
