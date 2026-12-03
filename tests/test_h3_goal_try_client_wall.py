@@ -28,6 +28,11 @@ on the first try and looks up both clients' work on the second:
   that folder and is told that client's work by the folder rule, though its
   goal's words never name it; a client named only in a list item is still
   refused there;
+* a goal set up with ``goal_start`` from a chat in a confirmed client's
+  folder (no project) works in a scratch folder, yet its FIRST try starts
+  inside the chat turn and keeps the chat's wall, so it is told that
+  client's work; a LATER try by Run now (the real route) has no chat around
+  it and is refused it; a second client is refused on both;
 * a run that is not a goal's try reads its whole task as before, even when
   that task holds the list block's heading;
 * a run from another app or another computer still reads no owner words
@@ -46,13 +51,17 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from iron_jarvis.agents.runtime import run_client_folder
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import AgentType, ChatThreadRecord, ToolInvocation
 from iron_jarvis.core.models import Session as SessionRow
 from iron_jarvis.daemon.app import create_app
+from iron_jarvis.daemon.chat_turn import client_wall_for
+from iron_jarvis.daemon.schemas import ChatBody, ChatMessageBody
 from iron_jarvis.goals.goal_list import LIST_INSTRUCTION, LIST_TITLE, PROGRESS_TITLE, shown_task_of
 from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
 from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+from iron_jarvis.tools.base import ToolContext
 from iron_jarvis.workmap import keys
 from iron_jarvis.workmap.clients import names, store, wall
 from iron_jarvis.workmap.index import work_map
@@ -100,6 +109,24 @@ class _Worker(MockLLMAdapter):
             ], finish_reason="tool_use")
         return LLMResponse(text=self.report if first_try else DONE, finish_reason="stop",
                            usage={"input_tokens": 900, "output_tokens": 40})
+
+
+class _Looker(_Worker):
+    """The model of a goal set up from a chat: on EVERY run, a goal's first
+    try included, it looks up both clients' earlier work, then finishes.
+    Records the wall it was called inside, by the run's task."""
+
+    async def complete(self, *, system, messages, tools, **_kw):  # type: ignore[override]
+        task = next(str(m.content or "") for m in messages if m.role == "user")
+        step = self.steps.get(task, 0)
+        self.steps[task] = step + 1
+        self.walls[task] = wall.current()
+        if step == 0:
+            return LLMResponse(tool_calls=[
+                ToolCall("c2", "work_history", {"client": SECOND}),
+                ToolCall("c3", "work_history", {"client": FIRST}),
+            ], finish_reason="tool_use")
+        return LLMResponse(text=DONE, finish_reason="stop", usage={"input_tokens": 900, "output_tokens": 40})
 
 
 def _desk(tmp_path, model: _Worker):
@@ -235,6 +262,100 @@ def test_a_try_in_a_clients_own_folder_is_told_that_clients_work(tmp_path):
         assert read.ok and FIRST_WORK in read.output and NAME_THE_CLIENT not in read.output, read.output
         assert refused.output == NAME_THE_CLIENT, refused.output
         for row in calls.values():
+            assert SECOND_WORK not in row.output and "logo-final.png" not in row.output, row.output
+    finally:
+        _stop(p)
+
+
+def test_a_goals_first_try_from_a_chat_in_a_clients_folder_keeps_that_chats_wall(tmp_path, monkeypatch):
+    """THE FOLDER, its first-try case (H-3, the last review). A goal set up
+    with ``goal_start`` from a chat in a confirmed client's folder, the chat
+    in no project, has no project (``goal_start`` passes only the chat's
+    project), so every try works in a scratch folder that is no client's.
+    Its FIRST try starts INSIDE the chat turn: the real launcher
+    (``orchestrator.spawn_managed`` -> ``asyncio.create_task``) copies the
+    turn's context, and ``runtime.run_client_wall`` narrows the try's own
+    wall by the chat's (``wall.inherited``, ``wall.narrowed`` keeps the
+    chat's owner). So it is told that client's earlier work although its
+    goal's words never name it. A LATER try started by Run now (the real
+    route, an HTTP request with no chat around it) has no wall to keep: its
+    own scratch folder and its goal's words decide, so it is refused that
+    client. A second client, named by no one, is refused on both, each
+    refusal recorded on the try's own call."""
+    model = _Looker()
+    app, p = _desk(tmp_path, model)
+    folder = tmp_path / "work" / FIRST
+    words = "Gather the brochure files."
+    first_tries: list = []
+    real_spawn = p.orchestrator.spawn_managed
+
+    def watched(key, coro):
+        """The REAL launcher, watched only so the test can await the try."""
+        task = real_spawn(key, coro)
+        if str(key).startswith("goal-start:") and task is not None:
+            first_tries.append(task)
+        return task
+
+    monkeypatch.setattr(p.orchestrator, "spawn_managed", watched)
+    # A chat in the first client's folder, in no project; the owner's words
+    # name no client.
+    body = ChatBody(messages=[ChatMessageBody(role="user", content=f"Keep at this until it is done: {words}")],
+                    workspace_dir=str(folder))
+    ctx = ToolContext(workspace=folder, session_id="chat", agent_run_id="", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine, turn_id="turn-h3-first-try")
+    try:
+        async def _from_the_chat():
+            # The wall both chat lanes compute for this turn, set around the
+            # tool call as the POST lane sets it around the whole turn.
+            chat_wall = await client_wall_for(p, body)
+            with wall.turn_scope(chat_wall):
+                res = await p.registry.invoke("goal_start", {"text": words, "budget": 5}, ctx,
+                                              p.permissions, session_allow=["goal_start"])
+            assert res.ok, res.error
+            assert len(first_tries) == 1, first_tries
+            done = await asyncio.wait_for(first_tries[0], 120)
+            return chat_wall, res.data["goal_id"], done
+
+        chat_wall, goal_id, first = asyncio.run(_from_the_chat())
+        assert chat_wall.ok and chat_wall.owner == f"client:{FIRST_ID}", chat_wall
+        assert frozenset(chat_wall.named) == frozenset(), chat_wall
+        assert first.get("ok") and first.get("session_id"), first
+        assert not p.goal_engine.store.get(goal_id).project_id
+        # Run now on Autonomy: the real route, an HTTP request with no chat
+        # around it.
+        r = TestClient(app).post(f"/goals/{goal_id}/run")
+        assert r.status_code == 200, r.text
+        later = r.json()
+        assert later.get("ok") and later.get("session_id"), later
+        sids = {"first": first["session_id"], "later": later["session_id"]}
+        with session_scope(p.engine) as db:
+            rows = {k: db.get(SessionRow, sid) for k, sid in sids.items()}
+            tasks = {k: r.task for k, r in rows.items()}
+            shown = {k: shown_task_of(r) for k, r in rows.items()}
+            # Both tries work in a scratch folder that is no client's.
+            for k, r in rows.items():
+                assert r.origin == f"goal:{goal_id}", (k, r.origin)
+                assert run_client_folder(p.config, r) == "", (k, r.workspace_path)
+                assert FIRST not in shown[k] and SECOND not in shown[k], (k, shown[k])
+
+        # THE REAL WALL of each try, as the model met it.
+        first_wall, later_wall = model.walls[tasks["first"]], model.walls[tasks["later"]]
+        assert first_wall.ok and first_wall.owner == f"client:{FIRST_ID}", first_wall
+        assert frozenset(first_wall.named) == frozenset(), first_wall
+        assert later_wall.ok and later_wall.owner is None, later_wall
+        assert frozenset(later_wall.named) == frozenset(), later_wall
+
+        # Recorded on each try's own calls: the first try READ the chat's
+        # client; the later try was REFUSED it; the second client was
+        # refused on both, in the tool's own words.
+        first_calls, later_calls = _lookups(p, sids["first"]), _lookups(p, sids["later"])
+        assert set(first_calls) == {FIRST, SECOND} == set(later_calls), (first_calls, later_calls)
+        read = first_calls[FIRST]
+        assert read.ok and FIRST_WORK in read.output and NAME_THE_CLIENT not in read.output, read.output
+        assert later_calls[FIRST].output == NAME_THE_CLIENT, later_calls[FIRST].output
+        assert first_calls[SECOND].output == NAME_THE_CLIENT, first_calls[SECOND].output
+        assert later_calls[SECOND].output == NAME_THE_CLIENT, later_calls[SECOND].output
+        for row in (*first_calls.values(), *later_calls.values()):
             assert SECOND_WORK not in row.output and "logo-final.png" not in row.output, row.output
     finally:
         _stop(p)

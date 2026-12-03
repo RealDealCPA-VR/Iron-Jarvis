@@ -138,17 +138,17 @@ notes Iron Jarvis adds for the model about its list and the try before it.
 A try's page and its card on the board no longer offer **Continue**,
 **Rerun**, **Retry**, **Add context** or **Re-run the failed items**, and the
 goal's report in chat no longer offers **Keep going**, so a goal's list is
-only ever worked by the goal itself, inside its budget; the page says
-instead: **This run is one try of a goal: only the goal's own tries go on
-with its list. Goals are on Autonomy.** While the goal still has tries to
-come, items on its list that failed can be tried again: **Open the N failed
-items again** on the try's page puts them back among still to do, starts
-nothing, and the goal's next try takes them up. A try also reads a client's
-earlier work only when the goal's own words name that client, or when it
-works in that client's folder: a client named only in an item on the goal's
-list, or in the report of the try before it, is otherwise left out, because
-Iron Jarvis wrote those words, not you. A client your goal names is read
-exactly as before.
+worked only by the goal's own tries, each checked against its budget before
+it starts; the page says instead: **This run is one try of a goal: only the
+goal's own tries go on with its list. Goals are on Autonomy.** While the goal
+still has tries to come, items on its list that failed can be tried again:
+**Open the N failed items again** on the try's page puts them back among
+still to do, starts nothing, and the goal's next try takes them up. A client
+named only in the notes Iron Jarvis adds for the model (an item on the
+goal's list, or the files and report of the try before it) no longer opens
+that client's earlier work to a try, because Iron Jarvis wrote them, not
+you; which clients a try reads is otherwise as it was before this release.
+A client your goal names is read exactly as before.
 
 ---
 

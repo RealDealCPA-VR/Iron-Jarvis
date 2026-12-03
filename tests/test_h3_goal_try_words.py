@@ -43,10 +43,10 @@ told (no real model is called):
   session's dict or API row, an event's payload), a row dumped whole
   (``model_dump``), SQL written as text, ``getattr(x, name)`` with the name
   in a variable, a value read earlier and passed on, and the dashboard's own
-  reads of a session's ``.task``. A dict or a dashboard row holds a run's
-  task only after a ``.task`` read the scan sees where it is made (every
-  session row goes through ``_session_view``, every event of a try is
-  pinned below) or a whole row dumped, which nothing here catches.
+  reads of a session's ``.task``. A dict or a dashboard row made from a
+  ``.task`` read is seen where that read is made (every route's session row
+  goes through ``_session_view``, every event of a try is pinned below); one
+  made in any of the ways just named is caught by nothing here.
   ``test_the_scan_sees_each_everyday_way_to_read_a_task`` pins both lists.
 """
 
@@ -509,9 +509,9 @@ _NOT_READS = (
 )
 #: NOT COVERED by the scan (the module docstring and the H-3 rules entry say
 #: so in these words): a dict's ``["task"]`` / ``.get("task")``, a row
-#: dumped whole, SQL as text, a name held in a variable. A dict holds a run's
-#: task only after a ``.task`` read (seen where it is made: ``_session_view``
-#: and every event already carry the goal's words) or a whole row dumped.
+#: dumped whole, SQL as text, a name held in a variable. A dict made from a
+#: ``.task`` read is seen where that read is made (``_session_view`` and every
+#: event already carry the goal's words); one made in these ways is not.
 _NOT_COVERED = (
     "def f(row):\n    return row['task'].strip()",
     "def f(row):\n    return row.get('task') or ''",
