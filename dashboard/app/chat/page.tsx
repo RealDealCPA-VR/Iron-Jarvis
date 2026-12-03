@@ -3381,6 +3381,10 @@ function keepGoingFor(
   const r = m.runResult;
   if (!isLast || busy || !r || !r.session_id) return undefined;
   if (!stoppedAtStepLimit(r)) return undefined;
+  // H-3: never under a goal's own report: its try goes on only through the
+  // goal (its budget checked first, its list read as it is now), and the
+  // daemon refuses a Continue of it.
+  if (m.reportFrom?.kind === "goal") return undefined;
   const session = r.session_id;
   return () => h.keepGoing(session);
 }

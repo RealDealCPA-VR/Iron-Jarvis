@@ -30,11 +30,12 @@ export const GOAL_LIST_INSTRUCTION =
  * A goal's list is worked only by the goal's own tries: each checks the
  * goal's budget before it starts, reads the list as it is now and counts what
  * it spends on the goal. So those doors are not offered on a goal's try (the
- * daemon refuses them in these words too), and Run now on Autonomy starts the
- * goal's next try.
+ * daemon refuses them in these words too). The words hold whatever the
+ * goal's state (active, paused at its budget, finished, deleted): they promise
+ * no button, only where goals are (H-3 review).
  */
 export const GOAL_TRY_DOORS_WORDS =
-  "This run is one try of a goal: the goal's next try takes up its list, and Run now on Autonomy starts one.";
+  "This run is one try of a goal: only the goal's own tries go on with its list. Goals are on Autonomy.";
 
 /** Where the goal's Run now lives (the goal's own report links there too). */
 export const GOAL_TRY_DOORS_HREF = "/autonomy";

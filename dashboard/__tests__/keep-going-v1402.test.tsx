@@ -371,3 +371,38 @@ describe("Keep going leaves the box alone (v1.402.0 review)", () => {
     expect(box.value).toBe("");
   });
 });
+
+// H-3 (review of a88d9cc3d): a goal's try goes on only through the goal (its
+// budget checked first, its list read as it is now), so the chat never offers
+// Keep going (a Continue of the try) under the goal's own report, even when
+// the try stopped at its step limit. The daemon refuses that Continue (409);
+// the press would first have saved "Keep going: …" as the user's line.
+describe("H-3: no Keep going under a goal's report", () => {
+  // The daemon's report line (chat_delivery.report_line: the try's receipt)
+  // as this page holds it once a re-read adopted it (lib/chatReread:
+  // `fromSession` and `runResult`) and saved it back.
+  const reportOf = (kind: string): Msg => ({
+    role: "assistant",
+    content: "From your goal “Tidy the folder”. Failed: The try did not finish.",
+    reportFrom: { kind, name: "Tidy the folder", id: "goal_1", href: "/autonomy", outcome: "Failed", runId: "s1" },
+    reportKey: `${kind}:goal_1:s1`,
+    sessionId: "s1",
+    receipt: STOPPED,
+    fromSession: "s1",
+    runResult: STOPPED,
+  });
+
+  it("a goal's try that stopped at its step limit: its card, never Keep going, nothing posted", async () => {
+    storeThread([QUESTION, reportOf("goal")]);
+    render(<ChatPage />);
+    await screen.findByTestId("run-result-card", {}, { timeout: 10_000 });
+    expect(screen.queryByTestId("run-result-keep-going")).toBeNull();
+    expect(H.api.posts.some((p) => p.path.endsWith("/continue"))).toBe(false);
+  });
+
+  it("the same report from a schedule's run still offers it (the pin reaches the press)", async () => {
+    storeThread([QUESTION, reportOf("schedule")]);
+    render(<ChatPage />);
+    expect(await screen.findByTestId("run-result-keep-going", {}, { timeout: 10_000 })).toBeTruthy();
+  });
+});

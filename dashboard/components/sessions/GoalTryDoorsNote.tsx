@@ -4,7 +4,7 @@
 // and "Re-run the N failed items" would be. A goal's list is worked only by
 // the goal's own tries (each checks the goal's budget first, reads the list
 // as it is now and counts what it spends), so those doors are not offered on
-// a goal's try; "Autonomy" opens the page whose Run now starts the next one.
+// a goal's try; "Autonomy" opens the page where goals are.
 // Its text is exactly GOAL_TRY_DOORS_WORDS (VOCABULARY.md).
 
 import Link from "next/link";

@@ -191,6 +191,17 @@ describe("one sentence, the daemon's own", () => {
     expect(readRepo("VOCABULARY.md")).toContain(`**${GOAL_TRY_DOORS_WORDS}**`);
   });
 
+  // H-3 review: the run page does not know the goal's state, and Autonomy
+  // shows Run now only on an ACTIVE goal (a paused one shows Rehearse and the
+  // budget card, a finished one Reopen, a deleted one no card). So the words
+  // promise no press on the goal's card: they are true in every state.
+  it("promises no press on the goal's card, so it is true whatever the goal's state", () => {
+    for (const press of ["Run now", "Reopen", "Rehearse", "Add budget", "Resume", "starts one"]) {
+      expect(GOAL_TRY_DOORS_WORDS).not.toContain(press);
+    }
+    expect(GOAL_TRY_DOORS_WORDS.endsWith("Autonomy.")).toBe(true);
+  });
+
   it("knows a goal's try by its origin", () => {
     expect(isGoalTry("goal:goal_1a2b")).toBe(true);
     for (const o of [null, undefined, "", "goal:", "chat", "schedule:goal:x", "job:mission"]) {

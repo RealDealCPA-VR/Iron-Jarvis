@@ -163,10 +163,12 @@ CONTINUE_RECAP_MARK = "\n\n[Continuing an earlier session."
 #: Continue after a restart) says instead: it is not offered for a goal's try,
 #: and a client that asks anyway is refused in these words. The goal's own
 #: try is the one place that checks its budget, reads its list as it is now,
-#: runs one try at a time and counts what it spends (VOCABULARY.md).
+#: runs one try at a time and counts what it spends (VOCABULARY.md). True in
+#: every state of the goal (active, paused, finished, deleted): it promises no
+#: button, only where goals are (H-3 review).
 GOAL_TRY_DOORS_WORDS = (
-    "This run is one try of a goal: the goal's next try takes up its list, "
-    "and Run now on Autonomy starts one."
+    "This run is one try of a goal: only the goal's own tries go on with its "
+    "list. Goals are on Autonomy."
 )
 
 
