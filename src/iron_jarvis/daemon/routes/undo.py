@@ -358,6 +358,7 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
 
     # 3) Settings changes are reversed against the live config, not a tool
     # (a config.toml rewrite + an endpoint re-point: off the loop).
+    already = False
     if journal_kind == "setting_restore":
         result_output = await asyncio.to_thread(
             _restore_settings, d, desc, action_id=action_id, at=found.get("created_at")
@@ -403,6 +404,14 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
             result_output = await asyncio.to_thread(
                 _records.restore, platform, _rec if isinstance(_rec, dict) else {}
             )
+            # Next leaps 40-b review 5: the record already held what this Undo
+            # would write back, so nothing was written (never "put back").
+            already = _records.ALREADY_WORDS in str(result_output or "")
+        except _records.RecordGone as exc:
+            # 40-b review 5: refused for good (what the change made is gone):
+            # its row keeps why, so it reads as can't be undone from now on.
+            await asyncio.to_thread(_records.mark_gone, engine, action_id, exc.why)
+            raise HTTPException(status_code=409, detail=plain_failure("That change could not be undone.", exc))
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=plain_failure("That change could not be undone.", exc))
         if isinstance(_rec, dict) and _rec.get("record") == "peer_allows":
@@ -557,6 +566,8 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
         "undo_invocation_id": undo_inv_id,
         "tool": tool_name,
         "output": result_output,
+        # Next leaps 40-b review 5: it already was as before; nothing written.
+        "already": already,
     }
 
 
@@ -605,7 +616,9 @@ async def undo_many(d, action_ids: Any, *, pressed: bool) -> dict[str, Any]:
         aid = row["id"]
         try:
             out = await perform_undo(d, PressedUndo(aid) if pressed else aid, pressed=pressed)
-            reverted.append({**row, "undo_invocation_id": out.get("undo_invocation_id")})
+            reverted.append({**row, "undo_invocation_id": out.get("undo_invocation_id"),
+                             # 40-b review 5: already as before; said apart, never "put back".
+                             **({"already": True} if out.get("already") else {})})
         except HTTPException as exc:
             skipped.append({**row, "reason": RD.plain_skip(exc.detail)})
         except Exception as exc:  # noqa: BLE001 — one bad change, not the batch

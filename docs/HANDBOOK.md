@@ -574,6 +574,71 @@ A client your goal names is read exactly as before.
 
 ---
 
+## Undo under the reply that made the change (v1.657.0)
+
+Under a chat reply that changed something, one quiet line now says what it
+changed: **Changed 3 things: 2 files, 1 setting**. It covers
+settings, keys, records (a schedule, a rule, a saved workflow…) and memory
+notes as well as files, and a reply that only edited a file. A reply that
+changed nothing has no line. You do nothing different: every reply from now
+on has it.
+
+- **See them** lists the changes, newest first. What the reply did that has
+  no Undo (a message sent, a command run) comes first, under **Can't be
+  undone**, each with its reason. Each change has its time, **Before and
+  after** (read on this PC from Iron Jarvis's own copy, never sent anywhere;
+  a key is named, never shown) and its own **Undo** (two presses).
+- **Undo all** asks once. Its confirmation lists every change by name: first
+  what stays as it is and why, then each change that goes back, newest
+  first. They go back through the same Undo as everywhere else, newest
+  first, so a file the reply changed three times returns to how it was
+  before the first. A change that was edited again since is left as it is
+  and named ("Not put back: plan.txt (it was changed again since…)"); the
+  rest still go back. That holds for a setting too: one you changed again
+  since, on the Settings page or in chat, even back to the same value, is
+  left as you set it and named. So does a record the reply changed or made
+  (a schedule, a workflow, a watcher, a rule…): one you changed since, on its
+  own page or in chat, is left as you set it and named, and one the reply
+  made is not removed. What Iron Jarvis does on its own is not your change:
+  a pause "until" a day that ended by itself, or a one-time schedule turned
+  off after its time, still goes back. A record that is already as it was
+  before (the pause ended, or you set it back) says so ("Already as it was
+  before, so nothing needed writing"), never "put back". A goal that
+  finished or stopped by itself since is left as it is, in those words. A
+  workflow you renamed since is "no longer there by that name". Something
+  the reply made that you removed since can't be undone, and from then on
+  the line says so with why and Undo all leaves it out. When the reply
+  changed one thing, the press says **Undo**.
+- A reply that made more than 100 changes offers no **Undo all** (it would
+  not be all): undo them on **Activity › Your day**, in parts.
+- A reply that was cut off and continued is one reply: its line lists what
+  every part of it changed.
+- A key you save on the card a reply showed you is that reply's change: it
+  joins the line once saved, and **Undo all** takes it off again. A key saved
+  on Connections, or from the chat box, belongs to no reply: it is on
+  **Activity › Your day**.
+- A change a reply was making when Iron Jarvis stopped (a restart, a crash)
+  stays on that reply's line when it kept its Undo.
+- A task the chat handed to a run keeps its own card with **Revert**; when
+  that card could not be shown, the line under the run's reply lists what
+  the run changed.
+- **Older replies**, from before this version, keep the line they had: the
+  files they changed ("2 files changed +14 −3"), never another reply's.
+- **In chat**, "what did you just change?" lists the recent changes, and
+  "undo those" puts them back through one card that names each of them, as
+  Your day's chat does.
+
+**Good to know.** The line is read only when the reply is on screen, once,
+and again after an Undo or a key saved on its card. The documents written
+when you press **Confirm** on a scan's card (**Sort scan.pdf**) are not on
+the reply's line: they keep that card's own **Undo**, and are on
+**Activity › Your day**. Coding
+sessions keep their own files line, and **Chat beside** has no line yet (its
+cards keep their own Undo). On a phone the line and the list wrap to the
+screen's width.
+
+---
+
 ## Ask for one PDF and get it, and copy any chat reply as a fix request (v1.656.0)
 
 Asking chat to put several documents "into one PDF" now gives the reply
@@ -824,63 +889,6 @@ shown nothing new.
   tonight waits; "give me the problem report for that fix" gives the same
   report Copy the report copies (from your phone too); "decline that
   suggestion" answers Not now, after you approve it on a card.
-
----
-
-## Undo under the reply that made the change (v1.653.0)
-
-Under a chat reply that changed something, one quiet line now says what it
-changed: **Changed 3 things: 2 files, 1 setting**. It covers
-settings, keys, records (a schedule, a rule, a saved workflow…) and memory
-notes as well as files, and a reply that only edited a file. A reply that
-changed nothing has no line. You do nothing different: every reply from now
-on has it.
-
-- **See them** lists the changes, newest first. What the reply did that has
-  no Undo (a message sent, a command run) comes first, under **Can't be
-  undone**, each with its reason. Each change has its time, **Before and
-  after** (read on this PC from Iron Jarvis's own copy, never sent anywhere;
-  a key is named, never shown) and its own **Undo** (two presses).
-- **Undo all** asks once. Its confirmation lists every change by name: first
-  what stays as it is and why, then each change that goes back, newest
-  first. They go back through the same Undo as everywhere else, newest
-  first, so a file the reply changed three times returns to how it was
-  before the first. A change that was edited again since is left as it is
-  and named ("Not put back: plan.txt (it was changed again since…)"); the
-  rest still go back. That holds for a setting too: one you changed again
-  since, on the Settings page or in chat, even back to the same value, is
-  left as you set it and named. So does a record the reply changed or made
-  (a schedule, a workflow, a watcher, a rule…): one you changed since, on its
-  own page or in chat, is left as you set it and named, and one the reply
-  made is not removed. When the reply changed one thing, the press says
-  **Undo**.
-- A reply that made more than 100 changes offers no **Undo all** (it would
-  not be all): undo them on **Activity › Your day**, in parts.
-- A reply that was cut off and continued is one reply: its line lists what
-  every part of it changed.
-- A key you save on the card a reply showed you is that reply's change: it
-  joins the line once saved, and **Undo all** takes it off again. A key saved
-  on Connections, or from the chat box, belongs to no reply: it is on
-  **Activity › Your day**.
-- A change a reply was making when Iron Jarvis stopped (a restart, a crash)
-  stays on that reply's line when it kept its Undo.
-- A task the chat handed to a run keeps its own card with **Revert**; when
-  that card could not be shown, the line under the run's reply lists what
-  the run changed.
-- **Older replies**, from before this version, keep the line they had: the
-  files they changed ("2 files changed +14 −3"), never another reply's.
-- **In chat**, "what did you just change?" lists the recent changes, and
-  "undo those" puts them back through one card that names each of them, as
-  Your day's chat does.
-
-**Good to know.** The line is read only when the reply is on screen, once,
-and again after an Undo or a key saved on its card. The documents written
-when you press **Confirm** on a scan's card (**Sort scan.pdf**) are not on
-the reply's line: they keep that card's own **Undo**, and are on
-**Activity › Your day**. Coding
-sessions keep their own files line, and **Chat beside** has no line yet (its
-cards keep their own Undo). On a phone the line and the list wrap to the
-screen's width.
 
 ---
 
@@ -6294,7 +6302,7 @@ could not name them all, there is no card, nothing is undone, and the reply
 says to undo them on Your day in parts.
 
 **Good to know.** The day is this PC's day. All chat replies are one group,
-"In chat", for now (what ONE reply changed is under that reply, v1.653.0).
+"In chat", for now (what ONE reply changed is under that reply, v1.656.0).
 "Undo everything from a run" includes the helpers that
 run started. A run with more than 100 changes is undone on this page in
 parts, or with Revert on the run's own page. What Iron Jarvis is told about

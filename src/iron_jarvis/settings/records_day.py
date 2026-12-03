@@ -1216,6 +1216,16 @@ def plain_skip(detail: Any) -> str:
     low = text.lower()
     if "changed since" in low or "newer change" in low:
         return "it was changed again since, and putting it back would lose that newer change"
+    # 40-b review 5: a workflow is found by its name, and its page renames it.
+    if "no longer there by that name" in low and "nothing to take away" in low:
+        return "it is no longer there by that name (renamed or removed since), so there was nothing to take away"
+    if "no longer there by that name" in low:
+        return "it is no longer there by that name (renamed or removed since), and this Undo would make it again"
+    # 40-b review 5: a goal from chat the goal engine moved on (records._moved_by_itself).
+    if "moved on by itself since" in low:
+        how = text[text.find("(") + 1: text.find(")")] if "(" in text and ")" in text else ""
+        return f"it moved on by itself since ({how}), and putting it back would undo that" if how else (
+            "it moved on by itself since, and putting it back would undo that")
     # 40-b review 4: a record removed since (settings/records._refuse_changed_since).
     if "removed since" in low and "nothing to take away" in low:
         return "it was removed since, so there was nothing to take away"
@@ -1232,16 +1242,24 @@ def plain_skip(detail: Any) -> str:
 
 def put_back_words(reverted: list[dict[str, Any]], skipped: list[dict[str, Any]], *, safe: bool = False) -> str:
     """"12 files put back." then each change that was not, by name, with
-    why. ``safe``: Local only names withheld (a model reads it). Pure."""
-    n = len(reverted)
-    kinds = Counter(str(r.get("kind") or "other") for r in reverted)
+    why. ``safe``: Local only names withheld (a model reads it). 40-b review
+    5: a change whose record was ALREADY as before (``already``: nothing was
+    written) is named apart, never counted as put back. Pure."""
+    same = [r for r in reverted if r.get("already")]
+    done = [r for r in reverted if not r.get("already")]
+    n = len(done)
+    kinds = Counter(str(r.get("kind") or "other") for r in done)
     if n == 0:
-        head = "Nothing was put back."
+        head = "" if same else "Nothing was put back."
     elif len(kinds) == 1:
         (kind,) = kinds
         head = f"{n} {_noun(kind, n)} put back."
     else:
         head = f"{n} changes put back: " + ", ".join(f"{c} {_noun(k, c)}" for k, c in kinds.most_common()) + "."
+    if same:
+        head = (f"{head} " if head else "") + (
+            f"Already as it was before, so nothing needed writing: {', '.join(names_of(same, safe=safe))}."
+        )
     tails = not_put_back_words(skipped, safe=safe)
     return f"{head} {tails}" if tails else head
 
