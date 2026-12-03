@@ -849,8 +849,11 @@ on has it.
   and named ("Not put back: plan.txt (it was changed again since…)"); the
   rest still go back. That holds for a setting too: one you changed again
   since, on the Settings page or in chat, even back to the same value, is
-  left as you set it and named. When the reply changed one thing, the press
-  says **Undo**.
+  left as you set it and named. So does a record the reply changed or made
+  (a schedule, a workflow, a watcher, a rule…): one you changed since, on its
+  own page or in chat, is left as you set it and named, and one the reply
+  made is not removed. When the reply changed one thing, the press says
+  **Undo**.
 - A reply that made more than 100 changes offers no **Undo all** (it would
   not be all): undo them on **Activity › Your day**, in parts.
 - A reply that was cut off and continued is one reply: its line lists what
@@ -6291,7 +6294,7 @@ could not name them all, there is no card, nothing is undone, and the reply
 says to undo them on Your day in parts.
 
 **Good to know.** The day is this PC's day. All chat replies are one group,
-"In chat", for now (what ONE reply changed is under that reply, v1.652.0).
+"In chat", for now (what ONE reply changed is under that reply, v1.653.0).
 "Undo everything from a run" includes the helpers that
 run started. A run with more than 100 changes is undone on this page in
 parts, or with Revert on the run's own page. What Iron Jarvis is told about

@@ -2403,13 +2403,160 @@ def _memory_fix_snap(platform: Any, name: str) -> Any:
 _SNAP["memory_fix"] = _memory_fix_snap
 
 
+# ---------------------------------------------------------------------------
+# NEXT LEAPS 40-b REVIEW 3: a record's Undo never writes over a change made
+# since. The kinds below have an Undo that writes the record back as the
+# snapshot had it, and a page that edits them with no journal row of its own
+# (Schedules, Workflows, Watchers, Rules…), so only what the record holds can
+# tell a change made since. Once the call WORKED, the registry's ledger job
+# adds ``left`` to its row (:func:`settle_left`): a fingerprint (sha256) of
+# the fields that Undo writes back, as the change left them; never a value.
+# :func:`restore` refuses by the record's name when they hold something else
+# now. A row without ``left`` (written before, or by a call that failed) is
+# put back as before. The other record kinds check a change made since in
+# their own restore (channel_mode, the destination's alerts, an app's switch,
+# projects, agents, preferences, personas, clients, the build, connections and
+# tools records, a paired computer, another app's tasks).
+# ---------------------------------------------------------------------------
+
+#: The fields each kind's Undo writes back over the record as it is (a create's
+#: Undo removes the whole record; a removal's recreates it). Running
+#: bookkeeping — ids, dates, a watcher's last check, a rule's fire count, a
+#: goal's counters, an always-allow's uses — is never compared: an Undo of a
+#: change never writes it over a later value.
+_LEFT_FIELDS: dict[str, tuple[str, ...]] = {
+    "schedule": ("trigger_type", "cron", "run_at", "interval_seconds", "kind", "payload", "enabled", "resume_at"),
+    "workflow": ("description", "steps", "project_id", "local_only"),
+    "webhook": ("direction", "target_url", "secret_name", "event_types", "enabled"),
+    "sentinel": ("kind", "config", "task", "agent_type", "risk", "enabled", "local_only", "mode", "rule_id"),
+    "goal": (*_GOAL_FIELDS, "local_only"),
+    # Idea 39's rule: a rule's Undo never writes its reports back.
+    "reflex": (*(f for f in _REFLEX_FIELDS if f != "chat_thread_id"), "local_only"),
+    "grant": ("revoked_at",),
+    # A goal from chat's Undo puts back its state and budget (never its books).
+    "goal_contract": ("state", "budget_json"),
+}
+
+#: The kinds whose Undo writes the WHOLE stored row back, less these keys:
+#: an app's sign-in (found when it is turned on, never an edit) and a
+#: destination's address (a key: its own card's change, with its own Undo).
+_LEFT_WHOLE: dict[str, tuple[str, ...]] = {"app": ("auth",), "channel": ("webhook_url",)}
+
+#: The kinds whose Undo of a ``report_here`` change (its snapshot is marked)
+#: puts back the chat they report to; any other change's Undo leaves it.
+_LEFT_REPORTS = frozenset({"schedule", "sentinel", "goal_contract"})
+
+#: The row's key for the fingerprint.
+LEFT_KEY = "left"
+
+_LEFT_NOUNS = {
+    "schedule": "schedule", "workflow": "workflow", "webhook": "webhook", "sentinel": "watcher",
+    "goal": "goal", "reflex": "rule", "grant": "always-allow", "goal_contract": "goal",
+    "app": "app", "channel": "destination",
+}
+
+
+def _left_kept(record: str) -> bool:
+    """Whether a *record* change keeps what it left (``left``)."""
+    return record in _LEFT_FIELDS or record in _LEFT_WHOLE
+
+
+def _left_key(meta: dict[str, Any]) -> str:
+    """The record's key as the change left it: a renamed workflow's new name."""
+    name = str(meta.get("name") or "")
+    if meta.get("record") == "workflow":
+        return str(meta.get("now") or "") or name
+    return name
+
+
+def _left_view(record: str, snap: Any, prior: Any) -> Any:
+    """What *record*'s Undo would write back, as *snap* holds it. Pure."""
+    if not isinstance(snap, dict):
+        return snap  # no such record (None), or a plain value
+    if record in _LEFT_WHOLE:
+        drop = _LEFT_WHOLE[record]
+        return {k: v for k, v in snap.items() if k not in drop}
+    fields = _LEFT_FIELDS[record]
+    if prior is None or (
+        record in _LEFT_REPORTS and isinstance(prior, dict) and prior.get(_hist().REPORT_CHANGE_MARK)
+    ):
+        fields = (*fields, "chat_thread_id")  # removed with it, or written back
+    return {f: snap.get(f) for f in fields}
+
+
+def _left_sha(record: str, snap: Any, prior: Any) -> str:
+    import hashlib
+
+    view = json.dumps(_left_view(record, snap, prior), sort_keys=True, default=str)
+    return hashlib.sha256(view.encode("utf-8")).hexdigest()
+
+
+def settle_left(platform: Any, desc: dict[str, Any]) -> None:
+    """Add ``left`` to a ``record_restore`` descriptor *desc* (in place: the
+    registry writes the row from this very dict), read once the call worked.
+    Called by the registry's ledger job (``registry._record_fill``), off the
+    loop. BLOCKING; never raises: with no fingerprint the Undo is as before."""
+    try:
+        meta = json.loads(desc.get("pre_inline") or "{}")
+        if not isinstance(meta, dict) or LEFT_KEY in meta:
+            return
+        record = str(meta.get("record") or "")
+        if not _left_kept(record) or not meta.get("name"):
+            return
+        snap = _SNAP[record](platform, _left_key(meta))
+        meta[LEFT_KEY] = _left_sha(record, snap, meta.get("prior"))
+        desc["pre_inline"] = json.dumps(meta, default=str)
+    except Exception:  # noqa: BLE001
+        log.debug("what a record change left could not be kept", exc_info=True)
+
+
+def _left_label(record: str, key: str, *snaps: Any) -> str:
+    for s in snaps:
+        if isinstance(s, dict):
+            for f in ("name", "text", "label", "contract_text", "tool"):
+                v = s.get(f)
+                if isinstance(v, str) and v.strip():
+                    return " ".join(v.split())[:80]
+    return key
+
+
+def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> None:
+    """Raise :class:`RecordError`, by the record's name, when it holds
+    something other than what the change left (``left``). BLOCKING."""
+    left = desc.get(LEFT_KEY)
+    record = str(desc.get("record") or "")
+    if not isinstance(left, str) or not _left_kept(record):
+        return
+    key = _left_key(desc)
+    try:
+        now = _SNAP[record](platform, key)
+    except Exception:  # noqa: BLE001 — unknown now: the restore says what it can
+        return
+    prior = desc.get("prior")
+    if _left_sha(record, now, prior) == left:
+        return
+    label = _left_label(record, key, now, prior)
+    noun = _LEFT_NOUNS.get(record, "record")
+    if now is None:
+        raise RecordError(
+            f"The {noun} “{label}” was removed since, so this Undo would bring it back: it is left as it is."
+        )
+    raise RecordError(
+        f"The {noun} “{label}” was changed since, so this Undo would undo that too: it is left as it is."
+    )
+
+
 def restore(platform: Any, desc: dict[str, Any]) -> str:
-    """``POST /undo/{id}`` for a ``record_restore`` row. Blocking."""
+    """``POST /undo/{id}`` for a ``record_restore`` row. Blocking.
+
+    Next leaps 40-b review 3: never over a change made since
+    (:func:`_refuse_changed_since`)."""
     record = str(desc.get("record") or "")
     name = str(desc.get("name") or "")
     prior = desc.get("prior")
     if not name:
         raise RecordError("this change has no record name")
+    _refuse_changed_since(platform, desc)
     if record == "schedule":
         return restore_schedule(platform, name, prior)
     if record == "workflow":
