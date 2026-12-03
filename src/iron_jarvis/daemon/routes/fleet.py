@@ -1271,7 +1271,9 @@ def register(app: FastAPI, d) -> None:
                     out["error_detail"] = _program_words(exc)
             return out
 
-        nodes = d.fleet.nodes()
+        # Next leaps 42-a: a server a paired computer shares is checked on
+        # that computer, never from here (it would spend that computer's time).
+        nodes = [n for n in d.fleet.nodes() if getattr(n, "source", "") != "peer"]
         results = await asyncio.gather(*(probe(n) for n in nodes))
         return {"results": list(results)}
 

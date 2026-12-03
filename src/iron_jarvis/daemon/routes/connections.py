@@ -369,6 +369,11 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
         )
 
     def _node_job(node: Any) -> Callable[[], Any]:
+        if getattr(node, "source", "") == "peer":
+            # Next leaps 42-a: a paired computer's server lists what that
+            # computer said it shares (its last answer), never a request.
+            return lambda n=node: list(d.fleet.peer_models(n.id))
+
         def _cred(n=node):  # noqa: ANN202 — the node's vault key, read when asked
             # The gateway-key fix: THE key lookup (endpoint_auth.node_key,
             # through the registry when it has one — the chat adapter's own).
@@ -433,6 +438,9 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
         for node, ids in zip(nodes, answers[len(discovering):]):
             prov = f"fleet-{node.id}"
             label = node.label or node.id
+            peer = getattr(node, "source", "") == "peer"
+            if peer and (isinstance(ids, Exception) or not ids):
+                continue  # next leaps 42-a: it shares nothing now, no made-up row
             if isinstance(ids, Exception) or not ids:
                 ids = [node.default_model or "default"]
             try:
@@ -448,6 +456,12 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
                 }
                 if row["aliases"]:
                     entry["aliases"] = row["aliases"]
+                if peer:
+                    # Next leaps 42-a: "qwen3-coder · on desk" (VOCABULARY.md).
+                    computer = label.split(" · ")[0]
+                    entry["source"] = "peer"
+                    entry["peer"] = computer
+                    entry["label"] = f"{row['model']} · on {computer}"
                 models.append(entry)
     except Exception:  # noqa: BLE001 — a fleet fault never breaks the picker
         pass

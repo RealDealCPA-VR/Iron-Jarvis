@@ -390,6 +390,11 @@ class EventType:
     # or "them" (the other computer said what it now lets this one do). The
     # card reads its list again. Never a token, never an address.
     PEER_ALLOWS_CHANGED = "peer.allows_changed"
+    # Next leaps 42-a ("Use my models", peers/model_relay): a paired computer
+    # used one of this computer's models, or was turned away. {name, server,
+    # model, ok, waited_s?, place?, refused?, said?} — said in plain words.
+    # Never a token, a key or an address.
+    PEER_MODEL_CALL = "peer.model_call"
     # Next leaps 43-a (fleet/pulls): a model download from the library moved
     # or ended. {id, node_id, model, bytes_done, bytes_total, percent} at most
     # once per whole percent and once a second; ENDED adds state ("done" |

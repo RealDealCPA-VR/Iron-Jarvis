@@ -51,6 +51,7 @@ import {
   FIREWALL_LINE,
   KEPT_NOTE_OK,
   LATER_SWITCHES,
+  MODELS_HINT,
   NEEDS_NETWORK,
   NEEDS_RESTART,
   NETWORK_OFF,
@@ -218,6 +219,11 @@ function PeerSwitches({
             ))}
           </ul>
           <p className="text-[12px] leading-relaxed text-zinc-500">{SWITCHES_HINT}</p>
+          {ready.some((s) => s.key === "may_use_models") && (
+            <p data-testid={`peer-models-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
+              {MODELS_HINT}
+            </p>
+          )}
           {later.length > 0 && (
             <p data-testid={`peer-later-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
               {LATER_SWITCHES} {later.map((s) => s.label).join(", ")}.

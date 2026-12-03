@@ -2153,6 +2153,12 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # off the loop and off the start-up path; no engine call at all when
         # this home never made a room.
         bg_tasks["sealed_rooms_tidy"] = asyncio.create_task(_sealed_rooms_boot_tidy(platform))
+        # Next leaps 42-a: the models paired computers share with this one are
+        # listed from what was kept, then each pairing that shares is asked
+        # ONCE (bounded, beside start-up; never again on a timer).
+        from ..peers import model_relay as _peer_models
+
+        bg_tasks["peer_models"] = asyncio.create_task(_peer_models.start(_app.state.d))
 
         # EVENT-LOOP STALL TELEMETRY (v1.245.0). The daemon is ONE loop: a
         # blocking call anywhere freezes every terminal, chat stream and poll,

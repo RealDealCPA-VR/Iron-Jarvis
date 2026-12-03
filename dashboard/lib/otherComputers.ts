@@ -100,6 +100,10 @@ export const TASKS_LINE =
 export const SWITCHES_HINT =
   "Every switch starts off. Turning “Send me tasks” off stops the tasks this computer is still doing for it.";
 export const LATER_SWITCHES = "Coming in later versions:";
+/** Next leaps 42-a: what "Use my models" lets the other computer do. */
+export const MODELS_HINT =
+  "“Use my models” lets it pick the models on your own model servers, never a cloud one, in its " +
+  "model menu. Your own work goes first: its message waits for a free slot.";
 export const KEPT_NOTE_OK = "OK";
 /** The switch's accessible name: "Send me tasks, for desk". */
 export function switchLabel(name: string, label: string): string {

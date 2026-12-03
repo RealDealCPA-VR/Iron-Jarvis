@@ -280,12 +280,23 @@ export function accountWords(rt: Pick<TurnRoute, "account"> | null | undefined):
  */
 export interface ReplyWhere {
   on: string | null;
-  tail: "local" | "cloud" | null;
+  tail: "local" | "cloud" | "your network" | null;
   title: string;
 }
 
 export const WHERE_LOCAL_TITLE =
   "Ran on your own hardware: this PC or a machine on your network. Nothing left your network.";
+
+/** Next leaps 42-a: a model a PAIRED computer shares (the daemon's reserved
+ *  `fleet-peer-<10 hex>` provider id, `fleet/registry.PEER_NODE_RX`). */
+export function isPeerProvider(provider: string | null | undefined): boolean {
+  return /^fleet-peer-[0-9a-f]{10}$/.test((provider ?? "").trim());
+}
+
+/** Next leaps 42-a: the receipt's title for a reply a paired computer ran. */
+export function wherePeerTitle(computer: string): string {
+  return `Ran on ${computer}, a paired computer on your network. Nothing left your network.`;
+}
 
 export function replyWhere(rt: TurnRoute | null | undefined): ReplyWhere | null {
   if (!rt || typeof rt.on_this_network !== "boolean" || rt.provider === "mock") return null;
@@ -294,6 +305,11 @@ export function replyWhere(rt: TurnRoute | null | undefined): ReplyWhere | null 
   const cloudTitle = `Ran in the cloud: this message left your network for ${
     providerDisplay(rt.provider) || "the AI service"
   }.`;
+  if (local && label && isPeerProvider(rt.provider)) {
+    // "answered by qwen3-coder on desk · your network" (VOCABULARY.md).
+    const computer = label.split(" · ")[0];
+    return { on: `on ${computer}`, tail: "your network", title: wherePeerTitle(computer) };
+  }
   return {
     on: label ? `on ${label}` : null,
     tail: local ? (label ? null : "local") : "cloud",
@@ -912,7 +928,7 @@ function TurnReceiptImpl({
   // Claude Code) · on Spark B").
   const namedByPlace = !!(where?.on && placeLabel && who === placeLabel);
   const whereOnInline = !!(rt && !warning && inline && where?.on && !namedByPlace);
-  const whereTail: "local" | "cloud" | null =
+  const whereTail: "local" | "cloud" | "your network" | null =
     where?.tail ??
     (namedByPlace && (warning || inline) ? (rt?.on_this_network ? "local" : "cloud") : null);
   if (rt) {

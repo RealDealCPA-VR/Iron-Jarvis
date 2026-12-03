@@ -411,6 +411,13 @@ def model_place(provider: str, manager: Any = None, config: Any = None, model: s
         p = (provider or "").strip().lower()
         if p == "mock":
             return PLACE_THIS_PC
+        # Next leaps 42-a: a server a PAIRED computer shares runs on that
+        # computer, so it is never "this PC" (even two Iron Jarvis on one PC,
+        # paired by its own address, are two computers to each other).
+        from ..fleet.registry import is_peer_provider
+
+        if is_peer_provider(p):
+            return PLACE_NETWORK
         url = endpoint_url(p, manager, config)
         return PLACE_THIS_PC if _loopback_host(url) else PLACE_NETWORK
     except Exception:  # noqa: BLE001 — fail closed: cloud

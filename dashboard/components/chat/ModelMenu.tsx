@@ -147,12 +147,14 @@ export function rowKind(m: ModelOption): string {
     ? "cli"
     : m.kind === "local" && m.on_this_network === false
       ? "endpoint"
-      : (m.kind ?? "api");
+      : m.source === "peer"
+        ? "network" // next leaps 42-a: another computer of yours, on your network
+        : (m.kind ?? "api");
 }
 
 /** How the menu ranks where a provider runs: your own hardware, then your
  *  plans, then metered or outside servers (v1.148.0). */
-export const PROVIDER_RANK: Readonly<Record<string, number>> = { local: 0, cli: 1, api: 2, endpoint: 2 };
+export const PROVIDER_RANK: Readonly<Record<string, number>> = { local: 0, network: 0, cli: 1, api: 2, endpoint: 2 };
 
 /**
  * Providers for the composer's model menu, LOCAL FIRST (v1.148.0).
@@ -208,6 +210,13 @@ export const KIND_BADGE: Record<string, { text: string; cls: string; title: stri
     text: "local",
     cls: "text-tone-success",
     title: "Runs on your own hardware: this PC or a machine on your network. No charge per message.",
+  },
+  // Next leaps 42-a: a model another computer of yours shares ("on desk").
+  network: {
+    text: "your network",
+    cls: "text-tone-success",
+    title:
+      "Runs on a paired computer on your network, which lets this one use its models. No charge per message. Its own work goes first.",
   },
   cli: {
     text: "cloud · on your plan",

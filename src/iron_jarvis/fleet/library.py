@@ -671,6 +671,8 @@ def targets(d: Any) -> list[Target]:
     for node in nodes:
         if getattr(node, "parent_id", "") or not getattr(node, "enabled", True):
             continue
+        if getattr(node, "source", "") == "peer":
+            continue  # next leaps 42-a: another computer's (its library is 43-c)
         base = str(getattr(node, "base_url", "") or "")
         out.append(
             Target(

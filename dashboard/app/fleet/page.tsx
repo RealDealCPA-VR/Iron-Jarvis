@@ -77,12 +77,14 @@ import {
   genTps,
   hasSignal,
   hostOf,
+  isPeerNode,
   isUnchecked,
   kindLabel,
   kindTone,
   kvCache,
   nodeName,
   normHint,
+  PEER_NODE_NOTE,
   num,
   pushRates,
   running,
@@ -548,6 +550,15 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
       </span>
     );
   }
+  // Next leaps 42-a: a server a paired computer shares is changed on that
+  // computer (the daemon refuses Rename, Remove and checks here, 409).
+  if (isPeerNode(node)) {
+    return (
+      <span data-testid="fleet-peer-note" className="text-[11px] text-zinc-500">
+        {PEER_NODE_NOTE}
+      </span>
+    );
+  }
 
   if (editing) {
     return (
@@ -779,7 +790,13 @@ function NodeCard({
           </div>
           <div>
             {models.map((mod) => (
-              <ModelRow key={mod.id} model={mod} nodeId={snap.node.id} onChecked={onChanged} />
+              <ModelRow
+                key={mod.id}
+                model={mod}
+                // Next leaps 42-a: a paired computer's models are checked on it.
+                nodeId={isPeerNode(snap.node) ? undefined : snap.node.id}
+                onChecked={onChanged}
+              />
             ))}
           </div>
         </div>

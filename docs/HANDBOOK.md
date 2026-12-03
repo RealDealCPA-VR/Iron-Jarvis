@@ -129,6 +129,52 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Use the models on your other computer (v1.653.0)
+
+When two computers are paired (**Settings › Connections › Your other
+computers**), one can let the other use the models on its own model servers.
+Say your desk has a graphics card and your laptop does not: the laptop's chats
+can be answered on the desk.
+
+**On the desk.** Press the line under the laptop and turn on **Use my models**.
+It starts off for every computer. Only models that run on the desk or on the
+desk's own network are shared: a model the desk's model server passes on to a
+cloud service is never offered, and the desk never uses its own accounts or
+keys for the laptop. The key of the desk's model server stays on the desk.
+
+**On the laptop.** Nothing to set up: once the desk turns it on, the desk's
+models appear in the laptop's model menu, for example **qwen3-coder · on
+desk**, marked **your network**. Pick one and send. The reply's line says
+where it ran: **answered by qwen3-coder on desk · your network**. A **Local
+only** chat may use it, because the desk is on your own network. A desk paired
+at an address outside your network counts as cloud, and Local only refuses it
+by name. **Model servers** lists the desk as **desk (paired computer)**, with
+its models and whether it answers; it is changed on the desk, not here.
+
+**The desk's own work goes first.** While the desk is answering a chat of its
+own on that model server, the laptop's message waits, and its reply says so:
+**desk is busy with its own work. This message waits for a free slot there.**
+After five minutes of waiting it stops and says so, and nothing reaches the
+desk's model. One message at a time from each computer.
+
+**When the desk goes to sleep** in the middle of a reply, the laptop's chat
+says the desk stopped, by name. It never moves your message to another model.
+Turning **Use my models** off on the desk stops a reply still coming from it,
+and the desk's models leave the laptop's menu.
+
+**What each computer counts.** The desk counts each call it answered for the
+laptop on its own usage ("For laptop, a paired computer: ran on this PC"); the
+laptop counts it on the chat that asked, under the desk. Neither is charged
+per message. In chat, "what may my desk do?" lists the switches, and "stop my
+laptop using my models" turns the switch off (turning it on is a press on the
+card).
+
+**Not checked yet.** This was tested with two copies of Iron Jarvis on one PC
+and a stand-in model server, not between two real computers. The first check
+between your real computers is yours.
+
+---
+
 ## Browse ready-made palettes for a theme of your own (v1.657.0)
 
 **Settings → Appearance** now has **Browse palettes** beside **Make your

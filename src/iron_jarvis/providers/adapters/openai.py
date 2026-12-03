@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Callable
@@ -837,7 +838,36 @@ class OpenAIAdapter(LLMAdapter):
         return self._parse_sse(getattr(resp, "text", "") or "")
 
     # -- the interface ------------------------------------------------------
+    def _own_work(self) -> Any:
+        """Next leaps 42-a (D-42.1): a call to one of the user's OWN model
+        servers (a budgeted adapter: ``custom``, ``ollama``, every
+        ``fleet-*`` node) is this computer's own work while it runs, so a
+        paired computer's request through the relay waits for it
+        (``providers/own_work``). A hosted provider holds nothing."""
+        if self._reply_budget is None:
+            return contextlib.nullcontext()
+        from ..own_work import own_call
+
+        return own_call(self._endpoint)
+
     async def complete(
+        self,
+        *,
+        system: str,
+        messages: list[LLMMessage],
+        tools: list[dict[str, Any]],
+        response_format: dict | None = None,
+        tool_choice: str | dict | None = None,
+        extra_body: dict | None = None,
+        reasoning: str = "",
+    ) -> LLMResponse:
+        with self._own_work():
+            return await self._complete_once(
+                system=system, messages=messages, tools=tools, response_format=response_format,
+                tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning,
+            )
+
+    async def _complete_once(
         self,
         *,
         system: str,
@@ -1008,6 +1038,27 @@ class OpenAIAdapter(LLMAdapter):
 
     # -- token streaming (FX-01) --------------------------------------------
     async def stream(
+        self,
+        *,
+        system: str,
+        messages: list[LLMMessage],
+        tools: list[dict[str, Any]],
+        response_format: dict | None = None,
+        tool_choice: str | dict | None = None,
+        extra_body: dict | None = None,
+        reasoning: str = "",
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`_stream_once`, held as this computer's own work while it
+        runs (next leaps 42-a, D-42.1: :meth:`_own_work`)."""
+        with self._own_work():
+            async with contextlib.aclosing(self._stream_once(
+                system=system, messages=messages, tools=tools, response_format=response_format,
+                tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning,
+            )) as frames:
+                async for frame in frames:
+                    yield frame
+
+    async def _stream_once(
         self,
         *,
         system: str,

@@ -414,7 +414,21 @@ export function hostOf(baseUrl: string | null | undefined): string {
 
 /** Display name for a node: its label, else its id. */
 export function nodeName(n: FleetNode): string {
-  return (n.label || "").trim() || n.id;
+  const name = (n.label || "").trim() || n.id;
+  // Next leaps 42-a: a model server a paired computer shares ("desk (paired
+  // computer)"); it is changed on that computer, never here.
+  return isPeerNode(n) ? `${name} ${PEER_NODE_SUFFIX}` : name;
+}
+
+/** Next leaps 42-a: the words after a shared server's name. */
+export const PEER_NODE_SUFFIX = "(paired computer)";
+/** Next leaps 42-a: what such a server's row says in place of Rename and
+ *  Remove (VOCABULARY.md). */
+export const PEER_NODE_NOTE = "Shared by a paired computer. What it shares is changed on that computer.";
+
+/** Next leaps 42-a: is this a model server a paired computer shares? */
+export function isPeerNode(n: Pick<FleetNode, "source"> | null | undefined): boolean {
+  return (n?.source ?? "") === "peer";
 }
 
 const KIND_LABELS: Record<string, string> = {

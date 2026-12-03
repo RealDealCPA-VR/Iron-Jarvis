@@ -35,7 +35,7 @@
 // POST /chat path is untouched.
 
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
-import { dropCodePoints } from "@/lib/buildPatience";
+import { decodeProviderWait, dropCodePoints } from "@/lib/buildPatience";
 import { API_BASE, ApiError, flattenDetail, ijToken } from "./api";
 // v1.354.0 (G30): a chat bubble says "Iron Jarvis", never "the daemon".
 import { OFFLINE_WORDS } from "./offlineWords";
@@ -189,6 +189,11 @@ export type SSEEvent =
    *  the first token. Only the four known stages decode; anything else is
    *  dropped, so a newer daemon's stage can never show a wrong word. */
   | { type: "phase"; phase: PrepStep }
+  /** Next leaps 42-a: the model's computer said the message waits (a paired
+   *  computer's own work goes first): its words for the live line, or null
+   *  once it is asked (`provider_wait`, the same frame a coding reply's
+   *  wait uses, lib/buildPatience). */
+  | { type: "provider_wait"; words: string | null }
   | {
       type: "done";
       reply: string;
@@ -872,6 +877,12 @@ export function sseEventFrom(
       // v1.312.0: whitelisted — an unknown or missing stage is no frame at
       // all, exactly as an older client treats the whole event.
       return isPrepStep(data.phase) ? { type: "phase", phase: data.phase } : null;
+    case "provider_wait": {
+      // Next leaps 42-a: the daemon's words, never made up here.
+      const w = decodeProviderWait(data);
+      if (w === null) return null;
+      return { type: "provider_wait", words: w === "trying" ? null : w.words };
+    }
     case "done": {
       const ev: Extract<SSEEvent, { type: "done" }> = {
         type: "done",
@@ -1723,6 +1734,10 @@ export interface UseChatStream {
    *  token, tool call or approval ends preparation). Optional so a caller's
    *  hand-built stream (a test double) need not carry it. */
   prepStep?: PrepStep | null;
+  /** Next leaps 42-a: the running turn waits on the model's computer (a
+   *  paired computer's own work goes first): its words, or null. Optional
+   *  so a hand-built test double need not carry it. */
+  waitWords?: string | null;
   /** When the running turn started (ms epoch), or null. */
   startedAt: number | null;
   /** When the running turn last produced a real frame (ms epoch), or null.
@@ -1879,6 +1894,8 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
   const [phase, setPhase] = useState<TurnPhase | null>(seed0 ? (seed0.phase ?? "working") : null);
   const [withFiles, setWithFiles] = useState(false);
   const [prepStep, setPrepStep] = useState<PrepStep | null>(seed0?.prepStep ?? null);
+  // Next leaps 42-a: the words of a wait the model's computer announced.
+  const [waitWords, setWaitWords] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(seed0?.startedAt ?? null);
   const [lastEventAt, setLastEventAt] = useState<number | null>(
     seed0 && clockInState ? Date.now() : null,
@@ -1969,6 +1986,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
         setPhase("preparing");
         setWithFiles(carriesFiles(body));
         setPrepStep(null);
+        setWaitWords(null);
         setStartedAt(t0);
         noteEvent(t0);
         publishFinish(null);
@@ -2029,6 +2047,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
       let pending: PendingApproval | null = from?.approval ?? null;
       let asks: McpAsk[] = from?.mcpAsks ?? [];
       let prep: PrepStep | null = from?.prepStep ?? null;
+      let waitingNow = false;
       // v1.417.0 (C2.4): the finish check's round as this run folds it.
       let fin: LiveFinish | null = from?.finish ?? null;
       // v1.324.0: the ids of the app asks THIS turn raised — the settle at the
@@ -2157,6 +2176,11 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
           if (ev.type !== "phase" && ev.type !== "meta" && ev.type !== "approval_resolved" && prep !== null) {
             prep = null;
             if (!replaying) setPrepStep(null);
+          }
+          // Next leaps 42-a: the model's own frames end a wait's words.
+          if (ev.type !== "provider_wait" && ev.type !== "meta" && ev.type !== "phase" && waitingNow) {
+            waitingNow = false;
+            if (!replaying) setWaitWords(null);
           }
           // v1.417.0 (C2.4): the FINISH CHECK's own round — its words (the
           // "N. met:" checklist the saved reply drops), thinking and test run
@@ -2316,6 +2340,12 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
               prep = ev.phase;
               if (!replaying) setPrepStep(ev.phase);
               break;
+            case "provider_wait":
+              // Next leaps 42-a: "desk is busy with its own work. This
+              // message waits for a free slot there." until it is asked.
+              waitingNow = ev.words !== null;
+              if (!replaying) setWaitWords(ev.words);
+              break;
             case "done":
               truncated = ev.truncated === true;
               // v1.417.0 (C2.4): the finish check's record ends its round.
@@ -2434,6 +2464,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
         if (!superseded) {
           setPhase(null);
           setPrepStep(null);
+          setWaitWords(null);
           setStartedAt(null);
           noteEvent(null);
         }
@@ -2468,6 +2499,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
     phase,
     withFiles,
     prepStep,
+    waitWords,
     startedAt,
     lastEventAt,
     lastEventStore: lastEventStoreRef.current,

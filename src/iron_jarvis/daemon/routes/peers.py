@@ -40,6 +40,7 @@ from ...core.logging import get_logger
 from ...peers import allows as A
 from ...peers import codes as C
 from ...peers import link as L
+from ...peers import model_relay as MR
 from ...peers import store as S
 
 log = get_logger("daemon.routes.peers")
@@ -315,6 +316,11 @@ async def change_allows(d: Any, name: str, changes: dict[str, Any]) -> dict[str,
     stopped: list[str] = []
     if before.get(A.SEND_TASKS) and not after.get(A.SEND_TASKS):
         stopped = await asyncio.to_thread(stop_runs_of, d, peer, tasks_off_stop_summary(peer.name))
+    if before.get(A.USE_MODELS) and not after.get(A.USE_MODELS):
+        # Next leaps 42-a: its answers still coming from a model here stop.
+        from ...peers.model_relay import cut_off
+
+        cut_off(str(peer.id))
     fresh = await asyncio.to_thread(store.get, name) or peer
     if before != after:
         try:
@@ -715,6 +721,10 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=401, detail=UNKNOWN_TOKEN)
         # v1.509.0 (F5): its tasks still running here stop too.
         await asyncio.to_thread(_stop_runs_of, peer)
+        # Next leaps 42-a: its answers from a model here stop, and the models
+        # it shared with this computer leave the model menu.
+        MR.cut_off(str(peer.id))
+        await asyncio.to_thread(MR.forget, d, str(peer.id))
         await _publish(EventType.PEER_REMOVED, {"name": peer.name, "by": "them"})
         return {"removed": True}
 
@@ -735,6 +745,16 @@ def register(app: FastAPI, d: Any) -> None:
             ok = True
         except L.LinkFailed as exc:
             await asyncio.to_thread(store.note_error, peer.id, exc.words)
+            # Next leaps 42-a: the models it shares stay listed, as not
+            # answering (no second request).
+            try:
+                MR._fleet(d).note_peer_answer(str(peer.id), False, exc.words)  # noqa: SLF001
+            except Exception:  # noqa: BLE001 — wording only
+                pass
+        if ok:
+            # Next leaps 42-a: what it shares with this computer is read again
+            # (one bounded request, in the background).
+            MR.sync_later(d, peer.name)
         if ok:
             # v1.510.0 (second review F3): it answered at the pairing's own
             # address, so the answers this computer still owes it go now (the
@@ -779,6 +799,10 @@ def register(app: FastAPI, d: Any) -> None:
         # the pairing is gone (so their answer is never sent: the reply finds
         # no pairing and records why).
         stopped = await asyncio.to_thread(_stop_runs_of, peer)
+        # Next leaps 42-a: its answers from a model here stop, and what it
+        # shared with this computer leaves the model menu.
+        MR.cut_off(str(peer.id))
+        await asyncio.to_thread(MR.forget, d, str(peer.id))
         await _publish(EventType.PEER_REMOVED, {"name": name, "by": "here"})
         return {
             "removed": True,
@@ -850,4 +874,11 @@ def register(app: FastAPI, d: Any) -> None:
             log.warning("pairing: could not note what a paired computer allows", exc_info=True)
             raise HTTPException(status_code=503, detail=ALLOWS_NOT_KEPT) from None
         await _publish(EventType.PEER_ALLOWS_CHANGED, {"name": peer.name, "by": "them"})
+        # Next leaps 42-a: what it shares with this computer is read again
+        # (or dropped, when "Use my models" went off there).
+        MR.sync_later(d, peer.name)
         return {"ok": True}
+
+    # Next leaps 42-a: "Use my models" — the list this computer shares and
+    # its relay (``peers/model_relay``), behind the same peer door.
+    MR.register(app, d)

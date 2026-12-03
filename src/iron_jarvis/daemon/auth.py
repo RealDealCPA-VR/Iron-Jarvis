@@ -26,6 +26,7 @@ import hmac
 import inspect
 import ipaddress
 import os
+import re
 import uuid
 from urllib.parse import urlparse
 
@@ -353,6 +354,31 @@ PEER_UNPAIR_PATH = "/peers/unpair"
 #: computer says what it now lets this one do (its card's switches changed).
 PEER_ALLOWS_PATH = "/peer/v1/allows"
 PEER_DOOR_PATHS = frozenset({PEER_ALLOWS_PATH})
+#: Next leaps 42-a ("Use my models", ``peers/model_relay``): the models this
+#: computer shares with a paired one. A GET, and the only peer door that is:
+#: EXACT MATCH, GET only (``_exempt_for``).
+PEER_MODELS_PATH = "/peer/v1/models"
+#: Its relay: ``POST /peer/v1/models/<server>/v1/chat/completions``, one
+#: server id segment (a fleet node id's shape), POST only. Matched by shape
+#: (:func:`is_peer_model_relay`), never by prefix.
+_PEER_NODE_SEGMENT = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+
+
+def is_peer_model_relay(path: str) -> bool:
+    """``/peer/v1/models/<server>/v1/chat/completions`` with exactly one
+    server segment in a fleet node id's shape (next leaps 42-a)."""
+    parts = str(path or "").split("/")
+    return (
+        len(parts) == 8
+        and parts[0] == ""
+        and parts[1] == "peer"
+        and parts[2] == "v1"
+        and parts[3] == "models"
+        and bool(_PEER_NODE_SEGMENT.match(parts[4]))
+        and parts[5] == "v1"
+        and parts[6] == "chat"
+        and parts[7] == "completions"
+    )
 
 _EXEMPT_EXACT = frozenset(
     {"/health", "/docs", "/openapi.json", "/redoc", MCP_PATH}
@@ -433,6 +459,11 @@ def _exempt_for(request: Request) -> bool:
         return False
     # The peer door's routes (next leaps 41-a) are POSTs too.
     if path in PEER_DOOR_PATHS and request.method != "POST":
+        return False
+    # Next leaps 42-a: the shared models' list is a GET, its relay a POST.
+    if path == PEER_MODELS_PATH and request.method != "GET":
+        return False
+    if is_peer_model_relay(path) and request.method != "POST":
         return False
     # The remote inbound door is a POST too (routes/agents.py); PATCH or
     # DELETE of a remote that happens to be named "inbound" stays guarded.
@@ -677,6 +708,11 @@ def _is_exempt(path: str) -> bool:
     # The peer door (next leaps 41-a): a paired computer's own token, checked
     # with its switch in the handler (``peers/door.peer_for``). Exactly each.
     if path in PEER_DOOR_PATHS:
+        return True
+    # Next leaps 42-a ("Use my models"): the shared models' list and their
+    # relay, each checked by the pairing's token and its switch in the
+    # handler (``peers/model_relay``). Exactly these shapes.
+    if path == PEER_MODELS_PATH or is_peer_model_relay(path):
         return True
     # An animated background (v1.410.0) drawn in a sandboxed <iframe>, which
     # cannot send the bearer header — and the token must never ride a URL the

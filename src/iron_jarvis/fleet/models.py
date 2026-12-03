@@ -63,7 +63,10 @@ class FleetNode(BaseModel):
     kind_detected_at: float = 0.0
     #: How this node entered the registry. ``"topology"`` = discovered as a
     #: child of a proxy, so re-absorbing a proxy may legitimately replace it.
-    source: Literal["config", "user", "topology"] = "user"
+    #: ``"peer"`` (next leaps 42-a) = a model server on a PAIRED computer,
+    #: reached through that computer's relay (``peers/model_relay``): made
+    #: and changed only by the pairing, never saved, never edited here.
+    source: Literal["config", "user", "topology", "peer"] = "user"
     #: The proxy that fronts this node (empty for a top-level node).
     parent_id: str = ""
     #: The name the parent proxy routes by (e.g. "coder"), not the model id.
@@ -93,6 +96,10 @@ class FleetNode(BaseModel):
     #: stored row written before v1.424.0 loads unchanged; an empty map is
     #: never written (``FleetRegistry._save``).
     model_caps: dict[str, dict[str, Any]] = {}
+    #: Next leaps 42-a: the pairing a ``source="peer"`` node belongs to (its
+    #: ``PeerRecord.id``); "" for every other node. Last, with a default, so
+    #: every stored row loads unchanged (a peer node is never stored).
+    peer_id: str = ""
 
 
 class ModelEntry(BaseModel):

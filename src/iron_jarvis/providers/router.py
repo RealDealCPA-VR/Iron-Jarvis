@@ -1817,6 +1817,13 @@ class ModelRouter:
         kind = local_failure_kind(exc)
         if kind:
             return kind
+        # Next leaps 42-a: a server a PAIRED computer shares refuses by name
+        # whatever the policy says: its failure (the computer went to sleep,
+        # its own work kept it busy) never moves the work to another model.
+        from ..fleet.registry import is_peer_provider
+
+        if is_peer_provider(provider):
+            return "answered_error"
         return "answered_error" if self._local_refuses_answered() else None
 
     def _local_refuses_answered(self) -> bool:

@@ -236,6 +236,7 @@ EVENT_WORDS: dict[str, str] = {
     "peer.removed": "A paired computer was removed",
     "peer.code_ended": "A pairing code was typed wrong too often and stopped working",
     "peer.allows_changed": "What a paired computer may do changed",
+    "peer.model_call": "A paired computer asked to use one of your models",
     "model.download.progress": "A model download moved on",
     "model.download.ended": "A model download ended",
     "browser.connected": "The browser add-on connected",

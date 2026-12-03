@@ -346,6 +346,17 @@ class FleetSampler:
         """
         out: list[tuple[NodeSnapshot, bool]] = []
         for node in self._nodes():
+            if getattr(node, "source", "") == "peer":
+                # Next leaps 42-a: a server a paired computer shares reads as
+                # its pairing's last ask says, now (never a request; whether
+                # or not this loop runs).
+                reading = getattr(self.registry, "peer_snapshot", None)
+                if callable(reading):
+                    try:
+                        out.append((reading(node), True))
+                        continue
+                    except Exception:  # noqa: BLE001 — listed as not checked instead
+                        pass
             snap = self.latest(node.id)
             if snap is None:
                 out.append((not_checked_snapshot(node), False))
@@ -506,6 +517,8 @@ class FleetSampler:
         for node in probed:
             if getattr(node, "parent_id", None) or not getattr(node, "base_url", ""):
                 continue
+            if getattr(node, "source", "") == "peer":
+                continue  # next leaps 42-a: never asked from here
             with self._lock:
                 st = self._state.get(node.id)
                 online = st is not None and st.snapshot is not None and st.snapshot.status == "online"
@@ -550,7 +563,15 @@ class FleetSampler:
         401, the node read offline, and its routing table (read only for an
         online node) was never refreshed. Headers are passed only when there
         are some, so a keyless node and an injected test probe see the same
-        call as before."""
+        call as before.
+
+        Next leaps 42-a: a server a PAIRED computer shares is never asked
+        from here (its computer answers for it when the pairing syncs):
+        its reading is the registry's, with no request."""
+        if getattr(node, "source", "") == "peer":
+            reading = getattr(self.registry, "peer_snapshot", None)
+            if callable(reading):
+                return reading(node), []
         headers: dict[str, str] = {}
         lookup = getattr(self.registry, "headers_for", None)
         if callable(lookup):

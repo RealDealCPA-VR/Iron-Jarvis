@@ -711,6 +711,10 @@ export interface ModelOption {
   /** v1.640.0: newer models ("Opus 5.5") this PC's Claude Code does not offer
    *  yet because it is out of date. On claude-cli rows; absent = up to date. */
   cli_newer?: string[];
+  /** Next leaps 42-a: the paired computer that shares this model ("desk")
+   *  when `source` is "peer"; the row's `label` reads "qwen3-coder · on
+   *  desk". Absent for every other row. */
+  peer?: string;
 }
 
 /* ---- Turn usage (v1.300.0) ----------------------------------------------- */

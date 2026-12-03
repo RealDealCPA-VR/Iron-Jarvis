@@ -731,8 +731,13 @@ class ProviderManager:
         sorted for stable ordering. The router folds these into its failover
         candidate pool — without this, a healthy verified fleet endpoint was
         invisible to every failover/replacement path unless it happened to be
-        the configured default provider."""
-        return sorted(n for n in self._factories if n.startswith("fleet-"))
+        the configured default provider.
+
+        Next leaps 42-a: never a server a PAIRED computer shares: work moves
+        to another computer only when the user picked it by name."""
+        from ..fleet.registry import is_peer_provider
+
+        return sorted(n for n in self._factories if n.startswith("fleet-") and not is_peer_provider(n))
 
     # -- the reply budget (v1.387.0) ------------------------------------------
     #: The providers whose adapters carry a reply budget: the two local
@@ -969,8 +974,9 @@ class ProviderManager:
     def has_available_real_endpoint(self) -> bool:
         """True when at least one RUNTIME fleet endpoint is available — folded
         into the mock-trap detector so a box whose ONLY real provider is a
-        local endpoint still counts as 'a real provider is connected'."""
-        return any(self.available(n) for n in self.runtime_provider_names())
+        local endpoint still counts as 'a real provider is connected'.
+        (A paired computer's shared server counts too, next leaps 42-a.)"""
+        return any(self.available(n) for n in sorted(self._factories) if n.startswith("fleet-"))
 
     def has_available_api_provider(self) -> bool:
         """True if at least one REAL (non-mock) provider is connected/available.

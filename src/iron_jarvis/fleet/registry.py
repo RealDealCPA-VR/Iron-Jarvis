@@ -45,15 +45,34 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 
 _PROVIDER_PREFIX = "fleet-"
 
+#: Next leaps 42-a: the id of a model server a PAIRED computer shares
+#: (``peers/model_relay.peer_node_id``): "peer-" and ten hex digits. Kept for
+#: those: ``FleetRegistry.add`` refuses it for a server saved here.
+PEER_NODE_RX = re.compile(r"^peer-[0-9a-f]{10}$")
+
 
 def provider_name(node_id: str) -> str:
     return f"{_PROVIDER_PREFIX}{node_id}"
+
+
+def is_peer_provider(provider: str) -> bool:
+    """Is ``provider`` (``fleet-<id>``) a model server a paired computer
+    shares (next leaps 42-a)? By its reserved id shape. Never raises."""
+    p = str(provider or "").strip().lower()
+    return p.startswith(_PROVIDER_PREFIX) and bool(PEER_NODE_RX.match(p[len(_PROVIDER_PREFIX):]))
 
 
 def _check_protocol(value: object) -> None:
     """Refuse a protocol this build cannot speak (v1.329.0), in one sentence."""
     if value not in NODE_PROTOCOLS:
         raise ValueError("protocol must be openai or anthropic")
+
+
+def _peer_adapter(node: FleetNode, **kw: Any) -> Any:
+    """The adapter for a paired computer's server (next leaps 42-a)."""
+    from ..peers.model_relay import PeerRelayAdapter
+
+    return PeerRelayAdapter(node=node, **kw)
 
 
 class ChildNodeError(ValueError):
@@ -102,6 +121,15 @@ class FleetRegistry:
         self._routes_lock = threading.Lock()
         self._routes_path = self._routes_file()
         self._load_routes()
+        #: Next leaps 42-a: the model servers PAIRED computers share with this
+        #: one (``source="peer"``), by node id, IN MEMORY ONLY: made and
+        #: replaced by the pairing's sync (``peers/model_relay``), never
+        #: saved in ``fleet_nodes`` and never edited here. With the models each
+        #: one shares and whether its computer answered the last ask.
+        self._peers: dict[str, FleetNode] = {}
+        self._peer_models: dict[str, list[str]] = {}
+        self._peer_state: dict[str, tuple["bool | None", str]] = {}
+        self._peers_lock = threading.Lock()
 
     @property
     def revision(self) -> int:
@@ -206,7 +234,121 @@ class FleetRegistry:
             if parent is None or not parent.enabled:
                 continue
             out.extend(kids)
+        # Next leaps 42-a: a paired computer's shared servers, after the
+        # user's own (a node of the user's own with the same id wins).
+        taken = {n.id for n in out}
+        out.extend(n for n in self.peer_nodes() if n.id not in taken)
         return out
+
+    # -- a paired computer's model servers (next leaps 42-a) -----------------
+
+    def peer_nodes(self) -> list[FleetNode]:
+        """The model servers paired computers share with this one (a copy)."""
+        with self._peers_lock:
+            return list(self._peers.values())
+
+    @staticmethod
+    def is_peer_node(node: FleetNode | None) -> bool:
+        return node is not None and getattr(node, "source", "") == "peer"
+
+    def peer_models(self, node_id: str) -> list[str]:
+        """The models the paired computer shares on this server (a copy)."""
+        with self._peers_lock:
+            return list(self._peer_models.get(node_id, ()))
+
+    def peer_state(self, node_id: str) -> tuple["bool | None", str]:
+        """(did its computer answer the last ask — None: not asked yet, the
+        words when it did not)."""
+        with self._peers_lock:
+            return self._peer_state.get(node_id, (None, ""))
+
+    def set_peer_nodes(
+        self,
+        peer_id: str,
+        nodes: "list[FleetNode]",
+        models: "dict[str, list[str]]",
+        *,
+        answered: "bool | None",
+        error: str = "",
+    ) -> list[str]:
+        """Replace what the pairing ``peer_id`` shares with ``nodes`` (each a
+        ``source="peer"`` node of that pairing) and their models. ``answered``
+        is whether its computer answered the ask that produced them (None:
+        read from what was kept, not asked yet). Returns the node ids that
+        went (their providers are unregistered by the caller). Moves
+        :attr:`revision` when the list or a node changed."""
+        keep = [n for n in nodes if self.is_peer_node(n) and n.peer_id == peer_id]
+        with self._peers_lock:
+            old = {nid: n for nid, n in self._peers.items() if n.peer_id == peer_id}
+            gone = [nid for nid in old if nid not in {n.id for n in keep}]
+            changed = bool(gone) or any(
+                old.get(n.id) is None or old[n.id].model_dump() != n.model_dump()
+                or self._peer_models.get(n.id) != list(models.get(n.id, ()))
+                for n in keep
+            )
+            for nid in gone:
+                self._peers.pop(nid, None)
+                self._peer_models.pop(nid, None)
+                self._peer_state.pop(nid, None)
+                self._reachable.pop(nid, None)
+            for n in keep:
+                self._peers[n.id] = n
+                self._peer_models[n.id] = list(models.get(n.id, ()))
+                self._peer_state[n.id] = (answered, str(error or "") if answered is False else "")
+                if answered is not None:
+                    self._reachable[n.id] = bool(answered)
+        if changed:
+            self._revision += 1
+        return gone
+
+    def note_peer_answer(self, peer_id: str, answered: bool, error: str = "") -> None:
+        """Its computer answered (or not) without changing what it shares:
+        the servers stay listed, marked as answering or not. Moves
+        :attr:`revision` when that changed (the menu greys them)."""
+        moved = False
+        with self._peers_lock:
+            for nid, n in self._peers.items():
+                if n.peer_id != peer_id:
+                    continue
+                state = (bool(answered), "" if answered else str(error or ""))
+                if self._peer_state.get(nid) != state:
+                    moved = True
+                self._peer_state[nid] = state
+                self._reachable[nid] = bool(answered)
+        if moved:
+            self._revision += 1
+
+    #: What a paired computer's server says where numbers would be.
+    PEER_METRICS_REASON = "Its numbers stay on the paired computer that shares it."
+
+    def peer_snapshot(self, node: FleetNode) -> Any:
+        """A paired computer's server as the Model servers page reads it,
+        from its pairing's last ask: NEVER a request of its own (the sampler
+        calls this instead of a probe, so nothing reaches the other computer
+        while this one is idle)."""
+        from .models import ModelEntry, NodeSnapshot
+
+        answered, error = self.peer_state(node.id)
+        status = "online" if answered else ("offline" if answered is False else "unknown")
+        return NodeSnapshot(
+            node=node,
+            status=status,
+            evidence="none",
+            error=error if answered is False else "",
+            metrics_supported=False,
+            metrics_reason=self.PEER_METRICS_REASON,
+            models=[ModelEntry(id=m) for m in self.peer_models(node.id)],
+        )
+
+    def peer_refusal(self, node: FleetNode | None) -> str:
+        """The one sentence that refuses changing or removing a paired
+        computer's model server here, or "" when ``node`` is not one."""
+        if not self.is_peer_node(node):
+            return ""
+        return (
+            f"{node.label or node.id} is shared by a paired computer. What it shares is changed on that "
+            "computer (its “Use my models” switch), or by removing the pairing."
+        )
 
     def children_of(self, parent_id: str) -> list[FleetNode]:
         """The topology children currently held for one proxy (a copy)."""
@@ -236,12 +378,16 @@ class FleetRegistry:
         # v1.424.0: an EMPTY map (``model_caps`` before any per-model check)
         # is not written either — every row saved before it reads back the
         # same, so nothing is rewritten just because the field exists.
+        # Next leaps 42-a: ``peer_id`` is "" on every saved row (a paired
+        # computer's server is never saved), so it is not written either.
         payload = [
             {
                 k: v for k, v in n.model_dump().items()
                 if v is not None and not (isinstance(v, dict) and not v)
+                and not (k == "peer_id" and not v)
             }
             for n in rows
+            if getattr(n, "source", "") != "peer"
         ]
         if payload != list(getattr(self.config, "fleet_nodes", None) or []):
             self._revision += 1
@@ -256,6 +402,10 @@ class FleetRegistry:
             )
         if not (node.base_url or "").strip():
             raise ValueError("base_url is required")
+        # Next leaps 42-a: "peer-" + ten hex digits names a paired computer's
+        # server (``peers/model_relay.peer_node_id``), never one saved here.
+        if PEER_NODE_RX.match(node.id or "") or getattr(node, "source", "") == "peer":
+            raise ValueError("that node id is kept for model servers a paired computer shares")
         _check_protocol(node.protocol)
         rows = [n for n in self._stored() if n.id != node.id]
         rows.append(node)
@@ -269,6 +419,10 @@ class FleetRegistry:
         A row whose proxy is no longer a node (a copy an older build saved) is
         not refused: nothing will report it again, so removing it works.
         """
+        # Next leaps 42-a: a paired computer's server is the pairing's.
+        peer = self.peer_refusal(node)
+        if peer:
+            return peer
         if node is None or not node.parent_id:
             return ""
         parent = self._top_level().get(node.parent_id)
@@ -581,7 +735,9 @@ class FleetRegistry:
 
         resolver = getattr(self, "_secret_resolver", None)
         own = node_key(node, resolver)
-        if own or node is None or getattr(node, "parent_id", ""):
+        # Next leaps 42-a: a paired computer's server is reached with the
+        # pairing's own token and nothing else (never another server's key).
+        if own or node is None or getattr(node, "parent_id", "") or self.is_peer_node(node):
             return own
         want = root_key(getattr(node, "base_url", "") or "")
         if not want:
@@ -863,6 +1019,19 @@ class FleetRegistry:
                     # do (vision, tools, window); read live, never a request.
                     return self.model_caps(provider_name(nid), model)
 
+                if self.is_peer_node(node):
+                    # Next leaps 42-a: a paired computer's server is reached
+                    # through its relay, whose adapter also reads the
+                    # "waiting for a free slot" lines (D-42.1).
+                    manager.register(
+                        provider_name(node.id),
+                        lambda model=None, n=node, c=_cred,
+                        f=getattr(manager, "reply_facts_of", None): _peer_adapter(
+                            n, model=model, credential=c, reply_facts=f
+                        ),
+                    )
+                    count += 1
+                    continue
                 # v1.329.0: the node's PROTOCOL picks the adapter (OpenAI
                 # chat-completions, or the Anthropic Messages API).
                 # v1.387.0: with the manager's reply-budget reader (a double

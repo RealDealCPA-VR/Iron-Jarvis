@@ -4258,7 +4258,11 @@ function LiveReply({
             // (a `phase` frame) — that wins. An older one sends nothing until
             // it has prepared, so the v1.246.0 inference stays for it.
             title={
-              stream.prepStep
+              // Next leaps 42-a: a paired computer's own work goes first,
+              // and the bubble says so in the daemon's words.
+              stream.waitWords
+                ? stream.waitWords
+                : stream.prepStep
                 ? PREP_WORDS[stream.prepStep]
                 : stream.phase === "preparing" && stream.withFiles
                   ? "Reading your files…"

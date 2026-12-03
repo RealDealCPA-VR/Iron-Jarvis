@@ -62,7 +62,8 @@ SWITCHES: tuple[Switch, ...] = (
     Switch(ASK_BACK, "Ask me questions about tasks I send it", "ask you questions", False),
     Switch(HAND_OVER, "Hand me a whole chat", "hand you a whole chat", False),
     Switch(CODE, "Start coding work here", "start coding work", False, CODE_FOLDERS),
-    Switch(USE_MODELS, "Use my models", "use your models", False),
+    # Next leaps 42-a: the models are here (``peers/model_relay``).
+    Switch(USE_MODELS, "Use my models", "use your models", True),
     Switch(MANAGE_MODELS, "See and manage my models", "see and manage your models", False),
 )
 BY_KEY: dict[str, Switch] = {s.key: s for s in SWITCHES}
