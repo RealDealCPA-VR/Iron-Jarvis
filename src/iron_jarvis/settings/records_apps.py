@@ -808,15 +808,18 @@ class AppDisconnectTool(_RemovalTool):
             return None if await asyncio.to_thread(self._calendar_saved) else _NOTHING
         return None if stored else _NOTHING
 
-    async def _calendar_link_off(self) -> ToolResult:
+    async def _calendar_link_off(self, ctx: ToolContext) -> ToolResult:
         """v1.489.0: take the saved calendar link off, with an Undo (the
         secure card's own store keeps an encrypted copy and the same
-        ``secret_restore`` ledger row a save writes; names only)."""
+        ``secret_restore`` ledger row a save writes; names only). 40-b: that
+        row carries the reply this call belongs to, so the line under the
+        reply lists it."""
+        from ..tools.registry import turn_stamp
         from .credentials import CredentialError, CredentialStore
 
         store = CredentialStore(SimpleNamespace(platform=self.platform))
         try:
-            out = await asyncio.to_thread(store.remove, CALENDAR_SECRET, actor="chat")
+            out = await asyncio.to_thread(store.remove, CALENDAR_SECRET, actor="chat", stamp=turn_stamp(ctx))
         except CredentialError as exc:
             return ToolResult(ok=False, error=str(exc))
         except Exception as exc:  # noqa: BLE001 — names only
@@ -848,7 +851,7 @@ class AppDisconnectTool(_RemovalTool):
         ref = self._target(args)
         stored, display, conn = await asyncio.to_thread(resolve_app, self.platform, ref)
         if not stored and names_calendar(ref):
-            return await self._calendar_link_off()
+            return await self._calendar_link_off(ctx)
         if not stored:
             return ToolResult(ok=False, error=_not_switchable(conn) or await asyncio.to_thread(_no_such_app, self.platform, ref))
         plan = self._plan_for(stored)

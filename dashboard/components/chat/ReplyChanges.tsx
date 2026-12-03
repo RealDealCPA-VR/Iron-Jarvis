@@ -26,7 +26,10 @@
  * nothing.
  *
  * A saved chat reopened later asks again (the maps live only as long as the
- * page).
+ * page). It also asks again after an Undo, and when a card under the reply
+ * did something (`revision`): a key saved on the reply's secure card carries
+ * the reply's turn (ConfigCards), so it is on the line. A run delivered into
+ * the chat with no card of its own is asked by its session (`replyTurnAsk`).
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -77,6 +80,7 @@ export function ReplyChanges({
   ask,
   undoFor,
   onUndo,
+  revision = "",
 }: {
   /** The turn's window (`turnWindow`); null = the reply reported no file. */
   turn: TurnChangesArgs | null;
@@ -87,6 +91,10 @@ export function ReplyChanges({
   undoFor?: (path: string) => ChangeUndoState | null | undefined;
   /** The chat's one undo implementation (the receipt's `onUndo`). */
   onUndo?: (actionId: string, path: string) => void | Promise<void>;
+  /** 40-b: what the reply's cards have done (`cardsRevision`). When it
+   *  moves (a key saved on the reply's secure card, a card's Undo), the
+   *  reply is read again. */
+  revision?: string;
 }) {
   const key = ask ? replyChangesKey(ask) : turn ? turnChangesKey(turn) : "";
   const turnRef = useRef(turn);
@@ -103,6 +111,18 @@ export function ReplyChanges({
   const [got, setGot] = useState<Got | null>(() => held(key, turn, ask));
   // Bumped after an Undo so the rows are read again.
   const [round, setRound] = useState(0);
+  // 40-b: a card under the reply did something since (a key saved on its
+  // secure card is that reply's change too): forget what is held, read again.
+  const revisionRef = useRef(revision);
+  useEffect(() => {
+    if (revisionRef.current === revision) return;
+    revisionRef.current = revision;
+    const a = askRef.current;
+    if (a) forgetReplyChanges(a);
+    const fw = windowOf(turnRef.current, a);
+    if (fw) forgetTurnChanges(fw);
+    setRound((n) => n + 1);
+  }, [revision]);
 
   // On screen yet? One observer per reply, gone after the first sighting.
   useEffect(() => {

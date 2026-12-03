@@ -853,15 +853,26 @@ on has it.
   not be all): undo them on **Activity › Your day**, in parts.
 - A reply that was cut off and continued is one reply: its line lists what
   every part of it changed.
+- A key you save on the card a reply showed you is that reply's change: it
+  joins the line once saved, and **Undo all** takes it off again. A key saved
+  on Connections, or from the chat box, belongs to no reply: it is on
+  **Activity › Your day**.
+- A change a reply was making when Iron Jarvis stopped (a restart, a crash)
+  stays on that reply's line when it kept its Undo.
+- A task the chat handed to a run keeps its own card with **Revert**; when
+  that card could not be shown, the line under the run's reply lists what
+  the run changed.
 - **Older replies**, from before this version, keep the line they had: the
   files they changed ("2 files changed +14 −3"), never another reply's.
 - **In chat**, "what did you just change?" lists the recent changes, and
   "undo those" puts them back through one card that names each of them, as
   Your day's chat does.
 
-**Good to know.** The line is read only when the reply is on screen, once.
-Coding sessions keep their own files line. On a phone the line and the list
-wrap to the screen's width.
+**Good to know.** The line is read only when the reply is on screen, once,
+and again after an Undo or a key saved on its card. Coding sessions keep
+their own files line, and **Chat beside** has no line yet (its cards keep
+their own Undo). On a phone the line and the list wrap to the screen's
+width.
 
 ---
 

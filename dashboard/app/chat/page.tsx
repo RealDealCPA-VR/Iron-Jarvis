@@ -169,7 +169,7 @@ import { codeParts, paneHref, useCliSignIn } from "@/lib/cliSignIn";
 import { ThinkingDisclosure } from "@/components/chat/ThinkingDisclosure";
 import { LiveToolRows, WorkLine, WorkRow } from "@/components/chat/WorkLine";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
-import { replyTurnAsk, turnWindow } from "@/lib/turnChanges";
+import { cardsRevision, replyTurnAsk, turnWindow } from "@/lib/turnChanges";
 import { FollowupChips } from "@/components/chat/FollowupChips";
 import { DockAsk } from "@/components/chat/DockAsk";
 import type { UseExtension } from "@/components/chat/ApprovalCard";
@@ -3909,6 +3909,9 @@ const MessageRow = memo(function MessageRow({
           ask={replyTurnAsk(m, threadId, isLast && busy)}
           undoFor={h.undoFor}
           onUndo={h.undoWrite}
+          // 40-b: a key saved on this reply's card (or a card's Undo) is read
+          // again into the line.
+          revision={cardsRevision(configCards)}
         />
       )}
       {/* Calm chat W1-4 (v1.326.0): ONE quiet row of 28px ghost buttons right
@@ -4115,6 +4118,9 @@ const MessageRow = memo(function MessageRow({
           // turns — an older card's task has already moved on.
           onContinue={isLast && !busy ? (ci) => h.continueConnected(i, ci) : undefined}
           stackScope={h.chatScope}
+          // Next leaps 40-b: a key saved on a card here is THIS reply's
+          // change (its line lists it, its Undo all puts it back).
+          reply={m.turnId ? { turnId: m.turnId, threadId } : null}
         />
       )}
       {/* DOORS (v1.199.0): links into the surfaces this turn actually touched —

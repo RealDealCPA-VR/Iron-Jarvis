@@ -259,9 +259,13 @@ describe("settings cards in chat (redesign S3/S4)", () => {
     fireEvent.change(field, { target: { value: SECRET } });
     fireEvent.click(screen.getByRole("button", { name: "Save securely" }));
     await screen.findByTestId("credential-card-saved");
+    // Next leaps 40-b (moved on purpose): the card also names the reply it is
+    // under (its turn and chat, names only), so the key is that reply's change.
     expect(H.api.posts.find((p) => p.path === "/config/secret")?.body).toEqual({
       name: "connection.openai",
       value: SECRET,
+      turn_id: expect.stringMatching(/^chat-/),
+      thread_id: "t1",
     });
     expect(document.body.innerHTML).not.toContain(SECRET);
     await waitFor(() => {

@@ -487,6 +487,13 @@ class ToolIntent(SQLModel, table=True):
     reversibility: str | None = None
     replay_safe: bool = False
     grant_id: str = ""
+    #: Next leaps 40-b: the reply (and chat) the call belongs to, as its
+    #: finished row would carry them (``registry.turn_stamp``), so a call a
+    #: restart cut off stays under its reply when the boot reconcile turns
+    #: it into a row. Additive and nullable; this table holds only the calls
+    #: running now, so it needs no index.
+    turn_id: str | None = None
+    thread_id: str | None = None
     started_at: datetime = Field(default_factory=utcnow)
 
 

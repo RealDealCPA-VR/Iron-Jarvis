@@ -155,14 +155,38 @@ def not_saved_words(tested: dict[str, Any]) -> str:
     return head + NOT_SAVED_TAIL
 
 
+#: No reply: a key saved on Connections, or pasted into the chat box.
+NO_STAMP: tuple[str | None, str | None] = (None, None)
+
+
+def card_stamp(turn_id: Any, thread_id: Any) -> tuple[str | None, str | None]:
+    """Next leaps 40-b: the reply a secure card's save belongs to — the
+    ``turn_id`` and ``thread_id`` the card's page sends with the value — as
+    the ledger row keeps it (``registry.turn_stamp``'s shape: cut to
+    ``STAMP_CHARS``, None when absent). Anything but a string is no stamp:
+    the key is still saved, and listed on Your day. Pure."""
+    from ..tools.registry import STAMP_CHARS
+
+    def one(v: Any) -> str | None:
+        return (v.strip()[:STAMP_CHARS] or None) if isinstance(v, str) else None
+
+    turn = one(turn_id)
+    return (turn, one(thread_id) if turn else None)
+
+
 class CredentialStore:
     def __init__(self, d: Any) -> None:
         self.d = d
         self.platform = d.platform
         self._lock = threading.Lock()
 
-    def store(self, name: str, value: str, *, actor: str = "chat_card") -> dict[str, Any]:
-        """Write the credential; journal names only. Blocking."""
+    def store(
+        self, name: str, value: str, *, actor: str = "chat_card",
+        stamp: tuple[str | None, str | None] = NO_STAMP,
+    ) -> dict[str, Any]:
+        """Write the credential; journal names only. Blocking. ``stamp``
+        (40-b): the reply whose card saved it (:func:`card_stamp`), so the
+        line under that reply lists it and its Undo all puts it back."""
         value = (value or "").strip()
         if not value:
             raise CredentialError("Paste the value first.")
@@ -170,7 +194,7 @@ class CredentialStore:
             raise CredentialError("That is too long to be a key or token.")
         sdef, arg, vault = resolve_secret(name)
         if name.startswith("channel.") and self._webhook_channel(arg) is not None:
-            return self._store_webhook(name, arg, value, sdef, actor)
+            return self._store_webhook(name, arg, value, sdef, actor, stamp)
         if name.startswith("connection."):
             # v1.515.0 (second review): chat's secure card for the "your own
             # model server" slot gets the connect door's refusal, before the
@@ -225,7 +249,7 @@ class CredentialStore:
             else:
                 secrets.set(vault, value, kind="api_key" if "key" in vault else "password")
             status = "replaced" if prior else "stored"
-            action_id = self._journal(name, vault, backup, bool(prior), status, actor, change_id)
+            action_id = self._journal(name, vault, backup, bool(prior), status, actor, change_id, stamp=stamp)
         out: dict[str, Any] = {"secret": name, "label": sdef.label, "status": status, "action_id": action_id}
         if name.startswith("model_server."):
             # v1.438.0 (Wave 4 group B): a model server's key just landed —
@@ -266,7 +290,9 @@ class CredentialStore:
             out.update(self._app_outcome(arg))
         return out
 
-    def remove(self, name: str, *, actor: str = "chat") -> dict[str, Any]:
+    def remove(
+        self, name: str, *, actor: str = "chat", stamp: tuple[str | None, str | None] = NO_STAMP,
+    ) -> dict[str, Any]:
         """v1.489.0: take a saved private value OFF (the calendar link), with
         an Undo. The value is first copied, encrypted, under an ``__undo__``
         name (what a replaced value's Undo keeps), the vault row is deleted,
@@ -274,7 +300,8 @@ class CredentialStore:
         (names only), so the existing Undo puts it back. Only for a plain
         vault secret: a provider's key, a destination's token and an app's key
         each have their own remove door. ``status`` is "removed" or "absent"
-        (nothing was saved; nothing written). Blocking."""
+        (nothing was saved; nothing written). ``stamp`` (40-b): the reply that
+        asked for it (``registry.turn_stamp`` of the tool's call). Blocking."""
         if name.startswith(("connection.", "channel.", "app.", "tool_server.", "web_service.", "model_server.")):
             raise CredentialError("That one is removed with its own tool, not here.")
         sdef, _arg, vault = resolve_secret(name)
@@ -290,7 +317,7 @@ class CredentialStore:
                 raise CredentialError("A copy for the Undo could not be kept, so nothing was removed.")
             secrets.delete(vault)
             action_id = self._journal(
-                name, vault, backup, True, "removed", actor, change_id, extra={"removed": True}
+                name, vault, backup, True, "removed", actor, change_id, extra={"removed": True}, stamp=stamp
             )
         return {"secret": name, "label": sdef.label, "status": "removed", "action_id": action_id, "change_id": change_id}
 
@@ -329,7 +356,10 @@ class CredentialStore:
             return cfg
         return None
 
-    def _store_webhook(self, name: str, channel: str, value: str, sdef: Any, actor: str) -> dict[str, Any]:
+    def _store_webhook(
+        self, name: str, channel: str, value: str, sdef: Any, actor: str,
+        stamp: tuple[str | None, str | None] = NO_STAMP,
+    ) -> dict[str, Any]:
         if not value.lower().startswith("https://"):
             raise CredentialError("A Discord webhook URL starts with https://.")
         from .records import apply_channel
@@ -349,7 +379,7 @@ class CredentialStore:
             status = "replaced" if prior else "stored"
             action_id = self._journal(
                 name, "", backup, bool(prior), status, actor, change_id,
-                extra={"channel": channel, "field": "webhook_url"},
+                extra={"channel": channel, "field": "webhook_url"}, stamp=stamp,
             )
         return {"secret": name, "label": sdef.label, "status": status, "action_id": action_id}
 
@@ -489,6 +519,7 @@ class CredentialStore:
         change_id: str,
         *,
         extra: dict[str, Any] | None = None,
+        stamp: tuple[str | None, str | None] = NO_STAMP,
     ) -> str:
         from ..core.db import session_scope
         from ..core.models import PermissionMode, ToolInvocation, UndoJournal
@@ -507,6 +538,9 @@ class CredentialStore:
                         ok=True,
                         output=f"{status} {name}",
                         reversibility=Reversibility.REVERSIBLE.value,
+                        # 40-b: the reply this key was saved from, if any.
+                        turn_id=stamp[0],
+                        thread_id=stamp[1],
                     )
                 )
                 db.add(
