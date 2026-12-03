@@ -43,10 +43,12 @@ adapter (:class:`PeerRelayAdapter`) turns into the live line's
 for a free slot."). A wait past its limit is refused in words.
 
 COUNTED ONCE ON EACH SIDE, WITH WHERE IT RAN: the desk writes one usage row
-per relayed call ("For laptop, a paired computer: ran on this PC", provider
-``fleet-<server>``, the server's own token counts) and one ``peer.model_call``
-event (also for a call it turned away: "recorded"); the laptop counts the
-call on its chat, as any model call, under the desk's server.
+per relayed call that reached its server ("For laptop, a paired computer: ran
+on this PC", provider ``fleet-<server>``, the server's own token counts; a
+call refused before that has no row, review round 2) and one
+``peer.model_call`` event (also for a call it turned away: "recorded", with
+no ``place``); the laptop counts the call on its chat, as any model call,
+under the desk's server.
 
 THE LAPTOP (second half): :func:`sync` asks each paired computer for its list,
 whatever its last word said (a tell missed while this computer slept must not
@@ -675,7 +677,9 @@ async def list_route(d: Any, request: Any) -> dict[str, Any]:
     """``GET /peer/v1/models``: what this computer shares with the caller."""
     from .door import peer_for
 
-    await peer_for(d.platform, request, A.USE_MODELS)
+    # ``calls``: asked before a call as often as the laptop's chats run
+    # (review round 2), so never from the budget that stops token guessing.
+    await peer_for(d.platform, request, A.USE_MODELS, calls=True)
     servers = await asyncio.to_thread(offered, d)
     return {"protocol": PROTOCOL, "servers": servers}
 
@@ -723,6 +727,9 @@ class _Lease:
         self.held = False
         self.done = False
         self.started = False
+        #: The request reached the server (its answer opened): only then is
+        #: the call counted as one that ran (review round 2).
+        self.sent = False
         self.client: Any = None
         self.resp: Any = None
 
@@ -733,6 +740,7 @@ class _Lease:
 
     def opened(self, client: Any, resp: Any) -> None:
         self.client, self.resp = client, resp
+        self.sent = True
 
     def end(self) -> None:
         """Give everything back. Never awaits (safe in a cancelled task);
@@ -769,7 +777,7 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
     from ..providers.manager import _normalize_ollama_url
     from .door import peer_for, refuse_unless
 
-    peer = await peer_for(d.platform, request)
+    peer = await peer_for(d.platform, request, calls=True)
     peer_id = str(peer.id)
     # The number is read BEFORE the switch is read again (fresh, off the
     # loop): a switch turned off at any moment from here on is seen, either
@@ -824,19 +832,29 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
     state: dict[str, Any] = {"ok": False, "waited": 0.0, "said": ""}
 
     async def _finish() -> None:
-        row = {
-            "provider": f"fleet-{node.id}", "model": model, "ok": state["ok"],
-            "input": usage.input, "output": usage.output,
-            "result": result_words(caller, verdict.place), "started": started_at,
-        }
-        try:
-            await asyncio.wait_for(asyncio.to_thread(_write_usage, d.platform.engine, row), timeout=10.0)
-        except Exception:  # noqa: BLE001 — said in the log, never a failure here
-            log.warning("paired computers: counting a relayed call took too long", exc_info=True)
+        # Review round 2: a usage row says a model call RAN, so it is
+        # written only when the request reached the server (its answer
+        # opened). A refusal before that (a wait that ran out, the switch
+        # going off, an answer that never started, a server that did not
+        # answer) is recorded by its event alone, in its own words, with no
+        # "ran on".
+        sent = lease.sent
+        if sent:
+            row = {
+                "provider": f"fleet-{node.id}", "model": model, "ok": state["ok"],
+                "input": usage.input, "output": usage.output,
+                "result": result_words(caller, verdict.place), "started": started_at,
+            }
+            try:
+                await asyncio.wait_for(asyncio.to_thread(_write_usage, d.platform.engine, row), timeout=10.0)
+            except Exception:  # noqa: BLE001 — said in the log, never a failure here
+                log.warning("paired computers: counting a relayed call took too long", exc_info=True)
         payload: dict[str, Any] = {
             "name": caller, "server": verdict.label, "model": _clean(model, 80), "ok": state["ok"],
-            "waited_s": round(state["waited"], 1), "place": verdict.place,
+            "waited_s": round(state["waited"], 1),
         }
+        if sent:
+            payload["place"] = verdict.place
         if state["said"]:
             payload["said"] = masker.text(state["said"])[:300]
         await _publish(d, payload)

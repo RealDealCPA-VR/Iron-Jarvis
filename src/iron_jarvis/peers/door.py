@@ -10,7 +10,8 @@ order the task door always used (v1.509.0, F14):
 
 1. one try from the request's source address (``TaskDoor.address_ok``,
    memory only) — an address past its budget is refused before any database
-   or vault read;
+   or vault read (next leaps 42-a review: the model doors take their try from
+   their own, larger budget, and spend this one only with an unknown token);
 2. the token, compared with every pairing's (``PeerStore.verify``, off the
    loop, fail-closed): none is a 401 in words — so the install bearer, a
    pane's token or a browser's pairing token never opens a peer door;
@@ -69,15 +70,42 @@ async def refuse_unless(platform: Any, peer: Any, switch: str) -> None:
     )
 
 
-async def peer_for(platform: Any, request: Request, switch: str | None = None) -> Any:
+async def peer_for(platform: Any, request: Request, switch: str | None = None, *, calls: bool = False) -> Any:
     """The pairing whose token ``request`` carries, with ``switch`` on (None:
     any paired computer — a door that only tells this computer something).
-    Raises 429 / 401 / 403 in words, in the order the module says."""
+    Raises 429 / 401 / 403 in words, in the order the module says.
+
+    ``calls`` (next leaps 42-a review): a door a paired computer uses as
+    often as its chats do ("Use my models": its model calls and the check
+    before them). One try is taken from that door's own, larger budget per
+    address ("models"); the guessing budget ("peer") is only READ before the
+    token (an address past it is still refused before any read) and spent
+    only by a token no pairing here made. A busy chat or agent run is never
+    turned away by the budget that stops token guessing."""
     from ..agents.task_door import door_for
+
+    door = door_for(platform)
+    source = _source(request)
+    if calls:
+        if not door.address_ok(source, "models") or door.address_spent(source, "peer"):
+            raise HTTPException(status_code=429, detail=TOO_MANY)
+    elif not door.address_ok(source, "peer"):
+        raise HTTPException(status_code=429, detail=TOO_MANY)
+    peer = await _verified(platform, request)
+    if peer is None:
+        if calls:
+            door.address_ok(source, "peer")  # one guess spent
+        raise HTTPException(status_code=401, detail=UNKNOWN_TOKEN)
+    if switch is not None:
+        await refuse_unless(platform, peer, switch)
+    return peer
+
+
+async def _verified(platform: Any, request: Request) -> Any:
+    """The pairing whose token ``request`` carries, or None (off the loop,
+    fail-closed)."""
     from .store import store_for
 
-    if not door_for(platform).address_ok(_source(request), "peer"):
-        raise HTTPException(status_code=429, detail=TOO_MANY)
     token = _bearer(request)
     try:
         # The store is made in the worker too: making it settles older
@@ -87,8 +115,4 @@ async def peer_for(platform: Any, request: Request, switch: str | None = None) -
     except Exception:  # noqa: BLE001 — a store that cannot be read lets nobody in by it
         log.warning("peer door: the paired computers could not be read", exc_info=True)
         peer = None
-    if peer is None:
-        raise HTTPException(status_code=401, detail=UNKNOWN_TOKEN)
-    if switch is not None:
-        await refuse_unless(platform, peer, switch)
     return peer

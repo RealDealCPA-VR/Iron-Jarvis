@@ -13,6 +13,8 @@ LiteLLM answers ``GET /model/info`` with one entry per served name:
 upstream, provider-prefixed) and ``litellm_params.api_base`` (where it is
 sent). That is enough to judge each name:
 
+* an Ollama CLOUD model (``ollama_chat/x:480b-cloud``) → **cloud**, whatever
+  its ``api_base`` (next leaps 42-a review: it runs on Ollama's servers);
 * an ``api_base`` that :func:`~iron_jarvis.providers.egress.private_host`
   accepts → **local** (the vLLM box, an Ollama on the LAN, a tailnet machine);
 * no ``api_base`` and a provider LiteLLM serves from the proxy's own machine by
@@ -75,11 +77,30 @@ def _private(url: str) -> bool:
     return private_host(url)
 
 
+def _ollama_cloud(model: str) -> bool:
+    """Is this upstream one of Ollama's CLOUD models (``ollama_chat/x:cloud``,
+    ``ollama/gpt-oss:120b-cloud``)? Never raises; unreadable is False (the
+    other checks then decide, failing closed)."""
+    try:
+        from .library import is_cloud_name
+
+        return is_cloud_name(str(model or "").strip().split("/", 1)[-1])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def upstream_place(model: str, api_base: str) -> str:
     """:data:`PLACE_LOCAL` or :data:`PLACE_CLOUD` for one LiteLLM deployment
     (its ``litellm_params.model`` and ``api_base``). Never raises; anything
-    unreadable is cloud."""
+    unreadable is cloud.
+
+    Next leaps 42-a review: an Ollama CLOUD model is cloud whatever its
+    ``api_base`` says. It is served through an Ollama on the proxy's own
+    machine (``localhost:11434``, or no address at all), but it RUNS on
+    Ollama's servers, under that Ollama's sign-in."""
     try:
+        if _ollama_cloud(model):
+            return PLACE_CLOUD
         base = str(api_base or "").strip()
         if base:
             return PLACE_LOCAL if _private(base) else PLACE_CLOUD
@@ -267,9 +288,14 @@ class RouteTable:
             if not isinstance(e, dict) or not str(e.get("alias") or "").strip():
                 continue
             place = e.get("place")
+            model = str(e.get("model") or "")
+            # 42-a review: a table saved before an Ollama cloud model read
+            # cloud says so at once, not after the next read.
+            if _ollama_cloud(model):
+                place = PLACE_CLOUD
             out.append(Upstream(
                 alias=str(e["alias"]).strip(),
-                model=str(e.get("model") or ""),
+                model=model,
                 place=PLACE_LOCAL if place == PLACE_LOCAL else PLACE_CLOUD,
                 vision=_flag(e.get("vision")),
                 tool_use=_flag(e.get("tool_use")),

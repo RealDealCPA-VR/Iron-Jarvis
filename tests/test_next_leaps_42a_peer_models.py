@@ -59,7 +59,7 @@ from iron_jarvis.daemon.routes.connections import invalidate_model_catalog, sele
 from iron_jarvis.eval import call_ledger
 from iron_jarvis.fleet.models import FleetNode
 from iron_jarvis.fleet.registry import is_peer_provider
-from iron_jarvis.fleet.upstreams import RouteTable, Upstream
+from iron_jarvis.fleet.upstreams import RouteTable, Upstream, parse_model_info, upstream_place
 from iron_jarvis.peers import allows as A
 from iron_jarvis.peers import model_relay as MR
 from iron_jarvis.peers import store as S
@@ -1063,6 +1063,14 @@ async def test_a_wait_past_its_limit_is_refused_in_words_and_nothing_reaches_the
                  if line.startswith("data: ") and '"error"' in line]
         assert error == [{"error": {"message": MR.busy_words("desk", 0.0), "code": 503}}], streamed.text
         assert gpu.calls == []
+        # Review round 2: nothing ran, so the desk's usage holds no model
+        # call for them; each refusal is recorded by its event, in its words,
+        # and never says where it "ran".
+        await _settle()
+        assert not [x for x in _runs(b) if x.provider == "fleet-gpu"], "a refusal is never counted as a call"
+        calls = _events(b, "peer.model_call")
+        assert len(calls) == 2 and all(c["ok"] is False and "place" not in c for c in calls), calls
+        assert {c["said"] for c in calls} == {MR.busy_words("desk", 0.0)}
     finally:
         await _close(ca, cb)
 
@@ -1239,8 +1247,8 @@ async def test_a_switch_turned_off_as_the_request_arrives_is_seen(tmp_path, lan,
     a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
     real = door.peer_for
 
-    async def late(platform, request, switch=None):
-        peer = await real(platform, request, switch)
+    async def late(platform, request, switch=None, **kw):
+        peer = await real(platform, request, switch, **kw)
         S.store_for(platform).set_allows(peer.id, {A.USE_MODELS: False})
         return peer
 
@@ -1277,5 +1285,140 @@ async def test_a_large_request_and_answer_are_read_and_written_off_the_event_loo
         assert r.status_code == 200 and "y" * 6000 in r.text, r.text[:300]
         assert len(gpu.calls) == 1
         assert on_loop == [], f"read or written on the event loop: {on_loop}"
+    finally:
+        await _close(ca, cb)
+
+
+# --------------------------------------------------------------------------- #
+# Review round 2
+# --------------------------------------------------------------------------- #
+
+#: A name the desk's proxy serves from one of Ollama's CLOUD models.
+PROXY_CLOUD = "big-coder"
+OLLAMA_CLOUD_UPSTREAM = "ollama_chat/qwen3-coder:480b-cloud"
+
+
+def test_an_ollama_cloud_model_behind_a_proxy_reads_cloud_wherever_its_ollama_runs():
+    for api_base in ("http://localhost:11434", "http://10.0.0.8:11434", ""):
+        assert upstream_place(OLLAMA_CLOUD_UPSTREAM, api_base) == "cloud", api_base
+        assert upstream_place("ollama/gpt-oss:120b-cloud", api_base) == "cloud", api_base
+        assert upstream_place("ollama/llama3.2:3b", api_base) == "local", api_base
+    # A table saved before this reading was kept says the same at once.
+    saved = RouteTable.from_json({"entries": [
+        {"alias": PROXY_CLOUD, "model": OLLAMA_CLOUD_UPSTREAM, "place": "local"},
+        {"alias": LOCAL_MODEL, "model": f"hosted_vllm/{LOCAL_MODEL}", "place": "local"}]})
+    assert saved.place(PROXY_CLOUD) == "cloud" and saved.place(LOCAL_MODEL) == "local"
+    assert saved.place("fleet") == "cloud", "a hidden alias may reach the cloud one"
+
+
+async def test_a_name_the_desks_proxy_sends_to_an_ollama_cloud_model_is_never_shared(tmp_path, lan):
+    """Review round 2: the desk's LiteLLM proxy serves "big-coder" from an
+    Ollama CLOUD model, through an Ollama on the proxy's own machine (an
+    address on the desk's network, or none). It runs on Ollama's servers
+    under the desk's Ollama sign-in: never offered, never relayed, and the
+    desk's own Local only reads it as cloud (the one predicate)."""
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        d, pm = b.state.d, b.state.platform.providers
+        for api_base in ("http://localhost:11434", ""):
+            params = {"model": OLLAMA_CLOUD_UPSTREAM}
+            if api_base:
+                params["api_base"] = api_base
+            table = parse_model_info({"data": [
+                {"model_name": LOCAL_MODEL,
+                 "litellm_params": {"model": f"hosted_vllm/{LOCAL_MODEL}", "api_base": "http://10.0.0.9:8000"}},
+                {"model_name": PROXY_CLOUD, "litellm_params": params},
+            ]})
+            assert table is not None and table.place(PROXY_CLOUD) == "cloud", api_base
+            d.fleet.set_routes("gpu", table)
+            discovery._store(f"fleet-gpu|http://{GPU_HOST}", [LOCAL_MODEL, PROXY_CLOUD], at=time.monotonic())
+            invalidate_model_catalog()
+            assert egress.stays_on_this_network("fleet-gpu", pm, None, PROXY_CLOUD) is False
+            assert egress.model_place("fleet-gpu", pm, None, PROXY_CLOUD) == "cloud"
+            assert [m["model"] for s in MR.offered(d) for m in s["models"]] == [LOCAL_MODEL], api_base
+            r = await _relay(_token(a), {**_HI, "model": PROXY_CLOUD})
+            assert r.status_code == 403, r.text
+            assert r.json()["detail"] == MR.cloud_words("desk", PROXY_CLOUD)
+        assert gpu.calls == [], "nothing was sent to the desk's model server"
+        # The laptop asks again: only the local model is in its menu.
+        assert (await MR.sync(a.state.d)) == {"desk": "shared"}
+        assert [r["model"] for r in _peer_rows(a)] == [LOCAL_MODEL]
+    finally:
+        await _close(ca, cb)
+
+
+async def test_a_paired_computers_model_calls_never_run_out_of_the_guessing_budget(tmp_path, lan):
+    """Review round 2: a model call and the laptop's check before it spend
+    nothing of the per-address budget that stops token guessing (41-a's 60 a
+    minute): a busy chat or agent run is answered past it. A token no
+    pairing here made still spends it, and past it the address is refused
+    before any read. One minute that never ends (an injected clock)."""
+    from iron_jarvis.agents.task_door import ADDRESS_TRIES_MAX, door_for
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    door = door_for(b.state.platform)
+    now = time.monotonic()
+    door._clock = lambda: now
+    try:
+        token = _token(a)
+        over = ADDRESS_TRIES_MAX + 5
+        codes = [(await _relay(token, _HI)).status_code for _ in range(over)]
+        assert codes == [200] * over, codes
+        assert len(gpu.calls) == over
+        async with httpx.AsyncClient(base_url=f"http://{B_HOST}", timeout=60) as raw:
+            for _ in range(5):
+                listed = await raw.get(PEER_MODELS_PATH, headers={"Authorization": f"Bearer {token}"})
+                assert listed.status_code == 200, listed.text
+        # Junk: refused 401 while the guessing budget lasts, then 429.
+        junk: list[int] = []
+        for _ in range(ADDRESS_TRIES_MAX + 1):
+            junk.append((await _relay("not-a-pairing-token-42a", _HI)).status_code)
+            if junk[-1] == 429:
+                break
+        assert junk[-1] == 429 and set(junk[:-1]) == {401} and len(junk) == ADDRESS_TRIES_MAX + 1, junk
+        # Past it, the address is refused before the token is read.
+        r = await _relay(token, _HI)
+        assert r.status_code == 429, r.text
+        assert len(gpu.calls) == over
+    finally:
+        await _close(ca, cb)
+
+
+async def test_chat_makes_a_model_the_desk_shares_the_default_without_asking_the_desk(tmp_path, lan, monkeypatch):
+    """Review round 2: "use qwen3-coder on desk by default" in chat. The
+    desk's server lists what the desk said it shares (its last answer), never
+    a request to a path the desk's door turns away."""
+    from iron_jarvis.daemon.routes import connections as C
+    from iron_jarvis.tools.base import ToolContext
+
+    asked: list[str] = []
+
+    async def no_fetch(d, url, *a, **kw):
+        asked.append(str(url))
+        raise AssertionError("a model list was fetched")
+
+    monkeypatch.setattr(C, "fetch_endpoint_models", no_fetch)
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    p = a.state.platform
+    try:
+        tool = p.registry.get("model_server_default")
+        ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="chat", config=p.config,
+                          event_bus=p.event_bus, engine=p.engine, thread_id="chat_t1")
+        net.calls.clear()
+        listed = await tool.execute({"server": "desk"}, ctx)
+        assert listed.ok and LOCAL_MODEL in listed.output and CLOUD_MODEL not in listed.output, listed
+        res = await tool.execute({"server": "desk", "model": LOCAL_MODEL}, ctx)
+        assert res.ok, res.error
+        assert (p.config.default_provider, p.config.default_model) == (_peer_provider(a), LOCAL_MODEL)
+        assert res.output == f"{LOCAL_MODEL} on desk is now the default model."
+        missing = await tool.execute({"server": "desk", "model": CLOUD_MODEL}, ctx)
+        assert not missing.ok and "is not in desk's list" in missing.error
+        assert asked == [] and not [c for c in net.calls if c["url"].startswith(f"http://{B_HOST}")]
+        # A pairing that shares nothing now says so in words.
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        gone = await tool.execute({"server": "desk", "model": LOCAL_MODEL}, ctx)
+        assert not gone.ok, gone
     finally:
         await _close(ca, cb)

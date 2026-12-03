@@ -106,9 +106,24 @@ TASK_RATE_WINDOW_S = 60.0
 #: four times one remote's 60 messages a minute.
 ADDRESS_TRIES_MAX = 60
 INBOUND_ADDRESS_TRIES_MAX = 240
+#: Next leaps 42-a review: a paired computer's MODEL calls ("Use my models",
+#: ``peers/model_relay``) come as often as its chats and agent runs send
+#: them, so they take from their own budget ("models"), twenty a second, and
+#: spend the guessing budget above only with a token no pairing here made
+#: (``peers/door.peer_for`` with ``calls=True``).
+MODELS_ADDRESS_TRIES_MAX = 1200
 ADDRESS_WINDOW_S = 60.0
 #: Addresses remembered at once (the oldest is dropped past it).
 ADDRESSES_KEPT = 2048
+
+
+def _address_limit(door: str) -> int:
+    """Tries a minute from one address at ``door``."""
+    if door == "inbound":
+        return INBOUND_ADDRESS_TRIES_MAX
+    if door == "models":
+        return MODELS_ADDRESS_TRIES_MAX
+    return ADDRESS_TRIES_MAX
 
 #: The run option naming the pairing a task came from (``PeerRecord.id``),
 #: so removing that pairing finds and stops its runs (v1.509.0, F5).
@@ -475,10 +490,24 @@ class TaskDoor:
         message-back door, ``INBOUND_ADDRESS_TRIES_MAX``) per
         ``ADDRESS_WINDOW_S``. Taken FIRST, before any token is read; past it,
         False. Pure memory, never blocks."""
-        limit = INBOUND_ADDRESS_TRIES_MAX if door == "inbound" else ADDRESS_TRIES_MAX
+        limit = _address_limit(door)
         with self._lock:
             table = self._address_hits.setdefault(door, {})
             return self._take(table, plain_address(source), limit, ADDRESS_WINDOW_S)
+
+    def address_spent(self, source: object, door: str = "task") -> bool:
+        """Is ``source`` past its budget at ``door`` NOW? Counts nothing
+        (next leaps 42-a review: a model call asks this of the guessing
+        budget before it reads a token). Pure memory, never blocks."""
+        limit = _address_limit(door)
+        with self._lock:
+            q = self._address_hits.get(door, {}).get(plain_address(source))
+            if not q:
+                return False
+            now = self._clock()
+            while q and now - q[0] > ADDRESS_WINDOW_S:
+                q.popleft()
+            return len(q) >= limit
 
     # -- what happened -------------------------------------------------------
 

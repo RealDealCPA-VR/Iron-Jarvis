@@ -344,6 +344,17 @@ async def read_models(d: Any, node: Any) -> tuple[list[str], str]:
 
     from ..daemon.routes.connections import fetch_endpoint_models
 
+    if getattr(node, "source", "") == "peer":
+        # Next leaps 42-a review: a server a paired computer shares lists
+        # what that computer said it shares (its last answer, as the model
+        # menu does), never a request: its address answers only the peer door.
+        try:
+            shared = list(d.fleet.peer_models(node.id))
+        except Exception:  # noqa: BLE001
+            shared = []
+        if shared:
+            return shared, ""
+        return [], "it shares no models with this computer right now"
     try:
         answer = await fetch_endpoint_models(d, node.base_url, getattr(node, "protocol", "openai") or "openai")
     except HTTPException as exc:
