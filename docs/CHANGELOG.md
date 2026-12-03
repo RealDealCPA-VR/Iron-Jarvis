@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.653.1
+
+**Three things that failed only on a busy PC now work.** The sealed room waits for Docker or Podman to start up, Emergency stop during a check fix's push always says how the push really ended, and a **Comment** press made the moment a coding session's changes appear opens its box.
+
 ## v1.653.0
 
 **A fix to Iron Jarvis is a suggestion with its evidence.** When a tool keeps failing because of Iron Jarvis's **own** code (the PDF reader failing on rotated pages five times this week, say), Improvements now shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times this week", with the evidence lines (how often and where, the error as Iron Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two answers, **Fix it tonight** and **Not now**.
@@ -77,7 +81,3 @@
 ## v1.638.0
 
 **Agent runs leave a recap.** Chats already leave a short recap when they go quiet: what was done, what was decided and what is still open, so the next chat in that folder starts knowing.
-
-## v1.637.0
-
-**Teach Iron Jarvis from one chat.** Did a job well once, in Claude Code, in Codex or in an Iron Jarvis chat?
