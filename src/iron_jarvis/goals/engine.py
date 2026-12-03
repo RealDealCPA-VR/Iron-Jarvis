@@ -74,7 +74,7 @@ from typing import Any
 from ..core.logging import get_logger
 from ..core.models import AgentType, Session, SessionStatus
 from ..core.db import session_scope
-from .goal_list import LIST_INSTRUCTION, list_block
+from .goal_list import LIST_INSTRUCTION, PROGRESS_TITLE, list_block
 from .models import GoalContractRecord, budget_exceeded, budget_reached_words, grants_violation
 from .store import GoalStore
 
@@ -1512,7 +1512,7 @@ class GoalEngine:
         last_sid = str(checkpoint.get("last_session_id") or "")
         if last_sid:
             lines = [
-                "## Progress so far (deterministic checkpoint)",
+                PROGRESS_TITLE,  # H-3 review: shown_task cuts here
                 f"- previous session: {last_sid} (iteration "
                 f"{int(checkpoint.get('iteration') or 0)})",
             ]

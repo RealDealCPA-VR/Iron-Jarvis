@@ -29,6 +29,11 @@ from typing import Any
 LIST_TITLE = "## The goal's list (kept from one try to the next)"
 #: The standing instruction each try ends with (the plan's own words).
 LIST_INSTRUCTION = "Take the next items from the list. Add what you find. Report what remains."
+#: H-3 review: the heading of the checkpoint block code adds to every try
+#: after the first (``goals/engine._compose_task``: the previous try's session
+#: id and iteration, the ledger's files, the previous try's model-written
+#: report). Model-facing, like the list block: :func:`shown_task` cuts it.
+PROGRESS_TITLE = "## Progress so far (deterministic checkpoint)"
 #: How many items still to do the block names (the rest are counted).
 LIST_BLOCK_ITEMS = 20
 #: Longest an item's name is shown in the block (a key may be 500 long).
@@ -206,22 +211,30 @@ def shown_task(task: Any, origin: Any) -> str:
     a hover title, a phone message, a report line, a chat answer that names a
     run, what memory keeps of it). THE ONE PLACE THAT DECIDES.
 
-    A goal's try (``origin`` ``goal:<id>``) shows its goal's own words only
-    (:func:`own_words`: the contract, "Done when" and the progress so far,
-    never the list block, which names the list tools by their ids and holds
-    the data fence, nor the standing instruction); a follow-up made from one
-    before H-3 shows the follow-up's own words (before the continue door's
-    recap). Every other run's task is returned exactly as it is. What the
-    MODEL is told is never this: the try's task, list block and all, stays on
-    its row (``Session.task``). ``tests/test_h3_goal_try_words.py`` fails when
-    a new place reads a run's task without this. Pure; never raises."""
+    A goal's try (``origin`` ``goal:<id>``) shows its goal's own words only:
+    the contract and "Done when". Never the checkpoint block of a later try
+    (:data:`PROGRESS_TITLE`: the previous try's session id and iteration, the
+    ledger's files, the previous try's report), never the list block (which
+    names the list tools by their ids and holds the data fence), nor the
+    standing instruction (:func:`own_words`). A follow-up made from one before
+    H-3 shows the follow-up's own words (before the continue door's recap).
+    Every other run's task is returned exactly as it is. What the MODEL is
+    told is never this: the try's task, checkpoint and list block and all,
+    stays on its row (``Session.task``). ``tests/test_h3_goal_try_words.py``
+    fails when a new place reads a run's task without this. Pure; never
+    raises."""
     text = str(task or "")
     if not goal_of_origin(origin):
         return text
     at = text.find(CONTINUE_RECAP_MARK)
     if at > 0:
         text = text[:at]
-    return own_words(text)
+    text = own_words(text)
+    # The checkpoint comes after the goal's words, at the start of a line.
+    at = text.find("\n" + PROGRESS_TITLE)
+    if at >= 0:
+        text = text[:at]
+    return text.rstrip()
 
 
 def shown_task_of(run: Any) -> str:
@@ -314,6 +327,7 @@ __all__ = [
     "NEXT_ITEMS",
     "NEXT_ITEM_CHARS",
     "NEXT_NOTE_CHARS",
+    "PROGRESS_TITLE",
     "VIEW_ITEMS",
     "goal_of_origin",
     "list_block",

@@ -13,7 +13,8 @@
  *    failed items" on its list, the sentence once, "Autonomy" a link;
  *  - a try a restart cut off: its card (the bell's and the run page's) offers
  *    Dismiss and the sentence, never Continue;
- *  - the board's card of a failed try: no Retry;
+ *  - the board's card of a failed try: no Retry; of a try waiting for review:
+ *    no Add context (it posts a Continue), the sentence instead;
  *  - every other run keeps all of them.
  *
  * Harness: the run page's (leap-08b-goal-try-words) mocks.
@@ -22,7 +23,7 @@ import type { ReactNode } from "react";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => {
   class FakeApiError extends Error {
@@ -294,5 +295,35 @@ describe("the board's card of a failed run", () => {
     card("user");
     expect(screen.getByTestId("failed-retry")).toBeTruthy();
     expect(screen.queryByTestId("goal-try-doors")).toBeNull();
+  });
+});
+
+// H-3 review: "Add context" posts /sessions/{id}/continue, a Continue door.
+describe("the board's card of a run waiting for review", () => {
+  const card = (origin: string | null) =>
+    render(
+      <KanbanActionsContext.Provider value={{ reload: () => {}, notify: () => {} }}>
+        <DndContext>
+          <SessionCard session={run(origin, { status: "completed" })} lane="review" onApprove={() => {}} onReject={() => {}} />
+        </DndContext>
+      </KanbanActionsContext.Provider>,
+    );
+
+  it("a goal's try: no Add context, the sentence instead, nothing posted", () => {
+    card("goal:g1");
+    expect(screen.queryByRole("button", { name: /Add context/ })).toBeNull();
+    expect(screen.queryByPlaceholderText(/extra context/)).toBeNull();
+    expect(screen.getAllByTestId("goal-try-doors")).toHaveLength(1);
+    expect(screen.getByTestId("goal-try-doors").textContent).toBe(GOAL_TRY_DOORS_WORDS);
+    expect(api.posts.filter((p) => p.endsWith("/continue"))).toEqual([]);
+  });
+
+  it("any other run keeps Add context, and it posts a Continue", async () => {
+    card("user");
+    expect(screen.queryByTestId("goal-try-doors")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Add context/ }));
+    fireEvent.change(screen.getByPlaceholderText(/extra context/), { target: { value: "Use the 2025 rates." } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    await waitFor(() => expect(api.posts).toContain(`/sessions/${ID}/continue`));
   });
 });

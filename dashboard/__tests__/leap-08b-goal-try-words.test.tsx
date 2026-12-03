@@ -10,9 +10,12 @@
  * its own panel on the run page, as **The goal's list** (VOCABULARY.md).
  *
  * Pinned here:
- *  - lib/goalTryWords' two strings ARE the daemon's (read from goal_list.py);
+ *  - lib/goalTryWords' strings ARE the daemon's (read from goal_list.py);
  *  - withoutGoalList cuts a try's task at the list block (or drops a lone
- *    standing instruction) and leaves every other task as it is;
+ *    standing instruction), and a later try's at its checkpoint block too
+ *    (H-3 review: "## Progress so far (deterministic checkpoint) - previous
+ *    session: s_1 (iteration 1)" is the engine's, not the goal's), and leaves
+ *    every other task as it is;
  *  - the REAL run page of a goal's try (first try, and a later one with
  *    items): no text matches /worklist/i, the title and the Summary line are
  *    the goal's words, and the panel still shows "The goal's list";
@@ -134,7 +137,7 @@ import SessionDetailPage from "@/app/sessions/[id]/page";
 import SessionsPage from "@/app/sessions/page";
 import { SessionCard } from "@/components/kanban/SessionCard";
 import { askedText, runTitle } from "@/components/sessions/runPageWords";
-import { GOAL_LIST_INSTRUCTION, GOAL_LIST_TITLE, withoutGoalList } from "@/lib/goalTryWords";
+import { GOAL_LIST_INSTRUCTION, GOAL_LIST_TITLE, GOAL_PROGRESS_TITLE, withoutGoalList } from "@/lib/goalTryWords";
 import type { SessionView } from "@/lib/types";
 
 const readRepo = (rel: string) =>
@@ -150,10 +153,13 @@ const FIRST_TRY = [
     "needs done with `worklist_add` (one item each), then work through them.",
   GOAL_LIST_INSTRUCTION,
 ].join("\n\n");
-const LATER_WORDS =
-  `${GOAL_WORDS}\n\n## Progress so far (deterministic checkpoint)\n- previous session: s_1 (iteration 1)`;
+/* A later try's checkpoint block (engine._compose_task): the engine's, never
+ * shown (H-3 review). */
+const LATER_CHECKPOINT =
+  `${GOAL_PROGRESS_TITLE}\n- previous session: s_1 (iteration 1)\n- previous report: Asked supplier A.`;
 const LATER_TRY = [
-  LATER_WORDS,
+  GOAL_WORDS,
+  LATER_CHECKPOINT,
   [
     GOAL_LIST_TITLE,
     "From the list itself: 1 done, 2 still to do, 1 of them being worked on (of 3).",
@@ -181,16 +187,19 @@ describe("the goal's own words", () => {
     const py = readRepo("src/iron_jarvis/goals/goal_list.py");
     expect(py).toContain(`LIST_TITLE = ${JSON.stringify(GOAL_LIST_TITLE)}`);
     expect(py).toContain(`LIST_INSTRUCTION = ${JSON.stringify(GOAL_LIST_INSTRUCTION)}`);
+    expect(py).toContain(`PROGRESS_TITLE = ${JSON.stringify(GOAL_PROGRESS_TITLE)}`);
   });
 
   it("a try's task without the list block and the standing instruction", () => {
     expect(withoutGoalList(FIRST_TRY)).toBe(GOAL_WORDS);
-    expect(withoutGoalList(LATER_TRY)).toBe(LATER_WORDS);
+    // A later try: the goal's words only, never its checkpoint (H-3 review).
+    expect(withoutGoalList(LATER_TRY)).toBe(GOAL_WORDS);
+    expect(withoutGoalList(`${GOAL_WORDS}\n\n${LATER_CHECKPOINT}`)).toBe(GOAL_WORDS);
     expect(withoutGoalList(FIRST_TRY.replace(/\n/g, "\r\n"))).toBe(GOAL_WORDS);
     // A try composed with no list (no list store) ends with the instruction.
     expect(withoutGoalList(`${GOAL_WORDS}\n\n${GOAL_LIST_INSTRUCTION}`)).toBe(GOAL_WORDS);
     // The title and the whole ask on demand are the goal's words.
-    expect(askedText(LATER_TRY)).toBe(LATER_WORDS);
+    expect(askedText(LATER_TRY)).toBe(GOAL_WORDS);
     expect(runTitle(FIRST_TRY).title).toBe("Chase every supplier quote.");
     expect(runTitle(FIRST_TRY).full ?? "").not.toMatch(/worklist|goal's list/i);
   });
@@ -199,6 +208,8 @@ describe("the goal's own words", () => {
     for (const task of [
       "Rename the scans",
       `Explain what "${GOAL_LIST_TITLE}" means in the goal's run`,
+      `Explain what "${GOAL_PROGRESS_TITLE}" means`,
+      `${GOAL_PROGRESS_TITLE}\n- my own notes`,
       "Summarise\n\n---\n\nthe notes",
       "",
     ]) {
@@ -290,8 +301,8 @@ describe("a goal's try in the runs list and on the board", () => {
       expect(a).not.toBeNull();
       return a as HTMLElement;
     });
-    expect(link.getAttribute("title")).toBe(LATER_WORDS);
-    expect(link.getAttribute("aria-label")).toBe(LATER_WORDS);
+    expect(link.getAttribute("title")).toBe(GOAL_WORDS);
+    expect(link.getAttribute("aria-label")).toBe(GOAL_WORDS);
     expect(link.textContent ?? "").toContain("Chase every supplier quote.");
     expect(container.textContent ?? "").not.toMatch(/worklist|goal's list \(kept/i);
   });

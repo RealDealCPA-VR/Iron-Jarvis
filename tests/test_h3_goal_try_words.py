@@ -1,9 +1,12 @@
 """H-3 (fix 1): a goal's try is shown in its goal's own words, everywhere.
 
-A goal's try is TOLD its goal's words followed by the list block code adds
-for the model (``goals/goal_list.list_block``: the list's counts, its next
-items FENCED as data, the list tools by their ids) and the standing
-instruction. Those parts are the model's. 08-b took them off the run page's
+A goal's try is TOLD its goal's words followed by the parts code adds for
+the model: on every try after the first the checkpoint block
+(``goal_list.PROGRESS_TITLE``: the previous try's session id and iteration,
+the ledger's files, the previous try's report), then the list block
+(``goals/goal_list.list_block``: the list's counts, its next items FENCED as
+data, the list tools by their ids) and the standing instruction. Those parts
+are the model's. 08-b took them off the run page's
 title and Summary, the runs list and the board card; its last review found
 six more places, the most visible being the bell's card for a try a restart
 cut off ("## The goal's list (kept from one try th…").
@@ -17,10 +20,13 @@ Pinned here, through the real daemon (``create_app``), the real goal engine,
 orchestrator and agent loop, with a stand-in model that records what it is
 told (no real model is called):
 
-* the MODEL is still told the whole task, list block and fenced item and all
-  (and the row keeps it);
-* every surface the owner reads says the goal's own words and never the list
-  block, its fence or the tool names;
+* the MODEL is still told the whole task, checkpoint, list block and fenced
+  item and all (and the row keeps it), on the first try and on a later one;
+* every surface the owner reads says the goal's own words and never the
+  checkpoint block (H-3 review: the bell's restart card of a later try read
+  "## Progress so far (deterministic checkpoint) - previous session: ..."),
+  the list block, its fence or the tool names, on the first try and on a
+  later one;
 * every other run's task is shown exactly as it is;
 * THE NEXT ONE: a scan of ``src/iron_jarvis`` fails when a new place reads a
   run's task without ``shown_task`` (each place that may is listed below with
@@ -46,6 +52,7 @@ from iron_jarvis.goals.goal_list import (
     CONTINUE_RECAP_MARK,
     LIST_INSTRUCTION,
     LIST_TITLE,
+    PROGRESS_TITLE,
     shown_task,
     shown_task_of,
 )
@@ -59,9 +66,14 @@ SRC = REPO / "src" / "iron_jarvis"
 
 CONTRACT = "Chase every supplier quote."
 ITEM = "supplier Q-17"
-#: What may never reach the owner from a goal's try: the list block's
-#: heading, its fence, the list tools by id and the standing instruction.
-ENGINE_WORDS = (LIST_TITLE, _FENCE_TOP, "worklist_next", "worklist_add", LIST_INSTRUCTION)
+#: What may never reach the owner from a goal's try: the checkpoint block's
+#: heading and lines, the list block's heading, its fence, the list tools by
+#: id and the standing instruction.
+ENGINE_WORDS = (
+    PROGRESS_TITLE, "Progress so far", "previous session:", "(iteration", "previous report:",
+    "files recorded by the ledger", LIST_TITLE, _FENCE_TOP, "worklist_next", "worklist_add",
+    LIST_INSTRUCTION,
+)
 
 
 class _Told(MockLLMAdapter):
@@ -100,10 +112,12 @@ def _engine_words(text: str) -> list[str]:
     return [w for w in ENGINE_WORDS if w in text]
 
 
-def _one_try(app, p) -> tuple[dict, str, list[tuple[str, dict]]]:
-    """A goal (through the route) with an item on its list, and ONE real try
-    of it (the real engine, orchestrator and agent loop; the stand-in model).
-    Returns the goal, the try's session id and every event published."""
+def _two_tries(app, p) -> tuple[dict, list[str], list[tuple[str, dict]]]:
+    """A goal (through the route, no "Done when") with an item on its list,
+    and TWO real tries of it (the real engine, orchestrator and agent loop;
+    the stand-in model): the second carries the checkpoint block (H-3
+    review). Returns the goal, the tries' session ids (first, later) and
+    every event published."""
     client = TestClient(app)
     r = client.post("/goals", json={"name": "quotes", "contract_text": CONTRACT, "budget": {"max_dollars": 5}})
     assert r.status_code == 200, r.text
@@ -117,44 +131,57 @@ def _one_try(app, p) -> tuple[dict, str, list[tuple[str, dict]]]:
         return await publish(type_, payload, *a, **kw)
 
     p.event_bus.publish = spy  # type: ignore[method-assign]
+    sids: list[str] = []
     try:
-        result = asyncio.run(p.goal_engine.run_iteration(goal["id"]))
+        for _ in range(2):
+            result = asyncio.run(p.goal_engine.run_iteration(goal["id"]))
+            assert result.get("ok") and result.get("session_id"), result
+            sids.append(result["session_id"])
     finally:
         p.event_bus.publish = publish  # type: ignore[method-assign]
-    assert result.get("session_id"), result
-    return goal, result["session_id"], seen
+    return goal, sids, seen
 
 
 def test_the_model_is_told_the_whole_try_and_the_owner_sees_the_goals_words(desk):
     app, p, told = desk
-    goal, sid, events = _one_try(app, p)
+    goal, (first, later), events = _two_tries(app, p)
     client = TestClient(app)
 
-    # THE MODEL is told the try's whole task: the goal's words, the list
-    # block with its item fenced as data, the standing instruction.
-    assert told.seen, "the try never reached the model"
-    first_user = next(text for role, text in told.seen[0] if role == "user")
+    # THE MODEL is told each try's whole task: the goal's words, the list
+    # block with its item fenced as data, the standing instruction; and on
+    # the later try the checkpoint block too (the first try's session id,
+    # its iteration and its report).
+    told_users = [next(text for role, text in call if role == "user") for call in told.seen]
+    assert told_users, "the tries never reached the model"
     for part in (CONTRACT, LIST_TITLE, _FENCE_TOP, ITEM, LIST_INSTRUCTION):
-        assert part in first_user, part
-    with session_scope(p.engine) as db:
-        row = db.get(SessionRow, sid)
-        kept = row.task
-    assert LIST_TITLE in kept and ITEM in kept and kept.endswith(LIST_INSTRUCTION)
-    shown = shown_task(kept, f"goal:{goal['id']}")
-    assert shown == CONTRACT and not _engine_words(shown)
+        assert part in told_users[0], part
+    assert PROGRESS_TITLE not in told_users[0]
+    later_told = [t for t in told_users if PROGRESS_TITLE in t]
+    assert later_told, "the later try was never told its checkpoint"
+    for part in (CONTRACT, f"- previous session: {first} (iteration 1)", "- previous report: Asked the suppliers.",
+                 LIST_TITLE, _FENCE_TOP, ITEM, LIST_INSTRUCTION):
+        assert part in later_told[0], part
+    for sid, checkpoint in ((first, False), (later, True)):
+        with session_scope(p.engine) as db:
+            kept = db.get(SessionRow, sid).task
+        assert LIST_TITLE in kept and ITEM in kept and kept.endswith(LIST_INSTRUCTION)
+        assert (PROGRESS_TITLE in kept) is checkpoint and (first in kept) is checkpoint
+        shown = shown_task(kept, f"goal:{goal['id']}")
+        assert shown == CONTRACT and not _engine_words(shown), shown
 
-    # EVERY session row a route serves (``_session_view``): the runs list,
-    # the run page, a project's runs, the team tree...
-    rows = [s for s in client.get("/sessions").json()["sessions"] if s["id"] == sid]
-    assert [s["task"] for s in rows] == [CONTRACT]
-    assert client.get(f"/sessions/{sid}").json()["session"]["task"] == CONTRACT
-    # The run's receipt and its export.
-    assert client.get(f"/sessions/{sid}/result").json()["task"] == CONTRACT
-    md = client.get(f"/sessions/{sid}/export?format=md").text
-    assert md.startswith(f"# Iron Jarvis session — {CONTRACT}\n"), md[:200]
-    assert not _engine_words(md.split("## Tool calls")[0])
-    exported = client.get(f"/sessions/{sid}/export?format=json").json()
-    assert exported["session"]["task"] == CONTRACT
+    for sid in (first, later):
+        # EVERY session row a route serves (``_session_view``): the runs
+        # list, the run page, a project's runs, the team tree...
+        rows = [s for s in client.get("/sessions").json()["sessions"] if s["id"] == sid]
+        assert [s["task"] for s in rows] == [CONTRACT]
+        assert client.get(f"/sessions/{sid}").json()["session"]["task"] == CONTRACT
+        # The run's receipt and its export.
+        assert client.get(f"/sessions/{sid}/result").json()["task"] == CONTRACT
+        md = client.get(f"/sessions/{sid}/export?format=md").text
+        assert md.startswith(f"# Iron Jarvis session — {CONTRACT}\n"), md[:200]
+        assert not _engine_words(md.split("## Tool calls")[0])
+        exported = client.get(f"/sessions/{sid}/export?format=json").json()
+        assert exported["session"]["task"] == CONTRACT
 
     # The ACTIVITY lines: no event of the try carries the list block.
     assert any(t == "session.created" for t, _ in events)
@@ -164,28 +191,33 @@ def test_the_model_is_told_the_whole_try_and_the_owner_sees_the_goals_words(desk
         if "task" in payload:
             assert payload["task"] == CONTRACT, (type_, payload)
 
-    # THE BELL's card (and the Overview's note) for a try a restart cut off.
-    with session_scope(p.engine) as db:
-        row = db.get(SessionRow, sid)
-        row.status = SessionStatus.FAILED
-        row.interrupted_at = utcnow()
-        db.add(row)
-        db.commit()
-    (cut,) = [s for s in client.get("/sessions/interrupted").json()["sessions"] if s["id"] == sid]
-    assert cut["task"] == CONTRACT and cut["objective"] == CONTRACT, cut
+    # THE BELL's card (and the Overview's note) for a try a restart cut off:
+    # the first try and a later one (H-3 review: the later one's card read
+    # "...## Progress so far (deterministic checkpoint) - previous session").
+    for sid in (first, later):
+        with session_scope(p.engine) as db:
+            row = db.get(SessionRow, sid)
+            row.status = SessionStatus.FAILED
+            row.interrupted_at = utcnow()
+            db.add(row)
+            db.commit()
+    cut = {s["id"]: s for s in client.get("/sessions/interrupted").json()["sessions"]}
+    for sid in (first, later):
+        assert cut[sid]["task"] == CONTRACT and cut[sid]["objective"] == CONTRACT, cut[sid]
 
     # THE PHONE's /sessions.
     from iron_jarvis.reflex.commands import CommandInterpreter
 
     said = asyncio.run(CommandInterpreter(p, p.goal_engine.orch, None).interpret("/sessions"))
-    assert CONTRACT in said and not _engine_words(said), said
+    assert CONTRACT in said and not _engine_words(said) and first not in said, said
 
     # Chat's lookup of past work names it in the goal's words.
     from iron_jarvis.projects.recent_activity import run_line
 
-    with session_scope(p.engine) as db:
-        line = run_line(db.get(SessionRow, sid))
-    assert CONTRACT in line and not _engine_words(line), line
+    for sid in (first, later):
+        with session_scope(p.engine) as db:
+            line = run_line(db.get(SessionRow, sid))
+        assert CONTRACT in line and not _engine_words(line), line
 
 
 def test_a_later_try_and_an_older_follow_up_read_in_the_owners_words():
@@ -197,7 +229,9 @@ def test_a_later_try_and_an_older_follow_up_read_in_the_owners_words():
         LIST_INSTRUCTION,
     ])
     words = shown_task(later, "goal:g1")
-    assert words.startswith(CONTRACT) and "Done when:" in words and "Progress so far" in words
+    # The contract and "Done when" only: never the checkpoint (H-3 review).
+    assert words == f"{CONTRACT}\n\nDone when: every supplier has sent a quote", words
+    assert "Progress so far" not in words and "(iteration" not in words and "s_1" not in words
     assert not _engine_words(words) and ITEM not in words
     # A follow-up made from a try before H-3: its own words, never the recap
     # (which quotes the old task, list block and all).

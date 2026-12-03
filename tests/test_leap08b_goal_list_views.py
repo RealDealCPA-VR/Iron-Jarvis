@@ -181,9 +181,11 @@ def test_a_goal_deleted_while_its_try_ran_keeps_its_list_clear(desk, monkeypatch
 
 
 def test_a_continue_of_a_deleted_goals_try_never_refills_its_list(desk):
-    """Continue (or Run again) on a deleted goal's finished try keeps the
-    goal's origin: its work goes to the set-aside list the delete's Undo
-    brings back, never to the deleted goal's own list."""
+    """A run with a deleted goal's origin (a follow-up made from one of its
+    tries before H-3: since H-3 the doors refuse a Continue or a Run again of
+    a goal's try, tests/test_h3_goal_try_doors, so this row is inserted by
+    hand) sends its work to the set-aside list the delete's Undo brings back,
+    never to the deleted goal's own list."""
     app, p = desk
     client = TestClient(app)
     goal = _made(client)

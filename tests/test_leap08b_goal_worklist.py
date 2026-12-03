@@ -219,9 +219,12 @@ async def test_a_crashed_tries_claims_are_released_at_the_start_of_the_next(
 async def test_items_held_by_a_run_still_working_are_kept_at_the_next_try(
     engine, platform, orchestrator
 ):
-    """A Continue (or Run again) of a goal's try keeps the goal's origin and
-    works the same list beside the goal's own tries: what it holds while it
-    is still working is never handed out to the next try."""
+    """A run with a goal's origin that is not the goal's own try works the
+    same list beside the goal's tries: what it holds while it is still
+    working is never handed out to the next try. Since H-3 the doors refuse
+    a Continue or a Run again of a goal's try (tests/test_h3_goal_try_doors),
+    so this row (inserted by hand) stands for a follow-up made before H-3,
+    or a helper under a try, still running."""
     goal = await _goal(engine)
     board = f"goal:{goal.id}"
     platform.worklist.add(board, [("supplier A", ""), ("supplier B", "")])

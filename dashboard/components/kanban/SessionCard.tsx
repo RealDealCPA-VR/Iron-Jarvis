@@ -315,9 +315,20 @@ export function SessionCard({
       // Paused run (v1.227.0): "Add context" posts /continue, which a
       // running session cannot take — the ask is answered on its page.
       <WaitingFooter session={session} />
-    ) : effLane === "review" && !isGoalTry(session.origin) ? (
-      // H-3: a goal's try takes no follow-up (its goal's next try goes on).
-      <AddContext session={session} />
+    ) : effLane === "review" ? (
+      // H-3: a goal's try takes no follow-up (its goal's next try goes on):
+      // where "Add context" would be, the card says so.
+      isGoalTry(session.origin) ? (
+        <div
+          className="pointer-events-auto mt-2.5 border-t border-white/[0.06] pt-2.5"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <GoalTryDoorsNote />
+        </div>
+      ) : (
+        <AddContext session={session} />
+      )
     ) : undefined;
 
   const teamBadge =
