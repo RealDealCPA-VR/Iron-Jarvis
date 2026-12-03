@@ -7109,9 +7109,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (tool === PLAN_TOOL) return;
     if (extension) {
       // Next leaps 20-b: "Allow for this chat" on the card that asked to use
-      // an extension in this chat is the same as switching it on under
-      // + › Connections: the extension is turned on for the chat (saved with
-      // it), and its tools ride every later message from there.
+      // an extension in this chat is the same as switching it on in the
+      // Tools menu › Connections: the extension is turned on for the chat
+      // (saved with it), and its tools ride every later message from there.
       turnOnConnectors([extension]);
       return;
     }

@@ -282,13 +282,167 @@ async def test_an_unticked_extension_shows_one_card_and_allow_for_this_chat_turn
     )
     body = _body(ws, "Fax this form to the bank", thread_id="thread-fax", approval_mode="approve_for_me")
     frames, cards, done = await _stream(app, body, model, decision="conversation")
-    assert len(cards) == 1, [c.get("tool") for c in cards]
+    assert len(cards) == 2, [c.get("tool") for c in cards]
     card = cards[0]
     assert card["tool"] == SEND and card.get("use_extension") == {"id": FAX, "name": FAX}, card
     assert card.get("can_always") is False and not card.get("once_only"), card
     assert "not on for this chat" in card.get("why", ""), card
+    # The reader of the extension now on for the chat ran with no card; the
+    # changer on that first card, found by the lookup, shows the lookup's
+    # once-only card on its NEXT call (rule 1: the yes turned the extension
+    # on, it granted no tool a lookup found).
+    again = cards[1]
+    assert again["tool"] == SEND and "use_extension" not in again, again
+    assert again.get("once_only") is True and again.get("once_reason") == "looked_up", again
     assert calls == ["send_fax", "get_fax_status", "send_fax"], calls
     assert X.USE.state("thread\x1fthread-fax", FAX) == X.YES
+
+
+@pytest.mark.asyncio
+async def test_after_allow_for_this_chat_a_changer_the_lookup_brought_still_shows_its_card(desk):
+    """Under "Don't ask": the lookup brings a reader and a changer of an
+    extension that is not on for the chat. The reader's card is answered
+    "Allow for this chat" (the extension is on); the changer the same lookup
+    brought keeps the lookup's once-only card (rule 1), never a grant."""
+    app, ws = desk
+    p = app.state.platform
+    calls: list = []
+    _connect(p, calls=calls)
+    model = _lookup_then(_call(2, STATUS, id="f1"), _call(3, SEND, number="555 0100"), "Sent.")
+    body = _body(ws, "Did my fax go through? If not, send it again.", thread_id="thread-yolo-on",
+                 approval_mode="yolo")
+    _frames, cards, _done = await _stream(app, body, model, decision="conversation")
+    assert [c.get("tool") for c in cards] == [STATUS, SEND], cards
+    assert cards[0].get("use_extension", {}).get("id") == FAX, cards[0]
+    assert "use_extension" not in cards[1], cards[1]
+    assert cards[1].get("once_only") is True and cards[1].get("once_reason") == "looked_up", cards[1]
+    assert calls == ["get_fax_status", "send_fax"], calls
+    assert X.USE.state("thread\x1fthread-yolo-on", FAX) == X.YES
+
+
+def _answer_after_link(app, seen: list, decision: str, turn: str, thread: str):
+    """The page's first save lands while the card waits: the turn is linked
+    to its new chat (``POST /chat/turns/{id}/thread``), then the card is
+    answered."""
+    from tests.test_chat_approvals_v1187 import _asgi_post
+
+    async def answer(data):
+        seen.append(data)
+        if len(seen) == 1:
+            status, raw = await _asgi_post(app, f"/chat/turns/{turn}/thread", {"thread_id": thread})
+            assert status == 200, raw
+        status, raw = await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": decision})
+        assert status == 200, raw
+
+    return answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link", ["while_the_card_waits", "after_the_reply"])
+async def test_deny_on_a_new_chats_first_message_keeps_the_extension_out_of_that_chat(desk, link):
+    """A new chat's first message is sent before the chat has an id (no
+    thread_id); the page names its chat a moment later. Deny on that
+    message's card holds for the chat's next message, which carries the id:
+    no second card, nothing runs."""
+    from tests.test_chat_approvals_v1187 import _asgi_post, _drive_stream
+
+    app, ws = desk
+    p = app.state.platform
+    calls: list = []
+    _connect(p, calls=calls)
+    thread = f"thread-new-{link}"
+    model = _lookup_then(_call(2, STATUS, id="f1"), "Not checked.")
+    first = _body(ws, "did my fax go through")  # a new chat: no thread_id yet
+    turn = first["turn_id"]
+    cards: list = []
+    p.router.stream = model.stream
+    if link == "while_the_card_waits":
+        answer = _answer_after_link(app, cards, "deny", turn, thread)
+    else:
+        from tests.test_script_power_lanes_v1473 import _answer as _plain_answer
+
+        answer = _plain_answer(app, cards, "deny")
+    await _drive_stream(app, first, answer)
+    assert [c.get("tool") for c in cards] == [STATUS], cards
+    if link == "after_the_reply":
+        status, raw = await _asgi_post(app, f"/chat/turns/{turn}/thread", {"thread_id": thread})
+        assert status == 200, raw
+    assert calls == []
+    assert X.USE.state(f"thread\x1f{thread}", FAX) == X.NO
+    # The chat's next message carries its id: not brought again, no card.
+    model = _lookup_then(_call(2, STATUS, id="f1"), "I won't use the fax extension here.")
+    second = _body(ws, "check the fax status again", thread_id=thread, approval_mode="approve_for_me")
+    _frames, cards2, _done = await _stream(app, second, model, decision="once")
+    assert cards2 == [], [(c.get("tool"), c.get("use_extension")) for c in cards2]
+    assert calls == [], "the extension ran in the chat the user kept it out of"
+    assert "the user said no to using the extension" in "\n".join(model.tool_texts[1]), model.tool_texts
+
+
+def test_a_link_moves_a_first_turns_answers_to_its_chat_and_a_no_stands(desk):
+    """The store itself: an offer, then the link, then the answer under the
+    turn's own key lands on the chat; an answer beats an offer and a no beats
+    a yes when both already hold one."""
+    X.USE.clear()
+    X.USE.offer("turn\x1ft-a", FAX)
+    X.link_turn("t-a", "chat-a")
+    assert X.USE.state("thread\x1fchat-a", FAX) == X.OFFERED
+    X.USE.answer("turn\x1ft-a", FAX, False)  # the running turn's own key
+    assert X.USE.state("thread\x1fchat-a", FAX) == X.NO
+    # Answered before the link; the chat already holds an offer.
+    X.USE.answer("turn\x1ft-b", FAX, False)
+    X.USE.offer("thread\x1fchat-b", FAX)
+    X.link_turn("t-b", "chat-b")
+    assert X.USE.state("thread\x1fchat-b", FAX) == X.NO
+    # A yes never undoes the chat's no.
+    X.USE.answer("turn\x1ft-c", FAX, True)
+    X.USE.answer("thread\x1fchat-c", FAX, False)
+    X.link_turn("t-c", "chat-c")
+    assert X.USE.state("thread\x1fchat-c", FAX) == X.NO
+    # Nothing to link: nothing changes, never raises.
+    X.link_turn("", "chat-d")
+    X.link_turn("t-d", "")
+    assert X.USE.state("thread\x1fchat-d", FAX) == ""
+
+
+def test_a_tool_of_an_extension_not_on_does_not_join_where_there_is_no_plain_chat(desk):
+    """A coding session or an agent run has no chat to remember a card's
+    answer in: nothing could hold the tool, so it does not join."""
+    app, ws = desk
+    p = app.state.platform
+    _connect(p)
+    lists = dict(armed=[], auto_armed=[], asks_list=[], overrides={}, armed_grant=set(), found_asks=set())
+    how, why = X.join_one(
+        SEND, ctx=_ctx(p, ws, thread="t", session="build:x"), body=None, registry=p.registry,
+        perms=p.permissions, granted=set(), can_ask=True, local_only=False, not_asked=False, **lists,
+    )
+    assert (how, why) == ("", X.WHY_NO_CHAT.format(app=FAX)), (how, why)
+    assert lists == dict(armed=[], auto_armed=[], asks_list=[], overrides={}, armed_grant=set(),
+                         found_asks=set()), lists
+    # The control: the same tool in a plain chat joins held for its card.
+    how, _why = X.join_one(
+        SEND, ctx=_ctx(p, ws, thread="t"), body=None, registry=p.registry, perms=p.permissions,
+        granted=set(), can_ask=True, local_only=False, not_asked=False, **lists,
+    )
+    assert how == "use" and lists["asks_list"] == [SEND]
+
+
+def test_every_sentence_names_the_chats_tools_menu_for_the_switch():
+    """The chat's extension switches are in the Tools menu (the wrench) ›
+    Connections; "+ › Connections" is a different button (v1.358.0)."""
+    from pathlib import Path
+
+    from iron_jarvis.core import auto_approve as A
+
+    for words in (X.DECLINED_REFUSAL, X.WHY_NOT_ON, A.ASK_RULES["use_extension"]):
+        assert "+ ›" not in words and "Tools menu › Connections" in words, words
+    root = Path(__file__).resolve().parents[1]
+    handbook = (root / "docs" / "HANDBOOK.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    start = handbook.index("## Jarvis finds your extensions, and the Directory's")
+    section = handbook[start:handbook.index("\n---\n", start)]
+    assert "+ ›" not in section and "**Tools**" in section, section[:400]
+    row = next(ln for ln in (root / "VOCABULARY.md").read_text(encoding="utf-8").splitlines()
+               if "phase 20-b" in ln)
+    assert "+ ›" not in row and "**Tools** menu › **Connections**" in row, row
 
 
 @pytest.mark.asyncio

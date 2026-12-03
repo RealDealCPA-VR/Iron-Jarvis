@@ -448,8 +448,9 @@ export function ApprovalCard({
       {approval.useExtension && (
         // Next leaps 20-b: Jarvis found this tool in an extension that is not
         // on for this chat: ONE card per extension per chat asks to use it
-        // here ("Allow for this chat" turns it on, as + › Connections does;
-        // the `why` line says so). A card without it is unchanged.
+        // here ("Allow for this chat" turns it on, as the Tools menu ›
+        // Connections does; the `why` line says so). A card without it is
+        // unchanged.
         <p
           data-testid="approval-use-extension"
           className="text-[13px] font-medium leading-relaxed text-zinc-100 [overflow-wrap:anywhere]"

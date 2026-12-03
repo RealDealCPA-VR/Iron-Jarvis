@@ -3830,6 +3830,12 @@ def register(app: FastAPI, d) -> None:
         tid = str((body or {}).get("thread_id") or "").strip()[:80]
         if not tid:
             raise HTTPException(status_code=400, detail="thread_id is required")
+        # Next leaps 20-b: what the turn was offered or answered about using
+        # an extension is the chat's now (one card per extension per chat).
+        # In memory, before any await; never raises.
+        from ...capability_search.extensions import link_turn as _ext_link_turn
+
+        _ext_link_turn(turn_id, tid)
         logs = _turn_logs(d)
         lg = logs.get(turn_id)
         if lg is not None:

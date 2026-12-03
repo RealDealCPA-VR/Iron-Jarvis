@@ -102,11 +102,12 @@ ASK_RULES: dict[str, str] = {
     "locked": "its app asks before each use",
     # Next leaps 20-b: Jarvis found this tool in an extension that is not on
     # for this chat (``capability_search/extensions``). One card per extension
-    # per chat: "Allow for this chat" is the same as switching it on under
-    # + › Connections.
+    # per chat: "Allow for this chat" is the same as switching it on in the
+    # chat's Tools menu › Connections.
     "use_extension": (
         "Jarvis found this in an extension that is not on for this chat. "
-        "“Allow for this chat” turns that extension on here, as + › Connections does"
+        "“Allow for this chat” turns that extension on here, as the chat's Tools menu › "
+        "Connections does"
     ),
     "low_trust": "the chat read something it does not trust",
     "folder_command": "it runs a command the folder wrote",

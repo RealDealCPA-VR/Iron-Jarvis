@@ -34,11 +34,14 @@ there (never a second one):
    shows that card in every approval setting, Auto included, as "Use <the
    extension> for this chat?"; "Allow for this chat" is the same as ticking
    it (the page ticks it; this reply's other tools of it join as the tick
-   arms them, a changer the lookup brought keeps its card), Deny keeps it out
-   of this chat (its calls are refused in words, never carded again).
-   "Allow once" runs that one call and asks again next time. Where nobody can
-   be asked (the POST lane: the phone, an API caller) such a tool does not
-   join at all.
+   arms them, and a changer the lookup brought, the carded one included,
+   keeps its card on every later call), Deny keeps it out of this chat (its
+   calls are refused in words, never carded again). "Allow once" runs that
+   one call and asks again next time. A new chat's first message has no
+   chat id yet: its answers move to the chat when the page names it
+   (:func:`link_turn`). Where nobody can be asked (the POST lane: the phone,
+   an API caller) or there is no plain chat (an agent run, a coding session)
+   such a tool does not join at all.
 
 3. MISSES (20-a). A word only a Directory entry knows is still a word nothing
    in Iron Jarvis knows (``index.CapabilityIndex.unknown_words``), so a request
@@ -325,34 +328,54 @@ def directory_line(entry: Any) -> "tuple[str, dict[str, Any]]":
 # one answer per extension per chat
 # --------------------------------------------------------------------------- #
 OFFERED, YES, NO = "offered", "yes", "no"
+#: Which answer stands when a new chat's first turn and the chat itself both
+#: hold one (:meth:`_Use.link`): an answer beats an offer, and a no beats a
+#: yes (the safe side; the chat's own switch turns it on again).
+_RANK = {OFFERED: 1, YES: 2, NO: 3}
+
+
+def _thread_key(thread_id: Any) -> str:
+    return f"thread\x1f{thread_id}"
+
+
+def _turn_key(turn_id: Any) -> str:
+    return f"turn\x1f{turn_id}"
 
 
 def chat_key(ctx: Any = None, body: Any = None) -> str:
     """The plain chat a call or a turn belongs to: its saved thread, else the
-    turn (a new chat's first message). "" for anything that is not a plain
-    chat (an agent run, a coding session): nothing is offered there."""
+    turn (a new chat's first message, which the page names its chat a moment
+    later: :func:`link_turn`). "" for anything that is not a plain chat (an
+    agent run, a coding session): nothing is offered there."""
     session = str(getattr(ctx, "session_id", "") or "chat") if ctx is not None else "chat"
     if session != "chat":
         return ""
     for source in (ctx, body):
         thread = str(getattr(source, "thread_id", "") or "").strip()
         if thread:
-            return f"thread\x1f{thread}"
+            return _thread_key(thread)
     for source in (ctx, body):
         turn = str(getattr(source, "turn_id", "") or "").strip()
         if turn:
-            return f"turn\x1f{turn}"
+            return _turn_key(turn)
     return ""
 
 
 class _Use:
     """Per chat: each extension a lookup OFFERED and the user's answer
     (``yes`` = on for this chat, as ticked; ``no`` = kept out of it).
-    Bounded; never raises."""
+    A new chat's first turn, once the page names its chat (:meth:`link`),
+    reads and writes the chat's own answers. Bounded; never raises."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._by: "OrderedDict[str, dict[str, str]]" = OrderedDict()
+        #: A new chat's first turn -> the chat it was named (bounded).
+        self._alias: "OrderedDict[str, str]" = OrderedDict()
+
+    def _key(self, key: str) -> str:
+        """*key*, or the chat a linked turn belongs to (under the lock)."""
+        return self._alias.get(key, key)
 
     def _chat(self, key: str) -> dict[str, str]:
         got = self._by.get(key)
@@ -367,16 +390,44 @@ class _Use:
         if not key or not app:
             return ""
         with self._lock:
-            return str((self._by.get(key) or {}).get(app, ""))
+            return str((self._by.get(self._key(key)) or {}).get(app, ""))
 
     def _set(self, key: str, app: str, state: str) -> None:
         if not key or not app:
             return
         with self._lock:
-            got = self._chat(key)
+            got = self._chat(self._key(key))
             if app not in got and len(got) >= MAX_APPS_PER_CHAT:
                 return
             got[app] = state
+
+    def link(self, turn_id: Any, thread_id: Any) -> None:
+        """A NEW chat's first turn was named its chat (``POST
+        /chat/turns/{id}/thread``: the page sends no chat id until its first
+        save lands). What that turn was offered or answered is the chat's
+        (an answer beats an offer, a no beats a yes), and the turn reads and
+        writes the chat's answers from now on, so one card per extension per
+        chat holds across the first message and the next."""
+        turn = str(turn_id or "").strip()
+        thread = str(thread_id or "").strip()
+        if not turn or not thread:
+            return
+        src_key, dst_key = _turn_key(turn), _thread_key(thread)
+        with self._lock:
+            while len(self._alias) >= MAX_CHATS and src_key not in self._alias:
+                self._alias.popitem(last=False)
+            self._alias[src_key] = dst_key
+            self._alias.move_to_end(src_key)
+            src = dict(self._by.get(src_key) or {})
+            if not src:
+                return
+            dst = self._chat(dst_key)
+            for app, said in src.items():
+                if _RANK.get(said, 0) <= _RANK.get(dst.get(app, ""), 0):
+                    continue
+                if app not in dst and len(dst) >= MAX_APPS_PER_CHAT:
+                    continue
+                dst[app] = said
 
     def offer(self, key: str, app: str) -> None:
         """A lookup brought one of *app*'s tools into a chat it is not on
@@ -398,9 +449,19 @@ class _Use:
     def clear(self) -> None:
         with self._lock:
             self._by.clear()
+            self._alias.clear()
 
 
 USE = _Use()
+
+
+def link_turn(turn_id: Any, thread_id: Any) -> None:
+    """``POST /chat/turns/{id}/thread`` named a new chat's first turn's chat:
+    :meth:`_Use.link`. Never raises."""
+    try:
+        USE.link(turn_id, thread_id)
+    except Exception:  # noqa: BLE001 — the link itself already landed
+        return
 
 
 def waits_for_yes(ctx: Any, name: Any) -> bool:
@@ -419,7 +480,7 @@ def waits_for_yes(ctx: Any, name: Any) -> bool:
 DECLINED_REFUSAL = (
     "NOT RUN: the user said no to using the extension “{app}” in this chat, so its "
     "tools are not used here. Do not try it again; tell the user they can turn it on for "
-    "this chat under + › Connections if they change their mind."
+    "this chat in the chat's Tools menu › Connections if they change their mind."
 )
 
 
@@ -474,9 +535,11 @@ def answered(
     chat. "conversation" (Allow for this chat) is the same as ticking it: the
     extension is on for this chat, and this reply's other tools of it that the
     lookup brought join as the tick arms them (a reader granted, a changer
-    keeps a card each call: the lookup's rule 1). "deny" keeps it out of this
-    chat. "once" changes nothing (the next call asks again). In place, never
-    raises."""
+    keeps a card each call: the lookup's rule 1). The carded tool itself, if
+    it changes something, keeps that card on its NEXT call too: the yes
+    turned the extension on, and granted no tool a lookup found. "deny"
+    keeps it out of this chat. "once" changes nothing (the next call asks
+    again). In place, never raises."""
     try:
         app = server_of(name)
         key = chat_key(ctx)
@@ -490,6 +553,10 @@ def answered(
         USE.answer(key, app, True)
         from ..tools.permissions import asks_each_use
 
+        carded = registry.get(name)
+        if (found_asks is not None and carded is not None
+                and not (_reads(carded) and not asks_each_use(carded))):
+            found_asks.add(name)
         if not isinstance(ask_armed, list):
             return
         for other in list(ask_armed):
@@ -516,8 +583,12 @@ WHY_NOT_HERE = "it cannot run in this chat"
 WHY_DECLINED = "the user said no to using the extension “{app}” in this chat"
 WHY_NOT_ON = (
     "its extension “{app}” is not on for this chat, and nobody can be asked here; "
-    "the user can turn it on for this chat under + › Connections, or ask on the chat page"
+    "the user can turn it on for this chat in the chat's Tools menu › Connections, or ask on "
+    "the chat page"
 )
+#: Not a plain chat (an agent run, a coding session): no card can turn an
+#: extension on there, so a tool of one that is not on does not join.
+WHY_NO_CHAT = "its extension “{app}” is not on here, and only a chat can turn it on"
 #: How the join's note names a tool that joined behind the extension's card.
 USE_WORDS = (
     "its extension is not on for this chat: when you call it, the user sees ONE card to "
@@ -612,6 +683,10 @@ def join_one(
         armed_grant.discard(name)
         found_asks.add(name)
         return "ask_found", ""
+    if not chat:
+        # No plain chat to remember the answer in: nothing could hold the
+        # tool for its card, so it does not join.
+        return "", WHY_NO_CHAT.format(app=app)
     if not can_ask or asks_list is None or found_asks is None:
         return "", WHY_NOT_ON.format(app=app)
     if not_asked:
@@ -759,6 +834,7 @@ __all__ = [
     "directory_for",
     "extension_entries",
     "join_one",
+    "link_turn",
     "refusal",
     "signature",
     "still_offered",

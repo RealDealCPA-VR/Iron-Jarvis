@@ -138,19 +138,21 @@ nothing different.
 
 - **An extension you connected, not on for this chat.** Ask in plain words
   ("send this form to my lawyer's fax") and Jarvis finds the tool in your
-  fax extension even when it is not switched on under **+ › Connections**.
-  The first time it wants to use it, one card asks: **Use faxline for this
-  chat?**, with what it is about to do. **Allow for this chat** turns that
-  extension on for this chat, exactly as **+ › Connections** does, and it
-  stays on for the chat. **Allow once** does this one thing and asks again
-  next time. **Deny** keeps the extension out of this chat: Jarvis does not
-  use it or offer it here again (turn it on under **+ › Connections** if you
-  change your mind). One card per extension per chat, whatever your approval
-  setting, Auto included.
+  fax extension even when it is not switched on in the chat's **Tools** menu
+  (the wrench) › **Connections**. The first time it wants to use it, one
+  card asks: **Use faxline for this chat?**, with what it is about to do.
+  **Allow for this chat** turns that extension on for this chat, exactly as
+  its switch under **Tools** › **Connections** does, and it stays on for the
+  chat. **Allow once** does this one thing and asks again next time.
+  **Deny** keeps the extension out of this chat: Jarvis does not use it or
+  offer it here again (turn it on under **Tools** › **Connections** if you
+  change your mind). One card per extension per chat, the chat's very first
+  message included, whatever your approval setting, Auto included.
 - **A tool that changes something still asks.** Once an extension is on for
   the chat, a tool of it that Jarvis found by looking it up (rather than one
-  your own words or the switch brought) shows its card each time it would
-  change something, as every tool found by a lookup does.
+  your own words or the switch brought), the one on that first card
+  included, shows its card each time it would change something, as every
+  tool found by a lookup does.
 - **An extension in the Directory.** When the closest thing Iron Jarvis has
   for your request is an extension you have not connected, the reply can
   say so, and a door under it opens that extension's own **Connect** step in

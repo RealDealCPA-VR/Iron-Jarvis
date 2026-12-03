@@ -1584,8 +1584,8 @@ export interface PendingApproval {
    *  a listing row). */
   quarantined?: boolean;
   /** Next leaps 20-b: the extension this card asks to use in this chat (it is
-   *  not on for it); "Allow for this chat" turns it on, as + › Connections
-   *  does. Absent on every other card. */
+   *  not on for it); "Allow for this chat" turns it on, as the Tools menu ›
+   *  Connections does. Absent on every other card. */
   useExtension?: { id: string; name: string };
 }
 

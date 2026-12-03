@@ -8,7 +8,7 @@
  *    only) on the pending approval, and only when it is sent;
  *  - the card that asks to use an extension in this chat says "Use faxline
  *    for this chat?"; its "Allow for this chat" hands the page the
- *    extension (the page turns it on, as + › Connections does), and any other
+ *    extension (the page turns it on, as the Tools menu › Connections does), and any other
  *    card hands the tool alone, as before;
  *  - a missing item names the Directory extensions that can do it, each a
  *    link to its own Connect step (a path of this app only; nothing is added
@@ -157,7 +157,7 @@ describe("the card that asks to use an extension in this chat", () => {
     tool: "mcp__faxline__send_fax",
     args: { number: "555 0100" },
     timeoutS: 0,
-    why: "Jarvis found this in an extension that is not on for this chat. “Allow for this chat” turns that extension on here, as + › Connections does",
+    why: "Jarvis found this in an extension that is not on for this chat. “Allow for this chat” turns that extension on here, as the chat's Tools menu › Connections does",
   };
 
   it("asks to use it here, and Allow for this chat hands the page the extension", async () => {
@@ -311,15 +311,20 @@ describe("the Directory opened at one extension's Connect step", () => {
 });
 
 describe("the chat page turns the extension on for the chat", () => {
-  it("its one grant path hands an extension to the + › Connections switch, not the tool list", async () => {
+  it("its one grant path hands an extension to the Tools menu › Connections switch, not the tool list", async () => {
     // The chat page is one very large component; its grant path is read from
     // source, the house pattern for app/chat/page.tsx (vocabulary.test.ts).
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
-    const src = readFileSync(join(__dirname, "..", "app", "chat", "page.tsx"), "utf-8");
+    // CI's Windows runners check out with CRLF: normalised at the reader, so
+    // the slice below ends at the function's own close.
+    const src = readFileSync(join(__dirname, "..", "app", "chat", "page.tsx"), "utf-8").replace(/\r\n/g, "\n");
     const at = src.indexOf("function armFromApproval(tool: string, extension?: string)");
     expect(at).toBeGreaterThan(0);
-    const body = src.slice(at, src.indexOf("\n  }\n", at));
+    const end = src.indexOf("\n  }\n", at);
+    expect(end).toBeGreaterThan(at);
+    const body = src.slice(at, end);
+    expect(body.length).toBeLessThan(6000); // the one function, never the rest of the page
     expect(body).toMatch(/if \(extension\) \{[\s\S]*turnOnConnectors\(\[extension\]\);\s*return;/);
     expect(src).toContain("onConversation={armFromApproval}");
   });
