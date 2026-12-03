@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A goal's try speaks in the goal's words, and goes on only through the goal (v1.655.1)
+## A goal's try speaks in the goal's words, and goes on only through the goal (v1.656.1)
 
 Wherever one try of a goal is shown (the bell's card for a try a restart cut
 off, the runs list, a project's runs, the phone's /sessions, chat's answers
@@ -140,14 +140,15 @@ A try's page and its card on the board no longer offer **Continue**,
 goal's report in chat no longer offers **Keep going**, so a goal's list is
 only ever worked by the goal itself, inside its budget; the page says
 instead: **This run is one try of a goal: only the goal's own tries go on
-with its list. Goals are on Autonomy.** Items on the list that failed can
-still be tried again: **Open the N failed items again** on the try's page
-puts them back among still to do, starts nothing, and the goal's next try
-takes them up. A try also reads a client's earlier work only when the goal's
-own words name that client: a client named only in an item on the goal's
-list, or in the report of the try before it, is left out, because Iron
-Jarvis wrote those words, not you. A client your goal names is read exactly
-as before.
+with its list. Goals are on Autonomy.** While the goal still has tries to
+come, items on its list that failed can be tried again: **Open the N failed
+items again** on the try's page puts them back among still to do, starts
+nothing, and the goal's next try takes them up. A try also reads a client's
+earlier work only when the goal's own words name that client, or when it
+works in that client's folder: a client named only in an item on the goal's
+list, or in the report of the try before it, is otherwise left out, because
+Iron Jarvis wrote those words, not you. A client your goal names is read
+exactly as before.
 
 ---
 

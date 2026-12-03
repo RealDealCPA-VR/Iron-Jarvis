@@ -24,6 +24,10 @@ on the first try and looks up both clients' work on the second:
   exactly as before;
 * the try is still TOLD the second client's name (what a try is told never
   changes);
+* a goal started in a project whose folder is a confirmed client's runs in
+  that folder and is told that client's work by the folder rule, though its
+  goal's words never name it; a client named only in a list item is still
+  refused there;
 * a run that is not a goal's try reads its whole task as before, even when
   that task holds the list block's heading;
 * a run from another app or another computer still reads no owner words
@@ -177,6 +181,59 @@ def test_a_client_only_the_model_named_is_refused_to_a_goals_try(tmp_path, where
         assert refused.output == NAME_THE_CLIENT, refused.output
         assert SECOND_WORK not in refused.output and "logo-final.png" not in refused.output
         assert read.ok and FIRST_WORK in read.output and NAME_THE_CLIENT not in read.output, read.output
+        for row in calls.values():
+            assert SECOND_WORK not in row.output and "logo-final.png" not in row.output, row.output
+    finally:
+        _stop(p)
+
+
+def test_a_try_in_a_clients_own_folder_is_told_that_clients_work(tmp_path):
+    """The Handbook's other half (H-3, the last review): a goal started in a
+    project whose folder is a confirmed client's runs IN that folder
+    (``orchestrator.create_session``'s project branch), and the folder rule
+    tells its try that client's earlier work although the goal's own words
+    never name it, as a chat in that folder is told it. A second client named
+    only in a list item a model wrote is still refused, and the refusal is
+    recorded on the try's own call."""
+    model = _Worker(item=f"Ask {SECOND} for the logo files")
+    app, p = _desk(tmp_path, model)
+    folder = tmp_path / "work" / FIRST
+    try:
+        client = TestClient(app)
+        r = client.post("/projects", json={"name": "Brochures", "root": str(folder)})
+        assert r.status_code == 200, r.text
+        words = "Gather the brochure files."
+        r = client.post("/goals", json={"name": "brochure", "contract_text": words,
+                                        "project_id": r.json()["id"], "budget": {"max_dollars": 5}})
+        assert r.status_code == 200, r.text
+        goal_id = r.json()["goal"]["id"]
+        sids = []
+        for _ in range(2):
+            result = asyncio.run(p.goal_engine.run_iteration(goal_id))
+            assert result.get("ok") and result.get("session_id"), result
+            sids.append(result["session_id"])
+        with session_scope(p.engine) as db:
+            later = db.get(SessionRow, sids[1])
+            task, shown, ws = later.task, shown_task_of(later), str(later.workspace_path or "")
+
+        # It works IN the client's own folder, and its goal's words name no
+        # client; the second client is only in what a model wrote.
+        assert keys.folder_key(keys.home_folder(ws)) == keys.folder_key(keys.home_folder(str(folder))), ws
+        assert FIRST not in shown and SECOND not in shown and SECOND in task, (shown, task)
+
+        # THE REAL WALL of the try: the folder's client is its own; no client
+        # is named (the list item names nobody the owner's words did not).
+        seen = model.walls[task]
+        assert seen.ok and seen.owner == f"client:{FIRST_ID}", seen
+        assert frozenset(seen.named) == frozenset(), seen
+
+        # Recorded on the try's own calls: the folder's client READ, the
+        # client only a model named REFUSED in the tool's own words.
+        calls = _lookups(p, sids[1])
+        assert set(calls) == {FIRST, SECOND}, calls
+        read, refused = calls[FIRST], calls[SECOND]
+        assert read.ok and FIRST_WORK in read.output and NAME_THE_CLIENT not in read.output, read.output
+        assert refused.output == NAME_THE_CLIENT, refused.output
         for row in calls.values():
             assert SECOND_WORK not in row.output and "logo-final.png" not in row.output, row.output
     finally:

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.656.1
+
+**A goal's try speaks in the goal's words, and goes on only through the goal.** Wherever one try of a goal is shown (the bell's card for a try a restart cut off, the runs list, a project's runs, the phone's /sessions, chat's answers and what Iron Jarvis remembers), it reads in the goal's own words, never the notes Iron Jarvis adds for the model about its list and the try before it.
+
 ## v1.656.0
 
 **Ask for one PDF and get it, and copy any chat reply as a fix request.** Asking chat to put several documents "into one PDF" now gives the reply the tool that merges PDFs, and every chat reply has a small button, **Copy as a fix request**, for a reply that went wrong.
@@ -77,7 +81,3 @@
 ## v1.641.0
 
 **Choose where taught work moves to.** A new setting, **Move taught work to** (Settings › Memory & you › Night review), says which model the skills you teach should run on.
-
-## v1.640.0
-
-**Claude listed once, and an old Claude Code says so.** When you are signed in to Claude but have no Anthropic key of your own, the model menu used to show **Anthropic** and **Claude Code** as two groups with the same models: both ran through the same Claude sign-in.
