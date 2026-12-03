@@ -785,7 +785,10 @@ async def run_client_wall(platform, session):
     """The CLIENT WALL of one agent run (v1.499.0,
     ``workmap.clients.wall.turn_wall``): the owner of its folder
     (:func:`run_client_folder`) and the confirmed clients its TASK names —
-    ``session.task`` is the owner's words (a chat's hand-off carries them).
+    ``session.task`` is the owner's words (a chat's hand-off carries them);
+    for a goal's try only its goal's own words (H-3,
+    ``goals.goal_list.shown_task_of``: never a list item or an earlier
+    try's report, which a model wrote).
     Off the loop and bounded by ``workmap.clients.CLIENT_HOP_MAX_S``; past
     the bound or on any error it FAILS CLOSED (``ok=False``: memory recall
     drops every chat passage). Never raises.
@@ -817,7 +820,13 @@ async def _own_client_wall(platform, session):
     from ..mcpserver.app_work import app_of_origin as _app_of_origin
 
     from_app = bool(_app_of_origin(getattr(session, "origin", "")))
-    owner_words = "" if (run_is_remote(session) or from_app) else str(getattr(session, "task", "") or "")
+    # H-3: a GOAL'S TRY carries what a model wrote (the list's items, the
+    # previous try's report) after the goal's own words; those are data,
+    # never the owner's, so they name no client. ``shown_task_of`` keeps only
+    # the goal's contract and "Done when" (every other run's task as it is).
+    from ..goals.goal_list import shown_task_of as _shown_task_of
+
+    owner_words = "" if (run_is_remote(session) or from_app) else _shown_task_of(session)
 
     def _read():
         from ..workmap.clients import wall as _wall

@@ -32,8 +32,22 @@ told (no real model is called):
   run's task without ``shown_task`` (each place that may is listed below with
   the reason it never reaches the owner), and when a listed place reads it
   more times than it has reasons for (H-3 review 4: a new event inside the
-  agent loop was absorbed by the loop's model-facing reads). It sees a READ
-  of ``.task``: a value already read and later passed on is the reviewer's.
+  agent loop was absorbed by the loop's model-facing reads). It counts a
+  read of ``<x>.task`` whatever follows it (``row.task.strip()``,
+  ``s.task.splitlines()[0]``, ``s.task.replace(...)``, a slice, an f-string,
+  a ``task=`` argument, a column in a query such as
+  ``select(Session.task)`` or ``Session.task.contains(...)``; H-3 review 5),
+  skipping only ``self.task`` and an asyncio task's own attributes
+  (``.task.done()``, ``.task.cancel()``...), and ``getattr(x, "task")``.
+  NOT COVERED by the scan: a dict's ``["task"]`` or ``.get("task")`` (a
+  session's dict or API row, an event's payload), a row dumped whole
+  (``model_dump``), SQL written as text, ``getattr(x, name)`` with the name
+  in a variable, a value read earlier and passed on, and the dashboard's own
+  reads of a session's ``.task``. A dict or a dashboard row holds a run's
+  task only after a ``.task`` read the scan sees where it is made (every
+  session row goes through ``_session_view``, every event of a try is
+  pinned below) or a whole row dumped, which nothing here catches.
+  ``test_the_scan_sees_each_everyday_way_to_read_a_task`` pins both lists.
 """
 
 from __future__ import annotations
@@ -285,7 +299,6 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("agents/orchestrator.py", "_run_session_body"): (_MATCH,),
     ("agents/orchestrator.py", "continue_session"): (_MODEL + " (and a goal's try is refused first)",),
     ("agents/orchestrator.py", "rerun_session"): (_MODEL + " (and a goal's try is refused first)",),
-    ("agents/runtime.py", "_own_client_wall"): (_MATCH + " (the client wall)",),
     ("agents/runtime.py", "_person_words"): (_MODEL,),
     ("agents/runtime.py", "_project_context"): (_MODEL,),
     ("agents/runtime.py", "_run_body"): (
@@ -303,7 +316,12 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("assignments/store.py", "retry"): (_NOT_A_RUN,),
     ("capability/store.py", "proposal_view"): (_NOT_A_RUN + " (the model's own words on its request)",),
     ("checks/second.py", "for_run"): (_MODEL,),
-    ("coach/signals.py", "run_signals"): (_MATCH + " (finding a follow-up by its recap)",) * 2,
+    ("coach/signals.py", "run_signals"): (
+        _MATCH + " (finding a follow-up by its recap)",
+        _MATCH + " (finding a follow-up by its recap)",
+        # H-3 review 5: seen once the scan counts `.task.<method>`.
+        _MATCH + " (the SQL match ``Session.task.contains(mark)``)",
+    ),
     ("comm/inbound.py", "notify_interrupted"): (_NO_GOAL + " (comm: runs only)",),
     ("daemon/app.py", "_sentinel_view"): (_NOT_A_RUN,),
     ("daemon/chat_turn.py", "settle_route_for_join"): (_NOT_A_RUN,),
@@ -315,7 +333,11 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("daemon/routes/autonomy.py", "create_sentinel"): (_NOT_A_RUN,),
     ("daemon/routes/build_attempts.py", "council_plan"): (_NOT_A_RUN,),
     ("daemon/routes/build_attempts.py", "council_start"): (_NOT_A_RUN,) * 2,
-    ("daemon/routes/build_attempts.py", "maybe_start"): (_NOT_A_RUN,),
+    ("daemon/routes/build_attempts.py", "maybe_start"): (
+        _NOT_A_RUN + " (a council's task)",
+        # H-3 review 5: seen once the scan counts `.task.<method>`.
+        _NOT_A_RUN + " (``req.task.strip()``: the request's own words)",
+    ),
     ("daemon/routes/build_attempts.py", "request_of"): (_NOT_A_RUN,),
     ("daemon/routes/ci_watch.py", "_say_when_free"): (_NOT_A_RUN,),
     ("daemon/routes/ci_watch.py", "_wait_turn"): (_NOT_A_RUN,),
@@ -373,53 +395,141 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
 }
 
 
+#: H-3 review 5: the attributes of an ``asyncio.Task`` held in a ``.task``
+#: field (``self._x.task.done()``, ``job.task.cancel()``): the ONLY ones the
+#: scan skips after ``.task``. Every other attribute after it is a read of
+#: the task's words: ``row.task.strip()``, ``s.task.splitlines()[0]``,
+#: ``s.task.replace(...)``, ``Session.task.contains(...)`` (a ``str`` has
+#: none of these names, so nothing is skipped by mistake).
+_ASYNCIO_TASK_ATTRS = frozenset({
+    "done", "cancel", "cancelled", "result", "exception", "add_done_callback",
+    "remove_done_callback", "get_name", "set_name", "get_coro", "cancelling", "uncancel",
+})
+
+
+def _reads_in(source: str) -> list[tuple[str, int]]:
+    """Every read of a run's task in ``source`` that is not inside a
+    ``shown_task`` call (a name in :data:`_SHOWN`), as (enclosing function,
+    line). A read is ``<x>.task`` whatever follows it (a method, a slice, an
+    f-string, a ``task=`` argument, a column in a query), except ``self.task``
+    and an asyncio task's own attributes (:data:`_ASYNCIO_TASK_ATTRS`), and
+    ``getattr(x, "task"[, default])``. NOT seen (written down, pinned by
+    :func:`test_the_scan_sees_each_everyday_way_to_read_a_task`): a dict's
+    ``["task"]`` or ``.get("task")``, a whole row dumped (``model_dump``), SQL
+    written as text, ``getattr(x, name)`` with the name in a variable, and a
+    value read earlier and passed on."""
+    tree = ast.parse(source)
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+
+    def _func(node: ast.AST) -> str:
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return node.name
+        return "<module>"
+
+    def _shown(node: ast.AST) -> bool:
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+                if name in _SHOWN:
+                    return True
+        return False
+
+    out: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        read = False
+        if isinstance(node, ast.Attribute) and node.attr == "task" and isinstance(node.ctx, ast.Load):
+            if isinstance(node.value, ast.Name) and node.value.id == "self":
+                continue
+            up = parents.get(node)
+            if isinstance(up, ast.Attribute) and up.attr in _ASYNCIO_TASK_ATTRS:
+                continue
+            read = True
+        elif (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+            and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == "task"
+        ):
+            read = True
+        if read and not _shown(node):
+            out.append((_func(node), node.lineno))
+    return out
+
+
 def _raw_task_reads() -> dict[tuple[str, str], list[int]]:
-    """Every read of ``<x>.task`` / ``getattr(x, "task")`` in the package that
-    is not inside a ``shown_task`` call, by (file, enclosing function), with
-    its lines. ``self.task`` and ``x.task.<attr>`` (an asyncio task's
-    methods) are not a run's words."""
+    """:func:`_reads_in` over every file of the package, by (file under
+    ``src/iron_jarvis``, enclosing function), with the lines."""
     out: dict[tuple[str, str], list[int]] = {}
     for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        parents: dict[ast.AST, ast.AST] = {}
-        for node in ast.walk(tree):
-            for child in ast.iter_child_nodes(node):
-                parents[child] = node
-
-        def _func(node: ast.AST) -> str:
-            while node in parents:
-                node = parents[node]
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    return node.name
-            return "<module>"
-
-        def _shown(node: ast.AST) -> bool:
-            while node in parents:
-                node = parents[node]
-                if isinstance(node, ast.Call):
-                    f = node.func
-                    name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
-                    if name in _SHOWN:
-                        return True
-            return False
-
         rel = path.relative_to(SRC).as_posix()
-        for node in ast.walk(tree):
-            read = False
-            if isinstance(node, ast.Attribute) and node.attr == "task" and isinstance(node.ctx, ast.Load):
-                if isinstance(node.value, ast.Name) and node.value.id == "self":
-                    continue
-                if isinstance(parents.get(node), ast.Attribute):
-                    continue
-                read = True
-            elif (
-                isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
-                and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == "task"
-            ):
-                read = True
-            if read and not _shown(node):
-                out.setdefault((rel, _func(node)), []).append(node.lineno)
+        for fn, line in _reads_in(path.read_text(encoding="utf-8")):
+            out.setdefault((rel, fn), []).append(line)
     return out
+
+
+#: H-3 review 5: the everyday ways to write a display line from a run's
+#: task, each ONE read the scan must count (``r.task.strip()[:100]`` is the
+#: reviewer's mutant M2 in ``guide/tools.py``).
+_SEEN_SHAPES = (
+    "def f(r):\n    return r.task",
+    "def f(r):\n    return r.task.strip()[:100]",
+    "def f(s):\n    return s.task.splitlines()[0]",
+    "def f(s):\n    return s.task.replace('\\n', ' ')",
+    "def f(s):\n    return s.task.casefold()",
+    "def f(r):\n    return (r.task or '').strip()",
+    "def f(r):\n    return str(r.task)[:80]",
+    "def f(r):\n    return getattr(r, 'task')",
+    "def f(r):\n    return getattr(r, 'task', '').strip()",
+    "def f(r):\n    return f'{r.task}'",
+    "def f(r):\n    return f'Run: {r.task.strip()!r:>10}'",
+    "def f(r):\n    return dict(task=r.task)",
+    "def f(rows):\n    return [s.task for s in rows]",
+    "def f(rows):\n    return {s.id: s.task[:40] for s in rows}",
+    "async def f(r):\n    return r.task.strip()",
+    "def f(db):\n    return db.exec(select(Session.id, Session.task)).all()",
+    "def f(db, m):\n    return db.exec(select(Session).where(Session.task.contains(m))).all()",
+    "f = lambda r: r.task.title()",
+)
+#: Never a run's words, or already the owner's: no read.
+_NOT_READS = (
+    "def f(self):\n    return self.task",
+    "def f(job):\n    job.task.cancel()",
+    "def f(job):\n    return job.task.done()",
+    "def f(job, cb):\n    job.task.add_done_callback(cb)",
+    "def f(job):\n    return job.task.result()",
+    "def f(r):\n    return shown_task_of(r)",
+    "def f(r):\n    return shown_task(r.task, r.origin)",
+    "def f(r):\n    return shown_task(r.task.strip(), r.origin)[:100]",
+    "def f(r):\n    return display_objective(r.task, r.origin)",
+)
+#: NOT COVERED by the scan (the module docstring and the H-3 rules entry say
+#: so in these words): a dict's ``["task"]`` / ``.get("task")``, a row
+#: dumped whole, SQL as text, a name held in a variable. A dict holds a run's
+#: task only after a ``.task`` read (seen where it is made: ``_session_view``
+#: and every event already carry the goal's words) or a whole row dumped.
+_NOT_COVERED = (
+    "def f(row):\n    return row['task'].strip()",
+    "def f(row):\n    return row.get('task') or ''",
+    "def f(r):\n    return r.model_dump()",
+    "def f(db):\n    return db.exec(text('SELECT task FROM session')).all()",
+    "def f(r, name):\n    return getattr(r, name)",
+)
+
+
+def test_the_scan_sees_each_everyday_way_to_read_a_task():
+    """H-3 review 5 (mutant M2: ``r.task.strip()[:100]`` left the tripwire
+    green): the scan counts a ``.task`` read whatever method follows it,
+    except an asyncio task's own; and what it does NOT see is pinned too, so
+    the docstring and the rules entry claim exactly what it does."""
+    for shape in _SEEN_SHAPES:
+        assert len(_reads_in(shape)) == 1, (shape, _reads_in(shape))
+    for shape in _NOT_READS + _NOT_COVERED:
+        assert _reads_in(shape) == [], (shape, _reads_in(shape))
 
 
 def test_every_place_that_reads_a_runs_task_shows_it_in_the_owners_words():
@@ -468,5 +578,8 @@ def test_the_one_renderer_and_the_restart_list_go_through_shown_task():
         ("agents/orchestrator.py", "_wait_for_slot"),
         ("agents/orchestrator.py", "_post_run_learning"),
         ("reflex/commands.py", "_cmd_sessions"),
+        # H-3 round 6: the client wall reads a goal's try by its goal's own
+        # words (tests/test_h3_goal_try_client_wall.py is the behaviour).
+        ("agents/runtime.py", "_own_client_wall"),
     ):
         assert place not in found, place

@@ -143,7 +143,11 @@ instead: **This run is one try of a goal: only the goal's own tries go on
 with its list. Goals are on Autonomy.** Items on the list that failed can
 still be tried again: **Open the N failed items again** on the try's page
 puts them back among still to do, starts nothing, and the goal's next try
-takes them up.
+takes them up. A try also reads a client's earlier work only when the goal's
+own words name that client: a client named only in an item on the goal's
+list, or in the report of the try before it, is left out, because Iron
+Jarvis wrote those words, not you. A client your goal names is read exactly
+as before.
 
 ---
 
