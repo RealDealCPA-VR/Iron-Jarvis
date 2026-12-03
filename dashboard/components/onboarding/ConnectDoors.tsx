@@ -349,7 +349,9 @@ export function ConnectDoors({
   // ...and what is connected but can only be chosen on Connections.
   const elsewhere = ready
     .filter((c) => !ONE_PRESS.has(c.provider))
-    .map((c) => OTHER_NAMES[c.provider] ?? friendlyProvider(c.provider));
+    // Next leaps 42-a: `c.label` (a paired computer's server is named as its
+    // computer, never by its id; every other row's label IS friendlyProvider).
+    .map((c) => OTHER_NAMES[c.provider] ?? (c.label || friendlyProvider(c.provider)));
 
   /* Which door is open. Local state ONLY (v1.197.0): remembering it would
      resurrect a stale pick on the next visit, and re-picking costs one click. */

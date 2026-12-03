@@ -48,9 +48,10 @@ per relayed call ("For laptop, a paired computer: ran on this PC", provider
 event (also for a call it turned away: "recorded"); the laptop counts the
 call on its chat, as any model call, under the desk's server.
 
-THE LAPTOP (second half): :func:`sync` asks each paired computer that says it
-allows "Use my models" (its last answer, ``they_allow_json``) for its list,
-with the pairing's own token (one bounded request), and hands the registry
+THE LAPTOP (second half): :func:`sync` asks each paired computer for its list,
+whatever its last word said (a tell missed while this computer slept must not
+hide the models until a Check; the answer decides, and the card's cached word
+follows it), with the pairing's own token (one bounded request), and hands the registry
 one ``FleetNode(source="peer")`` per shared server
 (``FleetRegistry.set_peer_nodes``): its address is the pairing's, so Local
 only judges it with the SAME predicate as any server (a pairing at a public
@@ -59,6 +60,11 @@ the other computer says its switches changed, and once at start; never on a
 timer. What was last read is kept in ``<home>/peer-models.json`` (never a
 token), so a restart lists the desk's models at once, marked as not checked
 until the desk answers.
+
+"USE MY MODELS" GOING OFF (or Remove, on either side) stops the relays still
+running for that computer (:func:`cut_off`): one waiting for a slot hears it
+at once, one not streamed is stopped at once (its request to the server is
+closed), a streamed one at its next chunk. Each is refused in words.
 
 A STREAM CUT WHEN THE DESK SLEEPS is refused by name: the relay ends a broken
 upstream with an ``error`` chunk (the laptop's adapter raises it, never reads
@@ -69,6 +75,7 @@ router refuses for a local primary.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -178,12 +185,20 @@ def waiting_words(computer: str) -> str:
     return f"{who} is busy with its own work. This message waits for a free slot there."
 
 
+def _span(seconds: float) -> str:
+    """"40 seconds", "5 minutes": a wait as long as it really was (under a
+    minute is said in seconds, never rounded up to a minute)."""
+    whole = max(1, int(round(float(seconds))))
+    if whole < 60:
+        return f"{whole} second" + ("" if whole == 1 else "s")
+    minutes = max(1, int(round(whole / 60.0)))
+    return f"{minutes} minute" + ("" if minutes == 1 else "s")
+
+
 def busy_words(computer: str, seconds: float) -> str:
     """The refusal when the wait ran out: nothing reached the model."""
-    minutes = max(1, int(round(seconds / 60.0)))
-    unit = "minute" if minutes == 1 else "minutes"
     return (
-        f"{computer} was busy with its own work for {minutes} {unit}, so nothing was sent to its "
+        f"{computer} was busy with its own work for {_span(seconds)}, so nothing was sent to its "
         "model. Try again in a moment."
     )
 
@@ -438,18 +453,30 @@ def _client() -> Any:
 
 
 #: peer id -> how many times "Use my models" went off for it (a running relay
-#: compares the number it started with between chunks and stops when it moved).
+#: compares the number it started with and stops when it moved).
 _OFF_GEN: dict[str, int] = {}
 _OFF_LOCK = threading.Lock()
+#: peer id -> the relays watching for its switch to go off: (their loop,
+#: their event), registered under :data:`_OFF_LOCK` with the number read, so
+#: a switch turned off between the read and the wait is never missed.
+_OFF_WATCH: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 
 
 def cut_off(peer_id: str) -> None:
     """"Use my models" went off for ``peer_id`` (or the pairing ended): its
-    relayed answers still running stop at their next chunk."""
+    relayed answers stop. A request still waiting for a slot hears it at
+    once; an answer not streamed is stopped at once (its request to the
+    server is closed); a streamed answer stops at its next chunk."""
     if not peer_id:
         return
     with _OFF_LOCK:
         _OFF_GEN[peer_id] = _OFF_GEN.get(peer_id, 0) + 1
+        watching = list(_OFF_WATCH.get(peer_id, ()))
+    for loop, event in watching:
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:  # that loop is closed: nothing watches there any more
+            pass
     from ..providers import own_work
 
     own_work.wake_all()  # a request still waiting hears it now
@@ -460,6 +487,51 @@ def _gen(peer_id: str) -> int:
         return _OFF_GEN.get(peer_id, 0)
 
 
+async def _switched_off(peer_id: str, gen: int) -> None:
+    """Returns once "Use my models" went off for ``peer_id`` since ``gen``
+    (at once when it already has). Event-driven, never a poll."""
+    loop = asyncio.get_running_loop()
+    event = asyncio.Event()
+    entry = (loop, event)
+    with _OFF_LOCK:
+        if _OFF_GEN.get(peer_id, 0) != gen:
+            return
+        _OFF_WATCH.setdefault(peer_id, []).append(entry)
+    try:
+        await event.wait()
+    finally:
+        with _OFF_LOCK:
+            left = [e for e in _OFF_WATCH.get(peer_id, ()) if e is not entry]
+            if left:
+                _OFF_WATCH[peer_id] = left
+            else:
+                _OFF_WATCH.pop(peer_id, None)
+
+
+class _SwitchedOff(Exception):
+    """"Use my models" went off while an answer was on its way."""
+
+
+async def _unless_switched_off(coro: Any, peer_id: str, gen: int) -> Any:
+    """``coro``'s result, unless "Use my models" goes off for ``peer_id``
+    first: then ``coro`` is cancelled (its request to the server is closed by
+    the lease) and :class:`_SwitchedOff` is raised."""
+    work = asyncio.ensure_future(coro)
+    off = asyncio.ensure_future(_switched_off(peer_id, gen))
+    try:
+        await asyncio.wait({work, off}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:  # the caller went away: nothing is left running
+        work.cancel()
+        off.cancel()
+        raise
+    if work.done():
+        off.cancel()
+        return work.result()
+    work.cancel()
+    await asyncio.wait({work})
+    raise _SwitchedOff()
+
+
 def _this_name(d: Any) -> str:
     from .store import store_for
 
@@ -467,6 +539,20 @@ def _this_name(d: Any) -> str:
         return store_for(d.platform).this_name()
     except Exception:  # noqa: BLE001
         return "This computer"
+
+
+def _fresh_peer(d: Any, peer: Any) -> Any:
+    """The pairing ``peer`` as the store holds it NOW, or None when it is
+    gone (or is another pairing by the same name). BLOCKING; never raises
+    (a store that cannot be read lets nobody in, as the door does)."""
+    from .store import store_for
+
+    try:
+        now = store_for(d.platform).get(peer.name)
+    except Exception:  # noqa: BLE001
+        log.warning("paired computers: a pairing could not be read again", exc_info=True)
+        return None
+    return now if now is not None and str(now.id) == str(peer.id) else None
 
 
 async def _publish(d: Any, payload: dict[str, Any]) -> None:
@@ -552,7 +638,8 @@ async def _read_body(request: Any) -> dict[str, Any]:
         if len(raw) > MAX_BODY_BYTES:
             raise HTTPException(status_code=413, detail="That request is too large to take.")
     try:
-        body = json.loads(bytes(raw) or b"{}")
+        # Up to 16 MB (a chat with pictures): read off the event loop.
+        body = await asyncio.to_thread(json.loads, bytes(raw) or b"{}")
     except ValueError:
         raise HTTPException(status_code=400, detail="body must be JSON") from None
     if not isinstance(body, dict):
@@ -683,10 +770,20 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
     from .door import peer_for, refuse_unless
 
     peer = await peer_for(d.platform, request)
+    peer_id = str(peer.id)
+    # The number is read BEFORE the switch is read again (fresh, off the
+    # loop): a switch turned off at any moment from here on is seen, either
+    # by that read or by the number moving.
+    started_gen = _gen(peer_id)
     computer = await asyncio.to_thread(_this_name, d)
     caller = str(getattr(peer, "name", "") or "a paired computer")
     try:
-        await refuse_unless(d.platform, peer, A.USE_MODELS)
+        fresh = await asyncio.to_thread(_fresh_peer, d, peer)
+        if fresh is None:
+            from .door import UNKNOWN_TOKEN
+
+            raise HTTPException(status_code=401, detail=UNKNOWN_TOKEN)
+        await refuse_unless(d.platform, fresh, A.USE_MODELS)
     except HTTPException as exc:
         # Turned away and RECORDED: the desk's own record says a paired
         # computer asked while its switch was off.
@@ -718,11 +815,11 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
     streamed = clean.get("stream") is True
     if streamed:
         headers["Accept"] = "text/event-stream"
+    # Written once, off the event loop (up to 16 MB with pictures).
+    content = await asyncio.to_thread(lambda: json.dumps(clean).encode("utf-8"))
     loop = asyncio.get_running_loop()
     started_at = utcnow()
     t0 = loop.time()
-    peer_id = str(peer.id)
-    started_gen = _gen(peer_id)
     usage = _Usage()
     state: dict[str, Any] = {"ok": False, "waited": 0.0, "said": ""}
 
@@ -748,6 +845,10 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
     lease.take()
 
     if not streamed:
+        # Not streamed (this computer's own adapter always streams through
+        # here; another client may not): it cannot say it waits, so it waits
+        # less. "Use my models" going off (or Remove) is heard while it
+        # waits, and stops an answer already under way at once.
         try:
             deadline = t0 + PLAIN_WAIT_MAX_S
             while not lease.take():
@@ -756,8 +857,21 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
                     state["said"] = busy_words(computer, PLAIN_WAIT_MAX_S)
                     raise HTTPException(status_code=503, detail=state["said"])
                 await own_work.wait_change(min(left, WAIT_TICK_S))
+                if _gen(peer_id) != started_gen:
+                    break
+            if _gen(peer_id) != started_gen:
+                state["said"] = switched_off_words(computer)
+                raise HTTPException(status_code=403, detail=state["said"])
             state["waited"] = loop.time() - t0
-            return await _relay_plain(lease, url, headers, clean, masker, usage, state, computer, verdict.label)
+            try:
+                return await _unless_switched_off(
+                    _relay_plain(lease, url, headers, content, masker, usage, state, computer, verdict.label),
+                    peer_id, started_gen,
+                )
+            except _SwitchedOff:
+                state["ok"] = False
+                state["said"] = switched_off_words(computer)
+                raise HTTPException(status_code=403, detail=state["said"]) from None
         finally:
             lease.end()
 
@@ -765,7 +879,7 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
         # Free at once: the server's own status and refusal reach the laptop
         # as they are (the laptop's adapter retries a 400 it can fix).
         try:
-            opened = await _open_stream(url, headers, clean)
+            opened = await _open_stream(url, headers, content)
             if isinstance(opened, Exception):
                 state["said"] = server_not_answering_words(computer, verdict.label)
                 raise HTTPException(status_code=502, detail=state["said"])
@@ -819,7 +933,7 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
                 yield _error_chunk(state["said"], 403)
                 return
             yield _sse({WAIT_KEY: {"state": TRYING}})
-            async for piece in _relay_stream(lease, url, headers, clean, masker, usage, state, computer,
+            async for piece in _relay_stream(lease, url, headers, content, masker, usage, state, computer,
                                              verdict.label, peer_id=peer_id, gen=started_gen):
                 yield piece
         finally:
@@ -852,17 +966,21 @@ async def _close(client: Any, resp: Any) -> None:
         pass
 
 
-async def _open_stream(url: str, headers: dict[str, str], body: dict[str, Any]) -> Any:
+async def _open_stream(url: str, headers: dict[str, str], content: bytes) -> Any:
     """``(client, response)`` with the server's answer open, or the
-    exception that kept it from answering."""
+    exception that kept it from answering. ``content`` is the request's JSON,
+    already written (off the loop)."""
     client = _client()
     try:
-        req = client.build_request("POST", url, json=body, headers=headers)
+        req = client.build_request("POST", url, content=content, headers=headers)
         resp = await asyncio.wait_for(client.send(req, stream=True), timeout=READ_S + CONNECT_S)
         return client, resp
     except Exception as exc:  # noqa: BLE001 — said in words by the caller
         _spawn(_close(client, None))
         return exc
+    except BaseException:  # cancelled (the switch went off, the caller left)
+        _spawn(_close(client, None))
+        raise
 
 
 async def _pump(resp: Any, masker: _Masker, usage: _Usage, state: dict[str, Any],
@@ -905,12 +1023,12 @@ async def _pump(resp: Any, masker: _Masker, usage: _Usage, state: dict[str, Any]
             yield masker.flush() + b"\n\n" + _error_chunk(state["said"], 502)
 
 
-async def _relay_stream(lease: _Lease, url: str, headers: dict[str, str], body: dict[str, Any],
+async def _relay_stream(lease: _Lease, url: str, headers: dict[str, str], content: bytes,
                         masker: _Masker, usage: _Usage, state: dict[str, Any], computer: str, label: str, *,
                         peer_id: str, gen: int) -> AsyncIterator[bytes]:
     """After a wait: open the server's answer and pump it; a refusal is an
     ``error`` chunk now (the answer already started)."""
-    opened = await _open_stream(url, headers, body)
+    opened = await _open_stream(url, headers, content)
     if isinstance(opened, Exception):
         state["said"] = server_not_answering_words(computer, label)
         yield _error_chunk(state["said"], 502)
@@ -927,13 +1045,23 @@ async def _relay_stream(lease: _Lease, url: str, headers: dict[str, str], body: 
         yield piece
 
 
-async def _relay_plain(lease: _Lease, url: str, headers: dict[str, str], body: dict[str, Any],
+def _plain_answer(raw: bytes, masker: _Masker, usage: _Usage) -> str:
+    """A whole answer's token counts read and the key taken out. Up to 32 MB:
+    BLOCKING (run off the loop)."""
+    try:
+        usage.take(json.loads(raw or b"null"))
+    except ValueError:
+        pass
+    return masker.text(raw.decode("utf-8", "replace"))
+
+
+async def _relay_plain(lease: _Lease, url: str, headers: dict[str, str], content: bytes,
                        masker: _Masker, usage: _Usage, state: dict[str, Any], computer: str, label: str) -> Any:
     """A request that is not streamed: the whole answer, the key taken out."""
     from fastapi import HTTPException
     from fastapi.responses import Response
 
-    opened = await _open_stream(url, headers, body)
+    opened = await _open_stream(url, headers, content)
     if isinstance(opened, Exception):
         state["said"] = server_not_answering_words(computer, label)
         raise HTTPException(status_code=502, detail=state["said"])
@@ -958,13 +1086,9 @@ async def _relay_plain(lease: _Lease, url: str, headers: dict[str, str], body: d
     except Exception:  # noqa: BLE001 — cut, or past the total time
         state["said"] = cut_words(computer)
         raise HTTPException(status_code=502, detail=state["said"]) from None
-    try:
-        usage.take(json.loads(bytes(raw) or b"null"))
-    except ValueError:
-        pass
+    answer = await asyncio.to_thread(_plain_answer, bytes(raw), masker, usage)
     state["ok"] = True
-    content = masker.text(bytes(raw).decode("utf-8", "replace"))
-    return Response(content=content, status_code=resp.status_code,
+    return Response(content=answer, status_code=resp.status_code,
                     media_type=resp.headers.get("content-type") or "application/json")
 
 
@@ -1039,6 +1163,52 @@ class PeerRelayAdapter(FleetAdapter):
     def _computer(self) -> str:
         label = str(getattr(self.node, "label", "") or "").strip()
         return label.split(" · ")[0] if label else "The other computer"
+
+    def _own_work(self) -> Any:
+        """A call to ANOTHER computer is not this computer's own work on its
+        own model servers (D-42.1 counts only those)."""
+        return contextlib.nullcontext()
+
+    def liveness_url(self) -> str:
+        """What the router's liveness probe asks before a call: the other
+        computer's list of what it shares (a peer-door route, with the
+        pairing's token), never a path its door would turn away."""
+        from ..daemon.auth import PEER_MODELS_PATH
+
+        base = str(getattr(self.node, "base_url", "") or "").rstrip("/")
+        cut = base.rfind(PEER_MODELS_PATH)
+        return base[:cut] + PEER_MODELS_PATH if cut > 0 else ""
+
+    async def complete(
+        self,
+        *,
+        system: str,
+        messages: list[Any],
+        tools: list[dict[str, Any]],
+        response_format: dict | None = None,
+        tool_choice: str | dict | None = None,
+        extra_body: dict | None = None,
+        reasoning: str = "",
+    ) -> Any:
+        """Through the relay's STREAMED answer, folded into one. One path on
+        the other computer for every call: its wait is said in lines that
+        keep the connection open (so it may wait as long as a streamed reply,
+        never a silent 40 seconds), and "Use my models" going off stops it
+        at its next chunk. A caller with a live line hears the wait through
+        :meth:`stream`; this caller gets the answer, or the refusal in words."""
+        from ..providers.adapters.base import ProviderError
+
+        final = None
+        async with contextlib.aclosing(self.stream(
+            system=system, messages=messages, tools=tools, response_format=response_format,
+            tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning,
+        )) as frames:
+            async for frame in frames:
+                if isinstance(frame, dict) and frame.get("type") == "final":
+                    final = frame.get("response")
+        if final is None:
+            raise ProviderError(f"{self.provider}: {cut_words(self._computer())}", status_code=502)
+        return final
 
     async def _consume_chat_stream(self, resp: Any) -> AsyncIterator[dict[str, Any]]:
         lines = resp.aiter_lines()
@@ -1260,11 +1430,12 @@ async def _sync_one(d: Any, peer: Any) -> str:
     from .store import store_for
 
     fleet = _fleet(d)
-    they = A.they_allow_of(getattr(peer, "they_allow_json", None))
-    if A.USE_MODELS not in they["allows"]:
-        await asyncio.to_thread(forget, d, peer.id)
-        return "off"
-    token = await asyncio.to_thread(store_for(d.platform).out_token, peer)
+    # Asked WHATEVER its last word said (review): a tell the other computer
+    # sent while this one slept, or never sent (an Undo there), must not
+    # keep its models out of the menu until someone presses Check. Its
+    # answer decides, and the card's cached word follows it.
+    store = await asyncio.to_thread(store_for, d.platform)
+    token = await asyncio.to_thread(store.out_token, peer)
     if not token:
         await asyncio.to_thread(forget, d, peer.id)
         return "off"
@@ -1274,18 +1445,22 @@ async def _sync_one(d: Any, peer: Any) -> str:
             token=token, seconds=LIST_TIMEOUT_S,
         )
     except L.LinkFailed as exc:
-        fleet.note_peer_answer(peer.id, False, exc.words)
-        await asyncio.to_thread(_apply, d, [])
+        if _lists(fleet, peer.id):  # its kept servers stay listed, as not answering
+            fleet.note_peer_answer(peer.id, False, exc.words)
+            await asyncio.to_thread(_apply, d, [])
         return "unreached"
     if status in (401, 403, 404):
-        # It no longer lets this computer use its models (or the pairing is
+        # It does not let this computer use its models (or the pairing is
         # gone there, or it is an Iron Jarvis from before them): nothing is
         # listed, whatever its last word said.
         await asyncio.to_thread(forget, d, peer.id)
+        if status == 403:
+            await asyncio.to_thread(_note_word, store, peer, False)
         return "refused"
     if status != 200:
-        fleet.note_peer_answer(peer.id, False, L._refused(status, text, str(peer.address)).words)  # noqa: SLF001
-        await asyncio.to_thread(_apply, d, [])
+        if _lists(fleet, peer.id):
+            fleet.note_peer_answer(peer.id, False, L._refused(status, text, str(peer.address)).words)  # noqa: SLF001
+            await asyncio.to_thread(_apply, d, [])
         return "unreached"
     try:
         servers = _servers_of(json.loads(text))
@@ -1294,8 +1469,35 @@ async def _sync_one(d: Any, peer: Any) -> str:
     nodes, models = nodes_for(peer, servers)
     gone = fleet.set_peer_nodes(peer.id, nodes, models, answered=True)
     await asyncio.to_thread(_save, d, peer.id, servers)
+    await asyncio.to_thread(_note_word, store, peer, True)
     await asyncio.to_thread(_apply, d, gone)
     return "shared"
+
+
+def _lists(fleet: Any, peer_id: str) -> bool:
+    """Does this computer list any server ``peer_id`` shares? (A pairing that
+    shares nothing costs no menu rebuild when it does not answer.)"""
+    try:
+        return any(n.peer_id == peer_id for n in fleet.peer_nodes())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _note_word(store: Any, peer: Any, on: bool) -> None:
+    """The card's cached word of what the other computer lets this one do
+    (``they_allow_json``, a cache only, never a permission here) follows its
+    answer about "Use my models": its 200 says on, its 403 says off. Only
+    that switch changes, and only when the word was wrong. BLOCKING; never
+    raises."""
+    try:
+        they = A.they_allow_of(getattr(peer, "they_allow_json", None))
+        allows = list(they["allows"])
+        if (A.USE_MODELS in allows) == on:
+            return
+        allows = allows + [A.USE_MODELS] if on else [k for k in allows if k != A.USE_MODELS]
+        store.note_they_allow(peer.id, allows, older=bool(they.get("older")))
+    except Exception:  # noqa: BLE001 — the card's line only
+        log.debug("paired computers: the card's word could not be kept", exc_info=True)
 
 
 async def sync(d: Any, peer_name: "str | None" = None) -> dict[str, str]:

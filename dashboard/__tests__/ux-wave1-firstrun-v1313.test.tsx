@@ -648,6 +648,13 @@ describe("ConnectDoors: a CLI the one-press route refuses gets a link, not a bro
     expect(screen.queryByRole("button", { name: /grok.*for answers/i })).toBeNull();
   });
 
+  it("a paired computer's shared server is named as its computer, never by its id (next leaps 42-a)", async () => {
+    doorsHealth([{ provider: "fleet-peer-0123456789", available: true, class: "local", inherited_from: null, label: "desk" }]);
+    const { container } = await renderDoors();
+    expect(container.textContent ?? "").not.toMatch(/fleet-peer/);
+    expect(container.textContent ?? "").toMatch(/desk is connected/);
+  });
+
   it("every press that remains has a non-empty where-your-words-go line naming it", async () => {
     doorsHealth([OPENCODE]);
     const { container } = await renderDoors();

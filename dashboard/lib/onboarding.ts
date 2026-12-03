@@ -156,6 +156,9 @@ export type HealthRow = ProviderHealth & {
    *  (`POST /onboarding/use-model {provider: key}`) connects and chooses
    *  (providers/local_servers_seen.health_field). Absent on an older daemon. */
   detected_servers?: { key: string; label?: string; base_url?: string }[];
+  /** Next leaps 42-a (a paired computer's shared server only): its
+   *  computer's name ("desk"), so it is never named by its id. */
+  label?: string;
 };
 
 /** v1.358.0 (lane 8D): the press names of the two model servers people run on
@@ -645,7 +648,9 @@ export function answerCandidates(health: Health | null | undefined): AnswerCandi
   for (const row of rows) {
     const name =
       row.inherited_from && names.has(row.inherited_from) ? row.inherited_from : row.provider;
-    ranked.push({ rank: rank(row), name, label: friendlyProvider(name) });
+    // Next leaps 42-a: a paired computer's server carries its computer's name.
+    const own = name === row.provider && typeof row.label === "string" ? row.label.trim() : "";
+    ranked.push({ rank: rank(row), name, label: own || friendlyProvider(name) });
   }
   for (const s of localServersDetected(health)) {
     ranked.push({ rank: 2, name: s.provider, label: s.label });

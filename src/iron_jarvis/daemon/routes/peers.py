@@ -292,6 +292,21 @@ def _tell_later(d: Any, store: S.PeerStore, peer: Any, allows: list[str]) -> Non
     task.add_done_callback(tells.discard)
 
 
+async def tell_current(d: Any, name: str) -> None:
+    """Tell the paired computer ``name`` what it may do here NOW (one
+    bounded courtesy tell, in the background), after a change that did not
+    come through :func:`change_allows`: a person's Undo of chat's
+    ``peer_allow_off`` (next leaps 42-a review: the other computer's model
+    menu hears "Use my models" came back on). Never raises."""
+    try:
+        store = await asyncio.to_thread(S.store_for, d.platform)
+        peer = await asyncio.to_thread(store.get, name)
+        if peer is not None:
+            _tell_later(d, store, peer, A.on_keys(A.allows_of(peer)))
+    except Exception:  # noqa: BLE001 — a tell is a courtesy, never a failure
+        log.warning("pairing: could not tell a paired computer what it may do", exc_info=True)
+
+
 async def change_allows(d: Any, name: str, changes: dict[str, Any]) -> dict[str, Any]:
     """Change what the paired computer ``name`` may do here: THE body of
     ``PATCH /peers/{name}/allows`` (the card) and of chat's ``peer_allow_off``

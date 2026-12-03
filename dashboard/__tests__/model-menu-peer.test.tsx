@@ -24,7 +24,8 @@ import {
   rowKind,
 } from "@/components/chat/ModelMenu";
 import { modelText } from "@/components/ModelRowBits";
-import { isPeerProvider, replyWhere, wherePeerTitle } from "@/components/chat/TurnReceipt";
+import { TurnReceipt, isPeerProvider, replyWhere, wherePeerTitle } from "@/components/chat/TurnReceipt";
+import { answeredModelName } from "@/lib/answeredModel";
 import { decodeSSE } from "@/lib/useChatStream";
 import { PEER_NODE_NOTE, isPeerNode, nodeName } from "@/lib/fleet";
 import { MODELS_HINT } from "@/lib/otherComputers";
@@ -121,6 +122,25 @@ describe("the receipt: where it ran", () => {
     const where = replyWhere({ provider: PEER, model: "qwen3-coder", label: "desk", on_this_network: true });
     expect(where).toEqual({ on: "on desk", tail: "your network", title: wherePeerTitle("desk") });
     expect(where?.title).toBe("Ran on desk, a paired computer on your network. Nothing left your network.");
+  });
+
+  it("the whole line reads 'answered by qwen3-coder on desk · your network', the computer said once", () => {
+    // The chat page names who answered from the catalog row, whose label is
+    // the menu's "qwen3-coder · on desk" (seen doubled at 390 px in review).
+    const who = answeredModelName({ provider: PEER, model: "qwen3-coder", label: "desk" }, [
+      { provider: PEER, model: "qwen3-coder", label: "qwen3-coder · on desk" },
+    ]);
+    expect(who).toBe("qwen3-coder");
+    render(
+      <TurnReceipt
+        inline
+        route={{ provider: PEER, model: "qwen3-coder", label: "desk", reason: "default", on_this_network: true }}
+        modelName={who}
+      />,
+    );
+    expect(screen.getByTestId("turn-answered-by").textContent).toBe("answered by qwen3-coder on desk");
+    expect(screen.getByTestId("turn-where").textContent).toBe("your network");
+    expect(screen.getByTestId("turn-receipt").textContent).not.toMatch(/on desk.*on desk/);
   });
 
   it("a desk model that went off the network reads cloud, as any server does", () => {

@@ -330,6 +330,13 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=plain_failure("That change could not be undone.", exc))
+        if isinstance(_rec, dict) and _rec.get("record") == "peer_allows":
+            # Next leaps 42-a: the other computer hears what it may do now
+            # (as the card's own change tells it), so its model menu lists
+            # this computer's models again without a Check.
+            from .peers import tell_current
+
+            await tell_current(d, str(_rec.get("name") or ""))
     elif journal_kind == "skill_restore":
         # The intelligence plan, release 10: an improved skill approved in
         # Improvements. Its earlier text is put back exactly; refused when

@@ -336,6 +336,8 @@ def stays_on_this_network(
       and every subscription CLI: their inference is someone else's);
     * ``opencode-cli`` → True (this daemon offers it local-only by
       construction — ``config.opencode_local_models``);
+    * an Ollama cloud model (``…:cloud`` / ``…-cloud``, next leaps 42-a) →
+      False whatever the address: it runs on Ollama's servers;
     * ``ollama`` / ``custom`` / ``fleet-*`` → True only when the endpoint's
       host passes :func:`private_host`; no URL → False; and (v1.362.0) only
       when the endpoint, if it is a model proxy whose routing table we have
@@ -354,6 +356,13 @@ def stays_on_this_network(
             return False
         if p == "opencode-cli":
             return True
+        # Next leaps 42-a review: an Ollama CLOUD model (``…:cloud`` /
+        # ``…-cloud``) is served through a local Ollama but RUNS on Ollama's
+        # servers, under that Ollama's sign-in: never on this network.
+        from ..fleet.library import is_cloud_name
+
+        if is_cloud_name((model or "").strip() or default_model_of(p, manager)):
+            return False
         url = endpoint_url(p, manager, config)
         if not (url and private_host(url)):
             return False

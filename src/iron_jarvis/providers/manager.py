@@ -1376,6 +1376,17 @@ class ProviderManager:
                     row.update(self.cli_login_status(row["provider"]))
                 except Exception:  # noqa: BLE001 — never breaks /health
                     pass
+        # Next leaps 42-a: a server a PAIRED computer shares is named as its
+        # computer ("desk"), never by its id, wherever a surface names a
+        # connected model from this list. Only those rows change.
+        from ..fleet.registry import is_peer_provider
+        from .egress import friendly_name
+
+        for row in rows:
+            if is_peer_provider(row["provider"]):
+                label = friendly_name(row["provider"], self)  # never raises
+                if label and label != row["provider"]:
+                    row["label"] = label
         if self.vault is not None:
             for entry in self.vault.providers():
                 rows.append(

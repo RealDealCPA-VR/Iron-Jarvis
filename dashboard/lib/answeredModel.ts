@@ -65,6 +65,10 @@ export function answeredModelName(
   if (!route || !model) return undefined;
   const row = models.find((x) => x.provider === route.provider && x.model === model);
   const label = typeof row?.label === "string" ? row.label.trim() : "";
+  // Next leaps 42-a: a paired computer's row reads "qwen3-coder · on desk" in
+  // the menu; the receipt says where it ran itself ("on desk · your
+  // network"), so only the model's part names who answered.
+  if (label && /^fleet-peer-[0-9a-f]{10}$/.test(route.provider)) return label.split(" · ")[0].trim() || label;
   if (label) return label;
   if (isProviderDefaultModel(model)) {
     const who = providerDisplay(route.provider);

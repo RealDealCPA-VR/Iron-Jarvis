@@ -1930,10 +1930,20 @@ class ModelRouter:
         try:
             if not is_local_provider(adapter.provider):
                 return None
-            inner = self._innermost(adapter)
-            return self._models_url(str(getattr(inner, "_endpoint", "") or ""))
+            return self._probe_url(self._innermost(adapter))
         except Exception:  # noqa: BLE001 — a memo must never break a turn
             return None
+
+    def _probe_url(self, inner: Any) -> str | None:
+        """The URL the liveness probe asks: the adapter's own
+        ``liveness_url()`` when it names one (next leaps 42-a: a paired
+        computer's server is probed at that computer's list, a peer-door
+        route, never at a path its door turns away), else ``{root}/v1/models``."""
+        # Read off the CLASS: a test double's every attribute is callable.
+        if callable(getattr(type(inner), "liveness_url", None)):
+            url = str(inner.liveness_url() or "").strip()
+            return url if url.startswith(("http://", "https://")) else None
+        return self._models_url(str(getattr(inner, "_endpoint", "") or ""))
 
     def _note_answered(self, adapter: LLMAdapter) -> None:
         """Remember that the LOCAL box behind ``adapter`` just answered, so
@@ -1980,7 +1990,10 @@ class ModelRouter:
         if not is_local_provider(adapter.provider):
             return None
         inner = self._innermost(adapter)
-        url = self._models_url(str(getattr(inner, "_endpoint", "") or ""))
+        try:
+            url = self._probe_url(inner)
+        except Exception:  # noqa: BLE001 — no probe: the real attempt decides
+            url = None
         if url is None:
             return None
         seen = self._answered_at.get(url)

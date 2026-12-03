@@ -179,6 +179,11 @@ class _GPU:
     def __init__(self) -> None:
         self.mode = "ok"
         self.calls: list[dict[str, Any]] = []
+        #: "pause" (a stream) and "slow" (not streamed): the server stops at
+        #: ``gate`` (after the first piece of a stream), saying so on
+        #: ``reached``, until the test opens it.
+        self.gate = asyncio.Event()
+        self.reached = asyncio.Event()
         self.app = FastAPI()
         app = self.app
 
@@ -202,14 +207,22 @@ class _GPU:
 
                 return PlainTextResponse(f"bad gateway for key {SENTINEL}", status_code=502)
             text = ANSWER + (f" (my key is {SENTINEL})" if self.mode == "leak" else "")
+            if self.mode == "big":
+                text = ANSWER + " " + "y" * 6000
             usage = {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}
             if not body.get("stream"):
+                if self.mode == "slow":
+                    self.reached.set()
+                    await self.gate.wait()
                 return {"id": "x", "object": "chat.completion", "choices": [
                     {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
                     "usage": usage}
 
             async def frames():
-                for piece in (text[:12], text[12:]):
+                for i, piece in enumerate((text[:12], text[12:])):
+                    if i == 1 and self.mode == "pause":
+                        self.reached.set()
+                        await self.gate.wait()
                     yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': piece}}]})}\n\n"
                     await asyncio.sleep(0)
                 if self.mode == "cut":
@@ -364,7 +377,8 @@ async def _close(*clients) -> None:
 async def test_with_use_my_models_off_the_laptop_sees_none_and_a_call_is_refused_and_recorded(tmp_path, lan):
     a, b, gpu, net, ca, cb = await _setup(tmp_path, lan, on=False)
     try:
-        assert (await MR.sync(a.state.d)) == {"desk": "off"}
+        # Asked whatever its last word said: the desk's own door refuses.
+        assert (await MR.sync(a.state.d)) == {"desk": "refused"}
         assert a.state.d.fleet.peer_nodes() == [] and _peer_rows(a) == []
         token = _token(a)
         async with httpx.AsyncClient(base_url=f"http://{B_HOST}") as raw:
@@ -444,6 +458,11 @@ async def test_with_it_on_the_desks_local_model_is_in_the_laptops_menu_and_a_clo
         assert view["node"]["label"] == "desk" and view["status"] == "online"
         assert [m["id"] for m in view["models"]] == [LOCAL_MODEL]
         nid = view["node"]["id"]
+        # /health names it as its computer (never by its id) for every surface
+        # that names a connected model from that list.
+        (hrow,) = [r for r in (await ca.get("/health")).json()["providers"] if r["provider"] == f"fleet-{nid}"]
+        assert hrow["label"] == "desk" and hrow["available"] is True
+        assert all("label" not in r for r in (await cb.get("/health")).json()["providers"]), "no other row changes"
         for call in (ca.patch(f"/fleet/nodes/{nid}", json={"label": "x"}), ca.delete(f"/fleet/nodes/{nid}"),
                      ca.post(f"/fleet/nodes/{nid}/verify", json={})):
             res = await call
@@ -470,6 +489,9 @@ async def test_done_when_a_local_only_laptop_chat_is_answered_by_the_model_on_th
         (call,) = gpu.calls
         assert call["auth"] == f"Bearer {SENTINEL}", "the desk asked its server with ITS OWN key"
         assert call["body"]["model"] == LOCAL_MODEL
+        # Even the lane that is not streamed goes through the relay's stream
+        # (review): one path on the desk, whose wait keeps the line open.
+        assert call["body"].get("stream") is True
         # The stream lane too.
         s = await ca.post("/chat/stream", json=_body(prov))
         done = [dd for ev, dd in _sse(s.text) if ev == "done"]
@@ -736,6 +758,9 @@ async def test_a_desk_that_refuses_drops_its_models_even_when_its_last_word_said
         assert A.USE_MODELS in A.they_allow_of(peer.they_allow_json)["allows"], "the tell was missed"
         assert (await MR.sync(a.state.d)) == {"desk": "refused"}
         assert a.state.d.fleet.peer_nodes() == [] and _peer_rows(a) == []
+        # The card's cached word follows the desk's answer.
+        (peer,) = S.store_for(a.state.platform).list()
+        assert A.USE_MODELS not in A.they_allow_of(peer.they_allow_json)["allows"]
     finally:
         await _close(ca, cb)
 
@@ -924,3 +949,333 @@ async def test_a_lease_gives_its_slot_back_once_even_when_the_answer_never_start
     assert not started.done, "an answer under way keeps its slot"
     started.end()
     own_work.reset_for_tests()
+
+
+# --------------------------------------------------------------------------- #
+# Review round 1: the request that is not streamed, the caps, the cloud
+# models of a local Ollama, a desk that turned it on while the laptop slept
+# --------------------------------------------------------------------------- #
+
+
+def _spy_waits(monkeypatch) -> asyncio.Event:
+    """Set when a relay starts waiting for a free slot (event-driven: the
+    test waits for exactly the thing it asserts)."""
+    waiting = asyncio.Event()
+    real = own_work.wait_change
+
+    async def spy(seconds: float) -> None:
+        waiting.set()
+        await real(seconds)
+
+    monkeypatch.setattr(own_work, "wait_change", spy)
+    return waiting
+
+
+_HI = {"model": LOCAL_MODEL, "messages": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.mark.parametrize("how", ["switch", "remove"])
+async def test_a_request_not_streamed_that_waits_hears_the_switch_and_remove(tmp_path, lan, monkeypatch, how):
+    monkeypatch.setattr(MR, "WAIT_TICK_S", 600.0)
+    waiting = _spy_waits(monkeypatch)
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        token = _token(a)
+        with own_work.own_call(f"http://{GPU_HOST}/v1/chat/completions"):
+            task = asyncio.create_task(_relay(token, _HI))
+            await asyncio.wait_for(waiting.wait(), 30)
+            if how == "switch":
+                assert (await cb.patch("/peers/laptop/allows", json={"may_use_models": False})).status_code == 200
+            else:
+                assert (await cb.delete("/peers/laptop")).status_code == 200
+            # Still inside the desk's own work: it ends now, refused in words.
+            r = await asyncio.wait_for(task, 20)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == MR.switched_off_words("desk")
+        assert gpu.calls == [], "the waiting request never reached the model"
+        await _settle()
+        assert [c["ok"] for c in _events(b, "peer.model_call")] == [False]
+    finally:
+        await _close(ca, cb)
+
+
+async def test_an_answer_not_streamed_already_under_way_stops_when_the_switch_goes_off(tmp_path, lan):
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        gpu.mode = "slow"
+        task = asyncio.create_task(_relay(_token(a), _HI))
+        await asyncio.wait_for(gpu.reached.wait(), 30)  # the server is working on it
+        assert (await cb.patch("/peers/laptop/allows", json={"may_use_models": False})).status_code == 200
+        # At once: the server has still not answered.
+        r = await asyncio.wait_for(task, 20)
+        assert not gpu.gate.is_set()
+        assert r.status_code == 403 and r.json()["detail"] == MR.switched_off_words("desk"), r.text
+        assert ANSWER not in r.text
+        await _settle()
+        (rec,) = _events(b, "peer.model_call")
+        assert rec["ok"] is False and rec["said"] == MR.switched_off_words("desk")
+    finally:
+        gpu.gate.set()
+        await _close(ca, cb)
+
+
+async def test_a_streamed_answer_under_way_stops_at_its_next_chunk_when_the_switch_goes_off(tmp_path, lan):
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        gpu.mode = "pause"
+        seen = ""
+        async with httpx.AsyncClient(base_url=f"http://{B_HOST}", timeout=60) as raw:
+            async with raw.stream("POST", f"{PEER_MODELS_PATH}/gpu/v1/chat/completions",
+                                  json={**_HI, "stream": True},
+                                  headers={"Authorization": f"Bearer {_token(a)}"}) as resp:
+                assert resp.status_code == 200
+                chunks = resp.aiter_text()
+                while ANSWER[:12] not in seen:
+                    seen += await asyncio.wait_for(chunks.__anext__(), 20)
+                await asyncio.wait_for(gpu.reached.wait(), 20)
+                off = await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+                assert off.status_code == 200
+                gpu.gate.set()  # the server sends the rest: the relay passes none of it on
+                async for chunk in chunks:
+                    seen += chunk
+        assert ANSWER[12:] not in seen, seen
+        errors = [json.loads(line[6:])["error"] for line in seen.splitlines()
+                  if line.startswith("data: ") and '"error"' in line]
+        assert errors == [{"message": MR.switched_off_words("desk"), "code": 403}], seen
+    finally:
+        gpu.gate.set()
+        await _close(ca, cb)
+
+
+async def test_a_wait_past_its_limit_is_refused_in_words_and_nothing_reaches_the_model(tmp_path, lan, monkeypatch):
+    """Both limits (a streamed request and one that is not), read through the
+    module, set to nothing: refused at once, no timer needed."""
+    monkeypatch.setattr(MR, "STREAM_WAIT_MAX_S", 0.0)
+    monkeypatch.setattr(MR, "PLAIN_WAIT_MAX_S", 0.0)
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        token = _token(a)
+        with own_work.own_call(f"http://{GPU_HOST}/v1/chat/completions"):
+            plain = await asyncio.wait_for(_relay(token, _HI), 20)
+            streamed = await asyncio.wait_for(_relay(token, {**_HI, "stream": True}), 20)
+        assert plain.status_code == 503 and plain.json()["detail"] == MR.busy_words("desk", 0.0), plain.text
+        error = [json.loads(line[6:]) for line in streamed.text.splitlines()
+                 if line.startswith("data: ") and '"error"' in line]
+        assert error == [{"error": {"message": MR.busy_words("desk", 0.0), "code": 503}}], streamed.text
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+def test_a_wait_is_said_as_long_as_it_really_was():
+    assert MR.busy_words("desk", 40.0).startswith("desk was busy with its own work for 40 seconds,")
+    assert "for 5 minutes," in MR.busy_words("desk", 300.0)
+    assert "for 1 minute," in MR.busy_words("desk", 60.0)
+    assert "for 1 second," in MR.busy_words("desk", 0.0)
+
+
+async def test_a_request_over_the_size_limit_is_refused_before_anything_reaches_the_model(tmp_path, lan, monkeypatch):
+    monkeypatch.setattr(MR, "MAX_BODY_BYTES", 200)
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        big = {**_HI, "messages": [{"role": "user", "content": "x" * 400}]}
+        # Sent in pieces, with no length up front: the cap is read as it comes.
+
+        async def pieces():
+            data = json.dumps(big).encode()
+            for i in range(0, len(data), 64):
+                yield data[i:i + 64]
+
+        async with httpx.AsyncClient(base_url=f"http://{B_HOST}", timeout=60) as raw:
+            r = await raw.post(f"{PEER_MODELS_PATH}/gpu/v1/chat/completions", content=pieces(),
+                               headers={"Authorization": f"Bearer {_token(a)}",
+                                        "Content-Type": "application/json"})
+        assert r.status_code == 413 and r.json()["detail"] == "That request is too large to take.", r.text
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+async def test_a_declared_size_over_the_limit_is_refused_before_the_body_is_read(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(MR, "MAX_BODY_BYTES", 200)
+
+    class _Request:
+        headers = {"content-length": "201"}
+
+        async def stream(self):
+            raise AssertionError("the body was read")
+            yield b""  # pragma: no cover
+
+    with pytest.raises(HTTPException) as err:
+        await MR._read_body(_Request())
+    assert err.value.status_code == 413
+
+
+def _desk_ollama(b) -> None:
+    """A plain Ollama on the desk's network (no routing table: not a proxy):
+    one local model and one of Ollama's CLOUD models, which runs on Ollama's
+    servers under the desk's Ollama sign-in."""
+    d = b.state.d
+    d.fleet.add(FleetNode(id="box", label="Desk Ollama", base_url="http://10.0.0.8:11434", kind="ollama",
+                          routable=True))
+    d.fleet.register_providers(b.state.platform.providers)
+    d.fleet.set_reachable("box", True)
+    discovery._store("fleet-box|http://10.0.0.8:11434", ["llama3.2:3b", OLLAMA_CLOUD], at=time.monotonic())
+    invalidate_model_catalog()
+
+
+OLLAMA_CLOUD = "qwen3-coder:480b-cloud"
+
+
+async def test_an_ollama_cloud_model_on_the_desks_own_ollama_is_never_shared(tmp_path, lan):
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        _desk_ollama(b)
+        box = [s for s in MR.offered(b.state.d) if s["id"] == "box"]
+        assert box and [m["model"] for m in box[0]["models"]] == ["llama3.2:3b"], box
+        r = await _relay(_token(a), {**_HI, "model": OLLAMA_CLOUD}, server="box")
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == MR.cloud_words("desk", OLLAMA_CLOUD)
+        assert not any("10.0.0.8" in c["url"] for c in net.calls), "nothing was sent to the desk's Ollama"
+        # The one predicate: the desk's own Local only reads it as cloud too.
+        pm = b.state.platform.providers
+        assert egress.stays_on_this_network("fleet-box", pm, None, OLLAMA_CLOUD) is False
+        assert egress.model_place("fleet-box", pm, None, OLLAMA_CLOUD) == "cloud"
+        assert egress.model_place("fleet-box", pm, None, "llama3.2:3b") == "network"
+    finally:
+        await _close(ca, cb)
+
+
+async def test_the_laptop_asks_at_start_even_when_it_missed_the_desks_tell(tmp_path, lan):
+    """The desk turned "Use my models" on while the laptop was away: its tell
+    never arrived. The laptop's next start lists the desk's models, and its
+    card's word follows."""
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan, on=False)
+    try:
+        net.down.add(A_HOST)
+        assert (await cb.patch("/peers/laptop/allows", json={"may_use_models": True})).status_code == 200
+        await R.drain_tells()
+        net.down.discard(A_HOST)
+        (peer,) = S.store_for(a.state.platform).list()
+        assert A.USE_MODELS not in A.they_allow_of(peer.they_allow_json)["allows"], "the tell was missed"
+        await MR.start(a.state.d)
+        assert [r["model"] for r in _peer_rows(a)] == [LOCAL_MODEL]
+        (peer,) = S.store_for(a.state.platform).list()
+        assert A.USE_MODELS in A.they_allow_of(peer.they_allow_json)["allows"]
+    finally:
+        await _close(ca, cb)
+
+
+async def test_a_persons_undo_on_the_desk_brings_the_models_back_to_the_laptops_menu(tmp_path, lan):
+    from iron_jarvis.settings import records_peers as RP
+    from iron_jarvis.tools.base import ToolContext
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    p = b.state.platform
+    try:
+        assert _peer_rows(a)
+        ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="chat", config=p.config,
+                          event_bus=p.event_bus, engine=p.engine, thread_id="chat_t1")
+        res = await p.registry.invoke(RP.WRITER, {"computer": "laptop", "switch": A.USE_MODELS}, ctx,
+                                      p.permissions)
+        assert res.ok, res.error
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert _peer_rows(a) == [], "off in chat: gone from the laptop's menu"
+        action = (await cb.get(f"/config/changes/{res.data['record_change']['change_id']}")).json()["action_id"]
+        pressed = await cb.post(f"/undo/{action}")
+        assert pressed.status_code == 200, pressed.text
+        # The Undo told the laptop, which asked again: back in its menu.
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert [r["model"] for r in _peer_rows(a)] == [LOCAL_MODEL]
+    finally:
+        await _close(ca, cb)
+
+
+async def test_the_lane_that_is_not_streamed_waits_like_a_streamed_one(tmp_path, lan, monkeypatch):
+    """The laptop's POST chat lane goes through the relay's stream: it waits
+    for the desk's own work (never the 40-second silent path) and is then
+    answered."""
+    monkeypatch.setattr(MR, "PLAIN_WAIT_MAX_S", 0.0)
+    waiting = _spy_waits(monkeypatch)
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        with own_work.own_call(f"http://{GPU_HOST}/v1/chat/completions"):
+            task = asyncio.create_task(ca.post("/chat", json=_body(prov)))
+            await asyncio.wait_for(waiting.wait(), 30)
+            assert gpu.calls == []
+            # A call to ANOTHER computer is not this computer's own work.
+            assert own_work.own_calls(f"http://{B_HOST}") == 0
+        r = await asyncio.wait_for(task, 30)
+        assert r.status_code == 200, r.text
+        assert ANSWER in r.json()["reply"]
+        assert len(gpu.calls) == 1
+    finally:
+        await _close(ca, cb)
+
+
+async def test_the_laptops_check_before_a_call_asks_the_desks_door_never_a_path_it_turns_away(tmp_path, lan):
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        net.calls.clear()
+        r = await ca.post("/chat", json=_body(_peer_provider(a)))
+        assert r.status_code == 200, r.text
+        gets = [c for c in net.calls if c["method"] == "GET" and c["url"].startswith(f"http://{B_HOST}")]
+        assert gets and all(c["url"] == f"http://{B_HOST}{PEER_MODELS_PATH}" for c in gets), gets
+        assert all(c["auth"] == f"Bearer {_token(a)}" for c in gets)
+    finally:
+        await _close(ca, cb)
+
+
+async def test_a_switch_turned_off_as_the_request_arrives_is_seen(tmp_path, lan, monkeypatch):
+    """The pairing read at the door said on; the switch went off before the
+    relay's own read: refused, nothing sent."""
+    from iron_jarvis.peers import door
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    real = door.peer_for
+
+    async def late(platform, request, switch=None):
+        peer = await real(platform, request, switch)
+        S.store_for(platform).set_allows(peer.id, {A.USE_MODELS: False})
+        return peer
+
+    monkeypatch.setattr(door, "peer_for", late)
+    try:
+        r = await _relay(_token(a), _HI)
+        assert r.status_code == 403 and "“Use my models” is off" in r.json()["detail"], r.text
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+async def test_a_large_request_and_answer_are_read_and_written_off_the_event_loop(tmp_path, lan, monkeypatch):
+    import threading
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    loop_thread = threading.get_ident()
+    on_loop: list[str] = []
+
+    def _watch(name, real):
+        def call(arg, *a, **kw):
+            size = len(arg) if isinstance(arg, (str, bytes, bytearray)) else len(json.dumps(arg))
+            if size >= 5000 and threading.get_ident() == loop_thread:
+                on_loop.append(name)
+            return real(arg, *a, **kw)
+        return call
+
+    spy = SimpleNamespace(loads=_watch("loads", json.loads), dumps=_watch("dumps", json.dumps))
+    monkeypatch.setattr(MR, "json", spy)
+    try:
+        gpu.mode = "big"
+        big = {**_HI, "messages": [{"role": "user", "content": "x" * 6000}]}
+        r = await _relay(_token(a), big)
+        assert r.status_code == 200 and "y" * 6000 in r.text, r.text[:300]
+        assert len(gpu.calls) == 1
+        assert on_loop == [], f"read or written on the event loop: {on_loop}"
+    finally:
+        await _close(ca, cb)
