@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,24 @@ def _ledger(app, tool: str = "shell") -> list[ToolInvocation]:
 
 def _count(wt: Path) -> int:
     return int(git("rev-list", "--count", "HEAD", cwd=wt))
+
+
+def _turn_said(app, turn_id: str) -> str:
+    """What a turn had sent so far, one short word each ("phase:recalling",
+    "approval:shell", "tool_call:finished"), for the words of a card that did
+    not come in time. Added when the wrapped-commit test below passed only on
+    its retry (Tests 47018532772, shard 12: the wait for a card ran out, an
+    IndexError with no words). Its cause was not found: on this PC the first
+    card comes 0.5 s after the turn starts and the second 0.1 s later, with
+    two children started on the way (``bash --version`` while recalling, one
+    ``git ls-files``), and the run before it on the same code passed. So the
+    failure now says which card, how long it waited and where the turn was
+    (rules/ci.md, v1.609.1: words for next time, never a longer limit)."""
+    said = []
+    for event, data in turn_frames(app, turn_id):
+        word = data.get("phase") or data.get("status") or data.get("tool") or data.get("decision") or ""
+        said.append(f"{event}:{word}" if word else event)
+    return ", ".join(said) or "nothing yet"
 
 
 # --------------------------------------------------------------------------- #
@@ -210,9 +229,16 @@ async def test_on_auto_approve_a_wrapped_or_aliased_commit_and_push_still_card(a
         [ToolCall(id="a2", name="Bash", arguments={"command": f'cmd /c "{GITX} push"'})],
         "Done.",
     ]))
+    began = time.monotonic()
     drop, task = await _start(app, sid, "ship it", "gr-wrap")
     for n in range(2):
+        asked = time.monotonic()
         cards = await until(lambda: [d for e, d in turn_frames(app, "gr-wrap") if e == "approval"][n:])
+        assert cards, (
+            f"card {n + 1} of 2 did not come: waited {time.monotonic() - asked:.1f} s "
+            f"({time.monotonic() - began:.1f} s since the turn began); turn still running: {not task.done()}; "
+            f"the turn said: {_turn_said(app, 'gr-wrap')}"
+        )
         assert cards[0]["once_only"] is True and cards[0]["once_reason"] == "git"
         assert (await _asgi_post(app, f"/chat/approvals/{cards[0]['id']}", {"decision": "deny"}))[0] == 200
     await _finish(app, "gr-wrap", drop, task)
