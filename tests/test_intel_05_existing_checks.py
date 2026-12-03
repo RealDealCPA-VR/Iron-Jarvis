@@ -526,13 +526,42 @@ async def _finish_after(call_name: str, result) -> "tuple":
     return await fc.record(), fc.tests_ended()
 
 
-async def test_a_test_run_that_did_not_finish_is_not_a_failed_test_run(platform):
+def _writes_held_until_released(monkeypatch):
+    """Each write to the record waits, on its own thread, for the returned
+    event: the step before the write (is the chat Local only?) has not ended
+    when its reply goes out, as on a busy PC. Bounded by ``WRITE_ENDS_S``,
+    reached only by a test that never lets it go."""
+    import threading
+
+    let_go = threading.Event()
+    real_home = T.reply_is_local_only
+
+    def held(*a, **kw):
+        let_go.wait(WRITE_ENDS_S)
+        return real_home(*a, **kw)
+
+    monkeypatch.setattr(T, "reply_is_local_only", held)
+    return let_go
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["written-in-time", "written-after-the-reply"])
+async def test_a_test_run_that_did_not_finish_is_not_a_failed_test_run(platform, monkeypatch, late):
     """Decision 6. The finish check calls a run it stopped at its time, and
     a command with no exit status, "failed" (its own line, unchanged). On
     the record of checks only a command that RAN TO ITS END and reported
     failure is a problem; the others are "not checked", each with its
-    reason. Each case goes through the real finish check."""
+    reason. Each case goes through the real finish check.
+
+    A reply waits RECORD_WAIT_S at most for its row and the write goes on
+    after it (``note_finish``), so the row is read once the late writes have
+    ended. `written-after-the-reply` is a busy PC: every write ends after its
+    reply went out. Read at once, the first case found no row (Release
+    46301246494, python (12): "AssertionError: 0", ``[] == [...]``)."""
     from types import SimpleNamespace as NS
+
+    let_go = _writes_held_until_released(monkeypatch) if late else None
+    if late:
+        monkeypatch.setattr(T, "RECORD_WAIT_S", 0.05)     # no need to wait a second per case for it
 
     cases = [
         # (the tool, its result, how the run ended, the row)
@@ -557,6 +586,12 @@ async def test_a_test_run_that_did_not_finish_is_not_a_failed_test_run(platform)
         assert got == ended, (n, got)
         assert existing.finish_checks(rec, got) == [row], n
         await T.note_finish(platform, rec, turn_id=f"turn_end_{n}", session_id="build_end", ended=got)
+        if let_go is not None:
+            assert T._LATE_WRITES, n                      # the reply went out before its write ended
+            let_go.set()
+        await asyncio.wait_for(T.late_writes_done(), WRITE_ENDS_S)
+        if let_go is not None:
+            let_go.clear()
         assert [(r.check, r.result, r.detail) for r in _rows(platform.engine, turn_id=f"turn_end_{n}")] == [
             (row.check, row.result, row.detail)], n
     # A run that passed has no ending to say.
@@ -1477,6 +1512,7 @@ async def test_every_writer_of_a_replys_rows_keeps_them_home_when_its_chat_is_lo
                                         wait=False, spawn=later.append) is None
         assert later.pop()() == 2
         await T.note_finish(platform, {"tests": "passed"}, turn_id=f"code_{chat}", thread_id=chat, session_id="build_w")
+        await asyncio.wait_for(T.late_writes_done(), WRITE_ENDS_S)    # its write may outlive the reply's wait
         for turn in (f"wait_{chat}", f"later_{chat}", f"code_{chat}"):
             rows = _rows(platform.engine, turn_id=turn)
             assert rows and {(r.thread_id, r.kept_home) for r in rows} == {(chat, home)}, (turn, rows)

@@ -129,6 +129,32 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Three things that failed only on a busy PC now work (v1.653.1)
+
+The sealed room waits for Docker or Podman to start up, Emergency stop during a
+check fix's push always says how the push really ended, and a **Comment**
+press made the moment a coding session's changes appear opens its box. You do
+nothing different.
+
+- **The sealed room waits for Docker or Podman to start.** The first time
+  Iron Jarvis asks Docker or Podman about the sealed room after it starts, it
+  gives a program that is still starting up to 30 seconds to answer, instead
+  of 8. Every later ask keeps the 8 seconds. Before, a night task decided
+  while Docker was still waking up ran outside the sealed room ("Not sealed:
+  Docker did not answer within 8 seconds…"). One that does not answer in time
+  still says so, with the time it had.
+- **Emergency stop during a check fix's push says what really happened.**
+  When Emergency stop lands just as a fix of your pull request's checks is
+  being pushed, the session's line now always says how the push ended: that it
+  was stopped and the fix is committed on the session's branch, not pushed; or,
+  when the push had already gone out, that it was pushed. Before, it could say
+  only "nothing more was pushed", even over a push that had gone out.
+- **A Comment pressed the moment the changes appear opens its box.** In a
+  coding session's changes, a **Comment** press made in the instant the list
+  was drawn could open nothing.
+
+---
+
 ## A fix to Iron Jarvis is a suggestion with its evidence (v1.653.0)
 
 When a tool keeps failing because of Iron Jarvis's **own** code (the PDF

@@ -31,6 +31,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from typing import Any, Callable
 
 import pytest
 
@@ -280,18 +281,62 @@ async def test_emergency_stop_ends_the_commits_hook_and_nothing_is_pushed(app, t
         app.state.platform.config.autonomy_kill_switch = False
 
 
-async def test_a_cancel_during_the_push_ends_it_and_says_it_was_not_pushed(app, tmp_path, fake, model, monkeypatch):
+#: How long a held step may wait for the test to let it go, and how long the
+#: test waits for a step to be reached (reached only by a broken run).
+HELD_S = 120.0
+
+
+def _held(monkeypatch, owner: Any, name: str, when: "Callable[..., bool]" = lambda *a, **kw: True):
+    """``owner.name`` waits, on its own thread, for the returned ``let_go``
+    once a call ``when`` accepts has begun (``reached`` is then set)."""
+    import threading
+
+    reached, let_go = threading.Event(), threading.Event()
+    real = getattr(owner, name)
+
+    def held(*a, **kw):
+        if when(*a, **kw):
+            reached.set()
+            let_go.wait(HELD_S)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(owner, name, held)
+    return reached, let_go
+
+
+@pytest.mark.parametrize("order", ["the-stop-cancels-the-push", "the-switch-ends-the-push-first"])
+async def test_a_cancel_during_the_push_ends_it_and_says_it_was_not_pushed(app, tmp_path, fake, model, monkeypatch,
+                                                                            order):
+    """Emergency stop does two things: it turns the switch on, which the push
+    step looks at every ``STOP_POLL_S``, and it cancels the review's task. On
+    a fast PC the cancel lands while the push runs; on a busy one the switch
+    has already ended the push and the cancel lands while what the push did
+    is read back from the remote. Either way the words say what really
+    happened. The second order used to leave the watch to the general
+    Emergency stop sentence, which says nothing of the commit kept on the
+    session's branch (tests.yml 45646301213, backend (8): "Emergency stop was
+    turned on, so Iron Jarvis stopped fixing this pull request's checks;
+    nothing more was pushed.")."""
     from iron_jarvis.agents.orchestrator import Orchestrator
 
     monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    switch_first = order == "the-switch-ends-the-push-first"
+    if switch_first:
+        reading, let_go = _held(monkeypatch, CI, "remote_branch_sha")
+    else:
+        monkeypatch.setattr(W, "STOP_POLL_S", HELD_S)   # the switch is never looked at before the cancel lands
     w = await _world(app, tmp_path, fake)
     started, done = _hook(w, "pre-push", tmp_path)
     await _to_review(w)
     assert await until(started.exists, 120.0), "the push's hook never ran"
     app.state.platform.config.autonomy_kill_switch = True
     try:
+        if switch_first:
+            assert await asyncio.to_thread(reading.wait, HELD_S), "the switch never ended the push"
         stopped = await asyncio.to_thread(Orchestrator(app.state.platform).stop_unattended)
         assert f"ci:{w.sid}" in stopped
+        if switch_first:
+            let_go.set()      # the cancel has landed in the read-back
         task = W._REVIEWS.get(w.sid)
         if task is not None:
             with pytest.raises(asyncio.CancelledError):
@@ -304,6 +349,40 @@ async def test_a_cancel_during_the_push_ends_it_and_says_it_was_not_pushed(app, 
         await asyncio.sleep(0.5)
         assert not done.exists(), "the push's hook ran on after the stop"
     finally:
+        if switch_first:
+            let_go.set()
+        app.state.platform.config.autonomy_kill_switch = False
+
+
+async def test_a_stop_that_lands_after_the_push_went_out_never_says_nothing_was_pushed(
+        app, tmp_path, fake, model, monkeypatch):
+    """The push went out, and Emergency stop's cancel lands while that is
+    being written down. The watch says the fix was pushed (it was), never
+    "nothing more was pushed"."""
+    from iron_jarvis.agents.orchestrator import Orchestrator
+
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    writing, let_go = _held(monkeypatch, CI, "save", lambda *a, **kw: kw.get("state") == CI.WATCHING
+                            and bool(kw.get("pushed_sha")))
+    w = await _world(app, tmp_path, fake)
+    await _to_review(w)
+    try:
+        assert await asyncio.to_thread(writing.wait, HELD_S), "the push never went out"
+        app.state.platform.config.autonomy_kill_switch = True
+        stopped = await asyncio.to_thread(Orchestrator(app.state.platform).stop_unattended)
+        assert f"ci:{w.sid}" in stopped
+        let_go.set()          # the cancel has landed while the push is written down
+        task = W._REVIEWS.get(w.sid)
+        if task is not None:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 120.0)
+        assert w.remote_sha() != w.sha0
+        rec = w.rec()
+        assert rec["state"] == CI.WATCHING, rec
+        words = _last_ci(w)
+        assert words.startswith("Pushed the reviewed fix") and w.remote_sha()[:12] in words, words
+    finally:
+        let_go.set()
         app.state.platform.config.autonomy_kill_switch = False
 
 

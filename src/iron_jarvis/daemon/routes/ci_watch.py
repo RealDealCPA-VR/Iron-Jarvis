@@ -959,7 +959,20 @@ async def _land_and_push(d: Any, thread_id: str, title: str, facts: dict[str, st
     finally:
         _GIT_ACTING.discard(thread_id)
         _STARTING.discard(thread_id)
-    await _settle_push(d, thread_id, title, facts, rec, push_job, box, kill, own)
+    # H-4: the push step has ended (Emergency stop's switch, seen by the loop
+    # above, can end it before the stop's cancel lands). What it really did
+    # is written even when that cancel lands while it is read back or written
+    # down: never left to the general "nothing more was pushed" of the
+    # review's own handler, which said so over a push that had gone out.
+    settle = asyncio.ensure_future(_settle_push(d, thread_id, title, facts, rec, push_job, box, kill, own))
+    try:
+        await asyncio.shield(settle)
+    except asyncio.CancelledError:
+        with contextlib.suppress(BaseException):
+            await asyncio.wait({settle})
+            if settle.exception() is not None:
+                log.warning("what the push step of %s did was not written", thread_id, exc_info=settle.exception())
+        raise
 
 
 async def _settle_push(d: Any, thread_id: str, title: str, facts: dict[str, str], rec: dict[str, Any],

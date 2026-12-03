@@ -67,6 +67,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -927,8 +928,10 @@ export function ChangesReview({
     noteFileMarks(sessionId, commentView, new Map(keyed.map((k) => [k.c.path, k.mark])));
   }, [comments, sessionId, commentView, keyed]);
   // No comments any more (another session's review, an older Iron Jarvis):
-  // an open dialog goes with them.
-  useEffect(() => setDraft(null), [sessionId, comments]);
+  // an open dialog goes with them. H-4: done as the review is drawn (a layout
+  // effect), never in a later task: run after a Comment pressed in between,
+  // it closed the dialog that press had just opened.
+  useLayoutEffect(() => setDraft(null), [sessionId, comments]);
 
   if (!changes.length) return null;
   const lazy = changes.length >= LAZY_FROM_FILES;

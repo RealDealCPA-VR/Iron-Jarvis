@@ -1469,7 +1469,10 @@ describe("the session's picker", () => {
     expect(said.getAttribute("role")).toBe("status");
     expect(said.compareDocumentPosition(screen.getByTestId("code-switch-lines")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId("code-switch-heading").textContent).toBe("Switch to Codex?");
-    expect(document.activeElement).toBe(screen.getByTestId("code-switch-ask"));
+    // The cursor moves in an effect, which React may run after the new lines
+    // are drawn: wait for the cursor itself (Release 45912651476, suite (2),
+    // passed only on its retry; with React's work held 15 ms, red every time).
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("code-switch-ask")));
     // Nothing switched, nothing said elsewhere, the panel is still there.
     expect(chipTool()).toBe("claude-code");
     expect(screen.queryByTestId("code-note")).toBeNull();

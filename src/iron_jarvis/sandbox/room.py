@@ -80,6 +80,11 @@ log = logging.getLogger(__name__)
 ENGINES: tuple[str, ...] = ("docker", "podman")
 #: How long the engine may take to answer ``info``.
 PROBE_TIMEOUT_S = 8.0
+#: ...the FIRST time this run of the app asks it (H-4): an engine that is
+#: still starting (Docker started by its socket, Podman's first run, Docker
+#: Desktop waking) can take longer than PROBE_TIMEOUT_S to answer its first
+#: ``info``. Once an ask of an engine has ended, PROBE_TIMEOUT_S again.
+FIRST_PROBE_TIMEOUT_S = 30.0
 #: How long an answer is remembered.
 PROBE_TTL_S = 60.0
 #: Every room this app makes is named with this prefix (then this home's tag).
@@ -184,6 +189,9 @@ class Status:
 
 _STATUS_LOCK = threading.Lock()
 _STATUS: dict[str, Any] = {"at": -1e9, "value": None}
+#: The engines (by path) an ask of which has ended in this run of the app:
+#: they have had their first, longer limit.
+_ASK_ENDED: set[str] = set()
 
 
 def engine_env() -> dict[str, str]:
@@ -216,14 +224,19 @@ def _probe() -> Status:
     last: "Status | None" = None
     for name, path in found:
         eng = Engine(name, str(path))
+        with _STATUS_LOCK:
+            limit = PROBE_TIMEOUT_S if eng.path in _ASK_ENDED else FIRST_PROBE_TIMEOUT_S
         try:
-            r = procs.run([*eng.cmd, "info", "--format", "{{.OSType}}"], timeout=PROBE_TIMEOUT_S,
+            r = procs.run([*eng.cmd, "info", "--format", "{{.OSType}}"], timeout=limit,
                           env=engine_env())
         except OSError:
             last = Status(False, eng, ENGINE_DOWN.format(name=eng.label))
             continue
+        finally:
+            with _STATUS_LOCK:
+                _ASK_ENDED.add(eng.path)
         if r.timed_out:
-            last = Status(False, eng, ENGINE_SLOW.format(name=eng.label, s=int(PROBE_TIMEOUT_S)))
+            last = Status(False, eng, ENGINE_SLOW.format(name=eng.label, s=int(limit)))
             continue
         if r.returncode != 0:
             last = Status(False, eng, ENGINE_DOWN.format(name=eng.label))
@@ -238,7 +251,8 @@ def _probe() -> Status:
 def status(*, refresh: bool = False) -> Status:
     """Is a sealed room possible on this PC, and with what? Remembered
     :data:`PROBE_TTL_S`. BLOCKING (up to :data:`PROBE_TIMEOUT_S` per engine
-    found); never raises."""
+    found; :data:`FIRST_PROBE_TIMEOUT_S` the first time an engine is asked);
+    never raises."""
     now = time.monotonic()
     with _STATUS_LOCK:
         cached = _STATUS["value"]
@@ -255,9 +269,11 @@ def status(*, refresh: bool = False) -> Status:
 
 
 def forget_status() -> None:
-    """Drop the remembered answer (tests; a press of "check again")."""
+    """Drop the remembered answer (tests; a press of "check again"): the
+    next ask of each engine is a first ask again."""
     with _STATUS_LOCK:
         _STATUS.update(at=-1e9, value=None)
+        _ASK_ENDED.clear()
 
 
 # --------------------------------------------------------------------------- #

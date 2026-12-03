@@ -24,6 +24,7 @@
  */
 
 import React from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -518,6 +519,45 @@ describe("the store", () => {
 /* ====================================================== the Changes component */
 
 describe("the Comment button and its one dialog", () => {
+  it("a Comment pressed before the review's first effects have run still opens its dialog", async () => {
+    // React may draw the review in one task and run its effects in a later
+    // one (a busy runner). The review's "no comments any more" reset was such
+    // an effect: run after a press made in between, it closed the dialog the
+    // press had just opened, and "a queue that finds no reply running…" below
+    // waited 10 s for it (Release 46114514415, suite (1), passed only on its
+    // retry). Held here: the review is drawn by React's own scheduler (not
+    // inside act), and the press is made the moment it is drawn, before
+    // React's next task.
+    const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const actEnv = g.IS_REACT_ACT_ENVIRONMENT;
+    g.IS_REACT_ACT_ENVIRONMENT = false;
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    let pressed = false;
+    const watch = new MutationObserver(() => {
+      const press = host.querySelector<HTMLButtonElement>('[data-testid="review-hunk-comment-0"]');
+      if (press && !pressed) {
+        pressed = true;
+        press.click();
+      }
+    });
+    watch.observe(host, { childList: true, subtree: true });
+    try {
+      root.render(<ChangesReview changes={[cart()]} sessionId="s1" comments commentView="session" />);
+      await waitFor(() => expect(pressed).toBe(true));
+      // A later drawing: React runs every effect still waiting before it.
+      root.render(<ChangesReview changes={[cart(), notes()]} sessionId="s1" comments commentView="session" />);
+      await waitFor(() => expect(within(host).getAllByTestId("review-hunk-comment-1").length).toBeGreaterThan(0));
+      // (The dialog is drawn over the page, outside the review.)
+      expect(screen.queryByTestId("review-comment-words")).not.toBeNull();
+    } finally {
+      watch.disconnect();
+      g.IS_REACT_ACT_ENVIRONMENT = actEnv;
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
   it("offers Comment only with the flag", () => {
     const { rerender } = render(<ChangesReview changes={[cart()]} sessionId="s1" />);
     expect(screen.queryByTestId("review-hunk-comment-0")).toBeNull();
