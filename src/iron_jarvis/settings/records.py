@@ -2435,9 +2435,15 @@ _LEFT_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 #: The kinds whose Undo writes the WHOLE stored row back, less these keys:
-#: an app's sign-in (found when it is turned on, never an edit) and a
-#: destination's address (a key: its own card's change, with its own Undo).
-_LEFT_WHOLE: dict[str, tuple[str, ...]] = {"app": ("auth",), "channel": ("webhook_url",)}
+#: an app's sign-in (found when it is turned on, never an edit), a
+#: destination's address (a key: its own card's change, with its own Undo)
+#: and its last Send test's result (``POST /comm/channels/{name}/test``
+#: writes it on the row: bookkeeping, never the person's change; the
+#: Notifications page's ``_NOT_CARRIED`` treats it the same way).
+_LEFT_WHOLE: dict[str, tuple[str, ...]] = {
+    "app": ("auth",),
+    "channel": ("webhook_url", "last_test_ok", "last_test_at"),
+}
 
 #: The kinds whose Undo of a ``report_here`` change (its snapshot is marked)
 #: puts back the chat they report to; any other change's Undo leaves it.
@@ -2445,6 +2451,10 @@ _LEFT_REPORTS = frozenset({"schedule", "sentinel", "goal_contract"})
 
 #: The row's key for the fingerprint.
 LEFT_KEY = "left"
+#: The row's key for the NAME of a record the change made (a rule or a goal
+#: is keyed by its id), so a refusal names it even once it is gone. A name,
+#: never a value.
+LEFT_NAME_KEY = "left_name"
 
 _LEFT_NOUNS = {
     "schedule": "schedule", "workflow": "workflow", "webhook": "webhook", "sentinel": "watcher",
@@ -2500,8 +2510,13 @@ def settle_left(platform: Any, desc: dict[str, Any]) -> None:
         record = str(meta.get("record") or "")
         if not _left_kept(record) or not meta.get("name"):
             return
-        snap = _SNAP[record](platform, _left_key(meta))
+        key = _left_key(meta)
+        snap = _SNAP[record](platform, key)
         meta[LEFT_KEY] = _left_sha(record, snap, meta.get("prior"))
+        if meta.get("prior") is None and isinstance(snap, dict):
+            made = _left_label(record, key, snap)
+            if made != key:
+                meta[LEFT_NAME_KEY] = made
         desc["pre_inline"] = json.dumps(meta, default=str)
     except Exception:  # noqa: BLE001
         log.debug("what a record change left could not be kept", exc_info=True)
@@ -2515,6 +2530,26 @@ def _left_label(record: str, key: str, *snaps: Any) -> str:
                 if isinstance(v, str) and v.strip():
                     return " ".join(v.split())[:80]
     return key
+
+
+#: The row's key for the chat its reply was linked to, set by the Undo route
+#: from the call's own row (``ToolInvocation.thread_id``) and only there
+#: (any value the journal holds is replaced), like ``pressed``.
+TURN_CHAT_KEY = "turn_chat"
+
+
+def _only_the_link(record: str, now: Any, prior: Any, left: str, chat: str) -> bool:
+    """Whether a record the change MADE differs from what it left only by the
+    chat it reports to, and that chat is the one its reply was linked to
+    (*chat*): a new chat's first reply makes the record before the page names
+    the chat, and the link points it there later however late it lands
+    (``chat_delivery.stamp_linked_reports``). That is the app's own step,
+    never a change made since. Pure."""
+    if prior is not None or not chat or not isinstance(now, dict) or now.get("chat_thread_id") != chat:
+        return False
+    return any(
+        _left_sha(record, {**now, "chat_thread_id": before}, prior) == left for before in ("", None)
+    )
 
 
 def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> None:
@@ -2532,8 +2567,16 @@ def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> None:
     prior = desc.get("prior")
     if _left_sha(record, now, prior) == left:
         return
+    if _only_the_link(record, now, prior, left, str(desc.get(TURN_CHAT_KEY) or "")):
+        return
     label = _left_label(record, key, now, prior)
     noun = _LEFT_NOUNS.get(record, "record")
+    if now is None and prior is None:
+        # The change MADE it and the person removed it since: this Undo only
+        # removes, so it can never bring it back, and removing what is
+        # already gone is no work done (never counted as put back).
+        label = str(desc.get(LEFT_NAME_KEY) or "").strip() or label
+        raise RecordError(f"The {noun} “{label}” was removed since: there is nothing to take away.")
     if now is None:
         raise RecordError(
             f"The {noun} “{label}” was removed since, so this Undo would bring it back: it is left as it is."

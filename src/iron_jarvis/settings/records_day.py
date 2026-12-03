@@ -1214,6 +1214,11 @@ def plain_skip(detail: Any) -> str:
     low = text.lower()
     if "changed since" in low or "newer change" in low:
         return "it was changed again since, and putting it back would lose that newer change"
+    # 40-b review 4: a record removed since (settings/records._refuse_changed_since).
+    if "removed since" in low and "nothing to take away" in low:
+        return "it was removed since, so there was nothing to take away"
+    if "removed since" in low and "would bring it back" in low:
+        return "it was removed since, and this Undo would bring it back"
     if "already undone" in low:
         return "it was already undone"
     if low == "unknown action":
