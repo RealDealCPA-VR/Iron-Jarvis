@@ -132,6 +132,9 @@ def _lookup(d, action_id: str) -> dict[str, Any]:
             "has_journal": journal is not None,
             # 40-b review: when it was made, for a setting's "changed since".
             "created_at": inv.created_at,
+            # 40-b review 4: the chat its reply was linked to, for a record
+            # the reply made before the chat was named.
+            "thread_id": str(getattr(inv, "thread_id", "") or ""),
             "journal_kind": "",
             "journal_reversible": False,
             "desc": {},
@@ -392,6 +395,11 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
                 # an Undo that would turn a paired computer's switch back on
                 # needs that press (settings/records_peers.restore_kind).
                 _rec["pressed"] = bool(consent)
+                # Next leaps 40-b review 4: the chat the call's reply was
+                # linked to, from its own row and only from here: a record a
+                # new chat's first reply made reports there once the page
+                # names the chat, which is no change made since.
+                _rec[_records.TURN_CHAT_KEY] = found.get("thread_id") or ""
             result_output = await asyncio.to_thread(
                 _records.restore, platform, _rec if isinstance(_rec, dict) else {}
             )
