@@ -900,6 +900,24 @@ def _wrote_of(tool: Any, args: Any, result: "ToolResult | None") -> str:
     return path if path and os.path.isabs(path) else ""
 
 
+def _record_fill(tool: Any, undo: "dict[str, Any] | None") -> "Callable[[], None] | None":
+    """Next leaps 40-b review 3: for a ``record_restore`` row, the blocking
+    step that adds what the change LEFT (``settings.records.settle_left``) to
+    the row before it is written, so its Undo never writes over a change made
+    since; ``None`` for any other row. Built with no await (see the call
+    site); never raises."""
+    if not isinstance(undo, dict) or undo.get("kind") != "record_restore":
+        return None
+    platform = getattr(tool, "platform", None)
+    if platform is None:
+        return None
+    try:
+        from ..settings.records import settle_left
+    except Exception:  # noqa: BLE001 — no fill: that Undo is as before
+        return None
+    return lambda: settle_left(platform, undo)
+
+
 CACHEABLE_READ_TOOLS: frozenset[str] = frozenset(
     {"read_file", "read_document", "extract_pdf"}
 )
@@ -1935,6 +1953,9 @@ class ToolRegistry:
                 source_map=_source_map_of(result),
                 # H-1: the file this call really wrote, when the tool says it.
                 wrote=_wrote_of(tool, args, result),
+                # Next leaps 40-b review 3: a record change keeps what it
+                # LEFT (no await here: read in the job, before the row).
+                fill=_record_fill(tool, undo_desc) if result.ok else None,
             )
         )
         self._interrupt_jobs.add(job)
@@ -2082,6 +2103,7 @@ class ToolRegistry:
         replace_undo: bool = False,
         source_map: "dict[str, Any] | None" = None,
         wrote: str = "",
+        fill: "Callable[[], None] | None" = None,
     ) -> None:
         """The terminal row + ``tool.executed`` for a call that FINISHED.
 
@@ -2089,7 +2111,15 @@ class ToolRegistry:
         returned must not be able to erase the record of an effect that already
         landed. See the call site in ``invoke``. Nothing is caught here — a
         ledger error still reaches the caller through the shielded await, which
-        is the behaviour every path had before this task existed."""
+        is the behaviour every path had before this task existed.
+
+        ``fill`` (next leaps 40-b review 3, :func:`_record_fill`): blocking,
+        run off the loop before the row; it never fails the row."""
+        if fill is not None:
+            try:
+                await asyncio.to_thread(fill)
+            except Exception:  # noqa: BLE001 — no fill: that Undo is as before
+                _log.debug("the journal row's fill failed", exc_info=True)
         inv_id = await asyncio.to_thread(
             self._record,
             ctx,
