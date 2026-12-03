@@ -130,6 +130,8 @@ def _lookup(d, action_id: str) -> dict[str, Any]:
             "reversibility": (inv.reversibility or "").lower(),
             "workspace_path": session.workspace_path if session is not None else "",
             "has_journal": journal is not None,
+            # 40-b review: when it was made, for a setting's "changed since".
+            "created_at": inv.created_at,
             "journal_kind": "",
             "journal_reversible": False,
             "desc": {},
@@ -148,13 +150,68 @@ def _lookup(d, action_id: str) -> dict[str, Any]:
         return out
 
 
-def _restore_settings(d, desc: dict[str, Any]) -> str:
+def _later_setting_changes(d, action_id: str, at: Any, prior: dict[str, Any], device_id: str) -> list[str]:
+    """Next leaps 40-b review: the settings of this change that a LATER
+    recorded change (a ``setting_restore`` row made after it, that worked and
+    is not undone) changed again — set back to the same value or not, a
+    change made since is one. A later row's key it did not change (its
+    ``after`` equals its ``prior``: "was already on") is not one, nor is a
+    device's setting changed on another device. Names, never values.
+    Blocking."""
+    from ...settings import schema as _schema
+    from ...settings.writer import _label
+
+    keys = {str(k) for k in prior}
+    if not keys or at is None:
+        return []
+    with session_scope(d.platform.engine) as db:
+        rows = db.exec(
+            select(UndoJournal.pre_inline)
+            .where(UndoJournal.action_id == ToolInvocation.id)
+            .where(UndoJournal.kind == "setting_restore")
+            .where(ToolInvocation.id != action_id)
+            .where(ToolInvocation.created_at > at)
+            .where(ToolInvocation.ok == True)  # noqa: E712
+            .where(ToolInvocation.undone_at == None)  # noqa: E711
+        ).all()
+    moved: set[str] = set()
+    for inline in rows:
+        try:
+            meta = json.loads(inline or "{}")
+        except (TypeError, ValueError):
+            continue
+        later = meta.get("prior") if isinstance(meta, dict) else None
+        if not isinstance(later, dict):
+            continue
+        left = meta.get("after") if isinstance(meta.get("after"), dict) else {}
+        for k in keys & {str(x) for x in later}:
+            if k in left and left[k] == later[k]:
+                continue  # that call changed nothing of it
+            try:
+                per_device = _schema.get(k).store == "device"
+            except KeyError:
+                per_device = False
+            if per_device and str(meta.get("device_id") or "") != device_id:
+                continue
+            moved.add(_label(k))
+    return sorted(moved)
+
+
+def _restore_settings(d, desc: dict[str, Any], *, action_id: str = "", at: Any = None) -> str:
     """Step 3: reverse a settings change — through THE one settings writer
     (calm UI redesign S2), so an undo runs the SAME live side effects a
     save does (endpoints re-pointed, every loop re-armed — the old copy
     here re-armed only autonomy/sentinels, so undoing a calendar, fleet or
     browser change waited for a restart). Off the loop (it may start or
-    stop a process, write files)."""
+    stop a process, write files).
+
+    Next leaps 40-b review: it never writes over a change made since. A
+    later recorded change to one of its settings, still in effect, refuses
+    it (:func:`_later_setting_changes`), and so does a setting that holds
+    something other than what the change left (the row's ``after``, checked
+    by the writer under its lock): a 409 that names the setting, and nothing
+    is put back."""
+    from ...settings.writer import SettingChangedSince, changed_since_words
     from .settings import config_writer
 
     try:
@@ -163,9 +220,17 @@ def _restore_settings(d, desc: dict[str, Any]) -> str:
         pre = {}
     prior = pre.get("prior", {}) if isinstance(pre, dict) else {}
     device_id = str(pre.get("device_id") or "") if isinstance(pre, dict) else ""
-    change = config_writer(d).restore(
-        prior, device_id=device_id, restore_fn=restore_config_values
-    )
+    after = pre.get("after") if isinstance(pre, dict) and isinstance(pre.get("after"), dict) else None
+    if isinstance(prior, dict):
+        moved = _later_setting_changes(d, action_id, at, prior, device_id)
+        if moved:
+            raise HTTPException(status_code=409, detail=changed_since_words(moved))
+    try:
+        change = config_writer(d).restore(
+            prior, device_id=device_id, restore_fn=restore_config_values, after=after
+        )
+    except SettingChangedSince as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     words = f"undo: restored settings {', '.join(change.updated) or '(none)'}"
     skipped = getattr(change, "skipped", None) or {}
     if skipped:
@@ -291,7 +356,9 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
     # 3) Settings changes are reversed against the live config, not a tool
     # (a config.toml rewrite + an endpoint re-point: off the loop).
     if journal_kind == "setting_restore":
-        result_output = await asyncio.to_thread(_restore_settings, d, desc)
+        result_output = await asyncio.to_thread(
+            _restore_settings, d, desc, action_id=action_id, at=found.get("created_at")
+        )
     elif journal_kind == "secret_restore":
         # Calm UI redesign S4: a credential set from a chat card — put the
         # backed-up value back (or remove a new one). Names only, never a

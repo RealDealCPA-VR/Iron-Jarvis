@@ -496,6 +496,14 @@ async def test_project_focus_goes_through_the_settings_writers_check_and_has_an_
     assert p.config.active_project_id == smith
     card = _card(frames, "Focused project changed")
     assert card["old"] == "“Johnson”" and card["new"] == "“Smith”"
+    # 40-b review: its Undo row keeps the value it left, so an Undo never
+    # writes over a focus changed since (tests/test_leap40b_setting_changed_since.py).
+    from iron_jarvis.core.models import ToolInvocation, UndoJournal
+
+    with session_scope(p.engine) as db:
+        (made,) = [i for i in db.exec(select(ToolInvocation)) if i.tool == "project_focus" and i.ok]
+        row = json.loads(db.get(UndoJournal, made.id).pre_inline)
+    assert row["prior"] == {"active_project_id": first} and row["after"] == {"active_project_id": smith}, row
     await _undo(app, card)
     assert p.config.active_project_id == first
 

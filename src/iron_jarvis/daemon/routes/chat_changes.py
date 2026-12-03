@@ -289,7 +289,11 @@ def collect_changes(
     if hi < lo:
         raise HTTPException(status_code=422, detail="until is before since")
     wanted = {_key(p) for p in paths if isinstance(p, str) and p.strip()}
-    own = sorted({str(t).strip() for t in (turn_ids or []) if str(t or "").strip()})
+    from ...settings.records_day import TURN_ID_CHARS
+
+    # Each id cut as GET /changes cuts it (40-b review): a row's stamp never
+    # holds more of it.
+    own = sorted({str(t).strip()[:TURN_ID_CHARS] for t in (turn_ids or []) if str(t or "").strip()})
 
     # Group the rows by resolved target, keeping first + last per file.
     files: dict[str, dict[str, Any]] = {}

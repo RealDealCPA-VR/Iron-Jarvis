@@ -487,6 +487,25 @@ def test_the_route_refuses_what_it_cannot_answer_in_words(tmp_path):
     assert r.status_code == 422
 
 
+def test_the_older_replys_window_cuts_each_turn_id_as_a_stamp_is_cut(tmp_path, monkeypatch):
+    """40-b review: ``POST /chat/changes`` takes at most 20 turn ids, each
+    cut to the stamp's length (a row never holds more of it)."""
+    from iron_jarvis.daemon.routes import chat_changes as CC
+    from iron_jarvis.settings import records_day as RD
+
+    seen: list = []
+
+    def rows(engine, lo, hi, session=CC.CHAT_SESSION, own_turns=None):
+        seen.append(own_turns)
+        return []
+
+    monkeypatch.setattr(CC, "_journal_rows", rows)
+    app, _p, _ws = _app(tmp_path)
+    r = TestClient(app).post("/chat/changes", json={"since": "2000-01-01T00:00:00Z", "turn_ids": ["t" * 5000, " u "]})
+    assert r.status_code == 200, r.text
+    assert seen == [sorted({"t" * RD.TURN_ID_CHARS, "u"})], [len(x) for x in seen[0]]
+
+
 # --------------------------------------------------------------------------- #
 # The columns: additive, old rows readable, indexes beside start-up.
 # --------------------------------------------------------------------------- #
