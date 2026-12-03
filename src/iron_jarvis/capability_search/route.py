@@ -171,9 +171,14 @@ _CATALOGS: "dict[int, tuple[Any, str, dict[str, Any]]]" = {}
 
 def _listed(entry: Any, can: frozenset) -> bool:
     """Only what a lookup could bring or say: a tool chat can bring, every
-    setting, page step and "not offered" line."""
+    setting, page step and "not offered" line. Next leaps 20-b: never an
+    extension's tool (its name is its maker's words, and an extension with
+    many tools would make this call longer on every message) nor a Directory
+    entry: the model's own lookup finds those."""
     if entry.kind == "tool":
         return (entry.tool or entry.id) in can
+    if entry.kind in (_index.KIND_EXTENSION_TOOL, _index.KIND_DIRECTORY):
+        return False
     return True
 
 

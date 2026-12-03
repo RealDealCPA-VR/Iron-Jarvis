@@ -129,6 +129,52 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Jarvis finds your extensions, and the Directory's (v1.655.0)
+
+When Iron Jarvis looks up what it can do for a request (**Feature lookup**,
+on by default), it now also looks at the tools of the extensions you have
+connected and at the extensions in the **Directory** you have not. You do
+nothing different.
+
+- **An extension you connected, not on for this chat.** Ask in plain words
+  ("send this form to my lawyer's fax") and Jarvis finds the tool in your
+  fax extension even when it is not switched on under **+ › Connections**.
+  The first time it wants to use it, one card asks: **Use faxline for this
+  chat?**, with what it is about to do. **Allow for this chat** turns that
+  extension on for this chat, exactly as **+ › Connections** does, and it
+  stays on for the chat. **Allow once** does this one thing and asks again
+  next time. **Deny** keeps the extension out of this chat: Jarvis does not
+  use it or offer it here again (turn it on under **+ › Connections** if you
+  change your mind). One card per extension per chat, whatever your approval
+  setting, Auto included.
+- **A tool that changes something still asks.** Once an extension is on for
+  the chat, a tool of it that Jarvis found by looking it up (rather than one
+  your own words or the switch brought) shows its card each time it would
+  change something, as every tool found by a lookup does.
+- **An extension in the Directory.** When the closest thing Iron Jarvis has
+  for your request is an extension you have not connected, the reply can
+  say so, and a door under it opens that extension's own **Connect** step in
+  the Directory ("Connect Google Maps in Settings"). Any key it needs is
+  typed there, never in chat. Iron Jarvis never connects one by itself, and
+  the list of extensions is the one built into the app: nothing is fetched.
+- **Things you asked for that Iron Jarvis can't do yet.** A request only an
+  extension in the Directory can do is still kept there, and the item now
+  says **Here are two extensions that can:** with each one's name; each
+  opens its own Connect step in the Directory, as does the item's link
+  **Open … in the Directory**. Adding one is the Directory's own step:
+  nothing is added from Improvements. Once you connect one, the item no
+  longer names it.
+- **An extension's own words are its maker's.** Jarvis finds an
+  extension's tool by its name and its description, but never repeats the
+  description to the model as an instruction, and a description that tries
+  to give one is not used at all (the tool is then found by its name only).
+- **Not from your phone.** A message from your phone or another app cannot
+  show a card, so there an extension that is not on for the chat is not
+  used; the reply says you can turn it on for the chat, or ask on the chat
+  page.
+
+---
+
 ## A client's page shows where things stand (v1.654.0)
 
 A client's page (**Clients**, then the client) now opens with **Where things

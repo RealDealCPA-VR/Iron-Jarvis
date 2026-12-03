@@ -74,6 +74,7 @@ import {
   answerNote,
   decodeInbox,
   doorNav,
+  missingExtensions,
   noticeDoor,
   reportCopy,
   reportOpenUrl,
@@ -347,6 +348,7 @@ function ImprovementCard({
   const preview = reportPreview(item);
   const copyText = reportCopy(item);
   const selfFix = selfFixReport(item);
+  const extensions = missingExtensions(item);
   return (
     <li
       data-testid={`improvement-${item.id}`}
@@ -370,6 +372,26 @@ function ImprovementCard({
         </ul>
       ) : null}
       {item.detail ? <Detail detail={item.detail} /> : null}
+      {extensions ? (
+        // Next leaps 20-b: the Directory extensions that can do it; each opens
+        // its own Connect step there (nothing is added from here).
+        <div data-testid="improvement-extensions" className="space-y-1 text-[12px]">
+          <p className="text-zinc-300">{extensions.lead}</p>
+          <ul className="flex flex-wrap gap-x-3 gap-y-1">
+            {extensions.items.map((e) => (
+              <li key={e.id} className="min-w-0">
+                <Link
+                  href={e.href}
+                  data-testid={`improvement-extension-${e.id}`}
+                  className="text-accent-soft underline-offset-2 [overflow-wrap:anywhere] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                >
+                  {e.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {preview ? (
         <pre
           data-testid="improvement-report-preview"

@@ -6985,7 +6985,9 @@ async def chat_stream(
                     # A call that could not run here at all (an app kept on
                     # your own models, Local only off) is never carded: the
                     # registry refuses it in the tool's own words.
-                    return _held(d.platform, _c.name) and (
+                    # Next leaps 20-b: with ctx, a tool of an extension a
+                    # lookup offered to this chat, waiting for the user's yes.
+                    return _held(d.platform, _c.name, ctx) and (
                         _c.name not in card_grants or _locked(d.platform, _c.name)
                     ) and not _refused_here(d.platform, _c.name, ctx)
 
@@ -7240,6 +7242,8 @@ async def chat_stream(
                         _forced = (
                             "once_only" if (_c.name in _ONCE_ONLY or _spend_once(_c))
                             else "local_only" if _ask_first(_c)
+                            # 20-b: its extension waits for the user's yes.
+                            else "use_extension" if _chat_turn.use_card_for(d.platform, ctx, _c.name)
                             else "looked_up" if _lookup_cards(_c.name)
                             else "night" if _night_asks(_c.name)
                             else "priced" if (_sc0 is not None and _sc0.ask)
@@ -7502,6 +7506,13 @@ async def chat_stream(
                     # Owner decision 8 (v1.529.0): a LOCKED app's card is
                     # "Allow once" / "Deny" only — it asks before each use.
                     _lock_card = _held_card and _locked(d.platform, tc.name)
+                    # Next leaps 20-b: the card that asks to use this tool's
+                    # extension in this chat ("Allow for this chat" = on).
+                    _use_ext = (
+                        _chat_turn.use_card_for(d.platform, ctx, tc.name)
+                        if _held_card and not _lock_card and not _quarantined(d.platform, tc.name)
+                        else None
+                    )
                     _card_key = (
                         _ask_first_key(tc, _perm_name)
                         if (_local_ask or _once_only or _held_card) else _perm_name
@@ -7617,6 +7628,9 @@ async def chat_stream(
                                 # v1.479.0: nor for a tool a lookup brought —
                                 # "Allow for this chat" is its wider answer.
                                 and tc.name not in _looked_up
+                                # 20-b: nor on the card that asks to use its
+                                # extension in this chat (that is its answer).
+                                and _use_ext is None
                                 # v1.473.0: nor for a call fed by a script's
                                 # kept value — the next value under the same
                                 # name is different data.
@@ -7736,6 +7750,8 @@ async def chat_stream(
                                 ),
                                 forced=(
                                     "local_only" if _local_ask
+                                    # 20-b: "use this extension in this chat?"
+                                    else "use_extension" if _use_ext is not None
                                     else "looked_up" if (_night_card and tc.name in _looked_up)
                                     else "night" if _night_card
                                     # PG1: "it is new in its app"; owner
@@ -7746,6 +7762,12 @@ async def chat_stream(
                                 rule=_auto_kept.get(id(tc), ""),
                                 strict=approval_mode == "always_ask",
                             )
+                            if _use_ext is not None:
+                                # Next leaps 20-b: the extension the card asks
+                                # to use in this chat ({id, name}); the page
+                                # turns it on for the chat on "Allow for this
+                                # chat". Additive: an older page ignores it.
+                                _frame["use_extension"] = dict(_use_ext)
                             # Fourth review BS1: the card is FILED with its
                             # kind — the cards the lane later narrows to
                             # "once" (below) — so the registry refuses a
@@ -7981,6 +8003,17 @@ async def chat_stream(
                                     and len(approved_calls) < _chat_turn.APPROVED_MAX):
                                 approved_calls.append(_approved)
                             _round_answers[_card_key] = _decision
+                            if _use_ext is not None:
+                                # Next leaps 20-b: "Allow for this chat" on the
+                                # card that asks to use this extension here is
+                                # the same as switching it on (this reply's
+                                # other tools of it join as that arms them);
+                                # Deny keeps it out of this chat. In place.
+                                _chat_turn.extension_answered(
+                                    d, ctx, tc.name, _decision, armed=armed, auto_armed=auto_armed,
+                                    ask_armed=ask_armed, overrides=overrides,
+                                    armed_grant=armed_grant, found_asks=_looked_up,
+                                )
                         if _decision == "tab":
                             # The tab is granted (above); THIS call is "once".
                             _round_answers[_card_key] = "once"
@@ -8271,7 +8304,7 @@ async def chat_stream(
                                 frozenset(_p["card_once"]) if _locked(d.platform, tc.name)
                                 else frozenset(card_grants | _p["card_once"])
                             )}
-                            if _held(d.platform, tc.name)
+                            if _held(d.platform, tc.name, ctx)
                             else {}
                         ),
                         # v1.246.0 — lock-step with chat_turn.

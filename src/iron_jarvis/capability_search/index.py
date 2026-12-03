@@ -37,13 +37,20 @@ name it" (``tool.py``).
 
 NEVER in the index, because their words are someone else's:
 
-* a connected app's tools (``mcp__…``);
 * a user's own command tools. Those are registered under their PLAIN name
   (``custom:<name>`` is only their permission key), so they are left out by
   asking the registry which names are custom (``registry.custom_names()``),
   never by the shape of a name.
 
-They join in a later phase, behind the check a skill's description gets.
+EXTENSIONS (next leaps 20-b, ``extensions.py``): a connected extension's
+tools (``mcp__…``) are entries of their own kind, ``extension_tool``, found by
+their name and by their description AFTER the scan a skill's description
+gets (a flagged one leaves the entry its name only); their words are searched,
+never quoted. The Directory's extensions that are not connected are entries of
+kind ``directory``: a door to that extension's own Connect step, never a tool.
+A word only a Directory entry knows is still a word nothing in Iron Jarvis
+knows (:meth:`CapabilityIndex.unknown_words`): the Directory is what could be
+added, not what Iron Jarvis does.
 
 Search is word-ranked (BM25), deterministic and needs no model. Everything
 here is pure and bounded. (The package is ``capability_search``; the
@@ -98,7 +105,11 @@ SETTING_TOOL = {
 QUERY_CHARS = 300
 MAX_RESULTS = 8
 
-KINDS = ("tool", "setting", "secret", "page", "not_offered")
+#: Next leaps 20-b: a connected extension's tool, and a Directory extension
+#: that is not connected. Last on a tie: Iron Jarvis's own entries first.
+KIND_EXTENSION_TOOL = "extension_tool"
+KIND_DIRECTORY = "directory"
+KINDS = ("tool", "setting", "secret", "page", "not_offered", KIND_EXTENSION_TOOL, KIND_DIRECTORY)
 
 _WORD = re.compile(r"[a-z0-9]+")
 _STOP = frozenset(
@@ -136,6 +147,9 @@ class Capability:
     #: v1.506.0 (north-star 6.1): a row of the page table (``daemon/pages``),
     #: kind "page"; its door is the table's, never built from the entry.
     place: bool = False
+    #: Next leaps 20-b: the extension an ``extension_tool`` belongs to (its
+    #: saved name), or a ``directory`` entry's catalog id.
+    app: str = ""
 
 
 def _stem(word: str) -> str:
@@ -357,6 +371,20 @@ def _place_entries(_platform: Any = None) -> list[Capability]:
     return out
 
 
+def _extension_entries(platform: Any = None) -> list[Capability]:
+    """Next leaps 20-b: the connected extensions' tools (``extensions.py``)."""
+    from .extensions import extension_entries
+
+    return extension_entries(platform)
+
+
+def _directory_entries(platform: Any = None) -> list[Capability]:
+    """Next leaps 20-b: the Directory's extensions not connected here."""
+    from .extensions import directory_entries
+
+    return directory_entries(platform)
+
+
 #: The parts of the index, by the name a reader is told when one could not
 #: be read.
 PARTS = (
@@ -365,6 +393,8 @@ PARTS = (
     ("secrets", _secret_entries),
     ("pages", _page_entries),
     ("places", _place_entries),
+    ("extensions", _extension_entries),
+    ("Directory", _directory_entries),
 )
 
 
@@ -378,6 +408,9 @@ class CapabilityIndex:
         self._docs: list[dict[str, int]] = []
         self._lengths: list[int] = []
         df: dict[str, int] = {}
+        #: Next leaps 20-b: the words of every entry but the Directory's: what
+        #: Iron Jarvis (with the extensions connected here) is about.
+        self._own: set[str] = set()
         for entry in entries:
             # The title and the id count three times: a request is usually
             # named by what the card calls it, and a description only
@@ -391,6 +424,8 @@ class CapabilityIndex:
             self._lengths.append(len(words))
             for word in counts:
                 df[word] = df.get(word, 0) + 1
+            if entry.kind != KIND_DIRECTORY:
+                self._own.update(counts)
         n = max(1, len(entries))
         self._avg = (sum(self._lengths) / n) or 1.0
         self._idf = {w: math.log(1.0 + (n - c + 0.5) / (c + 0.5)) for w, c in df.items()}
@@ -412,9 +447,21 @@ class CapabilityIndex:
         """The search words of *text* that appear in NO entry of the list, in
         their order (next leaps 20-a: "fax" in "send a fax"). A request named
         by such a word is about something nothing in Iron Jarvis is about,
-        whatever lines its other words matched."""
+        whatever lines its other words matched.
+
+        Next leaps 20-b: a word only a Directory entry knows is still unknown
+        (an extension that is not connected does nothing here yet); a word a
+        connected extension's tool knows is not (the request can be done)."""
         words = dict.fromkeys(tokens(str(text or "")[:QUERY_CHARS]))
-        return [w for w in words if w not in self._idf]
+        return [w for w in words if w not in self._own]
+
+    def words_of(self, entry: Capability) -> frozenset[str]:
+        """The search words *entry* (one of this list's) is found by (20-b:
+        whether a Directory entry holds a word of a request)."""
+        for at, own in enumerate(self.entries):
+            if own is entry:
+                return frozenset(self._docs[at])
+        return frozenset()
 
     def search(self, query: Any, limit: int = 5) -> list[tuple[float, Capability]]:
         """The best matches for *query*, best first; ``[]`` for a query with
@@ -485,14 +532,22 @@ def build(platform: Any, *, phrasings: bool = True) -> CapabilityIndex:
 def _signature(platform: Any) -> tuple:
     registry = getattr(platform, "registry", None)
     try:
-        return (tuple(sorted(registry.names())), tuple(sorted(registry.custom_names())))
+        base = (tuple(sorted(registry.names())), tuple(sorted(registry.custom_names())))
     except Exception:  # noqa: BLE001
         return ()
+    # Next leaps 20-b: an extension reloaded with other words for its tools,
+    # and a Directory extension connected or removed, rebuild it too.
+    from .extensions import signature
+
+    extra = signature(platform)
+    return (*base, extra) if extra else ()
 
 
 def index_for(platform: Any) -> CapabilityIndex:
     """The index, rebuilt only when the set of registered tools changed (a
-    tool pack loading, a new command tool). Kept on the platform object. An
+    tool pack loading, a new command tool) or, next leaps 20-b, an extension
+    was added, removed or reloaded, or a Directory extension was connected.
+    Kept on the platform object. An
     index with an unreadable part is never kept: the next lookup tries again.
     Two lookups building at once each build their own; the last one is kept."""
     signature = _signature(platform)

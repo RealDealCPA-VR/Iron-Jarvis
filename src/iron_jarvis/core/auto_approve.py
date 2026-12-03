@@ -100,6 +100,14 @@ ASK_RULES: dict[str, str] = {
     # Owner decision 8 (v1.529.0): every tool of a LOCKED app (Microsoft 365),
     # read from the lock itself, reading included.
     "locked": "its app asks before each use",
+    # Next leaps 20-b: Jarvis found this tool in an extension that is not on
+    # for this chat (``capability_search/extensions``). One card per extension
+    # per chat: "Allow for this chat" is the same as switching it on under
+    # + › Connections.
+    "use_extension": (
+        "Jarvis found this in an extension that is not on for this chat. "
+        "“Allow for this chat” turns that extension on here, as + › Connections does"
+    ),
     "low_trust": "the chat read something it does not trust",
     "folder_command": "it runs a command the folder wrote",
     "acts_for_you": "it acts in your browser, on your desktop, in a terminal or in a running program",

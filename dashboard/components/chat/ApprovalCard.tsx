@@ -197,8 +197,10 @@ export function ApprovalCard({
 }: {
   approval: ApprovalAsk;
   /** Called on "Allow for this chat" so the page adds the tool to the
-   *  composer's armed set — the persistence half of that button's promise. */
-  onConversation?: (tool: string) => void;
+   *  composer's armed set — the persistence half of that button's promise.
+   *  Next leaps 20-b: on a card that asks to use an extension in this chat,
+   *  `extension` names it, and the page turns it on for the chat instead. */
+  onConversation?: (tool: string, extension?: string) => void;
   /** Calm chat W1-6 (v1.326.0): drawn in the composer's place. The dock's
    *  own card (components/chat/DockAsk) is the box, so the card drops its
    *  own border and tint and keeps only its padding. */
@@ -288,7 +290,7 @@ export function ApprovalCard({
       await post(`/chat/approvals/${encodeURIComponent(approval.id)}`, {
         decision,
       });
-      if (decision === "conversation") onConversation?.(approval.tool);
+      if (decision === "conversation") onConversation?.(approval.tool, approval.useExtension?.id);
       onAnswered?.(decision);
     } catch (err) {
       // A 404 means the wait already ended (timeout, or the turn moved on) —
@@ -440,6 +442,19 @@ export function ApprovalCard({
         // instead of widening the card past a phone's 390 px.
         <p data-testid="approval-cost" className="text-[11px] leading-relaxed text-zinc-400 [overflow-wrap:anywhere]">
           {approval.costNote}
+        </p>
+      )}
+
+      {approval.useExtension && (
+        // Next leaps 20-b: Jarvis found this tool in an extension that is not
+        // on for this chat: ONE card per extension per chat asks to use it
+        // here ("Allow for this chat" turns it on, as + › Connections does;
+        // the `why` line says so). A card without it is unchanged.
+        <p
+          data-testid="approval-use-extension"
+          className="text-[13px] font-medium leading-relaxed text-zinc-100 [overflow-wrap:anywhere]"
+        >
+          Use {approval.useExtension.name} for this chat?
         </p>
       )}
 

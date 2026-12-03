@@ -1045,13 +1045,36 @@ def missing_item(view: dict[str, Any], *, now: datetime | None = None) -> dict[s
         # Its words were said only in Local only chats: chat outside one is
         # told this line instead of the title (``inbox/tools``).
         extra.update(local_only=True, chat_title=head + MISSING_LOCAL_ONLY)
+    # Next leaps 20-b: the Directory extensions that can do it (those the
+    # Directory still offers, ``_missing``), each opening its own Connect step;
+    # the item's home link opens the first. Adding one is the Directory's own
+    # flow: nothing is added from here.
+    exts = [
+        {"id": str(e.get("id")), "name": str(e.get("name") or e.get("id")), "href": str(e.get("href"))}
+        for e in (view.get("extensions") or [])
+        if isinstance(e, dict) and e.get("id") and str(e.get("href") or "").startswith("/")
+    ][:2]
+    home, home_label = "", ""
+    if exts:
+        extra.update(extensions=exts, extensions_lead=missing_extensions_lead(len(exts)))
+        home, home_label = exts[0]["href"], MISSING_OPEN_EXTENSION.format(name=exts[0]["name"])
     return item(
         KIND_MISSING, gid, title=head + title,
         why=missing_why(view), evidence=lines, created_at=view.get("last_at"),
         accept=action(MISSING_KEEP, f"/capability/misses/{_seg(gid)}/note", note=MISSING_KEEP_NOTE),
         decline=action(MISSING_DECLINE, f"/capability/misses/{_seg(gid)}/decline", note=MISSING_DECLINE_NOTE),
-        extra=extra,
+        extra=extra, home=home, home_label=home_label,
     )
+
+
+#: Next leaps 20-b: the line above the Directory extensions that can do a
+#: missing request, and the item's home link (the first one's Connect step).
+MISSING_OPEN_EXTENSION = "Open {name} in the Directory"
+
+
+def missing_extensions_lead(n: int) -> str:
+    """"Here are two extensions that can:" / "Here is an extension that can:"."""
+    return "Here is an extension that can:" if n == 1 else f"Here are {'two' if n == 2 else n} extensions that can:"
 
 
 def unasked_item(goal: Any, tool: str, *, args_hash: str = "", label: str = "", count: int = 0) -> dict[str, Any]:
@@ -1486,6 +1509,15 @@ def _missing(d: Any) -> Read:
     from ..capability_search import misses as M
 
     views, total = M.waiting(d.platform.engine)
+    if any(v.get("extensions") for v in views):
+        # Next leaps 20-b: only the extensions the Directory still offers (one
+        # connected since is no longer "an extension that can"), with the
+        # address of each one's own Connect step. Read from the built-in list.
+        from ..capability_search.extensions import still_offered
+
+        for view in views:
+            if view.get("extensions"):
+                view["extensions"] = still_offered(d.platform, view["extensions"])
     return Read({KIND_MISSING: (_built(views, missing_item, "missing"), total)})
 
 

@@ -1295,6 +1295,20 @@ class ToolRegistry:
                 _no_here = ""
             if _no_here:
                 deny_reason, deny_label = _no_here, "not run here"
+        # NEXT LEAPS 20-b: an extension a lookup offered to this chat. The
+        # user said no to it here: refused in those words (never carded
+        # again). Still waiting for their yes: HELD below like a held-back
+        # tool, so only an answer to a card about THIS call lifts it
+        # (``capability_search/extensions``).
+        _waits_yes = False
+        if name.startswith("mcp__"):
+            from ..capability_search import extensions as _ext
+
+            if not deny_reason:
+                _no_ext = _ext.refusal(ctx, name)
+                if _no_ext:
+                    deny_reason, deny_label = _no_ext, "not used in this chat"
+            _waits_yes = _ext.waits_for_yes(ctx, name)
         if deny_reason:
             decision = PermissionDecision(False, PermissionMode.ASK, deny_reason)
         else:
@@ -1311,7 +1325,7 @@ class ToolRegistry:
             # use, and that is read from the lock ITSELF here — never from
             # the catalog keeping every locked app on the user's own models
             # (``local_only``), which is what used to make it ask.
-            _held = asks_each_use(tool)
+            _held = asks_each_use(tool) or _waits_yes
             if not _held and runs_unasked(tool):
                 # v1.577.0: the tool's app says Iron Jarvis needs no card for
                 # it ("The app asks in its own window", or a reader under "Ask
@@ -1332,6 +1346,11 @@ class ToolRegistry:
                 # ``None``: the caller keeps one set, read as before.
                 if card_allow is not None:
                     _extra["card_allow"] = frozenset(card_allow)
+                elif _waits_yes:
+                    # 20-b: an extension offered to a chat waits for the
+                    # user's answer on a CARD; no name a caller armed or
+                    # passed stands in for it.
+                    _extra["card_allow"] = frozenset()
             try:
                 decision = perms.authorize(
                     tool.perm_key(), args, agent_overrides, session_allow=session_allow,

@@ -614,16 +614,42 @@ def _pick_title(rows: list[tuple[Any, str, str, bool]]) -> tuple[str, str, str, 
     return "", "", "", False
 
 
+#: Next leaps 20-b: Directory extensions kept on one group, at most.
+EXTENSIONS_KEPT = 2
+
+
+def _kept_extensions(extensions: Any) -> list[dict[str, str]]:
+    """*extensions* as a group keeps them (``[{"id", "name"}]``, catalog ids
+    only, at most :data:`EXTENSIONS_KEPT`); ``[]`` for anything else."""
+    out: list[dict[str, str]] = []
+    for row in extensions or ():
+        if not isinstance(row, dict):
+            continue
+        app = str(row.get("id") or "").strip()
+        name = " ".join(str(row.get("name") or "").split())[:80]
+        if not re.fullmatch(r"[a-z0-9_-]{1,64}", app) or any(o["id"] == app for o in out):
+            continue
+        out.append({"id": app, "name": name or app})
+        if len(out) >= EXTENSIONS_KEPT:
+            break
+    return out
+
+
 def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
          unknown: Iterable[str] = (), thread_id: str = "", surface: str = "",
-         local_only: bool = False, now: Any = None) -> str:
+         local_only: bool = False, now: Any = None, extensions: Any = None) -> str:
     """Keep ONE miss and group it; returns its group's id. The same kept
     words again in the same *thread_id* (a Try again, an Edit and resend with
     nothing changed) are the ask already kept: nothing is written, the count
     stays (an unsaved chat has no thread and cannot be told). Removes rows past
     :data:`KEEP_DAYS` afterwards. BLOCKING; RAISES when the query cannot be
     masked or the write fails (the caller says nothing in the reply: a miss
-    is never part of an answer)."""
+    is never part of an answer).
+
+    Next leaps 20-b: *extensions* (``extensions.directory_for``: the Directory
+    extensions that can do it) are kept on the group (``extensions_json``)
+    when there are any; an ask that found none leaves what an earlier ask
+    found."""
     from sqlmodel import select
 
     from ..core.db import session_scope
@@ -695,6 +721,9 @@ def keep(engine: Any, *, words: Any, query: Any, kind: str, entry_id: str = "",
             group.title_local_only = title_local if title else bool(local_only)
             group.key = " ".join(sorted(search_words(title_query or kept_query)))
             group.unknown = title_unknown if title_query else unknown_text
+            kept_ext = _kept_extensions(extensions)
+            if kept_ext:
+                group.extensions_json = json.dumps(kept_ext)
             db.add(group)
             db.commit()
             gid = group.id
@@ -781,8 +810,19 @@ def waiting(engine: Any, *, now: Any = None) -> tuple[list[dict[str, Any]], int]
             "kinds": sorted({m.kind for m in mine}),
             "asks": [{"at": naive(m.created_at), "words": m.words, "kind": m.kind} for m in mine],
             "kept": len(mine),
+            # Next leaps 20-b: the Directory extensions that can do it, as kept
+            # (the inbox shows those the Directory still offers).
+            "extensions": _read_extensions(g.extensions_json),
         })
     return out, total
+
+
+def _read_extensions(raw: Any) -> list[dict[str, str]]:
+    """A group's kept extensions; ``[]`` for a value that cannot be read."""
+    try:
+        return _kept_extensions(json.loads(str(raw or "[]")))
+    except (TypeError, ValueError):
+        return []
 
 
 class NotFound(LookupError):
@@ -915,8 +955,11 @@ def keep_run_miss(platform: Any, session_id: str, *, words: Any, local_only: boo
             return None
     if not reply_counts(kind, answer, unknown, record["query"], entry_id=entry_id):
         return None
+    from .extensions import directory_for
+
     return keep(engine, words=words, query=record["query"], kind=kind, entry_id=entry_id, unknown=unknown,
-                thread_id=str(session_id), surface="run", local_only=local_only, now=now)
+                thread_id=str(session_id), surface="run", local_only=local_only, now=now,
+                extensions=directory_for(platform, record["query"], unknown))
 
 
 __all__ = [

@@ -24,6 +24,26 @@
 /** The Directory's address every Connect door uses (`daemon/doors._APPS_FIX_HREF`). */
 export const APPS_DOOR_HREF = "/settings?section=connections-apps";
 
+/** Next leaps 20-b: the catalog id a Directory address opens at its own
+ *  Connect step (`&connect=<id>`, `capability_search/extensions.connect_href`),
+ *  or "" (none, or not an id). */
+export function directoryConnectParam(search: string): string {
+  try {
+    const id = new URLSearchParams(search).get("connect") ?? "";
+    return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : "";
+  } catch {
+    return "";
+  }
+}
+
+/** A Connect door's address: the Directory, or (20-b) the Directory at one
+ *  extension's own Connect step. */
+export function isAppsDoorHref(href: string): boolean {
+  if (href === APPS_DOOR_HREF) return true;
+  const prefix = `${APPS_DOOR_HREF}&connect=`;
+  return href.startsWith(prefix) && directoryConnectParam(href.slice(href.indexOf("?"))) !== "";
+}
+
 /** "Connect <names> in Settings" (`daemon/doors.connect_label`). */
 const DOOR_RE = /^Connect (.+) in Settings$/;
 
@@ -112,7 +132,7 @@ export function offeredApps(m: MessageLike | null | undefined): OfferedApp[] {
       out.push(a);
   };
   for (const d of Array.isArray(m.doors) ? (m.doors as DoorLike[]) : []) {
-    if (!d || str(d.href) !== APPS_DOOR_HREF) continue;
+    if (!d || !isAppsDoorHref(str(d.href))) continue;
     // Readiness 12B review: the door's WHOLE list of names, read against the
     // Directory's own names when its list is in hand (a catalog name may hold
     // ", " itself — "Microsoft 365 (Outlook, Calendar, OneDrive)").

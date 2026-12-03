@@ -55,17 +55,23 @@ HEAD = (
 )
 
 _KIND_WORDS = {"tool": "action", "setting": "setting", "secret": "setting", "page": "needs a page", "not_offered": "NOT offered"}
+#: Next leaps 20-b: the kinds that carry phrasings: Iron Jarvis's own entries.
+#: A connected extension's tools differ per install (their words are their
+#: makers'), and the Directory's entries have none yet (writing them is a
+#: model run of its own): both are found by their own words only.
+PHRASED_KINDS = frozenset(_KIND_WORDS)
 
 
 def entries() -> list:
-    """The index entries of a fresh install (a throwaway home)."""
+    """The index entries of a fresh install (a throwaway home) that carry
+    phrasings (:data:`PHRASED_KINDS`)."""
     from iron_jarvis.capability_search import index as CI
     from iron_jarvis.platform import build_platform
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         # defer_mcp: no tool pack is started (their tools are never in the index).
         platform = build_platform(home, defer_mcp=True)
-        found = list(CI.build(platform, phrasings=False).entries)
+        found = [e for e in CI.build(platform, phrasings=False).entries if e.kind in PHRASED_KINDS]
         try:
             platform.engine.dispose()
         except Exception:  # noqa: BLE001 — only so the throwaway home can be removed
@@ -116,7 +122,7 @@ def write(table: dict) -> None:
 
 
 def problems(found: list, table: dict) -> list[str]:
-    ids = {e.id for e in found}
+    ids = {e.id for e in found if e.kind in PHRASED_KINDS}
     out = [f"no phrasings for {i}" for i in sorted(ids - set(table))]
     out += [f"phrasings for {k}, which is no longer in the index" for k in sorted(set(table) - ids)]
     for key, phrases in table.items():

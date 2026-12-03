@@ -7101,12 +7101,20 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *      other arming path — without it a never-otherwise-marked thread saves
    *      `setup: null` forever and the grant is gone on reopen, breaking the
    *      card's own "stops asking here" promise. */
-  function armFromApproval(tool: string) {
+  function armFromApproval(tool: string, extension?: string) {
     // v1.350.0: a plan is approved or declined, never armed — `approve_plan`
     // is the daemon's own ask, not a tool, and must not take a slot in the
     // "+" set or ride `tools` on later turns. (Its card is once-only, so this
     // is reached only by a card that lost the flag.)
     if (tool === PLAN_TOOL) return;
+    if (extension) {
+      // Next leaps 20-b: "Allow for this chat" on the card that asked to use
+      // an extension in this chat is the same as switching it on under
+      // + › Connections: the extension is turned on for the chat (saved with
+      // it), and its tools ride every later message from there.
+      turnOnConnectors([extension]);
+      return;
+    }
     // v1.312.0 (W4-2): the GRANT is recorded first and always — uncapped,
     // sent on every turn, persisted with the setup. It never arms anything
     // by itself (the daemon honours it only for a tool armed some other way),

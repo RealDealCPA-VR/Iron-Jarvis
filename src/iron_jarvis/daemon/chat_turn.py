@@ -4298,7 +4298,17 @@ def looked_up_refusal(ctx: Any, name: str, args: Any) -> str:
     review): such a reader is never pointed at a path on another computer
     (``capability_search/join.network_refusal``, judged by the text). Both
     lanes ask it where they answer a repeated call — MIRROR NOTE (lock-step).
-    Never raises."""
+    Next leaps 20-b: nor a tool of an extension the user said no to in this
+    chat (``capability_search/extensions.refusal``): answered, never carded
+    again (the registry refuses it in the same words). Never raises."""
+    try:
+        from ..capability_search.extensions import refusal as _ext_refusal
+
+        said_no = _ext_refusal(ctx, name)
+        if said_no:
+            return said_no
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from ..capability_search.join import network_refusal
 
@@ -5070,19 +5080,53 @@ def _quarantined(platform: Any, name: str) -> bool:
     return bool(getattr(tool, "quarantined", False))
 
 
-def _held(platform: Any, name: str) -> bool:
+def _held(platform: Any, name: str, ctx: Any = None) -> bool:
     """Does ``name`` ask before each use whatever the turn armed or granted
     (``tools.permissions.asks_each_use``: a held-back app tool, or any tool of
     a LOCKED app — owner decision 8, v1.529.0)? What decides a card, a
     refusal, ``card_allow`` and "Always"; :func:`_quarantined` only words the
-    card ("new in its app")."""
+    card ("new in its app").
+
+    Next leaps 20-b: with the call's *ctx*, also a tool of an extension a
+    lookup offered to this chat and still waiting for the user's yes
+    (``capability_search/extensions.waits_for_yes``): the registry holds it
+    the same way. MIRROR NOTE (lock-step): both lanes pass their ctx."""
     from ..tools.permissions import asks_each_use
 
     try:
         tool = platform.registry.get(name)
     except Exception:  # noqa: BLE001
         return False
-    return asks_each_use(tool)
+    if asks_each_use(tool):
+        return True
+    return ctx is not None and use_card_for(platform, ctx, name) is not None
+
+
+def use_card_for(platform: Any, ctx: Any, name: str) -> "dict[str, str] | None":
+    """Next leaps 20-b: ``{"id", "name"}`` of *name*'s extension when it waits
+    for the user's yes in this chat (the card is then "Use <name> for this
+    chat?", ``capability_search/extensions.use_card``), else None. Never
+    raises."""
+    try:
+        from ..capability_search.extensions import use_card
+
+        return use_card(platform, ctx, name)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def extension_answered(d: Any, ctx: Any, name: str, decision: str, **lists: Any) -> None:
+    """Next leaps 20-b: the user answered the card that asked to use *name*'s
+    extension in this chat (``capability_search/extensions.answered``: "Allow
+    for this chat" is the same as ticking it, Deny keeps it out). The stream
+    lane calls it where the card's answer is read; the POST lane shows no
+    card. Never raises."""
+    try:
+        from ..capability_search.extensions import answered
+
+        answered(ctx, name, decision, registry=d.platform.registry, **lists)
+    except Exception:  # noqa: BLE001
+        log.debug("recording the answer to use an extension failed", exc_info=True)
 
 
 def _refused_here(platform: Any, name: str, ctx: Any) -> str:
@@ -5427,7 +5471,12 @@ def with_looked_up_pages(entries: Any, ctx: Any) -> list[Any]:
     returned (``join.FOUND.pages``), built from the page table by id
     (``daemon/pages.door_for``), never from the model's words. Added last,
     only while there is room under ``doors.MAX_DOORS`` and never to an address
-    a door already has. Never raises (the entries come back unchanged)."""
+    a door already has. Never raises (the entries come back unchanged).
+
+    Next leaps 20-b: a Directory extension a lookup answered FIRST gets its
+    Connect door too, opened at its own Connect step, in the Directory door's
+    words ("Connect Slack in Settings";
+    ``capability_search/extensions.with_directory_door``)."""
     base = list(entries or [])
     try:
         if ctx is None:
@@ -5445,7 +5494,9 @@ def with_looked_up_pages(entries: Any, ctx: Any) -> list[Any]:
             if any(isinstance(e, dict) and e.get("href") == door["href"] for e in kept):
                 continue
             out.append(door)
-        return out
+        from ..capability_search.extensions import with_directory_door
+
+        return with_directory_door(out, ctx)
     except Exception:  # noqa: BLE001 — no door beats no reply
         return base
 
@@ -5524,14 +5575,21 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
 
         surface = surface_for(body) or current_surface()
         local_only = bool(egress.current_scope().on)
-        return await asyncio.wait_for(
-            asyncio.to_thread(
-                _misses.keep, d.platform.engine, words=words, query=str((answer or {}).get("query") or ""),
-                kind=kind, entry_id=entry_id, unknown=unknown,
+        query = str((answer or {}).get("query") or "")
+
+        def _keep() -> Any:
+            # Next leaps 20-b: the Directory extensions that can do it, named
+            # on its group (``extensions.directory_for``; the built-in list
+            # only, nothing is fetched).
+            from ..capability_search.extensions import directory_for
+
+            return _misses.keep(
+                d.platform.engine, words=words, query=query, kind=kind, entry_id=entry_id, unknown=unknown,
                 thread_id=str(getattr(body, "thread_id", "") or ""), surface=surface, local_only=local_only,
-            ),
-            timeout=MISS_KEEP_S,
-        )
+                extensions=directory_for(d.platform, query, unknown),
+            )
+
+        return await asyncio.wait_for(asyncio.to_thread(_keep), timeout=MISS_KEEP_S)
     except asyncio.TimeoutError:
         log.warning("keeping a request Iron Jarvis has no feature for took longer than %.0f s", MISS_KEEP_S)
         return None
@@ -5934,7 +5992,17 @@ def widen_app_reach(d, body, armed, auto_armed, ask_armed, **kw) -> tuple:
     """``mcp.reach.widen`` (v1.577.0): pins, the last reply's app tools and
     the finder, at the tier each app already has. Both lanes call it before
     the ceiling and the low-trust / Local only filters — MIRROR NOTE
-    (lock-step). Never raises."""
+    (lock-step). Never raises.
+
+    Next leaps 20-b: an extension the user turned on for this chat (the +
+    menu, or the page after "Allow for this chat" on its card) is on for it,
+    whatever a lookup offered before (``capability_search/extensions.USE``)."""
+    try:
+        from ..capability_search.extensions import USE, chat_key
+
+        USE.ticked(chat_key(body=body), [str(c or "").strip() for c in (getattr(body, "connectors", None) or [])])
+    except Exception:  # noqa: BLE001
+        log.debug("reading the chat's extensions failed", exc_info=True)
     try:
         from ..mcp.reach import widen
 
@@ -16300,7 +16368,7 @@ async def run_chat_turn(
                 # "for this conversation" counts: it asks before each use.
                 _h_locked = _locked(d.platform, _htc.name)
                 if (_refused[_hi] or _htc.name not in _gate_now
-                        or not _held(d.platform, _htc.name)
+                        or not _held(d.platform, _htc.name, ctx)
                         or (_htc.name in _card_grants and not _h_locked)
                         # It could not run here at all: the registry refuses
                         # it in its own words (not "needs your OK").
@@ -16310,10 +16378,15 @@ async def run_chat_turn(
                 _hpk = _ht.perm_key() if _ht is not None else _htc.name
                 if d.platform.permissions.mode_for(_hpk, overrides) is PermissionMode.DENY:
                     continue  # the registry refuses it in its own words
+                # 20-b: an extension not on for this chat says so by its rule.
+                _h_rule = (
+                    "quarantined" if _quarantined(d.platform, _htc.name)
+                    else "locked" if _h_locked
+                    else "use_extension" if use_card_for(d.platform, ctx, _htc.name) is not None
+                    else "locked"
+                )
                 _held_refuse[_hi] = {
-                    "deny_reason": _auto.post_lane_refusal(
-                        _auto.Verdict(_auto.ASK, "quarantined" if _quarantined(d.platform, _htc.name) else "locked")
-                    ),
+                    "deny_reason": _auto.post_lane_refusal(_auto.Verdict(_auto.ASK, _h_rule)),
                     "deny_label": "needs your OK",
                 }
             _batched = [
@@ -16440,7 +16513,7 @@ async def run_chat_turn(
                         {"card_allow": (
                             frozenset() if _locked(d.platform, tc.name) else frozenset(_card_grants)
                         )}
-                        if _held(d.platform, tc.name)
+                        if _held(d.platform, tc.name, ctx)
                         else {}
                     ),
                     # v1.246.0: the agent run's tool deadline, so a hung

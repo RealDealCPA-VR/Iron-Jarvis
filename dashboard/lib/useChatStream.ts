@@ -170,6 +170,9 @@ export type SSEEvent =
        *  user added the app — the daemon never offers "Always" for it, and
        *  the card says so in one line. A real `true` only. */
       quarantined?: boolean;
+      /** Next leaps 20-b: this card asks to use an extension that is not on
+       *  for this chat ("Allow for this chat" turns it on here). */
+      use_extension?: { id: string; name: string };
     }
   | {
       /** The pause above ended — by a click or by the timeout. */
@@ -661,6 +664,18 @@ function str(v: unknown): string {
   return v === undefined || v === null ? "" : String(v);
 }
 
+/** Next leaps 20-b: an approval frame's `use_extension` ({id, name}: the
+ *  extension the card asks to use in this chat), or undefined. The id is a
+ *  saved extension's name (letters, digits, `_`, `-`); the name is one line. */
+function useExtensionOf(raw: unknown): { id: string; name: string } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as { id?: unknown; name?: unknown };
+  const id = typeof r.id === "string" ? r.id.trim() : "";
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return undefined;
+  const name = typeof r.name === "string" && r.name.trim() ? r.name.trim().slice(0, 80) : id;
+  return { id, name };
+}
+
 /** The `prior_tool_results` field's normal form (v1.344.0): rows with a
  *  tool name, `ok` only when it is a real `true`, the two strings cut to the
  *  contract's caps, unknown keys dropped; at most PRIOR_TOOL_RESULTS_MAX
@@ -824,6 +839,10 @@ export function sseEventFrom(
       // v1.433.0 (A16): sent since v1.299.0 and dropped here until now, so the
       // card never said the tool was new in its app. A real `true` only.
       if (data.quarantined === true) ev.quarantined = true;
+      // Next leaps 20-b: the extension this card asks to use in this chat, a
+      // saved extension's name only (whitelisted like every field here).
+      const useExt = useExtensionOf(data.use_extension);
+      if (useExt) ev.use_extension = useExt;
       return ev;
     }
     case "approval_resolved": {
@@ -1564,6 +1583,10 @@ export interface PendingApproval {
    *  added the app; the card says so. Absent = not said (an older daemon,
    *  a listing row). */
   quarantined?: boolean;
+  /** Next leaps 20-b: the extension this card asks to use in this chat (it is
+   *  not on for it); "Allow for this chat" turns it on, as + › Connections
+   *  does. Absent on every other card. */
+  useExtension?: { id: string; name: string };
 }
 
 /**
@@ -2236,6 +2259,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 ...(ev.why ? { why: ev.why } : {}),
                 ...(ev.asker ? { asker: ev.asker } : {}),
                 ...(ev.quarantined === true ? { quarantined: true } : {}),
+                ...(ev.use_extension ? { useExtension: ev.use_extension } : {}),
               };
               if (!replaying) setApproval(pending);
               break;

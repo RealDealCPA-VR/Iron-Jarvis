@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -57,6 +57,7 @@ import { attentionWords, cardHealth, healthCounts, keySaveNote } from "@/lib/dir
 import { OAuthAppForm } from "@/components/connections/OAuthAppForm";
 import { SETUP_GUIDES, docsLinkLabel, runtimeDownload, runtimeLinkInError } from "@/lib/directoryLinks";
 import { fillInFirst } from "@/lib/whyDisabled";
+import { directoryConnectParam } from "@/lib/connectedElsewhere";
 import { DisabledNote } from "@/components/DisabledNote";
 
 /* -------------------------------------------------------------------------- */
@@ -302,8 +303,34 @@ function InfoNote({ children }: { children: React.ReactNode }) {
 /*  One connector card                                                         */
 /* -------------------------------------------------------------------------- */
 
-function ConnectorCard({ c, onChanged }: { c: Connector; onChanged: () => void }) {
+function ConnectorCard({
+  c,
+  onChanged,
+  startOpen = false,
+}: {
+  c: Connector;
+  onChanged: () => void;
+  /** Next leaps 20-b: the page was opened at THIS card's Connect step
+   *  (`?connect=<id>`: a lookup's door under a reply, an Improvements item):
+   *  its form is open and the card is scrolled into view. Nothing is saved
+   *  until the user presses Connect here; any key is typed in this form. */
+  startOpen?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (!startOpen || openedRef.current) return;
+    openedRef.current = true;
+    // An app that signs in on its own page (OAuth) opens nothing here: its
+    // Connect press is the step. A connected card is only shown.
+    if (!c.connected && c.connect_via !== "oauth" && c.connect_via !== "link") setOpen(true);
+    try {
+      cardRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    } catch {
+      /* an old browser: the card is still open */
+    }
+  }, [startOpen, c.connected, c.connect_via]);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -591,6 +618,7 @@ function ConnectorCard({ c, onChanged }: { c: Connector; onChanged: () => void }
 
   return (
     <div
+      ref={cardRef}
       data-testid={`connector-card-${c.id}`}
       data-health={healthy ? "connected" : signinNeeded ? "signin" : attention ? "attention" : "off"}
       data-switched-off={off ? "1" : undefined}
@@ -1415,6 +1443,17 @@ export default function MarketplacePage() {
 
   const connectors = useMemo(() => data?.connectors ?? [], [data]);
   const categories = useMemo(() => data?.categories ?? [], [data]);
+  // Next leaps 20-b: `?connect=<id>` opens that card's own Connect step (a
+  // lookup's door under a reply, an Improvements item). Read once, after
+  // mount (the address is the browser's).
+  const [connectId, setConnectId] = useState("");
+  useEffect(() => {
+    try {
+      setConnectId(directoryConnectParam(window.location.search));
+    } catch {
+      /* a malformed address opens nothing */
+    }
+  }, []);
 
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState<string>("All");
@@ -1694,7 +1733,7 @@ export default function MarketplacePage() {
               </div>
               <div className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 {group.items.map((c) => (
-                  <ConnectorCard key={c.id} c={c} onChanged={reload} />
+                  <ConnectorCard key={c.id} c={c} onChanged={reload} startOpen={c.id === connectId} />
                 ))}
               </div>
             </section>
@@ -1722,7 +1761,7 @@ export default function MarketplacePage() {
             </p>
             <div className="mt-3.5 grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {extrasVisible.map((c) => (
-                <ConnectorCard key={c.id} c={c} onChanged={reload} />
+                <ConnectorCard key={c.id} c={c} onChanged={reload} startOpen={c.id === connectId} />
               ))}
             </div>
           </details>

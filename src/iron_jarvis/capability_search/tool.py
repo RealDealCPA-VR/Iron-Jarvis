@@ -20,9 +20,11 @@ brought. Looking things up never brings the script tool
 It reads the index (``capability_search/index.py``), the permission table and
 the remembered answer to "is this program installed". It changes nothing and
 reaches nothing outside this PC, and every word it returns is Iron Jarvis's
-own (a built-in tool's card words, a setting's label, a page's sentence),
-which is why its output is not fenced as untrusted. A tool's DESCRIPTION is
-searched but never quoted.
+own (a built-in tool's card words, a setting's label, a page's sentence, a
+Directory card's line), which is why its output is not fenced as untrusted.
+A tool's DESCRIPTION is searched but never quoted. Next leaps 20-b: a
+connected extension's tool is named by its own NAME only (scanned like a
+skill's name: a flagged one is not in the list at all), never its words.
 
 Three answers that must never be confused: nothing matched, the request had
 no words to search with, and the lookup itself failed. Only the first may be
@@ -245,6 +247,19 @@ def entry_line(platform: Any, entry: _index.Capability) -> tuple[str, dict[str, 
     if entry.kind == "page":
         row.update(href=entry.href)
         return f"Needs a page ({entry.title}, {entry.href}): {entry.line}", row
+    if entry.kind == _index.KIND_EXTENSION_TOOL:
+        # Next leaps 20-b: a connected extension's tool. Its description is
+        # searched, never quoted: the line is its name and Iron Jarvis's own
+        # words about how it runs.
+        from .extensions import tool_line
+
+        return tool_line(platform, entry)
+    if entry.kind == _index.KIND_DIRECTORY:
+        # Next leaps 20-b: a Directory extension not connected here: a door
+        # to its own Connect step, never a tool.
+        from .extensions import directory_line
+
+        return directory_line(entry)
     return f"Not offered: {entry.line}", row
 
 
@@ -365,6 +380,11 @@ class FindCapabilityTool(Tool):
             # Next leaps 20-a: what this lookup answered, for the turn's end
             # (``chat_turn.keep_lookup_miss`` reads the LAST one).
             FOUND.note_answer(turn_key(ctx), answer_record(data))
+            # Next leaps 20-b: a Directory extension this lookup answered
+            # FIRST gets its Connect door under the reply.
+            from .extensions import DOORS
+
+            DOORS.note(turn_key(ctx), list(data.get("matches") or [])[:1])
         except Exception:  # noqa: BLE001 — the answer stands by itself
             pass
         return ToolResult(ok=True, output=text, data=data)

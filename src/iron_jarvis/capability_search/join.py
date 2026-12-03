@@ -63,6 +63,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from typing import Any
 
+from . import extensions as _ext
 from . import index as _index
 
 log = logging.getLogger(__name__)
@@ -702,6 +703,10 @@ def _wanted(rows: list[dict[str, Any]]) -> list[str]:
             # that removes it too (the calendar link: app_disconnect).
             if row.get("remover"):
                 names.append(str(row["remover"]))
+        elif kind == _index.KIND_EXTENSION_TOOL:
+            # Next leaps 20-b: a connected extension's tool, in its place in
+            # the lookup's order (``extensions.join_one`` decides how).
+            names = [str(row.get("tool") or row.get("id") or "")]
         first = names[0] if names else ""
         if first in READER_FOR:
             names.append(READER_FOR[first])
@@ -809,6 +814,8 @@ def join_found(
         can = joinable()
         joined: list[str] = []
         asks: list[str] = []
+        #: 20-b: tools held for ONE card to use their extension in this chat.
+        uses: list[str] = []
         already: list[str] = []
         skipped: dict[str, str] = {}
         capped = False
@@ -856,6 +863,32 @@ def join_found(
                 # taken it slipped in and then let a changer in after it).
                 free = (name in SETTINGS_FAMILY and settings_counted) or companion
                 if taken >= MAX_JOINED_PER_LOOKUP and not free:
+                    continue
+                if _ext.is_extension_name(name):
+                    # Next leaps 20-b: an extension's tool joins by the same
+                    # rules, and one whose extension is not on for this chat
+                    # joins held for ONE card to use the extension here.
+                    how, why = _ext.join_one(
+                        name, ctx=ctx, body=body, registry=registry, perms=perms, armed=armed,
+                        auto_armed=auto_armed, asks_list=asks_list if can_ask else None,
+                        overrides=overrides, armed_grant=armed_grant, found_asks=found_asks,
+                        granted=granted, can_ask=can_ask, local_only=local_only,
+                        not_asked=not_asked and name not in asked_names, tool_ceiling=tool_ceiling,
+                        ceiling=ceiling, max_tools=max_tools, held=held, why_denied=WHY_DENIED,
+                        why_held=WHY_HELD, why_budget=WHY_BUDGET, why_cannot_ask=WHY_CANNOT_ASK,
+                        why_not_asked=WHY_NOT_ASKED,
+                    )
+                    if not how:
+                        if why:
+                            skipped[name] = why
+                        continue
+                    if how == "ask_found":
+                        asks.append(name)
+                    elif how == "use":
+                        uses.append(name)
+                    joined.append(name)
+                    mine.append(name)
+                    taken += 1
                     continue
                 tool = registry.get(name)
                 if tool is None or name not in can:
@@ -936,12 +969,12 @@ def join_found(
                 registry.specs([*armed, *(asks_list or ())]) + extras, [_name(s) for s in tool_specs],
             )
         _say(msgs, _note(joined, asks, skipped, capped, already,
-                         asks_itself=_asks_itself(registry, [*already, *joined])))
+                         asks_itself=_asks_itself(registry, [*already, *joined]), uses=uses))
         # Names only (never a query or an argument): which lookups brought
         # what. The plan's Phase 5 reads this to see what the word tables miss.
         log.info(
-            "capability join: turn=%s joined=%s asks=%s not_joined=%s",
-            str(getattr(ctx, "turn_id", "") or ""), joined, asks, sorted(skipped),
+            "capability join: turn=%s joined=%s asks=%s uses=%s not_joined=%s",
+            str(getattr(ctx, "turn_id", "") or ""), joined, asks, uses, sorted(skipped),
         )
         return joined
     except Exception:  # noqa: BLE001 — a join never fails a turn, and never half-happens
@@ -990,8 +1023,10 @@ def _asks_itself(registry: Any, names: list[str]) -> dict[str, str]:
 
 
 def _note(joined: list[str], asks: list[str], skipped: dict[str, str], capped: bool,
-          already: list[str] | None = None, asks_itself: dict[str, str] | None = None) -> str:
+          already: list[str] | None = None, asks_itself: dict[str, str] | None = None,
+          uses: list[str] | None = None) -> str:
     parts: list[str] = []
+    uses = list(uses or ())
     if already:
         parts.append(
             "Already among your tools in this reply: "
@@ -999,13 +1034,15 @@ def _note(joined: list[str], asks: list[str], skipped: dict[str, str], capped: b
         )
     if joined:
         shown = ", ".join(
-            f"`{n}`" + (f" ({CARD_WORDS})" if n in asks else "") for n in joined
+            f"`{n}`"
+            + (f" ({CARD_WORDS})" if n in asks else f" ({_ext.USE_WORDS})" if n in uses else "")
+            for n in joined
         )
         parts.append(
             f"Now among your tools in this reply: {shown}. Call the one that fits "
             "what the user asked for."
         )
-        if asks:
+        if asks or uses:
             parts.append(CALL_IT_NOTE)
     for sentence in (asks_itself or {}).values():
         parts.append(sentence)

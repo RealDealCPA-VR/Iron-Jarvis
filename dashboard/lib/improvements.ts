@@ -309,6 +309,28 @@ export function reportCopy(item: ImprovementItem): string {
   return item.kind === "report" ? text(item.extra.copy, 8000) : "";
 }
 
+/** Next leaps 20-b: the Directory extensions that can do a missing request
+ *  (`inbox/collect.missing_item`: "Here are two extensions that can:"), each
+ *  opening its own Connect step. Only an address of this app (a path) is ever
+ *  a link; adding one is the Directory's own flow, never a press here. */
+export function missingExtensions(item: ImprovementItem): { lead: string; items: { id: string; name: string; href: string }[] } | null {
+  if (item.kind !== "missing" || !Array.isArray(item.extra.extensions)) return null;
+  const items: { id: string; name: string; href: string }[] = [];
+  for (const raw of item.extra.extensions as unknown[]) {
+    const r = record(raw);
+    if (!r) continue;
+    const id = text(r.id, 64);
+    const name = text(r.name, 80).trim() || id;
+    const href = text(r.href, 300);
+    if (!id || !href.startsWith("/") || href.startsWith("//")) continue;
+    items.push({ id, name, href });
+    if (items.length >= 2) break;
+  }
+  if (items.length === 0) return null;
+  const lead = text(item.extra.extensions_lead, 120).trim() || "Here are extensions that can:";
+  return { lead, items };
+}
+
 /** The only pages Send may open: this repository's issues, on GitHub. */
 export const REPORT_PAGE = /^https:\/\/github\.com\/RealDealCPA-VR\/Iron-Jarvis\/issues(?:\/\d+|\/new\?[^\s]*)$/;
 

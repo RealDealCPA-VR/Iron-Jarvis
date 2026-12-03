@@ -171,8 +171,9 @@ export function DockAsk({
 }: {
   /** Every open question, in answer order (lib/dockAsk.collectDockAsks). */
   asks: readonly DockAskItem[];
-  /** "Allow for this conversation" on an approval: the page's one grant path. */
-  onConversation?: (tool: string) => void;
+  /** "Allow for this conversation" on an approval: the page's one grant path
+   *  (20-b: with the extension a card asked to use in this chat). */
+  onConversation?: (tool: string, extension?: string) => void;
   onAnswerElicitation: (
     id: string,
     action: "accept" | "decline" | "cancel",
