@@ -1699,3 +1699,374 @@ async def test_chat_makes_a_model_the_desk_shares_the_default_without_asking_the
         assert not gone.ok, gone
     finally:
         await _close(ca, cb)
+
+
+# --------------------------------------------------------------------------- #
+# Review round 5 — nothing picks a desk model by itself; a model the desk
+# stopped sharing is refused by the desk's name, never its id
+# --------------------------------------------------------------------------- #
+
+
+def _shared_offline(app) -> str:
+    """The desk's server, shared with ``app`` and answering, without a network
+    (the unit harness of the failover test above). Returns its provider."""
+    fleet, pm = app.state.d.fleet, app.state.platform.providers
+    peer = SimpleNamespace(id="peer_abc", name="desk", address="http://10.0.0.2:8787", out_secret="peer.x.out")
+    nodes, models = MR.nodes_for(peer, MR._servers_of({"servers": [
+        {"id": "gpu", "label": "Desk GPU", "models": [{"model": LOCAL_MODEL}]}]}))
+    fleet.set_peer_nodes(peer.id, nodes, models, answered=True)
+    fleet.register_providers(pm)
+    invalidate_model_catalog()
+    return f"fleet-{nodes[0].id}"
+
+
+async def test_a_removed_default_is_handed_on_to_your_own_models_never_to_a_paired_computers(tmp_path, lan, monkeypatch):
+    """Finding 1: the laptop's default is on its OWN model server, and the
+    desk shares a model with it. Removing that server hands the default on
+    (v1.449.0), and never to the desk's model: nobody named the desk for
+    this. With nothing else of the laptop's own connected, the demo model
+    and its warning, as before."""
+    from iron_jarvis.daemon import default_replacement as DR
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        d, pm = a.state.d, a.state.platform.providers
+        prov = _peer_provider(a)
+        d.fleet.add(FleetNode(id="box", label="Laptop box", base_url="http://10.0.0.5:8000",
+                              default_model="small-coder", routable=True))
+        d.fleet.register_providers(pm)
+        cfg = a.state.platform.config
+        cfg.default_provider, cfg.default_model = "fleet-box", "small-coder"
+        monkeypatch.setattr(pm, "available", lambda name: name in {prov, "fleet-box"})
+        assert prov not in DR._candidates(d, {"fleet-box"})
+        preview = DR.preview(d, {"fleet-box"})
+        assert preview["replacement"]["provider"] == "mock", preview
+        r = await ca.delete("/fleet/nodes/box")
+        assert r.status_code == 200, r.text
+        moved = r.json()["default_replaced"]
+        assert moved["to"] == "mock" and moved["demo"] is True, moved
+        assert "desk" not in moved["words"] and "fleet-peer" not in json.dumps(moved), moved
+        assert cfg.default_provider == "mock" and not is_peer_provider(cfg.default_provider)
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+def test_nothing_picks_a_model_a_paired_computer_shares_by_itself(tmp_path):
+    """The class of finding 1: every list Iron Jarvis picks from with no
+    person naming a model leaves the desk's model out, even when the desk's
+    model is the default; the picks a person made by name keep it."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.daemon import default_replacement as DR
+    from iron_jarvis.documents.recording_jobs import notes_choice
+    from iron_jarvis.harness import attempts as AT
+    from iron_jarvis.providers import routing as RT
+
+    app = create_app(str(tmp_path / "laptop"))
+    d, p = app.state.d, app.state.platform
+    pm, router, cfg = p.providers, p.router, p.config
+    prov = _shared_offline(app)
+    cfg.default_provider, cfg.default_model = prov, LOCAL_MODEL
+    assert pm.available(prov)
+    # The router's own list, its stand-ins, the one-shot utilities' list.
+    assert prov not in router._candidate_order() and prov not in pm.runtime_provider_names()
+    assert router._first_available_real() != prov
+    assert prov not in DR._candidates(d, {"fleet-box"})
+    assert all(c.get("provider") != prov for c in RT.connected_real_models(pm, cfg))
+    # A background job's local-first pick: the chat's OWN model only.
+    on_default = notes_choice(router, cfg, local_only=True, chat=None)
+    assert on_default is not None and on_default["provider"] == prov, "the default the chat is on"
+    other = notes_choice(router, cfg, local_only=True, chat=("claude-cli", None))
+    assert other is None or other["provider"] != prov, other
+    # The starter team, "try it on two models" and "the local model".
+    rows = [dict(r) for r in selectable_models(d)]
+    assert any(r.get("provider") == prov for r in rows), "the desk's model is in the menu"
+    preview = MT.starter_preview(p, rows)
+    assert all(not str(r.get("key", "")).startswith(prov) for r in preview.get("rows", [])), preview
+    menu = AT.Menu(rows=rows, members=[], session_provider="", session_model="")
+    assert all(t.provider != prov for t in AT._auto_pick(p, menu, 3, False))
+    local = AT._resolve_one(p, menu, "the local model")
+    assert not isinstance(local, AT.Target) or local.provider != prov, local
+    # A pick by name still reaches it: the session's own model.
+    own = AT.Menu(rows=rows, members=[], session_provider=prov, session_model=LOCAL_MODEL)
+    assert [t.provider for t in AT._auto_pick(p, own, 2, False)][:1] == [prov]
+
+
+def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
+    """THE guard (review round 5): every function that reads a list of the
+    providers (the manager's registered names, the model menu, the fleet's
+    servers, the router's or Auto's pools) is listed here as one that ASKS
+    ``fleet.registry.may_pick_by_itself`` (its body calls it), one that reads
+    a list which already asks it, one that only resolves or checks a name a
+    person gave (or offers a model on a card that names it), or one that only
+    shows. A new reader fails until it is one of these: a list Iron Jarvis
+    picks from by itself must ask the rule."""
+    import ast
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
+    reads = re.compile(
+        r"_factories\b|\b_candidate_order\(|\bruntime_provider_names\(|\bselectable_models\(|\bmenu_rows\("
+        r"|\b(?:providers|pm|manager)\.health\(\)|\b(?:fleet|registry)\.nodes\(\)|\.peer_nodes\(\)"
+        r"|\b_fleet_names\(|\blocal_ladder\(|\blocal_models\(|\bconnected_real_models\("
+    )
+    # The owners of these lists (they build them; they pick nothing).
+    owners = {"providers/manager.py", "fleet/registry.py", "fleet/sampler.py", "integrations/registry.py"}
+    asks = {  # the function's own body calls may_pick_by_itself
+        ("daemon/app.py", "create_app._failover_candidates"),
+        ("daemon/default_replacement.py", "_candidates"),
+        ("documents/recording_jobs.py", "notes_choice"),
+        ("providers/router.py", "ModelRouter._candidate_order"),
+        ("providers/router.py", "ModelRouter._first_capable"),
+        ("providers/router.py", "ModelRouter.complete"),
+        ("providers/router.py", "ModelRouter.stream"),
+        ("providers/routing.py", "connected_real_models"),
+        # They read the menu their caller passes in.
+        ("agents/model_team.py", "starter_preview"),
+        ("harness/attempts.py", "_auto_pick"),
+        ("harness/attempts.py", "_resolve_one"),
+    }
+    through = {  # reads only a list that already asks the rule
+        ("providers/router.py", "ModelRouter._fleet_names"),  # runtime_provider_names
+        ("providers/router.py", "ModelRouter._snapshot"),  # availability, plus the request's own default
+        ("providers/router.py", "ModelRouter._first_available_real"),
+        ("providers/local.py", "local_models"), ("providers/local.py", "local_ladder"),
+        ("providers/opencode.py", "local_models"), ("providers/opencode.py", "allowed_models"),
+        ("platform.py", "build_platform._local_oracle"), ("platform.py", "build_platform._auto_route"),
+        ("daemon/routes/chat.py", "_local_one_shot_pick"), ("skills/own_model.py", "pick"),
+        ("settings/records_models.py", "_own_models"),
+        ("daemon/routes/routing.py", "register._view"), ("daemon/routes/routing.py", "register.enable_routing"),
+        ("daemon/routes/routing.py", "register.disable_routing"),
+        ("daemon/routes/routing.py", "register.get_routing_quality"),
+        ("daemon/routes/team.py", "register._preview"),  # starter_preview asks
+        ("fleet/library.py", "targets"),  # skips a paired computer's server itself
+    }
+    named = {  # a name a person gave, checked or resolved; or a card that names it
+        ("daemon/app.py", "create_app._maybe_autopromote_default"),  # the account just connected
+        ("daemon/routes/night.py", "_menu_pairs"), ("settings/records_build.py", "_menu"),
+        ("daemon/routes/team.py", "member_for_model"), ("daemon/routes/settings.py", "_use_model_refusal"),
+        ("daemon/routes/projects.py", "_validate_project_model"),
+        ("settings/records_projects.py", "_check_provider"), ("settings/writer.py", "ConfigWriter._provider_problem"),
+        ("harness_bench/preflight.py", "_known_provider"), ("settings/records_connections.py", "_top_nodes"),
+        ("documents/stack.py", "vision_choice"),  # "Read N more pages with desk?" on a card
+        ("onboarding/readiness.py", "model_choice"),  # a fixed list the user presses
+    }
+    shows = {  # status, labels, ids, the menu itself; never a pick
+        ("browser/panel.py", "PanelTurns._catalog"), ("daemon/app.py", "create_app.lifespan._arm_fleet"),
+        ("daemon/app.py", "create_app._visible_providers"), ("daemon/chat_turn.py", "_ladder_window_source"),
+        ("daemon/routes/build_attempts.py", "menu_rows"), ("daemon/routes/connections.py", "selectable_models"),
+        ("daemon/routes/connections.py", "register.list_models"), ("daemon/routes/fleet.py", "_derive_id"),
+        ("daemon/routes/fleet.py", "register.fleet_verify_all"), ("daemon/routes/fleet.py", "register.fleet_usage"),
+        ("daemon/routes/settings.py", "diagnostics_snapshot"), ("daemon/routes/workflows.py", "register._requirement_context"),
+        ("guide/corpus.py", "live_sections"), ("guide/tools.py", "AppStatusTool.execute"),
+        ("hosted/service.py", "HostedService.commands_for"), ("hosted/typed.py", "menu_rows"),
+        ("onboarding/checklist.py", "_provider_connected"), ("onboarding/doctor.py", "_runtime_checks"),
+        ("onboarding/doctor.py", "check_model_targets"), ("peers/model_relay.py", "offered"),
+        ("peers/model_relay.py", "_lists"), ("peers/model_relay.py", "sync"),
+        ("settings/records_connections.py", "_fresh_node_id"),
+        ("tools/selfcare.py", "AppHealthTool._collect"), ("tools/selfcare.py", "ProviderRescanTool._availability"),
+    }
+    classified = asks | through | named | shows
+    found: dict[tuple[str, str], str] = {}
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel in owners:
+            continue
+        # Line endings normalised at the reader (CI checks out with CRLF).
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if not reads.search(text) and rel not in {k[0] for k in asks}:
+            continue
+        lines = text.split("\n")
+
+        def walk(node: Any, prefix: str) -> None:
+            for ch in ast.iter_child_nodes(node):
+                if isinstance(ch, ast.ClassDef):
+                    walk(ch, f"{prefix}.{ch.name}" if prefix else ch.name)
+                elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    q = f"{prefix}.{ch.name}" if prefix else ch.name
+                    inner: set[int] = set()
+                    for c in ast.walk(ch):
+                        if c is not ch and isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            inner.update(range(c.lineno, c.end_lineno + 1))
+                    own = "\n".join(lines[i - 1] for i in range(ch.lineno, ch.end_lineno + 1) if i not in inner)
+                    found[(rel, q)] = own
+                    walk(ch, q)
+
+        walk(ast.parse(text), "")
+    readers = {k for k, body in found.items() if reads.search(body)}
+    new = sorted(readers - classified)
+    assert not new, (
+        "These functions read a list of providers and are not classified in this test: "
+        f"{new}. A list Iron Jarvis picks a model from with no person naming one must call "
+        "fleet.registry.may_pick_by_itself (then add it to `asks`); otherwise add it to "
+        "`through`, `named` or `shows` with why."
+    )
+    for key in sorted(asks):
+        assert key in found, f"{key} is gone: update this test"
+        assert "may_pick_by_itself(" in found[key], f"{key} no longer asks fleet.registry.may_pick_by_itself"
+
+
+_GONE_WORDS = "desk no longer shares its models with this computer."
+
+
+def _no_id_anywhere(where: str, text: str) -> None:
+    assert "fleet-peer" not in text.lower(), (where, text)
+    assert "bring it back up" not in text.lower(), (where, text)
+    assert "isn't connected" not in text, (where, text)
+    assert "peer-" not in text, (where, text)
+
+
+@pytest.mark.parametrize("how", ["switch", "remove", "restart"])
+async def test_a_model_the_desk_stopped_sharing_is_refused_by_its_name_in_both_chat_lanes(tmp_path, lan, how):
+    """Finding 2: a chat, or the default, still names the desk's model after
+    the desk stopped sharing it (its switch turned off and heard, the pairing
+    removed, the laptop restarted since). Every reply says what really
+    happened, naming the desk, with the one way on; never the id, never
+    "Bring it back up" (nothing the laptop can bring up)."""
+    from iron_jarvis.daemon.routes.settings import config_writer
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        config_writer(a.state.d).apply({"default_provider": prov, "default_model": LOCAL_MODEL}, actor="test")
+        assert (await ca.post("/chat", json={"messages": [{"role": "user", "content": "hi"}]})).status_code == 200
+        app = a
+        if how == "remove":
+            assert (await cb.delete("/peers/laptop")).status_code == 200
+            await R.drain_tells()
+            await MR.drain_syncs()
+        else:
+            assert (await cb.patch("/peers/laptop/allows", json={"may_use_models": False})).status_code == 200
+            await R.drain_tells()
+            await MR.drain_syncs()
+        if how == "restart":
+            app = create_app(str(tmp_path / "laptop"))
+            net.apps[A_HOST] = _LiveASGI(app, (B_IP, 50000))
+            await MR.start(app.state.d)
+            assert app.state.platform.config.default_provider == prov, "the default was kept"
+        assert app.state.d.fleet.peer_nodes() == [] and not app.state.platform.providers.is_registered(prov)
+        history = len(list(app.state.platform.event_bus.history))
+        fix = "Pick another model for this chat, and retry."
+        for body in ({"messages": [{"role": "user", "content": "hi"}]}, _body(prov, local_only=False)):
+            r = await ca.post("/chat", json=body)
+            assert r.status_code == 502, r.text
+            payload = r.json()
+            assert payload["title"] == _GONE_WORDS and payload["fix"] == fix, payload
+            assert payload["detail"].startswith(_GONE_WORDS), payload
+            _no_id_anywhere("POST", json.dumps({k: payload.get(k) for k in ("title", "fix", "detail", "technical")}))
+            s = await ca.post("/chat/stream", json=body)
+            errors = [dd for ev, dd in _sse(s.text) if ev == "error"]
+            assert errors, s.text
+            assert errors[0]["title"] == _GONE_WORDS and errors[0]["fix"] == fix, errors[0]
+            for ev, dd in _sse(s.text):
+                shown = {k: v for k, v in dd.items() if k in ("title", "fix", "detail", "technical", "message", "text")}
+                _no_id_anywhere(f"stream {ev}", json.dumps(shown, ensure_ascii=False))
+        # The banner and the phone read the computer's name too.
+        for e in list(app.state.platform.event_bus.history)[history:]:
+            if e.type in ("provider.downgraded", "provider.failed"):
+                shown = {k: e.payload.get(k) for k in ("title", "fix", "label", "reason")}
+                _no_id_anywhere(e.type, json.dumps(shown, ensure_ascii=False))
+        assert gpu.calls[1:] == [] and _events(app, "provider.failover") == []
+    finally:
+        await _close(ca, cb)
+
+
+async def test_a_run_and_a_coding_session_on_a_model_the_desk_stopped_sharing_are_refused_by_its_name(tmp_path, lan):
+    """The neighbours of finding 2: an agent run, a scheduled task (a run)
+    and a coding session name the model too; each is refused in the same
+    words, worded for where it is read, never an id."""
+    from iron_jarvis.providers import failure_words as FW
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        router, pm = a.state.platform.router, a.state.platform.providers
+        with FW.run_surface():
+            err = router._unavailable_error(prov, False, kind=router._unavailable_kind(prov))
+            run = FW.friendly_error(err, provider=prov, manager=pm)
+            reason = FW.plain_reason(err, manager=pm)
+        assert run["title"] == _GONE_WORDS and run["fix"] == "Choose another model in Settings, and run it again."
+        assert str(err).startswith(_GONE_WORDS) and "run it again" in str(err)
+        session = FW.friendly_error(err, provider=prov, manager=pm, surface=FW.SURFACE_BUILD)
+        assert session["fix"] == "Pick another model for this session, and retry.", session
+        for where, text in (("run", json.dumps(run)), ("reason", reason), ("session", json.dumps(session))):
+            _no_id_anywhere(where, text)
+        # A computer whose name was never known here is still no id.
+        unknown = "fleet-peer-0123456789"
+        assert FW.peer_gone_words(egress.friendly_name(unknown, pm)) == (
+            "A paired computer no longer shares its models with this computer.")
+        assert router._endpoint_label(prov) == "desk"
+    finally:
+        await _close(ca, cb)
+
+
+@pytest.mark.parametrize("lane", ["complete", "stream"])
+async def test_a_default_on_the_desks_model_never_stands_in_for_another_pick(lane):
+    """The router's fallback (A) hands a failed pick to the DEFAULT. A
+    default set to the desk's model is the person's pick for a chat on the
+    default, never a stand-in for a chat that picked another model: both
+    lanes. (A chat on the default is still answered there.)"""
+    from iron_jarvis.core.events import EventBus
+    from iron_jarvis.providers.adapters.base import LLMAdapter, LLMMessage, LLMResponse, ProviderError
+    from iron_jarvis.providers.router import ModelRouter
+
+    desk = "fleet-peer-0123456789"
+
+    class _A(LLMAdapter):
+        def __init__(self, provider, *, fail=None, endpoint=""):
+            self.provider, self.model, self.fail, self.calls, self._endpoint = provider, "m", fail, 0, endpoint
+
+        def capabilities(self):
+            return {"tool_use": True, "vision": True}
+
+        async def complete(self, *, system, messages, tools, **kw):
+            self.calls += 1
+            if self.fail is not None:
+                raise self.fail
+            return LLMResponse(text=f"from {self.provider}", tool_calls=[], usage={})
+
+    class _Mgr:
+        def __init__(self, adapters):
+            self.adapters = adapters
+
+        def available(self, p):
+            return p in self.adapters
+
+        def get(self, p, model=None):
+            return self.adapters[p]
+
+        def inherited_from(self, p):
+            return None
+
+        def has_available_api_provider(self):
+            return True
+
+        def has_available_real_endpoint(self):
+            return False
+
+        def runtime_provider_names(self):
+            return []
+
+    async def run(router, **kw):
+        msgs = [LLMMessage(role="user", content="hi")]
+        if lane == "complete":
+            return (await router.complete(system="", messages=msgs, tools=[], **kw)).provider
+        final = None
+        async for frame in router.stream(system="", messages=msgs, tools=[], **kw):
+            if frame.get("type") == "final":
+                final = frame
+        return (final or {}).get("provider")
+
+    for fail in (ProviderError("claude-cli: overloaded", status_code=529),
+                 ProviderError("claude-cli: bad request", status_code=400)):
+        busy = _A("claude-cli", fail=fail)
+        peer = _A(desk, endpoint=f"http://{B_HOST}/peer/v1/models/gpu/v1/chat/completions")
+        router = ModelRouter(_Mgr({"claude-cli": busy, desk: peer}), desk, EventBus())
+        with pytest.raises(Exception):
+            await run(router, provider="claude-cli")
+        assert busy.calls >= 1 and peer.calls == 0, "the desk stood in for another pick"
+        assert await run(router) == desk and peer.calls == 1, "a chat on the default is answered there"

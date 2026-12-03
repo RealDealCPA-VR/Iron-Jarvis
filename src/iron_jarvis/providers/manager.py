@@ -360,6 +360,10 @@ class ProviderManager:
         # blocking OAuth refresh on the async loop. Falls back to the (possibly
         # refreshing) credential check when None, preserving legacy behavior.
         self._presence_resolver = presence_resolver
+        #: Next leaps 42-a review round 5: the paired computer's name for a
+        #: ``fleet-peer-…`` provider, kept after it went (set by
+        #: ``fleet.registry.register_providers``; see :meth:`peer_name`).
+        self.peer_name_of: "Callable[[str], str] | None" = None
         self._factories: dict[str, AdapterFactory] = {}
         self._cache: dict[tuple[str, str | None], LLMAdapter] = {}
         self.register("mock", lambda model=None: MockLLMAdapter())
@@ -734,10 +738,27 @@ class ProviderManager:
         the configured default provider.
 
         Next leaps 42-a: never a server a PAIRED computer shares: work moves
-        to another computer only when the user picked it by name."""
-        from ..fleet.registry import is_peer_provider
+        to another computer only when the user picked it by name
+        (``fleet.registry.may_pick_by_itself``)."""
+        from ..fleet.registry import may_pick_by_itself
 
-        return sorted(n for n in self._factories if n.startswith("fleet-") and not is_peer_provider(n))
+        return sorted(n for n in self._factories if n.startswith("fleet-") and may_pick_by_itself(n))
+
+    def is_registered(self, name: str) -> bool:
+        """Is *name* a provider this manager can build right now (no probe)?"""
+        return str(name or "") in self._factories
+
+    def peer_name(self, provider: str) -> str:
+        """The paired computer's name for a ``fleet-peer-…`` provider ("desk"),
+        also after its computer stopped sharing it; "" when never known.
+        Never raises (42-a review round 5)."""
+        fn = self.peer_name_of
+        if fn is None:
+            return ""
+        try:
+            return str(fn(provider) or "")
+        except Exception:  # noqa: BLE001 — a name only
+            return ""
 
     # -- the reply budget (v1.387.0) ------------------------------------------
     #: The providers whose adapters carry a reply budget: the two local

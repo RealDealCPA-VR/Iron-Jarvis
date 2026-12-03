@@ -170,6 +170,17 @@ If the laptop was asleep when that happened, its next message to the desk's
 model says the desk's own words (where to turn the switch back on), and the
 desk's models leave the menu then.
 
+**When the desk stops sharing.** After that (or after the laptop restarted
+while the switch was off), a chat or the default still set to one of the
+desk's models says so: **desk no longer shares its models with this
+computer.** Pick another model for that chat. Your default is not changed for
+you.
+
+**Only a model you pick runs on the desk.** Iron Jarvis never chooses one of
+the desk's models by itself: not in place of another model that failed, not as
+a new default when a model server is removed, not for a starter team or "try
+it on two models".
+
 **What each computer counts.** The desk counts each call it answered for the
 laptop on its own usage ("For laptop, a paired computer: ran on this PC"); the
 laptop counts it on the chat that asked, under the desk. Neither is charged

@@ -68,6 +68,23 @@ def is_peer_provider(provider: str) -> bool:
     return p.startswith(_PROVIDER_PREFIX) and bool(PEER_NODE_RX.match(p[len(_PROVIDER_PREFIX):]))
 
 
+def may_pick_by_itself(provider: str) -> bool:
+    """THE rule for every list Iron Jarvis picks a model from with no person
+    naming one (next leaps 42-a review round 5): a stand-in, a failover, a
+    replacement default, a starter team's ticked rows, "try it on two
+    models", "the local model", a background job's local-first pick. A
+    model a PAIRED computer shares is never on such a list: work goes to
+    another computer only when a person picked that model by name (the model
+    menu, a chat's or a session's own model, a default they set, a card that
+    names it). ``tests/test_next_leaps_42a_peer_models`` fails when a new
+    list of providers forgets to ask. Never raises."""
+    return not is_peer_provider(provider)
+
+
+#: How many paired computers' server names are kept after they go (below).
+PEER_NAMES_MAX = 64
+
+
 def _check_protocol(value: object) -> None:
     """Refuse a protocol this build cannot speak (v1.329.0), in one sentence."""
     if value not in NODE_PROTOCOLS:
@@ -136,6 +153,12 @@ class FleetRegistry:
         self._peer_models: dict[str, list[str]] = {}
         self._peer_state: dict[str, tuple["bool | None", str]] = {}
         self._peers_lock = threading.Lock()
+        #: 42-a review round 5: the last name of each server a paired
+        #: computer shared ("desk", "desk · Desk GPU"), KEPT after it goes
+        #: (the switch turned off, the pairing removed, a restart), so a chat
+        #: or a default that still names it is refused by that name, never
+        #: by its id. At most :data:`PEER_NAMES_MAX`, the oldest go first.
+        self._peer_names: dict[str, str] = {}
         #: Called with a pairing's id when its computer turned a relayed call
         #: away (401/403/404), so what it shares is asked again and a stale
         #: row leaves the model menu (42-a review round 3; set by
@@ -319,9 +342,53 @@ class FleetRegistry:
                 self._peer_state[n.id] = (answered, str(error or "") if answered is False else "")
                 if answered is not None:
                     self._reachable[n.id] = bool(answered)
+            self._keep_names({n.id: n.label for n in keep})
         if changed:
             self._revision += 1
         return gone
+
+    def _keep_names(self, names: "dict[str, str]") -> None:
+        """Remember these servers' names (lock held by the caller)."""
+        for nid, label in names.items():
+            label = " ".join(str(label or "").split())[:120]
+            if not PEER_NODE_RX.match(str(nid or "")) or not label:
+                continue
+            self._peer_names.pop(nid, None)
+            self._peer_names[nid] = label
+        while len(self._peer_names) > PEER_NAMES_MAX:
+            self._peer_names.pop(next(iter(self._peer_names)))
+
+    def remember_peer_names(self, names: "dict[str, str]") -> None:
+        """Names kept from before a restart (``peers/model_relay``): what is
+        known now wins. Never raises."""
+        try:
+            with self._peers_lock:
+                older = {k: v for k, v in dict(names or {}).items() if k not in self._peer_names}
+                current = dict(self._peer_names)
+                self._peer_names.clear()
+                self._keep_names(older)
+                self._keep_names(current)
+        except Exception:  # noqa: BLE001 — a name only
+            log.debug("paired computers: kept names could not be read", exc_info=True)
+
+    def peer_names(self) -> dict[str, str]:
+        """Every kept name, by node id (a copy)."""
+        with self._peers_lock:
+            return dict(self._peer_names)
+
+    def peer_name(self, provider: str) -> str:
+        """The paired computer's name for ``provider`` (``fleet-peer-…``, or
+        its node id): the computer part of its server's last label ("desk"),
+        "" when it was never known here. Never raises."""
+        try:
+            p = str(provider or "").strip().lower()
+            nid = p[len(_PROVIDER_PREFIX):] if p.startswith(_PROVIDER_PREFIX) else p
+            with self._peers_lock:
+                node = self._peers.get(nid)
+                label = (node.label if node is not None else "") or self._peer_names.get(nid, "")
+            return " ".join(str(label or "").split()).split(" · ")[0].strip()
+        except Exception:  # noqa: BLE001 — a name only
+            return ""
 
     def note_peer_answer(self, peer_id: str, answered: bool, error: str = "") -> None:
         """Its computer answered (or not) without changing what it shares:
@@ -1027,6 +1094,13 @@ class FleetRegistry:
         """
         if secret_resolver is not None:
             self._secret_resolver = secret_resolver
+        # 42-a review round 5: a paired computer's server is named by its
+        # computer even after it went (``ProviderManager.peer_name``).
+        if hasattr(manager, "peer_name_of"):
+            try:
+                manager.peer_name_of = self.peer_name
+            except Exception:  # noqa: BLE001 — a name only
+                pass
         count = 0
         for node in self.routable_nodes():
             try:

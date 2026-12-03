@@ -117,6 +117,8 @@ def affected(d: Any, leaving: set[str]) -> bool:
 
 
 def _candidates(d: Any, leaving: set[str]) -> list[str]:
+    from ..fleet.registry import may_pick_by_itself
+
     pm = d.platform.providers
     try:
         registered = [str(n) for n in getattr(pm, "_factories", {})]
@@ -127,6 +129,11 @@ def _candidates(d: Any, leaving: set[str]) -> list[str]:
     out: list[str] = []
     for name in ordered:
         if name in leaving or name in (DEMO, "auto"):
+            continue
+        # Next leaps 42-a review round 5: the default is handed on to the
+        # user's OWN models only, never to a model a paired computer shares
+        # (nobody named that computer for this).
+        if not may_pick_by_itself(name):
             continue
         # A keyless API name is its CLI by another name: one entry, the CLI's.
         alias = _INHERIT_ALIAS.get(name)

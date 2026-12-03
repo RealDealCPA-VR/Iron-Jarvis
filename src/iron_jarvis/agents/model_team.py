@@ -1107,6 +1107,8 @@ def starter_preview(platform: Any, catalog: list[dict[str, Any]], *, paid: bool 
         from ..fleet.picker import looks_like_embedding
     except Exception:  # noqa: BLE001
         looks_like_embedding = lambda *_a: False  # noqa: E731
+    from ..fleet.registry import may_pick_by_itself
+
     for m in catalog or []:
         try:
             if not m.get("available"):
@@ -1114,6 +1116,11 @@ def starter_preview(platform: Any, catalog: list[dict[str, Any]], *, paid: bool 
             provider = str(m.get("provider") or "").strip()
             model = str(m.get("model") or "").strip()
             if not provider or provider == "mock":
+                continue
+            # Next leaps 42-a review round 5: the starter team is made of the
+            # user's own models; a model a paired computer shares joins a team
+            # only when a person names it (``member_for_model``).
+            if not may_pick_by_itself(provider):
                 continue
             key = _row_key(provider, model)
             if key in seen:

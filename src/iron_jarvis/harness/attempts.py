@@ -566,9 +566,13 @@ def _resolve_one(platform: Any, menu: Menu, raw: str) -> "Target | str | None":
                     "Settings › Model team."
                 )
             return _member_target(platform, record, raw)
-    # 2. "the local model"
+    # 2. "the local model" (next leaps 42-a review round 5: never one a paired
+    # computer shares; that one is named by its own name)
     if norm in LOCAL_WORDS or bare in LOCAL_WORDS:
-        rows = [r for r in menu.rows if _local_row(r) and _available(r)]
+        from ..fleet.registry import may_pick_by_itself
+
+        rows = [r for r in menu.rows if _local_row(r) and _available(r)
+                and may_pick_by_itself(str(r.get("provider") or ""))]
         pairs = menu.pairs(rows)
         if not pairs:
             return (
@@ -663,10 +667,14 @@ def _auto_pick(platform: Any, menu: Menu, count: int, local_only: bool) -> list[
         if MT.provider_ready(platform, str(getattr(record, "provider", "") or "")) is False:
             continue
         add(_member_target(platform, record, ""))
+    from ..fleet.registry import may_pick_by_itself
+
     providers: list[str] = []
     for r in menu.rows:
         p = str(r.get("provider") or "")
-        if p and p not in providers and _available(r):
+        # Next leaps 42-a review round 5: never a model a paired computer
+        # shares (the session's own model and a member are picks by name).
+        if p and p not in providers and _available(r) and may_pick_by_itself(p):
             providers.append(p)
     candidates = [row for row in (_provider_default(menu, platform, p) for p in providers) if row is not None]
     candidates.sort(key=lambda r: _cost_order(platform, _target_of(platform, r, "")))

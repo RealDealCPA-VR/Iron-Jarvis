@@ -447,7 +447,25 @@ def friendly_name(provider: str, manager: Any = None) -> str:
                 return label[:80]
         except Exception:  # noqa: BLE001 — wording only
             pass
+    # 42-a review round 5: a paired computer's server that went (its switch
+    # turned off, the pairing removed, a restart since) is still named by its
+    # computer, never by its id.
+    try:
+        from ..fleet.registry import is_peer_provider
+
+        if is_peer_provider(p):
+            name = ""
+            if manager is not None and callable(getattr(type(manager), "peer_name", None)):
+                name = " ".join(str(manager.peer_name(p) or "").split())
+            return name[:80] if name else PEER_UNNAMED
+    except Exception:  # noqa: BLE001 — wording only
+        pass
     return p or "a cloud model"
+
+
+#: 42-a review round 5: a paired computer's server whose computer's name was
+#: never known here (VOCABULARY.md).
+PEER_UNNAMED = "a paired computer"
 
 
 # --------------------------------------------------------------------------- #

@@ -641,6 +641,33 @@ def _peer_said(exc: BaseException | None) -> str:
     return ""
 
 
+#: Next leaps 42-a review round 5 (VOCABULARY.md): a chat, a default or a run
+#: that still names a model a paired computer no longer shares with this one
+#: (its "Use my models" turned off, the pairing removed, a restart since).
+PEER_GONE = "{computer} no longer shares its models with this computer."
+#: What follows it in the refusal's own text (the chat's detail).
+PEER_GONE_NOT_ANSWERED = "This turn was not answered, and Iron Jarvis never moves it to another model."
+#: The not-connected banner's reason, said after the computer's name.
+PEER_GONE_REASON = "no longer shares its models with this computer"
+
+
+def peer_gone_words(computer: str) -> str:
+    """:data:`PEER_GONE` for *computer* ("desk"); a computer whose name was
+    never known here is "A paired computer". Never an id. Never raises."""
+    try:
+        from ..fleet.registry import is_peer_provider
+        from .egress import PEER_UNNAMED
+
+        who = " ".join(str(computer or "").split())
+        if not who or is_peer_provider(who) or who.lower().startswith("fleet-"):
+            who = PEER_UNNAMED
+        if who == PEER_UNNAMED:
+            who = heading(who)
+        return PEER_GONE.format(computer=who)
+    except Exception:  # noqa: BLE001 — wording only
+        return PEER_GONE.format(computer="A paired computer")
+
+
 def refusal_words(
     exc: BaseException | None, *, name: str = "", surface: str | None = None
 ) -> "tuple[str, str]":
@@ -798,6 +825,12 @@ def classify(
             + f" If it keeps happening, check your internet connection or {other}.",
         )
     if transport == "unreachable":
+        gone = _peer_said(exc) if _is_peer(who) else ""
+        if gone:
+            # Next leaps 42-a review round 5: a model a paired computer no
+            # longer shares: the router's own sentence naming the computer,
+            # and the one way on (nothing here can bring it back).
+            return (gone, f"{heading(other)}, and {again}.")
         if _is_local(who):
             fix = f"Bring it back up, or {other}, and {again}."
         else:

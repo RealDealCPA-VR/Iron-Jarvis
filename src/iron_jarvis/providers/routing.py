@@ -124,13 +124,16 @@ def connected_real_models(provider_manager: Any, config: Any) -> list[dict]:
     Auto routes among + derives its tiers from. Shared by the platform's
     ``auto_route`` and the ``/routing`` endpoint so both see the same set."""
     from ..agents.dynamic import available_models
+    from ..fleet.registry import may_pick_by_itself
 
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for m in available_models():
         p, mm = m.get("provider"), m.get("model")
         try:
-            if p == "mock" or not provider_manager.available(p):
+            # Next leaps 42-a review round 5: Auto picks by itself, so never a
+            # model a paired computer shares.
+            if p == "mock" or not may_pick_by_itself(str(p or "")) or not provider_manager.available(p):
                 continue
         except Exception:  # noqa: BLE001 — a probe failure just skips that entry
             continue

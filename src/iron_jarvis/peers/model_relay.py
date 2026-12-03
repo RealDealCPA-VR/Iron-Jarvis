@@ -1512,6 +1512,51 @@ def _save(d: Any, peer_id: str, servers: "list[dict[str, Any]] | None") -> None:
             log.debug("paired computers: the shared models could not be kept", exc_info=True)
 
 
+#: 42-a review round 5: the names of the servers paired computers shared,
+#: kept after they go and across a restart (never a token or an address),
+#: so a chat or a default that still names one is refused by its computer's
+#: name, never by its id (``FleetRegistry.peer_name``).
+NAMES_FILE = "peer-model-names.json"
+
+
+def _names_path(d: Any) -> "Path | None":
+    try:
+        return Path(d.platform.config.home) / NAMES_FILE
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _read_names(path: "Path | None") -> dict[str, str]:
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): _clean(v, 120) for k, v in data.items() if isinstance(v, str) and v.strip()}
+
+
+def _save_names(d: Any) -> None:
+    """Keep the names the registry knows, when they changed. BLOCKING; never
+    raises."""
+    path = _names_path(d)
+    if path is None:
+        return
+    with _SAVE_LOCK:
+        try:
+            names = _fleet(d).peer_names()
+            if names == _read_names(path):
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(names, indent=1, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:  # noqa: BLE001 — the names in memory still answer
+            log.debug("paired computers: the shared servers' names could not be kept", exc_info=True)
+
+
 def _apply(d: Any, gone: list[str]) -> None:
     """The registry changed: the router serves what is shared now, and the
     model menu reads it again. BLOCKING; never raises."""
@@ -1552,6 +1597,12 @@ def load_saved(d: Any) -> int:
     raises. Returns how many servers were listed."""
     from .store import store_for
 
+    # 42-a review round 5: the names first, whatever each switch says now (a
+    # default on a model the desk stopped sharing is refused by its name).
+    try:
+        _fleet(d).remember_peer_names(_read_names(_names_path(d)))
+    except Exception:  # noqa: BLE001 — a name only
+        log.debug("paired computers: the kept names could not be read", exc_info=True)
     path = _saved_path(d)
     if path is None:
         return 0
@@ -1630,6 +1681,7 @@ async def _sync_one(d: Any, peer: Any) -> str:
     nodes, models = nodes_for(peer, servers)
     gone = fleet.set_peer_nodes(peer.id, nodes, models, answered=True)
     await asyncio.to_thread(_save, d, peer.id, servers)
+    await asyncio.to_thread(_save_names, d)
     await asyncio.to_thread(_note_word, store, peer, True)
     await asyncio.to_thread(_apply, d, gone)
     return "shared"

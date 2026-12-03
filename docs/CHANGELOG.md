@@ -28,7 +28,7 @@
 
 ## v1.653.0
 
-**A fix to Iron Jarvis is a suggestion with its evidence.** When a tool keeps failing because of Iron Jarvis's **own** code (the PDF reader failing on rotated pages five times this week, say), Improvements now shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times this week", with the evidence lines (how often and where, the error as Iron Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two answers, **Fix it tonight** and **Not now**.
+**Use the models on your other computer.** When two computers are paired (**Settings › Connections › Your other computers**), one can let the other use the models on its own model servers. **A fix to Iron Jarvis is a suggestion with its evidence.** When a tool keeps failing because of Iron Jarvis's **own** code (the PDF reader failing on rotated pages five times this week, say), Improvements now shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times this week", with the evidence lines (how often and where, the error as Iron Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two answers, **Fix it tonight** and **Not now**.
 
 ## v1.652.0
 

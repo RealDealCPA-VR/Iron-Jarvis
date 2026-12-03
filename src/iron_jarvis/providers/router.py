@@ -541,6 +541,15 @@ _NO_STAND_IN = (
 )
 
 
+def may_pick_by_itself(provider: str) -> bool:
+    """``fleet.registry.may_pick_by_itself`` (next leaps 42-a review round
+    5): may the router put *provider* in as a stand-in nobody named? Never a
+    model a paired computer shares. Imported here lazily (no import cycle)."""
+    from ..fleet.registry import may_pick_by_itself as _rule
+
+    return _rule(provider)
+
+
 def _another_model() -> str:
     """The refusal's "pick another model" clause, worded for WHERE it is read
     (v1.359.0 integrate, lane 9A review): a chat keeps "pick another model for
@@ -1314,8 +1323,12 @@ class ModelRouter:
         runtime-registered fleet endpoint. Fleet nodes come AFTER the built-ins
         (frontier/CLI quality first) but are no longer invisible — before this,
         a healthy verified endpoint could never absorb failover unless it was
-        the configured default provider."""
-        return list(_FAILOVER_ORDER) + self._fleet_names()
+        the configured default provider.
+
+        Next leaps 42-a review round 5: THE router's list a stand-in is
+        picked from (sideways, the Auto fallback, background jobs' local-first
+        picks): never a model a paired computer shares."""
+        return [p for p in list(_FAILOVER_ORDER) + self._fleet_names() if may_pick_by_itself(p)]
 
     def _snapshot(self) -> set[str]:
         """Snapshot the AVAILABLE real-provider set ONCE per ``complete()``.
@@ -1433,6 +1446,23 @@ class ModelRouter:
             if name == _failure_words.MODEL_SERVER_WORDS
             else name
         )
+        if self._peer_gone(wanted, kind):
+            # Next leaps 42-a review round 5: a chat, a default or a run that
+            # still names a model a paired computer no longer shares (its
+            # switch turned off, the pairing removed, a restart since). What
+            # really happened, naming the computer, never its id, and never
+            # "bring it back up": nothing here can.
+            gone = _failure_words.peer_gone_words(name)
+            text = gone + " " + _failure_words.PEER_GONE_NOT_ANSWERED
+            if pinned:
+                text += " Strict model pin is on as well."
+            text += f" {_failure_words.heading(_another_model())}, and {_retry_words()}."
+            err = self._tag_refusal(ProviderError(text), kind, wanted)
+            try:
+                err.peer_said = gone  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001 - wording only
+                pass
+            return err
         if kind == "cooldown":
             secs = int(math.ceil(max(0.0, retry_in)))
             text = (
@@ -1799,6 +1829,12 @@ class ModelRouter:
         w = str(wanted or "")
         if w != "custom" and not w.startswith("fleet-"):
             return wanted
+        from ..fleet.registry import is_peer_provider
+
+        if is_peer_provider(w):
+            # 42-a review round 5: a paired computer's server by its
+            # computer's name, also after it went; never its id.
+            return _egress.friendly_name(w, self.manager)
         # v1.455.0 review: the ``custom`` slot is named on its fleet twin
         # (``fleet-custom``, the node the receipt and the model menu read):
         # a slot the user named keeps that name.
@@ -1835,6 +1871,22 @@ class ModelRouter:
         """``"signed_out"`` when *wanted* (or the CLI it inherits) is
         installed but reported signed out, else ``"unreachable"``."""
         return "signed_out" if self._signed_out_cli(wanted) else "unreachable"
+
+    def _peer_gone(self, wanted: str, kind: str) -> bool:
+        """Is *wanted* a model a paired computer SHARED and no longer shares
+        with this one (not registered any more), refused as not connected?
+        Next leaps 42-a review round 5. Never raises."""
+        if kind != "unreachable":
+            return False
+        try:
+            from ..fleet.registry import is_peer_provider
+
+            if not is_peer_provider(wanted):
+                return False
+            registered = getattr(self.manager, "is_registered", None)
+            return callable(registered) and not registered(wanted)
+        except Exception:  # noqa: BLE001 — wording only
+            return False
 
     def _refuses_failover(self, provider: str, exc: Exception) -> str | None:
         """The refusal KIND when *provider* is LOCAL and *exc* is transport-shaped.
@@ -1932,6 +1984,9 @@ class ModelRouter:
                 " after failing repeatedly, so this turn was not sent to it"
             ),
         }.get(kind, "not connected")
+        if self._peer_gone(wanted, kind):
+            # 42-a review round 5: what really happened, in the label's words.
+            reason = _failure_words.PEER_GONE_REASON
         if kind == "answered_error":
             from ..fleet.registry import is_peer_provider
 
@@ -2403,6 +2458,10 @@ class ModelRouter:
         vision_fallback: LLMAdapter | None = None
         for p in order:
             if p == "mock" or p not in avail or not self.health.allow(p):
+                continue
+            # Next leaps 42-a review round 5: a stand-in is never a model a
+            # paired computer shares, not even the default set to one.
+            if not may_pick_by_itself(p):
                 continue
             try:
                 alt = self.manager.get(p)
@@ -2970,6 +3029,10 @@ class ModelRouter:
             if (
                 dp != "mock"
                 and dp not in tried_providers
+                # 42-a review round 5: a default set to a model a paired
+                # computer shares never stands in for another pick.
+                # MIRROR NOTE (lock-step): stream() (A).
+                and may_pick_by_itself(dp)
                 and self._safe_available(dp)
                 and self.health.allow(dp)
             ):
@@ -3527,6 +3590,8 @@ class ModelRouter:
         if (
             dp != "mock"
             and dp not in tried_providers
+            # 42-a review round 5 — MIRROR NOTE (lock-step): complete() (A).
+            and may_pick_by_itself(dp)
             and self._safe_available(dp)
             and self.health.allow(dp)
         ):

@@ -347,9 +347,16 @@ def notes_choice(router: Any, config: Any, *, local_only: bool,
         order = [default, *router._candidate_order()]  # noqa: SLF001
     except Exception:  # noqa: BLE001
         order = [default]
+    from ..fleet.registry import may_pick_by_itself
+
     route: list[tuple[str, "str | None"]] = []
     for p in order:
         if p and p not in ("mock", "auto") and p not in [c[0] for c in route]:
+            # Next leaps 42-a review round 5: a model a paired computer shares
+            # writes the notes only as the chat's OWN model (named, or the
+            # default the chat is on), never as a stand-in for another pick.
+            if not may_pick_by_itself(p) and (named or p != default):
+                continue
             route.append((p, None))
     for p, m in route:
         if p not in [c[0] for c in candidates]:

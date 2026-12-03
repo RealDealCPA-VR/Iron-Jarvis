@@ -3785,9 +3785,13 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 order += [n for n in platform.router._fleet_names() if n not in order]
             except Exception:  # noqa: BLE001 — candidate discovery never breaks a call
                 pass
+        from ..fleet.registry import may_pick_by_itself
+
         for p in order:
             if p == "mock" or p in excluded_providers or not platform.providers.available(p):
                 continue
+            if not may_pick_by_itself(p):
+                continue  # next leaps 42-a review round 5: never a paired computer's
             try:
                 adapter = platform.providers.get(p)
             except Exception:  # noqa: BLE001 — try the next one
