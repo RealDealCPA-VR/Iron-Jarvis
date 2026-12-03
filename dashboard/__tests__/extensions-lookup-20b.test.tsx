@@ -250,6 +250,19 @@ describe("a missing item names the Directory extensions that can do it", () => {
     expect(H.posts).toEqual([]);
   });
 
+  it("the item's link names the Directory's longest name whole (opened at 390 px it read '… in the Dire')", () => {
+    const long = { id: "microsoft_365", name: "Microsoft 365 (Outlook, Calendar, OneDrive)", href: "/settings?section=connections-apps&connect=microsoft_365" };
+    // The daemon's longest: a name of 80 (its cap), in its sentence.
+    const eighty = "N".repeat(80);
+    for (const name of [long.name, eighty]) {
+      const label = `Open ${name} in the Directory`;
+      const decoded = decodeInbox(
+        inbox([missing({ extensions: [{ ...long, name }], extensions_lead: "Here is an extension that can:" }, { href: long.href, label })]),
+      );
+      expect(decoded.items[0].home).toEqual({ href: long.href, label });
+    }
+  });
+
   it("an item with none shows none, and an address that is not this app's is never a link", () => {
     const decoded = decodeInbox(
       inbox([missing({ extensions: [{ id: "x", name: "Evil", href: "https://example.com/x" }, { id: "y", href: "//x" }] })]),

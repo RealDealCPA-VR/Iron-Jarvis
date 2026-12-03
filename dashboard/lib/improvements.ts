@@ -457,8 +457,14 @@ function decodeHome(raw: unknown): { href: string; label: string } | null {
   if (!r) return null;
   const href = text(r.href, 400);
   if (!href.startsWith("/") || href.startsWith("//") || href.includes("\\") || hasControl(href)) return null;
-  return { href, label: text(r.label, 60) || "Open where it lives" };
+  return { href, label: text(r.label, HOME_LABEL_CHARS) || "Open where it lives" };
 }
+
+/** The longest label an item's own link keeps. Next leaps 20-b: the daemon's
+ *  longest is "Open " + a Directory extension's name (at most 80) + " in the
+ *  Directory" (`inbox/collect.MISSING_OPEN_EXTENSION`); at 60 the Directory's
+ *  "Microsoft 365 (Outlook, Calendar, OneDrive)" read "… in the Dire". */
+export const HOME_LABEL_CHARS = 120;
 
 function decodeItem(raw: unknown): ImprovementItem | null {
   const r = record(raw);

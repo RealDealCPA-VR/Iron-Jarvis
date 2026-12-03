@@ -39,6 +39,18 @@ and the note are fixed through the real daemon, the recap fix is stubbed;
 then the Memory page's "Not brought up again" card with Use again.
 `IJ_MEMFIX_OUT=<folder>` writes a screenshot per step and the console errors.
 
+`e2e/extension-lookup-fit.spec.ts` (next leaps 20-b) opens, at 390 × 844
+and 1280 × 800: a missing request on Improvements naming two Directory
+extensions (kept into the fresh database by the real `misses.keep`), the
+first one's link to its Connect step, the Directory opened at a card's
+Connect step (`?connect=<id>`, its key form open and in view), and the chat's
+card that asks to use an extension (the daemon's own Ask-first card, with
+only the frame's `use_extension` added in the browser), then "Allow for this
+chat" with all six connections on. No sideways pan, every part inside the
+window, every answer on the card reachable. `IJ_EXT_FIT_OUT=<folder>` writes
+the measurements, a screenshot and the page's errors per case; `IJ_E2E_DB`
+names the database of a daemon started on its own root.
+
 `e2e/model-menu-fit.spec.ts` (the model menu fits the window, 2026-10-24) opens
 the composer's model menu with a `/models` answer as tall as the user's (15
 providers, stubbed in the browser) from a new chat, a chat with messages and
