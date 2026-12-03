@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.654.0
+
+**A client's page shows where things stand.** A client's page (**Clients**, then the client) now opens with **Where things stand**: each of the client's folders that holds earlier work, with the last piece of work there and everything still open there.
+
 ## v1.653.1
 
 **Three things that failed only on a busy PC now work.** The sealed room waits for Docker or Podman to start up, Emergency stop during a check fix's push always says how the push really ended, and a **Comment** press made the moment a coding session's changes appear opens its box.
@@ -77,7 +81,3 @@
 ## v1.639.0
 
 **Taught work that runs commands is tried too, in the sealed room.** When you **Teach this to Iron Jarvis** on a chat that ran commands (a script, a report program, tests), the night review now tries that skill too.
-
-## v1.638.0
-
-**Agent runs leave a recap.** Chats already leave a short recap when they go quiet: what was done, what was decided and what is still open, so the next chat in that folder starts knowing.
