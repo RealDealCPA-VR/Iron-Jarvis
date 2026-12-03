@@ -712,6 +712,9 @@ class _ConfigChangeBase(Tool):
         return outbound_address_check(value, old_url=old or None, what=d.destination)
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        from .writer import hold_undo
+
+        hold_undo(args, None)  # never an earlier call's row
         try:
             d, key, value = self._resolve(args)
             writer = _writer(self.platform)
@@ -729,15 +732,19 @@ class _ConfigChangeBase(Tool):
             return None
         change_id = new_id("cfg")
         _CHANGE_ID.set(change_id)
-        return {
+        # 40-b review: held for THIS call's execute, which adds the values the
+        # change left (``after``) before the registry writes the row.
+        return hold_undo(args, {
             "kind": "setting_restore",
             "pre_inline": json.dumps(
                 {"prior": prior, "device_id": ctx.device_id, "change_id": change_id}, default=str
             ),
-        }
+        })
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from .writer import SettingError
+        from .writer import SettingError, settle_after, take_held_undo
+
+        undo_row = take_held_undo(args)
 
         try:
             d, key, value = self._resolve(args)
@@ -822,6 +829,7 @@ class _ConfigChangeBase(Tool):
             return ToolResult(ok=False, output="", error=str(exc))
         except RuntimeError as exc:
             return ToolResult(ok=False, output="", error=str(exc))
+        settle_after(undo_row, getattr(change, "after", None) or {})
         change_id = _CHANGE_ID.get()
         # v1.433.0 (Wave 1, A2): turning "Run app tools without asking" off
         # also clears each app's own flag — said, so "was already Off" is

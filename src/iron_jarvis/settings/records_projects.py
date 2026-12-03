@@ -673,7 +673,10 @@ class ProjectFocusTool(Tool):
         self.platform = platform
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        from .writer import hold_undo
+
         R._CHANGE_ID.set("")  # noqa: SLF001 — never a previous call's id on this card
+        hold_undo(args, None)
         writer = getattr(self.platform, "config_writer", None)
         if writer is None:
             return None
@@ -683,10 +686,11 @@ class ProjectFocusTool(Tool):
             return None
         change_id = new_id("rec")
         R._CHANGE_ID.set(change_id)  # noqa: SLF001
-        return {
+        # 40-b review: execute adds the value the change left (``after``).
+        return hold_undo(args, {
             "kind": "setting_restore",
             "pre_inline": json.dumps({"prior": {"active_project_id": prior}, "device_id": "", "change_id": change_id}, default=str),
-        }
+        })
 
     def _name_of(self, project_id: Any) -> str:
         if not project_id:
@@ -695,8 +699,9 @@ class ProjectFocusTool(Tool):
         return _q(snap["name"]) if snap else "none"
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from .writer import SettingError
+        from .writer import SettingError, settle_after, take_held_undo
 
+        undo_row = take_held_undo(args)
         writer = getattr(self.platform, "config_writer", None)
         if writer is None:
             return ToolResult(ok=False, error=NEEDS_THE_APP)
@@ -715,10 +720,11 @@ class ProjectFocusTool(Tool):
             )
         old = await asyncio.to_thread(self._name_of, current)
         try:
-            await asyncio.to_thread(writer.apply, {"active_project_id": pid}, actor="chat", journal=False)
+            change = await asyncio.to_thread(writer.apply, {"active_project_id": pid}, actor="chat", journal=False)
         except SettingError as exc:
             words = str(exc).split(": ", 1)[-1].rstrip(".")
             return ToolResult(ok=False, error=_route_words(words, what=ref))
+        settle_after(undo_row, getattr(change, "after", None) or {})
         new = await asyncio.to_thread(self._name_of, pid)
         out = f"New chats are no longer filed in a project (it was {old})." if not pid else (
             f"{new} is now the focused project: new chats are filed in it."

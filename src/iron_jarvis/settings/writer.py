@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,6 +46,83 @@ from . import schema
 from .device import DevicePrefs
 
 log = logging.getLogger("ironjarvis.settings")
+
+
+# ---------------------------------------------------------------------------
+# NEXT LEAPS 40-b REVIEW: an Undo never writes over a setting changed since.
+# A ``setting_restore`` row keeps, beside the ``prior`` values, the values the
+# change LEFT (``after``, the same keys: never a secret-looking one). The Undo
+# (``restore``) refuses, by the setting's name, when the setting now holds
+# something else; ``routes/undo`` also refuses when a LATER recorded change to
+# it is still in effect (a change made since that set it back to the same
+# value is still a change made since). A row written before the review has no
+# ``after``: only the ledger part judges it.
+# ---------------------------------------------------------------------------
+
+
+def plain_value(value: Any) -> Any:
+    """*value* as a ``setting_restore`` row keeps it (JSON, ``default=str``),
+    so a value read now compares equal to the one the row kept. Pure."""
+    return json.loads(json.dumps(value, default=str))
+
+
+def changed_since_words(labels: list[str]) -> str:
+    """The Undo's refusal, by name ("…was changed since…": the words
+    ``records_day.plain_skip`` reads as "changed again since"). Pure."""
+    names = sorted(dict.fromkeys(str(x) for x in labels if str(x or "").strip())) or ["This setting"]
+    one = len(names) == 1
+    who = names[0] if one else ", ".join(names[:-1]) + " and " + names[-1]
+    return (
+        f"{who} {'was' if one else 'were'} changed since, so this Undo would undo that too: "
+        f"change {'it' if one else 'them'} in Settings."
+    )
+
+
+#: The descriptor a settings tool's ``capture_undo`` returned, held for ITS
+#: OWN ``execute`` (the same arguments object the registry hands both), so
+#: the values the change left join the row before the registry writes it.
+_HELD_UNDO: ContextVar["tuple[Any, dict[str, Any]] | None"] = ContextVar("ij_setting_held_undo", default=None)
+
+
+def hold_undo(args: Any, desc: "dict[str, Any] | None") -> "dict[str, Any] | None":
+    """Keep *desc* for the ``execute`` of these very *args*; returns *desc*.
+    ``None`` clears what an earlier call held."""
+    _HELD_UNDO.set((args, desc) if desc is not None else None)
+    return desc
+
+
+def take_held_undo(args: Any) -> "dict[str, Any] | None":
+    """The descriptor held for these very *args* (``None`` for any other
+    call's), taken once."""
+    held = _HELD_UNDO.get()
+    _HELD_UNDO.set(None)
+    if held is None or held[0] is not args:
+        return None
+    return held[1]
+
+
+def settle_after(desc: "dict[str, Any] | None", left: "dict[str, Any]") -> None:
+    """Add to *desc*'s envelope the values the change LEFT (*left*,
+    ``ChangeSet.after``) for its own ``prior`` keys, in place: the registry
+    writes the row from this very dict. Pure; never raises."""
+    if not desc:
+        return
+    try:
+        meta = json.loads(desc.get("pre_inline") or "{}")
+        prior = meta.get("prior") if isinstance(meta, dict) else None
+        if not isinstance(prior, dict):
+            return
+        meta["after"] = {
+            k: plain_value(left[k]) for k in prior if k in left and not is_secret_config_key(str(k))
+        }
+        desc["pre_inline"] = json.dumps(meta, default=str)
+    except Exception:  # noqa: BLE001 — no after: the ledger part still judges the Undo
+        log.debug("the values a settings change left could not be kept", exc_info=True)
+
+
+class SettingChangedSince(ValueError):
+    """An Undo refused: a setting it would put back was changed since.
+    ``str()`` is :func:`changed_since_words`."""
 
 #: Loops that re-arm live when a key with this prefix changes.
 _REARM_GROUPS = ("autonomy", "sentinels", "calendar", "fleet", "browser")
@@ -132,6 +210,10 @@ class ChangeSet:
     #: v1.449.0 (readiness Wave C, item 24 review): the keys an Undo could NOT
     #: put back, each with the writer's own sentence. Not in :meth:`as_dict`.
     skipped: dict[str, str] = field(default_factory=dict)
+    #: 40-b review: what each key of the change holds once it is made (read
+    #: under the writer's lock), for its Undo row's ``after``. Not in
+    #: :meth:`as_dict`.
+    after: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {"updated": self.updated, "changed": self.changed, "action_id": self.action_id}
@@ -512,6 +594,7 @@ class ConfigWriter:
                 self.devices.set_many(device_id, device)
             self._side_effects(out.updated)
             now = {k: self.current(k, device_id=device_id) for k in clean}
+            out.after = dict(now)
             if actor not in _NOT_A_PERSON:
                 records = {f: v for k in clean if prior[k] != now[k]
                            for f, v in _PERSON_CHANGE_RECORDS.get(k, {}).items()}
@@ -524,7 +607,10 @@ class ConfigWriter:
                 {"key": k, "label": _label(k), "old": prior[k], "new": now[k]} for k in clean if prior[k] != now[k]
             ]
             if journal and changed_prior:
-                out.action_id = self._journal(changed_prior, actor=actor, device_id=device_id, session_id=session_id)
+                out.action_id = self._journal(
+                    changed_prior, actor=actor, device_id=device_id, session_id=session_id,
+                    after={k: now[k] for k in changed_prior},
+                )
             if out.changed:
                 self._publish(out, actor)
             return out
@@ -558,6 +644,7 @@ class ConfigWriter:
         *,
         device_id: str = "",
         restore_fn: Any = None,
+        after: "dict[str, Any] | None" = None,
     ) -> ChangeSet:
         """Undo: apply the prior values unjournaled (the undo route records the
         reversal). A key that no longer exists or no longer validates is
@@ -566,7 +653,35 @@ class ConfigWriter:
         it. ``restore_fn`` (``core.config.restore_config_values``, handed in
         by the undo route) restores the plain config fields in one write;
         everything else - hooked keys, profile, device - goes through
-        :meth:`apply`. Side effects run once."""
+        :meth:`apply`. Side effects run once.
+
+        ``after`` (40-b review: the values the change LEFT, from its row):
+        when a setting holds something else now, NOTHING is put back and
+        :class:`SettingChangedSince` names it — an Undo never writes over a
+        change made since. Checked under the writer's lock, with the
+        restore."""
+        with self._lock:
+            if after:
+                moved = self.changed_since(after, device_id=device_id)
+                if moved:
+                    raise SettingChangedSince(changed_since_words(moved))
+            return self._restore(prior, device_id=device_id, restore_fn=restore_fn)
+
+    def changed_since(self, after: "dict[str, Any]", *, device_id: str = "") -> list[str]:
+        """40-b review: the names of the settings in *after* that hold
+        something else now. A setting that no longer exists is not judged
+        (its Undo skips it anyway). Blocking."""
+        moved: list[str] = []
+        for k, left in after.items():
+            try:
+                now = plain_value(self.current(str(k), device_id=device_id))
+            except Exception:  # noqa: BLE001 — unknown now: its Undo skips it
+                continue
+            if now != left:
+                moved.append(_label(str(k)))
+        return moved
+
+    def _restore(self, prior: dict[str, Any], *, device_id: str, restore_fn: Any) -> ChangeSet:
         ok: dict[str, Any] = {}
         skipped: dict[str, str] = {}
         for k, v in prior.items():
@@ -735,7 +850,10 @@ class ConfigWriter:
                 pass
 
     # ---------------------------------------------------------------- record
-    def _journal(self, prior: dict[str, Any], *, actor: str, device_id: str, session_id: str) -> str:
+    def _journal(
+        self, prior: dict[str, Any], *, actor: str, device_id: str, session_id: str,
+        after: "dict[str, Any] | None" = None,
+    ) -> str:
         from ..core.db import session_scope
         from ..core.ids import new_id
         from ..core.models import PermissionMode, ToolInvocation, UndoJournal
@@ -766,7 +884,12 @@ class ConfigWriter:
                         tool="update_settings",
                         kind="setting_restore",
                         reversible=True,
-                        pre_inline=json.dumps({"prior": prior, "device_id": device_id}, default=str),
+                        # 40-b review: ``after``, the values the change left
+                        # (the same keys as ``prior``), so its Undo refuses
+                        # over a setting changed since (``restore``).
+                        pre_inline=json.dumps(
+                            {"prior": prior, "device_id": device_id, "after": dict(after or {})}, default=str
+                        ),
                     )
                 )
                 db.commit()

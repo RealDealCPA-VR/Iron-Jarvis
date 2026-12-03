@@ -385,7 +385,7 @@ shown nothing new.
 ## Undo under the reply that made the change (v1.653.0)
 
 Under a chat reply that changed something, one quiet line now says what it
-changed, whatever it was: **Changed 3 things: 2 files, 1 setting**. It covers
+changed: **Changed 3 things: 2 files, 1 setting**. It covers
 settings, keys, records (a schedule, a rule, a saved workflow…) and memory
 notes as well as files, and a reply that only edited a file. A reply that
 changed nothing has no line. You do nothing different: every reply from now
@@ -402,8 +402,10 @@ on has it.
   first, so a file the reply changed three times returns to how it was
   before the first. A change that was edited again since is left as it is
   and named ("Not put back: plan.txt (it was changed again since…)"); the
-  rest still go back. When the reply changed one thing, the press says
-  **Undo**.
+  rest still go back. That holds for a setting too: one you changed again
+  since, on the Settings page or in chat, even back to the same value, is
+  left as you set it and named. When the reply changed one thing, the press
+  says **Undo**.
 - A reply that made more than 100 changes offers no **Undo all** (it would
   not be all): undo them on **Activity › Your day**, in parts.
 - A reply that was cut off and continued is one reply: its line lists what
@@ -424,10 +426,13 @@ on has it.
   Your day's chat does.
 
 **Good to know.** The line is read only when the reply is on screen, once,
-and again after an Undo or a key saved on its card. Coding sessions keep
-their own files line, and **Chat beside** has no line yet (its cards keep
-their own Undo). On a phone the line and the list wrap to the screen's
-width.
+and again after an Undo or a key saved on its card. The documents written
+when you press **Confirm** on a scan's card (**Sort scan.pdf**) are not on
+the reply's line: they keep that card's own **Undo**, and are on
+**Activity › Your day**. Coding
+sessions keep their own files line, and **Chat beside** has no line yet (its
+cards keep their own Undo). On a phone the line and the list wrap to the
+screen's width.
 
 ---
 
