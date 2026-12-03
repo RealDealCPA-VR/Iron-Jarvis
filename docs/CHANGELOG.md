@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.653.0
+
+**A fix to Iron Jarvis is a suggestion with its evidence.** When a tool keeps failing because of Iron Jarvis's **own** code (the PDF reader failing on rotated pages five times this week, say), Improvements now shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times this week", with the evidence lines (how often and where, the error as Iron Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two answers, **Fix it tonight** and **Not now**.
+
 ## v1.652.0
 
 **A suggestion about your work shows in the chat for that folder.** A suggestion Iron Jarvis noticed in your work (see "Iron Jarvis notices things about your work") now also comes to you where you are working.
@@ -77,7 +81,3 @@
 ## v1.637.0
 
 **Teach Iron Jarvis from one chat.** Did a job well once, in Claude Code, in Codex or in an Iron Jarvis chat?
-
-## v1.636.0
-
-**A local model's long job no longer stops mid-file.** If you run a model on your own PC or network, long coding jobs could end in the middle: the model would read your files, say "Now I'll write the answer", and stop, with nothing written.
