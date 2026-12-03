@@ -39,8 +39,9 @@ there (never a second one):
    calls are refused in words, never carded again). "Allow once" runs that
    one call and asks again next time. The chat's switches the turn sends are
    the truth (:meth:`_Use.switched`): a yes whose switch is off on the page
-   goes back to asking at the next message, so Jarvis never uses an
-   extension its switch shows Off. A new chat's first message has no
+   waits for a yes again from the next message (its next use shows this
+   card, in every approval setting), so Jarvis never uses an extension its
+   switch shows Off. A new chat's first message has no
    chat id yet: its answers move to the chat when the page names it
    (:func:`link_turn`). Where nobody can be asked (the POST lane: the phone,
    an API caller) or there is no plain chat (an agent run, a coding session)
@@ -446,12 +447,18 @@ class _Use:
         """The chat's extension switches as the turn sends them (the chat's
         Tools menu › Connections; the page sends them with every message):
         THE TRUTH. One switched on is on, whatever was offered or said before.
-        A yes whose switch is not sent goes back to unasked, so the next
-        lookup asks again: switched off since, a yes given on the bell (the
-        page's switch never moved), or one the page could not turn on at its
-        cap. A no stays (a switch that is off is not a yes); so does an offer.
-        A yes given in THIS reply holds for the rest of it (each lane reads
-        the switches once, before the reply's first step)."""
+        A yes whose switch is not sent WAITS FOR A YES AGAIN (an offer, never
+        unasked): switched off since, a yes given on the bell (the page's
+        switch never moved), or one the page could not turn on at its cap.
+        Unasked would let the reader the last reply used come back on its own
+        (``mcp/reach.widen``'s RECENT) and run with no card under "Don't ask",
+        or show an ordinary card whose "Allow for this chat" arms the tool by
+        name and leaves the extension off; an offer holds every call of it at
+        the registry for the card that asks to use the extension here, in
+        every approval setting. A no stays (a switch that is off is not a
+        yes); so does an offer. A yes given in THIS reply holds for the rest
+        of it (each lane reads the switches once, before the reply's first
+        step)."""
         on = {str(a) for a in (apps or ()) if a}
         if not key:
             return
@@ -459,7 +466,7 @@ class _Use:
             got = self._by.get(self._key(key))
             if got:
                 for app in [a for a, said in got.items() if said == YES and a not in on]:
-                    del got[app]
+                    got[app] = OFFERED
         for app in on:
             if self.state(key, app) in (OFFERED, NO):
                 self._set(key, app, YES)

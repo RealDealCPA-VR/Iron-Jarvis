@@ -508,45 +508,61 @@ async def test_an_extension_switched_on_after_an_offer_is_on_no_card(desk):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approve_for_me", "yolo", "auto"])
 @pytest.mark.parametrize("then", ["lookup", "direct"])
 @pytest.mark.parametrize("how", ["switched_off", "never_switched_on"])
-async def test_the_chats_switch_is_the_truth_after_allow_for_this_chat(desk, how, then):
+async def test_the_chats_switch_is_the_truth_after_allow_for_this_chat(desk, how, then, mode):
     """"Allow for this chat" turns the extension on as its switch does, and
     the page sends its switches with every message. Switched off there since
     (or never switched on: a yes given on the bell, or the page at its cap of
-    six), its tools ask again: nothing of it runs uncarded."""
+    six), its tools wait for a yes again IN EVERY APPROVAL SETTING: the next
+    use shows the card that asks to use the extension here (never an
+    ordinary card, whose "Allow for this chat" would arm the tool by name and
+    leave the extension off; never no card at all under "Don't ask", where
+    the reader the last reply used comes back on its own). Nothing of it runs
+    uncarded."""
+    from tests.test_auto_looked_up_v1575 import Check, Served
+
     app, ws = desk
     p = app.state.platform
     calls: list = []
     _connect(p, calls=calls)
-    thread = f"thread-switch-{how}-{then}"
+    check = Check("allow").wire(app) if mode == "auto" else None
+    cls = Served if mode == "auto" else Model
+    thread = f"thread-switch-{how}-{then}-{mode}"
     key = f"thread\x1f{thread}"
-    model = _lookup_then(_call(2, STATUS, id="f1"), "Delivered.")
-    _f, cards, _d = await _stream(app, _body(ws, "Did my fax go through?", thread_id=thread), model,
-                                  decision="conversation")
+    model = cls([_call(1, CT.NAME, query=FAX_QUERY), _call(2, STATUS, id="f1"), "Delivered."])
+    _f, cards, _d = await _stream(app, _body(ws, "Did my fax go through?", thread_id=thread, approval_mode=mode),
+                                  model, decision="conversation")
     assert [c.get("tool") for c in cards] == [STATUS] and cards[0].get("use_extension"), cards
     assert calls == ["get_fax_status"] and X.USE.state(key, FAX) == X.YES
     ran = 1
     if how == "switched_off":
         # The page turned it on (its switch): the next message carries it.
-        model = Model([_call(1, STATUS, id="f2"), "Delivered."])
-        _f, cards, _d = await _stream(app, _body(ws, "and the other one?", thread_id=thread, connectors=[FAX]),
-                                      model)
+        model = cls([_call(1, STATUS, id="f2"), "Delivered."])
+        _f, cards, _d = await _stream(
+            app, _body(ws, "and the other one?", thread_id=thread, connectors=[FAX], approval_mode=mode), model)
         assert cards == [] and calls == ["get_fax_status"] * 2, (cards, calls)
         ran = 2
     # Off on the page: the next message carries no switch for it.
     steps = [_call(2, STATUS, id="f3"), "Not checked."]
-    model = _lookup_then(*steps) if then == "lookup" else Model(steps)
-    _f, cards, _d = await _stream(app, _body(ws, "check the fax once more", thread_id=thread, connectors=[]),
-                                  model, decision="deny")
-    assert [c.get("tool") for c in cards] == [STATUS], (cards, calls)
+    model = cls([_call(1, CT.NAME, query=FAX_QUERY), *steps]) if then == "lookup" else cls(steps)
+    asked = len(check.seen) if check is not None else 0
+    _f, cards, _d = await _stream(
+        app, _body(ws, "check the fax once more", thread_id=thread, connectors=[], approval_mode=mode),
+        model, decision="deny")
+    assert [c.get("tool") for c in cards] == [STATUS], (mode, cards, calls)
+    assert cards[0].get("use_extension") == {"id": FAX, "name": FAX}, (mode, cards[0])
     assert calls == ["get_fax_status"] * ran, "a reader of an extension that is off on screen ran uncarded"
-    assert X.USE.state(key, FAX) != X.YES
+    assert X.USE.state(key, FAX) == X.NO, "Deny on the card keeps it out of this chat"
+    if check is not None:
+        assert len(check.seen) == asked, "the quick check was asked about the extension's card"
 
 
 def test_the_switches_sent_are_the_truth_and_a_no_stays(desk):
     """The store itself: a switched-on extension is yes; a yes whose switch is
-    not sent goes back to unasked; a no and an offer stay as they are."""
+    not sent waits for a yes again (an offer: its next use shows the card in
+    every approval setting); a no and an offer stay as they are."""
     X.USE.clear()
     key = "thread\x1fswitches"
     X.USE.answer(key, "on_app", True)
@@ -555,7 +571,7 @@ def test_the_switches_sent_are_the_truth_and_a_no_stays(desk):
     X.USE.offer(key, "ticked")
     X.USE.switched(key, ["ticked"])
     assert X.USE.state(key, "ticked") == X.YES, "switched on by the user"
-    assert X.USE.state(key, "on_app") == "", "a yes whose switch is off asks again"
+    assert X.USE.state(key, "on_app") == X.OFFERED, "a yes whose switch is off waits for a yes again"
     assert X.USE.state(key, "said_no") == X.NO, "a switch turned off is not a yes"
     assert X.USE.state(key, "offered") == X.OFFERED
     X.USE.switched(key, ["ticked"])
@@ -564,7 +580,7 @@ def test_the_switches_sent_are_the_truth_and_a_no_stays(desk):
     X.USE.answer("thread\x1flinked", FAX, True)
     X.link_turn("t-linked", "linked")
     X.USE.switched("turn\x1ft-linked", [])
-    assert X.USE.state("thread\x1flinked", FAX) == ""
+    assert X.USE.state("thread\x1flinked", FAX) == X.OFFERED
     X.USE.switched("", [FAX])  # nothing to read: never raises
 
 
@@ -739,6 +755,11 @@ async def test_with_none_connected_the_missing_item_names_two_directory_extensio
     assert item["extra"]["extensions_lead"] == "Here are two extensions that can:"
     assert all(e["href"] == f"/settings?section=connections-apps&connect={e['id']}" for e in exts)
     assert item["home"] == {"href": exts[0]["href"], "label": f"Open {exts[0]['name']} in the Directory"}
+    # Chat's list of suggestions names the same extensions (G9), and says
+    # where they are connected.
+    from iron_jarvis.inbox import tools as IT
+    said = IT._line(1, item, "Missing")
+    assert all(e["name"] in said for e in exts) and "in the Directory can do it" in said, said
     # Nothing is added from Improvements: the Directory does that.
     assert p.config.mcp_servers == before
     # Connected since: no longer "an extension that can".

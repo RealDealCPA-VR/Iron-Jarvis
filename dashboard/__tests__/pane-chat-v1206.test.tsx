@@ -698,6 +698,44 @@ describe("mid-turn approval (BC1 D1)", () => {
     await waitFor(() => expect(S.stream.bodies.length).toBe(1));
     expect("connectors" in S.stream.bodies[0]).toBe(false);
   });
+
+  it("20-b: a switch turned off on the chat page stays off: the pane's next turn and save never turn it back on", async () => {
+    window.localStorage.setItem("ij.pane.thread.pe", "th_e");
+    H.api.threads["th_e"] = {
+      id: "th_e",
+      messages: [
+        { role: "user", content: "x" },
+        { role: "assistant", content: "a chat with a pane" },
+      ],
+      setup: {},
+    };
+    S.stream.approval = USE_CARD;
+    render(<PaneChat paneId="pe" cwd={CWD} />);
+    await waitFor(() => expect(screen.getByText("a chat with a pane")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /allow for this chat/i }));
+    // The pane's save turns the extension on in the chat's saved switches...
+    await waitFor(() => expect(H.api.puts.length).toBe(1));
+    expect((H.api.puts[0].body.setup as Record<string, unknown>).connectors).toEqual(["faxline"]);
+    // ...which the daemon keeps: the next turn sends it, as the chat page would.
+    (H.api.threads["th_e"] as Record<string, unknown>).setup = { connectors: ["faxline"] };
+    S.stream.approval = null;
+    await typeAndSend("did it go?");
+    await waitFor(() => expect(S.stream.bodies.length).toBe(1));
+    expect(S.stream.bodies[0].connectors).toEqual(["faxline"]);
+    await waitFor(() => expect(H.api.puts.length).toBe(3)); // the question, then the reply
+    // The user turns it OFF in the chat's Tools menu › Connections.
+    (H.api.threads["th_e"] as Record<string, unknown>).setup = { connectors: [] };
+    await typeAndSend("check the other one");
+    await waitFor(() => expect(S.stream.bodies.length).toBe(2));
+    // The switch is the truth: the turn does not send it as on...
+    expect(S.stream.bodies[1].connectors ?? []).not.toContain("faxline");
+    // ...and neither save turns it back on.
+    await waitFor(() => expect(H.api.puts.length).toBe(5));
+    for (const p of H.api.puts.slice(3)) {
+      const setup = p.body.setup as Record<string, unknown>;
+      expect((setup.connectors as string[] | undefined) ?? []).not.toContain("faxline");
+    }
+  });
 });
 
 describe("approval posture rides the body (BC1 D4)", () => {

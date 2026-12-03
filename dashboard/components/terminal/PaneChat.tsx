@@ -151,6 +151,11 @@ export interface PaneChatProps {
   onStatus?: (s: PaneChatStatus) => void;
 }
 
+/** Next leaps 20-b: how long a turn waits to read the thread's saved setup
+ *  (its extension switches) before it starts; after that the last known
+ *  setup stands. */
+const TURN_SETUP_READ_MS = 4000;
+
 /** GET /chat/threads/{id} — the slice this pane reads. */
 interface PaneThreadDetail {
   id: string;
@@ -325,9 +330,14 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   const paneGrantsRef = useRef<string[]>([]);
   // Next leaps 20-b: extensions "Allow for this chat" turned on from THIS
   // pane's card that asked to use one (never the carded tool by name). They
-  // ride every later turn beside the thread's saved switches and are saved
-  // into them, as the chat page's Tools menu › Connections does.
+  // ride the next turns beside the thread's saved switches UNTIL a save has
+  // carried them into those switches (as the chat page's Tools menu ›
+  // Connections does); from then on the thread's saved switches are the
+  // truth, so one turned off on the chat page stays off here.
   const paneExtensionsRef = useRef<string[]>([]);
+  // 20-b: bumped whenever a save writes the base, so a turn's own read of
+  // the thread's setup that started earlier never overwrites a newer one.
+  const baseStampRef = useRef(0);
   // v1.329.0: the conversation's permission level (the chat page's three
   // postures, lib/permissionLevels). It starts as the thread's stored
   // posture and rides every turn's body (the stream lane gates on it for a
@@ -625,6 +635,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
                 `/chat/threads/${encodeURIComponent(target.id)}`,
               );
               baseSetupRef.current = t.setup ?? null;
+              baseStampRef.current += 1;
               if (!providerTouchedRef.current) {
                 // Nobody picked an engine HERE — adopt the thread's current
                 // pick rather than resurrecting the mount-time one.
@@ -656,6 +667,9 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
           if (paneExtensionsRef.current.length) {
             setup.connectors = unionConnectors(setup.connectors, paneExtensionsRef.current);
           }
+          const carried = paneExtensionsRef.current.filter(
+            (id) => setup.connectors?.includes(id) ?? false,
+          );
           // A level picked HERE is this conversation's posture from now on.
           if (approvalTouchedRef.current) setup.approval_mode = approvalRef.current;
           const body: {
@@ -685,6 +699,20 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
           if (saveTargetRef.current === target) {
             setThreadId(res.id);
             setSaveFailure(null); // on disk again — retire the chip
+            if (carried.length) {
+              // 20-b: saved into the chat's switches: the thread's saved
+              // switches are the truth from here (read before each turn and
+              // each save), so this pane never turns one back on after the
+              // chat page turned it off.
+              paneExtensionsRef.current = paneExtensionsRef.current.filter(
+                (id) => !carried.includes(id),
+              );
+              baseSetupRef.current = {
+                ...(baseSetupRef.current ?? {}),
+                connectors: setup.connectors,
+              };
+              baseStampRef.current += 1;
+            }
           }
         } catch (e) {
           // Best-effort for the CONVERSATION (the bubbles stay), never silent
@@ -931,6 +959,26 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     }
     notePaneTurn(paneId, turnId);
     try {
+      if (!rejoin && saveBox.id) {
+        // Next leaps 20-b: the chat's extension switches are the truth for
+        // THIS turn. Read the thread's saved setup first, so a switch turned
+        // off on the chat page since this pane last saved is off here too
+        // (the question's save reads it too, but only after this body is
+        // built). Bounded and best-effort: on a failure the last known
+        // setup stands; a read that a save overtook is dropped.
+        const stamp = baseStampRef.current;
+        try {
+          const t = await get<PaneThreadDetail>(
+            `/chat/threads/${encodeURIComponent(saveBox.id)}`,
+            { timeoutMs: TURN_SETUP_READ_MS },
+          );
+          if (baseStampRef.current === stamp && saveTargetRef.current === saveBox) {
+            baseSetupRef.current = t.setup ?? null;
+          }
+        } catch {
+          /* the last known setup stands */
+        }
+      }
       const res = await stream.run(
         buildTurnBody({
           history,

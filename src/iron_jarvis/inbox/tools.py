@@ -163,6 +163,13 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
         # 20-a: when it was asked for (the owner's own words stay on the
         # Improvements page, D-20.1).
         bits.append(f"(asked on {', '.join(str(a) for a in asked[-6:])})")
+    exts = (it.get("extra") or {}).get("extensions") if it.get("kind") == "missing" else None
+    names = [str(e.get("name") or e.get("id")) for e in exts or () if isinstance(e, dict) and e.get("id")]
+    if names:
+        # 20-b: the Directory extensions that can do it, as the Improvements
+        # page names them (names from the built-in list); connecting one is
+        # the Directory's own step, never chat's.
+        bits.append(f"({'; '.join(names)} in the Directory can do it: each is connected there, not from chat)")
     acc, dec = it.get("accept"), it.get("decline")
     if acc is None and dec is None:
         bits.append("— answered only on its own page, not from chat.")

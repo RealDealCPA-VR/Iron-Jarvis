@@ -154,12 +154,19 @@ nothing different.
   more. One card per extension per chat between restarts, the chat's very
   first message included, whatever your approval setting, Auto included. In
   a terminal's chat in Build it works the same way, and the extension is then
-  on for that chat on the chat page too.
-- **A tool that changes something still asks.** Once an extension is on for
-  the chat, a tool of it that Jarvis found by looking it up (rather than one
-  your own words or the switch brought), the one on that first card
-  included, shows its card each time it would change something, as every
-  tool found by a lookup does.
+  on for that chat on the chat page too. In the chat beside a page there is
+  no switch to turn on, so there **Allow for this chat** holds for that reply
+  only and the next message asks again.
+- **A tool that changes something.** For the rest of the reply in which you
+  said **Allow for this chat**, a tool of that extension that Jarvis found by
+  looking it up and that would change something (the one on that first card
+  included) shows its card each time. From your next message the extension
+  is simply on for the chat, like one you switched on yourself: its tools
+  run as your approval setting says, so under **Ask before commands** (the
+  default) a change goes ahead without a card. To be asked before each
+  change it makes, open **Settings › Tools**, press **Edit** on the
+  extension and set **How Iron Jarvis uses it** to **Ask only before
+  changes**.
 - **An extension in the Directory.** When the closest thing Iron Jarvis has
   for your request is an extension you have not connected, the reply can
   say so, and a door under it opens that extension's own **Connect** step in
