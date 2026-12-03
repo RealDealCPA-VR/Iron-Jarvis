@@ -13,14 +13,22 @@
  *
  * Palettes are kept on this PC (like the theme choice). Saving applies it;
  * every other theme row (the title bar, the drawer, Ctrl K) picks it up.
+ *
+ * BROWSE PALETTES: nobody has to start from a blank form. The shelf of
+ * ready-made palettes (components/PaletteLibrary, lib/paletteLibrary) opens
+ * from "Browse palettes" here and from "Start from" inside the form; picking
+ * one only fills the form's picks, so everything below it (both previews, the
+ * readability line, Save) works as it does for colours chosen by hand.
  */
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Check, Palette, Pencil, Plus } from "lucide-react";
+import { Check, LayoutGrid, Palette, Pencil, Plus } from "lucide-react";
 import { ConfirmButton, Field } from "@/components/ui";
 import { BackgroundPicker, DownloadedBackgrounds } from "@/components/BackgroundPicker";
+import { PaletteLibrary } from "@/components/PaletteLibrary";
 import { backgroundEntry } from "@/lib/backgroundCatalog";
 import { parseHex } from "@/lib/color";
+import { PALETTE_LIBRARY, type LibraryPalette } from "@/lib/paletteLibrary";
 import { DEFAULT_THEME } from "@/lib/theme";
 // v1.433.0: every pick here is a screen pick; chooseTheme also saves this
 // device's "Theme" row (a theme of your own clears it: the row holds only
@@ -242,16 +250,37 @@ function ColourPick({
   );
 }
 
+/** A name the shelf gave (or none yet) may be replaced by the next pick; a
+ *  name the person typed is theirs and stays. */
+function nameIsFromShelf(name: string): boolean {
+  const n = name.trim();
+  return n === "" || PALETTE_LIBRARY.some((p) => p.name === n);
+}
+
 function Editor({
   initial,
+  browse = false,
   onDone,
 }: {
   initial: Draft;
+  /** Open with the palette shelf showing ("Browse palettes"). */
+  browse?: boolean;
   onDone: (saved: CustomPalette | null) => void;
 }) {
   const [d, setD] = useState<Draft>(initial);
   const [error, setError] = useState("");
+  const [browsing, setBrowsing] = useState(browse);
   const set = (patch: Partial<Draft>) => setD((prev) => ({ ...prev, ...patch }));
+  const pickFromShelf = (p: LibraryPalette) => {
+    setD((prev) => ({
+      ...prev,
+      name: nameIsFromShelf(prev.name) ? p.name : prev.name,
+      accent: p.accent,
+      second: p.second,
+      surface: p.surface,
+    }));
+    setBrowsing(false);
+  };
   const valid = !!parseHex(d.accent) && (d.second === null || !!parseHex(d.second));
   const withBg = d.background !== null;
   const gen = useMemo(
@@ -299,7 +328,25 @@ function Editor({
               {p.name}
             </button>
           ))}
+          <button
+            type="button"
+            data-testid="theme-maker-browse-inline"
+            aria-expanded={browsing}
+            onClick={() => setBrowsing((on) => !on)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[12px] ${
+              browsing
+                ? "border-accent/50 bg-accent/[0.12] text-accent-soft"
+                : "border-white/10 text-zinc-300 hover:border-white/20"
+            }`}
+          >
+            <LayoutGrid size={12} aria-hidden /> Browse palettes
+          </button>
         </div>
+        {browsing && (
+          <div className="mt-2">
+            <PaletteLibrary onPick={pickFromShelf} onClose={() => setBrowsing(false)} />
+          </div>
+        )}
       </div>
 
       <Field label="Name">
@@ -407,6 +454,9 @@ export function ThemeMaker() {
   const palettes = usePalettes();
   const active = useActiveTheme();
   const [editing, setEditing] = useState<Draft | null>(null);
+  /** The form was opened by "Browse palettes": it starts with the shelf showing. */
+  const [browse, setBrowse] = useState(false);
+  const full = ownPaletteCount(palettes) >= MAX_PALETTES;
 
   // Ctrl K's "Make your own theme" lands on /settings#appearance.
   useEffect(() => {
@@ -424,22 +474,39 @@ export function ThemeMaker() {
       <div className="flex items-center justify-between">
         <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Your themes</div>
         {!editing && (
-          <button
-            type="button"
-            data-testid="theme-maker-new"
-            onClick={() => setEditing({ ...BLANK })}
-            disabled={ownPaletteCount(palettes) >= MAX_PALETTES}
-            className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/[0.08] px-2.5 py-1 text-[12px] font-medium text-accent-soft hover:bg-accent/[0.14] disabled:opacity-50"
-          >
-            <Plus size={13} aria-hidden /> Make your own
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="theme-maker-browse"
+              onClick={() => {
+                setBrowse(true);
+                setEditing({ ...BLANK });
+              }}
+              disabled={full}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[12px] font-medium text-zinc-300 hover:border-white/20 hover:text-zinc-100 disabled:opacity-50"
+            >
+              <LayoutGrid size={13} aria-hidden /> Browse palettes
+            </button>
+            <button
+              type="button"
+              data-testid="theme-maker-new"
+              onClick={() => {
+                setBrowse(false);
+                setEditing({ ...BLANK });
+              }}
+              disabled={full}
+              className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/[0.08] px-2.5 py-1 text-[12px] font-medium text-accent-soft hover:bg-accent/[0.14] disabled:opacity-50"
+            >
+              <Plus size={13} aria-hidden /> Make your own
+            </button>
+          </div>
         )}
       </div>
 
       {palettes.length === 0 && !editing && (
         <p className="text-[12px] leading-relaxed text-zinc-500">
-          Pick your own colours — Iron Jarvis makes a dark and a light version and keeps every word
-          readable.
+          Browse ready-made palettes or pick your own colours — Iron Jarvis makes a dark and a light
+          version and keeps every word readable.
         </p>
       )}
 
@@ -485,7 +552,8 @@ export function ThemeMaker() {
                   type="button"
                   aria-label={`Edit ${p.name}`}
                   title="Edit"
-                  onClick={() =>
+                  onClick={() => {
+                    setBrowse(false);
                     setEditing({
                       id: p.id,
                       name: p.name,
@@ -494,8 +562,8 @@ export function ThemeMaker() {
                       surface: p.surface,
                       mode: p.mode,
                       background: p.background ?? null,
-                    })
-                  }
+                    });
+                  }}
                   className="rounded-md p-1 text-zinc-400 hover:text-zinc-100"
                 >
                   <Pencil size={13} aria-hidden />
@@ -507,7 +575,9 @@ export function ThemeMaker() {
         </ul>
       )}
 
-      {editing && <Editor key={editing.id ?? "new"} initial={editing} onDone={() => setEditing(null)} />}
+      {editing && (
+        <Editor key={editing.id ?? "new"} initial={editing} browse={browse} onDone={() => setEditing(null)} />
+      )}
 
       <DownloadedBackgrounds />
 

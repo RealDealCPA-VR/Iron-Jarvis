@@ -129,6 +129,45 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Browse ready-made palettes for a theme of your own (v1.657.0)
+
+**Settings → Appearance** now has **Browse palettes** beside **Make your
+own**: a shelf of 56 ready-made palettes to start a theme of your own from,
+so you never have to begin with a blank colour box. Nothing changes until
+you open it; your themes and the built-in ones stay exactly as they are.
+
+- **Find one.** Type in **Search palettes** (a name such as "Pine", a
+  colour such as "teal", a background feel such as "warm", or a hex code),
+  or press a colour chip: **Red**, **Orange**, **Yellow**, **Green**,
+  **Teal**, **Blue**, **Purple**, **Pink**, **Grey**, or **Two colours** for
+  palettes whose second colour is far from the first. Each chip says how
+  many palettes it holds. When nothing matches, **Show all palettes** takes
+  you back.
+- **What a card shows.** The name, its colour family and background feel,
+  and a strip of the colours the finished theme will really paint with: the
+  page, the panels and the main colour of the dark version, the background
+  glow, then the main colour and the page of the light version. The strip is
+  made by the theme maker itself, so it is what you get.
+- **Pick one.** The palette fills the theme form: its name, the main colour,
+  the second colour and the background feel. Both versions are previewed
+  side by side and checked for readability as always, and you can change any
+  colour, the name, **Dark** / **Light** / **Match Windows** or the animated
+  background before you press **Save and use this theme**. Until you save,
+  nothing is kept and the app looks as it did.
+- **While you edit.** **Browse palettes** is also in the form's **Start
+  from** row, so you can try another palette on a theme you are making or
+  editing. A name the shelf gave follows your next pick; a name you typed
+  stays yours. Editing one of your themes this way changes that theme, it
+  does not add a second one.
+- **The same limit.** You can keep up to 12 themes of your own on this PC.
+  At 12, **Browse palettes** waits like **Make your own** until you delete
+  one.
+- **Whose palettes.** They were chosen for Iron Jarvis; none is copied from
+  someone else's palette card. They come with the app: nothing is
+  downloaded.
+
+---
+
 ## A goal's try speaks in the goal's words, and goes on only through the goal (v1.656.1)
 
 Wherever one try of a goal is shown (the bell's card for a try a restart cut

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.657.0
+
+**Browse ready-made palettes for a theme of your own.** **Settings → Appearance** now has **Browse palettes** beside **Make your own**: a shelf of 56 ready-made palettes to start a theme of your own from, so you never have to begin with a blank colour box.
+
 ## v1.656.1
 
 **A goal's try speaks in the goal's words, and goes on only through the goal.** Wherever one try of a goal is shown (the bell's card for a try a restart cut off, the runs list, a project's runs, the phone's /sessions, chat's answers and what Iron Jarvis remembers), it reads in the goal's own words, never the notes Iron Jarvis adds for the model about its list and the try before it.
@@ -77,7 +81,3 @@
 ## v1.642.0
 
 **That's wrong works for every kind of memory.** The **From memory** box beside a reply lists what Iron Jarvis was given from memory for it.
-
-## v1.641.0
-
-**Choose where taught work moves to.** A new setting, **Move taught work to** (Settings › Memory & you › Night review), says which model the skills you teach should run on.
