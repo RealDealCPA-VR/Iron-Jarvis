@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.656.0
+
+**Ask for one PDF and get it, and copy any chat reply as a fix request.** Asking chat to put several documents "into one PDF" now gives the reply the tool that merges PDFs, and every chat reply has a small button, **Copy as a fix request**, for a reply that went wrong.
+
 ## v1.655.0
 
 **Jarvis finds your extensions, and the Directory's.** When Iron Jarvis looks up what it can do for a request (**Feature lookup**, on by default), it now also looks at the tools of the extensions you have connected and at the extensions in the **Directory** you have not.
@@ -77,7 +81,3 @@
 ## v1.640.0
 
 **Claude listed once, and an old Claude Code says so.** When you are signed in to Claude but have no Anthropic key of your own, the model menu used to show **Anthropic** and **Claude Code** as two groups with the same models: both ran through the same Claude sign-in.
-
-## v1.639.1
-
-**Connect Claude desktop says when Claude desktop is in the way.** When Claude desktop is using its own settings file, **Connect Claude desktop** now says what to do: quit Claude desktop fully (closing its window is not enough, it keeps running by the clock), press **Connect** again, then open Claude desktop.
