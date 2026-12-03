@@ -1,0 +1,99 @@
+{
+  "about": [
+    "A HELD-OUT set for next leaps 20-b (idea 20; the extensions plan's E1b): can the feature lookup find a connected extension's tool, or a Directory extension that is not connected, from a request in everyday words?",
+    "Written on 2026-12-02 BEFORE the lookup knew any extension or any Directory entry (no extension_tool or directory entry existed in capability_search/index.py when this file was written). The stand-in extensions below are made up: their tool names and descriptions are written the way extensions describe their own tools, and no real extension server is involved.",
+    "Every Directory row of connectors/catalog.py is NOT connected when this set is measured: only the stand-in extensions below are.",
+    "Each request has the entries that count as reached: a stand-in tool ({kind: extension_tool, tool}) or a Directory row by its catalog id ({kind: directory, app}). Reached = one of them is among the lookup's first five, with the request's own words as the query.",
+    "THIS SET IS HELD OUT: it is never edited after its first run, and no index entry, tool description, phrasing or word list is added or changed because a row here misses. A general fix found by reading its misses is checked on a fresh set."
+  ],
+  "written": "2026-12-02",
+  "extensions": {
+    "faxline": [
+      {"name": "send_fax", "read_only": false, "description": "Send a document as a fax to a fax number. Give the destination number and the path of a PDF or image file."},
+      {"name": "get_fax_status", "read_only": true, "description": "Check whether a fax you sent was delivered, is still sending, or failed, and how many pages went through."},
+      {"name": "list_received_faxes", "read_only": true, "description": "List the faxes that arrived at your fax number, newest first, with the sender's number and page count."}
+    ],
+    "tasklist": [
+      {"name": "add_task", "read_only": false, "description": "Create a new task in a project, with an optional due date, priority and labels."},
+      {"name": "list_tasks", "read_only": true, "description": "List open tasks, filtered by project, label or due date."},
+      {"name": "complete_task", "read_only": false, "description": "Mark a task as done by its id or its exact title."}
+    ],
+    "docspace": [
+      {"name": "search_pages", "read_only": true, "description": "Search the pages and databases in the workspace by title and content. Returns page ids and titles."},
+      {"name": "create_page", "read_only": false, "description": "Create a new page under a parent page or at the top of the workspace, with a title and body text."},
+      {"name": "append_to_page", "read_only": false, "description": "Add paragraphs, bullet points or to-dos to the end of an existing page."}
+    ],
+    "issuetracker": [
+      {"name": "create_issue", "read_only": false, "description": "Open a new issue in a team's tracker with a title, description, priority and optional assignee."},
+      {"name": "search_issues", "read_only": true, "description": "Find issues by text, status, assignee, label or team."},
+      {"name": "update_issue_status", "read_only": false, "description": "Move an issue to another workflow state such as Backlog, In Progress or Done."}
+    ],
+    "music": [
+      {"name": "play", "read_only": false, "description": "Start or resume playback of a track, album, artist or playlist on the listener's active device."},
+      {"name": "pause", "read_only": false, "description": "Pause playback on the active device."},
+      {"name": "search_catalog", "read_only": true, "description": "Search the streaming catalog for tracks, artists, albums or playlists by name."},
+      {"name": "add_to_playlist", "read_only": false, "description": "Add one or more tracks to one of the listener's playlists."}
+    ],
+    "smarthome": [
+      {"name": "turn_on", "read_only": false, "description": "Turn on a light, switch, fan or other device in the home by its name or room."},
+      {"name": "turn_off", "read_only": false, "description": "Turn off a light, switch, fan or other device in the home by its name or room."},
+      {"name": "set_temperature", "read_only": false, "description": "Set the target temperature of a thermostat or climate device."},
+      {"name": "get_state", "read_only": true, "description": "Read the current state of a device or sensor: whether a door or window is open, a light is on, or what the room temperature is."}
+    ],
+    "sms": [
+      {"name": "send_text_message", "read_only": false, "description": "Send an SMS text message to a phone number from your account's number."},
+      {"name": "list_messages", "read_only": true, "description": "List recent SMS text messages sent and received, optionally from one number."}
+    ],
+    "forecast": [
+      {"name": "get_forecast", "read_only": true, "description": "Get the weather forecast (temperature, rain, wind) for a city or coordinates for today and the next days."},
+      {"name": "get_weather_alerts", "read_only": true, "description": "Get active severe weather alerts and warnings (storms, floods, heat) for a region."}
+    ],
+    "shopfront": [
+      {"name": "list_orders", "read_only": true, "description": "List recent orders in the online store with their status, customer and totals."},
+      {"name": "update_inventory", "read_only": false, "description": "Change the stock quantity of a product or product variant."},
+      {"name": "create_discount_code", "read_only": false, "description": "Create a discount code with a percentage or fixed amount off, and an optional end date."}
+    ]
+  },
+  "requests": [
+    {"id": "e01", "lang": "en", "text": "send this to my lawyer's fax machine, the number is 555 0142", "want": [{"kind": "extension_tool", "tool": "mcp__faxline__send_fax"}]},
+    {"id": "e02", "lang": "en", "text": "did the fax I sent this morning actually go through?", "want": [{"kind": "extension_tool", "tool": "mcp__faxline__get_fax_status"}]},
+    {"id": "e03", "lang": "en", "text": "any faxes come in for me today?", "want": [{"kind": "extension_tool", "tool": "mcp__faxline__list_received_faxes"}]},
+    {"id": "e04", "lang": "en", "text": "put 'renew passport' on my to-do list for Friday", "want": [{"kind": "extension_tool", "tool": "mcp__tasklist__add_task"}]},
+    {"id": "e05", "lang": "en", "text": "what's still left on my todo list for the garden project", "want": [{"kind": "extension_tool", "tool": "mcp__tasklist__list_tasks"}]},
+    {"id": "e06", "lang": "en", "text": "tick off 'call the plumber', that one's done", "want": [{"kind": "extension_tool", "tool": "mcp__tasklist__complete_task"}]},
+    {"id": "e07", "lang": "en", "text": "find the page in our team wiki about onboarding new hires", "want": [{"kind": "extension_tool", "tool": "mcp__docspace__search_pages"}]},
+    {"id": "e08", "lang": "en", "text": "make a new page in the team space called Q3 offsite plan", "want": [{"kind": "extension_tool", "tool": "mcp__docspace__create_page"}]},
+    {"id": "e09", "lang": "en", "text": "add these bullet points to the bottom of the meeting notes page", "want": [{"kind": "extension_tool", "tool": "mcp__docspace__append_to_page"}]},
+    {"id": "e10", "lang": "en", "text": "log a bug: the export button does nothing in Safari", "want": [{"kind": "extension_tool", "tool": "mcp__issuetracker__create_issue"}]},
+    {"id": "e11", "lang": "en", "text": "which tickets are assigned to Priya and still open?", "want": [{"kind": "extension_tool", "tool": "mcp__issuetracker__search_issues"}]},
+    {"id": "e12", "lang": "en", "text": "move the login timeout ticket over to done", "want": [{"kind": "extension_tool", "tool": "mcp__issuetracker__update_issue_status"}]},
+    {"id": "e13", "lang": "en", "text": "play some jazz while I work", "want": [{"kind": "extension_tool", "tool": "mcp__music__play"}]},
+    {"id": "e14", "lang": "en", "text": "pause the music for a sec", "want": [{"kind": "extension_tool", "tool": "mcp__music__pause"}]},
+    {"id": "e15", "lang": "en", "text": "add this song to my running playlist", "want": [{"kind": "extension_tool", "tool": "mcp__music__add_to_playlist"}]},
+    {"id": "e16", "lang": "en", "text": "which album is the song Blue in Green on?", "want": [{"kind": "extension_tool", "tool": "mcp__music__search_catalog"}]},
+    {"id": "e17", "lang": "en", "text": "turn on the kitchen lights", "want": [{"kind": "extension_tool", "tool": "mcp__smarthome__turn_on"}]},
+    {"id": "e18", "lang": "en", "text": "switch the fan in the bedroom off", "want": [{"kind": "extension_tool", "tool": "mcp__smarthome__turn_off"}]},
+    {"id": "e19", "lang": "en", "text": "set the thermostat to 20 degrees before I get home", "want": [{"kind": "extension_tool", "tool": "mcp__smarthome__set_temperature"}]},
+    {"id": "e20", "lang": "en", "text": "is the garage door closed?", "want": [{"kind": "extension_tool", "tool": "mcp__smarthome__get_state"}]},
+    {"id": "e21", "lang": "en", "text": "text Sam that I'll be ten minutes late", "want": [{"kind": "extension_tool", "tool": "mcp__sms__send_text_message"}]},
+    {"id": "e22", "lang": "en", "text": "show me the texts I got from the dentist's office", "want": [{"kind": "extension_tool", "tool": "mcp__sms__list_messages"}]},
+    {"id": "e23", "lang": "en", "text": "will it rain in Lisbon this weekend?", "want": [{"kind": "extension_tool", "tool": "mcp__forecast__get_forecast"}]},
+    {"id": "e24", "lang": "en", "text": "are there any storm warnings near us tonight?", "want": [{"kind": "extension_tool", "tool": "mcp__forecast__get_weather_alerts"}]},
+    {"id": "e25", "lang": "en", "text": "how many orders came in on the shop since Monday?", "want": [{"kind": "extension_tool", "tool": "mcp__shopfront__list_orders"}]},
+    {"id": "e26", "lang": "en", "text": "we only have 3 of the blue mugs left, update the stock", "want": [{"kind": "extension_tool", "tool": "mcp__shopfront__update_inventory"}]},
+    {"id": "e27", "lang": "en", "text": "make a 15% off code for our newsletter readers", "want": [{"kind": "extension_tool", "tool": "mcp__shopfront__create_discount_code"}]},
+    {"id": "e28", "lang": "es", "text": "manda este documento por fax al número de la notaría", "want": [{"kind": "extension_tool", "tool": "mcp__faxline__send_fax"}]},
+    {"id": "e29", "lang": "de", "text": "schalte das Licht im Wohnzimmer aus", "want": [{"kind": "extension_tool", "tool": "mcp__smarthome__turn_off"}]},
+    {"id": "e30", "lang": "fr", "text": "ajoute « acheter du pain » à ma liste de tâches", "want": [{"kind": "extension_tool", "tool": "mcp__tasklist__add_task"}]},
+    {"id": "e31", "lang": "it", "text": "che tempo farà a Roma domani?", "want": [{"kind": "extension_tool", "tool": "mcp__forecast__get_forecast"}]},
+    {"id": "d01", "lang": "en", "text": "tell the #general channel on Slack that the office is closed tomorrow", "want": [{"kind": "directory", "app": "slack"}]},
+    {"id": "d02", "lang": "en", "text": "how long is the drive to the airport with traffic right now?", "want": [{"kind": "directory", "app": "google_maps"}]},
+    {"id": "d03", "lang": "en", "text": "pull up yesterday's Stripe payments and tell me which ones were refunded", "want": [{"kind": "directory", "app": "stripe"}]},
+    {"id": "d04", "lang": "en", "text": "how many rows are in the customers table of our production database?", "want": [{"kind": "directory", "app": "postgres"}]},
+    {"id": "d05", "lang": "en", "text": "what errors did our crash reporting catch in the app overnight?", "want": [{"kind": "directory", "app": "sentry"}]},
+    {"id": "d06", "lang": "en", "text": "grab the signed lease from my Dropbox", "want": [{"kind": "directory", "app": "dropbox"}]},
+    {"id": "d07", "lang": "en", "text": "open a pull request on GitHub for the branch I just pushed", "want": [{"kind": "directory", "app": "github"}]},
+    {"id": "d08", "lang": "en", "text": "save these meeting notes as a page in my Notion", "want": [{"kind": "directory", "app": "notion"}]},
+    {"id": "d09", "lang": "en", "text": "search my Gmail for the receipt from the airline", "want": [{"kind": "directory", "app": "gmail"}]}
+  ]
+}
