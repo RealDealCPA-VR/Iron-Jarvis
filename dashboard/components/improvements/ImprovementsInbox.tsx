@@ -672,8 +672,9 @@ export function ImprovementsInbox() {
         </p>
       ))}
 
-      {(inbox?.hidden ?? []).map((h) => (
-        <p key={h.kind} data-testid={`improvements-hidden-${h.kind}`} className="text-[12px] text-zinc-500">
+      {(inbox?.hidden ?? []).map((h, i) => (
+        // 21-a: a kind may have two lines (the old tool-failure tasks have their own).
+        <p key={`${h.kind}:${i}`} data-testid={`improvements-hidden-${h.kind}`} className="text-[12px] text-zinc-500">
           {h.words}
         </p>
       ))}

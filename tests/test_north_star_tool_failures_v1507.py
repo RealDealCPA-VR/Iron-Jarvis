@@ -31,12 +31,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlmodel import select
 
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.events import EventType
-from iron_jarvis.core.ids import utcnow
-from iron_jarvis.core.models import EventRecord, PermissionMode, Session, ToolInvocation
+from iron_jarvis.core.ids import new_id, utcnow
+from iron_jarvis.core.models import AgentRun, ChatThreadRecord, EventRecord, PermissionMode, Session, ToolInvocation
 from iron_jarvis.improve import self_fix
 from iron_jarvis.platform import build_platform
 
@@ -90,6 +89,14 @@ def _fail(platform, tool: str, n: int, *, at=NOW, session: str = "chat", output:
                 db.add(EventRecord(id=f"ev_{row.id}", type=EventType.TOOL_EXECUTED, session_id=session,
                                    payload_json=json.dumps({"tool": tool, "ok": False, "invocation_id": row.id}),
                                    created_at=row.created_at))
+        if session == "chat" and n:
+            # 21-a review (on purpose): a plain chat call is read only inside
+            # a known REPLY (its usage row and its saved chat at full trust).
+            tid = new_id("chat")
+            db.add(AgentRun(session_id="chat", thread_id=tid, created_at=at - timedelta(minutes=n),
+                            finished_at=at + timedelta(seconds=30)))
+            db.add(ChatThreadRecord(id=tid, title="t", messages_json=json.dumps(
+                [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok", "trust": "full"}])))
         db.commit()
     return ids
 

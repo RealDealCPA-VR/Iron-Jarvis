@@ -158,6 +158,23 @@ def self_dev_hidden_words(n: int) -> str:
         f"{_plural(n, 'older suggestion')} to change Iron Jarvis's own code "
         f"{'is' if n == 1 else 'are'} hidden because Self-development is off."
     )
+
+
+#: Next leaps 21-a: how a tool-failure task the scan wrote BEFORE 21-a is
+#: told apart (``improvement/engine._mint_failure_proposal`` wrote it with
+#: source "event", a maintainer action and this title; ``%`` is the tool).
+TOOL_FAILURE_TITLE = "Find out why % keeps failing"
+
+
+def tool_failure_hidden_words(n: int) -> str:
+    """21-a: the one line for the old tool-failure tasks that still wait. They
+    are left out of the list (never declined): a tool that keeps failing now
+    comes as a fix to Iron Jarvis itself, with its evidence."""
+    return (
+        f"{_plural(n, 'older suggestion')} to find out why a tool keeps failing "
+        f"{'is' if n == 1 else 'are'} hidden: these now come as fixes to Iron Jarvis itself, "
+        "with Self-development on."
+    )
 HABIT_OFF_NOTE = (
     "Accepting saves this habit. Team notes are turned off, so no model is shown it until "
     "you turn them on."
@@ -1065,6 +1082,8 @@ class Read(dict):
     #: Problem reports, Phase 1: ``{kind: n}`` suggestions waiting that are
     #: left out of the list on purpose (named in ``hidden``, never counted).
     hidden: dict[str, int] = {}
+    #: 21-a: more of those, each with its own words: ``[(kind, n, words)]``.
+    hidden_lines: tuple[tuple[str, int, str], ...] = ()
 
 
 Source = Callable[[Any], Read]
@@ -1249,6 +1268,18 @@ def _wants(d: Any) -> Read:
     self_dev = bool(getattr(config, "self_dev_enabled", False))
     # 03-a: a suggestion from the record is its own kind (``_noticed``).
     where = [R.status == "pending", R.source != "notice"]
+    # Next leaps 21-a (ON PURPOSE, build-out plan R3.32: "the wants item no
+    # longer shows tool-failure tasks"): a tool-failure task the scan wrote
+    # before 21-a (its Approve started a run at once) is left out of the list
+    # whether Self-development is on or off, never declined, counted and
+    # named in its own line; the same failures now make a fix to Iron Jarvis
+    # itself (``improve/self_fix``).
+    from sqlalchemy import and_
+
+    old_fix = and_(R.source == "event", R.action_json.like(MAINTAINER_ACTION),  # type: ignore[union-attr]
+                   R.title.like(TOOL_FAILURE_TITLE))  # type: ignore[attr-defined]
+    _old, old_fixes = _pending(d.platform.engine, R, *where, old_fix)
+    where.append(~old_fix)
     hidden = 0
     if not self_dev_available(config):
         # Problem reports, Phase 1: a "fix Iron Jarvis's own code" task can
@@ -1264,6 +1295,8 @@ def _wants(d: Any) -> Read:
     read = Read({KIND_WANTS: (_built(rows, build, "wants"), total)})
     if hidden:
         read.hidden = {KIND_WANTS: int(hidden)}
+    if old_fixes:
+        read.hidden_lines = ((KIND_WANTS, int(old_fixes), tool_failure_hidden_words(int(old_fixes))),)
     return read
 
 
@@ -1544,6 +1577,8 @@ def collect(d: Any) -> dict[str, Any]:
             got.update(read)
             for k, n in (getattr(read, "hidden", None) or {}).items():
                 hidden.append({"kind": k, "count": int(n), "words": self_dev_hidden_words(int(n))})
+            for k, n, words in getattr(read, "hidden_lines", None) or ():
+                hidden.append({"kind": k, "count": int(n), "words": str(words)})
             unreadable += [{"kind": k, "label": LABELS[k]} for k in getattr(read, "partial", ())]
         except Exception:  # noqa: BLE001 — one store never hides the others
             log.warning("improvements inbox: %s could not be read", "/".join(kinds), exc_info=True)

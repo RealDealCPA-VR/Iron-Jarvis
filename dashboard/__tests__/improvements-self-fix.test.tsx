@@ -168,6 +168,23 @@ describe("a fix to Iron Jarvis itself", () => {
     expect(home.textContent).toBe("Name the source folder");
   });
 
+  it("the old tool-failure tasks' hidden line shows beside Phase 1's, both in the daemon's words", async () => {
+    const phase1 = "1 older suggestion to change Iron Jarvis's own code is hidden because Self-development is off.";
+    const old =
+      "2 older suggestions to find out why a tool keeps failing are hidden: these now come as fixes to Iron Jarvis itself, with Self-development on.";
+    H.inbox = {
+      ...(H.inbox as object),
+      hidden: [{ kind: "wants", count: 1, words: phase1 }, { kind: "wants", count: 2, words: old }],
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(<ImprovementsInbox />);
+    await screen.findByTestId(`improvement-self_fix:${FID}`);
+    const lines = screen.getAllByTestId("improvements-hidden-wants").map((p) => p.textContent);
+    expect(lines).toEqual([phase1, old]);
+    // One key per line (two lines of one kind are not one React key).
+    expect(errors.mock.calls.some((c) => String(c[0]).includes("same key"))).toBe(false);
+  });
+
   it("only the item's own routes are decisions, and only its own report is read", () => {
     expect(isDecisionPath(`/self-fixes/${FID}/queue`)).toBe(true);
     expect(isDecisionPath(`/self-fixes/${FID}/decline`)).toBe(true);

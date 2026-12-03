@@ -205,7 +205,10 @@ def test_self_development_on_but_no_checkout_makes_the_fix_that_asks_for_the_fol
 
 def _waiting_maintainer_and_other(platform) -> None:
     intent = platform.intent
-    intent._create_proposal(goal_id=None, title="Find out why web fetch keeps failing", rationale="r",
+    # 21-a (on purpose): a maintainer task that is NOT the scan's old
+    # "Find out why X keeps failing" task — those are hidden behind their own
+    # line whatever Self-development says (tests/test_next_leaps_21a_self_fix.py).
+    intent._create_proposal(goal_id=None, title="Make the chat list load faster", rationale="r",
                             agent_type="maintainer", task="fix it", risk="high", source="event")
     intent._create_proposal(goal_id=None, title="Tidy the downloads folder", rationale="r",
                             agent_type="builder", task="tidy", risk="low", source="event")
@@ -231,7 +234,7 @@ def test_turning_self_development_on_shows_them_again(platform):
     _self_dev_on(platform)
     got = collect.collect(SimpleNamespace(platform=platform))
     wants = sorted(i["title"] for i in got["items"] if i["kind"] == collect.KIND_WANTS)
-    assert wants == ["Find out why web fetch keeps failing", "Tidy the downloads folder"]
+    assert wants == ["Make the chat list load faster", "Tidy the downloads folder"]
     assert got["hidden"] == [] and got["total"] == 2
 
 

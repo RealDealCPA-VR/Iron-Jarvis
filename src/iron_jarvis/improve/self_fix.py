@@ -30,7 +30,9 @@ THE REPORT (D-21.3): ``fix_request.render`` of that one problem, every value
 masked and promptguard-scanned and dropped when it cannot be (fail closed),
 the arguments a tool was given and the rest of what it printed never read
 (only the error's own line, by its shape), every row of Local only work and
-of low-trust work left out and COUNTED, and any line that names a client
+of low-trust work left out and COUNTED (a plain chat call is placed in its
+reply: a reply at low trust, a chat any record says is Local only, and a
+reply or chat that is not known are left out), and any line that names a client
 (confirmed or waiting, ``workmap/clients``) replaced by
 :data:`NAMES_A_CLIENT`; a client list that cannot be read makes no item at
 all. It sits inside a fenced block headed as data (:data:`REPORT_HEAD`) and
@@ -385,10 +387,14 @@ def _left_out_lines(g: Any) -> list[str]:
     if local:
         out.append(f"{local} more {'is' if local == 1 else 'are'} left out of the report: Local only work "
                    "stays on this PC.")
-    if g.low_trust_left_out:
-        n = g.low_trust_left_out
-        out.append(f"{n} more {'is' if n == 1 else 'are'} left out of the report: "
-                   f"{'it' if n == 1 else 'they'} ran at low trust.")
+    low = g.low_trust_left_out + g.low_trust_chats_left_out
+    if low:
+        out.append(f"{low} more {'is' if low == 1 else 'are'} left out of the report: "
+                   f"{'it' if low == 1 else 'they'} ran at low trust.")
+    unknown = g.chat_reply_unknown_left_out
+    if unknown:
+        out.append(f"{unknown} more {'is' if unknown == 1 else 'are'} left out of the report: whether "
+                   f"{'it' if unknown == 1 else 'they'} ran Local only or at low trust is not known.")
     return out
 
 

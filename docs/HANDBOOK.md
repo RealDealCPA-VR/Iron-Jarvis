@@ -145,7 +145,9 @@ shown nothing new.
   became "Find out why X keeps failing" under **Things Iron Jarvis wants to
   do**, a task for the maintainer agent that started at once when approved.
   It is now this suggestion instead, and nothing starts by itself. Tasks of
-  the old kind that already wait are left as they were.
+  the old kind that still wait are no longer listed there (with
+  Self-development on or off): one quiet line says how many are hidden, and
+  none of them is declined.
 - **Fix it tonight waits, and says why.** This version suggests and runs
   nothing: the button cannot be pressed yet, and one sentence under it says
   why. Until you name the folder that holds a copy of Iron Jarvis's source
@@ -158,9 +160,11 @@ shown nothing new.
 - **Copy the report.** It copies the report a coding agent works from: the
   error's shape and where in Iron Jarvis it happened, never what the tool was
   given or what it read. Passwords and keys are hidden, a line that names one
-  of your clients is left out, and work in a **Local only** chat or run, or
-  work that ran at low trust, is left out and counted ("3 more are left out of
-  the report: Local only work stays on this PC.").
+  of your clients is left out, and work in a **Local only** chat or run (a
+  chat you switched to Local only later included), or a chat reply or run
+  that ran at low trust, is left out and counted ("3 more are left out of the
+  report: Local only work stays on this PC."). A chat failure Iron Jarvis
+  cannot place in a reply it kept is left out too, and counted.
 - **Name the source folder** in Settings › System › **Iron Jarvis source
   folder**: **Choose…** opens the folder picker. A folder that does not hold
   a copy of Iron Jarvis's source is refused when you save it, and the choice
