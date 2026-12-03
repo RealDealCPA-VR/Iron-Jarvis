@@ -150,9 +150,12 @@ import {
   CONTINUE_ASK_MS,
   CONTINUE_SENTENCE,
   PICK_ITEM_SENTENCE,
+  PICK_UP_DIFFERENT_WORK,
+  PICK_UP_IN_PROJECT,
   PICK_UP_NOTHING_TO_CONTINUE,
   PICK_UP_TOOL_NOTE,
   askContinueIn,
+  askMatches,
   folderNoteKey,
   takeContinueAsk,
   afterAnswer,
@@ -171,6 +174,7 @@ import {
 import { WorkByFolder } from "@/components/memory/WorkByFolder";
 import { FORGET_CONFIRM, WORK_FOLDERS_PATH, WORK_FORGET_PATH, workEntriesPath } from "@/lib/workRecord";
 import { builtinStepWords, stepCounts, stepPhrase, stepPhraseText } from "@/lib/stepWords";
+import { CLOUD_ASK_TITLE } from "@/lib/localOnly";
 import { toolStepLine } from "@/lib/runWords";
 import { eventHeadline, rowHeadline } from "@/lib/eventWords";
 
@@ -1161,6 +1165,8 @@ describe("open items that stay until they are done (04-b)", () => {
 
 describe("Continue pressed on a client's page (next leaps 04-c)", () => {
   const door = (f: string) => `/chat?new=1&folder=${encodeURIComponent(f)}`;
+  /** What the client's page showed for BOOKS: the same work `answer()` holds. */
+  const SHOWN = { last: "chat:t1", open: [ITEM] };
   const userWords = () =>
     H.stream.bodies.flatMap((b) =>
       (b.messages as { role: string; content: string }[]).filter((m) => m.role === "user").map((m) => m.content),
@@ -1180,7 +1186,7 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
 
   it("the new chat in that folder starts at once with the fixed sentence, once, named after the work", async () => {
     H.api.getResponses[pickUpPath(BOOKS)] = answer();
-    askContinueIn(BOOKS);
+    askContinueIn(BOOKS, SHOWN);
     window.history.replaceState({}, "", door(BOOKS));
     render(<ChatPage />);
     await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
@@ -1204,14 +1210,14 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
 
   it("an ask for another folder, or an old one, sends nothing", async () => {
     H.api.getResponses[pickUpPath(BOOKS)] = answer();
-    askContinueIn(LEDGERS);
+    askContinueIn(LEDGERS, SHOWN);
     window.history.replaceState({}, "", door(BOOKS));
     render(<ChatPage />);
     expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
     await settle();
     expect(H.stream.bodies).toHaveLength(0);
     cleanup();
-    askContinueIn(BOOKS, Date.now() - CONTINUE_ASK_MS - 1);
+    askContinueIn(BOOKS, SHOWN, Date.now() - CONTINUE_ASK_MS - 1);
     window.history.replaceState({}, "", door(BOOKS));
     render(<ChatPage />);
     expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
@@ -1221,8 +1227,8 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
 
   it("taken once: a second visit of the same door sends nothing", async () => {
     H.api.getResponses[pickUpPath(BOOKS)] = answer();
-    askContinueIn(BOOKS);
-    expect(takeContinueAsk(BOOKS)).toBe(true);
+    askContinueIn(BOOKS, SHOWN);
+    expect(takeContinueAsk(BOOKS)).toEqual(SHOWN);
     window.history.replaceState({}, "", door(BOOKS));
     render(<ChatPage />);
     expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
@@ -1232,7 +1238,7 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
 
   it("with no earlier work here for this chat, it says nothing was sent", async () => {
     H.api.getResponses[pickUpPath(BOOKS)] = NOTHING;
-    askContinueIn(BOOKS);
+    askContinueIn(BOOKS, SHOWN);
     window.history.replaceState({}, "", door(BOOKS));
     render(<ChatPage />);
     expect(await screen.findByTestId("pick-up-nothing-sent")).toHaveTextContent(PICK_UP_NOTHING_TO_CONTINUE);
@@ -1242,7 +1248,7 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
 
   it("a first read that failed never sends later by itself: Try again only shows the card", async () => {
     H.api.getResponses[pickUpPath(BOOKS)] = new H.FakeApiError("busy", 503);
-    askContinueIn(BOOKS);
+    askContinueIn(BOOKS, SHOWN);
     window.history.replaceState({}, "", door(BOOKS));
     render(<ChatPage />);
     const failed = await screen.findByTestId("pick-up-failed");
@@ -1255,7 +1261,7 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
 
   it("words already in the box are never replaced or joined", async () => {
     H.api.getResponses[pickUpPath(BOOKS)] = answer();
-    askContinueIn(BOOKS);
+    askContinueIn(BOOKS, SHOWN);
     window.history.replaceState({}, "", `${door(BOOKS)}&ask=${encodeURIComponent("Draft the party invite")}`);
     render(<ChatPage />);
     await waitFor(() => expect(pickUpReads()).toEqual([pickUpPath(BOOKS)]));
@@ -1267,7 +1273,7 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
   it("a card read that lands long after the door (an ask gone stale) sends nothing", async () => {
     let release: (v: unknown) => void = () => {};
     H.api.getResponses[pickUpPath(BOOKS)] = () => new Promise((r) => (release = r));
-    askContinueIn(BOOKS);
+    askContinueIn(BOOKS, SHOWN);
     window.history.replaceState({}, "", door(BOOKS));
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -1290,7 +1296,7 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
     const sent: string[] = [];
     const always = (f: string) => {
       asked.push(f);
-      return true;
+      return SHOWN;
     };
     H.api.getResponses[pickUpPath(BOOKS)] = new H.FakeApiError("busy", 503);
     const view = render(
@@ -1319,11 +1325,123 @@ describe("Continue pressed on a client's page (next leaps 04-c)", () => {
   });
 
   it("the ask lives in this window's memory only: never in the address or the browser's storage", () => {
-    askContinueIn(BOOKS);
+    askContinueIn(BOOKS, SHOWN);
     const kept = JSON.stringify({ ...window.localStorage }) + JSON.stringify({ ...window.sessionStorage });
     expect(kept.toLowerCase()).not.toContain("books");
     expect(kept).not.toContain(folderNoteKey(BOOKS));
+    expect(kept).not.toContain(ITEM);
     expect(window.location.search).toBe("");
-    expect(takeContinueAsk(BOOKS)).toBe(true);
+    expect(takeContinueAsk(BOOKS)).toEqual(SHOWN);
+    // An ask that names no last piece of work is not kept.
+    askContinueIn(BOOKS, { last: "", open: [ITEM] });
+    expect(takeContinueAsk(BOOKS)).toBeNull();
+  });
+
+  /* ------------------------------------------------ review 1 (04-c) */
+
+  const project = (id: string, root: string) => ({ id, name: id === "p1" ? "Garden" : "Work", root, root_exists: true });
+
+  it("a remembered project whose folder does not hold the door's folder never takes the new chat over", async () => {
+    H.api.getResponses["/projects"] = { projects: [project("p1", "C:\\Other\\Garden")] };
+    window.localStorage.setItem("ij_chat_project", "p1");
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(BOOKS, SHOWN);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    const body = H.stream.bodies[0];
+    expect(body.workspace_dir).toBe(BOOKS);
+    expect("project_id" in body).toBe(false);
+    expect(userWords()).toEqual([CONTINUE_SENTENCE]);
+    // Forgotten, as picking a folder outside a project forgets it.
+    expect(window.localStorage.getItem("ij_chat_project")).toBeNull();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(1);
+  });
+
+  it("a folder inside the remembered project: the chat stays in the project, in that folder, and says nothing was sent", async () => {
+    let release: (v: unknown) => void = () => {};
+    // /projects answers only after the card's read: the ask waits for it.
+    H.api.getResponses["/projects"] = () => new Promise((r) => (release = r));
+    window.localStorage.setItem("ij_chat_project", "p2");
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(BOOKS, SHOWN);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+    await act(async () => {
+      release({ projects: [project("p2", "C:\\Work")] });
+    });
+    expect(await screen.findByTestId("chat-notice")).toHaveTextContent(PICK_UP_IN_PROJECT);
+    expect(screen.queryByTestId("pick-up-card")).toBeNull();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+    // The chat works in the door's folder, inside the project.
+    expect(screen.getByTestId("chat-hero-folder").getAttribute("data-folder")).toBe(BOOKS);
+  });
+
+  it("a Local only setting that answers after the card's read is waited for: nothing leaves this PC unasked", async () => {
+    let release: (v: unknown) => void = () => {};
+    H.api.getResponses["/settings"] = () => new Promise((r) => (release = r));
+    // The page showed the newest work, kept Local only: only a Local only
+    // chat's card shows it (the other card shows the older work).
+    const PRIVATE = { last: "chat:t9", open: [ITEM] };
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    H.api.getResponses[pickUpPath(BOOKS, true)] = answer({
+      last: { id: "chat:t9", kind: "chat", title: "Newer private work", tool: "", at: "2026-11-19T10:00:00+00:00", link: "/chat?thread=t9", outcome: "" },
+    });
+    askContinueIn(BOOKS, PRIVATE);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    // The card was read, but the chat's Local only switch is not settled yet.
+    expect(H.stream.bodies).toHaveLength(0);
+    await act(async () => {
+      release({ settings: { chat_new_local_only: true } });
+    });
+    await waitFor(() => expect(pickUpReads()).toContain(pickUpPath(BOOKS, true)));
+    // Sent only as a Local only chat, or held by its own question first; never
+    // judged on the card read before the switch settled.
+    await waitFor(() =>
+      expect(H.stream.bodies.length > 0 || screen.queryByText(CLOUD_ASK_TITLE) !== null).toBe(true),
+    );
+    await settle();
+    expect(H.stream.bodies.every((b) => b.local_only === true)).toBe(true);
+    expect(screen.queryByTestId("pick-up-different")).toBeNull();
+  });
+
+  it("the chat's card shows other work than the page did: nothing is sent, and it says so", async () => {
+    // The page showed a newer piece of work (kept Local only); this chat is not.
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(BOOKS, { last: "chat:t9", open: [ITEM] });
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-different")).toHaveTextContent(PICK_UP_DIFFERENT_WORK);
+    // The card shows what THIS chat would carry on with.
+    expect(screen.getByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("the page listed an open item this chat is not told: nothing is sent, and it says so", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(BOOKS, { last: "chat:t1", open: [ITEM, "open_ffffffffffff"] });
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-different")).toHaveTextContent(PICK_UP_DIFFERENT_WORK);
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("askMatches: the same last piece of work and every item the page listed", () => {
+    const card = decodePickUp(answer()) as PickUp;
+    expect(askMatches(SHOWN, card)).toBe(true);
+    expect(askMatches({ last: "chat:t1", open: [] }, card)).toBe(true);
+    expect(askMatches({ last: "chat:t2", open: [ITEM] }, card)).toBe(false);
+    expect(askMatches({ last: "chat:t1", open: [ITEM, "open_ffffffffffff"] }, card)).toBe(false);
+    expect(askMatches({ last: "", open: [] }, card)).toBe(false);
   });
 });

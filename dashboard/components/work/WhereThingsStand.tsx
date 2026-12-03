@@ -13,7 +13,9 @@
  * - Continue (a quiet press per folder, G4) opens 03-a's new-chat door for
  *   that folder and asks the new chat to press its own card's Continue
  *   (`lib/pickUp.askContinueIn`): CONTINUE_SENTENCE, written in code, and
- *   nothing else (D-04.1).
+ *   nothing else (D-04.1). The ask carries what this row showed (the last
+ *   work's id and its open items' ids): the new chat sends only when its own
+ *   card shows that same work, and says so when it does not.
  * - A folder that could not be read says so in the daemon's words; so does a
  *   list that could not be read. Never "nothing here".
  * - At 390 px each folder is one column; long names and lines wrap.
@@ -25,7 +27,7 @@ import { useEffect, useState } from "react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { get } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
-import { askContinueIn, dayWords, outcomeWords, showMoreWords } from "@/lib/pickUp";
+import { askContinueIn, dayWords, outcomeWords, plainPress, showMoreWords } from "@/lib/pickUp";
 import {
   PROJECT_OPEN_FAILED_THING,
   PROJECT_OPEN_HEADING,
@@ -109,7 +111,12 @@ function FolderRow({ f, canContinue }: { f: StandingFolder; canContinue: boolean
             data-testid="stand-continue"
             title={STAND_CONTINUE_TITLE}
             aria-label={`${STAND_CONTINUE}: ${f.label}`}
-            onClick={() => askContinueIn(f.folder)}
+            onClick={(e) => {
+              // The new chat sends only when its card shows this same work
+              // (lib/pickUp.askMatches); a press that opens another tab leaves
+              // no ask in this window.
+              if (f.last && plainPress(e)) askContinueIn(f.folder, { last: f.last.id, open: f.open.map((i) => i.id) });
+            }}
             className={`${QUIET_PRESS} bg-white/[0.06]`}
           >
             {STAND_CONTINUE}

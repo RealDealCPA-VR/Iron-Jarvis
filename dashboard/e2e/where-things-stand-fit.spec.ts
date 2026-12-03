@@ -172,10 +172,12 @@ for (const size of SIZES) {
 
 test("Continue on a client's page starts the new chat in that folder with the fixed sentence", async ({ page }) => {
   await page.route(`${DAEMON}/clients/${CID}`, (route) => stub(route, clientPage()));
+  // The chat's card shows the same work the page's row showed (the same last
+  // piece and every open item): only then does the new chat send.
   const card = {
     folder: FOLDER, name: "2026 spring", client: null,
     last: { id: "chat:t1", kind: "chat", title: "Plan the spring catalogue", tool: "", at: now(), link: "/chat?thread=t1", outcome: "" },
-    done: [], decided: [], open: [item(1, "Ask Ann about the print run")], closed_lately: [], pieces: 1,
+    done: [], decided: [], open: stand().folders[0].open, closed_lately: [], pieces: 1,
     recap_pending: false, full: true, in_project: false, words: "",
   };
   const reads: string[] = [];

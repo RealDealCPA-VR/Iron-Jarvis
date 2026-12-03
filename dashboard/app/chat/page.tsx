@@ -337,16 +337,19 @@ import {
   CONTINUE_ASK_MS,
   CONTINUE_SENTENCE,
   PICK_ITEM_SENTENCE,
+  PICK_UP_IN_PROJECT,
   continuedItemTitle,
   continuedTitle,
   folderNoteKey,
   takeContinueAsk,
+  type ContinueAsk,
 } from "@/lib/pickUp";
 import {
   CHAT_NO_FOLDER_TITLE,
   CLEAR_CHAT_FOLDER_TITLE,
   chatFolderTitle,
   checkChatFolder,
+  insideFolder,
   pickLeavesProject,
 } from "@/lib/chatFolder";
 import {
@@ -5750,6 +5753,17 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (id) rememberOpenThread(id, projectIdRef.current);
   }
 
+  // Next leaps 04-c: the new chat is SETTLED once /settings (its Local only
+  // switch, chat_new_local_only) and /projects (a remembered project) have
+  // answered or failed. Until then a Continue asked from a client's page
+  // waits (the card's `settling`), so it is never sent with a switch or a
+  // project about to change.
+  const [settingsSettled, setSettingsSettled] = useState(false);
+  const [projectsSettled, setProjectsSettled] = useState(false);
+  // The Continue a client's page asked this new chat for (its folder, what
+  // the page showed, and when it arrived); offered to the card once, then gone.
+  const continueAskRef = useRef<{ folder: string; shown: ContinueAsk; at: number } | null>(null);
+
   // Restore the saved persona choice + workspace (after mount, so SSR markup
   // matches the first client render). When NO persona has ever been saved
   // here, seed the state from the server's default_persona setting instead of
@@ -5789,6 +5803,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           !localOnlyTouchedRef.current
         )
           setLocalOnlyNow(true);
+        if (!cancelled) setSettingsSettled(true);
         if (saved) return;
         const dp = (d.settings?.default_persona || "").trim();
         // Seed only — never over an explicit pick / restored thread persona
@@ -5801,6 +5816,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       })
       .catch(() => {
         /* keep "assistant"; no follow-ups */
+        if (!cancelled) setSettingsSettled(true);
       });
     return () => {
       cancelled = true;
@@ -5812,6 +5828,15 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // via window.location — /chat is a static route, so no useSearchParams.
   useEffect(() => {
     let cancelled = false;
+    // 03-a's new-chat door (`?new=1&folder=`, no thread): read now, before
+    // the landing effect below strips the address.
+    let doorFolder = "";
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (!(params.get("thread") || "").trim()) doorFolder = (params.get("folder") || "").trim().slice(0, 1000);
+    } catch {
+      /* ignore */
+    }
     get<{ projects: ProjectOption[] }>("/projects")
       .then((d) => {
         if (cancelled) return;
@@ -5826,11 +5851,35 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         }
         const found = wanted ? list.find((p) => p.id === wanted) : undefined;
         projectsSettledRef.current = true;
-        if (found) {
+        setProjectsSettled(true);
+        if (found && doorFolder && !insideFolder(doorFolder, found.root ?? "")) {
+          // Next leaps 04-c: the door opens a new chat in THAT folder. A
+          // remembered project whose folder does not hold it (or that has no
+          // folder) is not restored over it, and is forgotten, as picking a
+          // folder outside a project takes the chat out of it.
+          try {
+            window.localStorage.removeItem(PROJECT_KEY);
+          } catch {
+            /* ignore */
+          }
+          syncProjectUrl(null);
+          if (projectIdRef.current === null) void showThreadsFor(null);
+        } else if (found) {
           // v1.311.0: a conversation restored before /projects answered may
           // already have scoped the page to this project — confirm it without
           // arming the project's defaults over that thread's own setup.
           applyProject(found, { armDefaults: projectIdRef.current !== found.id });
+          if (doorFolder) {
+            // The door's folder is inside this project: the chat stays in the
+            // project, working in the door's folder (as picking it would).
+            setWorkspaceDir(doorFolder);
+            // 04-c: a new chat in a project mounts no card, so a Continue
+            // asked from a client's page cannot be sent here: said in words.
+            if (continueAskRef.current) {
+              continueAskRef.current = null;
+              setNotice(PICK_UP_IN_PROJECT);
+            }
+          }
         } else if (projectIdRef.current === null) {
           // The remembered project is gone (or none was wanted): the rail was
           // possibly asked for its list — fall back to every conversation.
@@ -5841,6 +5890,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         /* the panel just shows "No project" */
         if (cancelled) return;
         projectsSettledRef.current = true;
+        setProjectsSettled(true);
         // Unconfirmed, the page is NOT scoped: the rail must agree with it.
         if (projectIdRef.current === null) void showThreadsFor(null);
       });
@@ -5907,7 +5957,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         // Next leaps 04-c: Continue pressed for this folder on a client's
         // page, moments ago in this window (never from the address): the
         // card presses its own Continue once it is read (continueOnRead).
-        continueAskRef.current = takeContinueAsk(folderParam) ? { folder: folderParam, at: Date.now() } : null;
+        const shown = takeContinueAsk(folderParam);
+        continueAskRef.current = shown ? { folder: folderParam, shown, at: Date.now() } : null;
       }
       // v1.506.0 (north-star 6.5, D11): the desktop's hotkey quick window
       // lands here as `?new=1&quick=1`. Its words wait in the desktop's main
@@ -6230,14 +6281,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    * - the daemon is asked whether the chat can work there, and a refusal is
    *   said under the chip. The pick stands either way.
    */
-  // Next leaps 04-c: the Continue a client's page asked this new chat for (its
-  // folder and when it arrived); offered to the card once, then gone.
-  const continueAskRef = useRef<{ folder: string; at: number } | null>(null);
-  function continueAskedFor(folder: string): boolean {
+  // Next leaps 04-c: the card's side of the Continue a client's page asked
+  // for (`continueAskRef`): what the page showed, once, while it is fresh.
+  function continueAskedFor(folder: string): ContinueAsk | null {
     const asked = continueAskRef.current;
-    if (!asked || folderNoteKey(asked.folder) !== folderNoteKey(folder)) return false;
+    if (!asked || folderNoteKey(asked.folder) !== folderNoteKey(folder)) return null;
     continueAskRef.current = null;
-    return Date.now() - asked.at <= CONTINUE_ASK_MS;
+    return Date.now() - asked.at <= CONTINUE_ASK_MS ? asked.shown : null;
   }
   function pickChatFolder(path: string) {
     const p = path.trim();
@@ -15307,6 +15357,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           send(PICK_ITEM_SENTENCE, { title: continuedItemTitle(card, item), pickUpItem: item.id })
                         }
                         continueOnRead={continueAskedFor}
+                        settling={!settingsSettled || !projectsSettled}
                       />
                     </div>
                   ) : null}

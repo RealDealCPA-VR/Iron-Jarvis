@@ -1034,17 +1034,31 @@ describe("where things stand (next leaps 04-c)", () => {
     await openPage(page());
     const [first] = within(screen.getByTestId("client-where-things-stand")).getAllByTestId("stand-continue");
     fireEvent.click(first);
-    expect(PICK_UP.takeContinueAsk(SCANS)).toBe(false);
+    expect(PICK_UP.takeContinueAsk(SCANS)).toBeNull();
     // Taken: the ask is gone, whatever folder asked.
-    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(false);
+    expect(PICK_UP.takeContinueAsk(YEAR)).toBeNull();
     fireEvent.click(first);
-    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(true);
-    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(false);
+    // It carries what this row showed: the new chat sends only for that same work.
+    const shown = { last: "chat:c1", open: [I1, I2] };
+    expect(PICK_UP.takeContinueAsk(YEAR)).toEqual(shown);
+    expect(PICK_UP.takeContinueAsk(YEAR)).toBeNull();
     // An old ask is never taken.
-    PICK_UP.askContinueIn(YEAR, Date.now() - PICK_UP.CONTINUE_ASK_MS - 1);
-    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(false);
+    PICK_UP.askContinueIn(YEAR, shown, Date.now() - PICK_UP.CONTINUE_ASK_MS - 1);
+    expect(PICK_UP.takeContinueAsk(YEAR)).toBeNull();
     // Nothing is posted from the client's page itself.
     expect(H.posts).toEqual([]);
+  });
+
+  it("a press that opens another tab or window leaves no ask in this one", async () => {
+    await openPage(page());
+    const [first] = within(screen.getByTestId("client-where-things-stand")).getAllByTestId("stand-continue");
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+      fireEvent.click(first, mod);
+      expect(PICK_UP.takeContinueAsk(YEAR)).toBeNull();
+    }
+    expect(PICK_UP.plainPress({ button: 0 })).toBe(true);
+    expect(PICK_UP.plainPress({ button: 0, ctrlKey: true })).toBe(false);
+    expect(PICK_UP.plainPress({ button: 1 })).toBe(false);
   });
 
   it("only 03-a's door, for exactly that folder, is ever opened", () => {

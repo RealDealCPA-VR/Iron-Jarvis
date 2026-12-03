@@ -138,12 +138,19 @@ different: open the client's page.
 
 - **One press to carry on.** Each folder has **Continue**. It opens a new chat
   in that folder and starts it at once with "Continue where we left off in
-  this folder.", exactly as the folder's own card does: the chat is told that
-  folder's earlier work as a record, and it is named after the work it
-  continues. If the new chat has nothing in that folder to continue (say the
-  work there is Local only and the new chat is not), it says **Nothing was
-  sent** and sends nothing. The address alone never sends anything: only your
-  press on the client's page, moments before, does.
+  this folder.", as pressing Continue on the folder's own card would: the
+  chat is told that folder's earlier work as a record, and it is named after
+  the work it continues. It starts only when the new chat sees the same work
+  the client's page showed. This page shows your Local only work too; a new
+  chat that is not Local only is never told it. So when the newest work there
+  is Local only, the new chat says **Nothing was sent**, sends nothing, and
+  shows the work it would carry on with instead. The same happens when it has
+  nothing there to continue. If your new chats start Local only, it waits for
+  that setting first, so nothing leaves this PC without your OK. A project
+  you last had open in Chat is not opened over the folder; if the folder is
+  inside that project, the chat opens in the project and says nothing was
+  sent. The address alone never sends anything: only your press on the
+  client's page, moments before, does.
 - **Only that client.** Only the client's own folders count, once you have said
   it is a client. A name still waiting for your answer, or one you said is not
   a client, shows no picture. Another client's work never shows, not even a

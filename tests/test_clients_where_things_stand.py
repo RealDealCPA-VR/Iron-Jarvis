@@ -181,6 +181,41 @@ def test_continue_is_the_new_chat_door_03a_built(scene):
     assert standing.chat_door("") == ""
 
 
+def test_the_page_and_a_new_chats_card_name_work_by_the_same_ids(scene):
+    """Review 1 of 04-c: the page reads a folder as a Local only chat would,
+    a new chat that is not Local only reads less. Continue's ask carries the
+    page's last-work id and open-item ids, and the new chat sends only when
+    its own card (``GET /work-record/pick-up``) shows the same ones
+    (``dashboard/lib/pickUp.askMatches``). Pinned: those ids are one
+    vocabulary, so the same work compares equal and different work does not."""
+    hid = _client(scene, HART, "Hartleys")
+    shared = _chat(scene, HART_YEAR, "Older shared work", hours_ago=5)
+    private = _chat(scene, HART_YEAR, "Newer private work", hours_ago=1, local_only=True)
+    _built(scene)
+    _recap(scene, shared, "Open: Shared item")
+    _recap(scene, private, "Open: Private item")
+    year = _by_folder(_stand(scene, hid))[HART_YEAR]
+    shown = {"last": year["last"]["id"], "open": [i["id"] for i in year["open"]]}
+    assert year["last"]["title"] == "Newer private work"
+
+    def card(local: bool) -> dict:
+        r = scene.client.get("/work-record/pick-up", params={"folder": HART_YEAR, **({"local": "true"} if local else {})})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def matches(c: dict) -> bool:  # lib/pickUp.askMatches, word for word
+        here = {i["id"] for i in c.get("open") or []}
+        return bool(shown["last"]) and c["last"]["id"] == shown["last"] and all(i in here for i in shown["open"])
+
+    local_card, plain_card = card(True), card(False)
+    # A Local only chat sees what the page showed: Continue sends there.
+    assert matches(local_card)
+    # A chat that is not Local only sees the older shared work only: nothing is sent.
+    assert plain_card["last"]["title"] == "Older shared work"
+    assert [i["text"] for i in plain_card["open"]] == ["Shared item"]
+    assert not matches(plain_card)
+
+
 # --------------------------------------------------------------------------- #
 # one wall: only this client's confirmed folders
 # --------------------------------------------------------------------------- #

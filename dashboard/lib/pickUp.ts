@@ -484,11 +484,32 @@ export function forgetPickUpNote(folder: string): void {
 
 // ------------------------------- Continue from a client's page (next leaps 04-c)
 
+/** A plain press of a link: the main button, no modifier key. A press that
+ *  opens a new tab or window (Ctrl, Shift, Cmd, Alt, the middle button)
+ *  leaves no ask behind in THIS window. */
+export function plainPress(e: {
+  button?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}): boolean {
+  return (e.button ?? 0) === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+}
+
 /** How long a Continue pressed on a client's page waits for the new chat it
  *  opens to read its card. */
 export const CONTINUE_ASK_MS = 30_000;
 
-let continueAsk: { key: string; at: number } | null = null;
+/** What the client's page SHOWED for the folder when its Continue was
+ *  pressed: the last piece of work's id and the ids of the open items it
+ *  listed. The new chat's card sends only when it shows that same work. */
+export interface ContinueAsk {
+  last: string;
+  open: string[];
+}
+
+let continueAsk: { key: string; at: number; shown: ContinueAsk } | null = null;
 
 /**
  * Next leaps 04-c: Continue on a client's page ("Where things stand") opens
@@ -497,26 +518,54 @@ let continueAsk: { key: string; at: number } | null = null;
  * work starts at once, with CONTINUE_SENTENCE and nothing else). The ask is
  * kept in this window's memory only, never in the address or the browser's
  * storage: the door alone never sends (a suggestion's Yes, a link opened
- * anywhere else), and only the folder's one-way digest is held. One ask at a
- * time; it is taken once, and only within CONTINUE_ASK_MS.
+ * anywhere else), and only the folder's one-way digest is held, with the ids
+ * of what the page showed (`shown`: an ask that names no last piece of work
+ * is not kept). One ask at a time; it is taken once, and only within
+ * CONTINUE_ASK_MS.
  */
-export function askContinueIn(folder: string, now: number = Date.now()): void {
+export function askContinueIn(folder: string, shown: ContinueAsk, now: number = Date.now()): void {
   const place = folder.trim();
-  continueAsk = place ? { key: folderNoteKey(place), at: now } : null;
+  const last = (shown?.last ?? "").trim();
+  const open = (Array.isArray(shown?.open) ? shown.open : []).filter((id) => typeof id === "string" && id);
+  continueAsk = place && last ? { key: folderNoteKey(place), at: now, shown: { last, open } } : null;
 }
 
 /** The new chat's side (the door's arrival): was Continue pressed for THIS
- *  folder moments ago in this window? True once; an ask for another folder,
- *  or an old one, is never taken (and goes). */
-export function takeContinueAsk(folder: string, now: number = Date.now()): boolean {
+ *  folder moments ago in this window? What the page showed, once; an ask for
+ *  another folder, or an old one, is never taken (and goes). */
+export function takeContinueAsk(folder: string, now: number = Date.now()): ContinueAsk | null {
   const ask = continueAsk;
   continueAsk = null;
   const place = folder.trim();
-  if (!ask || !place || ask.key !== folderNoteKey(place)) return false;
-  return now >= ask.at && now - ask.at <= CONTINUE_ASK_MS;
+  if (!ask || !place || ask.key !== folderNoteKey(place)) return null;
+  return now >= ask.at && now - ask.at <= CONTINUE_ASK_MS ? ask.shown : null;
+}
+
+/** Does this chat's card show the work the client's page showed? The same
+ *  last piece of work, and every open item the page listed (a Local only
+ *  piece of work the page showed is not told to a chat that is not Local
+ *  only, so its card differs). Only then does the card press Continue. */
+export function askMatches(ask: ContinueAsk, card: PickUp): boolean {
+  if (!ask.last || card.last.id !== ask.last) return false;
+  const here = new Set(card.open.map((i) => i.id));
+  return ask.open.every((id) => here.has(id));
 }
 
 /** Said on the new chat's card when Continue was pressed on a client's page
  *  but this chat has no earlier work here to continue (a Local only chat
  *  and the page may see different work): nothing was sent. */
 export const PICK_UP_NOTHING_TO_CONTINUE = "Nothing was sent: no earlier work in this folder is on record for this chat.";
+
+/** Said above the new chat's card when Continue was pressed on a client's
+ *  page but this chat's card shows other work than the page did (most often
+ *  the page showed work kept Local only, which a chat that is not Local only
+ *  is never told): nothing was sent, and the card shows what THIS chat would
+ *  carry on with. */
+export const PICK_UP_DIFFERENT_WORK =
+  "Nothing was sent: this chat sees different earlier work in this folder than the client's page showed. Work kept Local only is told only to a Local only chat.";
+
+/** Said in the chat when Continue was pressed on a client's page for a
+ *  folder inside the project this chat has open: a new chat in a project is
+ *  told the project's own work, not the folder's card, so nothing was sent. */
+export const PICK_UP_IN_PROJECT =
+  "Nothing was sent: this folder is inside the project this chat has open, and a new chat in a project is told the project's own work instead.";

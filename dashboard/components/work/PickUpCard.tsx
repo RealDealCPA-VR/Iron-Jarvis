@@ -40,9 +40,13 @@
  * CONTINUE FROM A CLIENT'S PAGE (next leaps 04-c, R3.37): "Where things
  * stand" opens 03-a's new-chat door for a folder and asks this card, through
  * the host's `continueOnRead`, to press its own Continue. Asked ONCE per
- * folder, on its first read: a card sends CONTINUE_SENTENCE (the same press);
- * a folder with nothing here for this chat says that nothing was sent; a
- * failed read never sends later; words or files in the box drop the ask.
+ * folder, on its first read made once the host has SETTLED the new chat
+ * (`settling` false: its Local only switch from the owner's setting, its
+ * project), with that settled switch: a card that shows the work the page
+ * showed (`askMatches`) sends CONTINUE_SENTENCE (the same press); a card
+ * showing other work says so and sends nothing; a folder with nothing here
+ * for this chat says that nothing was sent; a failed read never sends later;
+ * words or files in the box drop the ask.
  */
 
 import Link from "next/link";
@@ -59,6 +63,7 @@ import {
   PICK_UP_CLOSED_LATELY,
   PICK_UP_CONTINUE,
   PICK_UP_DECIDED,
+  PICK_UP_DIFFERENT_WORK,
   PICK_UP_DONE,
   PICK_UP_FAILED_THING,
   PICK_UP_HIDE,
@@ -77,6 +82,7 @@ import {
   PICK_UP_STILL_OPEN,
   PICK_UP_TOOL_NOTE,
   afterAnswer,
+  askMatches,
   closedWords,
   continueTitle,
   decodePickUp,
@@ -90,17 +96,20 @@ import {
   outcomeWords,
   pickUpPath,
   showMoreWords,
+  type ContinueAsk,
   type PickUp,
   type PickUpClosed,
   type PickUpItem,
 } from "@/lib/pickUp";
 
+// `local`: the Local only switch the read was made with (04-c offers an ask
+// only to a read made with the chat's settled switch).
 type Read =
   | { state: "idle" }
-  | { state: "reading"; folder: string }
-  | { state: "none"; folder: string }
-  | { state: "failed"; folder: string; error: FailureLike }
-  | { state: "card"; folder: string; card: PickUp };
+  | { state: "reading"; folder: string; local: boolean }
+  | { state: "none"; folder: string; local: boolean }
+  | { state: "failed"; folder: string; local: boolean; error: FailureLike }
+  | { state: "card"; folder: string; local: boolean; card: PickUp };
 
 type Answer = "done" | "dropped" | "reopen";
 
@@ -225,6 +234,7 @@ export function PickUpCard({
   tool = false,
   hidden = false,
   disabled = false,
+  settling = false,
   onContinue,
   onContinueItem,
   continueOnRead,
@@ -249,13 +259,20 @@ export function PickUpCard({
    *  `pick_up_item`). Left out (a host that cannot say which item): an item
    *  has no Continue of its own, only its ⋯ menu. */
   onContinueItem?: (card: PickUp, item: PickUpItem) => void | Promise<unknown>;
-  /** Next leaps 04-c: asked ONCE, when the first read for a folder lands,
-   *  whether Continue was already pressed for that folder (on a client's
-   *  page, `lib/pickUp.askContinueIn`). True: the card presses its own
-   *  Continue (the same press: the same sentence and name; never while the
-   *  box holds words or files), or, with nothing here to continue, says
-   *  that nothing was sent. */
-  continueOnRead?: (folder: string) => boolean;
+  /** Next leaps 04-c: the host is still settling the new chat (its Local
+   *  only switch from the owner's setting, its project): an ask from a
+   *  client's page waits, so it is never answered with a switch about to
+   *  change. */
+  settling?: boolean;
+  /** Next leaps 04-c: asked ONCE, when the first read for a folder lands
+   *  (made with the settled Local only switch), whether Continue was already
+   *  pressed for that folder on a client's page (`lib/pickUp.askContinueIn`),
+   *  and what that page showed. A card showing that same work presses its
+   *  own Continue (the same press: the same sentence and name; never while
+   *  the box holds words or files); a card showing other work says so and
+   *  sends nothing; with nothing here to continue, it says that nothing was
+   *  sent. */
+  continueOnRead?: (folder: string) => ContinueAsk | null;
 }) {
   const place = (folder ?? "").trim();
   const [read, setRead] = useState<Read>({ state: "idle" });
@@ -272,9 +289,9 @@ export function PickUpCard({
   const itemBusyRef = useRef(false);
   const alive = useRef(true);
   // 04-c: the folder whose first read was already offered to `continueOnRead`,
-  // and whether that ask found nothing here to continue.
+  // and, when that ask sent nothing, what the card says about it.
   const askedFor = useRef("");
-  const [nothingSent, setNothingSent] = useState("");
+  const [askNote, setAskNote] = useState<{ folder: string; words: string } | null>(null);
   const onContinueRef = useRef(onContinue);
   onContinueRef.current = onContinue;
   const continueOnReadRef = useRef(continueOnRead);
@@ -301,20 +318,25 @@ export function PickUpCard({
   }
 
   // 04-c: Continue pressed on a client's page for this folder. Offered once,
-  // on the folder's FIRST read (a Try again later never sends by itself);
-  // taken and dropped while the box holds words or files (a draft is never
-  // replaced or joined, then or later); waits while the host is busy.
+  // on the folder's FIRST read made with the settled Local only switch (a Try
+  // again later never sends by itself); taken and dropped while the box holds
+  // words or files (a draft is never replaced or joined, then or later);
+  // waits while the host is busy or still settling the new chat. Sent only
+  // when this card shows the work the page showed (`askMatches`).
   useEffect(() => {
     const ask = continueOnReadRef.current;
-    if (!ask || disabled || !place) return;
-    if (read.state === "idle" || read.state === "reading" || read.folder !== place) return;
+    if (!ask || disabled || settling || !place) return;
+    if (read.state === "idle" || read.state === "reading" || read.folder !== place || read.local !== local) return;
     if (askedFor.current === place) return;
     askedFor.current = place;
-    if (!ask(place) || hidden) return;
-    if (read.state === "card") void continueWith(read.card);
-    else if (read.state === "none") setNothingSent(place);
+    const shown = ask(place);
+    if (!shown || hidden) return;
+    if (read.state === "card") {
+      if (askMatches(shown, read.card)) void continueWith(read.card);
+      else setAskNote({ folder: place, words: PICK_UP_DIFFERENT_WORK });
+    } else if (read.state === "none") setAskNote({ folder: place, words: PICK_UP_NOTHING_TO_CONTINUE });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- continueWith reads refs
-  }, [read, place, hidden, disabled]);
+  }, [read, place, local, hidden, disabled, settling]);
 
   // ONE read per folder (and per Local only switch, and per Try again).
   useEffect(() => {
@@ -324,35 +346,45 @@ export function PickUpCard({
     setClosedShown(false);
     setMenuFor(null);
     setItemProblem(null);
+    // 04-c: what an earlier ask said belongs to that read only.
+    setAskNote(null);
     if (!place) {
       setRead({ state: "idle" });
       return;
     }
     let live = true;
-    setRead({ state: "reading", folder: place });
+    setRead({ state: "reading", folder: place, local });
     get<unknown>(pickUpPath(place, local, chatCode))
       .then((raw) => {
         if (!live) return;
         const card = decodePickUp(raw);
-        setRead(card ? { state: "card", folder: place, card } : { state: "none", folder: place });
+        setRead(card ? { state: "card", folder: place, local, card } : { state: "none", folder: place, local });
       })
       .catch((e: unknown) => {
         if (!live) return;
         const error = failureOf(e);
         // An Iron Jarvis with no such read (older than this card) has nothing
         // to say; a read that failed says so.
-        setRead(error.status === 404 ? { state: "none", folder: place } : { state: "failed", folder: place, error });
+        setRead(
+          error.status === 404 ? { state: "none", folder: place, local } : { state: "failed", folder: place, local, error },
+        );
       });
     return () => {
       live = false;
     };
   }, [place, local, chatCode, nonce]);
 
-  if (!hidden && place && read.state === "none" && nothingSent === place && read.folder === place) {
+  // 04-c: what an ask from a client's page that sent nothing says, for THIS
+  // folder's read.
+  const note =
+    !hidden && place && askNote && askNote.folder === place && read.state !== "idle" && read.folder === place
+      ? askNote.words
+      : "";
+  if (note && read.state === "none") {
     return (
       <div data-testid="pick-up-card" data-state="nothing-sent" className="w-full min-w-0 px-1">
         <p data-testid="pick-up-nothing-sent" role="status" className="py-1 text-[12px] text-zinc-500">
-          {PICK_UP_NOTHING_TO_CONTINUE}
+          {note}
         </p>
       </div>
     );
@@ -373,7 +405,18 @@ export function PickUpCard({
     );
   }
   const card = read.card;
-  if (hiddenNow || isHidden(place, card)) return null;
+  // 04-c: this card shows other work than the client's page did, so nothing
+  // was sent: said above the card, which shows what THIS chat would carry on.
+  const noteLine = note ? (
+    <p
+      data-testid="pick-up-different"
+      role="status"
+      className="w-full min-w-0 px-1 py-1 text-[12px] text-zinc-500 [overflow-wrap:anywhere]"
+    >
+      {note}
+    </p>
+  ) : null;
+  if (hiddenNow || isHidden(place, card)) return noteLine;
 
   function press() {
     return continueWith(card);
@@ -425,18 +468,21 @@ export function PickUpCard({
 
   if (!card.full && !opened) {
     return (
-      <div data-testid="pick-up-card" data-state="quiet" className="w-full min-w-0 px-1">
-        <button
-          type="button"
-          data-testid="pick-up-quiet"
-          aria-expanded={false}
-          title={`${lastTimeWords(card)}: ${card.last.title}`}
-          onClick={() => setOpened(true)}
-          className="rounded-md px-1 py-0.5 text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
-        >
-          {lastHereWords(card)}
-        </button>
-      </div>
+      <>
+        {noteLine}
+        <div data-testid="pick-up-card" data-state="quiet" className="w-full min-w-0 px-1">
+          <button
+            type="button"
+            data-testid="pick-up-quiet"
+            aria-expanded={false}
+            title={`${lastTimeWords(card)}: ${card.last.title}`}
+            onClick={() => setOpened(true)}
+            className="rounded-md px-1 py-0.5 text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+          >
+            {lastHereWords(card)}
+          </button>
+        </div>
+      </>
     );
   }
 
@@ -549,98 +595,101 @@ export function PickUpCard({
   }
 
   return (
-    <section
-      data-testid="pick-up-card"
-      data-state="full"
-      aria-label={lastTimeWords(card)}
-      className="relative w-full min-w-0 space-y-1.5 rounded-xl bg-white/[0.03] px-3 py-2 text-[12px] leading-relaxed shadow-[0_0_0_0.5px_rgb(var(--white)/0.08)]"
-    >
-      <button
-        type="button"
-        data-testid="pick-up-hide"
-        aria-label={PICK_UP_HIDE}
-        title={PICK_UP_HIDE}
-        onClick={() => {
-          hideFor(place, card);
-          setHiddenNow(true);
-        }}
-        className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+    <>
+      {noteLine}
+      <section
+        data-testid="pick-up-card"
+        data-state="full"
+        aria-label={lastTimeWords(card)}
+        className="relative w-full min-w-0 space-y-1.5 rounded-xl bg-white/[0.03] px-3 py-2 text-[12px] leading-relaxed shadow-[0_0_0_0.5px_rgb(var(--white)/0.08)]"
       >
-        <X size={13} aria-hidden="true" />
-      </button>
-      <p data-testid="pick-up-last" className="min-w-0 pr-7 text-zinc-400 [overflow-wrap:anywhere]">
-        {lastTimeWords(card)}:{" "}
-        {card.last.link ? (
-          <Link href={card.last.link} className={QUIET_LINK}>
-            {card.last.title}
-          </Link>
-        ) : (
-          <span className="text-zinc-300">{card.last.title}</span>
-        )}
-        {ended ? <span className="text-zinc-500">{` (${ended})`}</span> : null}
-      </p>
-      <Lines label={PICK_UP_DONE} rows={card.done} testId="pick-up-done" />
-      <Lines label={PICK_UP_DECIDED} rows={textsOf(card.decided)} testId="pick-up-decided" />
-      {card.open.length > 0 ? (
-        <div data-testid="pick-up-open" className="min-w-0">
-          <p className="text-zinc-500">{PICK_UP_STILL_OPEN}</p>
-          <ul className="min-w-0 space-y-0.5">{openShown.map(openRow)}</ul>
-          {openMore ? (
-            <button
-              type="button"
-              data-testid="pick-up-open-more"
-              onClick={() => setAllOpen(true)}
-              className={`${QUIET_PRESS} ml-1`}
-            >
-              {openMore}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {card.closedLately.length > 0 ? (
-        <div data-testid="pick-up-closed" className="min-w-0">
-          <button
-            type="button"
-            data-testid="pick-up-closed-toggle"
-            aria-expanded={closedShown}
-            onClick={() => setClosedShown((v) => !v)}
-            className={`${QUIET_PRESS} -ml-1.5 inline-flex items-center gap-0.5 text-zinc-500`}
-          >
-            {closedShown ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
-            {`${PICK_UP_CLOSED_LATELY} (${card.closedLately.length})`}
-          </button>
-          {closedShown ? <ul className="min-w-0 space-y-0.5">{card.closedLately.map(closedRow)}</ul> : null}
-        </div>
-      ) : null}
-      {itemProblem ? (
-        <p role="alert" data-testid="pick-up-item-problem" className="text-tone-warn [overflow-wrap:anywhere]">
-          {itemProblem}
-        </p>
-      ) : null}
-      {card.recapPending ? (
-        <p data-testid="pick-up-pending" className="text-zinc-500">
-          {PICK_UP_PENDING}
-        </p>
-      ) : null}
-      <div className="pt-0.5">
         <button
           type="button"
-          data-testid="pick-up-continue"
-          title={continueTitle(tool)}
-          disabled={disabled || sending}
-          onClick={() => void press()}
-          className="inline-flex max-w-full items-center gap-1 rounded-full bg-white/[0.08] px-3 py-1 text-[12px] text-zinc-100 transition-colors hover:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-40"
+          data-testid="pick-up-hide"
+          aria-label={PICK_UP_HIDE}
+          title={PICK_UP_HIDE}
+          onClick={() => {
+            hideFor(place, card);
+            setHiddenNow(true);
+          }}
+          className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
         >
-          {PICK_UP_CONTINUE}
-          <ArrowRight size={12} aria-hidden="true" className="shrink-0" />
+          <X size={13} aria-hidden="true" />
         </button>
-        {tool ? (
-          <p data-testid="pick-up-tool-note" className="pt-1 text-zinc-500 [overflow-wrap:anywhere]">
-            {PICK_UP_TOOL_NOTE}
+        <p data-testid="pick-up-last" className="min-w-0 pr-7 text-zinc-400 [overflow-wrap:anywhere]">
+          {lastTimeWords(card)}:{" "}
+          {card.last.link ? (
+            <Link href={card.last.link} className={QUIET_LINK}>
+              {card.last.title}
+            </Link>
+          ) : (
+            <span className="text-zinc-300">{card.last.title}</span>
+          )}
+          {ended ? <span className="text-zinc-500">{` (${ended})`}</span> : null}
+        </p>
+        <Lines label={PICK_UP_DONE} rows={card.done} testId="pick-up-done" />
+        <Lines label={PICK_UP_DECIDED} rows={textsOf(card.decided)} testId="pick-up-decided" />
+        {card.open.length > 0 ? (
+          <div data-testid="pick-up-open" className="min-w-0">
+            <p className="text-zinc-500">{PICK_UP_STILL_OPEN}</p>
+            <ul className="min-w-0 space-y-0.5">{openShown.map(openRow)}</ul>
+            {openMore ? (
+              <button
+                type="button"
+                data-testid="pick-up-open-more"
+                onClick={() => setAllOpen(true)}
+                className={`${QUIET_PRESS} ml-1`}
+              >
+                {openMore}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {card.closedLately.length > 0 ? (
+          <div data-testid="pick-up-closed" className="min-w-0">
+            <button
+              type="button"
+              data-testid="pick-up-closed-toggle"
+              aria-expanded={closedShown}
+              onClick={() => setClosedShown((v) => !v)}
+              className={`${QUIET_PRESS} -ml-1.5 inline-flex items-center gap-0.5 text-zinc-500`}
+            >
+              {closedShown ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+              {`${PICK_UP_CLOSED_LATELY} (${card.closedLately.length})`}
+            </button>
+            {closedShown ? <ul className="min-w-0 space-y-0.5">{card.closedLately.map(closedRow)}</ul> : null}
+          </div>
+        ) : null}
+        {itemProblem ? (
+          <p role="alert" data-testid="pick-up-item-problem" className="text-tone-warn [overflow-wrap:anywhere]">
+            {itemProblem}
           </p>
         ) : null}
-      </div>
-    </section>
+        {card.recapPending ? (
+          <p data-testid="pick-up-pending" className="text-zinc-500">
+            {PICK_UP_PENDING}
+          </p>
+        ) : null}
+        <div className="pt-0.5">
+          <button
+            type="button"
+            data-testid="pick-up-continue"
+            title={continueTitle(tool)}
+            disabled={disabled || sending}
+            onClick={() => void press()}
+            className="inline-flex max-w-full items-center gap-1 rounded-full bg-white/[0.08] px-3 py-1 text-[12px] text-zinc-100 transition-colors hover:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-40"
+          >
+            {PICK_UP_CONTINUE}
+            <ArrowRight size={12} aria-hidden="true" className="shrink-0" />
+          </button>
+          {tool ? (
+            <p data-testid="pick-up-tool-note" className="pt-1 text-zinc-500 [overflow-wrap:anywhere]">
+              {PICK_UP_TOOL_NOTE}
+            </p>
+          ) : null}
+        </div>
+      </section>
+    </>
   );
 }
 
