@@ -2471,11 +2471,6 @@ LEFT_KEY = "left"
 #: is keyed by its id), so a refusal names it even once it is gone. A name,
 #: never a value.
 LEFT_NAME_KEY = "left_name"
-#: Next leaps 40-b review 5: the row's key for a fingerprint of EACH field as
-#: the change left it (``{field: sha256}``, never a value), so a field that
-#: moved since but already holds what the Undo writes back is no change the
-#: Undo would lose (:func:`_moved_since`).
-LEFT_FIELDS_KEY = "left_fields"
 #: What an Undo answers when the record already holds what it would write
 #: back: nothing is written and nothing can be lost; never said as "put back".
 ALREADY_WORDS = "was already as it was before this change"
@@ -2534,13 +2529,6 @@ def _left_sha(record: str, snap: Any, prior: Any) -> str:
     return _sha(_left_view(record, snap, prior))
 
 
-def _field_shas(record: str, snap: Any, prior: Any) -> dict[str, str] | None:
-    """40-b review 5: a fingerprint of each field the Undo writes back, as
-    *snap* holds it (None for no record). Pure."""
-    view = _left_view(record, snap, prior)
-    return {str(k): _sha(v) for k, v in view.items()} if isinstance(view, dict) else None
-
-
 def settle_left(platform: Any, desc: dict[str, Any]) -> None:
     """Add ``left`` to a ``record_restore`` descriptor *desc* (in place: the
     registry writes the row from this very dict), read once the call worked.
@@ -2556,9 +2544,6 @@ def settle_left(platform: Any, desc: dict[str, Any]) -> None:
         key = _left_key(meta)
         snap = _SNAP[record](platform, key)
         meta[LEFT_KEY] = _left_sha(record, snap, meta.get("prior"))
-        fields = _field_shas(record, snap, meta.get("prior"))
-        if fields is not None:
-            meta[LEFT_FIELDS_KEY] = fields  # 40-b review 5
         if meta.get("prior") is None and isinstance(snap, dict):
             made = _left_label(record, key, snap)
             if made != key:
@@ -2595,25 +2580,6 @@ def _only_the_link(record: str, now: Any, prior: Any, left: str, chat: str) -> b
         return False
     return any(
         _left_sha(record, {**now, "chat_thread_id": before}, prior) == left for before in ("", None)
-    )
-
-
-def _moved_since(record: str, now: Any, prior: Any, desc: dict[str, Any]) -> list[str] | None:
-    """Next leaps 40-b review 5: the fields that hold neither what the change
-    left nor what its Undo writes back (*prior*): what the Undo would lose. A
-    field set back to what it was before is no such field (writing it back
-    changes nothing), whoever set it back. None when it cannot be told field
-    by field (a create, a removal, or a row without per-field fingerprints).
-    Pure."""
-    shas = desc.get(LEFT_FIELDS_KEY)
-    if not isinstance(shas, dict) or not isinstance(now, dict) or not isinstance(prior, dict):
-        return None
-    real = _left_view(record, now, prior)
-    back = _left_view(record, prior, prior)
-    keys = set(shas) | set(real) | set(back)
-    return sorted(
-        k for k in keys
-        if _sha(real.get(k)) != shas.get(k) and _sha(real.get(k)) != _sha(back.get(k))
     )
 
 
@@ -2680,31 +2646,64 @@ def refuse_newer(engine: Any, action_id: str, at: Any, desc: dict[str, Any]) -> 
 
 
 def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> str:
-    """Next leaps 40-b, RULE 2: raise :class:`RecordRefused`, by the record's
-    name, when it is no longer as the change left it (``left``) and its Undo
-    would lose what it holds now: ONE sentence (:data:`MOVED_WORDS`) whoever
-    or whatever moved it, never a guess at who. Answers "" to go ahead, or
-    :class:`Already` when the record already holds exactly what the Undo
-    would write back: nothing is written. Kept apart, each exactly true: the
-    late link of a new chat's first reply (:func:`_only_the_link`), a field
-    set back to what it was before (:func:`_moved_since`), and a record no
-    longer there by its key. BLOCKING."""
+    """Next leaps 40-b, RULE 2. Once RULE 1 has passed (no newer recorded
+    change to the same record still stands: :func:`refuse_newer`, which the
+    Undo route runs first), the Undo of a record change that kept ``left``
+    has EXACTLY THREE outcomes, and no fourth:
+
+    1. PUT BACK. The record is exactly as this change left it (``left``),
+       allowing only the late link of a new chat's first reply
+       (:func:`_only_the_link`). Answers "" and :func:`restore` writes it
+       back. Nothing is lost: every field the Undo writes holds this
+       change's own value, so the Undo writes over nothing else, whoever
+       set it there last.
+    2. ALREADY AS IT WAS BEFORE. The record is there and holds exactly what
+       it held before this change, which is what the Undo would write back.
+       Nothing is written; answers :class:`Already` ("Already as it was
+       before", never "put back").
+    3. REFUSED. Anything else. Nothing is written; :class:`RecordRefused`,
+       by the record's name, in ONE sentence (:data:`MOVED_WORDS`) whoever
+       or whatever moved it, never a guess at who. Where the record is not
+       there by its key at all the same refusal says that instead (removed
+       since; a workflow: no longer there by that name), and where it could
+       not be read now, that it could not be read: never a guess either.
+
+    There is NO partial put-back. A record some of whose fields hold this
+    change's values and others what they held before is outcome 3: a field
+    can leave a value and come back to it (the app's own step, a person on
+    the record's page), and the Undo cannot tell that from a field never
+    touched, so writing it back could write over a change made since.
+
+    A row with no ``left`` (written before 40-b, or by a call that failed)
+    is outside these rules and is put back as before. BLOCKING."""
     left = desc.get(LEFT_KEY)
     record = str(desc.get("record") or "")
     if not isinstance(left, str) or not _left_kept(record):
         return ""
     key = _left_key(desc)
+    prior = desc.get("prior")
+    noun = _LEFT_NOUNS.get(record, "record")
     try:
         now = _SNAP[record](platform, key)
-    except Exception:  # noqa: BLE001 — unknown now: the restore says what it can
-        return ""
-    prior = desc.get("prior")
+    except Exception:  # noqa: BLE001 — outcome 3: unknown now, so nothing is written
+        log.debug("a record could not be read for its Undo", exc_info=True)
+        label = _row_label(record, key, prior, made=desc.get(LEFT_NAME_KEY))
+        raise RecordRefused(
+            f"The {noun} “{label}” could not be read now, so it is left as it is.",
+            "it could not be read now, so it is left as it is",
+        ) from None
+    # Outcome 1: exactly as this change left it (the late link allowed).
     if _left_sha(record, now, prior) == left:
         return ""
     if _only_the_link(record, now, prior, left, str(desc.get(TURN_CHAT_KEY) or "")):
         return ""
     label = _row_label(record, key, now, prior)
-    noun = _LEFT_NOUNS.get(record, "record")
+    # Outcome 2: there, and exactly as it was before this change.
+    if isinstance(prior, dict) and isinstance(now, dict) and (
+        _left_sha(record, now, prior) == _left_sha(record, prior, prior)
+    ):
+        return Already(f"undo: the {noun} “{label}” {ALREADY_WORDS}, so nothing was written")
+    # Outcome 3: anything else is refused, and nothing is written.
     if now is None and prior is None:
         # The change MADE it and it is not there by its key now: this Undo only
         # removes, so it never brings it back. Refused at the press, never
@@ -2734,12 +2733,6 @@ def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> str:
             f"The {noun} “{label}” was removed since, so this Undo would bring it back: it is left as it is.",
             "it was removed since, and this Undo would bring it back",
         )
-    if isinstance(prior, dict) and _left_sha(record, now, prior) == _left_sha(record, prior, prior):
-        # It already holds exactly what this Undo would write back: nothing
-        # is written, and nothing is said to go back.
-        return Already(f"undo: the {noun} “{label}” {ALREADY_WORDS}, so nothing was written")
-    if _moved_since(record, now, prior, desc) == []:
-        return ""
     raise RecordRefused(f"The {noun} “{label}” {MOVED_WORDS}.", MOVED_REASON)
 
 

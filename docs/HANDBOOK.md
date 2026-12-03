@@ -162,9 +162,10 @@ on has it.
   as the reply left it, whoever or whatever moved it (you on its page, or
   Iron Jarvis itself, such as a one-time schedule turned off after its
   time), is left as it is, in one sentence: "The schedule “Monday report”
-  is no longer as this change left it, so it is left as it is." A record
-  that is already exactly as it was before (a pause that ended on its day,
-  or one you set back) says so ("Already as it was before, so nothing
+  is no longer as this change left it, so it is left as it is." That holds
+  when only part of it moved, even back to how it was: a record goes back
+  whole or not at all. A record that is already exactly as it was before
+  (a pause that ended on its day, or one you set back) says so ("Already as it was before, so nothing
   needed writing"), never "put back". A workflow you renamed since is "no
   longer there by that name". Something the reply made that is gone since
   has "nothing to take away"; if you removed it on its page, undo that
@@ -5862,7 +5863,8 @@ could not name them all, there is no card, nothing is undone, and the reply
 says to undo them on Your day in parts.
 
 **Good to know.** The day is this PC's day. All chat replies are one group,
-"In chat", for now (what ONE reply changed is under that reply, v1.656.0).
+"In chat", for now (what ONE reply changed is under that reply: see **Undo
+under the reply that made the change**).
 "Undo everything from a run" includes the helpers that
 run started. A run with more than 100 changes is undone on this page in
 parts, or with Revert on the run's own page. What Iron Jarvis is told about
