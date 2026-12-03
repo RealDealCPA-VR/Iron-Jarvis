@@ -92,6 +92,7 @@ from fastapi import Request
 from ..core.logging import get_logger
 from ..fleet.adapter import FleetAdapter
 from ..fleet.models import FleetNode
+from ..fleet.registry import PEER_SAID_LEAD
 from . import allows as A
 
 log = get_logger(__name__)
@@ -227,6 +228,26 @@ def server_not_answering_words(computer: str, label: str) -> str:
 
 def server_refused_key_words(computer: str, label: str) -> str:
     return f"{computer}'s model server {label} turned away {computer}'s own key. Check that server on {computer}."
+
+
+#: Where the relay's own sentence ends and the words its model server sent
+#: begin, in an error it passes on (review round 4). The other computer's
+#: chat cuts there: the sentence is its headline, the server's words go to
+#: the detail and the hover only (``failure_words.classify``: a title never
+#: carries a server's own text).
+SAID_LEAD = PEER_SAID_LEAD
+#: The relay's mark on an ``error`` it writes into a stream itself: one
+#: without it is the model server's own, and the other computer's adapter
+#: words it as this relay would (:meth:`PeerRelayAdapter._consume_chat_stream`).
+RELAY_KEY = "iron_jarvis_relay"
+
+
+def server_error_words(computer: str, label: str = "") -> str:
+    """The relay's sentence for an error its model server sent: the same
+    headline the laptop's own server would get ("... answered with an
+    error"), never the server's words."""
+    server = f"{computer}'s model server {label}" if label else f"{computer}'s model server"
+    return f"{server} answered with an error."
 
 
 def cut_words(computer: str) -> str:
@@ -639,7 +660,9 @@ def _sse(data: dict[str, Any]) -> bytes:
 
 
 def _error_chunk(words: str, status: int) -> bytes:
-    return _sse({"error": {"message": words, "code": int(status)}})
+    """An ``error`` this relay writes into a stream, with its mark (one the
+    model server sent itself carries none)."""
+    return _sse({"error": {"message": words, "code": int(status), RELAY_KEY: True}})
 
 
 async def _read_body(request: Any) -> dict[str, Any]:
@@ -987,8 +1010,11 @@ def _refusal_of(status: int, said: str, computer: str, label: str) -> tuple[int,
     on the laptop as its pairing being gone."""
     if status in (401, 403):
         return 502, server_refused_key_words(computer, label)
-    words = f"{computer}'s model server {label}: {said}" if said else f"{computer}'s model server {label} said no ({status})."
-    return status, words
+    # Review round 4: this relay's sentence first (the other computer's
+    # headline), the server's own words only after the lead (its detail and
+    # hover), never as the sentence itself.
+    words = server_error_words(computer, label)
+    return status, (words + SAID_LEAD + said) if said else words
 
 
 async def _close(client: Any, resp: Any) -> None:
@@ -1206,6 +1232,39 @@ def _wait_state(line: str) -> "str | None":
     return st if st in (WAITING, TRYING) else ""
 
 
+def _server_error_line(line: str, computer: str) -> str:
+    """An ``error`` the other computer's MODEL SERVER wrote into its answer
+    (the relay passes an answer on as it comes, the key taken out), worded
+    as the relay words an error it passes on: its sentence first, the
+    server's own words after :data:`SAID_LEAD` (review round 4), so the chat's
+    headline is never the server's text. The relay's own errors (its mark)
+    and every other line are returned as they are."""
+    s = (line or "").strip()
+    if not s.startswith("data:") or '"error"' not in s:
+        return line
+    try:
+        data = json.loads(s[len("data:"):].strip())
+    except ValueError:
+        return line
+    if not isinstance(data, dict) or data.get("choices") or not data.get("error"):
+        return line
+    err = data["error"]
+    if isinstance(err, dict) and err.get(RELAY_KEY) is True:
+        return line
+    said, code = err, 502
+    if isinstance(err, dict):
+        said = err.get("message") or err.get("type") or err
+        try:
+            code = int(str(err.get("code") or err.get("status") or "").strip())
+        except (TypeError, ValueError):
+            code = 0
+        if not 400 <= code <= 599:
+            code = 502
+    said = _clean(said if isinstance(said, str) else json.dumps(said, default=str), 500)
+    words = server_error_words(computer) + (SAID_LEAD + said if said else "")
+    return "data: " + json.dumps({"error": {"message": words, "code": code, RELAY_KEY: True}})
+
+
 class _Replay:
     """A response whose lines start with one already read."""
 
@@ -1323,7 +1382,14 @@ class PeerRelayAdapter(FleetAdapter):
                 }
             elif st == TRYING and waited:
                 yield {"type": "patience", "state": "trying", "attempt": 1, "of": 1}
-        async for frame in super()._consume_chat_stream(_Replay(resp, first, lines)):
+        computer = self._computer()
+
+        async def _rest() -> AsyncIterator[str]:
+            async for line in lines:
+                yield _server_error_line(line, computer)
+
+        first = _server_error_line(first, computer) if first is not None else None
+        async for frame in super()._consume_chat_stream(_Replay(resp, first, _rest())):
             yield frame
 
 

@@ -710,7 +710,7 @@ class CodeRouteUnavailable(ProviderError):
         self.model = model
 
 
-def _short_detail(text: str, wanted: str, status: "int | None") -> str:
+def _short_detail(text: str, wanted: str, status: "int | None", limit: int = 240) -> str:
     """The endpoint's own error detail for the answered-error refusal, minus
     the adapter's ``"<provider> API error <status>:"`` prefix (the refusal
     already says that) and capped so a proxy's stack dump stays readable."""
@@ -718,7 +718,7 @@ def _short_detail(text: str, wanted: str, status: "int | None") -> str:
     t = re.sub(rf"^{re.escape(wanted)}\s+API error\s+\d+\s*:\s*", "", t, flags=re.I)
     if status is not None:
         t = re.sub(rf"^(?:HTTP\s+)?{status}\s*:\s*", "", t, flags=re.I)
-    return t[:240] + ("…" if len(t) > 240 else "")
+    return t[:limit] + ("…" if len(t) > limit else "")
 
 
 #: The OpenAI adapter's lead for an ``error`` object sent inside a stream
@@ -727,18 +727,33 @@ def _short_detail(text: str, wanted: str, status: "int | None") -> str:
 _MID_ANSWER_LEAD = re.compile(r"^the server failed mid-answer:\s*", re.I)
 
 
-def _peer_said(detail: str, name: str) -> str:
-    """The sentence a paired computer's refusal opens with (next leaps 42-a
-    review round 3): its own words when they name it (the relay and its door
-    always do), else "<name> answered with an error: <words>". One sentence
-    end; never a status code."""
-    said = _MID_ANSWER_LEAD.sub("", (detail or "").strip()).strip().rstrip(" .")
+def _peer_said(detail: str, name: str) -> "tuple[str, str]":
+    """``(sentence, server_words)`` for a paired computer's refusal (next
+    leaps 42-a review rounds 3 and 4). The sentence is the headline: the
+    computer's own words when they name it (the relay and its door always
+    do), cut where the words its MODEL SERVER sent begin
+    (``fleet.registry.PEER_SAID_LEAD``); else "<name> answered with an
+    error.", as this computer's own server reads. The server's words are
+    returned apart, for the detail and the hover only: a headline never
+    carries them (``failure_words.classify``). Never a status code."""
+    from ..fleet.registry import PEER_SAID_LEAD
+
+    said = _MID_ANSWER_LEAD.sub("", (detail or "").strip()).strip()
+    head, cut, server = said.partition(PEER_SAID_LEAD.strip())
+    head, server = head.strip().rstrip(" ."), server.strip().rstrip(" .")
     computer = (name or "").split(" · ")[0].strip()
-    if not said:
-        return f"{name} answered with an error."
-    if computer and computer.lower() in said.lower():
-        return said + "."
-    return f"{name} answered with an error: {said}."
+    plain = f"{name} answered with an error."
+    if cut:
+        sentence = (head + ".") if head else plain
+    elif head and computer and computer.lower() in head.lower():
+        # No lead: the computer's own sentence (its door, its relay).
+        sentence, server = head + ".", ""
+    else:
+        # Words that are not the computer's own: never the headline.
+        sentence, server = plain, head
+    if len(server) > 240:
+        server = server[:240].rstrip(" .") + "…"
+    return sentence, server
 
 
 def _applied_reasoning(adapter: Any, reasoning: str) -> str:
@@ -1471,10 +1486,19 @@ class ModelRouter:
             if is_peer_provider(wanted):
                 # Next leaps 42-a review round 3: a paired computer's refusal
                 # is its own sentence, written for people (no status code, no
-                # setting that would move it: none does).
-                said = _peer_said(detail, Name)
-                text = (
-                    f"{said} Iron Jarvis never moves this to another model."
+                # setting that would move it: none does). Round 4: words its
+                # model server sent are in this text (the detail and the
+                # hover), never in the sentence that is the headline.
+                said, server = _peer_said(
+                    _short_detail(str(exc) if exc is not None else "", wanted, status, limit=2000), Name
+                )
+                from ..fleet.registry import PEER_SAID_LEAD
+
+                said_text = (
+                    PEER_SAID_LEAD + server + ("" if server.endswith("…") else ".") if server else ""
+                )
+                text = said + said_text + (
+                    " Iron Jarvis never moves this to another model."
                     f" Check {Name.split(' · ')[0]}, or {_another_model()} and {_retry_words()}."
                 )
                 err = self._tag_refusal(ProviderError(text), kind, wanted)

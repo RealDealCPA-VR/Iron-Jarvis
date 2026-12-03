@@ -221,6 +221,10 @@ class _GPU:
                     "usage": usage}
 
             async def frames():
+                if self.mode == "stream_error_first_naming_desk":
+                    # The server's own error as its first words, naming the computer.
+                    yield f"data: {json.dumps({'error': {'message': 'desk ran out of memory'}})}\n\n"
+                    return
                 for i, piece in enumerate((text[:12], text[12:])):
                     if i == 1 and self.mode == "pause":
                         self.reached.set()
@@ -389,6 +393,10 @@ async def test_with_use_my_models_off_the_laptop_sees_none_and_a_call_is_refused
         assert listed.json()["detail"] == A.switch_off_words(A.USE_MODELS, "desk", "laptop")
         r = await _relay(token, {"model": LOCAL_MODEL, "messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 403 and "“Use my models” is off" in r.json()["detail"]
+        # Review round 4: the OpenAI error shape beside FastAPI's, for any
+        # client of the relay (not only this app's adapter, which reads both).
+        assert r.json()["error"]["message"] == r.json()["detail"], r.json()
+        assert listed.json()["error"]["message"] == listed.json()["detail"], listed.json()
         assert gpu.calls == [], "nothing reached the desk's model server"
         await _settle()
         (rec,) = _events(b, "peer.model_call")
@@ -1081,7 +1089,7 @@ async def test_a_streamed_answer_under_way_stops_at_its_next_chunk_when_the_swit
         assert ANSWER[12:] not in seen, seen
         errors = [json.loads(line[6:])["error"] for line in seen.splitlines()
                   if line.startswith("data: ") and '"error"' in line]
-        assert errors == [{"message": MR.switched_off_words("desk"), "code": 403}], seen
+        assert errors == [{"message": MR.switched_off_words("desk"), "code": 403, MR.RELAY_KEY: True}], seen
     finally:
         gpu.gate.set()
         await _close(ca, cb)
@@ -1101,7 +1109,7 @@ async def test_a_wait_past_its_limit_is_refused_in_words_and_nothing_reaches_the
         assert plain.status_code == 503 and plain.json()["detail"] == MR.busy_words("desk", 0.0), plain.text
         error = [json.loads(line[6:]) for line in streamed.text.splitlines()
                  if line.startswith("data: ") and '"error"' in line]
-        assert error == [{"error": {"message": MR.busy_words("desk", 0.0), "code": 503}}], streamed.text
+        assert error == [{"error": {"message": MR.busy_words("desk", 0.0), "code": 503, MR.RELAY_KEY: True}}], streamed.text
         assert gpu.calls == []
         # Review round 2: nothing ran, so the desk's usage holds no model
         # call for them; each refusal is recorded by its event, in its words,
@@ -1552,6 +1560,100 @@ def test_a_refusal_in_fastapis_own_shape_reads_as_its_sentence():
     assert _error_detail(SimpleNamespace(json=lambda: {"error": {"message": said}}, text="")) == said
     # Any other shape is as it was.
     assert _error_detail(SimpleNamespace(json=lambda: {"detail": [{"loc": 1}]}, text="")) == "{'detail': [{'loc': 1}]}"
+
+
+async def test_an_error_from_the_desks_model_server_is_never_the_headline_in_either_chat_lane(tmp_path, lan):
+    """Review round 4: an error the desk passes on from its model server
+    (Ollama's "model not found, try pulling it first", a proxy's
+    "litellm.BadRequestError: ...") is the desk's plain sentence on the
+    laptop's failure line, exactly as the laptop's own server would read
+    ("<server> answered with an error"); the server's own words ride
+    ``technical`` (the line's hover) and the detail only. Both chat lanes,
+    a refusal at once and an error the server sends in the middle of an
+    answer."""
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        headline = MR.server_error_words("desk", "Desk GPU")
+        cases = (("error_with_key", "upstream refused key"), ("plain_error_with_key", "bad gateway for key"))
+        payloads: list[tuple[str, dict[str, Any]]] = []
+        directs: list[tuple[str, str]] = []
+        breaker = a.state.platform.router.health
+        for mode, server_text in cases:
+            gpu.mode = mode
+            breaker.record_success(prov)  # each case reaches the desk (no cooldown)
+            r = await ca.post("/chat", json=_body(prov))
+            assert r.status_code == 502, r.text
+            payloads.append((server_text, r.json()))
+            breaker.record_success(prov)
+            s = await ca.post("/chat/stream", json=_body(prov))
+            errors = [dd for ev, dd in _sse(s.text) if ev == "error"]
+            assert errors, s.text
+            payloads.append((server_text, errors[0]))
+            direct = await _relay(_token(a), _HI)
+            directs.append((server_text, direct.json()["error"]["message"]))
+        for server_text, payload in payloads:
+            title = str(payload.get("title") or "")
+            assert title == headline, payload
+            assert server_text not in title and MR.HIDDEN not in title, title
+            assert "never moves this to another model" in payload["fix"], payload
+            assert server_text not in payload["fix"] and "HTTP" not in payload["fix"], payload
+            # The server's words are kept for whoever looks: on hover.
+            assert server_text in payload["technical"] and MR.HIDDEN in payload["technical"], payload
+            assert SENTINEL not in json.dumps(payload)
+        # The relay itself, for any client: its sentence first, the server's
+        # words after the lead.
+        for server_text, message in directs:
+            assert message.startswith(headline + MR.SAID_LEAD) and server_text in message, message
+        # An error the server writes INTO its answer (the relay passes an
+        # answer on as it comes): never the headline, even when the server's
+        # words name the desk; as its first words, the relay's sentence.
+        for mode, server_text in (("stream_error_with_key", "failed for"),
+                                  ("stream_error_first_naming_desk", "desk ran out")):
+            gpu.mode = mode
+            breaker.record_success(prov)
+            s = await ca.post("/chat/stream", json=_body(prov))
+            errors = [dd for ev, dd in _sse(s.text) if ev == "error"]
+            assert errors, s.text
+            title = str(errors[0].get("title") or "")
+            assert title and server_text not in title and MR.HIDDEN not in title, errors[0]
+            assert server_text in errors[0]["technical"], errors[0]
+            if mode == "stream_error_first_naming_desk":
+                assert title == MR.server_error_words("desk"), errors[0]
+                assert "never moves this to another model" in errors[0]["fix"], errors[0]
+        assert _events(a, "provider.failover") == []
+    finally:
+        await _close(ca, cb)
+
+
+def test_the_laptop_cuts_a_desks_error_where_its_servers_words_begin():
+    """Review round 4, the two pieces on the laptop: the router's cut (the
+    desk's sentence is the headline, the server's words apart) and the
+    adapter's wording of an error the desk's server wrote into its answer."""
+    from iron_jarvis.providers.router import _peer_said
+
+    lead, head = MR.SAID_LEAD, MR.server_error_words("desk", "Desk GPU")
+    pulled = "model not found, try pulling it first"
+    assert _peer_said(head + lead + pulled, "desk") == (head, pulled)
+    assert _peer_said("the server failed mid-answer: " + head + lead + pulled, "desk") == (head, pulled)
+    # The desk's own sentence (its door, its relay) is the headline whole.
+    off = MR.switched_off_words("desk")
+    assert _peer_said(off, "desk") == (off, "")
+    # Words that are not the desk's own are never the headline.
+    assert _peer_said("Internal Server Error", "desk") == ("desk answered with an error.", "Internal Server Error")
+    assert _peer_said("", "desk") == ("desk answered with an error.", "")
+    sentence, server = _peer_said(head + lead + "y" * 1000, "desk")
+    assert sentence == head and len(server) <= 241 and server.endswith("…")
+    # The adapter: the relay's own error passes as it is; the server's own is
+    # worded as the relay words one; an answer's line is never touched.
+    own = MR._error_chunk(MR.cut_words("desk"), 502).decode().strip()
+    assert MR._server_error_line(own, "desk") == own
+    raw = 'data: {"error": {"message": "desk ran out of memory", "code": 507}}'
+    err = json.loads(MR._server_error_line(raw, "desk")[len("data:"):])["error"]
+    assert err == {"message": MR.server_error_words("desk") + lead + "desk ran out of memory", "code": 507,
+                   MR.RELAY_KEY: True}
+    answer = 'data: {"choices": [{"index": 0, "delta": {"content": "an error"}}]}'
+    assert MR._server_error_line(answer, "desk") == answer
 
 
 async def _list(token: str) -> httpx.Response:

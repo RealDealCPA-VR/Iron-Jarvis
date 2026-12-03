@@ -50,6 +50,12 @@ _PROVIDER_PREFIX = "fleet-"
 #: those: ``FleetRegistry.add`` refuses it for a server saved here.
 PEER_NODE_RX = re.compile(r"^peer-[0-9a-f]{10}$")
 
+#: Next leaps 42-a review round 4: in an error a paired computer passes on
+#: from its model server, where its own sentence ends and the server's words
+#: begin. Its sentence is the chat's headline; the server's words go to the
+#: detail and the hover only (``peers/model_relay``, ``router._peer_said``).
+PEER_SAID_LEAD = " It said: "
+
 
 def provider_name(node_id: str) -> str:
     return f"{_PROVIDER_PREFIX}{node_id}"
