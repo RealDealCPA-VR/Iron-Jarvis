@@ -1268,9 +1268,14 @@ class Orchestrator:
             _lo_model = str(model or (
                 self.p.config.default_model if _lo_provider == self.p.config.default_provider else ""
             ) or "")
+            # Next leaps 42-a review round 6: a model a paired computer no
+            # longer shares is not a Local only question (nothing can be sent
+            # to it); the run's first call is refused saying so, by the
+            # computer's name, as with Local only off. Scheduled tasks, rerun
+            # and continue pass this same door.
             if not _egress.stays_on_this_network(
                 _lo_provider, getattr(self.p, "providers", None), self.p.config, _lo_model
-            ):
+            ) and not _egress.peer_gone(_lo_provider, getattr(self.p, "providers", None)):
                 raise _egress.LocalOnlyRefused(
                     _lo_provider,
                     str(model or self.p.config.default_model or ""),

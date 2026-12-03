@@ -1173,6 +1173,17 @@ def _hint(provider: str) -> str:
     return "" if p.lower() in ("auto", "mock") else p
 
 
+def title_and_fix(title: str, fix: str) -> str:
+    """*title* and *fix* as one text: "<title>. <fix>", the title's own end
+    kept when it already is one (a paired computer's sentence: "desk no
+    longer shares its models with this computer.", 42-a review round 6),
+    never "computer.. Choose". Any other title reads exactly as before.
+    Pure; never raises."""
+    t = str(title or "")
+    end = "" if t.rstrip().endswith((".", "!", "?")) else "."
+    return f"{t.rstrip() if not end else t}{end} {fix}"
+
+
 def run_failure_words(
     exc: BaseException | None, *, manager: Any = None, provider: str = "", started: bool = True
 ) -> "tuple[str, str]":
@@ -1206,12 +1217,12 @@ def run_failure_words(
     # v1.424.0 (decision D1): every reason below ends with the one sentence
     # saying the run was not moved to a pay-per-use model, when it was not.
     if words is not None:
-        return _with_not_moved(f"{words[0]}. {words[1]}", exc, manager), technical
+        return _with_not_moved(title_and_fix(words[0], words[1]), exc, manager), technical
     worded = worded_message(exc)
     if worded:
         return _with_not_moved(worded, exc, manager), ""
     title, fix = _run_generic_words(exc, hint, manager, started=started)
-    return _with_not_moved(f"{title}. {fix}", exc, manager), technical
+    return _with_not_moved(title_and_fix(title, fix), exc, manager), technical
 
 
 def plain_reason(

@@ -154,7 +154,9 @@ def _batch_egress_check(platform: Any) -> None:
             continue
         model = str((llm.model if getattr(llm, "applied", False) else None)
                     or getattr(cfg, "default_model", "") or "")
-        if not _egress.stays_on_this_network(prov, mgr, cfg, model):
+        # 42-a review round 6: a model a paired computer no longer shares is
+        # not a Local only question; its first call is refused saying so.
+        if not _egress.stays_on_this_network(prov, mgr, cfg, model) and not _egress.peer_gone(prov, mgr):
             raise _egress.LocalOnlyRefused(prov, model, manager=mgr)
 
 

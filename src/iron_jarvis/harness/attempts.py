@@ -683,6 +683,23 @@ def _auto_pick(platform: Any, menu: Menu, count: int, local_only: bool) -> list[
     return out
 
 
+def _peer_gone_words(platform: Any, provider: str) -> str:
+    """"desk no longer shares its models with this computer." when
+    *provider* is a model a paired computer no longer shares
+    (``egress.peer_gone``), else "". Next leaps 42-a review round 6. Never
+    raises."""
+    from ..providers import egress
+    from ..providers.failure_words import peer_gone_words
+
+    try:
+        manager = getattr(platform, "providers", None)
+        if not egress.peer_gone(provider, manager):
+            return ""
+        return peer_gone_words(egress.friendly_name(provider, manager))
+    except Exception:  # noqa: BLE001 — wording only: the rules below still apply
+        return ""
+
+
 def _stays(platform: Any, target: Target) -> bool:
     from ..providers.egress import stays_on_this_network
 
@@ -713,7 +730,11 @@ def resolve(platform: Any, req: Request, menu: Menu, *, local_only: bool = False
                 None,
             )
             if row is None:
+                # Round 6: a paired computer's model that went is said so,
+                # never by its id.
+                gone = _peer_gone_words(platform, provider)
                 raise AttemptsRefused(
+                    f"{gone} Pick again; nothing started." if gone else
                     f"{provider}/{model} is not in the model menu any more. Pick again; nothing started."
                 )
             if not _available(row):
@@ -867,6 +888,11 @@ def check_target(platform: Any, target: Target, *, local_only: bool, session_pai
     before."""
     from ..agents import model_team as MT
 
+    gone = _peer_gone_words(platform, target.provider)
+    if gone:
+        # Next leaps 42-a review round 6: before every other rule (Local only
+        # included): what really happened, by the computer's name.
+        raise AttemptsRefused(f"{gone} Name another model; nothing started.")
     if local_only and not _stays(platform, target):
         raise AttemptsRefused(
             f"This session is Local only, so nothing may leave your network, and {target.label} is not on "

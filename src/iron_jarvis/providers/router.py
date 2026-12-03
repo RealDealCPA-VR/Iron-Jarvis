@@ -691,12 +691,21 @@ def code_route_decision(
     return code_route_target(config, manager)
 
 
-def code_route_refusal_words(label: str, model: str = "") -> str:
+def code_route_refusal_words(label: str, model: str = "", *, gone: bool = False) -> str:
     """The sentence a coding run is refused with when the model server its
     work is set to go to is not available: by name, where to change it, and
-    that nothing stood in."""
+    that nothing stood in. ``gone`` (next leaps 42-a review round 6): the
+    server is a paired computer's that no longer shares its models with this
+    one, which nothing here can bring back up, so that is what is said."""
     name = (label or "").strip() or _failure_words.MODEL_SERVER_WORDS
     which = f" ({model})" if (model or "").strip() else ""
+    if gone:
+        return (
+            f"Coding work is set to go to {name}{which}, and {name}"
+            f" {_failure_words.PEER_GONE_REASON}, so this run was not"
+            f" answered.{_NO_STAND_IN} Change where coding work goes in"
+            f" {CODE_ROUTE_PLACE}, and run it again."
+        )
     return (
         f"Coding work is set to go to {name}{which}, and it isn't available right"
         f" now, so this run was not answered.{_NO_STAND_IN} Bring that model"
@@ -1606,7 +1615,10 @@ class ModelRouter:
                 return None
             if (wanted or "").strip().lower() != route.provider.lower():
                 return None
-            words = code_route_refusal_words(self._endpoint_label(route.provider), route.model)
+            words = code_route_refusal_words(
+                self._endpoint_label(route.provider), route.model,
+                gone=self._peer_gone(route.provider, "unreachable"),
+            )
             return CodeRouteUnavailable(route.provider, route.model, words)
         except Exception:  # noqa: BLE001 — wording only; the plain refusal stands
             return None
@@ -1754,6 +1766,14 @@ class ModelRouter:
             # pick is refused by the toggle first, so the words say why.
             if wanted in ("", "mock", "auto") or self._stays(wanted):
                 return False
+            # Next leaps 42-a review round 6: a model a paired computer no
+            # longer shares is not a Local only question. Nothing can be sent
+            # to it (it is not registered here), and the refusal just below
+            # says what really happened, by the computer's name: still a
+            # refusal, never moved, never "allow it for this one message". A
+            # paired computer still sharing is judged by its address above.
+            if self._peer_gone(wanted, "unreachable"):
+                return False
             if _egress.is_allowed_once(scope, wanted):
                 return True
             raise _egress.LocalOnlyRefused(wanted, manager=self.manager)
@@ -1878,15 +1898,8 @@ class ModelRouter:
         Next leaps 42-a review round 5. Never raises."""
         if kind != "unreachable":
             return False
-        try:
-            from ..fleet.registry import is_peer_provider
-
-            if not is_peer_provider(wanted):
-                return False
-            registered = getattr(self.manager, "is_registered", None)
-            return callable(registered) and not registered(wanted)
-        except Exception:  # noqa: BLE001 — wording only
-            return False
+        # Round 6: the one predicate every Local only check asks too.
+        return _egress.peer_gone(wanted, self.manager)
 
     def _refuses_failover(self, provider: str, exc: Exception) -> str | None:
         """The refusal KIND when *provider* is LOCAL and *exc* is transport-shaped.

@@ -468,6 +468,28 @@ def friendly_name(provider: str, manager: Any = None) -> str:
 PEER_UNNAMED = "a paired computer"
 
 
+def peer_gone(provider: str, manager: Any = None) -> bool:
+    """Is *provider* a model server a PAIRED computer shared and no longer
+    shares with this one (its switch turned off, the pairing removed, a
+    restart since: it is not registered here any more)? Then nothing can be
+    sent to it, so it is NOT a Local only question: a Local only check lets
+    it through to the refusal that says what really happened
+    (``router._unavailable_error``: "desk no longer shares its models with
+    this computer."), which still sends nothing and moves nothing (42-a
+    review round 6). False for a paired computer's server that IS still
+    registered (judged by its address, as before), for every other provider,
+    and when unsure. Never raises."""
+    try:
+        from ..fleet.registry import is_peer_provider
+
+        if not is_peer_provider(provider):
+            return False
+        registered = getattr(manager, "is_registered", None)
+        return callable(registered) and not registered(str(provider or "").strip())
+    except Exception:  # noqa: BLE001 — unsure: judged as before
+        return False
+
+
 # --------------------------------------------------------------------------- #
 # Is this chat local only right now?
 # --------------------------------------------------------------------------- #

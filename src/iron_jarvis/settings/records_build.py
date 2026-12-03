@@ -884,6 +884,14 @@ def _local_only_night_problem(platform: Any, args: dict[str, Any]) -> str:
             model = str(getattr(cfg, "default_model", "") or "")
         pairs = [(provider, model)]
     for provider, model in pairs:
+        if egress.peer_gone(provider, manager):
+            # Next leaps 42-a review round 6: a paired computer that stopped
+            # sharing is not "off your network"; what really happened is
+            # said, by the computer's name, never its id. Still refused.
+            from ..providers.failure_words import peer_gone_words
+
+            name = egress.friendly_name(provider, manager)
+            return f"{peer_gone_words(name)} Pick another model for this night task."
         try:
             stays = egress.stays_on_this_network(provider, manager, cfg, model)
         except Exception:  # noqa: BLE001 — unknown: it does not stay

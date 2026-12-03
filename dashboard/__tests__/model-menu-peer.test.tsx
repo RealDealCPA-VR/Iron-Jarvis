@@ -26,6 +26,7 @@ import {
 import { modelText } from "@/components/ModelRowBits";
 import { TurnReceipt, isPeerProvider, replyWhere, wherePeerTitle } from "@/components/chat/TurnReceipt";
 import { answeredModelName } from "@/lib/answeredModel";
+import { cloudAskFor } from "@/lib/localOnly";
 import { decodeSSE } from "@/lib/useChatStream";
 import { PEER_NODE_NOTE, isPeerNode, nodeName } from "@/lib/fleet";
 import { MODELS_HINT } from "@/lib/otherComputers";
@@ -167,6 +168,26 @@ describe("the live line: a message that waits says so", () => {
     });
     expect(decodeSSE("provider_wait", JSON.stringify({ state: "waiting" }))).toBeNull();
     expect(decodeSSE("provider_wait", "not json")).toBeNull();
+  });
+});
+
+describe("Local only: the ask-first card (review round 6)", () => {
+  it("never asks to send to a paired computer that stopped sharing: the daemon's refusal says so", () => {
+    // The desk stopped sharing: the catalog no longer lists its model.
+    const without = CATALOG.filter((r) => r.provider !== PEER);
+    expect(cloudAskFor(PEER, "qwen3-coder", without)).toBeNull();
+    expect(cloudAskFor(PEER, "", without)).toBeNull();
+  });
+
+  it("still asks about a desk at a public address, and about any other model the catalog does not list", () => {
+    expect(cloudAskFor(PEER, "qwen3-coder", [deskRow({ on_this_network: false })])).toEqual({
+      provider: PEER,
+      model: "qwen3-coder",
+      name: "qwen3-coder",
+    });
+    expect(cloudAskFor(PEER, "qwen3-coder", CATALOG)).toBeNull();
+    expect(cloudAskFor("fleet-gpu", "m", [])?.provider).toBe("fleet-gpu");
+    expect(cloudAskFor("fleet-peer-box", "m", [])?.provider).toBe("fleet-peer-box");
   });
 });
 

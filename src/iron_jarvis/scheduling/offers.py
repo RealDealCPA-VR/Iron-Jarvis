@@ -539,10 +539,20 @@ def check(platform: Any, row: ScheduleOfferRecord, name: str, payload: dict[str,
     :class:`OfferRefused` in words."""
     from .checks import ScheduleRefused, check_payload
 
-    if payload.get("local_only") is True and not _model_stays_home(
-        platform, str(payload.get("provider") or ""), str(payload.get("model") or "")
-    ):
-        raise OfferRefused(LOCAL_ONLY_OFF_NETWORK, 409)
+    provider = str(payload.get("provider") or "")
+    if payload.get("local_only") is True:
+        from ..providers import egress
+
+        manager = getattr(platform, "providers", None)
+        if egress.peer_gone(provider, manager):
+            # Next leaps 42-a review round 6: a paired computer that stopped
+            # sharing is not "off your network" and could share again; what
+            # really happened is said, by its name. Still refused.
+            from ..providers.failure_words import peer_gone_words
+
+            raise OfferRefused(f"{peer_gone_words(egress.friendly_name(provider, manager))} Nothing was made.", 409)
+        if not _model_stays_home(platform, provider, str(payload.get("model") or "")):
+            raise OfferRefused(LOCAL_ONLY_OFF_NETWORK, 409)
     try:
         check_payload(platform, name, "task", payload)
     except ScheduleRefused as exc:

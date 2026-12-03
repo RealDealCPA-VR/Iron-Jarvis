@@ -484,11 +484,19 @@ async def problem(platform: Any, folder: str, words: str, *, local_only: bool) -
     except N.NightRefused as exc:
         return str(exc)
     provider, model = _pair(platform)
+    from ..providers import egress
+
+    if egress.peer_gone(provider, getattr(platform, "providers", None)):
+        # Next leaps 42-a review round 6: the default is a model a paired
+        # computer no longer shares. Said first (it is not a Local only
+        # question, and nothing could run on it), by the computer's name.
+        from ..providers.failure_words import peer_gone_words
+
+        name = egress.friendly_name(provider, getattr(platform, "providers", None))
+        return f"{peer_gone_words(name)} Pick another default model in Settings."
     if local_only:
         # A Local only chat's work stays on this PC or the user's network:
         # said first, whatever the model would cost.
-        from ..providers import egress
-
         try:
             stays = egress.stays_on_this_network(
                 provider, getattr(platform, "providers", None), getattr(platform, "config", None), model)

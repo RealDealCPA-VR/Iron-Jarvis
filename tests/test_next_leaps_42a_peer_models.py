@@ -38,6 +38,7 @@ network that wants the desk's own key).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -543,6 +544,12 @@ async def test_a_pairing_at_a_public_address_reads_cloud_and_local_only_refuses_
         assert r.status_code == 409, r.text
         assert r.json()["code"] == "local_only"
         assert r.json()["detail"] == "This chat is local only, so nothing was sent to desk. Pick a local model, or allow desk for this one message."
+        # Review round 6 (b): the door every run passes still refuses it by
+        # name (the desk still shares, so it is judged by its address).
+        r = await ca.post("/sessions", json={"task": "Say hi", "provider": row["provider"], "model": LOCAL_MODEL,
+                                             "local_only": True, "wait": False})
+        assert r.status_code == 409 and r.json()["code"] == "local_only", r.text
+        assert not egress.peer_gone(row["provider"], a.state.platform.providers)
         assert gpu.calls == [] and not any("203.0.113.7" in c["url"] for c in net.calls)
     finally:
         await _close(ca, cb)
@@ -1810,6 +1817,9 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         r"_factories\b|\b_candidate_order\(|\bruntime_provider_names\(|\bselectable_models\(|\bmenu_rows\("
         r"|\b(?:providers|pm|manager)\.health\(\)|\b(?:fleet|registry)\.nodes\(\)|\.peer_nodes\(\)"
         r"|\b_fleet_names\(|\blocal_ladder\(|\blocal_models\(|\bconnected_real_models\("
+        # Review round 6 (note 3): the fleet's routable servers include a
+        # paired computer's.
+        r"|\broutable_nodes\("
     )
     # The owners of these lists (they build them; they pick nothing).
     owners = {"providers/manager.py", "fleet/registry.py", "fleet/sampler.py", "integrations/registry.py"}
@@ -1851,6 +1861,8 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         ("harness_bench/preflight.py", "_known_provider"), ("settings/records_connections.py", "_top_nodes"),
         ("documents/stack.py", "vision_choice"),  # "Read N more pages with desk?" on a card
         ("onboarding/readiness.py", "model_choice"),  # a fixed list the user presses
+        # Round 6 (routable_nodes): the node a code-route setting a person set names.
+        ("daemon/routes/fleet.py", "register._node_for_provider"),
     }
     shows = {  # status, labels, ids, the menu itself; never a pick
         ("browser/panel.py", "PanelTurns._catalog"), ("daemon/app.py", "create_app.lifespan._arm_fleet"),
@@ -1866,6 +1878,12 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         ("peers/model_relay.py", "_lists"), ("peers/model_relay.py", "sync"),
         ("settings/records_connections.py", "_fresh_node_id"),
         ("tools/selfcare.py", "AppHealthTool._collect"), ("tools/selfcare.py", "ProviderRescanTool._availability"),
+        # Round 6 (routable_nodes): the access page's list of model servers,
+        # the builder of the model menu itself, and the custom card's
+        # "Connected" (one of YOUR keyless servers answers: `source == "user"`).
+        ("daemon/routes/access_summary.py", "_model_servers"),
+        ("daemon/routes/connections.py", "build_selectable_models"),
+        ("platform.py", "build_platform._endpoint_answers"),
     }
     classified = asks | through | named | shows
     found: dict[tuple[str, str], str] = {}
@@ -1915,22 +1933,37 @@ def _no_id_anywhere(where: str, text: str) -> None:
     assert "bring it back up" not in text.lower(), (where, text)
     assert "isn't connected" not in text, (where, text)
     assert "peer-" not in text, (where, text)
+    # Review round 6: never the Local only refusal or its way out, which
+    # cannot work for a computer that stopped sharing.
+    assert "this one message" not in text, (where, text)
+    assert "local only, so nothing" not in text.lower(), (where, text)
+    assert "not on this pc or your network" not in text.lower(), (where, text)
 
 
+@pytest.mark.parametrize("local_only", [False, True], ids=["anywhere", "local-only"])
 @pytest.mark.parametrize("how", ["switch", "remove", "restart"])
-async def test_a_model_the_desk_stopped_sharing_is_refused_by_its_name_in_both_chat_lanes(tmp_path, lan, how):
+async def test_a_model_the_desk_stopped_sharing_is_refused_by_its_name_in_both_chat_lanes(tmp_path, lan, how, local_only):
     """Finding 2: a chat, or the default, still names the desk's model after
     the desk stopped sharing it (its switch turned off and heard, the pairing
     removed, the laptop restarted since). Every reply says what really
     happened, naming the desk, with the one way on; never the id, never
-    "Bring it back up" (nothing the laptop can bring up)."""
+    "Bring it back up" (nothing the laptop can bring up).
+
+    Review round 6: the same with Local only ON (the Done-when's own case,
+    remembered for new chats), for a pick by name and for the default.
+    Nothing can be sent to a model no longer shared, so it is not a Local
+    only question: never code ``local_only``, never "allow desk for this one
+    message", still refused, nothing sent, nothing moved."""
     from iron_jarvis.daemon.routes.settings import config_writer
 
     a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
     try:
         prov = _peer_provider(a)
         config_writer(a.state.d).apply({"default_provider": prov, "default_model": LOCAL_MODEL}, actor="test")
-        assert (await ca.post("/chat", json={"messages": [{"role": "user", "content": "hi"}]})).status_code == 200
+        lo = {"local_only": True} if local_only else {}
+        default = {"messages": [{"role": "user", "content": "hi"}], **lo}
+        ok = await ca.post("/chat", json=default)
+        assert ok.status_code == 200 and ok.json()["route"].get("local_only", False) is local_only, ok.text
         app = a
         if how == "remove":
             assert (await cb.delete("/peers/laptop")).status_code == 200
@@ -1948,16 +1981,18 @@ async def test_a_model_the_desk_stopped_sharing_is_refused_by_its_name_in_both_c
         assert app.state.d.fleet.peer_nodes() == [] and not app.state.platform.providers.is_registered(prov)
         history = len(list(app.state.platform.event_bus.history))
         fix = "Pick another model for this chat, and retry."
-        for body in ({"messages": [{"role": "user", "content": "hi"}]}, _body(prov, local_only=False)):
+        for body in (default, _body(prov, local_only=local_only)):
             r = await ca.post("/chat", json=body)
             assert r.status_code == 502, r.text
             payload = r.json()
+            assert payload.get("code") != "local_only", payload
             assert payload["title"] == _GONE_WORDS and payload["fix"] == fix, payload
             assert payload["detail"].startswith(_GONE_WORDS), payload
             _no_id_anywhere("POST", json.dumps({k: payload.get(k) for k in ("title", "fix", "detail", "technical")}))
             s = await ca.post("/chat/stream", json=body)
             errors = [dd for ev, dd in _sse(s.text) if ev == "error"]
             assert errors, s.text
+            assert errors[0].get("code") != "local_only", errors[0]
             assert errors[0]["title"] == _GONE_WORDS and errors[0]["fix"] == fix, errors[0]
             for ev, dd in _sse(s.text):
                 shown = {k: v for k, v in dd.items() if k in ("title", "fix", "detail", "technical", "message", "text")}
@@ -2002,6 +2037,218 @@ async def test_a_run_and_a_coding_session_on_a_model_the_desk_stopped_sharing_ar
         assert router._endpoint_label(prov) == "desk"
     finally:
         await _close(ca, cb)
+
+
+async def test_with_local_only_on_every_other_place_that_names_the_desks_model_says_it_stopped_sharing(
+        tmp_path, lan, monkeypatch):
+    """Review round 6, the neighbours (c): with Local only ON, an agent run, a
+    scheduled task (the same door), a coding session's reply, a helper on
+    the model team, "try it on two models", coding work set to the desk, a
+    task from the phone, a night task (started, or queued from a Local only
+    chat), an accepted schedule offer, a chat's one-shot and a document batch
+    each say what
+    really happened, by the computer's name: never "not on this PC or your
+    network", never "for this one message", never an id. Each stays a
+    refusal; nothing reaches the desk's model server."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.daemon.routes import chat as CR
+    from iron_jarvis.daemon.routes import documents as DR
+    from iron_jarvis.daemon.routes.settings import config_writer
+    from iron_jarvis.harness import attempts as AT
+    from iron_jarvis.harness import phone_code as PC
+    from iron_jarvis.providers import failure_words as FW
+    from iron_jarvis.providers.adapters.base import LLMMessage
+    from iron_jarvis.providers.hold import reset_hold, set_hold
+    from iron_jarvis.providers.router import code_route_refusal_words
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        platform = a.state.platform
+        config_writer(a.state.d).apply({"default_provider": prov, "default_model": LOCAL_MODEL}, actor="test")
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert not platform.providers.is_registered(prov) and egress.peer_gone(prov, platform.providers)
+        # An agent run, as the page starts one: created (never the Local only
+        # 409), then its first call refused by name.
+        orch = platform.orchestrator
+        started: list[asyncio.Task] = []
+        real_spawn = orch.spawn_managed
+
+        def _spawn(sid, coro):
+            task = real_spawn(sid, coro)
+            started.append(task)
+            return task
+
+        monkeypatch.setattr(orch, "spawn_managed", _spawn)
+        r = await ca.post("/sessions", json={"task": "Say hi", "provider": prov, "model": LOCAL_MODEL,
+                                             "local_only": True, "wait": False})
+        assert r.status_code == 200, r.text
+        await asyncio.gather(*[t for t in started if t is not None], return_exceptions=True)
+        row = orch.get_session(r.json()["id"])
+        assert row.status.value == "failed" and r.json()["options"].get("local_only") is True, row
+        said_run = f"The run failed: {_GONE_WORDS} Choose another model in Settings, and run it again."
+        assert row.summary == said_run, row.summary  # one full stop, never "computer.."
+        _no_id_anywhere("run", row.summary or "")
+        # A scheduled task fires through the same door, Local only in its options.
+        from iron_jarvis.providers.adapters.base import ProviderError
+
+        fired = await orch.create_session("Say hi", provider=prov, model=LOCAL_MODEL, origin="schedule:nightly",
+                                          options={"local_only": True})
+        with contextlib.suppress(ProviderError):
+            await orch.run_session(fired.id)
+        fired = orch.get_session(fired.id)
+        assert fired.summary == said_run, fired.summary
+        _no_id_anywhere("schedule", fired.summary or "")
+        # A coding session's reply: the session's model held, Local only on.
+        token = set_hold(prov, LOCAL_MODEL)
+        try:
+            with egress.local_only_scope(True):
+                frames = platform.router.stream(system="", messages=[LLMMessage(role="user", content="hi")], tools=[])
+                with pytest.raises(Exception) as got:
+                    async for _ in frames:
+                        pass
+        finally:
+            reset_hold(token)
+        assert not isinstance(got.value, egress.LocalOnlyRefused), got.value
+        session = FW.friendly_error(got.value, provider=prov, manager=platform.providers, surface=FW.SURFACE_BUILD)
+        assert session["title"] == _GONE_WORDS and session["fix"] == "Pick another model for this session, and retry."
+        # A helper on the model team whose own model is the desk's.
+        helper = SimpleNamespace(name="Coder", provider=prov, model=LOCAL_MODEL)
+        said = MT.local_only_refusal(platform, helper, "Coder")
+        assert said == ("'Coder' runs on qwen3-coder on desk, and desk no longer shares its models with this "
+                        "computer. Hand it to another team member, or do it yourself."), said
+        # "Try it on two models": the gone desk is checked before every other rule.
+        target = AT.Target(label=LOCAL_MODEL, provider=prov, model=LOCAL_MODEL)
+        for lo in (True, False):
+            with pytest.raises(AT.AttemptsRefused) as refused:
+                AT.check_target(platform, target, local_only=lo, session_pair=("claude-cli", ""),
+                                caller_pin=None, scope="t")
+            assert str(refused.value) == f"{_GONE_WORDS} Name another model; nothing started."
+        menu = AT.Menu(rows=[dict(x) for x in selectable_models(a.state.d)], members=[], session_provider="",
+                       session_model="")
+        with pytest.raises(AT.AttemptsRefused) as picked:
+            AT.resolve(platform, AT.Request(picks=[(prov, LOCAL_MODEL)]), menu, local_only=True)
+        assert str(picked.value) == f"{_GONE_WORDS} Pick again; nothing started."
+        # Coding work set to the desk (Note 2): what happened, never "bring it back up".
+        words = code_route_refusal_words("desk", LOCAL_MODEL, gone=True)
+        assert words.startswith("Coding work is set to go to desk (qwen3-coder), and desk no longer shares its "
+                                "models with this computer, so this run was not answered."), words
+        _no_id_anywhere("code route", words)
+        assert "bring that model server back up" not in words.lower()
+        # ... and a coding run that names no model goes there, through the
+        # run door (Local only) and the router's own refusal.
+        from iron_jarvis.core.models import AgentType
+
+        monkeypatch.setattr(platform.config, "fleet_code_route_enabled", True)
+        monkeypatch.setattr(platform.config, "fleet_code_target", f"{prov}:{LOCAL_MODEL}")
+        coding = await orch.create_session("Fix the tests", AgentType.BUILDER, options={"local_only": True})
+        assert coding.provider == prov, coding.provider
+        with contextlib.suppress(ProviderError):
+            await orch.run_session(coding.id)
+        coded = str(orch.get_session(coding.id).summary or "")
+        assert ("Coding work is set to go to desk (qwen3-coder), and desk no longer shares its models with this "
+                "computer, so this run was not answered.") in coded, coded
+        _no_id_anywhere("code route run", coded)
+        assert "back up" not in coded
+        monkeypatch.setattr(platform.config, "fleet_code_route_enabled", False)
+        # A task from the phone (or a night task) on the default; its folder
+        # is taken as usable here (that check has its own pins).
+        from iron_jarvis.daemon.routes import night as NR
+
+        async def _folder_ok(folder):
+            return None
+
+        monkeypatch.setattr(NR, "_check_folder", _folder_ok)
+        for lo in (True, False):
+            phone = await PC.problem(platform, str(tmp_path), "fix the tests", local_only=lo)
+            assert phone == f"{_GONE_WORDS} Pick another default model in Settings.", phone
+        # A night task naming the desk's model, as it starts: never "billed per
+        # use" (the gone model is not on this network), never its id.
+        assert NR.pay_problem(platform, prov, LOCAL_MODEL) == (
+            f"{_GONE_WORDS} Pick another model for this night task.")
+        # ... and one queued from a Local only chat (its own model, the
+        # default, or a model it is tried on): never "is not one", never the id.
+        from iron_jarvis.settings import records_build as RB
+
+        with egress.local_only_scope(True):
+            for args in ({"provider": prov, "model": LOCAL_MODEL}, {},
+                         {"try_on": [{"provider": prov, "model": LOCAL_MODEL}]}):
+                night = RB._local_only_night_problem(platform, args)
+                assert night == f"{_GONE_WORDS} Pick another model for this night task.", (args, night)
+        # A schedule offer from Local only work, accepted: refused by name,
+        # never "could never run".
+        from iron_jarvis.scheduling import offers as OF
+
+        with pytest.raises(OF.OfferRefused) as offered:
+            OF.check(platform, None, "say-hi", {"local_only": True, "provider": prov, "model": LOCAL_MODEL})
+        assert offered.value.words == f"{_GONE_WORDS} Nothing was made." and offered.value.status == 409
+        # A chat's one-shot (share, remember) with nothing else on this
+        # network, and a document batch on the default: let through to the
+        # refusal by name, never the Local only 409.
+        assert CR._local_pick_or_refuse(platform, prov, LOCAL_MODEL, "{}") == (prov, LOCAL_MODEL)
+        with egress.local_only_scope(True):
+            DR._batch_egress_check(platform)
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+def test_a_desk_still_sharing_is_judged_by_its_address_and_only_a_gone_one_is_let_through():
+    """Review round 6 (b): the gone check is ONLY for a paired computer's
+    model this computer no longer has. A desk still sharing, at a public
+    address, is refused BY NAME as leaving the network under Local only, also
+    when it does not answer, at the router's gate and at the door every run
+    passes; a model server of your own is never "gone"."""
+    from iron_jarvis.core.events import EventBus
+    from iron_jarvis.providers.adapters.base import LLMAdapter
+    from iron_jarvis.providers.router import ModelRouter
+
+    desk = "fleet-peer-0123456789"
+
+    class _A(LLMAdapter):
+        def __init__(self, provider, endpoint=""):
+            self.provider, self.model, self._endpoint = provider, "m", endpoint
+
+        def capabilities(self):
+            return {"tool_use": True, "vision": False}
+
+        async def complete(self, **kw):  # pragma: no cover - never reached
+            raise AssertionError("nothing is sent")
+
+    class _Mgr:
+        def __init__(self, adapters):
+            self.adapters = adapters
+
+        def available(self, p):
+            return False  # registered or not, the desk does not answer
+
+        def is_registered(self, p):
+            return p in self.adapters
+
+        def get(self, p, model=None):
+            return self.adapters[p]
+
+        def peer_name(self, p):
+            return "desk"
+
+    mock = _A("mock")
+    public = _Mgr({"mock": mock, desk: _A(desk, "http://203.0.113.7:8787/peer/v1/models/gpu")})
+    gone = _Mgr({"mock": mock})
+    assert egress.peer_gone(desk, gone) is True and egress.peer_gone(desk, public) is False
+    assert egress.peer_gone("fleet-gpu", gone) is False and egress.peer_gone("claude-cli", gone) is False
+    assert egress.peer_gone(desk, None) is False, "unsure is judged as before"
+    with egress.local_only_scope(True):
+        with pytest.raises(egress.LocalOnlyRefused) as refused:
+            ModelRouter(public, "mock", EventBus())._local_only_gate(mock, desk, True)
+        assert str(refused.value) == (
+            "This chat is local only, so nothing was sent to desk. Pick a local model, or allow desk for this "
+            "one message.")
+        assert ModelRouter(gone, "mock", EventBus())._local_only_gate(mock, desk, True) is False
+        # A server of your own that is not connected keeps the Local only words.
+        with pytest.raises(egress.LocalOnlyRefused):
+            ModelRouter(gone, "mock", EventBus())._local_only_gate(mock, "fleet-gpu", True)
 
 
 @pytest.mark.parametrize("lane", ["complete", "stream"])

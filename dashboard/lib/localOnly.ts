@@ -180,6 +180,9 @@ export interface CloudAsk {
   held?: string[];
 }
 
+/** A model server a paired computer shares (`fleet/registry.PEER_NODE_RX`). */
+const PEER_PROVIDER = /^fleet-peer-[0-9a-f]{10}$/;
+
 /** Null when the message may go as it is; otherwise the model to ask about.
  *  Only call it while the chat is local only. */
 export function cloudAskFor(
@@ -200,6 +203,13 @@ export function cloudAskFor(
   // cloud may send this one there too.
   const rows = models.filter((m) => m.provider === p);
   if (rows.length > 0 && rows.every((m) => staysOnThisNetwork(m))) return null;
+  // Next leaps 42-a review round 6: a paired computer's model the catalog
+  // no longer lists (it stopped sharing) is not a Local only question:
+  // nothing could be sent to it, so no "Send it once" card. The daemon's
+  // refusal says what happened ("desk no longer shares its models with this
+  // computer."). One it still lists is judged by its row above, so a desk
+  // at a public address is still asked about.
+  if (rows.length === 0 && PEER_PROVIDER.test(p)) return null;
   return { provider: p, model, name: cloudModelName(p, model, models) };
 }
 

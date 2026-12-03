@@ -1517,7 +1517,9 @@ def _local_pick_or_refuse(platform, provider: str, model: str, setup_json: str) 
         return pick
     if _egress.stays_on_this_network(
         provider, getattr(platform, "providers", None), getattr(platform, "config", None), model
-    ):
+    ) or _egress.peer_gone(provider, getattr(platform, "providers", None)):
+        # 42-a review round 6: a model a paired computer no longer shares
+        # is not a Local only question; its call is refused saying so.
         return provider, model
     raise _egress.LocalOnlyRefused(provider, model, manager=getattr(platform, "providers", None))
 

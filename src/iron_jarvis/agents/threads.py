@@ -931,7 +931,9 @@ def seat_error_words(exc: BaseException | None, *, manager: Any = None) -> str:
         fix = str(words.get("fix") or "").strip()
         for old, new in _SEAT_FIX_WORDS:
             fix = fix.replace(old, new)
-        return f"{title}. {fix}".strip() if fix else f"{title}."
+        # 42-a review round 6: a title that is already a sentence keeps its
+        # one full stop (a paired computer's: "… with this computer.").
+        return fw.title_and_fix(title, fix).strip()
     except Exception:  # noqa: BLE001 — words are never a new failure
         return "It couldn't answer this time. Ask it again."
 

@@ -172,9 +172,10 @@ desk's models leave the menu then.
 
 **When the desk stops sharing.** After that (or after the laptop restarted
 while the switch was off), a chat or the default still set to one of the
-desk's models says so: **desk no longer shares its models with this
-computer.** Pick another model for that chat. Your default is not changed for
-you.
+desk's models says so, **Local only** or not: **desk no longer shares its
+models with this computer.** Pick another model for that chat. Your default is
+not changed for you. An agent run, a scheduled task, a night task, a coding
+session and "try it on two models" say the same.
 
 **Only a model you pick runs on the desk.** Iron Jarvis never chooses one of
 the desk's models by itself: not in place of another model that failed, not as

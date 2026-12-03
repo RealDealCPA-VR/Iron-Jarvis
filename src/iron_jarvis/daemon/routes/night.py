@@ -240,6 +240,17 @@ def pay_problem(platform: Any, provider: str, model: str) -> str:
     from ...agents import model_team as MT
 
     try:
+        from ...providers import egress
+
+        if egress.peer_gone(provider, getattr(platform, "providers", None)):
+            # Next leaps 42-a review round 6: a model a paired computer no
+            # longer shares reads "billed per use" (it is not on this
+            # network any more); what really happened is said instead, by
+            # the computer's name, never its id. Still refused.
+            from ...providers.failure_words import peer_gone_words
+
+            name = egress.friendly_name(provider, getattr(platform, "providers", None))
+            return f"{peer_gone_words(name)} Pick another model for this night task."
         if not provider or MT.cost_type(platform, provider, model) != MT.COST_PAY:
             return ""
         try:

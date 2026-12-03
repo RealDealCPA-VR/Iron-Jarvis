@@ -382,6 +382,20 @@ def local_only_refusal(platform: Any, record: Any, name: str) -> str:
     who = str(name or getattr(record, "name", "") or "that agent")
     provider = str(getattr(record, "provider", "") or "")
     model = str(getattr(record, "model", "") or "")
+    from ..providers import egress
+    from ..providers.failure_words import PEER_GONE_REASON
+
+    if egress.peer_gone(provider, _manager(platform)):
+        # Next leaps 42-a review round 6: its model is a paired computer's
+        # that no longer shares it. That, not Local only, is why: said so,
+        # by the computer's name. Still a refusal: nothing is started.
+        computer = egress.friendly_name(provider, _manager(platform))
+        words = model_words(platform, provider, model)
+        on = computer if words == computer else f"{words} on {computer}"
+        return (
+            f"'{who}' runs on {on}, and {computer} {PEER_GONE_REASON}. "
+            "Hand it to another team member, or do it yourself."
+        )
     return (
         f"'{who}' runs on {model_words(platform, provider, model)}, which is not on this PC "
         "or your network, and this work is Local only — nothing leaves your network. "
