@@ -250,14 +250,48 @@ def recent_lines(
     return [line for _when, line in merged[:RECENT_MAX]]
 
 
+class ProjectNotFound(LookupError):
+    """No project with that id."""
+
+
+def open_items_on_screen(platform: Any, project_id: str) -> dict[str, Any]:
+    """THE OWNER'S SCREEN ONLY (next leaps 04-c, ``GET
+    /projects/{id}/open-items``): the open items of the project's folder (and
+    the folders under it), each folder as a new chat's card there reads it
+    (``workmap/standing.under``). Never part of :func:`recent_lines`: what a
+    chat or run in the project is told is unchanged (a test pins it).
+    ``{folder, where_things_stand}``; a failed read is ``unreadable`` with
+    its words. Raises :class:`ProjectNotFound`. BLOCKING."""
+    from ..core.models import Project
+    from ..workmap import standing
+
+    engine = getattr(platform, "engine", None)
+    try:
+        if engine is None:
+            raise RuntimeError("there is no record")
+        with session_scope(engine) as db:
+            project = db.get(Project, str(project_id or ""))
+            if project is None:
+                raise ProjectNotFound(str(project_id or ""))
+            root = str(project.root or "").strip()
+    except ProjectNotFound:
+        raise
+    except Exception:  # noqa: BLE001 — said in words, never "nothing here"
+        log.info("project open items: the project could not be read", exc_info=True)
+        return {"folder": "", "where_things_stand": standing.unreadable()}
+    return {"folder": root, "where_things_stand": standing.under(platform, [root] if root else ())}
+
+
 __all__ = [
     "KIND_CHAT",
     "KIND_CODING",
     "OTHERS_MAX",
     "RECENT_MAX",
     "RUNS_MAX",
+    "ProjectNotFound",
     "age_words",
     "extra_entries",
+    "open_items_on_screen",
     "recent_lines",
     "run_line",
 ]

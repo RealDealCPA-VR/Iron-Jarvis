@@ -16,6 +16,7 @@
 import { normalizeIso, timeAgo } from "./format";
 import { couldnt, serverSentence, type FailureLike } from "./loadFailed";
 import { countWords, decodeEntries, type WorkItem } from "./workRecord";
+import { decodeWhereThingsStand, type WhereThingsStand } from "./whereThingsStand";
 
 /* ------------------------------------------------------------------ ids */
 
@@ -380,6 +381,9 @@ export interface ClientPageData {
   told: string;
   /** The folder that preview was built for ("" with no preview). */
   toldFor: string;
+  /** Next leaps 04-c: each folder's last work and open items, with Continue
+   *  (lib/whereThingsStand). Null unless it is a client now. */
+  whereThingsStand: WhereThingsStand | null;
 }
 
 function seenIn(v: unknown, max: number): SeenIn[] {
@@ -547,6 +551,7 @@ export function decodeClientPage(raw: unknown): ClientPageData | null {
     projects,
     told: str(r.told, 4000),
     toldFor: str(r.told_for, 1000),
+    whereThingsStand: status === "confirmed" ? decodeWhereThingsStand(r.where_things_stand) : null,
   };
 }
 

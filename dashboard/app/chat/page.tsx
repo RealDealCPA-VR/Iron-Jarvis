@@ -333,7 +333,15 @@ import { ChatFolderChip } from "@/components/chat/ChatFolderChip";
 import { FolderChip, useFolderPicker } from "@/components/folders/FolderChip";
 // Next leaps 04-a (build-out plan R2.1): the card when a new chat's folder is picked.
 import { ChatPickUpCard } from "@/components/work/PickUpCard";
-import { CONTINUE_SENTENCE, PICK_ITEM_SENTENCE, continuedItemTitle, continuedTitle } from "@/lib/pickUp";
+import {
+  CONTINUE_ASK_MS,
+  CONTINUE_SENTENCE,
+  PICK_ITEM_SENTENCE,
+  continuedItemTitle,
+  continuedTitle,
+  folderNoteKey,
+  takeContinueAsk,
+} from "@/lib/pickUp";
 import {
   CHAT_NO_FOLDER_TITLE,
   CLEAR_CHAT_FOLDER_TITLE,
@@ -5894,7 +5902,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         composer.setText(ask);
         inputRef.current?.focus();
       }
-      if (folderParam && !thread) pickChatFolder(folderParam);
+      if (folderParam && !thread) {
+        pickChatFolder(folderParam);
+        // Next leaps 04-c: Continue pressed for this folder on a client's
+        // page, moments ago in this window (never from the address): the
+        // card presses its own Continue once it is read (continueOnRead).
+        continueAskRef.current = takeContinueAsk(folderParam) ? { folder: folderParam, at: Date.now() } : null;
+      }
       // v1.506.0 (north-star 6.5, D11): the desktop's hotkey quick window
       // lands here as `?new=1&quick=1`. Its words wait in the desktop's main
       // process, never in the URL; taken once and sent through the latest
@@ -6216,6 +6230,15 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    * - the daemon is asked whether the chat can work there, and a refusal is
    *   said under the chip. The pick stands either way.
    */
+  // Next leaps 04-c: the Continue a client's page asked this new chat for (its
+  // folder and when it arrived); offered to the card once, then gone.
+  const continueAskRef = useRef<{ folder: string; at: number } | null>(null);
+  function continueAskedFor(folder: string): boolean {
+    const asked = continueAskRef.current;
+    if (!asked || folderNoteKey(asked.folder) !== folderNoteKey(folder)) return false;
+    continueAskRef.current = null;
+    return Date.now() - asked.at <= CONTINUE_ASK_MS;
+  }
   function pickChatFolder(path: string) {
     const p = path.trim();
     if (!p) return;
@@ -15283,6 +15306,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         onContinueItem={(card, item) =>
                           send(PICK_ITEM_SENTENCE, { title: continuedItemTitle(card, item), pickUpItem: item.id })
                         }
+                        continueOnRead={continueAskedFor}
                       />
                     </div>
                   ) : null}

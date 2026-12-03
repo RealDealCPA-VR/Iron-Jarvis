@@ -100,6 +100,9 @@ import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { ConfirmButton } from "@/components/ui";
 import { EntryRow } from "@/components/memory/WorkByFolder";
 import { PIECE_NOT_LISTED_WORDS, PIECE_OPEN_IN_MEMORY, focusedWorkId, memoryPieceHref } from "@/lib/workHistory";
+// Next leaps 04-c: the page opens with "Where things stand".
+import { WhereThingsStandList } from "@/components/work/WhereThingsStand";
+import { STAND_ABOUT, WHERE_THINGS_STAND } from "@/lib/whereThingsStand";
 
 type PageState =
   | { state: "loading" }
@@ -252,6 +255,17 @@ export function ClientPage({ id }: { id: string }) {
           </Link>
         </p>
       )}
+
+      {/* Next leaps 04-c: where each folder stands (the owner's screen only;
+          a chat is told what its own folder's card shows, nothing more).
+          Only for a client now (decodeClientPage): a waiting name shows
+          nothing. */}
+      {d.whereThingsStand ? (
+        <Section id="client-where-things-stand" title={WHERE_THINGS_STAND}>
+          <p className="mt-1 max-w-2xl text-[12px] text-zinc-500">{STAND_ABOUT}</p>
+          <WhereThingsStandList stand={d.whereThingsStand} canContinue />
+        </Section>
+      ) : null}
 
       <Folders data={d} busy={busy} press={press} />
       <Preferences data={d} busy={busy} press={press} />

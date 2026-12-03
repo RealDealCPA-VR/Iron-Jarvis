@@ -69,6 +69,8 @@ import { sessionHref } from "@/lib/missionLinks";
 import { ProjectCodingSessions } from "@/components/projects/ProjectCodingSessions";
 // v1.499.0 (leap 3, Phase 3): "Client: Hartleys" when the folder is a client's.
 import { ClientOfFolder } from "@/components/clients/ClientPage";
+// Next leaps 04-c: the Activity tab shows the open items of the project's folder.
+import { ProjectOpenItems } from "@/components/work/WhereThingsStand";
 import { modelPickTitle, modelPickWords } from "@/lib/onboarding";
 
 /** GET /projects/{id} → the project (plus workspace fields) and recent sessions. */
@@ -1224,7 +1226,15 @@ function ProjectWorkspaceInner({
                   </div>
                 )}
                 {tab === "media" && <ProjectMedia projectId={id} />}
-                {tab === "activity" && <ActivityList projectId={id} />}
+                {tab === "activity" && (
+                  // 04-c: what is still open in the project's folder (read once
+                  // when the tab opens, never polled; nothing when nothing is
+                  // open), above its recent activity.
+                  <div className="space-y-4">
+                    <ProjectOpenItems projectId={id} />
+                    <ActivityList projectId={id} />
+                  </div>
+                )}
               </div>
               {showRail && (
                 <aside className="min-w-0">

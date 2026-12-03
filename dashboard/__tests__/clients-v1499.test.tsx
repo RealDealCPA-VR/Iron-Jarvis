@@ -99,6 +99,11 @@ import { WorkByFolder } from "@/components/memory/WorkByFolder";
 import { NAV_ENTRIES, NON_RAIL_ENTRIES, labelForPath } from "@/lib/nav";
 import { SIDEBAR_HREFS, SURFACES, surfaceFor, ungrouped } from "@/lib/surfaces";
 import { scorePalette, type PaletteItem } from "@/lib/palette";
+// Next leaps 04-c: where things stand.
+import * as PICK_UP from "@/lib/pickUp";
+import { decodeWhereThingsStand, folderDoor, moreFoldersWords } from "@/lib/whereThingsStand";
+import { noticeDoor } from "@/lib/improvements";
+import { ProjectOpenItems } from "@/components/work/WhereThingsStand";
 
 const ROOT = join(__dirname, "..");
 const src = (p: string) => readFileSync(join(ROOT, p), "utf8").replace(/\r\n/g, "\n");
@@ -960,5 +965,247 @@ describe("the second review", () => {
     });
     expect(await screen.findByTestId("your-client")).toHaveTextContent("Hartleys");
     expect(screen.queryByTestId("your-clients-failed")).toBeNull();
+  });
+});
+
+/* ========================================== where things stand (next leaps 04-c) */
+
+describe("where things stand (next leaps 04-c)", () => {
+  const YEAR = "C:\\Clients\\Hartleys\\2026";
+  const SCANS = "D:\\Scans\\Hartleys";
+  const door = (folder: string) => `/chat?new=1&folder=${encodeURIComponent(folder)}`;
+  const I1 = "open_aaaaaaaaaaa1";
+  const I2 = "open_aaaaaaaaaaa2";
+  const I3 = "open_aaaaaaaaaaa3";
+  const STAND = () => ({
+    folders: [
+      {
+        folder: YEAR, name: "2026", label: "Hartleys › 2026", door: door(YEAR),
+        last: { id: "chat:c1", kind: "chat", title: "Plan the spring catalogue", at: recent(), link: "/chat?thread=c1", outcome: "" },
+        open: [
+          { id: I1, text: "Ask Ann about the print run", entry_id: "chat:c1", title: "Plan the spring catalogue", link: "/chat?thread=c1", at: recent(), maybe_done: false },
+          { id: I2, text: "Choose the paper", entry_id: "chat:c1", title: "Plan the spring catalogue", link: "/chat?thread=c1", at: recent(), maybe_done: false },
+        ],
+        open_count: 2, unreadable: false, words: "",
+      },
+      {
+        folder: SCANS, name: "Hartleys", label: "Scans › Hartleys", door: door(SCANS),
+        last: { id: "chat:c2", kind: "chat", title: "Sort the scanned letters", at: recent(), link: "/chat?thread=c2", outcome: "failed" },
+        open: [
+          { id: I3, text: "Send the signed letter back to Tom", entry_id: "chat:c2", title: "Sort the scanned letters", link: "/chat?thread=c2", at: recent(), maybe_done: true },
+        ],
+        open_count: 1, unreadable: false, words: "",
+      },
+    ],
+    more: 0, open_count: 3, unreadable: false, words: "",
+  });
+  const page = (stand: unknown = STAND(), over: Record<string, unknown> = {}) => ({
+    ...PAGE(), where_things_stand: stand, ...over,
+  });
+
+  it("the page opens with it: each folder's last work and every open item, with Continue per folder", async () => {
+    await openPage(page());
+    const section = screen.getByTestId("client-where-things-stand");
+    expect(within(section).getByRole("heading", { name: "Where things stand" })).toBeTruthy();
+    // It comes first, before the folders and everything else.
+    const folders = screen.getByTestId("client-folders");
+    expect(section.compareDocumentPosition(folders) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const rows = within(section).getAllByTestId("stand-folder");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Hartleys › 2026");
+    expect(within(rows[0]).getByTestId("stand-last").textContent).toMatch(/^Last time \(\d+ \w{3}\): Plan the spring catalogue$/);
+    expect(within(within(rows[0]).getByTestId("stand-last")).getByRole("link").getAttribute("href")).toBe("/chat?thread=c1");
+    expect(within(rows[0]).getByTestId("stand-open").textContent).toContain("Ask Ann about the print run");
+    expect(within(rows[0]).getByTestId("stand-open").textContent).toContain("Choose the paper");
+    expect(within(rows[1]).getByTestId("stand-last").textContent).toContain("Sort the scanned letters (failed)");
+    expect(within(rows[1]).getByTestId(`stand-item-${I3}`).textContent).toBe(
+      "Send the signed letter back to Tom · from Sort the scanned letters",
+    );
+    // Continue per folder: 03-a's door for exactly that folder, one quiet press each.
+    const presses = within(section).getAllByTestId("stand-continue");
+    expect(presses.map((p) => p.getAttribute("href"))).toEqual([door(YEAR), door(SCANS)]);
+    expect(presses[0].textContent).toBe("Continue");
+    expect(presses[0].getAttribute("title")).toBe(
+      `Opens a new chat in this folder and sends "${PICK_UP.CONTINUE_SENTENCE}"`,
+    );
+  });
+
+  it("Continue asks the new chat in that folder, and only that one, to press its own Continue", async () => {
+    await openPage(page());
+    const [first] = within(screen.getByTestId("client-where-things-stand")).getAllByTestId("stand-continue");
+    fireEvent.click(first);
+    expect(PICK_UP.takeContinueAsk(SCANS)).toBe(false);
+    // Taken: the ask is gone, whatever folder asked.
+    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(false);
+    fireEvent.click(first);
+    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(true);
+    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(false);
+    // An old ask is never taken.
+    PICK_UP.askContinueIn(YEAR, Date.now() - PICK_UP.CONTINUE_ASK_MS - 1);
+    expect(PICK_UP.takeContinueAsk(YEAR)).toBe(false);
+    // Nothing is posted from the client's page itself.
+    expect(H.posts).toEqual([]);
+  });
+
+  it("only 03-a's door, for exactly that folder, is ever opened", () => {
+    expect(folderDoor(door(YEAR), YEAR)).toBe(door(YEAR));
+    expect(noticeDoor({ door: door(YEAR) })).toBe(door(YEAR));
+    expect(folderDoor(door(SCANS), YEAR)).toBe("");
+    expect(folderDoor("https://example.com/chat?new=1&folder=x", "x")).toBe("");
+    expect(folderDoor("/chat?new=1&folder=a&ask=send%20it", "a")).toBe("");
+    const decoded = decodeWhereThingsStand({
+      ...STAND(),
+      folders: [{ ...STAND().folders[0], door: "/settings" }, STAND().folders[1]],
+    });
+    expect(decoded?.folders.map((f) => f.door)).toEqual(["", door(SCANS)]);
+  });
+
+  it("a folder with no door shows no Continue", async () => {
+    await openPage(page({ ...STAND(), folders: [{ ...STAND().folders[0], door: "/elsewhere" }] }));
+    const section = screen.getByTestId("client-where-things-stand");
+    expect(within(section).getAllByTestId("stand-folder")).toHaveLength(1);
+    expect(within(section).queryByTestId("stand-continue")).toBeNull();
+  });
+
+  it("a name still waiting for a yes, or one that is not a client now, shows nothing", async () => {
+    await openPage(page(STAND(), { client: { ...PAGE().client, status: "proposed", confirmed_at: null } }));
+    expect(screen.queryByTestId("client-where-things-stand")).toBeNull();
+    expect(screen.queryByText("Ask Ann about the print run")).toBeNull();
+    cleanup();
+    await openPage(page(STAND(), { client: { ...PAGE().client, status: "declined" } }));
+    expect(screen.queryByTestId("client-where-things-stand")).toBeNull();
+    cleanup();
+    // An older Iron Jarvis sends none: no section.
+    await openPage(PAGE());
+    expect(screen.queryByTestId("client-where-things-stand")).toBeNull();
+  });
+
+  it("a folder that could not be read says so in words, never 'nothing here', and has no Continue", async () => {
+    const words = "This folder's earlier work could not be read just now.";
+    await openPage(page({
+      ...STAND(),
+      folders: [STAND().folders[0], { folder: SCANS, name: "Hartleys", label: "Scans › Hartleys", door: door(SCANS), last: null, open: [], open_count: 0, unreadable: true, words }],
+    }));
+    const rows = within(screen.getByTestId("client-where-things-stand")).getAllByTestId("stand-folder");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[1]).getByTestId("stand-folder-unreadable")).toHaveTextContent(words);
+    expect(within(rows[1]).queryByTestId("stand-continue")).toBeNull();
+  });
+
+  it("a list that could not be read says so; no earlier work is one plain line; more folders are counted", async () => {
+    const unreadable = "Where things stand could not be read just now. Nothing was changed.";
+    await openPage(page({ folders: [], more: 0, open_count: 0, unreadable: true, words: unreadable }));
+    expect(screen.getByTestId("stand-unreadable")).toHaveTextContent(unreadable);
+    expect(screen.queryByTestId("stand-nothing")).toBeNull();
+    cleanup();
+    await openPage(page({ folders: [], more: 0, open_count: 0, unreadable: false, words: "No earlier work on record in these folders yet." }));
+    expect(screen.getByTestId("stand-nothing")).toHaveTextContent("No earlier work on record in these folders yet.");
+    cleanup();
+    await openPage(page({ ...STAND(), more: 2 }));
+    expect(screen.getByTestId("stand-more")).toHaveTextContent("and 2 more folders with earlier work");
+    expect(moreFoldersWords(1)).toBe("and 1 more folder with earlier work");
+    expect(moreFoldersWords(0)).toBe("");
+  });
+
+  it("is read once when the page opens, never polled", async () => {
+    await openPage(page());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(H.gets.filter((p) => p === `/clients/${HID}`)).toHaveLength(1);
+  });
+
+  it("the oldest three items of a folder, then Show N more", async () => {
+    const many = Array.from({ length: 5 }, (_, i) => ({
+      id: `open_bbbbbbbbbbb${i}`, text: `Item ${i}`, entry_id: "chat:c1", title: "Plan the spring catalogue",
+      link: "/chat?thread=c1", at: recent(), maybe_done: false,
+    }));
+    await openPage(page({ ...STAND(), folders: [{ ...STAND().folders[0], open: many, open_count: 5 }] }));
+    const row = within(screen.getByTestId("client-where-things-stand")).getByTestId("stand-folder");
+    expect(within(row).getAllByText(/^Item \d$/)).toHaveLength(3);
+    fireEvent.click(within(row).getByTestId("stand-open-more"));
+    expect(within(row).getAllByText(/^Item \d$/)).toHaveLength(5);
+  });
+
+  it("its words are in the vocabulary", () => {
+    const vocab = readFileSync(join(ROOT, "..", "VOCABULARY.md"), "utf8");
+    expect(vocab).toContain("**Where things stand**");
+    expect(vocab).toContain("**Still open in this folder**");
+  });
+});
+
+describe("a Project's Activity shows the open items of its folder (next leaps 04-c)", () => {
+  const PATH = "/projects/p1/open-items";
+  const YEAR = "C:\\Clients\\Hartleys\\2026";
+  const answer = (open: unknown[]) => ({
+    folder: YEAR,
+    where_things_stand: {
+      folders: [{
+        folder: YEAR, name: "2026", label: "Hartleys › 2026", door: `/chat?new=1&folder=${encodeURIComponent(YEAR)}`,
+        last: { id: "chat:c1", kind: "chat", title: "Plan the spring catalogue", at: recent(), link: "/chat?thread=c1", outcome: "" },
+        open, open_count: open.length, unreadable: false, words: "",
+      }],
+      more: 0, open_count: open.length, unreadable: false, words: "",
+    },
+  });
+  const ITEM = { id: "open_cccccccccccc", text: "Ask Ann about the print run", entry_id: "chat:c1", title: "Plan the spring catalogue", link: "/chat?thread=c1", at: recent(), maybe_done: false };
+
+  it("reads once and lists them, with no Continue (a chat in a project is told the project's activity)", async () => {
+    H.answers[PATH] = answer([ITEM]);
+    render(<ProjectOpenItems projectId="p1" />);
+    const box = await screen.findByTestId("project-open-items");
+    expect(within(box).getByRole("heading", { name: "Still open in this folder" })).toBeTruthy();
+    expect(box.textContent).toContain("Ask Ann about the print run · from Plan the spring catalogue");
+    expect(within(box).queryByTestId("stand-continue")).toBeNull();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(H.gets.filter((p) => p === PATH)).toHaveLength(1);
+  });
+
+  it("nothing open, no folder, or an older Iron Jarvis: nothing at all", async () => {
+    H.answers[PATH] = answer([]);
+    const { container } = render(<ProjectOpenItems projectId="p1" />);
+    await act(async () => {});
+    expect(container.innerHTML).toBe("");
+    cleanup();
+    H.answers[PATH] = { folder: "", where_things_stand: { folders: [], more: 0, open_count: 0, unreadable: false, words: "" } };
+    const second = render(<ProjectOpenItems projectId="p1" />);
+    await act(async () => {});
+    expect(second.container.innerHTML).toBe("");
+    cleanup();
+    delete H.answers[PATH];
+    const third = render(<ProjectOpenItems projectId="p1" />);
+    await act(async () => {});
+    expect(third.container.innerHTML).toBe("");
+  });
+
+  it("a read that failed says so in words, and Try again reads again", async () => {
+    H.answers[PATH] = { __fail: { status: 503, message: "x" } };
+    render(<ProjectOpenItems projectId="p1" />);
+    const failed = await screen.findByTestId("project-open-items-failed");
+    expect(failed.textContent).toContain("What is still open in this folder couldn't load");
+    H.answers[PATH] = answer([ITEM]);
+    await act(async () => {
+      fireEvent.click(within(failed).getByRole("button"));
+    });
+    expect(await screen.findByText(/Ask Ann about the print run/)).toBeTruthy();
+    // A list the daemon could not read says so in its words.
+    cleanup();
+    H.answers[PATH] = { folder: YEAR, where_things_stand: { folders: [], more: 0, open_count: 0, unreadable: true, words: "Where things stand could not be read just now. Nothing was changed." } };
+    render(<ProjectOpenItems projectId="p1" />);
+    expect(await screen.findByTestId("stand-unreadable")).toHaveTextContent("could not be read just now");
+    // A project that could not be read (no folder known) says so as well.
+    cleanup();
+    H.answers[PATH] = { folder: "", where_things_stand: { folders: [], more: 0, open_count: 0, unreadable: true, words: "Where things stand could not be read just now. Nothing was changed." } };
+    render(<ProjectOpenItems projectId="p1" />);
+    expect(await screen.findByTestId("stand-unreadable")).toHaveTextContent("could not be read just now");
+  });
+
+  it("is mounted on the Project page's Activity tab, read once, never polled", () => {
+    const page = src("app/projects/[id]/page.tsx");
+    expect(page).toMatch(/tab === "activity" && \([\s\S]{0,400}<ProjectOpenItems projectId=\{id\} \/>[\s\S]{0,80}<ActivityList projectId=\{id\} \/>/);
+    const comp = src("components/work/WhereThingsStand.tsx");
+    expect(comp).not.toMatch(/usePolledApi|setInterval/);
   });
 });

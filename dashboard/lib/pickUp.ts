@@ -481,3 +481,42 @@ export function forgetPickUpNote(folder: string): void {
     /* a browser that keeps nothing has nothing to forget */
   }
 }
+
+// ------------------------------- Continue from a client's page (next leaps 04-c)
+
+/** How long a Continue pressed on a client's page waits for the new chat it
+ *  opens to read its card. */
+export const CONTINUE_ASK_MS = 30_000;
+
+let continueAsk: { key: string; at: number } | null = null;
+
+/**
+ * Next leaps 04-c: Continue on a client's page ("Where things stand") opens
+ * 03-a's new-chat door for that folder (`/chat?new=1&folder=`), and the new
+ * chat's card then presses its own Continue once it is read (D-04.1: the
+ * work starts at once, with CONTINUE_SENTENCE and nothing else). The ask is
+ * kept in this window's memory only, never in the address or the browser's
+ * storage: the door alone never sends (a suggestion's Yes, a link opened
+ * anywhere else), and only the folder's one-way digest is held. One ask at a
+ * time; it is taken once, and only within CONTINUE_ASK_MS.
+ */
+export function askContinueIn(folder: string, now: number = Date.now()): void {
+  const place = folder.trim();
+  continueAsk = place ? { key: folderNoteKey(place), at: now } : null;
+}
+
+/** The new chat's side (the door's arrival): was Continue pressed for THIS
+ *  folder moments ago in this window? True once; an ask for another folder,
+ *  or an old one, is never taken (and goes). */
+export function takeContinueAsk(folder: string, now: number = Date.now()): boolean {
+  const ask = continueAsk;
+  continueAsk = null;
+  const place = folder.trim();
+  if (!ask || !place || ask.key !== folderNoteKey(place)) return false;
+  return now >= ask.at && now - ask.at <= CONTINUE_ASK_MS;
+}
+
+/** Said on the new chat's card when Continue was pressed on a client's page
+ *  but this chat has no earlier work here to continue (a Local only chat
+ *  and the page may see different work): nothing was sent. */
+export const PICK_UP_NOTHING_TO_CONTINUE = "Nothing was sent: no earlier work in this folder is on record for this chat.";

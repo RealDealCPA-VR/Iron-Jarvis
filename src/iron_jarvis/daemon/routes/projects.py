@@ -488,6 +488,18 @@ def register(app: FastAPI, d) -> None:
             "coding_sessions": coding,
         }
 
+    @app.get("/projects/{project_id}/open-items")
+    def get_project_open_items(project_id: str) -> dict[str, Any]:
+        """Next leaps 04-c: the open items of the project's folder, for the
+        project's Activity (the owner's screen only; a chat or run in the
+        project is told nothing new). A plain def: off the event loop."""
+        from ...projects.recent_activity import ProjectNotFound, open_items_on_screen
+
+        try:
+            return open_items_on_screen(d.platform, project_id)
+        except ProjectNotFound:
+            raise HTTPException(status_code=404, detail="That project is not on record.") from None
+
     @app.patch("/projects/{project_id}")
     def patch_project(project_id: str, body: ProjectPatch) -> dict[str, Any]:
         return update_project_record(d, project_id, body)

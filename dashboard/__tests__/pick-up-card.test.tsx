@@ -147,9 +147,14 @@ import { StartComposer } from "@/components/buildCode/StartComposer";
 import { PickUpCard } from "@/components/work/PickUpCard";
 import { decodeCodingTools } from "@/lib/buildApp";
 import {
+  CONTINUE_ASK_MS,
   CONTINUE_SENTENCE,
   PICK_ITEM_SENTENCE,
+  PICK_UP_NOTHING_TO_CONTINUE,
   PICK_UP_TOOL_NOTE,
+  askContinueIn,
+  folderNoteKey,
+  takeContinueAsk,
   afterAnswer,
   continuedItemTitle,
   continuedTitle,
@@ -1149,5 +1154,176 @@ describe("open items that stay until they are done (04-b)", () => {
     render(<StartComposer tools={TOOLS} toolsError={null} startFolder={BOOKS} onStarted={() => {}} />);
     const row2 = await screen.findByTestId(`pick-up-item-${ITEM}`);
     expect(within(row2).queryByTestId(`pick-up-item-continue-${ITEM}`)).toBeNull();
+  });
+});
+
+/* --------------------------------------- Continue from a client's page (04-c) */
+
+describe("Continue pressed on a client's page (next leaps 04-c)", () => {
+  const door = (f: string) => `/chat?new=1&folder=${encodeURIComponent(f)}`;
+  const userWords = () =>
+    H.stream.bodies.flatMap((b) =>
+      (b.messages as { role: string; content: string }[]).filter((m) => m.role === "user").map((m) => m.content),
+    );
+  const settle = () =>
+    act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+  const NOTHING = {
+    folder: BOOKS, name: "Books", client: null, last: null, done: [], decided: [], open: [], closed_lately: [],
+    pieces: 0, recap_pending: false, full: false, in_project: false, words: "No earlier work on record in this folder.",
+  };
+  afterEach(() => {
+    takeContinueAsk(""); // nothing is left asked for the next test
+    window.history.replaceState({}, "", "/chat");
+  });
+
+  it("the new chat in that folder starts at once with the fixed sentence, once, named after the work", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(BOOKS);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    await waitFor(() => expect(H.stream.bodies).toHaveLength(1));
+    expect(H.stream.bodies[0].workspace_dir).toBe(BOOKS);
+    expect(userWords()).toEqual([CONTINUE_SENTENCE]);
+    await waitFor(() => expect(H.api.puts.some((p) => p.path === "/chat/threads/new")).toBe(true));
+    expect(H.api.puts.find((p) => p.path === "/chat/threads/new")?.body.title).toBe(CONTINUED);
+    await settle();
+    expect(H.stream.bodies).toHaveLength(1);
+    expect(pickUpReads()).toEqual([pickUpPath(BOOKS)]);
+  });
+
+  it("the door alone (a suggestion's Yes, a link) sends nothing: the card waits for the owner's own press", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("an ask for another folder, or an old one, sends nothing", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(LEDGERS);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+    cleanup();
+    askContinueIn(BOOKS, Date.now() - CONTINUE_ASK_MS - 1);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("taken once: a second visit of the same door sends nothing", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(BOOKS);
+    expect(takeContinueAsk(BOOKS)).toBe(true);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("with no earlier work here for this chat, it says nothing was sent", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = NOTHING;
+    askContinueIn(BOOKS);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    expect(await screen.findByTestId("pick-up-nothing-sent")).toHaveTextContent(PICK_UP_NOTHING_TO_CONTINUE);
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("a first read that failed never sends later by itself: Try again only shows the card", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = new H.FakeApiError("busy", 503);
+    askContinueIn(BOOKS);
+    window.history.replaceState({}, "", door(BOOKS));
+    render(<ChatPage />);
+    const failed = await screen.findByTestId("pick-up-failed");
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    fireEvent.click(within(failed).getByRole("button"));
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+  });
+
+  it("words already in the box are never replaced or joined", async () => {
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    askContinueIn(BOOKS);
+    window.history.replaceState({}, "", `${door(BOOKS)}&ask=${encodeURIComponent("Draft the party invite")}`);
+    render(<ChatPage />);
+    await waitFor(() => expect(pickUpReads()).toEqual([pickUpPath(BOOKS)]));
+    await settle();
+    expect(H.stream.bodies).toHaveLength(0);
+    expect(screen.queryByTestId("pick-up-card")).toBeNull();
+  });
+
+  it("a card read that lands long after the door (an ask gone stale) sends nothing", async () => {
+    let release: (v: unknown) => void = () => {};
+    H.api.getResponses[pickUpPath(BOOKS)] = () => new Promise((r) => (release = r));
+    askContinueIn(BOOKS);
+    window.history.replaceState({}, "", door(BOOKS));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      render(<ChatPage />);
+      await waitFor(() => expect(pickUpReads()).toEqual([pickUpPath(BOOKS)]));
+      vi.setSystemTime(Date.now() + CONTINUE_ASK_MS + 1000);
+      await act(async () => {
+        release(answer());
+      });
+      expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+      await settle();
+      expect(H.stream.bodies).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the card offers it once per folder, on its first read only, and presses its own Continue once", async () => {
+    const asked: string[] = [];
+    const sent: string[] = [];
+    const always = (f: string) => {
+      asked.push(f);
+      return true;
+    };
+    H.api.getResponses[pickUpPath(BOOKS)] = new H.FakeApiError("busy", 503);
+    const view = render(
+      <PickUpCard folder={BOOKS} onContinue={(c) => void sent.push(c.last.title)} continueOnRead={always} />,
+    );
+    const failed = await screen.findByTestId("pick-up-failed");
+    H.api.getResponses[pickUpPath(BOOKS)] = answer();
+    fireEvent.click(within(failed).getByRole("button"));
+    expect(await screen.findByTestId("pick-up-continue")).toBeTruthy();
+    await settle();
+    expect(asked).toEqual([BOOKS]);
+    expect(sent).toEqual([]);
+    view.unmount();
+    // A first read that lands a card: its own Continue, once, however often it draws.
+    asked.length = 0;
+    const again = render(
+      <PickUpCard folder={BOOKS} onContinue={(c) => void sent.push(c.last.title)} continueOnRead={always} />,
+    );
+    await waitFor(() => expect(sent).toHaveLength(1));
+    again.rerender(
+      <PickUpCard folder={BOOKS} onContinue={(c) => void sent.push(c.last.title)} continueOnRead={always} />,
+    );
+    await settle();
+    expect(asked).toEqual([BOOKS]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("the ask lives in this window's memory only: never in the address or the browser's storage", () => {
+    askContinueIn(BOOKS);
+    const kept = JSON.stringify({ ...window.localStorage }) + JSON.stringify({ ...window.sessionStorage });
+    expect(kept.toLowerCase()).not.toContain("books");
+    expect(kept).not.toContain(folderNoteKey(BOOKS));
+    expect(window.location.search).toBe("");
+    expect(takeContinueAsk(BOOKS)).toBe(true);
   });
 });

@@ -1,7 +1,10 @@
 """What the two client pages read (v1.499.0, builder A).
 
-Plain, BLOCKING reads (the routes are plain ``def``). They WRITE NOTHING and
-never mint a suggestion. Every claim names the record it came from: a
+Plain, BLOCKING reads (the routes are plain ``def``). They WRITE NOTHING of a
+client's and never mint a suggestion (next leaps 04-c: reading each folder's
+card for "Where things stand" brings the work record up to date and carries
+kept recaps into open items, as every reader of the record does). Every claim
+names the record it came from: a
 decision names the recap and the work it came from, a person the titles or
 file names they were seen in, a folder how it became the client's. Nothing
 here is told to a model, and nothing is read from disk.
@@ -438,7 +441,15 @@ def client_page(platform: Any, client_id: str) -> dict[str, Any]:
          people:[{name,how:"title"|"file"|"email",seen_in:[{entry_id,title,link}]}],
          preferences:[{id,text,origin,local_only,evidence,created_at}],
          named_elsewhere:[{entry_id,title,link,folder_name}],
-         projects:[{id,name,root}], told: str}
+         projects:[{id,name,root}], told: str,
+         where_things_stand: {folders:[{folder,name,label,door,last,open,
+                              open_count,unreadable,words}], more,
+                              open_count, unreadable, words} | null}
+
+    Where things stand (next leaps 04-c, ``workmap/standing.for_client``):
+    each of its folders holding earlier work, as a new chat's card there
+    reads it (the last work and every open item), with 03-a's new-chat door;
+    null unless the client is CONFIRMED; the owner's screen only, never told.
 
     Work: the work in its folders and under them (≤ 8 folders, a coding
     session's own copies counted), newest first, 100 shown. Files: the
@@ -540,7 +551,14 @@ def client_page(platform: Any, client_id: str) -> dict[str, Any]:
     # The folder the preview was built for: a chat in another of its folders
     # is told a different "other folders" list (the independent review).
     told_for = first if told else ""
+    # Next leaps 04-c: "Where things stand" (the owner's screen only; never
+    # told to a model). None unless the client is confirmed.
+    from .. import standing
+
+    stand = standing.for_client(platform, cid, str(row.status or ""),
+                                [str(f.folder or f.folder_key) for f in live])
     return {
+        "where_things_stand": stand,
         "told_for": told_for,
         "client": client,
         "folders": folders,

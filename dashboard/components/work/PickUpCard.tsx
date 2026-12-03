@@ -36,6 +36,13 @@
  * itself). "Closed lately" starts FOLDED; each closed item's ⋯ menu has
  * Reopen. Each answer is one POST, and the card moves the item only when the
  * daemon's answer says it moved; a failed press says so in words.
+ *
+ * CONTINUE FROM A CLIENT'S PAGE (next leaps 04-c, R3.37): "Where things
+ * stand" opens 03-a's new-chat door for a folder and asks this card, through
+ * the host's `continueOnRead`, to press its own Continue. Asked ONCE per
+ * folder, on its first read: a card sends CONTINUE_SENTENCE (the same press);
+ * a folder with nothing here for this chat says that nothing was sent; a
+ * failed read never sends later; words or files in the box drop the ask.
  */
 
 import Link from "next/link";
@@ -65,6 +72,7 @@ import {
   PICK_UP_MAYBE_DONE,
   PICK_UP_MAYBE_NO,
   PICK_UP_MAYBE_YES,
+  PICK_UP_NOTHING_TO_CONTINUE,
   PICK_UP_PENDING,
   PICK_UP_STILL_OPEN,
   PICK_UP_TOOL_NOTE,
@@ -219,6 +227,7 @@ export function PickUpCard({
   disabled = false,
   onContinue,
   onContinueItem,
+  continueOnRead,
 }: {
   /** The folder the new chat or session is in; null / "" = none (nothing drawn). */
   folder: string | null | undefined;
@@ -240,6 +249,13 @@ export function PickUpCard({
    *  `pick_up_item`). Left out (a host that cannot say which item): an item
    *  has no Continue of its own, only its ⋯ menu. */
   onContinueItem?: (card: PickUp, item: PickUpItem) => void | Promise<unknown>;
+  /** Next leaps 04-c: asked ONCE, when the first read for a folder lands,
+   *  whether Continue was already pressed for that folder (on a client's
+   *  page, `lib/pickUp.askContinueIn`). True: the card presses its own
+   *  Continue (the same press: the same sentence and name; never while the
+   *  box holds words or files), or, with nothing here to continue, says
+   *  that nothing was sent. */
+  continueOnRead?: (folder: string) => boolean;
 }) {
   const place = (folder ?? "").trim();
   const [read, setRead] = useState<Read>({ state: "idle" });
@@ -255,12 +271,50 @@ export function PickUpCard({
   const sendingRef = useRef(false);
   const itemBusyRef = useRef(false);
   const alive = useRef(true);
+  // 04-c: the folder whose first read was already offered to `continueOnRead`,
+  // and whether that ask found nothing here to continue.
+  const askedFor = useRef("");
+  const [nothingSent, setNothingSent] = useState("");
+  const onContinueRef = useRef(onContinue);
+  onContinueRef.current = onContinue;
+  const continueOnReadRef = useRef(continueOnRead);
+  continueOnReadRef.current = continueOnRead;
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
     };
   }, []);
+
+  /** Continue: CONTINUE_SENTENCE and nothing else, through the host's own
+   *  send. A second press while the first is still being sent does nothing. */
+  async function continueWith(card: PickUp) {
+    if (sendingRef.current || disabled) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await onContinueRef.current(card);
+    } finally {
+      sendingRef.current = false;
+      if (alive.current) setSending(false);
+    }
+  }
+
+  // 04-c: Continue pressed on a client's page for this folder. Offered once,
+  // on the folder's FIRST read (a Try again later never sends by itself);
+  // taken and dropped while the box holds words or files (a draft is never
+  // replaced or joined, then or later); waits while the host is busy.
+  useEffect(() => {
+    const ask = continueOnReadRef.current;
+    if (!ask || disabled || !place) return;
+    if (read.state === "idle" || read.state === "reading" || read.folder !== place) return;
+    if (askedFor.current === place) return;
+    askedFor.current = place;
+    if (!ask(place) || hidden) return;
+    if (read.state === "card") void continueWith(read.card);
+    else if (read.state === "none") setNothingSent(place);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- continueWith reads refs
+  }, [read, place, hidden, disabled]);
 
   // ONE read per folder (and per Local only switch, and per Try again).
   useEffect(() => {
@@ -294,6 +348,15 @@ export function PickUpCard({
     };
   }, [place, local, chatCode, nonce]);
 
+  if (!hidden && place && read.state === "none" && nothingSent === place && read.folder === place) {
+    return (
+      <div data-testid="pick-up-card" data-state="nothing-sent" className="w-full min-w-0 px-1">
+        <p data-testid="pick-up-nothing-sent" role="status" className="py-1 text-[12px] text-zinc-500">
+          {PICK_UP_NOTHING_TO_CONTINUE}
+        </p>
+      </div>
+    );
+  }
   if (hidden || !place || read.state === "idle" || read.state === "reading" || read.state === "none") return null;
   if (read.folder !== place) return null;
   if (read.state === "failed") {
@@ -312,16 +375,8 @@ export function PickUpCard({
   const card = read.card;
   if (hiddenNow || isHidden(place, card)) return null;
 
-  async function press() {
-    if (sendingRef.current || disabled) return;
-    sendingRef.current = true;
-    setSending(true);
-    try {
-      await onContinue(card);
-    } finally {
-      sendingRef.current = false;
-      if (alive.current) setSending(false);
-    }
+  function press() {
+    return continueWith(card);
   }
 
   async function pressItem(item: PickUpItem) {

@@ -129,6 +129,41 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A client's page shows where things stand (v1.654.0)
+
+A client's page (**Clients**, then the client) now opens with **Where things
+stand**: each of the client's folders that holds earlier work, with the last
+piece of work there and everything still open there. You do nothing
+different: open the client's page.
+
+- **One press to carry on.** Each folder has **Continue**. It opens a new chat
+  in that folder and starts it at once with "Continue where we left off in
+  this folder.", exactly as the folder's own card does: the chat is told that
+  folder's earlier work as a record, and it is named after the work it
+  continues. If the new chat has nothing in that folder to continue (say the
+  work there is Local only and the new chat is not), it says **Nothing was
+  sent** and sends nothing. The address alone never sends anything: only your
+  press on the client's page, moments before, does.
+- **Only that client.** Only the client's own folders count, once you have said
+  it is a client. A name still waiting for your answer, or one you said is not
+  a client, shows no picture. Another client's work never shows, not even a
+  folder inside this client's folder that is another client's own. A folder
+  you told Iron Jarvis to forget stays forgotten.
+- **Your screen only.** The picture is drawn for you; no chat is told anything
+  new. A chat in one of the client's folders is still told that folder's own
+  earlier work and open items, as before.
+- **Read when you open the page**, never refreshed in the background. A folder
+  that could not be read says so (**This folder's earlier work could not be
+  read just now.**), never "nothing here". At most 8 folders are shown, those
+  with something still open first; the rest are counted (**and 2 more folders
+  with earlier work**).
+- **Projects too.** A project's **Activity** tab shows **Still open in this
+  folder** above its recent activity when something is still open in the
+  project's folder or a folder under it. Nothing shows when nothing is open.
+- **From chat:** "who are my clients?" lists each client with its page.
+
+---
+
 ## Three things that failed only on a busy PC now work (v1.653.1)
 
 The sealed room waits for Docker or Podman to start up, Emergency stop during a
