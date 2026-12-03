@@ -130,6 +130,22 @@ class FleetRegistry:
         self._peer_models: dict[str, list[str]] = {}
         self._peer_state: dict[str, tuple["bool | None", str]] = {}
         self._peers_lock = threading.Lock()
+        #: Called with a pairing's id when its computer turned a relayed call
+        #: away (401/403/404), so what it shares is asked again and a stale
+        #: row leaves the model menu (42-a review round 3; set by
+        #: ``peers/model_relay.register``).
+        self.peer_refused: "Callable[[str], Any] | None" = None
+
+    def note_peer_refused(self, peer_id: str) -> None:
+        """A paired computer turned a relayed call away: tell the hook.
+        Never raises (the menu only)."""
+        hook = self.peer_refused
+        if hook is None:
+            return
+        try:
+            hook(str(peer_id or ""))
+        except Exception:  # noqa: BLE001
+            log.debug("paired computers: a refusal could not ask again", exc_info=True)
 
     @property
     def revision(self) -> int:
@@ -1027,7 +1043,8 @@ class FleetRegistry:
                         provider_name(node.id),
                         lambda model=None, n=node, c=_cred,
                         f=getattr(manager, "reply_facts_of", None): _peer_adapter(
-                            n, model=model, credential=c, reply_facts=f
+                            n, model=model, credential=c, reply_facts=f,
+                            on_refused=self.note_peer_refused,
                         ),
                     )
                     count += 1

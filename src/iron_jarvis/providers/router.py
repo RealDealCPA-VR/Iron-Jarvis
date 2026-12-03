@@ -721,6 +721,26 @@ def _short_detail(text: str, wanted: str, status: "int | None") -> str:
     return t[:240] + ("…" if len(t) > 240 else "")
 
 
+#: The OpenAI adapter's lead for an ``error`` object sent inside a stream
+#: (``adapters/openai._stream_error``): engine words, never said for a paired
+#: computer, whose relay words its own errors.
+_MID_ANSWER_LEAD = re.compile(r"^the server failed mid-answer:\s*", re.I)
+
+
+def _peer_said(detail: str, name: str) -> str:
+    """The sentence a paired computer's refusal opens with (next leaps 42-a
+    review round 3): its own words when they name it (the relay and its door
+    always do), else "<name> answered with an error: <words>". One sentence
+    end; never a status code."""
+    said = _MID_ANSWER_LEAD.sub("", (detail or "").strip()).strip().rstrip(" .")
+    computer = (name or "").split(" · ")[0].strip()
+    if not said:
+        return f"{name} answered with an error."
+    if computer and computer.lower() in said.lower():
+        return said + "."
+    return f"{name} answered with an error: {said}."
+
+
 def _applied_reasoning(adapter: Any, reasoning: str) -> str:
     """The level to put on the wire for THIS adapter (v1.263.0): the caller's
     pick when the serving (provider, model) offers it, else "". A wrapped
@@ -1446,6 +1466,23 @@ class ModelRouter:
             status = getattr(exc, "status_code", None) if exc is not None else None
             what = f"answered HTTP {status}" if status else "answered with an error"
             detail = _short_detail(str(exc) if exc is not None else "", wanted, status)
+            from ..fleet.registry import is_peer_provider
+
+            if is_peer_provider(wanted):
+                # Next leaps 42-a review round 3: a paired computer's refusal
+                # is its own sentence, written for people (no status code, no
+                # setting that would move it: none does).
+                said = _peer_said(detail, Name)
+                text = (
+                    f"{said} Iron Jarvis never moves this to another model."
+                    f" Check {Name.split(' · ')[0]}, or {_another_model()} and {_retry_words()}."
+                )
+                err = self._tag_refusal(ProviderError(text), kind, wanted)
+                try:
+                    err.peer_said = said  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001 - wording only
+                    pass
+                return err
             text = f"{Name} {what}"
             if detail:
                 text += f": {detail.rstrip(' .')}"
@@ -1871,6 +1908,13 @@ class ModelRouter:
                 " after failing repeatedly, so this turn was not sent to it"
             ),
         }.get(kind, "not connected")
+        if kind == "answered_error":
+            from ..fleet.registry import is_peer_provider
+
+            if is_peer_provider(wanted):
+                # 42-a review round 3: no setting moves a paired computer's
+                # server to another model, so none is hinted at.
+                reason = "answered with an error, and Iron Jarvis never moves this to another model"
         # v1.355.0 integrate (G32 joined to G28): the ONE sentence for this
         # cause -- failure_words' headline and fix for the very refusal this
         # turn raises, the words a failed run's summary ends with -- so the

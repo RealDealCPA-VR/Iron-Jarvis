@@ -166,6 +166,9 @@ phone waits the same way, and is answered when the desk is free.)
 says the desk stopped, by name. It never moves your message to another model.
 Turning **Use my models** off on the desk (or removing the pairing) stops a
 reply still coming from it, and the desk's models leave the laptop's menu.
+If the laptop was asleep when that happened, its next message to the desk's
+model says the desk's own words (where to turn the switch back on), and the
+desk's models leave the menu then.
 
 **What each computer counts.** The desk counts each call it answered for the
 laptop on its own usage ("For laptop, a paired computer: ran on this PC"); the

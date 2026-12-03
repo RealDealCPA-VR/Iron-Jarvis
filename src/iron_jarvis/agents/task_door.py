@@ -495,19 +495,35 @@ class TaskDoor:
             table = self._address_hits.setdefault(door, {})
             return self._take(table, plain_address(source), limit, ADDRESS_WINDOW_S)
 
-    def address_spent(self, source: object, door: str = "task") -> bool:
-        """Is ``source`` past its budget at ``door`` NOW? Counts nothing
-        (next leaps 42-a review: a model call asks this of the guessing
-        budget before it reads a token). Pure memory, never blocks."""
+    def address_hold(self, source: object, door: str = "task") -> "float | None":
+        """:meth:`address_ok` that returns the try it took (its time), or None
+        past the budget, so the caller can give it back
+        (:meth:`address_release`). Next leaps 42-a review round 3: a model
+        call holds one GUESS before it reads a token and gives it back when
+        the token is a pairing's, so requests sent at once can never pass
+        the budget before any of them has spent it. Pure memory, never
+        blocks."""
         limit = _address_limit(door)
+        key = plain_address(source)
+        with self._lock:
+            table = self._address_hits.setdefault(door, {})
+            if not self._take(table, key, limit, ADDRESS_WINDOW_S):
+                return None
+            return table[key][-1]
+
+    def address_release(self, source: object, door: str, held: "float | None") -> None:
+        """Give back the try :meth:`address_hold` took (nothing when it is
+        already out of the window, or ``held`` is None). Pure memory."""
+        if held is None:
+            return
         with self._lock:
             q = self._address_hits.get(door, {}).get(plain_address(source))
-            if not q:
-                return False
-            now = self._clock()
-            while q and now - q[0] > ADDRESS_WINDOW_S:
-                q.popleft()
-            return len(q) >= limit
+            if q is None:
+                return
+            try:
+                q.remove(held)
+            except ValueError:
+                pass
 
     # -- what happened -------------------------------------------------------
 

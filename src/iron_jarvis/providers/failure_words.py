@@ -618,6 +618,29 @@ def _is_local(provider: str) -> bool:
         return False
 
 
+def _is_peer(provider: str) -> bool:
+    """A model server a PAIRED computer shares (next leaps 42-a)."""
+    try:
+        from ..fleet.registry import is_peer_provider
+
+        return bool(provider) and is_peer_provider(provider)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _peer_said(exc: BaseException | None) -> str:
+    """The paired computer's own sentence the router's refusal carries
+    (``peer_said``, 42-a review round 3), else ""."""
+    cur, seen = exc, 0
+    while cur is not None and seen < _CHAIN:
+        said = getattr(cur, "peer_said", "")
+        if isinstance(said, str) and said.strip():
+            return said.strip()[:300]
+        cur = cur.__cause__ or cur.__context__
+        seen += 1
+    return ""
+
+
 def refusal_words(
     exc: BaseException | None, *, name: str = "", surface: str | None = None
 ) -> "tuple[str, str]":
@@ -725,6 +748,15 @@ def classify(
         return (
             f"{heading(cname)} isn't signed in",
             f"Press Sign in beside {cname} in {ACCOUNTS_PLACE}, then {again}.",
+        )
+    if kind == "answered_error" and _is_peer(who):
+        # Next leaps 42-a review round 3: a paired computer's refusal is its
+        # own sentence (written for people there), and no setting moves its
+        # server's work to another model, so none is hinted at.
+        return (
+            _peer_said(exc) or f"{Name} did not answer this",
+            f"Iron Jarvis never moves this to another model. Check {name.split(' · ')[0]},"
+            f" or {other}, and {again}.",
         )
     if kind == "answered_error":
         return (

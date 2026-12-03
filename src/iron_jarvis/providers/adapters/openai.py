@@ -163,6 +163,10 @@ def _error_detail(resp: Any, limit: int = 300) -> str:
         err = data.get("error")
         if isinstance(err, dict):
             return str(err.get("message") or err)[:limit]
+        if err is None and isinstance(data.get("detail"), str):
+            # A FastAPI server's own sentence (next leaps 42-a review round
+            # 3: a paired computer's), never its dict.
+            return data["detail"][:limit]
         return str(err or data)[:limit]
     except Exception:
         return (getattr(resp, "text", "") or "")[:limit]

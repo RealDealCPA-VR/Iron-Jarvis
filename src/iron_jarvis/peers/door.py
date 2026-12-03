@@ -11,7 +11,8 @@ order the task door always used (v1.509.0, F14):
 1. one try from the request's source address (``TaskDoor.address_ok``,
    memory only) — an address past its budget is refused before any database
    or vault read (next leaps 42-a review: the model doors take their try from
-   their own, larger budget, and spend this one only with an unknown token);
+   their own, larger budget, and HOLD one of this one before the token is
+   read, given back when the token is a pairing's);
 2. the token, compared with every pairing's (``PeerStore.verify``, off the
    loop, fail-closed): none is a 401 in words — so the install bearer, a
    pane's token or a browser's pairing token never opens a peer door;
@@ -78,24 +79,31 @@ async def peer_for(platform: Any, request: Request, switch: str | None = None, *
     ``calls`` (next leaps 42-a review): a door a paired computer uses as
     often as its chats do ("Use my models": its model calls and the check
     before them). One try is taken from that door's own, larger budget per
-    address ("models"); the guessing budget ("peer") is only READ before the
-    token (an address past it is still refused before any read) and spent
-    only by a token no pairing here made. A busy chat or agent run is never
-    turned away by the budget that stops token guessing."""
+    address ("models"); one try of the guessing budget ("peer") is HELD
+    before the token is read (an address past it is refused before any
+    read) and given back when the token is a pairing's, so only a token no
+    pairing here made spends it, and requests sent at once can never pass
+    it (review round 3). A busy chat or agent run is never turned away by
+    the budget that stops token guessing."""
     from ..agents.task_door import door_for
 
     door = door_for(platform)
     source = _source(request)
+    held = None
     if calls:
-        if not door.address_ok(source, "models") or door.address_spent(source, "peer"):
+        if not door.address_ok(source, "models"):
+            raise HTTPException(status_code=429, detail=TOO_MANY)
+        held = door.address_hold(source, "peer")
+        if held is None:
             raise HTTPException(status_code=429, detail=TOO_MANY)
     elif not door.address_ok(source, "peer"):
         raise HTTPException(status_code=429, detail=TOO_MANY)
+    # A request cancelled here keeps its held guess spent (a caller that
+    # hangs up never gets a free guess).
     peer = await _verified(platform, request)
     if peer is None:
-        if calls:
-            door.address_ok(source, "peer")  # one guess spent
-        raise HTTPException(status_code=401, detail=UNKNOWN_TOKEN)
+        raise HTTPException(status_code=401, detail=UNKNOWN_TOKEN)  # the held guess stays spent
+    door.address_release(source, "peer", held)
     if switch is not None:
         await refuse_unless(platform, peer, switch)
     return peer

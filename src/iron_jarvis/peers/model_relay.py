@@ -130,8 +130,13 @@ ERROR_BODY_MAX = 16 * 1024
 ANSWER_MAX_BYTES = 32 * 1024 * 1024
 #: What a key in an answer is replaced with.
 HIDDEN = "[hidden]"
-#: A key shorter than this is not looked for (it would match ordinary text).
+#: A key shorter than this is not looked for in an ANSWER (it would match
+#: ordinary text and change the model's words).
 MIN_SECRET = 8
+#: A server's error words are searched for keys down to this length (review
+#: round 3: an error that echoes a short key, "sk-1234", never reaches the
+#: other computer).
+MIN_ERROR_SECRET = 4
 
 # -- the laptop's bounds ------------------------------------------------------
 #: One ask for the other computer's list. Its first answer may build its
@@ -252,6 +257,11 @@ class _Masker:
             {s.encode("utf-8") for s in secrets if isinstance(s, str) and len(s) >= MIN_SECRET},
             key=len, reverse=True,
         )
+        #: Keys too short to look for in an answer, looked for in error words.
+        self.short = sorted(
+            {s for s in secrets if isinstance(s, str) and MIN_ERROR_SECRET <= len(s) < MIN_SECRET},
+            key=len, reverse=True,
+        )
         self.buf = b""
 
     def _scrub(self, data: bytes) -> bytes:
@@ -284,6 +294,13 @@ class _Masker:
         out = value
         for s in self.secrets:
             out = out.replace(s.decode("utf-8", "replace"), HIDDEN)
+        return out
+
+    def words(self, value: str) -> str:
+        """:meth:`text` for a server's ERROR words: short keys too."""
+        out = self.text(value)
+        for s in self.short:
+            out = out.replace(s, HIDDEN)
         return out
 
 
@@ -660,17 +677,19 @@ async def _upstream_error(resp: Any, masker: _Masker) -> str:
                 break
     except Exception:  # noqa: BLE001 — what was read is what is said
         pass
-    text = masker.text(bytes(raw[:ERROR_BODY_MAX]).decode("utf-8", "replace"))
+    text = bytes(raw[:ERROR_BODY_MAX]).decode("utf-8", "replace")
     try:
         parsed = json.loads(text)
     except ValueError:
         parsed = None
+    # Every key taken out of what is said, short ones too (review round 3);
+    # the words are read first, so a short key never spoils the reading.
     if isinstance(parsed, dict):
         err = parsed.get("error")
         said = err.get("message") if isinstance(err, dict) else (err or parsed.get("detail"))
         if isinstance(said, str) and said.strip():
-            return masker.text(" ".join(said.split()))[:500]
-    return " ".join(text.split())[:500]
+            return masker.words(" ".join(said.split()))[:500]
+    return masker.words(" ".join(text.split()))[:500]
 
 
 async def list_route(d: Any, request: Any) -> dict[str, Any]:
@@ -856,7 +875,7 @@ async def relay(d: Any, request: Any, server_id: str) -> Any:
         if sent:
             payload["place"] = verdict.place
         if state["said"]:
-            payload["said"] = masker.text(state["said"])[:300]
+            payload["said"] = masker.words(state["said"])[:300]
         await _publish(d, payload)
 
     lease = _Lease(url, peer_id, _finish)
@@ -1110,21 +1129,55 @@ async def _relay_plain(lease: _Lease, url: str, headers: dict[str, str], content
                     media_type=resp.headers.get("content-type") or "application/json")
 
 
+def refusal_response(exc: Any) -> Any:
+    """A refusal of the two model routes, in words both readers take: the
+    OpenAI error shape (``{"error": {"message"}}``, what the other
+    computer's adapter reads, so ITS chat says this computer's sentence, never
+    a status code and a dict) and FastAPI's ``detail`` beside it (review
+    round 3)."""
+    from fastapi.responses import JSONResponse
+
+    words = str(getattr(exc, "detail", "") or "That request was refused.")
+    status = int(getattr(exc, "status_code", 0) or 400)
+    return JSONResponse(
+        {"detail": words, "error": {"message": words, "code": status}},
+        status_code=status, headers=getattr(exc, "headers", None),
+    )
+
+
 def register(app: Any, d: Any) -> None:
     """Install the two peer-door routes of "Use my models"."""
+    from fastapi import HTTPException
+
     from ..daemon.auth import PEER_MODELS_PATH
 
     @app.get(PEER_MODELS_PATH)
-    async def peer_models_list(request: Request) -> dict[str, Any]:
+    async def peer_models_list(request: Request) -> Any:
         """The models this computer shares with the paired computer asking
         (its own token, "Use my models" on; next leaps 42-a)."""
-        return await list_route(d, request)
+        try:
+            return await list_route(d, request)
+        except HTTPException as exc:
+            return refusal_response(exc)
 
     @app.post(PEER_MODELS_PATH + "/{server_id}/v1/chat/completions")
     async def peer_models_relay(server_id: str, request: Request) -> Any:
         """One chat request from a paired computer to a model server here
         (next leaps 42-a; see ``peers/model_relay``)."""
-        return await relay(d, request, server_id)
+        try:
+            return await relay(d, request, server_id)
+        except HTTPException as exc:
+            return refusal_response(exc)
+
+    # The other computer's adapter tells this one (the laptop side) when a
+    # relayed call was turned away, so what that computer shares is asked
+    # again and a stale row leaves the model menu (review round 3).
+    fleet = _fleet(d)
+    if fleet is not None:
+        try:
+            fleet.peer_refused = lambda _peer_id: sync_later(d)
+        except Exception:  # noqa: BLE001 — a double without the hook
+            pass
 
 
 # --------------------------------------------------------------------------- #
@@ -1176,7 +1229,31 @@ class PeerRelayAdapter(FleetAdapter):
     the OpenAI shape through that computer's relay, with the pairing's own
     token. Its one difference: the relay's "waiting for a free slot" lines
     become the live line's wait (a ``patience`` frame, the shape the chat's
-    live line already shows), never words of the answer."""
+    live line already shows), never words of the answer.
+
+    When the other computer turns a call away (401/403/404: the pairing is
+    gone there, "Use my models" is off, or it no longer shares that model),
+    ``on_refused`` (``FleetRegistry.note_peer_refused``) asks it again what
+    it shares, so a row it took back leaves the model menu (review round 3)."""
+
+    def __init__(self, *, on_refused: "Callable[[str], Any] | None" = None, **kw: Any) -> None:
+        super().__init__(**kw)
+        self._on_refused = on_refused
+
+    async def stream(self, **kw: Any) -> AsyncIterator[dict[str, Any]]:
+        from ..providers.adapters.base import ProviderError
+
+        try:
+            async with contextlib.aclosing(super().stream(**kw)) as frames:
+                async for frame in frames:
+                    yield frame
+        except ProviderError as exc:
+            if getattr(exc, "status_code", None) in (401, 403, 404) and self._on_refused is not None:
+                try:
+                    self._on_refused(str(getattr(self.node, "peer_id", "") or ""))
+                except Exception:  # noqa: BLE001 — the refusal still stands
+                    log.debug("paired computers: a refusal could not ask again", exc_info=True)
+            raise
 
     def _computer(self) -> str:
         label = str(getattr(self.node, "label", "") or "").strip()

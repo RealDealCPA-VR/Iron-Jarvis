@@ -178,6 +178,8 @@ class _GPU:
 
     def __init__(self) -> None:
         self.mode = "ok"
+        #: The key the server wants (the desk's own); echoed by the error modes.
+        self.key = SENTINEL
         self.calls: list[dict[str, Any]] = []
         #: "pause" (a stream) and "slow" (not streamed): the server stops at
         #: ``gate`` (after the first piece of a stream), saying so on
@@ -196,16 +198,16 @@ class _GPU:
             body = json.loads(await request.body())
             auth = request.headers.get("authorization", "")
             self.calls.append({"auth": auth, "body": body})
-            if auth != f"Bearer {SENTINEL}":
+            if auth != f"Bearer {self.key}":
                 # A real proxy echoes the key it was given (LiteLLM does).
                 return JSONResponse({"error": {"message": f"Invalid key: {auth}"}}, status_code=401)
             if self.mode == "error_with_key":
-                return JSONResponse({"error": {"message": f"upstream refused key {SENTINEL}"}},
+                return JSONResponse({"error": {"message": f"upstream refused key {self.key}"}},
                                     status_code=500)
             if self.mode == "plain_error_with_key":
                 from fastapi.responses import PlainTextResponse
 
-                return PlainTextResponse(f"bad gateway for key {SENTINEL}", status_code=502)
+                return PlainTextResponse(f"bad gateway for key {self.key}", status_code=502)
             text = ANSWER + (f" (my key is {SENTINEL})" if self.mode == "leak" else "")
             if self.mode == "big":
                 text = ANSWER + " " + "y" * 6000
@@ -593,6 +595,44 @@ def test_the_mask_takes_a_key_out_across_chunk_ends():
     # Nothing that could not be a key is held back.
     m2 = MR._Masker([SENTINEL])
     assert m2.feed(b"data: hello\n\n") == b"data: hello\n\n"
+
+
+async def test_a_short_server_key_is_taken_out_of_the_servers_error_words(tmp_path, lan, caplog):
+    """Review round 3: a desk server whose key is short (copied from an
+    example) and that echoes it in an error: the key never reaches the laptop,
+    in the relay's answer, its words in the laptop's chat or the desk's
+    event. (An ANSWER is searched for keys of 8 characters or more, so a
+    short key never changes a model's words.)"""
+    caplog.set_level(logging.DEBUG)
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    short = "k3y-42a"
+    assert MR.MIN_ERROR_SECRET <= len(short) < MR.MIN_SECRET
+    gpu.key = short
+    b.state.platform.secrets.set("gpu_key", short, kind="token", description="the desk's server key")
+    seen: list[str] = []
+    try:
+        for mode in ("error_with_key", "plain_error_with_key"):
+            gpu.mode = mode
+            for stream in (False, True):
+                r = await _relay(_token(a), {**_HI, "stream": stream})
+                assert r.status_code >= 400 or "error" in r.text, r.text
+                seen.append(r.text)
+            for lane in ("/chat", "/chat/stream"):
+                seen.append((await ca.post(lane, json=_body(_peer_provider(a)))).text)
+        assert len(gpu.calls) >= 8 and all(c["auth"] == f"Bearer {short}" for c in gpu.calls)
+        await _settle()
+        for text in seen:
+            assert short not in text, text
+        for e in b.state.platform.event_bus.history:
+            if e.type == "peer.model_call":
+                assert short not in json.dumps(e.payload, default=str), e.payload
+        assert short not in caplog.text
+        # An answer keeps its words: a short key is never looked for there.
+        m = MR._Masker([short])
+        assert m.feed(b"data: k3y-42a\n\n") + m.flush() == b"data: k3y-42a\n\n"
+        assert m.words("refused k3y-42a") == f"refused {MR.HIDDEN}"
+    finally:
+        await _close(ca, cb)
 
 
 # --------------------------------------------------------------------------- #
@@ -1382,6 +1422,141 @@ async def test_a_paired_computers_model_calls_never_run_out_of_the_guessing_budg
         assert len(gpu.calls) == over
     finally:
         await _close(ca, cb)
+
+
+async def test_junk_tokens_sent_at_once_never_pass_the_guessing_budget(tmp_path, lan, monkeypatch):
+    """Review round 3: requests sent AT ONCE each hold their guess before the
+    token is read, so no more than 41-a's 60 a minute are ever checked
+    against the pairings, however many arrive together. The token check is
+    held open until every request is either in it or answered (the real
+    check runs after), so the race is the widest it can be."""
+    from iron_jarvis.agents.task_door import ADDRESS_TRIES_MAX, door_for
+    from iron_jarvis.peers import door as D
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    door = door_for(b.state.platform)
+    now = time.monotonic()
+    door._clock = lambda: now
+    real = D._verified
+    total = ADDRESS_TRIES_MAX + 20
+    seen = {"in": 0, "done": 0}
+    release, settled = asyncio.Event(), asyncio.Event()
+
+    def _tick() -> None:
+        if seen["in"] + seen["done"] >= total:
+            settled.set()
+
+    async def held_check(platform, request):
+        seen["in"] += 1
+        _tick()
+        await release.wait()
+        return await real(platform, request)
+
+    monkeypatch.setattr(D, "_verified", held_check)
+    try:
+        async def one(path: str) -> int:
+            try:
+                return (await _relay("not-a-pairing-token-42a", _HI) if path == "relay" else
+                        await _list("not-a-pairing-token-42a")).status_code
+            finally:
+                seen["done"] += 1
+                _tick()
+
+        tasks = [asyncio.create_task(one("relay" if i % 2 else "list")) for i in range(total)]
+        await asyncio.wait_for(settled.wait(), 60)
+        release.set()
+        codes = await asyncio.gather(*tasks)
+        assert seen["in"] <= ADDRESS_TRIES_MAX, seen
+        assert codes.count(401) == ADDRESS_TRIES_MAX and codes.count(429) == total - ADDRESS_TRIES_MAX, codes
+        assert gpu.calls == []
+        # A pairing's own token after it: refused before it is read.
+        before = seen["in"]
+        assert (await _relay(_token(a), _HI)).status_code == 429
+        assert seen["in"] == before
+    finally:
+        await _close(ca, cb)
+
+
+def _plain_words(payload: dict[str, Any], *, said: str) -> None:
+    """A paired computer's refusal as the laptop's chat says it: the desk's
+    own sentence first, "never moves", and no status code, no dict, no
+    setting that would not change anything."""
+    whole = json.dumps(payload, ensure_ascii=False)
+    assert "{'detail'" not in whole and '{"detail"' not in payload.get("detail", ""), whole
+    for key in ("detail", "title", "fix"):
+        text = str(payload.get(key) or "")
+        assert text, (key, whole)
+        assert "HTTP" not in text and "allow that in Settings" not in text, (key, text)
+    assert payload["detail"].startswith(said), payload["detail"]
+    assert payload["title"] == said, payload["title"]
+    assert "never moves this to another model" in payload["detail"]
+    assert "never moves this to another model" in payload["fix"]
+
+
+async def _off_unheard(cb, net) -> None:
+    """The desk turns "Use my models" off while its tell to the laptop is lost
+    (the laptop slept): the laptop still lists the desk's model."""
+    net.down.add(A_HOST)
+    await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+    await R.drain_tells()
+    net.down.discard(A_HOST)
+
+
+async def test_a_desks_refusal_is_its_own_sentence_in_both_chat_lanes_and_its_row_leaves(tmp_path, lan):
+    """Review round 3: the desk's refusals are written for people; the
+    laptop's chat says them as they are (never "answered HTTP 403: {'detail':
+    ...}"), never offers a setting that would move the work (none does), and
+    asks the desk again, so a model it took back leaves the menu."""
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        off = A.switch_off_words(A.USE_MODELS, "desk", "laptop")
+        # A model the desk does not share: its sentence; what it shares stays.
+        r = await ca.post("/chat", json={**_body(prov), "model": HIDDEN_MODEL})
+        assert r.status_code == 502, r.text
+        _plain_words(r.json(), said=MR.not_shared_words("desk", HIDDEN_MODEL))
+        await MR.drain_syncs()
+        assert [x["model"] for x in _peer_rows(a)] == [LOCAL_MODEL]
+        # The stream lane: switched off at the desk, the laptop never heard.
+        await _off_unheard(cb, net)
+        assert _peer_rows(a), "the tell was lost: the row is still listed"
+        s = await ca.post("/chat/stream", json=_body(prov))
+        errors = [dd for ev, dd in _sse(s.text) if ev == "error"]
+        assert errors, s.text
+        _plain_words(errors[0], said=off)
+        await MR.drain_syncs()
+        assert _peer_rows(a) == [], "the desk was asked again: the stale row left the menu"
+        # The POST lane, the same way.
+        assert (await cb.patch("/peers/laptop/allows", json={"may_use_models": True})).status_code == 200
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert _peer_rows(a)
+        await _off_unheard(cb, net)
+        r = await ca.post("/chat", json=_body(prov))
+        assert r.status_code == 502, r.text
+        _plain_words(r.json(), said=off)
+        await MR.drain_syncs()
+        assert _peer_rows(a) == []
+        assert gpu.calls == [] and _events(a, "provider.failover") == []
+    finally:
+        await _close(ca, cb)
+
+
+def test_a_refusal_in_fastapis_own_shape_reads_as_its_sentence():
+    """A refusal that never passed through the two model routes (a desk
+    middleware's ``{"detail": ...}``) is read as its words, never a dict."""
+    from iron_jarvis.providers.adapters.openai import _error_detail
+
+    said = "desk does not share that with this computer."
+    assert _error_detail(SimpleNamespace(json=lambda: {"detail": said}, text="")) == said
+    assert _error_detail(SimpleNamespace(json=lambda: {"error": {"message": said}}, text="")) == said
+    # Any other shape is as it was.
+    assert _error_detail(SimpleNamespace(json=lambda: {"detail": [{"loc": 1}]}, text="")) == "{'detail': [{'loc': 1}]}"
+
+
+async def _list(token: str) -> httpx.Response:
+    async with httpx.AsyncClient(base_url=f"http://{B_HOST}", timeout=60) as raw:
+        return await raw.get(PEER_MODELS_PATH, headers={"Authorization": f"Bearer {token}"})
 
 
 async def test_chat_makes_a_model_the_desk_shares_the_default_without_asking_the_desk(tmp_path, lan, monkeypatch):
