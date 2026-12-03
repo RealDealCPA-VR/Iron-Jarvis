@@ -10,7 +10,11 @@
  *
  *  - the sentence IS the daemon's (read from goal_list.py) and VOCABULARY's;
  *  - the run page of a goal's try: no Rerun, no follow-up box, no "Re-run the
- *    failed items" on its list, the sentence once, "Autonomy" a link;
+ *    failed items" on its list, the sentence once, "Autonomy" a link; no
+ *    redirect on its ask card (it would post a Continue);
+ *  - H-3 review 3: its failed items are still OPENED again ("Open the N
+ *    failed items again", the daemon's `failed_door`), which posts the reset
+ *    only, never a Continue, and says the goal's next try takes them up;
  *  - a try a restart cut off: its card (the bell's and the run page's) offers
  *    Dismiss and the sentence, never Continue;
  *  - the board's card of a failed try: no Retry; of a try waiting for review:
@@ -33,7 +37,12 @@ const api = vi.hoisted(() => {
       this.status = status;
     }
   }
-  return { responses: {} as Record<string, unknown>, posts: [] as string[], FakeApiError };
+  return {
+    responses: {} as Record<string, unknown>,
+    postAnswers: {} as Record<string, unknown>,
+    posts: [] as string[],
+    FakeApiError,
+  };
 });
 
 vi.mock("@/lib/api", () => ({
@@ -48,7 +57,7 @@ vi.mock("@/lib/api", () => ({
   },
   post: (p: string) => {
     api.posts.push(p);
-    return Promise.resolve({});
+    return Promise.resolve(api.postAnswers[p] ?? {});
   },
   put: () => Promise.resolve({}),
   patch: () => Promise.resolve({}),
@@ -126,6 +135,7 @@ import SessionDetailPage from "@/app/sessions/[id]/page";
 import { InterruptedJobActions } from "@/components/InterruptedJobs";
 import { KanbanActionsContext, SessionCard } from "@/components/kanban/SessionCard";
 import { GOAL_TRY_DOORS_HREF, GOAL_TRY_DOORS_WORDS, isGoalTry } from "@/lib/goalTryWords";
+import { openAgainLabel, openedAgainWords } from "@/components/sessions/WorklistPanel";
 import type { SessionView } from "@/lib/types";
 
 const readRepo = (rel: string) =>
@@ -156,9 +166,9 @@ function fakeParams(id: string): Promise<{ id: string }> {
   return p;
 }
 
-function openRunPage(session: SessionView, board: string) {
+function openRunPage(session: SessionView, board: string, failedDoor?: string, waitingOn?: unknown) {
   api.responses[`/sessions/${ID}`] = {
-    session,
+    session: waitingOn ? { ...session, status: "active", finished_at: null, waiting_on: waitingOn } : session,
     transcript: {
       runs: [{ id: "run_1", agent_type: "builder", state: "completed", steps: 2, parent_id: null, result: "done" }],
       tools: [],
@@ -171,6 +181,7 @@ function openRunPage(session: SessionView, board: string) {
       { id: "wl_b", key: "supplier B", status: "failed", label: "", note: "no reply", claimed_by: "", result_key: "", updated_at: "2026-12-01T09:01:00Z" },
     ],
     clipped: false,
+    ...(failedDoor === undefined ? {} : { failed_door: failedDoor }),
   };
   return render(<SessionDetailPage params={fakeParams(ID)} />);
 }
@@ -178,6 +189,7 @@ function openRunPage(session: SessionView, board: string) {
 afterEach(() => {
   cleanup();
   api.responses = {};
+  api.postAnswers = {};
   api.posts = [];
 });
 
@@ -213,7 +225,7 @@ describe("one sentence, the daemon's own", () => {
 
 describe("a goal's try on its run page", () => {
   it("offers no Continue, Run again or Re-run of its list, and says where it goes on, once", async () => {
-    const { container } = openRunPage(run("goal:g1"), "goal:g1");
+    const { container } = openRunPage(run("goal:g1"), "goal:g1", "open_again");
     await screen.findByText(/The goal's list · 1 of 2 done/);
     const said = screen.getAllByTestId("goal-try-doors");
     expect(said).toHaveLength(1);
@@ -223,6 +235,48 @@ describe("a goal's try on its run page", () => {
     expect(screen.queryByRole("button", { name: /Re-run the 1 failed item/ })).toBeNull();
     expect(screen.queryByPlaceholderText(/Send a follow-up/)).toBeNull();
     expect(container.textContent ?? "").not.toMatch(/Continue picks up/);
+  });
+
+  // H-3 review 3: its failed items are still opened again, and nothing starts.
+  it("opens its failed items again, starts no run, and says the goal's next try takes them up", async () => {
+    api.postAnswers[`/sessions/${ID}/worklist/reset-failed`] = { reset: 1, board_id: "goal:g1" };
+    openRunPage(run("goal:g1"), "goal:g1", "open_again");
+    const press = await screen.findByRole("button", { name: openAgainLabel(1) });
+    expect(press.textContent).toBe("Open the 1 failed item again");
+    fireEvent.click(press);
+    const note = await screen.findByTestId("worklist-rerun-note");
+    expect(note.textContent?.trim()).toBe(openedAgainWords(1));
+    expect(note.textContent).toBe("Opened 1 item again: the goal's next try takes it up. ");
+    expect(note.querySelector("a")).toBeNull();
+    expect(api.posts).toEqual([`/sessions/${ID}/worklist/reset-failed`]);
+  });
+
+  it("no press on a list the daemon gives none (a finished, deleted or rehearsed goal's), nor from an older daemon", async () => {
+    for (const door of ["", undefined]) {
+      openRunPage(run("goal:g1"), "goal:g1", door);
+      await screen.findByText(/The goal's list · 1 of 2 done/);
+      expect(screen.queryByRole("button", { name: /failed item/ })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("its words are VOCABULARY's", () => {
+    const vocab = readRepo("VOCABULARY.md");
+    expect(vocab).toContain("**Open the N failed items again**");
+    expect(vocab).toContain("**Opened N items again: the goal's next try takes them up.**");
+    expect(openAgainLabel(3)).toBe("Open the 3 failed items again");
+    expect(openedAgainWords(3)).toBe("Opened 3 items again: the goal's next try takes them up.");
+  });
+
+  it("waiting on an ask: the card offers no redirect (it would post a Continue)", async () => {
+    const ask = { approval_id: "ap_1", tool: "shell", why: "Running a command can change files in your folder.", asker: "model" };
+    openRunPage(run("goal:g1"), "goal:g1", "open_again", ask);
+    await screen.findByTestId("session-approval");
+    expect(screen.queryByTestId("approval-redirect")).toBeNull();
+    cleanup();
+    openRunPage(run("project:p1"), "job:abc", "rerun", ask);
+    await screen.findByTestId("session-approval");
+    expect(screen.getByTestId("approval-redirect")).toBeTruthy();
   });
 
   it("cut off by a restart: Dismiss and the sentence, never Continue", async () => {
@@ -237,16 +291,23 @@ describe("a goal's try on its run page", () => {
     expect(screen.queryByPlaceholderText(/Send a follow-up/)).toBeNull();
   });
 
-  it("a helper's run under a try keeps its own doors, never one onto the goal's list", async () => {
-    openRunPage(run("job:mission-member"), "goal:g1");
+  it("a helper's run under a try keeps its own doors; on the goal's list it only opens items again", async () => {
+    openRunPage(run("job:mission-member"), "goal:g1", "open_again");
     await screen.findByText(/The goal's list · 1 of 2 done/);
     expect(screen.queryByRole("button", { name: /Re-run the 1 failed item/ })).toBeNull();
+    expect(screen.getByRole("button", { name: openAgainLabel(1) })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Rerun/ })).toBeTruthy();
     expect(screen.queryByTestId("goal-try-doors")).toBeNull();
   });
 
   it("every other run keeps Rerun, the follow-up and Re-run the failed items", async () => {
+    // An older daemon (no failed_door): a job's list still re-runs.
     openRunPage(run("project:p1"), "job:abc");
+    await screen.findByText(/Worklist · 1 of 2 done/);
+    expect(screen.getByRole("button", { name: /Re-run the 1 failed item/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Open the 1 failed item again/ })).toBeNull();
+    cleanup();
+    openRunPage(run("project:p1"), "job:abc", "rerun");
     await screen.findByText(/Worklist · 1 of 2 done/);
     expect(screen.getByRole("button", { name: /Rerun/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Re-run the 1 failed item/ })).toBeTruthy();

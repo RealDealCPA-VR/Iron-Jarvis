@@ -129,6 +129,19 @@ def rehearsal_goal_board(goal_id: str, rehearsal_id: str) -> str:
     return f"{goal_board(goal_id)}{_REHEARSAL_INFIX}{rehearsal_id}"
 
 
+def own_goal_of_board(board_id: Any) -> str:
+    """H-3 review 3: the goal whose OWN list ``board_id`` is (``goal:<id>``),
+    or "" for any other board: a rehearsal's copy, a deleted goal's
+    set-aside list, a job's list. Pure."""
+    text = str(board_id or "")
+    if not text.startswith(GOAL_BOARD_PREFIX):
+        return ""
+    goal_id = text[len(GOAL_BOARD_PREFIX):]
+    if not goal_id or goal_id.endswith(_REMOVED_SUFFIX) or _REHEARSAL_INFIX in goal_id:
+        return ""
+    return goal_id
+
+
 def _goal_board_of(row: Any, db: Any = None) -> str:
     """The goal board a session row's run works, or "" when it is not a
     goal's try. A rehearsal's try works its copy (``rehearsal_goal_board``).
@@ -1179,6 +1192,7 @@ __all__ = [
     "fingerprint_file",
     "goal_board",
     "item_view",
+    "own_goal_of_board",
     "rehearsal_goal_board",
     "removed_goal_board",
     "DOING",

@@ -513,6 +513,43 @@ class GoalEngine:
 
         return store.move_board(removed_goal_board(goal_id), store.board_for_goal(goal_id))
 
+    def failed_items_door(self, board_id: str) -> str:
+        """H-3 review 3: the press a list's failed items get on a run page
+        (``goal_list.failed_items_door``, with the goal's state read now).
+        BLOCKING (SQLite); never raises (a goal that cannot be read gets no
+        press)."""
+        from ..worklist.store import own_goal_of_board
+        from .goal_list import failed_items_door
+
+        goal_id = own_goal_of_board(board_id)
+        state = None
+        if goal_id:
+            try:
+                record = self.store.get(goal_id)
+                state = record.state if record is not None else None
+            except Exception:  # noqa: BLE001 — unsure: no press
+                log.warning("goal %s: its state could not be read", goal_id, exc_info=True)
+        return failed_items_door(board_id, state)
+
+    def open_failed_again(self, board_id: str) -> int:
+        """H-3 review 3: "Open the N failed items again" on a goal's try's
+        page: the failed items of the goal's OWN list go back to still to do
+        (``WorklistStore.reset_failed``; nothing done is touched, each keeps
+        its note) and NOTHING STARTS: no run, no spend, no event. The goal's
+        next try (Run now, its schedule, or once it is resumed or given more
+        budget) reads the list as it is now and takes them up, inside the
+        goal's budget check, counted on the goal. Raises
+        :class:`~.goal_list.GoalTryDoorClosed` for any list
+        :meth:`failed_items_door` gives no such press (a rehearsal's copy, a
+        deleted goal's set-aside list, a finished goal), before anything is
+        written. Returns how many were opened. BLOCKING (SQLite)."""
+        from .goal_list import FAILED_DOOR_OPEN_AGAIN, GoalTryDoorClosed
+
+        store = self.list_store()
+        if store is None or self.failed_items_door(board_id) != FAILED_DOOR_OPEN_AGAIN:
+            raise GoalTryDoorClosed()
+        return int(store.reset_failed(board_id) or 0)
+
     def _release_list(self, goal_id: str) -> int:
         """At the START of a try: hand back every item a try that stopped
         was still holding (``WorklistStore.release_stopped``: a holder whose

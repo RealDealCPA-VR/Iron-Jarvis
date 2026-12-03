@@ -78,7 +78,24 @@ def register(app, d) -> None:
             #: the panel can say the list is clipped rather than imply the
             #: counts and the rows disagree.
             "clipped": summary["total"] > len(items),
+            #: H-3 review 3: the press its failed items get ("rerun",
+            #: "open_again" or "": ``goals.goal_list.failed_items_door``).
+            "failed_door": _failed_door(d, board_id),
         }
+
+
+def _failed_door(d: Any, board_id: str) -> str:
+    """The press a board's failed items get on a run page. A goal's list asks
+    the goal engine (the goal's state, read now); none means no press."""
+    from ..goals.goal_list import failed_items_door
+    from .store import GOAL_BOARD_PREFIX
+
+    if not str(board_id).startswith(GOAL_BOARD_PREFIX):
+        return failed_items_door(board_id)
+    engine = getattr(d.platform, "goal_engine", None)
+    if engine is None:
+        return ""
+    return engine.failed_items_door(board_id)
 
 
 def _empty(board_id: str) -> dict[str, Any]:

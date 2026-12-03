@@ -26,7 +26,9 @@
 //
 // Leap 08-b: on a goal's try the board is the GOAL's own list, so the panel
 // says it in the goal's words ("The goal's list", doing, still to do), the
-// same name the goal's card uses (`panelWords`).
+// same name the goal's card uses (`panelWords`). H-3 review 3: its failed
+// items get the press the daemon names (`failed_door`): on a goal's own list
+// "Open the N failed items again", which starts nothing.
 
 import { useEffect, useRef, useState } from "react";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
@@ -63,6 +65,35 @@ export interface WorklistResponse {
   summary: WorklistSummary;
   items: WorklistItemView[];
   clipped: boolean;
+  /** H-3 review 3: the press its failed items get, decided by the daemon
+   *  (goals/goal_list.failed_items_door): "rerun" (open them again, then a
+   *  Continue works them), "open_again" (a goal's own list: open them again
+   *  only; the goal's next try takes them up, inside its budget) or "" (no
+   *  press). Absent from an older daemon: a job's list re-runs, a goal's
+   *  list has no press. */
+  failed_door?: FailedDoor;
+}
+
+export type FailedDoor = "rerun" | "open_again" | "";
+
+/** The press a board's failed items get (the daemon's word, or the safe
+ *  fallback when it sent none). Pure. */
+export function failedDoorOf(board: WorklistResponse | null | undefined): FailedDoor {
+  const sent = board?.failed_door;
+  if (sent === "rerun" || sent === "open_again" || sent === "") return sent;
+  return isGoalList(board?.board_id) ? "" : "rerun";
+}
+
+/** H-3 review 3: on a goal's own list, the press and what it says after
+ *  (VOCABULARY.md). Nothing starts: the goal's next try takes them up. */
+export function openAgainLabel(n: number): string {
+  return `Open the ${n} failed item${n === 1 ? "" : "s"} again`;
+}
+
+export function openedAgainWords(n: number): string {
+  return n === 1
+    ? "Opened 1 item again: the goal's next try takes it up."
+    : `Opened ${n} items again: the goal's next try takes them up.`;
 }
 
 /** How many keys of one group to show before "+N more". */
@@ -86,7 +117,6 @@ interface PanelWords {
   complete: string;
   progress: string;
   rowDoing: string;
-  continueWith: (n: number) => string;
   nothingToReopen: string;
 }
 
@@ -97,9 +127,12 @@ const JOB_WORDS: PanelWords = {
   complete: "complete",
   progress: "Worklist progress",
   rowDoing: "in progress",
-  continueWith: (n) => `Continue with the ${n} worklist items that were re-opened.`,
   nothingToReopen: "This session has no worklist to re-open.",
 };
+
+/** The Continue a job's "Re-run the N failed items" sends after the reset
+ *  (never on a goal's list: H-3, a goal's list is worked by its own tries). */
+const continueWith = (n: number) => `Continue with the ${n} worklist items that were re-opened.`;
 
 const GOAL_WORDS: PanelWords = {
   title: "The goal's list",
@@ -108,8 +141,6 @@ const GOAL_WORDS: PanelWords = {
   complete: "all items done",
   progress: "How far the goal's list is",
   rowDoing: "doing",
-  continueWith: (n) =>
-    `Continue with the ${n} item${n === 1 ? "" : "s"} on the goal's list that ${n === 1 ? "was" : "were"} opened again.`,
   nothingToReopen: "This run has no list to open again.",
 };
 
@@ -153,6 +184,9 @@ export function WorklistPanel({
   async function rerunFailed() {
     if (rerun) return;
     const said = panelWords(board?.board_id);
+    // H-3 review 3: on a goal's own list the press only opens the items
+    // again; nothing starts here (the goal's next try takes them up).
+    const openOnly = failedDoorOf(board) === "open_again";
     setRerunError(null);
     setRerunNote(null);
     setRerun("reset");
@@ -166,9 +200,19 @@ export function WorklistPanel({
         setRerunNote({ text: "Nothing to re-run — no failed items were re-opened." });
         return;
       }
+      if (openOnly) {
+        setRerunNote({ text: openedAgainWords(n) });
+        try {
+          const res = await get<WorklistResponse>(`/worklist/${sessionId}`);
+          setBoard(res ?? null);
+        } catch {
+          /* the note already says what happened */
+        }
+        return;
+      }
       setRerun("continue");
       const s = await post<SessionView>(`/sessions/${encodeURIComponent(sessionId)}/continue`, {
-        message: said.continueWith(n),
+        message: continueWith(n),
         wait: false,
       });
       setRerunNote({
@@ -234,7 +278,7 @@ export function WorklistPanel({
   // moment a board is larger than one read.
   const donePct = Math.round((summary.done / Math.max(1, total)) * 100);
   const words = panelWords(board?.board_id);
-  const goalList = isGoalList(board?.board_id);
+  const door = failedDoorOf(board);
 
   return (
     <Card
@@ -280,11 +324,12 @@ export function WorklistPanel({
         />
       )}
       {/* Offered only once the run is over: re-opening rows under a live run
-          would race its own claims. H-3 (fix 2): never on a GOAL's list (the
-          daemon refuses it too): the goal's next try takes up its list,
-          inside the goal's budget, and a try's run page says so once, in its
-          Run controls. */}
-      {summary.failed > 0 && !active && !goalList && (
+          would race its own claims. Which press is the daemon's word
+          (`failed_door`). H-3 review 3: on a GOAL's own list it only opens
+          the items again, and nothing starts: the goal's next try takes them
+          up, inside the goal's budget (no press on a rehearsal's copy, a
+          deleted goal's list or a finished goal's). */}
+      {summary.failed > 0 && !active && door !== "" && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -296,6 +341,11 @@ export function WorklistPanel({
               <LoaderInline label="Re-opening…" />
             ) : rerun === "continue" ? (
               <LoaderInline label="Continuing…" />
+            ) : door === "open_again" ? (
+              <>
+                <RotateCcw size={12} />
+                {openAgainLabel(summary.failed)}
+              </>
             ) : (
               <>
                 <RotateCcw size={12} />

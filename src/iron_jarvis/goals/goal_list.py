@@ -170,11 +170,52 @@ CONTINUE_RECAP_MARK = "\n\n[Continuing an earlier session."
 #: try is the one place that checks its budget, reads its list as it is now,
 #: runs one try at a time and counts what it spends (VOCABULARY.md). True in
 #: every state of the goal (active, paused, finished, deleted): it promises no
-#: button, only where goals are (H-3 review).
+#: button, only where goals are (H-3 review). H-3 review 3: a goal's failed
+#: items may still be OPENED again from a try's page (:func:`failed_items_door`),
+#: which starts no run: the goal's next try takes them up.
 GOAL_TRY_DOORS_WORDS = (
     "This run is one try of a goal: only the goal's own tries go on with its "
     "list. Goals are on Autonomy."
 )
+
+
+#: H-3 review 3: the press a list's FAILED items get on a run page (what
+#: ``GET /worklist/{id}`` sends as ``failed_door``): a job's list is opened
+#: again and then continued ("Re-run the N failed items"); a goal's own list
+#: is only opened again ("Open the N failed items again"): nothing starts, the
+#: goal's next try takes the items up, inside its budget; "" is no press.
+FAILED_DOOR_RERUN = "rerun"
+FAILED_DOOR_OPEN_AGAIN = "open_again"
+#: The states of a goal that still has tries to come (Run now, its schedule,
+#: or once it is resumed or given more budget). A finished goal (satisfied,
+#: failed, stopped) has none until it is reopened on Autonomy, so its list's
+#: failed items are not opened again from a try's page.
+OPEN_AGAIN_STATES = frozenset({"active", "paused", "tripped"})
+
+
+def failed_items_door(board_id: Any, goal_state: Any = None) -> str:
+    """H-3 review 3: which press a list's failed items get, THE ONE PLACE
+    THAT DECIDES (``GET /worklist/{id}`` sends it; ``GoalEngine
+    .open_failed_again`` and the reset route keep to it).
+
+    * a list that is not a goal's: :data:`FAILED_DOOR_RERUN`;
+    * a goal's OWN list (``goal:<id>``) while the goal (in ``goal_state``)
+      still has tries to come (:data:`OPEN_AGAIN_STATES`):
+      :data:`FAILED_DOOR_OPEN_AGAIN`. Opening items again starts nothing and
+      spends nothing; every door that STARTS a run on a goal's list stays the
+      goal's own try (:func:`refuse_goal_try_door`);
+    * every other goal list (a rehearsal's copy, a deleted goal's set-aside
+      list, a finished goal's list, a goal that cannot be read): "".
+
+    Pure."""
+    from ..worklist.store import GOAL_BOARD_PREFIX, own_goal_of_board
+
+    text = str(board_id or "")
+    if not text.startswith(GOAL_BOARD_PREFIX):
+        return FAILED_DOOR_RERUN
+    if own_goal_of_board(text) and str(goal_state or "") in OPEN_AGAIN_STATES:
+        return FAILED_DOOR_OPEN_AGAIN
+    return ""
 
 
 class GoalTryDoorClosed(ValueError):
@@ -316,6 +357,8 @@ def list_row(store: Any, goal_id: str, *, names: bool) -> dict[str, Any]:
 
 __all__ = [
     "CONTINUE_RECAP_MARK",
+    "FAILED_DOOR_OPEN_AGAIN",
+    "FAILED_DOOR_RERUN",
     "GOAL_TRY_DOORS_WORDS",
     "GOAL_TRY_ORIGIN",
     "GoalTryDoorClosed",
@@ -327,8 +370,10 @@ __all__ = [
     "NEXT_ITEMS",
     "NEXT_ITEM_CHARS",
     "NEXT_NOTE_CHARS",
+    "OPEN_AGAIN_STATES",
     "PROGRESS_TITLE",
     "VIEW_ITEMS",
+    "failed_items_door",
     "goal_of_origin",
     "list_block",
     "own_words",

@@ -1014,9 +1014,10 @@ def register(app: FastAPI, d) -> None:
         board, and "reset 0" over nothing would read as success. The board is
         resolved the way ``GET /worklist/{id}`` resolves it (root session ->
         job), so the panel and this door always agree on which list. Store
-        calls hop off the loop like the worklist tools do.
+        calls hop off the loop like the worklist tools do. A goal's list:
+        ``GoalEngine.open_failed_again`` (H-3 review 3), and no Continue.
         """
-        from ...goals.goal_list import GOAL_TRY_DOORS_WORDS
+        from ...goals.goal_list import GoalTryDoorClosed
         from ...worklist.store import GOAL_BOARD_PREFIX
 
         if d.orchestrator.get_session(session_id) is None:
@@ -1026,11 +1027,21 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=404, detail="this session has no worklist")
         board_id = await asyncio.to_thread(store.root_session_for, session_id)
         if str(board_id).startswith(GOAL_BOARD_PREFIX):
-            # H-3: a GOAL's list (a try's, a helper's under one, a rehearsal's
-            # copy, a deleted goal's set-aside list) is opened again by nothing
-            # here: refused before anything is written, in the words the try's
-            # page says. The goal's own next try takes up its list.
-            raise HTTPException(status_code=409, detail=GOAL_TRY_DOORS_WORDS)
+            # H-3 review 3: a GOAL's list (a try's, a helper's under one) has
+            # its failed items OPENED again only, through the goal's own door:
+            # nothing starts (the dashboard sends no Continue after it, and a
+            # Continue of a try is refused anyway); the goal's next try takes
+            # them up inside its budget. A rehearsal's copy, a deleted goal's
+            # set-aside list and a finished goal's list are refused before
+            # anything is written, in the words the try's page says.
+            engine = getattr(d.platform, "goal_engine", None)
+            try:
+                if engine is None:
+                    raise GoalTryDoorClosed()
+                reset = await asyncio.to_thread(engine.open_failed_again, board_id)
+            except GoalTryDoorClosed as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            return {"reset": int(reset), "board_id": board_id}
         if await asyncio.to_thread(store.count, board_id) == 0:
             raise HTTPException(status_code=404, detail="this session has no worklist")
         reset = await asyncio.to_thread(store.reset_failed, board_id)
