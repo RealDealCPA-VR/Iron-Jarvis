@@ -933,12 +933,12 @@ def _web_fetch_failed(desk, n: int = 3) -> None:
                                payload_json=json.dumps({"tool": "web_fetch", "ok": False, "invocation_id": row.id}),
                                created_at=row.created_at))
         # 21-a review: a plain chat call is read only inside a known REPLY
-        # (its usage row and its saved chat at full trust).
+        # (its usage row, which says it ran at full trust, and its saved chat).
         tid = new_id("chat")
         db.add(AgentRun(session_id="chat", thread_id=tid, created_at=real - timedelta(hours=3, minutes=n),
-                        finished_at=real - timedelta(hours=2, minutes=59)))
+                        finished_at=real - timedelta(hours=2, minutes=59), reply_trust="full"))
         db.add(ChatThreadRecord(id=tid, title="t", messages_json=json.dumps(
-            [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok", "trust": "full"}])))
+            [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok"}])))
         db.commit()
 
 

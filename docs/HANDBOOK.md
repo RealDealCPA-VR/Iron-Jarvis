@@ -162,9 +162,11 @@ shown nothing new.
   given or what it read. Passwords and keys are hidden, a line that names one
   of your clients is left out, and work in a **Local only** chat or run (a
   chat you switched to Local only later included), or a chat reply or run
-  that ran at low trust, is left out and counted ("3 more are left out of the
-  report: Local only work stays on this PC."). A chat failure Iron Jarvis
-  cannot place in a reply it kept is left out too, and counted.
+  that ran at low trust (a reply to a message from your phone, by default), is
+  left out and counted ("3 more are left out of the report: Local only work
+  stays on this PC."). A chat failure in a reply that kept no record of the
+  trust it ran at (every reply from before this version), or one Iron Jarvis
+  cannot place in a reply at all, is left out too, and counted.
 - **Name the source folder** in Settings › System › **Iron Jarvis source
   folder**: **Choose…** opens the folder picker. A folder that does not hold
   a copy of Iron Jarvis's source is refused when you save it, and the choice

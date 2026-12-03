@@ -345,6 +345,13 @@ class AgentRun(SQLModel, table=True):
     #: each completion. "" on a row older than the column, read as
     #: estimated. Additive column (auto-reconciled; NULL on older rows).
     cost_source: str = ""
+    #: A CHAT REPLY'S TRUST (next leaps 21-a review), on its own row:
+    #: ``"full"`` or ``"low"`` (it started low at its door, a phone message
+    #: for one, or read flagged content), written by both chat lanes when the
+    #: reply ends (``chat_turn.reply_trust_of``). None on every other row and
+    #: on a row older than the column: NOT KNOWN, never read as full
+    #: (``agents/fix_request._chat_replies``). Additive (auto-reconciled).
+    reply_trust: str | None = None
 
 
 class OpenModelCall(SQLModel, table=True):

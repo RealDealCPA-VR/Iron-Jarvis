@@ -10474,6 +10474,14 @@ def finish_low_trust(trust_state: dict[str, Any]) -> bool:
     return bool(trust_state.get("low") or trust_state.get("tainted"))
 
 
+def reply_trust_of(trust_state: dict[str, Any]) -> str:
+    """The trust a reply ENDED at, for its usage row (next leaps 21-a
+    review): ``"low"`` when it started low at its door or read flagged
+    content, else ``"full"``. Both lanes pass it to
+    :func:`_persist_chat_usage` — MIRROR NOTE (lock-step)."""
+    return TRUST_LOW if finish_low_trust(trust_state) else TRUST_FULL
+
+
 def trust_causes(trust_state: dict[str, Any]) -> dict[str, bool]:
     """The two causes of a low reply, apart (v1.506.0, north-star plan 6.7):
     ``low_trust`` (the whole posture, :func:`finish_low_trust`) and
@@ -12814,6 +12822,7 @@ def _persist_chat_usage(
     tool_session: str = "", label: str = "",
     turn_id: str = "", pending: "list[asyncio.Future[Any]] | None" = None,
     ledger: Any = None, tally: Any = None, cost_source: str = "",
+    reply_trust: str = "",
 ) -> "asyncio.Future[Any] | None":
     """USAGE LEDGER: direct chat turns must count like agent runs, or the Usage
     page under-reports the user's main surface. Persist a run row (session_id
@@ -12864,7 +12873,12 @@ def _persist_chat_usage(
     ``cost_source`` (next leaps 46-a; both lanes and every caller with a
     tally): the tally's ``cost_source`` (``vendor`` measured, ``table``
     estimated, ``plan``, ``free``), so Usage can say which. "" reads as
-    estimated."""
+    estimated.
+
+    ``reply_trust`` (next leaps 21-a review; both lanes,
+    :func:`reply_trust_of`): the trust the reply ended at, ``"full"`` or
+    ``"low"``. Every other caller leaves it "" and the row says nothing
+    (``AgentRun.reply_trust`` None: not known)."""
     # Third plan CS6 (ONE place, both lanes): a NEW chat's first turn starts
     # with no chat id — the page names the chat a moment later
     # (``POST /chat/turns/{id}/thread``). The row takes the chat the turn
@@ -12889,6 +12903,7 @@ def _persist_chat_usage(
         "finished_at": _now(),
         **({"result": str(label)} if label else {}),
         **({"created_at": started_at} if started_at is not None else {}),
+        **({"reply_trust": str(reply_trust)[:8]} if reply_trust else {}),
         **_sent_fields(tally),
     }
     job = functools.partial(
@@ -15692,6 +15707,7 @@ async def run_chat_turn(
             ledger=_tally.ledger,  # v1.529.0 (lock-step)
             tally=_tally,  # v1.572.0 (lock-step)
             cost_source=_tally.cost_source,  # next leaps 46-a (lock-step)
+            reply_trust=reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
         )
 
     async def _billed_await(aw):
@@ -17001,6 +17017,7 @@ async def run_chat_turn(
         ledger=_tally.ledger,  # v1.529.0 (lock-step)
         tally=_tally,  # v1.572.0 (lock-step)
         cost_source=_tally.cost_source,  # next leaps 46-a (lock-step)
+        reply_trust=reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
     )
     # Third plan CS8: written off the loop; the reply goes back once it is.
     await settle_usage_writes(_usage_pending, turn_id=_usage_turn)

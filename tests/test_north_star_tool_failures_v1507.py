@@ -91,12 +91,13 @@ def _fail(platform, tool: str, n: int, *, at=NOW, session: str = "chat", output:
                                    created_at=row.created_at))
         if session == "chat" and n:
             # 21-a review (on purpose): a plain chat call is read only inside
-            # a known REPLY (its usage row and its saved chat at full trust).
+            # a known REPLY (its usage row, which says it ran at full trust,
+            # and its saved chat).
             tid = new_id("chat")
             db.add(AgentRun(session_id="chat", thread_id=tid, created_at=at - timedelta(minutes=n),
-                            finished_at=at + timedelta(seconds=30)))
+                            finished_at=at + timedelta(seconds=30), reply_trust="full"))
             db.add(ChatThreadRecord(id=tid, title="t", messages_json=json.dumps(
-                [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok", "trust": "full"}])))
+                [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok"}])))
         db.commit()
     return ids
 

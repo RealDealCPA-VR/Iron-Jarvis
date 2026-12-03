@@ -2359,16 +2359,20 @@ def _where_words(chats: int, runs: int) -> str:
 
 #: A plain chat call made inside a reply that ran at low trust.
 _LOW = "low"
+#: What a reply's usage row says when it ran at full trust (``AgentRun.reply_trust``).
+_FULL = "full"
 
 
 class _ChatReplies:
     """21-a review: WHERE each plain chat call ran. Every chat call shares the
     session id "chat", so a call is placed by time in its REPLY (the reply's
-    usage row, ``AgentRun`` ``session_id="chat"``: its start, its end and its
-    saved chat) and read only when every reply that holds it is known to be
-    neither Local only nor at low trust (:func:`_chat_replies`)."""
+    usage row, ``AgentRun`` ``session_id="chat"``: its start, its end, the
+    trust it ended at and its saved chat) and read only when every reply that
+    holds it is KNOWN to be neither Local only nor at low trust: its own row
+    must SAY full trust (:func:`_chat_replies`). Fail closed: a row that says
+    nothing of its trust is not known, never full."""
 
-    def __init__(self, *, replies: "list[tuple[datetime, datetime, str]]", lowered: "list[datetime]",
+    def __init__(self, *, replies: "list[tuple[datetime, datetime, str, str]]", lowered: "list[datetime]",
                  work: "_LocalOnlyWork | None", known: set[str],
                  low_windows: "dict[str, list[tuple[datetime, datetime]]]", low_all: set[str],
                  capped: bool) -> None:
@@ -2384,18 +2388,23 @@ class _ChatReplies:
     def state(self, at: Any) -> str:
         """:data:`LOCAL` (its chat is, or was, Local only), :data:`_LOW` (a
         reply that holds it ran at low trust), :data:`UNKNOWN` (FAIL CLOSED:
-        no reply row holds it, its chat is not saved or is gone, or the chat's
-        lines or setup cannot be read) or "" (read it)."""
+        no reply row holds it, a row that holds it does not say it ran at
+        full trust, its chat is not saved or is gone, or the chat's lines or
+        setup cannot be read) or "" (read it)."""
         t = _utc(at)
         if self.capped or t is None:
             return UNKNOWN
-        holding = [(a, b, tid) for a, b, tid in self.replies if a <= t <= b]
+        holding = [(a, b, tid, trust) for a, b, tid, trust in self.replies if a <= t <= b]
         if not holding:
             return UNKNOWN
         states: set[str] = set()
-        for a, b, tid in holding:
-            if any(a <= e <= b for e in self.lowered):
-                states.add(_LOW)  # its turn's ``trust.lowered`` event
+        for a, b, tid, trust in holding:
+            if trust == _LOW or any(a <= e <= b for e in self.lowered):
+                states.add(_LOW)  # its row says so, or its turn's ``trust.lowered`` event
+            elif trust != _FULL:
+                # No record of the trust it ran at (a row older than the
+                # column, or one that is not a reply's own): never read as full.
+                states.add(UNKNOWN)
             if not tid:
                 states.add(UNKNOWN)  # a chat that is not saved: its lines cannot be read
                 continue
@@ -2419,13 +2428,20 @@ def _chat_replies(engine: Any, chat_ats: "list[Any]", *, since: datetime, until:
 
     * a reply is its usage row (``daemon/chat_turn._persist_chat_usage``, both
       lanes, written when the reply ends: ``created_at`` its start,
-      ``finished_at`` its end, ``thread_id`` its saved chat). A row with no
-      end places nothing; more rows than :data:`EVERYWHERE_REPLIES` places
-      nothing (every chat call is then not known);
-    * LOW TRUST: a ``trust.lowered`` event of "chat" inside the reply (the
-      chat lanes publish one when a tool result trips the scanner), or a line
-      of its saved chat that says ``trust: "low"`` whose ``timing`` overlaps
-      the reply; such a line with no time window makes the WHOLE chat low;
+      ``finished_at`` its end, ``thread_id`` its saved chat, ``reply_trust``
+      the trust it ended at). A row with no end places nothing; more rows
+      than :data:`EVERYWHERE_REPLIES` places nothing (every chat call is then
+      not known);
+    * FULL TRUST is read only from the row itself (``reply_trust == "full"``):
+      a phone message's reply starts low at its door and saves no trust on
+      its line, and the page saves only a LOW posture, so no saved line can
+      ever prove full. A row that says nothing (older than the column, or
+      not a reply's own) is NOT KNOWN;
+    * LOW TRUST: the row says ``"low"``, a ``trust.lowered`` event of "chat"
+      inside the reply (the chat lanes publish one when a tool result trips
+      the scanner), or a line of its saved chat that says ``trust: "low"``
+      whose ``timing`` overlaps the reply; such a line with no time window
+      makes the WHOLE chat low;
     * LOCAL ONLY: R0.2's own reader (:func:`_local_only_work` →
       :meth:`_LocalOnlyWork.thread`): the chat's setup NOW, the saved Local
       only list, a line's ``localOnly`` / ``route.local_only`` / Local only
@@ -2448,7 +2464,7 @@ def _chat_replies(engine: Any, chat_ats: "list[Any]", *, since: datetime, until:
     first, last = min(stamps).replace(tzinfo=None), max(stamps).replace(tzinfo=None)
     with session_scope(engine) as db:
         got = list(db.exec(
-            select(AgentRun.created_at, AgentRun.finished_at, AgentRun.thread_id)
+            select(AgentRun.created_at, AgentRun.finished_at, AgentRun.thread_id, AgentRun.reply_trust)
             .where(AgentRun.session_id == "chat")
             .where(AgentRun.created_at <= last, AgentRun.finished_at >= first)  # type: ignore[operator]
             .limit(EVERYWHERE_REPLIES + 1)
@@ -2456,16 +2472,16 @@ def _chat_replies(engine: Any, chat_ats: "list[Any]", *, since: datetime, until:
     if len(got) > EVERYWHERE_REPLIES:
         empty.capped = True
         return empty
-    replies: list[tuple[datetime, datetime, str]] = []
-    for began, ended, thread in got:
+    replies: list[tuple[datetime, datetime, str, str]] = []
+    for began, ended, thread, trust in got:
         a, b = _utc(began), _utc(ended)
         if a is not None and b is not None:
-            replies.append((a, b, str(thread or "").strip()))
+            replies.append((a, b, str(thread or "").strip(), str(trust or "").strip().lower()))
     if not replies:
         return empty
-    ev_lo = min(a for a, _b, _t in replies).replace(tzinfo=None)
-    ev_hi = max(b for _a, b, _t in replies).replace(tzinfo=None)
-    tids = sorted({t for _a, _b, t in replies if t})[:EVERYWHERE_CHATS]
+    ev_lo = min(r[0] for r in replies).replace(tzinfo=None)
+    ev_hi = max(r[1] for r in replies).replace(tzinfo=None)
+    tids = sorted({r[2] for r in replies if r[2]})[:EVERYWHERE_CHATS]
     rows: list[tuple] = []
     lines: dict[str, list[dict[str, Any]]] = {}
     known: set[str] = set()
@@ -2533,7 +2549,8 @@ def _gather_everywhere(engine: Any, *, tool: str, days: Any, now: "datetime | No
     whose event was not kept or a call with no record of where it ran; a chat
     call in a reply that ran at LOW trust and an agent run at LOW trust; a
     chat call whose reply is not known (:func:`_chat_replies`: no reply holds
-    it, or its chat is not saved, gone or unreadable); a coding session's
+    it, a reply that holds it does not record that it ran at full trust, or
+    its chat is not saved, gone or unreadable); a coding session's
     calls and its helpers' (their own report reads them); a skill tryout's
     practice run; a probe, a guess (unclassified), a model's mistake it put
     right, and a failure that was the PC's or a person's (never counted)."""
@@ -3316,8 +3333,8 @@ def _everywhere_head(g: Gathered) -> str:
         facts.append(f"- Left out: {_plural(g.low_trust_chats_left_out, 'failed call')} in chat replies that ran "
                      "at low trust (Iron Jarvis never reads their text)")
     if g.chat_reply_unknown_left_out:
-        facts.append(f"- Left out: {_plural(g.chat_reply_unknown_left_out, 'failed call')} in chats whose reply "
-                     "could not be read (whether it ran Local only or at low trust is not known)")
+        facts.append(f"- Left out: {_plural(g.chat_reply_unknown_left_out, 'failed call')} in chat replies with "
+                     "no record of whether they ran Local only or at low trust")
     if g.low_trust_left_out:
         facts.append(f"- Left out: {_plural(g.low_trust_left_out, 'failed call')} in agent runs that ran at low "
                      "trust (Iron Jarvis never reads their text)")

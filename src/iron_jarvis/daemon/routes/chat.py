@@ -6159,6 +6159,7 @@ async def chat_stream(
                 ledger=_tally.ledger,  # v1.529.0 (lock-step)
                 tally=_tally,  # v1.572.0 (lock-step)
                 cost_source=_tally.cost_source,  # next leaps 46-a (lock-step)
+                reply_trust=_chat_turn.reply_trust_of(_trust_state),  # next leaps 21-a (lock-step)
             )
 
         # THE ROUND BUDGET (v1.247.0) — ONE helper, both lanes. An office
