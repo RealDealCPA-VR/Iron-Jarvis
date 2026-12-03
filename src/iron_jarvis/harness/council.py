@@ -1470,6 +1470,11 @@ REVIEWER_PAY = (
     "or on your network."
 )
 REVIEWER_NOT_READY = "No reviewer: {label} is not connected."
+#: Next leaps 42-a review round 7: the reviewer's model is one a paired
+#: computer no longer shares (never "pay per use" or "works in the cloud").
+REVIEWER_PEER_GONE = (
+    "No reviewer: {label} runs on {computer}, and {computer} no longer shares its models with this computer."
+)
 REVIEWER_NO_ONE = (
     "No reviewer: no one on your model team who holds Reviewing a change can read the attempts now."
 )
@@ -1542,11 +1547,28 @@ def _where_of(platform: Any, provider: str, model: str) -> str:
     return "cloud" if place == PLACE_CLOUD else "this_pc" if place == PLACE_THIS_PC else "network"
 
 
+def _peer_gone_reviewer(platform: Any, provider: str, label: str) -> str:
+    """:data:`REVIEWER_PEER_GONE` when the reviewer's model is one a paired
+    computer no longer shares (``egress.peer_gone_name``), else "". Asked
+    FIRST: such a model reads "pay per use" and "cloud" to the cost and place
+    readers, which is untrue (42-a review round 7). Never raises."""
+    try:
+        from ..providers.egress import peer_gone_name
+
+        computer = peer_gone_name(provider, getattr(platform, "providers", None))
+    except Exception:  # noqa: BLE001 — judged by the rules after it
+        computer = ""
+    return REVIEWER_PEER_GONE.format(label=label, computer=computer) if computer else ""
+
+
 def _reviewer_candidate(platform: Any, record: Any, *, label: str, provider: str, model: str, member: str,
                         local_only: bool, caller_pin: Any) -> "tuple[ReviewerSeat | None, str]":
     """One possible reviewer: its seat, or why it may not read (in words)."""
     from ..agents import model_team as MT
 
+    gone = _peer_gone_reviewer(platform, provider, label)
+    if gone:
+        return None, gone
     where = _where_of(platform, provider, model)
     if local_only and where == "cloud":
         return None, REVIEWER_LOCAL_ONLY.format(label=label)
@@ -1631,6 +1653,9 @@ def review_refusal(platform: Any, seat: ReviewerSeat, *, local_only: bool) -> st
     from ..agents import model_team as MT
 
     try:
+        gone = _peer_gone_reviewer(platform, seat.provider, seat.label)
+        if gone:
+            return gone
         where = _where_of(platform, seat.provider, seat.model)
         if local_only and where == "cloud":
             return REVIEWER_LOCAL_ONLY.format(label=seat.label)

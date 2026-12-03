@@ -69,8 +69,18 @@ describe("a refused key: one sentence in the chat line, on the run, in the bell"
     // The join is the daemon's own (failure_words.plain_reason).
     expect(failureSentence(K.title, K.fix)).toBe(K.sentence);
     const py = src("../src/iron_jarvis/providers/failure_words.py");
-    // v1.424.0: the join is unchanged; D1 wraps it to add the not-moved sentence.
-    expect(py).toContain('f"{words[0]}. {words[1]}"');
+    // v1.424.0: the join is the daemon's own; D1 wraps it to add the not-moved
+    // sentence. Next leaps 42-a: the join is `title_and_fix`, which keeps a
+    // title's own full stop (a paired computer's sentence ends in one), as the
+    // page's failureSentence does: one full stop, never "computer.. Choose".
+    expect(py).toContain("_with_not_moved(title_and_fix(words[0], words[1]), exc, manager)");
+    expect(py).toContain('end = "" if t.rstrip().endswith((".", "!", "?")) else "."');
+    expect(py).toContain('return f"{t.rstrip() if not end else t}{end} {fix}"');
+    expect(failureSentence("desk no longer shares its models with this computer.", "Choose another model.")).toBe(
+      "desk no longer shares its models with this computer. Choose another model.",
+    );
+    const bare = K.title.replace(/[.!?]$/, "");
+    expect(failureSentence(bare, K.fix)).toBe(`${bare}. ${K.fix}`);
   });
 
   it("a failure without the plain words keeps its own message, and no hover", () => {

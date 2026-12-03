@@ -1271,6 +1271,14 @@ def _next_chat_job(platform: Any, *, now: datetime) -> "tuple[Job | None, dict[s
             continue
         from ..providers import egress as _egress
 
+        if _egress.peer_gone_name(provider, manager):
+            # Next leaps 42-a review round 7: asked FIRST: the model is one a
+            # paired computer no longer shares, never "not on this network"
+            # or "bills per use" (a "never"): it is not available now, so
+            # later (it may share again).
+            stats["waiting"].append(WAIT_PROVIDER)
+            _wait(wid)
+            continue
         local_only = bool(_egress.setup_says_local_only(setup_json))
         if local_only and not _egress.stays_on_this_network(provider, manager, config, model):
             none(WHY_LOCAL_ONLY)
@@ -1642,6 +1650,11 @@ def _next_run_job(platform: Any, *, now: datetime, start: datetime,
         if _is_mock(provider):
             none(WHY_DEMO)
             continue
+        if _egress.peer_gone_name(provider, manager):
+            # 42-a review round 7: asked FIRST (as for a chat above): later.
+            stats["waiting"].append(WAIT_PROVIDER)
+            _wait(wid)
+            continue
         local_only = options.get("local_only") is True
         if local_only and not _egress.stays_on_this_network(provider, manager, config, model):
             none(WHY_LOCAL_ONLY)
@@ -1737,6 +1750,10 @@ def _run_still_ready(platform: Any, job: Job) -> str:
     status, finished, low, _origin, options = state
     if status not in _RUN_ENDED or stamp_of(finished) != job.source_updated or low:
         return WAIT_CHANGED
+    if _egress.peer_gone_name(job.provider, getattr(platform, "providers", None)):
+        # 42-a review round 7: asked FIRST: its model went since the pick
+        # (a paired computer stopped sharing): wait, never "local", never sent.
+        return WAIT_PROVIDER
     if options.get("local_only") is True and not job.local_only:
         if not _egress.stays_on_this_network(
             job.provider, getattr(platform, "providers", None), getattr(platform, "config", None), job.model
@@ -1775,6 +1792,10 @@ def _still_ready(platform: Any, job: Job) -> str:
         return WAIT_CHANGED
     if job.ref in _running_threads(platform):
         return WAIT_RUNNING
+    if _egress.peer_gone_name(job.provider, getattr(platform, "providers", None)):
+        # 42-a review round 7: asked FIRST: its model went since the pick
+        # (a paired computer stopped sharing): wait, never "local", never sent.
+        return WAIT_PROVIDER
     if _egress.setup_says_local_only(setup_json or "") and not job.local_only:
         if not _egress.stays_on_this_network(
             job.provider, getattr(platform, "providers", None), getattr(platform, "config", None), job.model

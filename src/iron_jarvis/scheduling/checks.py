@@ -134,14 +134,39 @@ def local_only_problem(platform: Any, kind: str, payload: Any, *, nothing: str =
             fix = LOCAL_ONLY_SCHEDULE_FIX_WORKFLOW
         else:
             return ""
+        from ..providers import egress
         from .offers import _model_stays_home
 
+        gone = egress.peer_gone_name(provider, getattr(platform, "providers", None))
+        if gone:
+            # Next leaps 42-a review round 7: a model a paired computer no
+            # longer shares is not off this network, and no chat can make it
+            # run: what really happened, by the computer's name. Still
+            # nothing is made.
+            return gone_schedule_words(gone, kind, nothing)
         if _model_stays_home(platform, provider, model):
             return ""
         shown = _shown_model(platform, provider, model)
     except Exception:  # noqa: BLE001 - unsure: it does not stay home
         shown, fix = "the model it would use", ""
     return LOCAL_ONLY_SCHEDULE.format(model=shown, nothing=nothing) + fix
+
+
+#: 42-a review round 7: the way on when a schedule's runs would use a model a
+#: paired computer no longer shares (a task's own model wins over its agent's
+#: and the default's, ``_fire_model``; a workflow's steps use the default).
+GONE_SCHEDULE_FIX_TASK = " Name another model for it."
+GONE_SCHEDULE_FIX_WORKFLOW = " Its steps run on the default model: pick another default model in Settings."
+
+
+def gone_schedule_words(computer: str, kind: str, nothing: str) -> str:
+    """The refusal of a schedule whose runs would use a model *computer* no
+    longer shares: "desk no longer shares its models with this computer.",
+    *nothing* ("Nothing was made."), and the one way on. Never raises."""
+    from ..providers.failure_words import peer_gone_words
+
+    fix = GONE_SCHEDULE_FIX_WORKFLOW if kind == "workflow" else GONE_SCHEDULE_FIX_TASK
+    return f"{peer_gone_words(computer)} {nothing}{fix}"
 
 
 def _shown_model(platform: Any, provider: str, model: str) -> str:
@@ -267,6 +292,16 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
             # here: a pause always works. Its fire still refuses by name.
             same = was_home and all(payload.get(k) == stored.get(k) for k in _FIRE_KEYS)
             pair = _fire_model(platform, payload)
+            from ..providers import egress
+
+            gone = "" if same else egress.peer_gone_name(pair[0], getattr(platform, "providers", None))
+            if gone:
+                # Next leaps 42-a review round 7: a model a paired computer no
+                # longer shares, asked FIRST: what really happened, by the
+                # computer's name, never "could never run" or "not on your
+                # network". Still refused: nothing is made or changed.
+                raise ScheduleRefused(status_code=409, detail=gone_schedule_words(
+                    gone, kind, "Nothing was changed." if was_home else "Nothing was made."))
             if not same and not _model_stays_home(platform, *pair):
                 # H-1 review 2: an edit says its own sentence; Accept and
                 # Rehearse (no row yet) keep the offer's.

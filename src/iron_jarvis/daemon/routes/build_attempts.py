@@ -300,9 +300,15 @@ async def maybe_start(d: Any, thread_id: str, text: str, turn_id: str, body: Any
         for n, (target, pin) in enumerate(zip(targets, pins), start=1):
             aid = f"{A.ID_PREFIX}{n}"
             if (n - 1) in refused:
+                # Next leaps 42-a review round 7: asked FIRST: a model a
+                # paired computer no longer shares reads "pay per use", which
+                # is untrue; its card says no cost (its refusal says why).
+                from ...providers.egress import peer_gone_name
+
+                gone = peer_gone_name(target.provider, getattr(platform, "providers", None))
                 attempts.append(A.not_started(
                     aid, target, refused[n - 1], thread_id=thread_id, turn_id=turn_id,
-                    cost=_mt.cost_type(platform, target.provider, target.model),
+                    cost="" if gone else _mt.cost_type(platform, target.provider, target.model),
                 ))
                 continue
             got = next(made_iter)

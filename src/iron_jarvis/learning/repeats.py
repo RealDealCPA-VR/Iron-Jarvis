@@ -1280,10 +1280,14 @@ def _home_if_here(platform: Any, u: Unit) -> Unit:
 
         return replace(u, local_only=True)
     try:
-        from ..providers.egress import stays_on_this_network
+        from ..providers.egress import peer_gone_name, stays_on_this_network
 
-        here = bool(stays_on_this_network(u.provider, getattr(platform, "providers", None),
-                                          getattr(platform, "config", None), u.model))
+        # Next leaps 42-a review round 7: asked FIRST: a paired computer that
+        # no longer shares its models reads "cloud" now, which says nothing
+        # true about where the task was answered: unsure, so home.
+        here = bool(peer_gone_name(u.provider, getattr(platform, "providers", None))) or bool(
+            stays_on_this_network(u.provider, getattr(platform, "providers", None),
+                                  getattr(platform, "config", None), u.model))
     except Exception:  # noqa: BLE001
         here = True
     from dataclasses import replace

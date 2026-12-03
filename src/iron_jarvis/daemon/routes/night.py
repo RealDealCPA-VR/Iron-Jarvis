@@ -335,6 +335,13 @@ def _cost_kind(platform: Any) -> Any:
         if not provider:
             return ""
         try:
+            from ...providers.egress import peer_gone_name
+
+            if peer_gone_name(provider, getattr(platform, "providers", None)):
+                # Next leaps 42-a review round 7: asked FIRST: a model a
+                # paired computer no longer shares reads "pay" below, which
+                # is untrue; no cost word is said for it.
+                return ""
             return str(MT.cost_type(platform, provider, model) or "")
         except Exception:  # noqa: BLE001 — a word, never a crash
             return ""

@@ -173,6 +173,12 @@ REASON_LOCAL_ONLY = (
     "some of its findings came from a Local only session, and its reviewer's model is not on "
     "this PC or your network, so nothing was sent"
 )
+#: Next leaps 42-a review round 7: the reviewer's model is one a paired
+#: computer no longer shares (never "not on this PC or your network").
+REASON_PEER_GONE = (
+    "its reviewer's model is on {computer}, and {computer} no longer shares its models with this computer, "
+    "so nothing was sent"
+)
 REASON_MODEL_FAILED = "the distilling call failed"
 REASON_NOTHING = "no habit the findings support was left to suggest"
 REASON_BUSY = "the session is answering"
@@ -1023,6 +1029,14 @@ async def _distill(platform: Any, out: Distilled, *, thread_id: str,
     rev = await asyncio.to_thread(reviewer_model, platform, findings)
     if not rev.provider:
         out.reason = REASON_NO_REVIEWER
+        return out
+    from ..providers.egress import peer_gone_name
+
+    gone = peer_gone_name(rev.provider, getattr(platform, "providers", None))
+    if gone:
+        # Next leaps 42-a review round 7: asked FIRST (before Local only):
+        # what really happened, by the computer's name. Nothing is sent.
+        out.reason = REASON_PEER_GONE.format(computer=gone)
         return out
     # HONEST MOCK, before the call (the adapter is looked up off the loop).
     if await asyncio.to_thread(_is_mock_provider, platform, rev.provider, rev.model):

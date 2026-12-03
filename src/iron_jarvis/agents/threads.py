@@ -460,6 +460,11 @@ PROJECT_ROOM_PRIVATE_NOTE = "Other seats' replies are not shared with you in a p
 #: v1.332.0: what a seat says INSTEAD of speaking in a local-only chat when
 #: the model it runs on (or the machine it lives on) is off this network.
 LOCAL_ONLY_SAT_OUT = "{agent} sat this one out: this chat is local only and {agent} runs on {where}."
+#: Next leaps 42-a review round 7: the same chat when the seat's model is one
+#: a paired computer no longer shares (never "this chat is local only").
+LOCAL_ONLY_SAT_OUT_GONE = (
+    "{agent} sat this one out: {agent} runs on {where}, and {where} no longer shares its models with this computer."
+)
 
 
 class SeatModelDown(RuntimeError):
@@ -1408,6 +1413,12 @@ class AgentThreads:
             else:
                 provider, _model = cls._provider_model_for(seat, d)
                 mgr = getattr(d.platform, "providers", None)
+                gone = _egress.peer_gone_name(provider, mgr)
+                if gone:
+                    # Next leaps 42-a review round 7: asked FIRST: its model
+                    # is one a paired computer no longer shares, not one off
+                    # this network. Said so, by the computer's name.
+                    return LOCAL_ONLY_SAT_OUT_GONE.format(agent=name, where=gone)
                 if _egress.stays_on_this_network(
                     provider, mgr, getattr(d.platform, "config", None), str(_model or "")
                 ):

@@ -58,6 +58,11 @@ WHY_DEMO = "the demo model is never used for the night review"
 WHY_AUTO = "this work's model was picked by Auto, so the night review cannot ask the same one"
 WHY_PAY = "{name} bills per use, and the night review never spends money"
 WHY_LOCAL = "this work was Local only, and {name} runs off this network, so nothing was sent"
+#: Next leaps 42-a review round 7: the work's model is one a paired computer
+#: no longer shares (never "bills per use" or "runs off this network"). It
+#: passes by itself when that computer shares again, so it is not one only
+#: the owner can change (:func:`needs_you`).
+WHY_PEER_GONE = "{name} no longer shares its models with this computer, so nothing was sent"
 WHY_ACCOUNT_LIMIT = "your {label} account is at its limit"
 WHY_ACCOUNT_BUSY = "your {label} account was at {percent}% of its window"
 WHY_CAP = "tonight's limit of {cap} requests was reached"
@@ -255,6 +260,16 @@ def may_spend(platform: Any, *, provider: str, model: str, account: str = "",
         # The router chose per request; a pinned call needs ONE named model,
         # and a guess could land on one that bills per use.
         return WHY_AUTO
+    try:
+        from ..providers.egress import peer_gone_name
+
+        gone = peer_gone_name(p, getattr(platform, "providers", None))
+    except Exception:  # noqa: BLE001 — judged by the rules below
+        gone = ""
+    if gone:
+        # Next leaps 42-a review round 7: asked FIRST, before Local only and
+        # money: the work's model is one a paired computer no longer shares.
+        return WHY_PEER_GONE.format(name=gone)
     local = _local_only_refusal(platform, p, m, bool(local_only))
     if local:
         return local
@@ -287,6 +302,6 @@ def needs_you(reason: str) -> bool:
 
 __all__ = [
     "CAP_MAX", "CAP_MIN", "DEFAULT_CAP", "MARKER", "WHY_ACCOUNT_BUSY", "WHY_ACCOUNT_LIMIT", "WHY_AUTO", "WHY_CAP",
-    "WHY_DEMO", "WHY_LOCAL", "WHY_NO_MODEL", "WHY_PAY", "WHY_STOPPED", "cap_of", "count", "may_spend",
+    "WHY_DEMO", "WHY_LOCAL", "WHY_NO_MODEL", "WHY_PAY", "WHY_PEER_GONE", "WHY_STOPPED", "cap_of", "count", "may_spend",
     "needs_you", "requests_tonight", "reset", "tonight",
 ]

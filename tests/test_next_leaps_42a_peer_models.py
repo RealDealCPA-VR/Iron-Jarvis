@@ -2317,3 +2317,344 @@ async def test_a_default_on_the_desks_model_never_stands_in_for_another_pick(lan
             await run(router, provider="claude-cli")
         assert busy.calls >= 1 and peer.calls == 0, "the desk stood in for another pick"
         assert await run(router) == desk and peer.calls == 1, "a chat on the default is answered there"
+
+
+# --------------------------------------------------------------------------- #
+# Review round 7: THE KIND. A model the desk stopped sharing reads "pay per
+# use" and "cloud" to the shared cost and place readers; every place that
+# turns one of those readings into a refusal or words a person sees asks the
+# one rule (``egress.peer_gone_name``) FIRST.
+# --------------------------------------------------------------------------- #
+
+_OLD_WORDS = ("bills per use", "pay per use", "pay-per-use", "works in the cloud", "is not one",
+              "not on this pc or your network", "runs off this network", "could never run",
+              "set it up from a chat that is not local only", "can't be used right now")
+
+
+def _never_old_words(where: str, text: str) -> None:
+    _no_id_anywhere(where, text)
+    for old in _OLD_WORDS:
+        assert old not in str(text).lower(), (where, old, text)
+
+
+async def test_setting_up_work_or_judging_its_cost_on_a_model_the_desk_stopped_sharing_says_so(tmp_path, lan):
+    """Review round 7, the four places: a goal set up from a Local only chat,
+    a schedule set up from Local only work (the schedule tool's check and the
+    POST/PATCH check), the night review's budget and the council's reviewer
+    (its seat and the re-check), with Local only on and off where both exist.
+    While the desk shares, none of them refuses; once it stops, each says what
+    really happened, by the computer's name, with a way on that works: never
+    "bills per use", "works in the cloud", "is not one" or "set it up from a
+    chat that is not Local only". Each stays a refusal: nothing is made,
+    nothing reaches the desk's model server."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.daemon.routes.settings import config_writer
+    from iron_jarvis.goals import tools as GT
+    from iron_jarvis.harness import council as CO
+    from iron_jarvis.improve import budget as IB
+    from iron_jarvis.scheduling import checks as SC
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        platform = a.state.platform
+        config_writer(a.state.d).apply({"default_provider": prov, "default_model": LOCAL_MODEL}, actor="test")
+        coder = SimpleNamespace(name="Coder", provider=prov, model=LOCAL_MODEL, account="")
+        task = {"task": "Say hi", "local_only": True}
+        add = {"name": "say-hi", "cron": "0 9 * * *", "kind": "task", "payload": task}
+        # While the desk shares: no refusal anywhere (the gone check is ONLY
+        # for a model that went).
+        assert GT.local_only_refusal(platform, "") == ""
+        assert SC.local_only_problem(platform, "task", dict(task)) == ""
+        made = await ca.post("/schedules", json=add)
+        assert made.status_code == 200, made.text
+        seats = {}
+        for lo in (False, True):
+            seat, why = CO._reviewer_candidate(platform, coder, label="Coder", provider=prov, model=LOCAL_MODEL,
+                                               member="Coder", local_only=lo, caller_pin=None)
+            assert seat is not None and why == "", why
+            seats[lo] = seat
+        assert MT.cost_type(platform, prov, LOCAL_MODEL) == MT.COST_FREE
+        assert IB.may_spend(platform, provider=prov, model=LOCAL_MODEL, local_only=True) in ("", IB.WHY_CAP.format(
+            cap=IB.cap_of(platform.config)))
+        # The desk stops sharing.
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert egress.peer_gone_name(prov, platform.providers) == "desk"
+        assert MT.cost_type(platform, prov, LOCAL_MODEL) == MT.COST_PAY, "the shared reader is unchanged"
+        # (1) A goal set up from a Local only chat (goal_start and POST /goals
+        # both ask this one rule), on the default and on a member.
+        goal = GT.local_only_refusal(platform, "")
+        assert goal == f"{_GONE_WORDS} Nothing was made. Pick another default model in Settings.", goal
+        _never_old_words("goal", goal)
+        # (2) A schedule set up from Local only work: the schedule tool's check,
+        # a task and a workflow ...
+        for kind, fix in (("task", "Name another model for it."),
+                          ("workflow", "Its steps run on the default model: pick another default model in Settings.")):
+            # (A workflow's own steps that ask a model.)
+            payload = dict(task) if kind == "task" else {"local_only": True,
+                                                          "steps": [{"agent": "builder", "task": "Say hi"}]}
+            said = SC.local_only_problem(platform, kind, payload)
+            assert said == f"{_GONE_WORDS} Nothing was made. {fix}", (kind, said)
+            _never_old_words(f"schedule tool {kind}", said)
+        # ... and the POST and PATCH check: a new schedule is not made, an edit
+        # of its words is not changed, and a pause still works.
+        r = await ca.post("/schedules", json={**add, "name": "say-hi-again"})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == f"{_GONE_WORDS} Nothing was made. Name another model for it.", r.text
+        r = await ca.patch("/schedules/say-hi", json={"payload_set": {"task": "Say hello"}})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == f"{_GONE_WORDS} Nothing was changed. Name another model for it.", r.text
+        for detail in (r.json()["detail"],):
+            _never_old_words("schedule check", detail)
+        assert (await ca.patch("/schedules/say-hi", json={"enabled": False})).status_code == 200, "a pause works"
+        assert platform.scheduler.get("say-hi-again") is None
+        assert platform.scheduler.get("say-hi").decoded_payload()["task"] == "Say hi"
+        # (3) The night review, Local only off and on: never "bills per use",
+        # never one only the owner can change (it passes when the desk shares
+        # again).
+        for lo in (False, True):
+            why = IB.may_spend(platform, provider=prov, model=LOCAL_MODEL, local_only=lo)
+            assert why == "desk no longer shares its models with this computer, so nothing was sent", (lo, why)
+            assert IB.needs_you(why) is False
+            _never_old_words("night review", why)
+        # (4) The council's reviewer: its seat and the re-check when the
+        # attempts end, Local only off and on.
+        said = "No reviewer: Coder runs on desk, and desk no longer shares its models with this computer."
+        for lo in (False, True):
+            seat, why = CO._reviewer_candidate(platform, coder, label="Coder", provider=prov, model=LOCAL_MODEL,
+                                               member="Coder", local_only=lo, caller_pin=None)
+            assert seat is None and why == said, (lo, why)
+            assert CO.review_refusal(platform, seats[lo], local_only=lo) == said
+            _never_old_words("council", why)
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+async def test_every_other_reading_of_a_model_the_desk_stopped_sharing_says_what_really_happened(tmp_path, lan):
+    """Review round 7, the rest of the kind (each asks the one rule first): a
+    member's facts on Settings › Model team (no place, no cost), a planner
+    naming it (never "pay-per-use member"), a seat in a Local only room, a
+    run's receipt (not known, never "cloud"), the night page's cost word, a
+    double-check and a schedule draft (kept home: in doubt nothing is sent),
+    and a chat's one-shot (note 3: never "can't be used right now")."""
+    from iron_jarvis.agents import model_team as MT
+    from iron_jarvis.agents.threads import LOCAL_ONLY_SAT_OUT_GONE, AgentThreads
+    from iron_jarvis.checks import second as SEC
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.daemon.routes import night as NR
+    from iron_jarvis.daemon.routes.settings import config_writer
+    from iron_jarvis.learning import repeats as RP
+
+    a, b, gpu, net, ca, cb = await _setup(tmp_path, lan)
+    try:
+        prov = _peer_provider(a)
+        platform = a.state.platform
+        config_writer(a.state.d).apply({"default_provider": prov, "default_model": LOCAL_MODEL}, actor="test")
+        coder = SimpleNamespace(name="Coder", provider=prov, model=LOCAL_MODEL, account="", roles_json='["code"]')
+        with session_scope(platform.engine) as db:
+            for tid, setup in (("chat_plain", "{}"), ("chat_home", json.dumps({"local_only": True}))):
+                db.add(ChatThreadRecord(id=tid, title="hi", setup_json=setup, messages_json=json.dumps(
+                    [{"role": "user", "content": "Say hi"}, {"role": "assistant", "content": "Hi."}])))
+            db.commit()
+        assert SEC.answered_here(platform, prov, LOCAL_MODEL) is True
+        platform.agents_registry.register("Coder", "Writes code.", [], provider=prov, model=LOCAL_MODEL,
+                                          roles=["code"])
+        await cb.patch("/peers/laptop/allows", json={"may_use_models": False})
+        await R.drain_tells()
+        await MR.drain_syncs()
+        assert egress.peer_gone_name(prov, platform.providers) == "desk"
+        # Settings › Model team: neither "cloud" nor "billed per use".
+        facts = MT.member_facts(platform, coder)
+        assert facts is not None and facts["place"] == "" and facts["cost"] == "", facts
+        # A planner naming the member: what happened, never "pay-per-use member".
+        pay = MT.pay_refusal(platform, coder)
+        assert pay == ("'Coder' runs on qwen3-coder on desk, and desk no longer shares its models with this "
+                       "computer. Hand this piece to another member, or do it yourself."), pay
+        _never_old_words("pay refusal", pay)
+        # Role routing: a member on the desk's model is skipped by name, Local
+        # only on and off; never "no member on this network", never "pay per use".
+        for lo in (False, True):
+            routed = MT.route_role(platform, "code", local_only=lo)
+            assert routed.refusal.startswith("No team member can take "), routed.refusal
+            assert "skipped Coder (desk no longer shares its models with this computer)" in routed.refusal
+            _never_old_words("route", routed.refusal)
+        # A seat in a Local only room on the default.
+        with egress.local_only_scope(True):
+            sat = AgentThreads._local_only_sat_out({"name": "Coder"}, {"name": "Coder"}, a.state.d)
+        assert sat == LOCAL_ONLY_SAT_OUT_GONE.format(agent="Coder", where="desk"), sat
+        assert "local only" not in sat.lower()
+        # The night page's cost word: none.
+        assert NR._cost_kind(platform)(prov, LOCAL_MODEL) == ""
+        # Work a paired computer's model did is kept home: in doubt, nothing is
+        # sent for a double-check or into a schedule draft.
+        assert SEC.answered_here(platform, prov, LOCAL_MODEL) is True
+        unit = RP.Unit(source="chat", ref="chat_plain", start=0.0, provider=prov, model=LOCAL_MODEL)
+        assert RP._home_if_here(platform, unit).local_only is True
+        # Note 3: a chat's one-shot on the gone model (a shared digest), Local
+        # only off and on: the 400 says what happened, never "right now".
+        for tid in ("chat_plain", "chat_home"):
+            r = await ca.post(f"/chat/threads/{tid}/share", json={"mode": "compact", "provider": prov,
+                                                                   "model": LOCAL_MODEL})
+            assert r.status_code == 400, r.text
+            assert r.json()["detail"] == f"{_GONE_WORDS} Pick another model and try again.", r.text
+            _never_old_words("one-shot", r.json()["detail"])
+        assert gpu.calls == []
+    finally:
+        await _close(ca, cb)
+
+
+def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_not():
+    """THE guard (review round 7): every function in src that calls one of
+    the shared cost and place readers (``billing_kind``, ``cost_type``,
+    ``place_of``, ``stays_on_this_network``), or a wrapper that passes their
+    answer on (``PASSES``: its own callers are listed too), is listed here as
+    one that ASKS the gone check first (its own body calls
+    ``egress.peer_gone_name`` / ``peer_gone`` or a helper named for it), one
+    that passes the reading on, or one whose reading is never a refusal or a
+    sentence a person sees (``QUIET``, with why). A new caller fails until it
+    is one of these: a model a paired computer no longer shares reads "billed
+    per use" and "cloud" to those readers, which is untrue."""
+    import ast
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
+    readers = {"billing_kind", "cost_type", "place_of", "stays_on_this_network"}
+    asks = {
+        ("agents/model_team.py", "member_facts"), ("agents/model_team.py", "local_only_refusal"),
+        ("agents/model_team.py", "pay_refusal"), ("agents/model_team.py", "_route"),
+        ("agents/orchestrator.py", "Orchestrator.create_session"), ("agents/outcome.py", "_fill_receipt"),
+        ("agents/team_notes.py", "_distill"), ("agents/threads.py", "AgentThreads._local_only_sat_out"),
+        ("checks/second.py", "answered_here"), ("daemon/routes/build_attempts.py", "maybe_start"),
+        ("daemon/routes/chat.py", "_local_pick_or_refuse"), ("daemon/routes/documents.py", "_batch_egress_check"),
+        ("daemon/routes/night.py", "pay_problem"), ("daemon/routes/night.py", "_cost_kind.kind"),
+        ("goals/tools.py", "local_only_refusal"), ("harness/attempts.py", "check_target"),
+        ("harness/council.py", "_reviewer_candidate"), ("harness/council.py", "review_refusal"),
+        ("harness/phone_code.py", "problem"), ("improve/budget.py", "may_spend"),
+        ("learning/repeats.py", "_home_if_here"), ("providers/router.py", "ModelRouter._local_only_gate"),
+        ("scheduling/checks.py", "local_only_problem"), ("scheduling/checks.py", "check_payload"),
+        ("scheduling/offers.py", "check"), ("settings/records_build.py", "_local_only_night_problem"),
+        ("workmap/recap.py", "_next_chat_job"), ("workmap/recap.py", "_next_run_job"),
+        ("workmap/recap.py", "_run_still_ready"), ("workmap/recap.py", "_still_ready"),
+    }
+    passes = {  # hands the reading back to its callers, who are listed too
+        ("providers/billing.py", "billing_kind"): "the cost reader itself",
+        ("providers/billing.py", "is_pay_per_use"): "billing_kind as a bool",
+        ("providers/billing.py", "adapter_pays"): "is_pay_per_use for an adapter",
+        ("providers/egress.py", "model_place"): "the place reader",
+        ("providers/egress.py", "egress_ok"): "the Local only predicate for a call",
+        ("providers/egress.py", "check_egress"): "egress_ok that raises",
+        ("agents/model_team.py", "cost_type"): "billing_kind for the model team",
+        ("agents/model_team.py", "place_of"): "model_place for the model team",
+        ("agents/model_team.py", "leaves_network"): "a member's place as a bool",
+        ("scheduling/offers.py", "_model_stays_home"): "the place as a bool",
+        ("harness/council.py", "_where_of"): "the place in the council's words",
+        ("harness/attempts.py", "_stays"): "the place as a bool",
+        ("providers/router.py", "ModelRouter._stays"): "the place as a bool",
+        ("improve/budget.py", "_pays"): "the cost as a bool",
+        ("improve/budget.py", "_local_only_refusal"): "its words go out through may_spend, which asks first",
+        ("workmap/recap.py", "_bills_per_use"): "the cost as a bool",
+    }
+    quiet = {  # never a refusal or a sentence a person sees, because ...
+        ("agents/agent_tools.py", "ListAgentsTool.execute"): "a list for the model, never words for a person",
+        ("agents/model_team.py", "team_section"): "prompt words for the model",
+        ("agents/model_team.py", "starter_preview"): "the menu's rows: registered servers, a paired computer's skipped",
+        ("agents/model_team.py", "_member_spend"): "a dollar sum of recorded spend",
+        ("agents/roster.py", "_dynamic_entries"): "leaves an entry out of a Local only roster; its facts ask",
+        ("checks/second.py", "_pays"): "vendor CLI accounts only (BA.VENDORS)",
+        ("checks/second.py", "candidate"): "vendor CLI accounts only (BA.VENDORS)",
+        ("daemon/app.py", "create_app._failover_candidates"): "registered adapters; a gone pick never gets one",
+        ("daemon/app.py", "create_app._one_shot_complete"): "an adapter in hand (registered)",
+        ("daemon/app.py", "create_app._compaction_complete"): "an adapter in hand (registered)",
+        ("daemon/chat_refs.py", "_turn_leaves_network"): "keeps Local only chats' text home (fail closed)",
+        ("daemon/chat_turn.py", "model_where_line"): "the prompt's line for the model",
+        ("daemon/chat_turn.py", "_build_harness"): "a prompt choice for the model",
+        ("daemon/chat_turn.py", "_vision_verdict"): "registered adapters only",
+        ("daemon/routes/chat.py", "_local_one_shot_pick._ok"): "a pick; a gone one is let through by "
+                                                              "_local_pick_or_refuse, which asks",
+        ("daemon/routes/connections.py", "build_selectable_models._on_this_network"): "the menu: registered only",
+        ("daemon/routes/envelope.py", "trial_refusal"): "the idle trial's own registered servers",
+        ("daemon/routes/followups.py", "register.chat_followups"): "no suggestions; the reason is never shown",
+        ("daemon/routes/night.py", "pay_room"): "a number, read after pay_problem, which asks",
+        ("documents/recording_jobs.py", "notes_choice"): "only candidates that answer now",
+        ("fleet/pulls.py", "PullManager.start"): "fleet.library's own place_of: where a download lands",
+        ("fleet/pulls.py", "_places_of._read"): "fleet.library's own place_of: where a download lands",
+        ("harness/attempts.py", "_cost_order"): "a sort order",
+        ("harness/attempts.py", "_auto_pick.add"): "the menu's rows; a paired computer's never picked by itself",
+        ("harness/change_read.py", "ChangeRead._pick"): "a choice of reviewer (None: the helper's review stands)",
+        ("harness/council.py", "tool_seat"): "coding tools' own providers (W.PROVIDERS)",
+        ("harness/council.py", "model_seat"): "its caller ran attempts.check_target first, which asks",
+        ("harness/followups.py", "suggest"): "no suggestions; the reason is never shown",
+        ("harness/phone_code.py", "uses_words"): "built only after problem() passed (propose), which asks",
+        ("harness/team.py", "member_state"): "provider_ready first: a gone model reads unavailable",
+        ("harness_bench/runners.py", "call_cost"): "the benchmark's numbers for calls that ran",
+        ("harness_bench/runners.py", "_on_network"): "the benchmark's numbers for calls that ran",
+        ("ltm/tools.py", "LTMSearchTool.execute"): "ltm's own _local_only_refusal: a memory base's place",
+        ("ltm/tools.py", "LTMAppendTool.execute"): "ltm's own _local_only_refusal: a memory base's place",
+        ("memory/commit.py", "distill_or_excerpt"): "an adapter in hand (registered)",
+        ("peers/model_relay.py", "offered"): "the desk's own servers, never a paired computer's",
+        ("peers/model_relay.py", "judge"): "the desk's own servers, never a paired computer's",
+        ("platform.py", "build_platform._auto_route"): "registered models that answer",
+        ("platform.py", "build_platform._reply_facts"): "a reply budget",
+        ("providers/egress.py", "route_flags"): "receipt keys for the model that ANSWERED",
+        ("providers/router.py", "ModelRouter._resolve"): "the local oracle's pick, only when it answers",
+        ("providers/router.py", "ModelRouter._egress_ok"): "a failover or swap candidate: registered",
+        ("providers/router.py", "ModelRouter._pick_pays"): "an adapter in hand",
+        ("providers/router.py", "ModelRouter._spend_ok"): "an adapter in hand",
+        ("providers/router.py", "ModelRouter._picture_stays"): "registered candidates",
+        ("providers/router.py", "ModelRouter._picture_stays._may_take"): "registered candidates",
+        ("providers/router.py", "ModelRouter._enforce_capabilities_local"): "registered candidates",
+        ("scheduling/offers.py", "offer_for"): "a debug log line only; its units' place asks (_home_if_here)",
+        ("settings/records_connections.py", "ModelServerDefaultTool._stays"): "the server a person names: registered",
+        ("skills/own_model.py", "pick"): "the local ladder: registered",
+        ("skills/own_model.py", "stays_here"): "a pick; target asks available first",
+        ("skills/own_model.py", "place_words"): "read only for a model that stays",
+        ("skills/own_model.py", "preferred"): "a pick (None when it leaves); available is asked after",
+    }
+    assert not (asks & set(passes)) and not (asks & set(quiet)) and not (set(passes) & set(quiet))
+    names = readers | {q.rsplit(".", 1)[-1] for _f, q in passes}
+    found: dict[tuple[str, str], tuple[str, set[str]]] = {}
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        # Line endings normalised at the reader (CI checks out with CRLF).
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        lines = text.split("\n")
+
+        def walk(node: Any, prefix: str) -> None:
+            for ch in ast.iter_child_nodes(node):
+                if isinstance(ch, ast.ClassDef):
+                    walk(ch, f"{prefix}.{ch.name}" if prefix else ch.name)
+                elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    q = f"{prefix}.{ch.name}" if prefix else ch.name
+                    inner: set[int] = set()
+                    for c in ast.walk(ch):
+                        if c is not ch and isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            inner.update(id(x) for x in ast.walk(c))
+                    called = set()
+                    for c in ast.walk(ch):
+                        if id(c) in inner or not isinstance(c, ast.Call):
+                            continue
+                        f = c.func
+                        n = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+                        called.add(n)
+                    own = "\n".join(lines[i - 1] for i in range(ch.lineno, ch.end_lineno + 1))
+                    found[(rel, q)] = (own, called)
+                    walk(ch, q)
+
+        walk(ast.parse(text), "")
+    callers = {k for k, (_own, called) in found.items() if called & names}
+    new = sorted(callers - asks - set(passes) - set(quiet))
+    assert not new, (
+        "These functions read where a model runs or what it costs and are not classified in this test: "
+        f"{new}. A model a paired computer no longer shares reads 'billed per use' and 'cloud' there. If the "
+        "reading becomes a refusal or words a person sees, ask egress.peer_gone_name FIRST and add it to "
+        "`asks`; otherwise add it to `passes` or `quiet` with why."
+    )
+    stale = sorted(k for k in (asks | set(passes) | set(quiet)) if k not in found)
+    assert not stale, f"{stale} are gone: update this test"
+    for key in sorted(asks):
+        own, called = found[key]
+        assert any(re.search(r"peer_gone", n) for n in called), f"{key} no longer asks egress.peer_gone_name first"

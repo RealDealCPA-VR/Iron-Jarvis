@@ -311,6 +311,14 @@ def member_facts(platform: Any, record: Any) -> "dict[str, Any] | None":
     }
     if not provider:
         return facts
+    from ..providers.egress import peer_gone_name
+
+    if peer_gone_name(provider, _manager(platform)):
+        # Next leaps 42-a review round 7: its model is one a paired computer
+        # no longer shares. The readers below would say "cloud" and "billed
+        # per use", which is untrue: neither is known now, so neither is said
+        # (its state reads "unavailable", ``harness/team.member_state``).
+        return facts
     facts["place"] = place_of(platform, provider, model)
     facts["cost"] = cost_type(platform, provider, model)
     if facts["cost"] == COST_PLAN:
@@ -372,6 +380,31 @@ def leaves_network(platform: Any, record: Any) -> bool:
         return True
 
 
+def peer_gone_refusal(platform: Any, record: Any, name: str, *,
+                      tail: str = " Hand it to another team member, or do it yourself.") -> str:
+    """The sentence a member is refused with when its OWN model is one a
+    paired computer no longer shares (``egress.peer_gone_name``): "'Coder'
+    runs on qwen3-coder on desk, and desk no longer shares its models with
+    this computer. Hand it to another team member, or do it yourself."; ""
+    otherwise. Asked FIRST wherever a member's cost or place would be put
+    into words (42-a review rounds 6 and 7): those readers say "cloud" and
+    "billed per use" for such a model, which is untrue. Never raises."""
+    try:
+        from ..providers import egress
+        from ..providers.failure_words import PEER_GONE_REASON
+
+        provider = str(getattr(record, "provider", "") or "").strip()
+        computer = egress.peer_gone_name(provider, _manager(platform)) if provider else ""
+        if not computer:
+            return ""
+        who = str(name or getattr(record, "name", "") or "that agent")
+        words = model_words(platform, provider, str(getattr(record, "model", "") or ""))
+        on = computer if words == computer else f"{words} on {computer}"
+        return f"'{who}' runs on {on}, and {computer} {PEER_GONE_REASON}." + tail
+    except Exception:  # noqa: BLE001 — judged by the rules after it
+        return ""
+
+
 def local_only_refusal(platform: Any, record: Any, name: str) -> str:
     """The sentence a Local only turn or run refuses a helper with when its
     own model leaves the network; "" when it does not. Before any session
@@ -382,20 +415,12 @@ def local_only_refusal(platform: Any, record: Any, name: str) -> str:
     who = str(name or getattr(record, "name", "") or "that agent")
     provider = str(getattr(record, "provider", "") or "")
     model = str(getattr(record, "model", "") or "")
-    from ..providers import egress
-    from ..providers.failure_words import PEER_GONE_REASON
-
-    if egress.peer_gone(provider, _manager(platform)):
-        # Next leaps 42-a review round 6: its model is a paired computer's
-        # that no longer shares it. That, not Local only, is why: said so,
-        # by the computer's name. Still a refusal: nothing is started.
-        computer = egress.friendly_name(provider, _manager(platform))
-        words = model_words(platform, provider, model)
-        on = computer if words == computer else f"{words} on {computer}"
-        return (
-            f"'{who}' runs on {on}, and {computer} {PEER_GONE_REASON}. "
-            "Hand it to another team member, or do it yourself."
-        )
+    # Next leaps 42-a review round 6: its model is a paired computer's that
+    # no longer shares it. That, not Local only, is why: said so, by the
+    # computer's name. Still a refusal: nothing is started.
+    gone = peer_gone_refusal(platform, record, who)
+    if gone:
+        return gone
     return (
         f"'{who}' runs on {model_words(platform, provider, model)}, which is not on this PC "
         "or your network, and this work is Local only — nothing leaves your network. "
@@ -1693,6 +1718,11 @@ def pay_refusal(platform: Any, record: Any, now: Any = None, *, tail: str = PIEC
     never raises."""
     if not runs_elsewhere(record):
         return ""
+    # Next leaps 42-a review round 7: asked FIRST: a model a paired computer
+    # no longer shares reads "pay per use" below, which is untrue.
+    gone = peer_gone_refusal(platform, record, str(getattr(record, "name", "") or "This member"), tail=tail)
+    if gone:
+        return gone
     try:
         provider = str(getattr(record, "provider", "") or "").strip()
         if cost_type(platform, provider, pinned_model(platform, record)) != COST_PAY:
@@ -2101,12 +2131,33 @@ def _route(platform: Any, role: str, noun: str, *, local_only: bool, caller_pin:
                             refusal=(f"No one on {team_words} holds {noun} — hand this piece to a "
                                      f"team member by name ({', '.join(team)}), or give a member of the "
                                      "team that role in Settings › Model team."))
+    from ..providers.egress import peer_gone_name
+    from ..providers.failure_words import PEER_GONE_REASON
+
+    # Next leaps 42-a review round 7: asked FIRST: a member whose own model is
+    # one a paired computer no longer shares cannot take anything, and the
+    # readers below would call it "off this network" and "pay per use".
+    gone_skips: list[str] = []
+    kept: list[Any] = []
+    for r in members:
+        own = str(getattr(r, "provider", "") or "").strip()
+        computer = peer_gone_name(own, _manager(platform)) if own else ""
+        if computer:
+            gone_skips.append(f"skipped {r.name} ({computer} {PEER_GONE_REASON})")
+        else:
+            kept.append(r)
+    members = kept
     hidden = 0
     if local_only:
         kept = [r for r in members if not leaves_network(platform, r)]
         hidden = len(members) - len(kept)
         members = kept
     if not members:
+        if gone_skips:
+            lo = (" (this work is Local only, so only members on this PC or your network were asked)"
+                  if hidden else "")
+            return RolePick(role, reason=f"not started: no team member can take {noun} now", refusal=(
+                f"No team member can take {noun} now{lo}: {'; '.join(gone_skips[:6])}. Do this piece yourself."))
         if hidden:
             return RolePick(role, reason=f"not started: no member on this network holds {noun}", refusal=(
                 f"No team member on this PC or your network holds {noun}, and this work is Local only "
@@ -2125,7 +2176,7 @@ def _route(platform: Any, role: str, noun: str, *, local_only: bool, caller_pin:
     group = work_group(platform, caller_pin, scope)
     paid_off = False
     cands: list[_Cand] = []
-    skipped: list[str] = []
+    skipped: list[str] = list(gone_skips)
     #: the accounts passed over for their USAGE (at or over the threshold, or
     #: at their limit) — named in a cloud pick's reason
     limit_skips: list[str] = []
@@ -2141,6 +2192,12 @@ def _route(platform: Any, role: str, noun: str, *, local_only: bool, caller_pin:
         own_provider = str(getattr(r, "provider", "") or "").strip()
         provider = own_provider or caller_provider or default_provider
         model = pinned_model(platform, r) if own_provider else str(caller_model or "")
+        computer = peer_gone_name(provider, _manager(platform))
+        if computer:
+            # 42-a review round 7: the model it would run on (its caller's,
+            # or the default) is one a paired computer no longer shares.
+            skipped.append(f"skipped {r.name} ({computer} {PEER_GONE_REASON})")
+            continue
         cost = cost_type(platform, provider, model)
         local = cost == COST_FREE
         label = model_words(platform, provider, model)

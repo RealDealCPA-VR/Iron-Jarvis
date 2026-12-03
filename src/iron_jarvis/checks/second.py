@@ -432,11 +432,17 @@ def answered_here(platform: Any, provider: Any, model: Any = "") -> bool:
     files are never sent to a cloud account for a double-check. True in
     doubt (nothing is sent)."""
     try:
-        from ..providers.egress import stays_on_this_network
+        from ..providers.egress import peer_gone_name, stays_on_this_network
 
         p = " ".join(str(provider or "").split())
         if not p:
             return False
+        if peer_gone_name(p, getattr(platform, "providers", None)):
+            # Next leaps 42-a review round 7: asked FIRST: a paired computer
+            # that no longer shares its models reads "cloud" now, which says
+            # nothing true about where this work was done: in doubt, so it is
+            # kept home (nothing is sent).
+            return True
         return bool(stays_on_this_network(p, getattr(platform, "providers", None),
                                           getattr(platform, "config", None), str(model or "")))
     except Exception:  # noqa: BLE001

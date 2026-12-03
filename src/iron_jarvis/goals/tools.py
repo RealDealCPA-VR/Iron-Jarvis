@@ -92,14 +92,40 @@ def local_only_refusal(platform: Any, agent: str = "") -> str:
     The one rule ``goal_start`` and ``POST /goals`` (the chat's Make it a
     goal card in a Local only chat) both refuse at the door with. BLOCKING
     (an agent read)."""
+    from ..providers import egress
     from ..scheduling.checks import _shown_model
     from ..scheduling.offers import _model_stays_home
     from .checker import work_model
 
     provider, model = work_model(platform, agent)
+    gone = egress.peer_gone_name(provider, getattr(platform, "providers", None))
+    if gone:
+        # Next leaps 42-a review round 7: a model a paired computer no longer
+        # shares is not off this network, and no chat can make it run: what
+        # really happened, by the computer's name. Still nothing is made.
+        return gone_goal_words(platform, agent, provider, gone)
     if _model_stays_home(platform, provider, model):
         return ""
     return LOCAL_ONLY_GOAL.format(model=_shown_model(platform, provider, model))
+
+
+def gone_goal_words(platform: Any, agent: str, provider: str, computer: str) -> str:
+    """The refusal of a goal whose tries would run on a model *computer* no
+    longer shares (42-a review round 7): its sentence, "Nothing was made.",
+    and the one way on (another agent, or another default model). Never
+    raises."""
+    from ..providers.failure_words import peer_gone_words
+
+    own = False
+    name = " ".join(str(agent or "").split())
+    if name:
+        try:
+            rec = platform.agents_registry.get(name)
+            own = rec is not None and str(getattr(rec, "provider", "") or "").strip() == provider
+        except Exception:  # noqa: BLE001 - a builtin, or none: the default
+            own = False
+    fix = "Name an agent that runs on another model." if own else "Pick another default model in Settings."
+    return f"{peer_gone_words(computer)} Nothing was made. {fix}"
 
 
 class GoalStartTool(Tool):

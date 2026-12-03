@@ -609,9 +609,12 @@ def _fill_receipt(out: dict[str, Any], db, session: Session, manager: Any, confi
         # page then keeps reading its transcript only.
         out["reached_a_model"] = reached
         if reached:
-            from ..providers.egress import stays_on_this_network
+            from ..providers.egress import peer_gone_name, stays_on_this_network
 
-            out["on_this_network"] = bool(
+            # Next leaps 42-a review round 7: asked FIRST: a paired computer
+            # that no longer shares its models reads "cloud" now, which says
+            # nothing true about where this run went: not known (None).
+            out["on_this_network"] = None if peer_gone_name(provider, manager) else bool(
                 stays_on_this_network(provider, manager, config, str(out.get("model") or ""))
             )
     except Exception:  # noqa: BLE001

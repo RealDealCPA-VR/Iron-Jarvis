@@ -1503,6 +1503,14 @@ def _model_unusable(platform: Any, provider: str, exc: BaseException) -> str:
     <exception text>"). The words ``daemon/app._build_workflow`` uses."""
     from ...core.failures import plain_failure
 
+    gone = _egress.peer_gone_name(provider, getattr(platform, "providers", None))
+    if gone:
+        # Next leaps 42-a review round 7 (note 3): a model a paired computer
+        # no longer shares is not "right now": what really happened, by the
+        # computer's name (never "can't be used right now", never its id).
+        from ...providers.failure_words import peer_gone_words
+
+        return f"{peer_gone_words(gone)} Pick another model and try again."
     name = _egress.friendly_name(provider, getattr(platform, "providers", None)) or "That model"
     return plain_failure(f"{name} can't be used right now. Pick another model and try again.", exc)
 

@@ -4239,6 +4239,15 @@ def create_app(project_root: str | None = None) -> FastAPI:
             # exception text; that goes to the log).
             from ..core.failures import plain_failure
 
+            _gone = _egress.peer_gone_name(provider, platform.providers)
+            if _gone:
+                # 42-a review round 7: a model a paired computer no longer
+                # shares, by the computer's name (routes/chat._model_unusable).
+                from ..providers.failure_words import peer_gone_words
+
+                raise HTTPException(status_code=400, detail=(
+                    f"{peer_gone_words(_gone)} Pick another model and try again."
+                )) from None
             raise HTTPException(status_code=400, detail=plain_failure(
                 f"{_egress.friendly_name(provider, platform.providers) or 'That model'}"
                 " can't be used right now."

@@ -490,6 +490,28 @@ def peer_gone(provider: str, manager: Any = None) -> bool:
         return False
 
 
+def peer_gone_name(provider: str, manager: Any = None) -> str:
+    """THE one rule for a cost or place reading (42-a review round 7): when
+    *provider* is a model a paired computer no longer shares
+    (:func:`peer_gone`), the name of that computer ("desk"; "a paired
+    computer" when its name was never known here; never an id), else "".
+
+    The shared readers (``billing.billing_kind``, ``model_team.cost_type``,
+    :func:`model_place` and :func:`stays_on_this_network`) answer "billed per
+    use" and "cloud" for such a model, which is untrue: every place that
+    turns one of those readings into a refusal or words a person sees asks
+    this FIRST and says what really happened
+    (``failure_words.peer_gone_words``). It stays a refusal: nothing is
+    made, sent or moved. ``tests/test_next_leaps_42a_peer_models.py`` lists
+    every caller of those readers. Never raises."""
+    if not peer_gone(provider, manager):
+        return ""
+    try:
+        return friendly_name(provider, manager) or PEER_UNNAMED
+    except Exception:  # noqa: BLE001 — wording only
+        return PEER_UNNAMED
+
+
 # --------------------------------------------------------------------------- #
 # Is this chat local only right now?
 # --------------------------------------------------------------------------- #
