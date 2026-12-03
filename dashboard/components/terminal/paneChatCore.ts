@@ -178,6 +178,11 @@ export type PaneTurnBody = {
   model?: string;
   attachments?: string[];
   tools?: string[];
+  /** Next leaps 20-b: the chat's extension switches (the thread's saved ones
+   *  and the ones a card in THIS pane turned on), as the chat page sends its
+   *  Tools menu › Connections. The daemon reads them as the truth: an
+   *  extension not sent here asks again before it is used. */
+  connectors?: string[];
   workspace_dir: string;
   project_id?: string;
   auto_tools: true;
@@ -203,6 +208,9 @@ export type PaneTurnBody = {
 
 /** The /chat contract's tool cap (the server truncates at six). */
 export const PANE_MAX_TOOLS = 6;
+/** The /chat contract's switch cap (the chat page's MAX_CONNECTORS, the
+ *  daemon's `_MAX_CONNECTORS`): six. */
+export const PANE_MAX_CONNECTORS = 6;
 
 export interface PaneTurnArgs {
   history: readonly PaneMsg[];
@@ -219,6 +227,8 @@ export interface PaneTurnArgs {
    *  stored armed set) — riding them is what makes "Allow for this
    *  conversation" actually stop asking here (BC1 D1). */
   tools?: readonly string[];
+  /** Next leaps 20-b: the chat's extension switches ({@link unionConnectors}). */
+  connectors?: readonly string[];
   projectId?: string | null;
   /** The thread's stored approval posture. Absent/default = omit — the
    *  daemon's default posture must not be overridden by an empty echo; a
@@ -265,6 +275,11 @@ export function buildTurnBody(a: PaneTurnArgs): PaneTurnBody {
     ...(a.tools && a.tools.length
       ? { tools: [...a.tools].slice(0, PANE_MAX_TOOLS) }
       : {}),
+    // Next leaps 20-b: the chat's extension switches, only when there are any
+    // (a chat with none sends today's body exactly).
+    ...(a.connectors && a.connectors.length
+      ? { connectors: [...a.connectors].slice(0, PANE_MAX_CONNECTORS) }
+      : {}),
     // The pane's whole point: every turn is grounded in the pane's folder.
     workspace_dir: a.cwd,
     // WHICH pane asked (v1.236.0). Omitted when there is none, never sent as
@@ -296,6 +311,20 @@ export function unionTools(
   grants: readonly string[],
 ): string[] {
   return [...new Set([...(stored ?? []), ...grants])].slice(0, PANE_MAX_TOOLS);
+}
+
+/** Next leaps 20-b: the chat's extension switches as a pane turn sends them
+ *  and a pane save keeps them: the thread's saved ones first (the chat page's
+ *  Tools menu › Connections), then the ones "Allow for this chat" turned on
+ *  in THIS pane, deduped, at most the six a chat holds. */
+export function unionConnectors(
+  stored: readonly string[] | undefined,
+  turnedOn: readonly string[],
+): string[] {
+  const ids = [...(Array.isArray(stored) ? stored : []), ...turnedOn].filter(
+    (c): c is string => typeof c === "string" && c.trim() !== "",
+  );
+  return [...new Set(ids)].slice(0, PANE_MAX_CONNECTORS);
 }
 
 // -------------------------------------------------------------- setup merge

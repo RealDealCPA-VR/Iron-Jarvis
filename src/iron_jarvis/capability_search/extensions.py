@@ -37,7 +37,10 @@ there (never a second one):
    arms them, and a changer the lookup brought, the carded one included,
    keeps its card on every later call), Deny keeps it out of this chat (its
    calls are refused in words, never carded again). "Allow once" runs that
-   one call and asks again next time. A new chat's first message has no
+   one call and asks again next time. The chat's switches the turn sends are
+   the truth (:meth:`_Use.switched`): a yes whose switch is off on the page
+   goes back to asking at the next message, so Jarvis never uses an
+   extension its switch shows Off. A new chat's first message has no
    chat id yet: its answers move to the chat when the page names it
    (:func:`link_turn`). Where nobody can be asked (the POST lane: the phone,
    an API caller) or there is no plain chat (an agent run, a coding session)
@@ -439,11 +442,26 @@ class _Use:
     def answer(self, key: str, app: str, yes: bool) -> None:
         self._set(key, app, YES if yes else NO)
 
-    def ticked(self, key: str, apps: Iterable[str]) -> None:
-        """The extensions the user turned on for this chat (the + menu): on,
-        whatever was offered or said before."""
-        for app in apps or ():
-            if app and self.state(key, app) in (OFFERED, NO):
+    def switched(self, key: str, apps: Iterable[str]) -> None:
+        """The chat's extension switches as the turn sends them (the chat's
+        Tools menu › Connections; the page sends them with every message):
+        THE TRUTH. One switched on is on, whatever was offered or said before.
+        A yes whose switch is not sent goes back to unasked, so the next
+        lookup asks again: switched off since, a yes given on the bell (the
+        page's switch never moved), or one the page could not turn on at its
+        cap. A no stays (a switch that is off is not a yes); so does an offer.
+        A yes given in THIS reply holds for the rest of it (each lane reads
+        the switches once, before the reply's first step)."""
+        on = {str(a) for a in (apps or ()) if a}
+        if not key:
+            return
+        with self._lock:
+            got = self._by.get(self._key(key))
+            if got:
+                for app in [a for a, said in got.items() if said == YES and a not in on]:
+                    del got[app]
+        for app in on:
+            if self.state(key, app) in (OFFERED, NO):
                 self._set(key, app, YES)
 
     def clear(self) -> None:

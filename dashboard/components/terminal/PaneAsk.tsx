@@ -19,7 +19,7 @@
 // the buttons and the POST are exactly the chat page's.
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ApprovalCard } from "@/components/chat/ApprovalCard";
+import { ApprovalCard, type UseExtension } from "@/components/chat/ApprovalCard";
 import {
   ENTER_BLOCKED_MS,
   ENTER_BLOCKED_NOTE,
@@ -62,8 +62,9 @@ export function PaneAsk({
   armDelayMs = PANE_ASK_ARM_MS,
 }: {
   approval: PendingApproval;
-  /** "Allow for this conversation": the pane's one grant path. */
-  onConversation?: (tool: string) => void;
+  /** "Allow for this conversation": the pane's one grant path (20-b: with
+   *  the extension a card asked to use in this chat). */
+  onConversation?: (tool: string, extension?: UseExtension) => void;
   /** The pane chat's root: focus that was inside it may move to the card. */
   paneRoot?: { readonly current: Element | null };
   armDelayMs?: number;

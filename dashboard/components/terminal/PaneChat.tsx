@@ -103,6 +103,7 @@ import {
   normalizeFsPath,
   type UndoRowLike,
 } from "@/components/chat/ArtifactsRail";
+import type { UseExtension } from "@/components/chat/ApprovalCard";
 import {
   buildTurnBody,
   engineLabel,
@@ -115,6 +116,7 @@ import {
   projectForCwd,
   readAsBase64,
   runnableBlocks,
+  unionConnectors,
   unionTools,
   PANE_MAX_ATTACHMENTS,
   PANE_MAX_FILE_BYTES,
@@ -321,6 +323,11 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   // stored set — so a save can union them into a FRESH base without
   // resurrecting a tool the user disarmed in /chat meanwhile.
   const paneGrantsRef = useRef<string[]>([]);
+  // Next leaps 20-b: extensions "Allow for this chat" turned on from THIS
+  // pane's card that asked to use one (never the carded tool by name). They
+  // ride every later turn beside the thread's saved switches and are saved
+  // into them, as the chat page's Tools menu › Connections does.
+  const paneExtensionsRef = useRef<string[]>([]);
   // v1.329.0: the conversation's permission level (the chat page's three
   // postures, lib/permissionLevels). It starts as the thread's stored
   // posture and rides every turn's body (the stream lane gates on it for a
@@ -385,6 +392,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     modelRef.current = "";
     providerTouchedRef.current = false;
     paneGrantsRef.current = [];
+    paneExtensionsRef.current = [];
     setApprovalMode("approve_for_me");
     approvalRef.current = "approve_for_me";
     approvalTouchedRef.current = false;
@@ -642,6 +650,11 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
           // persistence half of "Allow for this conversation".
           if (paneGrantsRef.current.length) {
             setup.tools = unionTools(setup.tools, paneGrantsRef.current);
+          }
+          // 20-b: and an extension turned on from this pane's card is on in
+          // the chat's switches (the chat page shows it on).
+          if (paneExtensionsRef.current.length) {
+            setup.connectors = unionConnectors(setup.connectors, paneExtensionsRef.current);
           }
           // A level picked HERE is this conversation's posture from now on.
           if (approvalTouchedRef.current) setup.approval_mode = approvalRef.current;
@@ -933,6 +946,10 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
           // Stored armed set + this pane's card grants — a granted tool must
           // actually ride later turns or the grant was a lie (BC1 D1).
           tools: unionTools(baseSetupRef.current?.tools, paneGrantsRef.current),
+          // Next leaps 20-b: the chat's extension switches (saved, and the
+          // ones this pane's cards turned on). The daemon reads them as the
+          // truth: an extension that is off asks again before it is used.
+          connectors: unionConnectors(baseSetupRef.current?.connectors, paneExtensionsRef.current),
           projectId: project?.id ?? null,
           // The thread's consent posture — an always_ask thread must not run
           // pane turns at the default, nor a yolo one re-ask (BC1 D4).
@@ -1068,8 +1085,16 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
    *  the grant so LATER turns arm the tool (body.tools) and the next save
    *  persists it into setup.tools — the card's "stops asking here" promise.
    *  (The daemon already grants the REST OF THIS TURN server-side.) */
-  function armFromApproval(tool: string) {
-    if (!paneGrantsRef.current.includes(tool)) {
+  function armFromApproval(tool: string, extension?: UseExtension) {
+    if (extension) {
+      // Next leaps 20-b: the card asked to use an extension in this chat.
+      // "Allow for this chat" turns THE EXTENSION on, as the chat page's
+      // Tools menu › Connections does; the carded tool is never armed by
+      // name (a changer a lookup found keeps its card each call).
+      if (!paneExtensionsRef.current.includes(extension.id)) {
+        paneExtensionsRef.current = [...paneExtensionsRef.current, extension.id];
+      }
+    } else if (!paneGrantsRef.current.includes(tool)) {
       paneGrantsRef.current = [...paneGrantsRef.current, tool];
     }
     // Persist right away on an existing conversation — granting then closing

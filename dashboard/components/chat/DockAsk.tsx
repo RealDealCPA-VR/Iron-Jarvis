@@ -52,7 +52,7 @@
 
 import { useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { House } from "lucide-react";
-import { ApprovalCard, type ApprovalScope } from "@/components/chat/ApprovalCard";
+import { ApprovalCard, type ApprovalScope, type UseExtension } from "@/components/chat/ApprovalCard";
 import { Button } from "@/components/ui";
 import { ElicitationCard } from "@/components/chat/ElicitationCard";
 import { AskUserCard, type AskAnswer } from "@/components/chat/AskUserCard";
@@ -173,7 +173,7 @@ export function DockAsk({
   asks: readonly DockAskItem[];
   /** "Allow for this conversation" on an approval: the page's one grant path
    *  (20-b: with the extension a card asked to use in this chat). */
-  onConversation?: (tool: string, extension?: string) => void;
+  onConversation?: (tool: string, extension?: UseExtension) => void;
   onAnswerElicitation: (
     id: string,
     action: "accept" | "decline" | "cancel",

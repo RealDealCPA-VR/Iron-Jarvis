@@ -12,9 +12,11 @@ is started, the network is blocked); every Directory row is not connected.
 THE SET IS HELD OUT: it is never edited, and nothing (an entry, a
 description, a phrasing, a word list) is changed because a row misses. This
 test fails below the number its FIRST run measured (:data:`FIRST_RUN`). The
-built-in tools' own-words reach on the first held-out set
-(``tests/test_capability_index_v1478.py``) was 67 of 164 (41%): the
-extensions plan's E1b asks for "at least as often as for built-in tools".
+extensions plan's E1b asks for "at least as often as for built-in tools":
+the built-in tools' own-words reach on the first held-out set
+(``tests/test_capability_index_v1478.py -k held_out``, the same first five)
+is 90 of 164 (55%) on this tree (it was 67 of 164, 41%, at v1.478.0), and
+this set's is 24 of 40 (60%), extension tools alone 18 of 31 (58%).
 """
 
 from __future__ import annotations
@@ -37,10 +39,13 @@ SET = Path(__file__).parent / "data" / "capability_extensions_heldout.json"
 #: Measured at this test's FIRST run (2026-12-03, v1.653.1 + 20-b): 24 of 40
 #: reached (60%): 18 of the 31 extension-tool requests, 6 of the 9 Directory
 #: requests; English 23 of 36, other languages 1 of 4. Against the built-in
-#: tools' own-words reach, 67 of 164 (41%). A floor, never a target.
+#: tools' own-words reach on this tree, 90 of 164 (55%). A floor, never a
+#: target.
 FIRST_RUN = {"all": 24, "extension_tool": 18, "directory": 6}
-#: The built-in tools' own-words reach on the first held-out set (v1.478.0).
-BUILT_IN_OWN_WORDS = (67, 164)
+#: The built-in tools' own-words reach on the first held-out set, first five,
+#: measured on this tree (2026-12-03) by ``test_capability_index_v1478.py -k
+#: held_out`` ("right entry in the first 5 for 90 of 164"); 67 at v1.478.0.
+BUILT_IN_OWN_WORDS = (90, 164)
 
 
 def _load() -> dict:

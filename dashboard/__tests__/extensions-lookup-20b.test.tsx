@@ -161,26 +161,28 @@ describe("the card that asks to use an extension in this chat", () => {
   };
 
   it("asks to use it here, and Allow for this chat hands the page the extension", async () => {
-    const seen: [string, string | undefined][] = [];
+    const onConversation = vi.fn();
     render(
       <ApprovalCard
-        approval={{ ...base, useExtension: { id: "faxline", name: "faxline" } }}
+        approval={{ ...base, useExtension: { id: "faxline", name: "Fax Line" } }}
         docked
-        onConversation={(tool, ext) => seen.push([tool, ext])}
+        onConversation={onConversation}
       />,
     );
-    expect(screen.getByTestId("approval-use-extension").textContent).toBe("Use faxline for this chat?");
+    expect(screen.getByTestId("approval-use-extension").textContent).toBe("Use Fax Line for this chat?");
     fireEvent.click(screen.getByTestId("approval-scope"));
-    await waitFor(() => expect(seen).toEqual([["mcp__faxline__send_fax", "faxline"]]));
+    await waitFor(() =>
+      expect(onConversation.mock.calls).toEqual([["mcp__faxline__send_fax", { id: "faxline", name: "Fax Line" }]]),
+    );
     expect(H.posts).toEqual([{ path: "/chat/approvals/apr_x1", body: { decision: "conversation" } }]);
   });
 
-  it("any other card is unchanged: no line, the tool alone", async () => {
-    const seen: [string, string | undefined][] = [];
-    render(<ApprovalCard approval={base} docked onConversation={(tool, ext) => seen.push([tool, ext])} />);
+  it("any other card is unchanged: no line, the tool ALONE (one argument, as before)", async () => {
+    const onConversation = vi.fn();
+    render(<ApprovalCard approval={base} docked onConversation={onConversation} />);
     expect(screen.queryByTestId("approval-use-extension")).toBeNull();
     fireEvent.click(screen.getByTestId("approval-scope"));
-    await waitFor(() => expect(seen).toEqual([["mcp__faxline__send_fax", undefined]]));
+    await waitFor(() => expect(onConversation.mock.calls).toEqual([["mcp__faxline__send_fax"]]));
   });
 
   it("a long extension name wraps at a phone's width", () => {
@@ -319,14 +321,35 @@ describe("the chat page turns the extension on for the chat", () => {
     // CI's Windows runners check out with CRLF: normalised at the reader, so
     // the slice below ends at the function's own close.
     const src = readFileSync(join(__dirname, "..", "app", "chat", "page.tsx"), "utf-8").replace(/\r\n/g, "\n");
-    const at = src.indexOf("function armFromApproval(tool: string, extension?: string)");
+    const at = src.indexOf("function armFromApproval(tool: string, extension?: UseExtension)");
     expect(at).toBeGreaterThan(0);
     const end = src.indexOf("\n  }\n", at);
     expect(end).toBeGreaterThan(at);
     const body = src.slice(at, end);
     expect(body.length).toBeLessThan(6000); // the one function, never the rest of the page
-    expect(body).toMatch(/if \(extension\) \{[\s\S]*turnOnConnectors\(\[extension\]\);\s*return;/);
+    expect(body).toMatch(/if \(extension\) \{[\s\S]*turnOnConnectors\(\[extension\.id\]\);\s*return;/);
+    // At the cap (every switch on) it is not turned on: the page says so.
+    expect(body).toMatch(
+      /selectedConnectors\.length >= MAX_CONNECTORS\) \{\s*setExtensionCapNote\(extension\.name\);\s*return;/,
+    );
     expect(src).toContain("onConversation={armFromApproval}");
+    // The note's words: the yes holds for this reply only, and the way on.
+    const note = src.slice(src.indexOf('data-testid="extension-cap-note"'));
+    expect(note.slice(0, 900).replace(/\s+/g, " ")).toContain(
+      "Allowed for this reply only. {extensionCapNote} could not be turned on for this chat: all {MAX_CONNECTORS} of its connections are on. Turn one off in the Tools menu › Connections, then turn {extensionCapNote} on there.",
+    );
+  });
+});
+
+describe("the pane chat's switches", () => {
+  it("rides the thread's saved switches first, then the pane's own, deduped, at most six", async () => {
+    const { unionConnectors, buildTurnBody } = await import("@/components/terminal/paneChatCore");
+    expect(unionConnectors(["slack", "faxline"], ["faxline", "maps"])).toEqual(["slack", "faxline", "maps"]);
+    expect(unionConnectors(undefined, [])).toEqual([]);
+    expect(unionConnectors(["a", "b", "c", "d", "e", "f"], ["faxline"])).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(unionConnectors(["", 3 as unknown as string], ["x"])).toEqual(["x"]);
+    expect(buildTurnBody({ history: [], cwd: "C:/w", connectors: ["faxline"] }).connectors).toEqual(["faxline"]);
+    expect("connectors" in buildTurnBody({ history: [], cwd: "C:/w", connectors: [] })).toBe(false);
   });
 });
 

@@ -5994,13 +5994,15 @@ def widen_app_reach(d, body, armed, auto_armed, ask_armed, **kw) -> tuple:
     the ceiling and the low-trust / Local only filters — MIRROR NOTE
     (lock-step). Never raises.
 
-    Next leaps 20-b: an extension the user turned on for this chat (the +
-    menu, or the page after "Allow for this chat" on its card) is on for it,
-    whatever a lookup offered before (``capability_search/extensions.USE``)."""
+    Next leaps 20-b: the chat's extension switches the turn sends are the
+    truth (``capability_search/extensions.USE.switched``): one switched on
+    (the Tools menu › Connections, or the page after "Allow for this chat" on
+    its card) is on whatever a lookup offered before, and a yes whose switch
+    is off goes back to asking."""
     try:
         from ..capability_search.extensions import USE, chat_key
 
-        USE.ticked(chat_key(body=body), [str(c or "").strip() for c in (getattr(body, "connectors", None) or [])])
+        USE.switched(chat_key(body=body), [str(c or "").strip() for c in (getattr(body, "connectors", None) or [])])
     except Exception:  # noqa: BLE001
         log.debug("reading the chat's extensions failed", exc_info=True)
     try:

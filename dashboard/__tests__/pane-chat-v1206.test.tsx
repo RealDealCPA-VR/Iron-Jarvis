@@ -643,6 +643,61 @@ describe("mid-turn approval (BC1 D1)", () => {
     const setup = H.api.puts[1].body.setup as Record<string, unknown>;
     expect(setup.tools).toEqual(["shell"]);
   });
+
+  // Next leaps 20-b: the card that asks to use an extension in this chat.
+  const USE_CARD = {
+    id: "apr_2",
+    callId: "c2",
+    tool: "mcp__faxline__send_fax",
+    args: { number: "555 0100" },
+    why: "Jarvis found this in an extension that is not on for this chat.",
+    useExtension: { id: "faxline", name: "faxline" },
+  };
+
+  it("20-b: 'Allow for this chat' on the use card turns THE EXTENSION on (connectors, saved), never the tool by name", async () => {
+    S.stream.approval = USE_CARD;
+    render(<PaneChat paneId="p1" cwd={CWD} />);
+    expect(screen.getByTestId("approval-use-extension").textContent).toBe("Use faxline for this chat?");
+    fireEvent.click(screen.getByRole("button", { name: /allow for this chat/i }));
+    await waitFor(() => {
+      const dec = H.api.posts.find((p) => p.path === "/chat/approvals/apr_2");
+      expect(dec?.body).toEqual({ decision: "conversation" });
+    });
+    S.stream.approval = null;
+    await typeAndSend("send the other one too");
+    await waitFor(() => expect(S.stream.bodies.length).toBe(1));
+    // The extension rides as the chat's switch; the carded changer is NOT
+    // armed by name (its next call shows its card).
+    expect(S.stream.bodies[0].connectors).toEqual(["faxline"]);
+    expect("tools" in S.stream.bodies[0]).toBe(false);
+    await waitFor(() => expect(H.api.puts.length).toBe(2));
+    const setup = H.api.puts[1].body.setup as Record<string, unknown>;
+    expect(setup.connectors).toEqual(["faxline"]);
+    expect(setup.tools).toBeUndefined();
+  });
+
+  it("20-b: the thread's saved switches ride every pane turn; a chat with none sends no connectors", async () => {
+    window.localStorage.setItem("ij.pane.thread.pc", "th_c");
+    H.api.threads["th_c"] = {
+      id: "th_c",
+      messages: [
+        { role: "user", content: "x" },
+        { role: "assistant", content: "switched on in the chat page" },
+      ],
+      setup: { connectors: ["faxline"] },
+    };
+    render(<PaneChat paneId="pc" cwd={CWD} />);
+    await waitFor(() => expect(screen.getByText("switched on in the chat page")).toBeInTheDocument());
+    await typeAndSend("did it arrive?");
+    await waitFor(() => expect(S.stream.bodies.length).toBe(1));
+    expect(S.stream.bodies[0].connectors).toEqual(["faxline"]);
+    cleanup();
+    S.stream.bodies = [];
+    render(<PaneChat paneId="pd" cwd={CWD} />);
+    await typeAndSend("hello");
+    await waitFor(() => expect(S.stream.bodies.length).toBe(1));
+    expect("connectors" in S.stream.bodies[0]).toBe(false);
+  });
 });
 
 describe("approval posture rides the body (BC1 D4)", () => {

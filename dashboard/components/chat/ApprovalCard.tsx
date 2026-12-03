@@ -146,6 +146,9 @@ export {
 /** The ask as this card reads it: the stream's pending approval, plus the
  *  daemon's `reversible` flag (G25; absent on an older daemon and for a
  *  read-only tool). */
+/** Next leaps 20-b: the extension a card asks to use in this chat. */
+export type UseExtension = NonNullable<PendingApproval["useExtension"]>;
+
 export type ApprovalAsk = PendingApproval & {
   reversible?: boolean;
   /** v1.505.0 (D10): where "Always" keeps the grant, when the daemon names
@@ -199,8 +202,10 @@ export function ApprovalCard({
   /** Called on "Allow for this chat" so the page adds the tool to the
    *  composer's armed set — the persistence half of that button's promise.
    *  Next leaps 20-b: on a card that asks to use an extension in this chat,
-   *  `extension` names it, and the page turns it on for the chat instead. */
-  onConversation?: (tool: string, extension?: string) => void;
+   *  `extension` names it ({id, name}), and the page turns it on for the
+   *  chat instead. Any other card calls it with the tool ALONE (one
+   *  argument, as before). */
+  onConversation?: (tool: string, extension?: UseExtension) => void;
   /** Calm chat W1-6 (v1.326.0): drawn in the composer's place. The dock's
    *  own card (components/chat/DockAsk) is the box, so the card drops its
    *  own border and tint and keeps only its padding. */
@@ -290,7 +295,12 @@ export function ApprovalCard({
       await post(`/chat/approvals/${encodeURIComponent(approval.id)}`, {
         decision,
       });
-      if (decision === "conversation") onConversation?.(approval.tool, approval.useExtension?.id);
+      if (decision === "conversation") {
+        // 20-b: the extension only on the card that asks to use one; every
+        // other card hands the tool alone, exactly as before.
+        if (approval.useExtension) onConversation?.(approval.tool, approval.useExtension);
+        else onConversation?.(approval.tool);
+      }
       onAnswered?.(decision);
     } catch (err) {
       // A 404 means the wait already ended (timeout, or the turn moved on) —

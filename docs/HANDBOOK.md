@@ -143,11 +143,18 @@ nothing different.
   card asks: **Use faxline for this chat?**, with what it is about to do.
   **Allow for this chat** turns that extension on for this chat, exactly as
   its switch under **Tools** › **Connections** does, and it stays on for the
-  chat. **Allow once** does this one thing and asks again next time.
-  **Deny** keeps the extension out of this chat: Jarvis does not use it or
-  offer it here again (turn it on under **Tools** › **Connections** if you
-  change your mind). One card per extension per chat, the chat's very first
-  message included, whatever your approval setting, Auto included.
+  chat. The switch is what counts: turn it off there and Jarvis asks again
+  before it uses that extension. If every switch of the chat is already on,
+  the chat says so: the yes holds for that reply only. **Allow once** does
+  this one thing and asks again next time. **Deny** keeps the extension out
+  of this chat: Jarvis does not use it or offer it here again (turn it on
+  under **Tools** › **Connections** if you change your mind). Iron Jarvis
+  remembers a Deny until it restarts (an update restarts it too); after
+  that, the next request in that chat that needs the extension asks once
+  more. One card per extension per chat between restarts, the chat's very
+  first message included, whatever your approval setting, Auto included. In
+  a terminal's chat in Build it works the same way, and the extension is then
+  on for that chat on the chat page too.
 - **A tool that changes something still asks.** Once an extension is on for
   the chat, a tool of it that Jarvis found by looking it up (rather than one
   your own words or the switch brought), the one on that first card

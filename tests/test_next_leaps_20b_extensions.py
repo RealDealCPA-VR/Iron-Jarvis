@@ -508,6 +508,67 @@ async def test_an_extension_switched_on_after_an_offer_is_on_no_card(desk):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["lookup", "direct"])
+@pytest.mark.parametrize("how", ["switched_off", "never_switched_on"])
+async def test_the_chats_switch_is_the_truth_after_allow_for_this_chat(desk, how, then):
+    """"Allow for this chat" turns the extension on as its switch does, and
+    the page sends its switches with every message. Switched off there since
+    (or never switched on: a yes given on the bell, or the page at its cap of
+    six), its tools ask again: nothing of it runs uncarded."""
+    app, ws = desk
+    p = app.state.platform
+    calls: list = []
+    _connect(p, calls=calls)
+    thread = f"thread-switch-{how}-{then}"
+    key = f"thread\x1f{thread}"
+    model = _lookup_then(_call(2, STATUS, id="f1"), "Delivered.")
+    _f, cards, _d = await _stream(app, _body(ws, "Did my fax go through?", thread_id=thread), model,
+                                  decision="conversation")
+    assert [c.get("tool") for c in cards] == [STATUS] and cards[0].get("use_extension"), cards
+    assert calls == ["get_fax_status"] and X.USE.state(key, FAX) == X.YES
+    ran = 1
+    if how == "switched_off":
+        # The page turned it on (its switch): the next message carries it.
+        model = Model([_call(1, STATUS, id="f2"), "Delivered."])
+        _f, cards, _d = await _stream(app, _body(ws, "and the other one?", thread_id=thread, connectors=[FAX]),
+                                      model)
+        assert cards == [] and calls == ["get_fax_status"] * 2, (cards, calls)
+        ran = 2
+    # Off on the page: the next message carries no switch for it.
+    steps = [_call(2, STATUS, id="f3"), "Not checked."]
+    model = _lookup_then(*steps) if then == "lookup" else Model(steps)
+    _f, cards, _d = await _stream(app, _body(ws, "check the fax once more", thread_id=thread, connectors=[]),
+                                  model, decision="deny")
+    assert [c.get("tool") for c in cards] == [STATUS], (cards, calls)
+    assert calls == ["get_fax_status"] * ran, "a reader of an extension that is off on screen ran uncarded"
+    assert X.USE.state(key, FAX) != X.YES
+
+
+def test_the_switches_sent_are_the_truth_and_a_no_stays(desk):
+    """The store itself: a switched-on extension is yes; a yes whose switch is
+    not sent goes back to unasked; a no and an offer stay as they are."""
+    X.USE.clear()
+    key = "thread\x1fswitches"
+    X.USE.answer(key, "on_app", True)
+    X.USE.answer(key, "said_no", False)
+    X.USE.offer(key, "offered")
+    X.USE.offer(key, "ticked")
+    X.USE.switched(key, ["ticked"])
+    assert X.USE.state(key, "ticked") == X.YES, "switched on by the user"
+    assert X.USE.state(key, "on_app") == "", "a yes whose switch is off asks again"
+    assert X.USE.state(key, "said_no") == X.NO, "a switch turned off is not a yes"
+    assert X.USE.state(key, "offered") == X.OFFERED
+    X.USE.switched(key, ["ticked"])
+    assert X.USE.state(key, "ticked") == X.YES, "kept while its switch stays on"
+    # A new chat's first turn, linked: the chat's own answers are read.
+    X.USE.answer("thread\x1flinked", FAX, True)
+    X.link_turn("t-linked", "linked")
+    X.USE.switched("turn\x1ft-linked", [])
+    assert X.USE.state("thread\x1flinked", FAX) == ""
+    X.USE.switched("", [FAX])  # nothing to read: never raises
+
+
+@pytest.mark.asyncio
 async def test_the_post_lane_refuses_a_tool_that_waits_for_its_card(desk):
     """Named by the page's own list (body.tools), a tool of an extension
     offered to this chat and still waiting is refused in this lane, which
@@ -716,7 +777,7 @@ def test_use_store_is_bounded_and_answers_stand(desk):
     X.USE.answer(key, FAX, False)
     X.USE.offer(key, FAX)
     assert X.USE.state(key, FAX) == X.NO, "an answer is not undone by another offer"
-    X.USE.ticked(key, [FAX])
-    assert X.USE.state(key, FAX) == X.YES, "switched on under + by the user"
+    X.USE.switched(key, [FAX])
+    assert X.USE.state(key, FAX) == X.YES, "switched on by the user"
     assert X.chat_key(SimpleNamespace(session_id="build:x", thread_id="t")) == ""
     assert json.loads(json.dumps(X.connect_href("google_maps"))).endswith("connect=google_maps")

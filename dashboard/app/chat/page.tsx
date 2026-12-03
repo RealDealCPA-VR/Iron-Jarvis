@@ -172,6 +172,7 @@ import { ReplyChanges } from "@/components/chat/ReplyChanges";
 import { turnWindow } from "@/lib/turnChanges";
 import { FollowupChips } from "@/components/chat/FollowupChips";
 import { DockAsk } from "@/components/chat/DockAsk";
+import type { UseExtension } from "@/components/chat/ApprovalCard";
 import { collectDockAsks, dockAskKeyHint, escAnswersCard } from "@/lib/dockAsk";
 import { askWhyOf } from "@/lib/askWhy";
 import { PackPromptForm } from "@/components/chat/PackPromptForm";
@@ -5591,6 +5592,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // the tool name, or null. Cleared by the next send, a dismiss, or leaving
   // the conversation.
   const [grantCapNote, setGrantCapNote] = useState<string | null>(null);
+  // Next leaps 20-b: the extension's name when "Allow for this chat" on the
+  // card that asked to use it could not turn it on (every switch of the chat
+  // is on), or null. Cleared like the note above.
+  const [extensionCapNote, setExtensionCapNote] = useState<string | null>(null);
   // THREAD SETUP persistence guard: saves include a `setup` snapshot only once
   // it was restored from the open thread or the user actually armed/changed
   // something — a plain reply on a thread whose setup wasn't restored (older
@@ -7101,7 +7106,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    *      other arming path — without it a never-otherwise-marked thread saves
    *      `setup: null` forever and the grant is gone on reopen, breaking the
    *      card's own "stops asking here" promise. */
-  function armFromApproval(tool: string, extension?: string) {
+  function armFromApproval(tool: string, extension?: UseExtension) {
     // v1.350.0: a plan is approved or declined, never armed — `approve_plan`
     // is the daemon's own ask, not a tool, and must not take a slot in the
     // "+" set or ride `tools` on later turns. (Its card is once-only, so this
@@ -7112,7 +7117,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // an extension in this chat is the same as switching it on in the
       // Tools menu › Connections: the extension is turned on for the chat
       // (saved with it), and its tools ride every later message from there.
-      turnOnConnectors([extension]);
+      // The switches this page sends are the daemon's truth, so at the cap
+      // (every switch on) the yes holds for this reply only: say so.
+      if (!selectedConnectors.includes(extension.id) && selectedConnectors.length >= MAX_CONNECTORS) {
+        setExtensionCapNote(extension.name);
+        return;
+      }
+      turnOnConnectors([extension.id]);
       return;
     }
     // v1.312.0 (W4-2): the GRANT is recorded first and always — uncapped,
@@ -7413,6 +7424,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setSelectedTools([]); // armed tools are per-conversation
     grantedToolsRef.current = []; // so are "this conversation" grants (v1.312.0)
     setGrantCapNote(null);
+    setExtensionCapNote(null);
     setSelectedConnectors([]); // so are connector toggles
     setActiveSkill("");
     // New chat returns to the user's DEFAULT posture (the localStorage one),
@@ -10343,6 +10355,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setFailedTurn(null); // a fresh attempt — retire any prior failure
     setLocalRefusal(null); // v1.332.0: and its "local only" refusal
     setGrantCapNote(null); // read by now; this turn carries the grant regardless
+    setExtensionCapNote(null); // 20-b: read by now; this turn asks again
     setChatBusy(true);
     busyRef.current = true; // third plan CS1: read through the ref, said now
     ttsStreamStartedRef.current = false; // new turn — feedTTS will reset the counter
@@ -12637,6 +12650,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     }
     grantedToolsRef.current = []; // grants are per-conversation (v1.312.0)
     setGrantCapNote(null);
+    setExtensionCapNote(null);
     setSelectedConnectors([]); // connector toggles are per-conversation
     // New chat returns to the user's DEFAULT posture (the localStorage one),
     // not the previous thread's — a YOLO grant is per-conversation consent and
@@ -15455,6 +15469,33 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           type="button"
                           aria-label="Dismiss"
                           onClick={() => setGrantCapNote(null)}
+                          className="btn-ghost shrink-0 py-1 text-[12px]"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    )}
+                    {/* Next leaps 20-b: "Allow for this chat" on the card that
+                        asked to use an extension, with every switch of the
+                        chat already on. The switches this page sends are what
+                        the daemon reads, so the yes holds for this reply only
+                        and the next request asks again: say so, and the way to
+                        keep it on. */}
+                    {extensionCapNote && (
+                      <div
+                        data-testid="extension-cap-note"
+                        className="flex items-center gap-2 px-3 py-2 text-[12px] text-zinc-400"
+                      >
+                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                          Allowed for this reply only. {extensionCapNote} could not be
+                          turned on for this chat: all {MAX_CONNECTORS} of its
+                          connections are on. Turn one off in the Tools menu ›
+                          Connections, then turn {extensionCapNote} on there.
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Dismiss"
+                          onClick={() => setExtensionCapNote(null)}
                           className="btn-ghost shrink-0 py-1 text-[12px]"
                         >
                           <X size={12} />
