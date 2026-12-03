@@ -13,9 +13,11 @@ what the record holds can tell). Pinned through the real daemon
 (``create_app``), the real chat lane with a scripted model (never the demo),
 the pages' own routes and the one Undo:
 
-* a reply's schedule changed again since on the Schedules page is named and
-  left as the person set it, while the reply's file still goes back; the
-  single Undo says so in words, by name;
+* a reply's schedule the person changed since on the Schedules page is
+  named in the one sentence of RULE 2 ("… is no longer as this change left
+  it, so it is left as it is", ``records.MOVED_WORDS``) and left as the
+  person set it, while the reply's file still goes back; the single Undo
+  says the same, by name;
 * a reply's two changes to one schedule go back newest first, to how it was
   before the reply, when nothing changed since;
 * a schedule a reply made and the person changed since is kept, and named;
@@ -29,8 +31,9 @@ Review 4:
 
 * a destination a reply added still goes after one press of Send test (the
   test's result on the row is bookkeeping, never the person's change);
-* a schedule a reply made and the person removed since is never said to
-  come back: there is nothing to take away, in true words;
+* a schedule a reply made and then removed with no recorded removal is
+  never said to come back: there is nothing to take away, in true words,
+  refused at the press and still offered (never marked for good);
 * a rule (keyed by its id) a change made and the person removed since is
   named by its name, never its id;
 * a new chat's first reply's schedule still goes when the page's link lands
@@ -46,6 +49,7 @@ from fastapi.testclient import TestClient
 
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import UndoJournal
+from iron_jarvis.settings import records as R
 from iron_jarvis.workflows.store import WorkflowStore
 from tests.test_leap40b_turn_changes import THREAD, _app, _changes, _edit, _rows, _Scripted, _stream_done
 
@@ -113,14 +117,14 @@ def test_a_replys_schedule_changed_since_on_the_schedules_page_is_named_and_left
     body = client.post("/changes/undo", json={"action_ids": [r["id"] for r in rows]}).json()
     assert [x["target"] for x in body["reverted"]] == ["note.txt"], body
     (skip,) = body["skipped"]
-    assert skip["id"] == sched["id"] and "changed again since" in skip["reason"], skip
+    assert skip["id"] == sched["id"] and skip["reason"] == R.MOVED_REASON, skip
     assert "Not put back:" in body["words"], body["words"]
     assert _cron(p) == "0 17 * * 5", "the person's later edit stands"
     assert (ws / "note.txt").read_text(encoding="utf-8") == "n0\n"
     # The single Undo refuses too, naming the schedule.
     r = client.post(f"/undo/{sched['id']}")
     assert r.status_code == 409, r.text
-    assert SCHEDULE in r.json()["detail"] and "changed since" in r.json()["detail"], r.text
+    assert r.json()["detail"] == f"The schedule “{SCHEDULE}” {R.MOVED_WORDS}.", r.text
     assert _cron(p) == "0 17 * * 5"
 
 
@@ -174,7 +178,7 @@ def test_a_workflow_and_a_watcher_changed_on_their_pages_are_kept_and_named(tmp_
 
     body = client.post("/changes/undo", json={"action_ids": [r["id"] for r in rows]}).json()
     assert body["reverted"] == [] and len(body["skipped"]) == 2, body
-    assert all("changed again since" in s["reason"] for s in body["skipped"]), body
+    assert all(s["reason"] == R.MOVED_REASON for s in body["skipped"]), body
     assert WorkflowStore(p.engine).get("Weekly tidy").description == "third words"
     w = p.sentinels.get("Inbox folder")
     assert w.task == "sort and file what lands" and w.enabled is False, "left as the person set it"
@@ -271,9 +275,11 @@ def test_a_destination_a_reply_added_still_goes_after_a_send_test(tmp_path, monk
     assert "Phone" not in (p.config.comm.get("channels") or {}), "the destination the reply added is removed"
 
 
-def test_a_schedule_a_reply_made_and_the_person_removed_since_is_never_said_to_come_back(tmp_path):
+def test_a_schedule_a_reply_made_and_removed_since_is_never_said_to_come_back(tmp_path):
     """The Undo of a create only removes: it can never bring the record back,
-    so a record the person removed since is said to be gone, in true words."""
+    so a record removed since with no recorded removal (a removal the
+    journal keeps is RULE 1's newer change: ``test_leap40b_undo_rules.py``)
+    is said to be gone, in true words, at the press, and stays offered."""
     app, p, _ws = _app(tmp_path)
     made = "Friday digest"
     out = _reply(app, "turn-gone", [("schedule_create", {"name": made, "cron": "0 8 * * 5",
@@ -281,8 +287,7 @@ def test_a_schedule_a_reply_made_and_the_person_removed_since_is_never_said_to_c
     assert out["tools_used"] == ["schedule_create"], out
     client = TestClient(app)
     (row,) = _record_rows(client, "turn-gone")
-    r = client.delete(f"/schedules/{made}")
-    assert r.status_code == 200, r.text
+    assert p.scheduler.remove(made), "removed with no recorded removal"
     assert p.scheduler.get(made) is None
 
     body = client.post("/changes/undo", json={"action_ids": [row["id"]]}).json()
@@ -296,6 +301,8 @@ def test_a_schedule_a_reply_made_and_the_person_removed_since_is_never_said_to_c
     detail = r.json()["detail"]
     assert made in detail and "nothing to take away" in detail and "bring it back" not in detail, detail
     assert p.scheduler.get(made) is None, "nothing came back"
+    # Never marked can't-be-undone for good: refused at each press, still offered.
+    assert [x["state"] for x in _record_rows(client, "turn-gone")] == ["can"]
 
 
 def test_a_rule_a_reply_made_and_the_person_removed_since_is_named_by_its_name(tmp_path):
@@ -378,5 +385,5 @@ def test_a_new_chats_first_replys_schedule_pointed_elsewhere_since_is_still_name
     assert set_report_target(p.engine, "schedule", p.scheduler.get(made).id, other).get("ok")
     body = client.post("/changes/undo", json={"action_ids": [row["id"]]}).json()
     assert body["reverted"] == [] and [s["id"] for s in body["skipped"]] == [row["id"]], body
-    assert "changed again since" in body["skipped"][0]["reason"], body
+    assert body["skipped"][0]["reason"] == R.MOVED_REASON, body
     assert p.scheduler.get(made).chat_thread_id == other, "left as the person set it"

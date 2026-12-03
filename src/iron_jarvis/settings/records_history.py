@@ -1440,19 +1440,6 @@ def copy_kept(journal: Any, home: Any) -> bool:
         return True
 
 
-def _gone_why(jkind: str, journal: Any) -> str:
-    """Next leaps 40-b review 5: why a record change's Undo was refused for
-    good (``settings/records.mark_gone``), "" when it was not. Pure."""
-    if jkind != R.RECORD_RESTORE or journal is None:
-        return ""
-    try:
-        meta = json.loads(getattr(journal, "pre_inline", None) or "{}")
-    except (TypeError, ValueError):
-        return ""
-    why = meta.get(R.GONE_KEY) if isinstance(meta, dict) else None
-    return " ".join(why.split())[:200] if isinstance(why, str) else ""
-
-
 def change_row(
     inv: Any, journal: Any, now: datetime | None = None, *, local_work: bool = False, home: Any = None
 ) -> dict[str, Any]:
@@ -1487,13 +1474,8 @@ def change_row(
         if was_on is not None:
             what = f"turned Local only {'off' if was_on else 'on'} for a chat"
     rev = (inv.reversibility or "").lower()
-    gone = _gone_why(jkind, journal)
     if inv.undone_at is not None:
         state, why = "undone", "already undone"
-    elif gone:
-        # Next leaps 40-b review 5: its Undo was refused for good (what the
-        # change made is gone), so it is offered no more, with why.
-        state, why = "cannot", gone
     elif journal is None:
         state, why = "cannot", "Iron Jarvis kept no way back for it"
     elif rev == Reversibility.IRREVERSIBLE.value:

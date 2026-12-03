@@ -153,6 +153,26 @@ def _lookup(d, action_id: str) -> dict[str, Any]:
         return out
 
 
+class RefusedUndo(HTTPException):
+    """Next leaps 40-b: a 409 that carries its plain ``reason`` for Undo all's
+    "Not put back" line, as it is (never read back out of the sentence,
+    which holds the record's name)."""
+
+    def __init__(self, detail: str, reason: str) -> None:
+        super().__init__(status_code=409, detail=detail)
+        self.reason = reason
+
+
+def _restore_record(platform: Any, action_id: str, at: Any, rec: dict[str, Any]) -> str:
+    """Next leaps 40-b: a record change's Undo. RULE 1 first (a newer recorded
+    change to the same record still stands: ``records.refuse_newer``), then
+    the restore, which keeps RULE 2. BLOCKING (run off the loop)."""
+    from ...settings import records as _records
+
+    _records.refuse_newer(platform.engine, action_id, at, rec)
+    return _records.restore(platform, rec)
+
+
 def _later_setting_changes(d, action_id: str, at: Any, prior: dict[str, Any], device_id: str) -> list[str]:
     """Next leaps 40-b review: the settings of this change that a LATER
     recorded change (a ``setting_restore`` row made after it, that worked and
@@ -402,16 +422,17 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
                 # names the chat, which is no change made since.
                 _rec[_records.TURN_CHAT_KEY] = found.get("thread_id") or ""
             result_output = await asyncio.to_thread(
-                _records.restore, platform, _rec if isinstance(_rec, dict) else {}
+                _restore_record, platform, action_id, found.get("created_at"),
+                _rec if isinstance(_rec, dict) else {},
             )
-            # Next leaps 40-b review 5: the record already held what this Undo
-            # would write back, so nothing was written (never "put back").
-            already = _records.ALREADY_WORDS in str(result_output or "")
-        except _records.RecordGone as exc:
-            # 40-b review 5: refused for good (what the change made is gone):
-            # its row keeps why, so it reads as can't be undone from now on.
-            await asyncio.to_thread(_records.mark_gone, engine, action_id, exc.why)
-            raise HTTPException(status_code=409, detail=plain_failure("That change could not be undone.", exc))
+            # Next leaps 40-b: the record already held what this Undo would
+            # write back, so nothing was written (never "put back"). Told by
+            # the answer's type, never by its words.
+            already = isinstance(result_output, _records.Already)
+        except _records.RecordRefused as exc:
+            # Next leaps 40-b: refused with its one plain reason, which Undo
+            # all says as it is (RULE 1 newest first, RULE 2 one sentence).
+            raise RefusedUndo(plain_failure("That change could not be undone.", exc), exc.reason)
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=plain_failure("That change could not be undone.", exc))
         if isinstance(_rec, dict) and _rec.get("record") == "peer_allows":
@@ -620,7 +641,8 @@ async def undo_many(d, action_ids: Any, *, pressed: bool) -> dict[str, Any]:
                              # 40-b review 5: already as before; said apart, never "put back".
                              **({"already": True} if out.get("already") else {})})
         except HTTPException as exc:
-            skipped.append({**row, "reason": RD.plain_skip(exc.detail)})
+            # Next leaps 40-b: a record's refusal carries its plain reason.
+            skipped.append({**row, "reason": getattr(exc, "reason", "") or RD.plain_skip(exc.detail)})
         except Exception as exc:  # noqa: BLE001 — one bad change, not the batch
             logger.warning("undo many: change %s failed", aid, exc_info=True)
             skipped.append({**row, "reason": plain_failure("That change could not be undone.", exc)})

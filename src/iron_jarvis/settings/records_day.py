@@ -1211,26 +1211,12 @@ def too_many_to_name(n: int) -> str:
 
 def plain_skip(detail: Any) -> str:
     """Why one change was not put back, in plain words (the Undo's own
-    refusal otherwise). Pure."""
+    refusal otherwise). A record's refusal never comes here: it carries its
+    own reason (``routes/undo.RefusedUndo``, next leaps 40-b). Pure."""
     text = " ".join(str(detail or "").split())
     low = text.lower()
     if "changed since" in low or "newer change" in low:
         return "it was changed again since, and putting it back would lose that newer change"
-    # 40-b review 5: a workflow is found by its name, and its page renames it.
-    if "no longer there by that name" in low and "nothing to take away" in low:
-        return "it is no longer there by that name (renamed or removed since), so there was nothing to take away"
-    if "no longer there by that name" in low:
-        return "it is no longer there by that name (renamed or removed since), and this Undo would make it again"
-    # 40-b review 5: a goal from chat the goal engine moved on (records._moved_by_itself).
-    if "moved on by itself since" in low:
-        how = text[text.find("(") + 1: text.find(")")] if "(" in text and ")" in text else ""
-        return f"it moved on by itself since ({how}), and putting it back would undo that" if how else (
-            "it moved on by itself since, and putting it back would undo that")
-    # 40-b review 4: a record removed since (settings/records._refuse_changed_since).
-    if "removed since" in low and "nothing to take away" in low:
-        return "it was removed since, so there was nothing to take away"
-    if "removed since" in low and "would bring it back" in low:
-        return "it was removed since, and this Undo would bring it back"
     if "already undone" in low:
         return "it was already undone"
     if low == "unknown action":
