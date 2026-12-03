@@ -66,6 +66,7 @@ from .team import MISSION_ORIGIN
 from . import chat_delivery as _chat_delivery
 from .task_door import REPLY_OPTION as _REMOTE_REPLY_OPTION
 from .decompose import is_bulk_task
+from ..goals.goal_list import shown_task as _shown_task
 from .supervisor import run_supervised, with_worklist
 from .types import AgentDefinition, get_agent_definition
 
@@ -843,7 +844,8 @@ class Orchestrator:
         self._publish_bg(
             EventType.SESSION_QUEUED,
             {
-                "task": session.task,
+                # H-3: the task as the owner is shown it (the Activity line).
+                "task": _shown_task(session.task, session.origin),
                 "position": position,
             },
             session_id,
@@ -1411,7 +1413,10 @@ class Orchestrator:
             await off_loop_settled(self._save, session)
             await self.p.event_bus.publish(
                 EventType.SESSION_CREATED,
-                {"task": task, "agent": agent_type.value, "workspace": session.workspace_path},
+                # H-3: the task as the owner is shown it (a goal's try in its
+                # goal's words); the row keeps what the model is told.
+                {"task": _shown_task(task, origin), "agent": agent_type.value,
+                 "workspace": session.workspace_path},
                 session_id=session.id,
             )
         except asyncio.CancelledError:
@@ -1902,7 +1907,7 @@ class Orchestrator:
             try:
                 await self.p.event_bus.publish(
                     EventType.SESSION_QUEUED,
-                    {"task": session.task, "position": position},
+                    {"task": _shown_task(session.task, session.origin), "position": position},
                     session_id=session_id,
                 )
             except Exception:  # noqa: BLE001 — the event is a courtesy; the wait is not
@@ -2459,7 +2464,9 @@ class Orchestrator:
             try:
                 self.p.learning.reflect(
                     session.id,
-                    task=session.task,
+                    # H-3: what memory keeps of a run is in the owner's words
+                    # (a goal's try: its goal's, never its list's fenced items).
+                    task=_shown_task(session.task, session.origin),
                     summary=session.summary,
                     ok=session.status is SessionStatus.COMPLETED,
                 )
@@ -3004,6 +3011,13 @@ class Orchestrator:
         prev = self.get_session(session_id)
         if prev is None:
             raise KeyError(f"unknown session '{session_id}'")
+        # H-3: a goal's try is never run again here (a clone of its old task
+        # would work the goal's list with an old copy of it, past the goal's
+        # budget check, uncounted); the goal's own next try takes it up.
+        # Refused FIRST, before anything is written.
+        from ..goals.goal_list import refuse_goal_try_door
+
+        refuse_goal_try_door(prev)
         allow_tools = _stored_allow_tools(prev)
         options = _stored_options(prev)
         # v1.357.0 (G61, review): the answer address of a task another
@@ -3118,6 +3132,10 @@ class Orchestrator:
         prev = self.get_session(session_id)
         if prev is None:
             raise KeyError(f"unknown session '{session_id}'")
+        # H-3: nor is a goal's try continued (the same reasons as a rerun).
+        from ..goals.goal_list import refuse_goal_try_door
+
+        refuse_goal_try_door(prev)
         grants = _stored_allow_tools(prev)
         grants += [str(t) for t in (allow_tools or []) if t and str(t) not in grants]
         recap = (

@@ -663,6 +663,7 @@ class ImprovementEngine:
     def _runs_evidence(self, session_ids: list[str]) -> list[dict[str, Any]]:
         """One evidence entry per low-scoring run: what it was asked, when,
         and the link to the run (the link the client wall reads)."""
+        from ..goals.goal_list import shown_task_of
         from ..learning.preferences import MAX_EVIDENCE, QUOTE_CHARS, RUN_LINK, WHERE_RUN
         from ..learning.engine import without_secrets
 
@@ -670,7 +671,8 @@ class ImprovementEngine:
         with session_scope(self.engine) as db:
             for sid in session_ids[:MAX_EVIDENCE]:
                 row = db.get(Session, sid)
-                task = " ".join(without_secrets(str(getattr(row, "task", "") or "")).split()) or "an agent run"
+                # H-3: quoted in the owner's words (a goal's try: its goal's).
+                task = " ".join(without_secrets(shown_task_of(row)).split()) or "an agent run"
                 if len(task) > QUOTE_CHARS:
                     task = task[: QUOTE_CHARS - 1].rstrip() + "…"
                 at = getattr(row, "created_at", None)

@@ -1237,11 +1237,18 @@ def display_objective(session: Any) -> str:
     listed every follow-up as a new, oddly-worded mission. The continue door
     stores the user's own words in ``options["objective"]`` (Track A writes
     it in ``continue_session``; the route also stamps it), and that wins;
-    every other mission's objective IS its task."""
+    every other mission's objective IS its task.
+
+    H-3: ...as the owner is shown it (``goals.goal_list.shown_task``): a
+    goal's try reads in its goal's own words, never the list block the model
+    was given (``GET /sessions/interrupted``'s ``objective`` is this, so the
+    bell's card for a try a restart cut off says the goal's words)."""
     objective = session_options(session).get("objective")
     if isinstance(objective, str) and objective.strip():
         return objective.strip()
-    return str(getattr(session, "task", "") or "")
+    from ..goals.goal_list import shown_task_of
+
+    return shown_task_of(session)
 
 
 def continued_as(db, session_id: str, since: Any = None) -> str | None:

@@ -202,7 +202,8 @@ describe("agent-run asks read why/asker defensively (lib/askWhy)", () => {
     expect(chat).toMatch(/\.\.\.\(ask\.why \? \{ why: ask\.why \} : \{\}\)/);
     const runPage = read("app/sessions/[id]/page.tsx");
     expect(runPage).toMatch(/\.\.\.askWhyOf\(session\.waiting_on\)/);
-    expect(runPage).toMatch(/onRedirect=\{redirectRun\}/);
+    // H-3: every run but a goal's try (whose follow-up is its goal's next try).
+    expect(runPage).toMatch(/onRedirect=\{goalTry \? undefined : redirectRun\}/);
     const mission = read("components/agents/mission/MissionOutput.tsx");
     expect(mission).toMatch(/onRedirect=\{onRedirect\}/);
     expect(mission.match(/onRedirect=\{redirectAsk\}/g)?.length).toBe(2);

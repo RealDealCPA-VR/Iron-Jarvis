@@ -3363,9 +3363,13 @@ class AgentRuntime:
         sink = hub.sink(session.id, run.id) if hub is not None else None
 
         await self._set_state(run, AgentState.INITIALIZING, session.id)
+        from ..goals.goal_list import shown_task_of
+
         await self.p.event_bus.publish(
             EventType.AGENT_STARTED,
-            {"agent": agent_def.type.value, "run_id": run.id, "task": session.task},
+            # H-3: the task as the owner is shown it (the Activity line); the
+            # model is told the row's own task below, list block and all.
+            {"agent": agent_def.type.value, "run_id": run.id, "task": shown_task_of(session)},
             session_id=session.id,
         )
         await self._set_state(run, AgentState.RUNNING, session.id)

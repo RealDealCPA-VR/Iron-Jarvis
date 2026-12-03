@@ -2094,6 +2094,7 @@ def register(app: FastAPI, d) -> None:
             # an unreadable chain is "no mission", never a broken listing.
             from ...agents.team import MISSION_ORIGIN, mission_root
             from ...core.models import Session
+            from ...goals.goal_list import shown_task_of as _shown_task_of
             from ...harness.helpers import BUILD_SESSION_OPTION as _HELPER_BUILD_OPTION
             from ...harness.helpers import HELPER_ORIGIN as _HELPER_ORIGIN
 
@@ -2105,7 +2106,8 @@ def register(app: FastAPI, d) -> None:
                     with session_scope(d.platform.engine) as db:
                         row = db.get(Session, sid)
                         own_project = getattr(row, "project_id", None) if row else None
-                        task_line = _ask_task_line(getattr(row, "task", None) if row else None)
+                        # H-3: the run's task as the owner is shown it.
+                        task_line = _ask_task_line(_shown_task_of(row) if row else None)
                         origin = (str(getattr(row, "origin", "") or "").strip() or None) if row else None
                         options_raw = getattr(row, "options_json", None) if row else None
                     root = mission_root(d.platform.engine, sid)

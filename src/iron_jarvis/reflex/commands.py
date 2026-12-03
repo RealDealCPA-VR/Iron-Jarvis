@@ -217,5 +217,8 @@ class CommandInterpreter:
             status = getattr(getattr(s, "status", None), "value", None) or str(
                 getattr(s, "status", "")
             )
-            lines.append(f"• {(s.task or '')[:50]} — {status}")
+            # H-3: the phone is told a run's task as the owner is shown it.
+            from ..goals.goal_list import shown_task_of
+
+            lines.append(f"• {shown_task_of(s)[:50]} — {status}")
         return "Recent sessions:\n" + "\n".join(lines)

@@ -830,8 +830,9 @@ class WorklistStore:
         until :meth:`claim`'s stale window.
 
         A holder still works when its run's SESSION is still active (a
-        Continue or a Run again of a goal's try works the same list beside
-        the goal's own tries, and its claims are kept). A holder whose run
+        helper still working under a try, or a follow-up made before H-3,
+        which refuses a Continue or a Run again of a goal's try: its claims
+        are kept). A holder whose run
         is unknown, or whose session is over (finished, failed, cancelled,
         or failed by the boot reconcile after a restart), is not. Each
         release is a compare-and-swap on the claim the scan saw, so a claim

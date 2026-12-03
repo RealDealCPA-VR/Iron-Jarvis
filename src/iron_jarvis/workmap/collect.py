@@ -445,6 +445,9 @@ def run_candidates(db: Any, roots: dict[str, str], home: Any,
             if not got:
                 return None  # deleted since it was listed
             task, summary = got
+            from ..goals.goal_list import shown_task
+
+            task = shown_task(task, origin)  # H-3: the owner's words, never a list block
             files_json, total = _files_value(journal_files(db2, ref, base))
             first_line = str(task or "").strip().splitlines()[0] if str(task or "").strip() else ""
             ended = str(outcome or "") or (

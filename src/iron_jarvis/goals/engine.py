@@ -516,7 +516,8 @@ class GoalEngine:
     def _release_list(self, goal_id: str) -> int:
         """At the START of a try: hand back every item a try that stopped
         was still holding (``WorklistStore.release_stopped``: a holder whose
-        session is over; a Continue of a try still working keeps its own).
+        session is over; a helper still working keeps its own. H-3: a try is
+        never continued or run again outside this engine).
         Returns how many. BLOCKING; never raises."""
         store = self.list_store()
         if store is None:

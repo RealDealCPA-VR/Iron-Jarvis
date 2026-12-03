@@ -441,7 +441,10 @@ class SkillLearningEngine:
             sess = db.get(Session, sid)
             if sess is None:
                 return
-            task = (sess.task or "").strip()
+            # H-3: a candidate keeps the run's task as the owner is shown it.
+            from ..goals.goal_list import shown_task_of
+
+            task = shown_task_of(sess).strip()
             status = getattr(sess.status, "value", str(sess.status))
             # The intelligence plan, release 2: the saved ROW says whether the
             # run ended low trust (a run lowered mid-run may be handed over as
@@ -1172,8 +1175,10 @@ class SkillLearningEngine:
         with session_scope(self.engine) as db:
             sess = db.get(Session, sid)
             if sess is not None:
+                from ..goals.goal_list import shown_task_of  # H-3
+
                 summary = (sess.summary or "").strip()
-                task = task or (sess.task or "").strip()
+                task = task or shown_task_of(sess).strip()
         tools: list[dict] = []
         orch = getattr(self.p, "orchestrator", None)
         if orch is not None:
@@ -1238,7 +1243,9 @@ class SkillLearningEngine:
             ).first()
             stat = db.get(SkillStatRecord, cand.skill_name)
         if sess is not None:
-            parts.append(f"- Task: {_record_text((sess.task or '').strip(), 400)}")
+            from ..goals.goal_list import shown_task_of  # H-3
+
+            parts.append(f"- Task: {_record_text(shown_task_of(sess).strip(), 400)}")
             if (sess.summary or "").strip():
                 parts.append(f"- Outcome: {_record_text(sess.summary.strip(), 400)}")
             parts.append(

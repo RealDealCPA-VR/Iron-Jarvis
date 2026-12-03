@@ -276,7 +276,9 @@ def sources_for(db: Any, session_ids: Any, *, engine: Any = None) -> dict[str, d
                 out[sid] = {"kind": "schedule", "name": name, "id": sid,
                             "href": f"/sessions/{quote(sid, safe='')}", "started": started}
             else:
-                name = _clip(getattr(s, "task", "")) or "An agent run"
+                from ..goals.goal_list import shown_task_of  # H-3: the owner's words
+
+                name = _clip(shown_task_of(s)) or "An agent run"
                 out[sid] = {"kind": "run", "name": name, "id": sid,
                             "href": f"/sessions/{quote(sid, safe='')}", "started": started}
         else:

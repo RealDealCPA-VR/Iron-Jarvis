@@ -909,10 +909,14 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/sessions/{session_id}/rerun")
     async def rerun_session(session_id: str, wait: bool = True) -> dict[str, Any]:
+        from ...goals.goal_list import GoalTryDoorClosed
+
         try:
             session = await d.orchestrator.rerun_session(session_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="session not found")
+        except GoalTryDoorClosed as exc:  # H-3: a goal's try: its goal's next try
+            raise HTTPException(status_code=409, detail=plain_failure("That run could not start again.", exc))
         except (PermissionError, RuntimeError) as exc:  # self-dev gating on a maintainer rerun
             raise HTTPException(status_code=400, detail=plain_failure("That run could not start again.", exc))
         if wait:
@@ -1012,12 +1016,21 @@ def register(app: FastAPI, d) -> None:
         job), so the panel and this door always agree on which list. Store
         calls hop off the loop like the worklist tools do.
         """
+        from ...goals.goal_list import GOAL_TRY_DOORS_WORDS
+        from ...worklist.store import GOAL_BOARD_PREFIX
+
         if d.orchestrator.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
         store = getattr(d.platform, "worklist", None)
         if store is None:  # pragma: no cover - a platform without the store
             raise HTTPException(status_code=404, detail="this session has no worklist")
         board_id = await asyncio.to_thread(store.root_session_for, session_id)
+        if str(board_id).startswith(GOAL_BOARD_PREFIX):
+            # H-3: a GOAL's list (a try's, a helper's under one, a rehearsal's
+            # copy, a deleted goal's set-aside list) is opened again by nothing
+            # here: refused before anything is written, in the words the try's
+            # page says. The goal's own next try takes up its list.
+            raise HTTPException(status_code=409, detail=GOAL_TRY_DOORS_WORDS)
         if await asyncio.to_thread(store.count, board_id) == 0:
             raise HTTPException(status_code=404, detail="this session has no worklist")
         reset = await asyncio.to_thread(store.reset_failed, board_id)
@@ -1099,8 +1112,11 @@ def register(app: FastAPI, d) -> None:
             }
         from fastapi.responses import PlainTextResponse
 
+        from ...goals.goal_list import shown_task_of
+
         lines = [
-            f"# Iron Jarvis session — {session.task}",
+            # H-3: the heading in the owner's words (a goal's try: its goal's).
+            f"# Iron Jarvis session — {shown_task_of(session)}",
             "",
             f"- id: {session.id}",
             f"- status: {session.status.value}",
@@ -1192,13 +1208,16 @@ def register(app: FastAPI, d) -> None:
         """
         from ...agents.mission import display_objective
         from ...core.db import session_scope
+        from ...goals.goal_list import shown_task_of
 
         with session_scope(d.platform.engine) as db:
             rows = interrupted_rows(db)
             out = [
                 {
                     "id": s.id,
-                    "task": (s.task or "")[:300],
+                    # H-3: as the owner is shown it (a goal's try in its
+                    # goal's words, never the list block its model was given).
+                    "task": shown_task_of(s)[:300],
                     "objective": display_objective(s)[:300],
                     "origin": s.origin,
                     "agent_type": getattr(s.agent_type, "value", str(s.agent_type)),

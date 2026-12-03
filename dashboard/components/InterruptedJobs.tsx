@@ -23,6 +23,8 @@ import { ApiError, post } from "@/lib/api";
 import { usePolledApi } from "@/lib/useApi";
 import { shortId } from "@/lib/format";
 import { isMissionRow, sessionHref } from "@/lib/missionLinks";
+import { isGoalTry } from "@/lib/goalTryWords";
+import { GoalTryDoorsNote } from "@/components/sessions/GoalTryDoorsNote";
 
 export const INTERRUPTED_PATH = "/sessions/interrupted";
 
@@ -203,17 +205,24 @@ export function InterruptedJobActions({
     onGone(job.id); // unmounts this row — no state updates past this point
   }
 
+  // H-3 (fix 2): a goal's try is never continued here: the goal's next try
+  // takes up its list (inside the goal's budget). Dismiss still clears the
+  // prompt.
+  const goalTry = isGoalTry(job.origin);
   return (
     <>
+      {goalTry && <GoalTryDoorsNote className="mt-1" />}
       <div className="mt-1.5 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => void act("continue")}
-          disabled={busy !== null}
-          className="btn-accent px-3 py-1.5 text-[12px] disabled:opacity-50"
-        >
-          {busy === "continue" ? "Continuing…" : "Continue"}
-        </button>
+        {!goalTry && (
+          <button
+            type="button"
+            onClick={() => void act("continue")}
+            disabled={busy !== null}
+            className="btn-accent px-3 py-1.5 text-[12px] disabled:opacity-50"
+          >
+            {busy === "continue" ? "Continuing…" : "Continue"}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void act("dismiss")}

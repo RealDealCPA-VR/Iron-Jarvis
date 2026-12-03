@@ -150,6 +150,84 @@ def own_words(task: Any) -> str:
     return text.rstrip()
 
 
+#: H-3: the origin stamp of a goal's try (``goals/engine._goal_origin``,
+#: ``goal:<id>``), and so of a rehearsal of one and of a follow-up made from
+#: one before H-3 (each inherits its origin).
+GOAL_TRY_ORIGIN = "goal:"
+#: H-3: where the continue door's MODEL-facing recap starts in a follow-up's
+#: task (``agents/orchestrator.continue_session``): the owner's own words come
+#: before it. The dashboard's ``runPageWords.CONTINUE_RECAP_MARK`` is the same.
+CONTINUE_RECAP_MARK = "\n\n[Continuing an earlier session."
+#: H-3 (fix 2): what every door that would work a goal's list OUTSIDE the goal
+#: (Continue, Run again, "Re-run the N failed items" on a try's page; a
+#: Continue after a restart) says instead: it is not offered for a goal's try,
+#: and a client that asks anyway is refused in these words. The goal's own
+#: try is the one place that checks its budget, reads its list as it is now,
+#: runs one try at a time and counts what it spends (VOCABULARY.md).
+GOAL_TRY_DOORS_WORDS = (
+    "This run is one try of a goal: the goal's next try takes up its list, "
+    "and Run now on Autonomy starts one."
+)
+
+
+class GoalTryDoorClosed(ValueError):
+    """H-3: a Continue, a Run again or a "Re-run the failed items" asked of a
+    goal's try. Its message is :data:`GOAL_TRY_DOORS_WORDS`; the routes answer
+    it as a 409 in those words, before anything is written."""
+
+    def __init__(self, words: str = GOAL_TRY_DOORS_WORDS) -> None:
+        super().__init__(words)
+
+
+def refuse_goal_try_door(run: Any) -> None:
+    """H-3: raise :class:`GoalTryDoorClosed` when ``run`` (a session row) is
+    a goal's try (its origin ``goal:<id>``: a try, a rehearsal of one, an
+    older follow-up of one), whatever the goal's state; else nothing. The
+    orchestrator's ``rerun_session`` and ``continue_session`` call it FIRST,
+    so every client of those doors (the run page, the board, the bell's
+    restart Continue, the chat, the command line) meets it. Pure."""
+    if goal_of_origin(getattr(run, "origin", None)):
+        raise GoalTryDoorClosed()
+
+
+def goal_of_origin(origin: Any) -> str:
+    """The goal id a run's ``origin`` names (``goal:<id>``), or "" for any
+    other run. Pure."""
+    text = str(origin or "").strip()
+    if not text.startswith(GOAL_TRY_ORIGIN):
+        return ""
+    return text[len(GOAL_TRY_ORIGIN):].strip()
+
+
+def shown_task(task: Any, origin: Any) -> str:
+    """H-3: a run's task as the OWNER is shown it, anywhere (a page, a card,
+    a hover title, a phone message, a report line, a chat answer that names a
+    run, what memory keeps of it). THE ONE PLACE THAT DECIDES.
+
+    A goal's try (``origin`` ``goal:<id>``) shows its goal's own words only
+    (:func:`own_words`: the contract, "Done when" and the progress so far,
+    never the list block, which names the list tools by their ids and holds
+    the data fence, nor the standing instruction); a follow-up made from one
+    before H-3 shows the follow-up's own words (before the continue door's
+    recap). Every other run's task is returned exactly as it is. What the
+    MODEL is told is never this: the try's task, list block and all, stays on
+    its row (``Session.task``). ``tests/test_h3_goal_try_words.py`` fails when
+    a new place reads a run's task without this. Pure; never raises."""
+    text = str(task or "")
+    if not goal_of_origin(origin):
+        return text
+    at = text.find(CONTINUE_RECAP_MARK)
+    if at > 0:
+        text = text[:at]
+    return own_words(text)
+
+
+def shown_task_of(run: Any) -> str:
+    """:func:`shown_task` of a session row (its ``task`` and ``origin``).
+    Pure; never raises."""
+    return shown_task(getattr(run, "task", ""), getattr(run, "origin", None))
+
+
 def list_view(store: Any, goal_id: str, *, items: bool = False) -> "dict[str, Any] | None":
     """A goal's list for the routes: ``{summary, words}`` and, with
     ``items``, the items by kind (``doing``, ``pending``, ``failed``, the
@@ -222,6 +300,10 @@ def list_row(store: Any, goal_id: str, *, names: bool) -> dict[str, Any]:
 
 
 __all__ = [
+    "CONTINUE_RECAP_MARK",
+    "GOAL_TRY_DOORS_WORDS",
+    "GOAL_TRY_ORIGIN",
+    "GoalTryDoorClosed",
     "LIST_BLOCK_ITEMS",
     "LIST_BLOCK_MAX_CHARS",
     "LIST_INSTRUCTION",
@@ -231,8 +313,12 @@ __all__ = [
     "NEXT_ITEM_CHARS",
     "NEXT_NOTE_CHARS",
     "VIEW_ITEMS",
+    "goal_of_origin",
     "list_block",
     "own_words",
+    "refuse_goal_try_door",
+    "shown_task",
+    "shown_task_of",
     "list_row",
     "list_view",
     "list_words",

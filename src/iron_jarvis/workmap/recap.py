@@ -1491,10 +1491,17 @@ def _read_run(db: Any, sid: str) -> "tuple[list[dict[str, Any]], str, str] | Non
     from ..core.models import AgentRun, RunTranscript
     from ..core.models import Session as RunRow
 
-    row = db.exec(select(RunRow.task, RunRow.provider, RunRow.model).where(RunRow.id == sid)).first()
+    from ..goals.goal_list import shown_task
+
+    row = db.exec(
+        select(RunRow.task, RunRow.provider, RunRow.model, RunRow.origin).where(RunRow.id == sid)
+    ).first()
     if row is None:
         return None
-    task, provider, model = row
+    task, provider, model, origin = row
+    # H-3: the owner's words open the recap (a goal's try: its goal's own,
+    # never the list block its model was given in the first message).
+    task = shown_task(task, origin)
     roots = list(db.exec(
         select(AgentRun.id, AgentRun.provider, AgentRun.model, AgentRun.steps, AgentRun.result)
         .where(AgentRun.session_id == sid)

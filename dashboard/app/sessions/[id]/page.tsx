@@ -76,7 +76,8 @@ import { phaseLabel } from "@/lib/stepWords";
 import { LOW_TRUST_CANNOT } from "@/lib/trustWords";
 import { DETAILS_WORDS } from "@/lib/failureActions";
 import { askWhyOf, RUN_REDIRECT_KEPT } from "@/lib/askWhy";
-import { withoutGoalList } from "@/lib/goalTryWords";
+import { isGoalTry, withoutGoalList } from "@/lib/goalTryWords";
+import { GoalTryDoorsNote } from "@/components/sessions/GoalTryDoorsNote";
 import {
   failureDetailShown,
   findContinuation,
@@ -171,6 +172,10 @@ export default function SessionDetailPage({
   // where the bell offers them — never on a mission teammate or a delegated
   // child, whose job continues from the run that started it.
   const restartOffer = session ? offersRestartContinue(session, runs) : false;
+  // H-3 (fix 2): a goal's try offers no Continue, Run again or "Re-run the
+  // failed items": the goal's next try takes up its list (the daemon refuses
+  // them too). One sentence says so where they would be.
+  const goalTry = isGoalTry(session?.origin);
   const summaryShown = session ? shownSummary(session.summary, interrupted) : null;
   // Readiness 12A (G28): a failed run's summary is one plain sentence; the
   // failure's own (masked) words are folded under it, never in it. Read off
@@ -641,9 +646,11 @@ export default function SessionDetailPage({
                   </div>
                   {restartOffer ? (
                     <>
-                      <p className="mt-0.5 text-zinc-400">
-                        Continue picks up its own conversation where it left off.
-                      </p>
+                      {!goalTry && (
+                        <p className="mt-0.5 text-zinc-400">
+                          Continue picks up its own conversation where it left off.
+                        </p>
+                      )}
                       <InterruptedJobActions
                         job={{
                           id: session.id,
@@ -817,7 +824,8 @@ export default function SessionDetailPage({
                     // card is the short one, with its redirect.
                     ...askWhyOf(session.waiting_on),
                   }}
-                  onRedirect={redirectRun}
+                  // H-3: a goal's try is never followed up from here.
+                  onRedirect={goalTry ? undefined : redirectRun}
                 />
               </div>
             </Reveal>
@@ -887,21 +895,23 @@ export default function SessionDetailPage({
                     )}
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={rerun}
-                  disabled={acting === "rerun"}
-                  title="Clone this session and run it again"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:border-accent/40 hover:text-accent-soft disabled:opacity-50"
-                >
-                  {acting === "rerun" ? (
-                    <LoaderInline label="Rerunning…" />
-                  ) : (
-                    <>
-                      <RotateCw size={14} /> Rerun
-                    </>
-                  )}
-                </button>
+                {!goalTry && (
+                  <button
+                    type="button"
+                    onClick={rerun}
+                    disabled={acting === "rerun"}
+                    title="Clone this session and run it again"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:border-accent/40 hover:text-accent-soft disabled:opacity-50"
+                  >
+                    {acting === "rerun" ? (
+                      <LoaderInline label="Rerunning…" />
+                    ) : (
+                      <>
+                        <RotateCw size={14} /> Rerun
+                      </>
+                    )}
+                  </button>
+                )}
                 <a
                   href={exportUrl("md")}
                   target="_blank"
@@ -928,35 +938,40 @@ export default function SessionDetailPage({
                 />
               </div>
 
+              {/* H-3: a goal's try says where its work goes on instead (the
+                  interrupted note above already says it for a cut-off try). */}
+              {goalTry && !(interrupted && restartOffer) && <GoalTryDoorsNote className="mt-3" />}
               {/* Continue: a follow-up that reuses the same workspace */}
-              <div className="mt-3 flex flex-wrap items-stretch gap-2">
-                <input
-                  value={followup}
-                  onChange={(e) => setFollowup(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      continueSession();
-                    }
-                  }}
-                  placeholder="Send a follow-up — reuses this workspace…"
-                  className="min-w-[200px] flex-1 rounded-lg border border-white/[0.08] bg-ink-900/80 px-3 py-1.5 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-600 focus:border-accent/60"
-                />
-                <button
-                  type="button"
-                  onClick={() => void continueSession()}
-                  disabled={acting === "continue" || !followup.trim()}
-                  className="btn-accent !py-1.5"
-                >
-                  {acting === "continue" ? (
-                    <LoaderInline label="Sending…" />
-                  ) : (
-                    <>
-                      <Send size={14} /> Send
-                    </>
-                  )}
-                </button>
-              </div>
+              {!goalTry && (
+                <div className="mt-3 flex flex-wrap items-stretch gap-2">
+                  <input
+                    value={followup}
+                    onChange={(e) => setFollowup(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        continueSession();
+                      }
+                    }}
+                    placeholder="Send a follow-up — reuses this workspace…"
+                    className="min-w-[200px] flex-1 rounded-lg border border-white/[0.08] bg-ink-900/80 px-3 py-1.5 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-600 focus:border-accent/60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void continueSession()}
+                    disabled={acting === "continue" || !followup.trim()}
+                    className="btn-accent !py-1.5"
+                  >
+                    {acting === "continue" ? (
+                      <LoaderInline label="Sending…" />
+                    ) : (
+                      <>
+                        <Send size={14} /> Send
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               {actionError && (
                 <div className="mt-3">

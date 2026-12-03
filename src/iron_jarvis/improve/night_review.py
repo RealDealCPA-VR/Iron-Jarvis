@@ -532,7 +532,9 @@ def _skill_jobs(platform: Any, night: str = "") -> list[dict[str, Any]]:
                 account = str(session_options(sess).get("account") or "").strip() if sess is not None else ""
             except Exception:  # noqa: BLE001 — fail closed: the work stays home
                 local, account = True, ""
-            task = _one_line(cand.task or (sess.task if sess is not None else ""))
+            from ..goals.goal_list import shown_task_of  # H-3: the owner's words
+
+            task = _one_line(cand.task or (shown_task_of(sess) if sess is not None else ""))
             out.append({
                 "key": f"skill:{cand.id}", "proposer": "skill", "target": cand.id,
                 "provider": str(getattr(sess, "provider", "") or ""), "model": str(getattr(sess, "model", "") or ""),

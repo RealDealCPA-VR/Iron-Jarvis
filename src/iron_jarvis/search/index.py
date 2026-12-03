@@ -750,10 +750,15 @@ class SearchIndex:
             session_id = str(getattr(session_row, "id", "") or "").strip()
             if not session_id:
                 return 0
+            from ..goals.goal_list import shown_task_of
+
+            # H-3: a run is found and named by its task as the owner is shown
+            # it (a goal's try: its goal's words, never its list's items).
+            task = shown_task_of(session_row)
             blob = "\n".join(
                 part
                 for part in (
-                    str(getattr(session_row, "task", "") or ""),
+                    task,
                     str(getattr(session_row, "summary", "") or ""),
                     str(getattr(session_row, "result", "") or ""),
                 )
@@ -771,7 +776,7 @@ class SearchIndex:
                 text=blob[:MAX_TEXT],
                 project_id=str(getattr(session_row, "project_id", "") or ""),
                 at=when or datetime.now(timezone.utc),
-                title=_clip(str(getattr(session_row, "task", "") or "session"), 80),
+                title=_clip(task or "session", 80),
             )
             rows = [doc] if doc.text.strip() else []
             if _is_rehearsal_run(session_row):

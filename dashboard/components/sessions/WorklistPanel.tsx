@@ -234,6 +234,7 @@ export function WorklistPanel({
   // moment a board is larger than one read.
   const donePct = Math.round((summary.done / Math.max(1, total)) * 100);
   const words = panelWords(board?.board_id);
+  const goalList = isGoalList(board?.board_id);
 
   return (
     <Card
@@ -279,8 +280,11 @@ export function WorklistPanel({
         />
       )}
       {/* Offered only once the run is over: re-opening rows under a live run
-          would race its own claims. */}
-      {summary.failed > 0 && !active && (
+          would race its own claims. H-3 (fix 2): never on a GOAL's list (the
+          daemon refuses it too): the goal's next try takes up its list,
+          inside the goal's budget, and a try's run page says so once, in its
+          Run controls. */}
+      {summary.failed > 0 && !active && !goalList && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button
             type="button"

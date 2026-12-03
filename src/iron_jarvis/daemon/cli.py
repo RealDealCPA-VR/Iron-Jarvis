@@ -516,8 +516,11 @@ def sessions(root: str = typer.Option(".", help="Project root.")) -> None:
     table.add_column("id")
     table.add_column("status")
     table.add_column("task", overflow="fold")
+    from ..goals.goal_list import shown_task_of
+
     for s in orch.list_sessions():
-        table.add_row(s.id, s.status.value, s.task[:60])
+        # H-3: a run's task as the owner is shown it (a goal's try: its goal's words).
+        table.add_row(s.id, s.status.value, shown_task_of(s)[:60])
     console.print(table)
 
 

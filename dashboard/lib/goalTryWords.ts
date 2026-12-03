@@ -25,6 +25,29 @@ export const GOAL_LIST_INSTRUCTION =
   "Take the next items from the list. Add what you find. Report what remains.";
 
 /**
+ * H-3 (fix 2): what a goal's try says where Continue, Run again and "Re-run
+ * the N failed items" would be (goal_list.GOAL_TRY_DOORS_WORDS, pinned equal).
+ * A goal's list is worked only by the goal's own tries: each checks the
+ * goal's budget before it starts, reads the list as it is now and counts what
+ * it spends on the goal. So those doors are not offered on a goal's try (the
+ * daemon refuses them in these words too), and Run now on Autonomy starts the
+ * goal's next try.
+ */
+export const GOAL_TRY_DOORS_WORDS =
+  "This run is one try of a goal: the goal's next try takes up its list, and Run now on Autonomy starts one.";
+
+/** Where the goal's Run now lives (the goal's own report links there too). */
+export const GOAL_TRY_DOORS_HREF = "/autonomy";
+
+/** H-3: is this run one try of a goal (its origin `goal:<id>`: a try, a
+ *  rehearsal of one, an older follow-up of one)? goal_list.goal_of_origin's
+ *  twin. Pure. */
+export function isGoalTry(origin: string | null | undefined): boolean {
+  const text = (origin ?? "").trim();
+  return text.startsWith("goal:") && text.length > "goal:".length;
+}
+
+/**
  * A task without the parts a goal's try carries for the model: everything
  * from the list block's heading (at the start of a line) on, which holds the
  * standing instruction too; else the standing instruction when the task ends

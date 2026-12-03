@@ -29,6 +29,7 @@ from ..core.events import EventType
 from ..core.ids import utcnow
 from ..core.models import AgentRun, EventRecord, PermissionMode, Session, ToolInvocation
 from ..detections.redact import mask
+from ..goals.goal_list import shown_task_of as _shown_task_of
 from ..improvement.models import OutcomeRecord
 from ..learning.models import FeedbackRecord
 
@@ -232,7 +233,9 @@ def run_signals(platform, session: Session) -> dict[str, Any]:
     return {
         "session_id": sid,
         "agent": session.agent_name or "",
-        "task": (session.task or "")[:TASK_CHARS],
+        # H-3: the run's task as the owner is shown it (a goal's try: its
+        # goal's words). The continuation match above reads the row's own.
+        "task": _shown_task_of(session)[:TASK_CHARS],
         "status": status,
         "outcome": outcome,
         "score": score,

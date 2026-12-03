@@ -1012,6 +1012,7 @@ class MemoryFabric:
         scan scored by overlapping query terms. Serves un-backfilled history and
         any SQLite build without FTS5."""
         from ..core.models import Session  # local import: avoids cycles
+        from ..goals.goal_list import shown_task_of
 
         engine = self.engine
         if engine is None:
@@ -1033,13 +1034,16 @@ class MemoryFabric:
         for s in rows:
             if _is_rehearsal_run(s):
                 continue  # leap 06-a: a rehearsal is no past work (above)
-            blob = f"{getattr(s, 'task', '')} {getattr(s, 'summary', '')} {getattr(s, 'result', '')}"
+            # H-3: a run is found and named by its task as the owner is shown
+            # it (a goal's try: its goal's words, never its list's items).
+            task = shown_task_of(s)
+            blob = f"{task} {getattr(s, 'summary', '')} {getattr(s, 'result', '')}"
             rel = _lexical(qtokens, blob)
             if rel <= 0.0:
                 continue
-            title = _clip(getattr(s, "task", "") or "session", 80)
+            title = _clip(task or "session", 80)
             snippet = _clip(
-                getattr(s, "summary", "") or getattr(s, "result", "") or getattr(s, "task", "")
+                getattr(s, "summary", "") or getattr(s, "result", "") or task
             )
             out.append(
                 FabricHit(

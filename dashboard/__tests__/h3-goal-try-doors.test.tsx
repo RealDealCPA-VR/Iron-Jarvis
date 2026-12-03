@@ -1,0 +1,287 @@
+/**
+ * H-3 (fix 2): a goal's list is worked only by the goal's own tries.
+ *
+ * Each try the GOAL starts checks its budget first, reads its list as it is
+ * now and counts what it spends. Continue, Run again and "Re-run the N failed
+ * items" on a try's run page worked that list outside the goal (uncounted, a
+ * paused goal included). So, one rule for all three: they are not offered on
+ * a goal's try, and ONE sentence says where its work goes on
+ * (GOAL_TRY_DOORS_WORDS, the daemon's own refusal, VOCABULARY.md). Pinned:
+ *
+ *  - the sentence IS the daemon's (read from goal_list.py) and VOCABULARY's;
+ *  - the run page of a goal's try: no Rerun, no follow-up box, no "Re-run the
+ *    failed items" on its list, the sentence once, "Autonomy" a link;
+ *  - a try a restart cut off: its card (the bell's and the run page's) offers
+ *    Dismiss and the sentence, never Continue;
+ *  - the board's card of a failed try: no Retry;
+ *  - every other run keeps all of them.
+ *
+ * Harness: the run page's (leap-08b-goal-try-words) mocks.
+ */
+import type { ReactNode } from "react";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+
+const api = vi.hoisted(() => {
+  class FakeApiError extends Error {
+    status: number;
+    constructor(message: string, status = 0) {
+      super(message);
+      this.status = status;
+    }
+  }
+  return { responses: {} as Record<string, unknown>, posts: [] as string[], FakeApiError };
+});
+
+vi.mock("@/lib/api", () => ({
+  ApiError: api.FakeApiError,
+  API_BASE: "http://api.test",
+  ijToken: () => "tok",
+  sseUrl: (p: string) => p,
+  get: (p: string) => {
+    const r = api.responses[p];
+    if (r === undefined) return Promise.reject(new api.FakeApiError(`unmocked GET ${p}`, 404));
+    return Promise.resolve(r);
+  },
+  post: (p: string) => {
+    api.posts.push(p);
+    return Promise.resolve({});
+  },
+  put: () => Promise.resolve({}),
+  patch: () => Promise.resolve({}),
+  del: () => Promise.resolve({}),
+}));
+vi.mock("@/lib/useApi", () => {
+  const read = (p: string | null) => ({
+    data: p ? api.responses[p] ?? null : null,
+    error: null,
+    loading: false,
+    reload: () => {},
+  });
+  return { useApi: read, usePolledApi: read };
+});
+vi.mock("@/lib/useRunStream", () => ({
+  useRunStream: () => ({ text: "", tools: [], phase: null, active: false, start: () => {}, stop: () => {} }),
+}));
+vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: [], connected: true }) }));
+vi.mock("@/lib/useTTS", () => ({
+  useTTS: () => ({ enabled: false, supported: false, toggle: () => {}, speak: () => {}, stop: () => {} }),
+}));
+vi.mock("@/lib/useReviews", () => ({ useReviews: () => ({ reviews: {}, loading: false, reload: () => {} }) }));
+vi.mock("@/lib/useDocumentVisible", () => ({ useDocumentVisible: () => true }));
+vi.mock("@/lib/daemon", () => ({
+  useDaemon: () => ({ online: true, checking: false, health: null, refresh: () => {}, epoch: 0 }),
+}));
+vi.mock("@/components/NewSessionForm", () => ({ NewSessionForm: () => null, NEW_SESSION_TASK_ID: "new-task" }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => {}, back: () => {}, replace: () => {}, refresh: () => {} }),
+  useSearchParams: () => new URLSearchParams(""),
+  usePathname: () => "/sessions",
+}));
+vi.mock("@/components/ReviewPanel", () => ({ ReviewPanel: () => null }));
+vi.mock("@/components/TracesPanel", () => ({ TracesPanel: () => null }));
+vi.mock("@/components/SessionFeedback", () => ({ SessionFeedback: () => null }));
+vi.mock("@/components/TimeTravelFeed", () => ({ TimeTravelFeed: () => null }));
+vi.mock("@/components/chat/DocPreview", () => ({ DocPreview: () => null, appLabelFor: () => "app" }));
+vi.mock("next/link", async () => {
+  const { createElement } = await import("react");
+  return {
+    default: ({ href, children, ...rest }: { href: string; children?: ReactNode }) =>
+      createElement("a", { href, ...rest }, children),
+  };
+});
+vi.mock("framer-motion", async () => {
+  const { createElement, Fragment } = await import("react");
+  const MOTION_ONLY = new Set([
+    "initial", "animate", "exit", "transition", "variants", "layout",
+    "whileHover", "whileTap", "whileInView", "viewport",
+  ]);
+  const tagFor = (tag: string) => (props: Record<string, unknown>) => {
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(props)) if (!MOTION_ONLY.has(k)) rest[k] = v;
+    return createElement(tag, rest);
+  };
+  const cache = new Map<string, unknown>();
+  return {
+    // Mock contract (v1.250.0): every framer-motion mock exports `m`.
+    get m() {
+      return (this as unknown as { motion: unknown }).motion;
+    },
+    AnimatePresence: ({ children }: { children?: ReactNode }) => createElement(Fragment, null, children),
+    motion: new Proxy({} as Record<string, unknown>, {
+      get: (_t, tag) => {
+        const key = String(tag);
+        if (!cache.has(key)) cache.set(key, tagFor(key));
+        return cache.get(key);
+      },
+    }),
+  };
+});
+
+import { DndContext } from "@dnd-kit/core";
+import SessionDetailPage from "@/app/sessions/[id]/page";
+import { InterruptedJobActions } from "@/components/InterruptedJobs";
+import { KanbanActionsContext, SessionCard } from "@/components/kanban/SessionCard";
+import { GOAL_TRY_DOORS_HREF, GOAL_TRY_DOORS_WORDS, isGoalTry } from "@/lib/goalTryWords";
+import type { SessionView } from "@/lib/types";
+
+const readRepo = (rel: string) =>
+  readFileSync(path.join(__dirname, "..", "..", rel), "utf8").replace(/\r\n/g, "\n");
+
+const ID = "session_goal_try";
+
+function run(origin: string | null, over: Record<string, unknown> = {}): SessionView {
+  return {
+    id: ID,
+    task: "Chase every supplier quote.",
+    agent_type: "builder",
+    provider: "openai",
+    model: "gpt-x",
+    status: "completed",
+    workspace_path: "C:/Users/me/Documents/Quotes",
+    summary: "Asked two suppliers.",
+    origin,
+    created_at: "2026-12-01T09:00:00.000000",
+    finished_at: "2026-12-01T09:02:05.000000",
+    ...over,
+  } as unknown as SessionView;
+}
+
+function fakeParams(id: string): Promise<{ id: string }> {
+  const p = Promise.resolve({ id });
+  Object.assign(p as object, { status: "fulfilled", value: { id } });
+  return p;
+}
+
+function openRunPage(session: SessionView, board: string) {
+  api.responses[`/sessions/${ID}`] = {
+    session,
+    transcript: {
+      runs: [{ id: "run_1", agent_type: "builder", state: "completed", steps: 2, parent_id: null, result: "done" }],
+      tools: [],
+    },
+  };
+  api.responses[`/worklist/${ID}`] = {
+    board_id: board,
+    summary: { board_id: board, total: 2, done: 1, failed: 1, pending: 0, doing: 0, remaining: 0, complete: false },
+    items: [
+      { id: "wl_b", key: "supplier B", status: "failed", label: "", note: "no reply", claimed_by: "", result_key: "", updated_at: "2026-12-01T09:01:00Z" },
+    ],
+    clipped: false,
+  };
+  return render(<SessionDetailPage params={fakeParams(ID)} />);
+}
+
+afterEach(() => {
+  cleanup();
+  api.responses = {};
+  api.posts = [];
+});
+
+describe("one sentence, the daemon's own", () => {
+  it("is goal_list.GOAL_TRY_DOORS_WORDS and VOCABULARY's", () => {
+    const py = readRepo("src/iron_jarvis/goals/goal_list.py");
+    const at = py.indexOf("GOAL_TRY_DOORS_WORDS = (");
+    expect(at).toBeGreaterThan(0);
+    const body = py.slice(at, py.indexOf(")", at));
+    const parts = Array.from(body.matchAll(/"((?:[^"\\]|\\.)*)"/g)).map((m) => m[1]);
+    expect(parts.join("")).toBe(GOAL_TRY_DOORS_WORDS);
+    expect(readRepo("VOCABULARY.md")).toContain(`**${GOAL_TRY_DOORS_WORDS}**`);
+  });
+
+  it("knows a goal's try by its origin", () => {
+    expect(isGoalTry("goal:goal_1a2b")).toBe(true);
+    for (const o of [null, undefined, "", "goal:", "chat", "schedule:goal:x", "job:mission"]) {
+      expect(isGoalTry(o)).toBe(false);
+    }
+  });
+});
+
+describe("a goal's try on its run page", () => {
+  it("offers no Continue, Run again or Re-run of its list, and says where it goes on, once", async () => {
+    const { container } = openRunPage(run("goal:g1"), "goal:g1");
+    await screen.findByText(/The goal's list · 1 of 2 done/);
+    const said = screen.getAllByTestId("goal-try-doors");
+    expect(said).toHaveLength(1);
+    expect(said[0].textContent).toBe(GOAL_TRY_DOORS_WORDS);
+    expect(said[0].querySelector("a")?.getAttribute("href")).toBe(GOAL_TRY_DOORS_HREF);
+    expect(screen.queryByRole("button", { name: /Rerun/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Re-run the 1 failed item/ })).toBeNull();
+    expect(screen.queryByPlaceholderText(/Send a follow-up/)).toBeNull();
+    expect(container.textContent ?? "").not.toMatch(/Continue picks up/);
+  });
+
+  it("cut off by a restart: Dismiss and the sentence, never Continue", async () => {
+    openRunPage(
+      run("goal:g1", { status: "failed", interrupted_at: "2026-12-01T09:02:05.000000", summary: "Stopped when Iron Jarvis restarted." }),
+      "goal:g1",
+    );
+    await screen.findByText(/The goal's list · 1 of 2 done/);
+    expect(screen.getAllByTestId("goal-try-doors")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /^Continue$/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Dismiss/ })).toBeTruthy();
+    expect(screen.queryByPlaceholderText(/Send a follow-up/)).toBeNull();
+  });
+
+  it("a helper's run under a try keeps its own doors, never one onto the goal's list", async () => {
+    openRunPage(run("job:mission-member"), "goal:g1");
+    await screen.findByText(/The goal's list · 1 of 2 done/);
+    expect(screen.queryByRole("button", { name: /Re-run the 1 failed item/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Rerun/ })).toBeTruthy();
+    expect(screen.queryByTestId("goal-try-doors")).toBeNull();
+  });
+
+  it("every other run keeps Rerun, the follow-up and Re-run the failed items", async () => {
+    openRunPage(run("project:p1"), "job:abc");
+    await screen.findByText(/Worklist · 1 of 2 done/);
+    expect(screen.getByRole("button", { name: /Rerun/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Re-run the 1 failed item/ })).toBeTruthy();
+    expect(screen.getByPlaceholderText(/Send a follow-up/)).toBeTruthy();
+    expect(screen.queryByTestId("goal-try-doors")).toBeNull();
+  });
+});
+
+describe("the bell's and the Overview's restart card", () => {
+  const job = (origin: string | null) => ({
+    id: ID, task: "Chase every supplier quote.", agentType: "builder",
+    interruptedAt: "2026-12-01T09:02:05Z", origin, projectId: null,
+  });
+
+  it("a goal's try: the sentence and Dismiss, no Continue", () => {
+    render(<InterruptedJobActions job={job("goal:g1")} onGone={() => {}} />);
+    expect(screen.getByTestId("goal-try-doors").textContent).toBe(GOAL_TRY_DOORS_WORDS);
+    expect(screen.queryByRole("button", { name: /^Continue$/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Dismiss/ })).toBeTruthy();
+  });
+
+  it("any other job keeps Continue", () => {
+    render(<InterruptedJobActions job={job("chat")} onGone={() => {}} />);
+    expect(screen.getByRole("button", { name: /^Continue$/ })).toBeTruthy();
+    expect(screen.queryByTestId("goal-try-doors")).toBeNull();
+  });
+});
+
+describe("the board's card of a failed run", () => {
+  const card = (origin: string | null) =>
+    render(
+      <KanbanActionsContext.Provider value={{ reload: () => {}, notify: () => {} }}>
+        <DndContext>
+          <SessionCard session={run(origin, { status: "failed" })} lane="failed" onApprove={() => {}} onReject={() => {}} />
+        </DndContext>
+      </KanbanActionsContext.Provider>,
+    );
+
+  it("a goal's try: no Retry, the sentence instead", () => {
+    card("goal:g1");
+    expect(screen.queryByTestId("failed-retry")).toBeNull();
+    expect(screen.getByTestId("goal-try-doors").textContent).toBe(GOAL_TRY_DOORS_WORDS);
+  });
+
+  it("any other run keeps Retry", () => {
+    card("user");
+    expect(screen.getByTestId("failed-retry")).toBeTruthy();
+    expect(screen.queryByTestId("goal-try-doors")).toBeNull();
+  });
+});

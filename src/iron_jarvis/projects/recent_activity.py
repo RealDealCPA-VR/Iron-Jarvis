@@ -85,10 +85,15 @@ def run_line(s: Any) -> str:
     told to "carry on as if it worked" ("Renamed the files."): its line says
     it was a rehearsal and never repeats them, so no chat or run in the
     project takes it as past work."""
+    from ..goals.goal_list import shown_task_of
+
+    # H-3: the run's task as the owner is shown it (a goal's try in its
+    # goal's words, never its list's fenced items).
+    task = shown_task_of(s)[:80]
     if _is_rehearsal_run(s):
-        return f"- [rehearsed] {str(s.task)[:80]}: {REHEARSED_LINE}"
+        return f"- [rehearsed] {task}: {REHEARSED_LINE}"
     status = getattr(getattr(s, "status", None), "value", getattr(s, "status", ""))
-    return f"- [{status}] {str(s.task)[:80]}: {(s.summary or '(no summary)')[:160]}"
+    return f"- [{status}] {task}: {(s.summary or '(no summary)')[:160]}"
 
 
 def _naive(value: Any) -> datetime:

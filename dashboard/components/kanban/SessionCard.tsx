@@ -28,7 +28,8 @@ import { Badge, MockChip } from "@/components/ui";
 import { providerDisplay } from "@/lib/onboarding";
 import { timeAgo } from "@/lib/format";
 import { agentDisplayName } from "@/lib/agentWorlds";
-import { withoutGoalList } from "@/lib/goalTryWords";
+import { isGoalTry, withoutGoalList } from "@/lib/goalTryWords";
+import { GoalTryDoorsNote } from "@/components/sessions/GoalTryDoorsNote";
 
 export interface CardData {
   session: SessionView;
@@ -314,7 +315,8 @@ export function SessionCard({
       // Paused run (v1.227.0): "Add context" posts /continue, which a
       // running session cannot take — the ask is answered on its page.
       <WaitingFooter session={session} />
-    ) : effLane === "review" ? (
+    ) : effLane === "review" && !isGoalTry(session.origin) ? (
+      // H-3: a goal's try takes no follow-up (its goal's next try goes on).
       <AddContext session={session} />
     ) : undefined;
 
@@ -425,6 +427,9 @@ function FailedActions({ session }: { session: SessionView }) {
   const [retrying, setRetrying] = useState(false);
   if (!actions) return null;
   const { reload, notify } = actions;
+  // H-3 (fix 2): a goal's try is never retried here: the goal's next try
+  // takes up its list, inside the goal's budget. The card says so instead.
+  const goalTry = isGoalTry(session.origin);
 
   async function retry() {
     setRetrying(true);
@@ -451,24 +456,27 @@ function FailedActions({ session }: { session: SessionView }) {
 
   return (
     <div
-      className="pointer-events-auto mt-3 flex items-center gap-2 border-t border-white/[0.06] pt-3"
+      className="pointer-events-auto mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3"
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
+      {goalTry && <GoalTryDoorsNote className="w-full" />}
       {/* v1.330.0 (calm wave 13): Retry is the row's one primary, in the calm
           Dismiss's own shape (CALM_CONFIRM.base: 12px, at least 28px tall,
           no border) so the two buttons share a height; a quiet accent fill
           and accent text are what make it the one to press. */}
-      <button
-        type="button"
-        disabled={retrying}
-        onClick={retry}
-        data-testid="failed-retry"
-        className="inline-flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent/10 px-2.5 py-1.5 text-xs font-medium text-accent-soft transition-colors hover:bg-accent/[0.16] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-50"
-      >
-        {retrying ? <LoaderCircle size={13} className="animate-spin-slow" /> : <RotateCcw size={13} />}
-        Retry
-      </button>
+      {!goalTry && (
+        <button
+          type="button"
+          disabled={retrying}
+          onClick={retry}
+          data-testid="failed-retry"
+          className="inline-flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent/10 px-2.5 py-1.5 text-xs font-medium text-accent-soft transition-colors hover:bg-accent/[0.16] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-50"
+        >
+          {retrying ? <LoaderCircle size={13} className="animate-spin-slow" /> : <RotateCcw size={13} />}
+          Retry
+        </button>
+      )}
       <ConfirmButton
         variant="calm"
         label="Dismiss"

@@ -146,9 +146,13 @@ class TemplateStore:
 
         toks, sim = task_tokens, similarity
 
+        from .goals.goal_list import shown_task_of
+
         with session_scope(self.engine) as db:
+            # H-3: a suggestion is made of runs' tasks as the owner is shown
+            # them (a goal's try: its goal's words, never its list block).
             tasks = [
-                s.task for s in db.exec(select(SessionModel))
+                shown_task_of(s) for s in db.exec(select(SessionModel))
                 if s.task and "[Continuing an earlier session" not in s.task
             ]
         existing = [toks(t.task) for t in self.list()]

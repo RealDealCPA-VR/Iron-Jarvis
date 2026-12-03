@@ -721,7 +721,10 @@ def session_result(
             out["trust_reason"] = (
                 str(getattr(session, "trust_reason", "") or "") if out["trust"] == "low" else ""
             )
-            out["task"] = (session.task or "")[:400]
+            from ..goals.goal_list import shown_task_of as _shown_task_of
+
+            # H-3: the receipt says the task as the owner is shown it.
+            out["task"] = _shown_task_of(session)[:400]
             out["summary"] = (session.summary or "")[:2000]
             # Leap 06-a: a rehearsal's run (its own options say so). The key
             # is there only for one, so every other result is unchanged.

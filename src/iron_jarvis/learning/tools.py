@@ -141,7 +141,9 @@ def run_evidence(engine: Any, session_id: str) -> list[dict[str, Any]]:
             with session_scope(engine) as db:
                 row = db.get(Session, session_id)
                 if row is not None:
-                    task = str(getattr(row, "task", "") or "")
+                    from ..goals.goal_list import shown_task_of  # H-3: the owner's words
+
+                    task = shown_task_of(row)
                     link = f"{RUN_LINK}{session_id}"
     except Exception:  # noqa: BLE001 — the suggestion still says it came from a run
         log.debug("remember_preference: the run could not be read", exc_info=True)

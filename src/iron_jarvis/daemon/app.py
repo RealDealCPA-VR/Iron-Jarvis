@@ -415,6 +415,15 @@ def _session_options(session) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _shown_task(session) -> str:
+    """H-3: ``goals.goal_list.shown_task_of`` (the one place that decides
+    what a run's task shows the owner). Lazy import: this module is the
+    factory and must not pull the goals package in at import time."""
+    from ..goals.goal_list import shown_task_of
+
+    return shown_task_of(session)
+
+
 def _session_view(session, d=None) -> dict[str, Any]:
     """One session row. v1.227.0 (audit A4/A5): every row carries the job's
     ``outcome`` verdict; ``waiting_on`` (the ask a paused run is parked on) is
@@ -453,7 +462,10 @@ def _session_view(session, d=None) -> dict[str, Any]:
             else None
         ),
         "project_id": getattr(session, "project_id", None),
-        "task": session.task,
+        # H-3: the task as the owner is shown it (``goal_list.shown_task``):
+        # a goal's try in its goal's own words, never the list block its
+        # model was given; every other run's task as it is.
+        "task": _shown_task(session),
         # Where the session came from (v1.119.0): "schedule:<name>" for
         # schedule-fired runs, "self_dev", or None for user-started work.
         "origin": getattr(session, "origin", None),

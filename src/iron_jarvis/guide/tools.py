@@ -337,6 +337,7 @@ class AppSearchTool(Tool):
 
             from ..core.db import session_scope
             from ..core.models import Session as SessionModel
+            from ..goals.goal_list import shown_task_of
             from ..tools.rehearsal import rehearsal_of
 
             with session_scope(p.engine) as db:
@@ -350,7 +351,8 @@ class AppSearchTool(Tool):
                         blurb = f"rehearsed; {r.agent_type.value}; {_REHEARSAL_BLURB}"
                     else:
                         blurb = f"{r.status.value}; {r.agent_type.value}; {(r.summary or '')[:120]}"
-                    row = (kind, r.id, r.task[:100], blurb)
+                    # H-3: a run is named by its task as the owner is shown it.
+                    row = (kind, r.id, shown_task_of(r)[:100], blurb)
                     if r.origin == _MISSION_ORIGIN:
                         # v1.309.0 (contract 9): a mission's own place is
                         # its mission screen, inside its project when it has

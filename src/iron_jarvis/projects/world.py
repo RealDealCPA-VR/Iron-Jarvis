@@ -132,6 +132,14 @@ def _title(text: Any) -> str:
     return derive_title(str(text or "")) or "(untitled)"
 
 
+def _run_title(session: Any) -> str:
+    """H-3: a run's title from its task as the owner is shown it
+    (``goals.goal_list.shown_task_of``: a goal's try in its goal's words)."""
+    from ..goals.goal_list import shown_task_of
+
+    return _title(shown_task_of(session))
+
+
 def _bare(name: str) -> str:
     return name.split(":", 1)[1] if ":" in name else name
 
@@ -698,7 +706,7 @@ def _snapshot(db, project_ids: list[str], review_ids: Iterable[str]) -> dict[str
             {
                 "id": s.id,
                 "kind": "interrupted" if interrupted else "needs_you",
-                "title": _title(s.task),
+                "title": _run_title(s),
                 "agent": session_roster_name(s),
                 "since": _naive(s.interrupted_at if interrupted else (s.finished_at or s.created_at)),
             }
@@ -715,7 +723,7 @@ def _snapshot(db, project_ids: list[str], review_ids: Iterable[str]) -> dict[str
         out[s.project_id]["active"].append(
             {
                 "id": s.id,
-                "title": _title(s.task),
+                "title": _run_title(s),
                 "agent": session_roster_name(s),
                 "created_at": _naive(s.created_at),
             }
@@ -730,7 +738,7 @@ def _snapshot(db, project_ids: list[str], review_ids: Iterable[str]) -> dict[str
                 out[s.project_id]["reviews"].append(
                     {
                         "id": s.id,
-                        "title": _title(s.task),
+                        "title": _run_title(s),
                         "agent": session_roster_name(s),
                         "since": _naive(s.finished_at or s.created_at),
                     }
@@ -1170,7 +1178,7 @@ def _completed(
             "kind": "session",
             "id": s.id,
             "key": f"session:{s.id}",
-            "title": (a.title if a is not None and a.title else _title(s.task)),
+            "title": (a.title if a is not None and a.title else _run_title(s)),
             "agent": session_roster_name(s),
             "finished_at": _naive(s.finished_at or s.created_at),
             "status": status,

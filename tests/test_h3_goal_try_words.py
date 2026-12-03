@@ -1,0 +1,409 @@
+"""H-3 (fix 1): a goal's try is shown in its goal's own words, everywhere.
+
+A goal's try is TOLD its goal's words followed by the list block code adds
+for the model (``goals/goal_list.list_block``: the list's counts, its next
+items FENCED as data, the list tools by their ids) and the standing
+instruction. Those parts are the model's. 08-b took them off the run page's
+title and Summary, the runs list and the board card; its last review found
+six more places, the most visible being the bell's card for a try a restart
+cut off ("## The goal's list (kept from one try th…").
+
+The class is closed at ONE place that decides, ``goal_list.shown_task``, and
+every place that shows a run's task to the owner reads it (``_session_view``,
+so every route that serves a session row; ``mission.display_objective``; the
+restart list; the bell's asks; the Activity events; the receipt; the export;
+the phone's ``/sessions``; memory, recaps, search, the day's record...).
+Pinned here, through the real daemon (``create_app``), the real goal engine,
+orchestrator and agent loop, with a stand-in model that records what it is
+told (no real model is called):
+
+* the MODEL is still told the whole task, list block and fenced item and all
+  (and the row keeps it);
+* every surface the owner reads says the goal's own words and never the list
+  block, its fence or the tool names;
+* every other run's task is shown exactly as it is;
+* THE NEXT ONE: a scan of ``src/iron_jarvis`` fails when a new place reads a
+  run's task without ``shown_task`` (each place that may is listed below with
+  the reason it never reaches the owner).
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from iron_jarvis.computeruse.safety import _FENCE_TOP
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.core.ids import utcnow
+from iron_jarvis.core.models import Session as SessionRow
+from iron_jarvis.core.models import SessionStatus
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.goals.goal_list import (
+    CONTINUE_RECAP_MARK,
+    LIST_INSTRUCTION,
+    LIST_TITLE,
+    shown_task,
+    shown_task_of,
+)
+from iron_jarvis.providers.adapters.base import LLMResponse
+from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+
+pytestmark = [pytest.mark.usefixtures("no_network"), pytest.mark.timeout(180)]
+
+REPO = Path(__file__).resolve().parents[1]
+SRC = REPO / "src" / "iron_jarvis"
+
+CONTRACT = "Chase every supplier quote."
+ITEM = "supplier Q-17"
+#: What may never reach the owner from a goal's try: the list block's
+#: heading, its fence, the list tools by id and the standing instruction.
+ENGINE_WORDS = (LIST_TITLE, _FENCE_TOP, "worklist_next", "worklist_add", LIST_INSTRUCTION)
+
+
+class _Told(MockLLMAdapter):
+    """The model: records every message it is sent, then finishes."""
+
+    provider = "mock"
+    model = "mock-1"
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.seen: list[list[tuple[str, str]]] = []
+
+    async def complete(self, *, system, messages, tools, **_kw):  # type: ignore[override]
+        self.seen.append([(m.role, str(m.content or "")) for m in messages])
+        return LLMResponse(
+            text="Asked the suppliers.", finish_reason="stop",
+            usage={"input_tokens": 1200, "output_tokens": 80},
+        )
+
+
+@pytest.fixture()
+def desk(tmp_path):
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    p.config.default_provider, p.config.default_model = "mock", ""
+    told = _Told()
+    p.providers.register("mock", lambda model=None: told)
+    yield app, p, told
+    try:
+        p.scheduler.shutdown()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _engine_words(text: str) -> list[str]:
+    return [w for w in ENGINE_WORDS if w in text]
+
+
+def _one_try(app, p) -> tuple[dict, str, list[tuple[str, dict]]]:
+    """A goal (through the route) with an item on its list, and ONE real try
+    of it (the real engine, orchestrator and agent loop; the stand-in model).
+    Returns the goal, the try's session id and every event published."""
+    client = TestClient(app)
+    r = client.post("/goals", json={"name": "quotes", "contract_text": CONTRACT, "budget": {"max_dollars": 5}})
+    assert r.status_code == 200, r.text
+    goal = r.json()["goal"]
+    p.worklist.add(p.worklist.board_for_goal(goal["id"]), [(ITEM, "")])
+    seen: list[tuple[str, dict]] = []
+    publish = p.event_bus.publish
+
+    async def spy(type_, payload=None, *a, **kw):
+        seen.append((str(type_), dict(payload or {})))
+        return await publish(type_, payload, *a, **kw)
+
+    p.event_bus.publish = spy  # type: ignore[method-assign]
+    try:
+        result = asyncio.run(p.goal_engine.run_iteration(goal["id"]))
+    finally:
+        p.event_bus.publish = publish  # type: ignore[method-assign]
+    assert result.get("session_id"), result
+    return goal, result["session_id"], seen
+
+
+def test_the_model_is_told_the_whole_try_and_the_owner_sees_the_goals_words(desk):
+    app, p, told = desk
+    goal, sid, events = _one_try(app, p)
+    client = TestClient(app)
+
+    # THE MODEL is told the try's whole task: the goal's words, the list
+    # block with its item fenced as data, the standing instruction.
+    assert told.seen, "the try never reached the model"
+    first_user = next(text for role, text in told.seen[0] if role == "user")
+    for part in (CONTRACT, LIST_TITLE, _FENCE_TOP, ITEM, LIST_INSTRUCTION):
+        assert part in first_user, part
+    with session_scope(p.engine) as db:
+        row = db.get(SessionRow, sid)
+        kept = row.task
+    assert LIST_TITLE in kept and ITEM in kept and kept.endswith(LIST_INSTRUCTION)
+    shown = shown_task(kept, f"goal:{goal['id']}")
+    assert shown == CONTRACT and not _engine_words(shown)
+
+    # EVERY session row a route serves (``_session_view``): the runs list,
+    # the run page, a project's runs, the team tree...
+    rows = [s for s in client.get("/sessions").json()["sessions"] if s["id"] == sid]
+    assert [s["task"] for s in rows] == [CONTRACT]
+    assert client.get(f"/sessions/{sid}").json()["session"]["task"] == CONTRACT
+    # The run's receipt and its export.
+    assert client.get(f"/sessions/{sid}/result").json()["task"] == CONTRACT
+    md = client.get(f"/sessions/{sid}/export?format=md").text
+    assert md.startswith(f"# Iron Jarvis session — {CONTRACT}\n"), md[:200]
+    assert not _engine_words(md.split("## Tool calls")[0])
+    exported = client.get(f"/sessions/{sid}/export?format=json").json()
+    assert exported["session"]["task"] == CONTRACT
+
+    # The ACTIVITY lines: no event of the try carries the list block.
+    assert any(t == "session.created" for t, _ in events)
+    for type_, payload in events:
+        said = " ".join(str(v) for v in payload.values())
+        assert not _engine_words(said), (type_, payload)
+        if "task" in payload:
+            assert payload["task"] == CONTRACT, (type_, payload)
+
+    # THE BELL's card (and the Overview's note) for a try a restart cut off.
+    with session_scope(p.engine) as db:
+        row = db.get(SessionRow, sid)
+        row.status = SessionStatus.FAILED
+        row.interrupted_at = utcnow()
+        db.add(row)
+        db.commit()
+    (cut,) = [s for s in client.get("/sessions/interrupted").json()["sessions"] if s["id"] == sid]
+    assert cut["task"] == CONTRACT and cut["objective"] == CONTRACT, cut
+
+    # THE PHONE's /sessions.
+    from iron_jarvis.reflex.commands import CommandInterpreter
+
+    said = asyncio.run(CommandInterpreter(p, p.goal_engine.orch, None).interpret("/sessions"))
+    assert CONTRACT in said and not _engine_words(said), said
+
+    # Chat's lookup of past work names it in the goal's words.
+    from iron_jarvis.projects.recent_activity import run_line
+
+    with session_scope(p.engine) as db:
+        line = run_line(db.get(SessionRow, sid))
+    assert CONTRACT in line and not _engine_words(line), line
+
+
+def test_a_later_try_and_an_older_follow_up_read_in_the_owners_words():
+    later = "\n\n".join([
+        CONTRACT,
+        "Done when: every supplier has sent a quote",
+        "## Progress so far (deterministic checkpoint)\n- previous session: s_1 (iteration 1)",
+        f"{LIST_TITLE}\n\nFrom the list itself: 0 done, 1 still to do (of 1).\n\n{_FENCE_TOP}\n- {ITEM}",
+        LIST_INSTRUCTION,
+    ])
+    words = shown_task(later, "goal:g1")
+    assert words.startswith(CONTRACT) and "Done when:" in words and "Progress so far" in words
+    assert not _engine_words(words) and ITEM not in words
+    # A follow-up made from a try before H-3: its own words, never the recap
+    # (which quotes the old task, list block and all).
+    follow = f"Also chase supplier B.{CONTINUE_RECAP_MARK} Original task: {later!r}. Prior result: x]"
+    assert shown_task(follow, "goal:g1") == "Also chase supplier B."
+    # A try composed with no list store ends with the instruction alone.
+    assert shown_task(f"{CONTRACT}\n\n{LIST_INSTRUCTION}", "goal:g1") == CONTRACT
+
+
+@pytest.mark.parametrize("origin", [None, "", "chat", "job:mission", "schedule:nightly", "project:p1", "user"])
+def test_every_other_runs_task_is_shown_exactly_as_it_is(origin):
+    for task in (
+        f"{CONTRACT}\n\n{LIST_TITLE}\n\n{LIST_INSTRUCTION}",
+        f"Do it.{CONTINUE_RECAP_MARK} Original task: 'x'. Prior result: y]",
+        "  Rename the scans  \n",
+        "",
+    ):
+        assert shown_task(task, origin) == task
+        assert shown_task_of(SessionRow(task=task, origin=origin)) == task
+
+
+# --------------------------------------------------------------------------- #
+# THE NEXT ONE: every read of a run's task goes through shown_task, or is
+# listed here with the reason it never reaches the owner.
+# --------------------------------------------------------------------------- #
+
+#: Calls whose argument is the owner's words, never the raw task.
+_SHOWN = frozenset({"shown_task", "shown_task_of", "_shown_task", "_shown_task_of", "display_objective", "_run_title"})
+
+_MODEL = "what a model is told or reads to do the work"
+_MATCH = "compared, keyed or counted; never shown"
+_NOT_A_RUN = "the task of something that is not a run (or a request's own words)"
+_NO_GOAL = "a goal's try never reaches it"
+_SHOWN_BELOW = "the column is read, then shown through shown_task below"
+
+#: (file under src/iron_jarvis, function) -> why its raw read of ``.task``
+#: never reaches the owner. Anything else that reads one must show it
+#: through ``goals.goal_list.shown_task``.
+RAW_READS: dict[tuple[str, str], str] = {
+    ("agents/decompose.py", "assemble"): _MODEL,
+    ("agents/decompose.py", "execute_plan"): _MODEL,
+    ("agents/decompose.py", "plan_task"): _MODEL,
+    ("agents/decompose.py", "task_words"): _MODEL,
+    ("agents/mission.py", "mission_view"): _NO_GOAL + " (a mission's own rows)",
+    ("agents/orchestrator.py", "_run_session_body"): _MATCH,
+    ("agents/orchestrator.py", "continue_session"): _MODEL + " (and a goal's try is refused first)",
+    ("agents/orchestrator.py", "rerun_session"): _MODEL + " (and a goal's try is refused first)",
+    ("agents/runtime.py", "_own_client_wall"): _MATCH + " (the client wall)",
+    ("agents/runtime.py", "_person_words"): _MODEL,
+    ("agents/runtime.py", "_project_context"): _MODEL,
+    ("agents/runtime.py", "_run_body"): _MODEL,
+    ("agents/runtime.py", "run_story"): _MODEL,
+    ("agents/runtime.py", "run_story_wall"): _MATCH + " (the client wall)",
+    ("assignments/dispatcher.py", "_start"): _NOT_A_RUN,
+    ("assignments/store.py", "as_dict"): _NOT_A_RUN,
+    ("assignments/store.py", "retry"): _NOT_A_RUN,
+    ("capability/store.py", "proposal_view"): _NOT_A_RUN + " (the model's own words on its request)",
+    ("checks/second.py", "for_run"): _MODEL,
+    ("coach/signals.py", "run_signals"): _MATCH + " (finding a follow-up by its recap)",
+    ("comm/inbound.py", "notify_interrupted"): _NO_GOAL + " (comm: runs only)",
+    ("daemon/app.py", "_sentinel_view"): _NOT_A_RUN,
+    ("daemon/chat_turn.py", "settle_route_for_join"): _NOT_A_RUN,
+    ("daemon/durable_turns.py", "forget_thread"): _NOT_A_RUN,
+    ("daemon/durable_turns.py", "shutdown"): _NOT_A_RUN,
+    ("daemon/routes/agents.py", "run_remote_agent"): _NOT_A_RUN,
+    ("daemon/routes/agents.py", "spawn_door"): _NOT_A_RUN,
+    ("daemon/routes/assignments.py", "create_assignment"): _NOT_A_RUN,
+    ("daemon/routes/autonomy.py", "create_sentinel"): _NOT_A_RUN,
+    ("daemon/routes/build_attempts.py", "council_plan"): _NOT_A_RUN,
+    ("daemon/routes/build_attempts.py", "council_start"): _NOT_A_RUN,
+    ("daemon/routes/build_attempts.py", "maybe_start"): _NOT_A_RUN,
+    ("daemon/routes/build_attempts.py", "request_of"): _NOT_A_RUN,
+    ("daemon/routes/ci_watch.py", "_say_when_free"): _NOT_A_RUN,
+    ("daemon/routes/ci_watch.py", "_wait_turn"): _NOT_A_RUN,
+    ("daemon/routes/ci_watch.py", "run_review"): _NOT_A_RUN,
+    ("daemon/routes/computeruse.py", "computeruse_runs"): _NOT_A_RUN,
+    ("daemon/routes/sessions.py", "_open_session"): _NOT_A_RUN,
+    ("daemon/routes/workflows.py", "create_template"): _NOT_A_RUN,
+    ("daemon/routes/workflows.py", "update_template"): _NOT_A_RUN,
+    ("documents/recording_jobs.py", "_stopped"): _NOT_A_RUN,
+    ("documents/recording_jobs.py", "_track"): _NOT_A_RUN,
+    ("documents/recording_jobs.py", "cancel_all"): _NOT_A_RUN,
+    ("documents/recording_jobs.py", "live_ids"): _NOT_A_RUN,
+    ("documents/recording_jobs.py", "notes_after_yes"): _NOT_A_RUN,
+    ("documents/recording_jobs.py", "reply_stopped"): _NOT_A_RUN,
+    ("documents/recording_jobs.py", "stop"): _NOT_A_RUN,
+    ("eval/autonomy.py", "read_metrics"): _MATCH,
+    ("harness/ask_lead.py", "execute"): _NOT_A_RUN,
+    ("harness/attempts.py", "_body"): _NOT_A_RUN,
+    ("harness/attempts.py", "card_head"): _NOT_A_RUN,
+    ("harness/coach.py", "before_done"): _NOT_A_RUN,
+    ("harness/council.py", "review"): _NOT_A_RUN,
+    ("harness/council.py", "run_review"): _NOT_A_RUN,
+    ("harness/council.py", "run_tool"): _NOT_A_RUN,
+    ("harness/team_talk.py", "due"): _NOT_A_RUN,
+    ("harness_bench/runners.py", "_end_turn_now"): _NOT_A_RUN,
+    ("harness_bench/runners.py", "_run_product"): _NOT_A_RUN,
+    ("harness_bench/runners.py", "_time_limit"): _NOT_A_RUN,
+    ("harness_bench/runners.py", "_turn_ended"): _NOT_A_RUN,
+    ("hosted/carry_on.py", "_loop_for"): _NOT_A_RUN,
+    ("improve/night_review.py", "_skill_jobs"): _NOT_A_RUN + " (a skill suggestion's own words)",
+    ("improve/results.py", "coach_outcomes"): _MATCH,
+    ("learning/repeats.py", "_known"): _NOT_A_RUN,
+    ("learning/repeats.py", "_run_ok"): _NO_GOAL + " (repeats.asked_for)",
+    ("learning/repeats.py", "_run_unit"): _NO_GOAL + " (repeats.asked_for)",
+    ("mcpserver/app_work.py", "held_back"): _MATCH + " (a privacy check reads all of it)",
+    ("motivation/notices.py", "mint"): _NOT_A_RUN,
+    ("motivation/notices.py", "mint_watcher"): _NOT_A_RUN,
+    ("projects/world.py", "_completed"): _NOT_A_RUN,
+    ("projects/world.py", "_snapshot"): _NOT_A_RUN,
+    ("sentinels/service.py", "_propose"): _NOT_A_RUN,
+    ("sentinels/service.py", "report_to_chat"): _NOT_A_RUN,
+    ("settings/records.py", "snap_sentinel"): _NOT_A_RUN,
+    ("skills/learning.py", "_session_raw"): _MATCH + " (a draft's check reads all of it)",
+    ("templates.py", "suggest_from_history"): _MATCH + " (a follow-up's recap is skipped)",
+    ("workflows/checks.py", "_step_texts"): _NOT_A_RUN,
+    ("workflows/engine.py", "_exec_step"): _NOT_A_RUN,
+    ("workflows/engine.py", "_has_runnable_steps"): _NOT_A_RUN,
+    ("workflows/engine.py", "_run_agent_step"): _NOT_A_RUN,
+    ("workflows/engine.py", "_run_notify_step"): _NOT_A_RUN,
+    ("workflows/engine.py", "_step_texts"): _NOT_A_RUN,
+    ("workflows/engine.py", "step_to_dict"): _NOT_A_RUN,
+    ("worklist/store.py", "board_for_root"): _MATCH,
+    ("workmap/collect.py", "build"): _SHOWN_BELOW,
+    ("workmap/recap.py", "_read_run"): _SHOWN_BELOW,
+}
+
+
+def _raw_task_reads() -> dict[tuple[str, str], list[int]]:
+    """Every read of ``<x>.task`` / ``getattr(x, "task")`` in the package that
+    is not inside a ``shown_task`` call, by (file, enclosing function), with
+    its lines. ``self.task`` and ``x.task.<attr>`` (an asyncio task's
+    methods) are not a run's words."""
+    out: dict[tuple[str, str], list[int]] = {}
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        parents: dict[ast.AST, ast.AST] = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+
+        def _func(node: ast.AST) -> str:
+            while node in parents:
+                node = parents[node]
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    return node.name
+            return "<module>"
+
+        def _shown(node: ast.AST) -> bool:
+            while node in parents:
+                node = parents[node]
+                if isinstance(node, ast.Call):
+                    f = node.func
+                    name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+                    if name in _SHOWN:
+                        return True
+            return False
+
+        rel = path.relative_to(SRC).as_posix()
+        for node in ast.walk(tree):
+            read = False
+            if isinstance(node, ast.Attribute) and node.attr == "task" and isinstance(node.ctx, ast.Load):
+                if isinstance(node.value, ast.Name) and node.value.id == "self":
+                    continue
+                if isinstance(parents.get(node), ast.Attribute):
+                    continue
+                read = True
+            elif (
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == "task"
+            ):
+                read = True
+            if read and not _shown(node):
+                out.setdefault((rel, _func(node)), []).append(node.lineno)
+    return out
+
+
+def test_every_place_that_reads_a_runs_task_shows_it_in_the_owners_words():
+    found = _raw_task_reads()
+    new = {k: v for k, v in found.items() if k not in RAW_READS}
+    assert not new, (
+        "A new place reads a run's task without goals.goal_list.shown_task: "
+        + "; ".join(f"{f}:{lines} in {fn}()" for (f, fn), lines in sorted(new.items()))
+        + ". If it reaches the owner (a page, a card, a hover, the phone, a report, a chat "
+        "answer, memory), pass it through shown_task(task, origin) / shown_task_of(row), so a "
+        "goal's try reads in its goal's own words. If it never does, add it to RAW_READS with why."
+    )
+    gone = sorted(k for k in RAW_READS if k not in found)
+    assert not gone, f"These no longer read a run's task raw; take them off RAW_READS: {gone}"
+
+
+def test_the_one_renderer_and_the_restart_list_go_through_shown_task():
+    """The places 08-b's review named, by their code: the one session-row
+    renderer, the display objective (the bell's restart card), the bell's
+    asks and the export read the task through shown_task."""
+    found = _raw_task_reads()
+    for place in (
+        ("daemon/app.py", "_session_view"),
+        ("agents/mission.py", "display_objective"),
+        ("daemon/routes/sessions.py", "interrupted_sessions"),
+        ("daemon/routes/sessions.py", "export_session"),
+        ("daemon/routes/chat.py", "_places"),
+        ("agents/outcome.py", "session_result"),
+        ("agents/orchestrator.py", "spawn_managed"),
+        ("agents/orchestrator.py", "_wait_for_slot"),
+        ("agents/orchestrator.py", "_post_run_learning"),
+        ("reflex/commands.py", "_cmd_sessions"),
+    ):
+        assert place not in found, place
