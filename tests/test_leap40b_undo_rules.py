@@ -15,18 +15,23 @@ refused in ONE sentence that claims nothing Iron Jarvis cannot know:
 Undo's 409 and chat's Undo alike. Never "changed again since", never "would
 lose that newer change", never "moved on by itself".
 
-Kept apart, each exactly true:
+After RULE 1, a record's Undo has EXACTLY THREE outcomes and no fourth
+(``records._refuse_changed_since``):
 
-* a record that ALREADY holds exactly what the Undo would write back is
-  written nothing and says "Already as it was before" (never "Undone", never
-  "put back"), in Undo all, the single Undo, chat's ``change_undo`` and
-  ``config_undo``;
-* a field set back to what it was before is no change the Undo would lose,
-  so the reply's other fields still go back;
-* a record no longer there by its name: an update's Undo says so and would
-  make it again, a create's Undo has nothing to take away. Refused at the
-  press, never marked for good: once a removal is undone, the reply's Undo
-  works again.
+1. the record is exactly as this change left it (the late link of a new
+   chat's first reply allowed): it is put back;
+2. the record is exactly as it was before this change: nothing is written,
+   and it says "Already as it was before" (never "Undone", never "put
+   back"), in Undo all, the single Undo, chat's ``change_undo`` and
+   ``config_undo``;
+3. anything else: refused, nothing written, in the one sentence. There is
+   no partial put-back: a record whose fields are partly as the change left
+   them and partly as before is refused (a field can leave a value and come
+   back to it, so the Undo cannot know it would lose nothing). A record no
+   longer there by its name is refused in words that say so: an update's
+   Undo would make it again, a create's Undo has nothing to take away.
+   Refused at the press, never marked for good: once a removal is undone,
+   the reply's Undo works again.
 
 Through the real daemon (``create_app``), the real stream lane with a scripted
 model (never the demo), the pages' own routes and the one Undo
@@ -312,10 +317,30 @@ def test_a_schedule_set_back_by_hand_is_already_as_before(tmp_path):
     assert _sched(p).cron == "0 9 * * 1"
 
 
-def test_one_field_set_back_by_hand_still_lets_the_other_go_back(tmp_path):
-    """A field set back to what it was before is no change the Undo would
-    lose (writing it back changes nothing); the reply's other change still
-    goes back."""
+def _refused_both_ways(app, row: dict, noun: str, name: str) -> None:
+    """Outcome 3 through Undo all AND the single Undo: the one sentence, the
+    409, nothing written, and the row still offered (never for good)."""
+    client = TestClient(app)
+    body = _undo_all(client, [row["id"]])
+    assert body["reverted"] == [] and [s["id"] for s in body["skipped"]] == [row["id"]], body
+    assert body["skipped"][0]["reason"] == MOVED_REASON, body
+    words = body["words"]
+    assert words.endswith(f"({MOVED_REASON}).") and words.count("Not put back:") == 1, words
+    assert "record put back" not in words and "Already as it was before" not in words, words
+    _no_retired(json.dumps(body))
+    r = client.post(f"/undo/{row['id']}")
+    assert r.status_code == 409 and r.json()["detail"] == f"The {noun} “{name}” {MOVED}.", r.text
+
+
+# --------------------------------------------------------------------------- #
+# No partial put-back (review 6, finding 1): a record partly as the change
+# left it and partly as before is outcome 3, refused, and nothing is written.
+# --------------------------------------------------------------------------- #
+
+
+def test_one_field_set_back_by_hand_and_the_other_left_as_the_reply_left_it_is_refused(tmp_path):
+    """The person turns the schedule back on and leaves the reply's new time:
+    partly as the reply left it, partly as before. Refused: nothing written."""
     app, p, _ws = _app(tmp_path)
     p.scheduler.add_task(SCHEDULE, "0 9 * * 1", kind="workflow", payload={"workflow": "weekly"})
     _reply(app, "turn-two-fields", [("schedule_update", {"name": SCHEDULE, "cron": "0 10 * * 1", "enabled": False})],
@@ -323,14 +348,15 @@ def test_one_field_set_back_by_hand_still_lets_the_other_go_back(tmp_path):
     client = TestClient(app)
     (row,) = _record_rows(client, "turn-two-fields")
     assert _patch(app, SCHEDULE, {"enabled": True})
-    body = _undo_all(client, [row["id"]])
-    assert [x["id"] for x in body["reverted"]] == [row["id"]] and body["skipped"] == [], body
-    assert body["words"] == "1 record put back.", body["words"]
+    _refused_both_ways(app, row, "schedule", SCHEDULE)
     rec = _sched(p)
-    assert rec.cron == "0 9 * * 1" and rec.enabled is True
+    assert rec.cron == "0 10 * * 1" and rec.enabled is True, "left as it is"
+    assert [x["state"] for x in _record_rows(client, "turn-two-fields")] == ["can"]
 
 
-def test_a_pause_with_another_edit_still_goes_back_after_it_ended_by_itself(tmp_path):
+def test_a_pause_with_another_edit_that_ended_by_itself_is_refused(tmp_path):
+    """The scheduler's own resume on the day ends the pause and leaves the
+    reply's new time: partly as the reply left it. Refused: nothing written."""
     app, p, _ws = _app(tmp_path)
     p.scheduler.add_task(SCHEDULE, "0 9 * * 1", kind="workflow", payload={"workflow": "weekly"})
     _reply(app, "turn-both", [("schedule_update", {"name": SCHEDULE, "cron": "0 10 * * 1", "resume_at": _ahead()})],
@@ -338,10 +364,9 @@ def test_a_pause_with_another_edit_still_goes_back_after_it_ended_by_itself(tmp_
     client = TestClient(app)
     (row,) = _record_rows(client, "turn-both")
     assert p.scheduler._resume(SCHEDULE) is True
-    body = _undo_all(client, [row["id"]])
-    assert [x["id"] for x in body["reverted"]] == [row["id"]] and body["skipped"] == [], body
+    _refused_both_ways(app, row, "schedule", SCHEDULE)
     rec = _sched(p)
-    assert rec.cron == "0 9 * * 1" and rec.enabled is True and rec.resume_at is None
+    assert rec.cron == "0 10 * * 1" and rec.enabled is True and rec.resume_at is None, "left as it is"
 
 
 def _goal(p, name: str = "quotes", **kw):
@@ -351,7 +376,10 @@ def _goal(p, name: str = "quotes", **kw):
     ))
 
 
-def test_a_goal_that_paused_itself_at_the_budget_a_reply_gave_it_still_goes_back(tmp_path):
+def test_a_goal_that_paused_itself_at_the_budget_a_reply_gave_it_is_refused(tmp_path):
+    """A goal (the goal-from-chat kind): the reply raised its budget and set
+    it working; the goal engine paused it again at the new budget. Partly as
+    the reply left it (the budget), partly as before (paused): refused."""
     app, p, _ws = _app(tmp_path)
     goal = _goal(p)
     store = p.goal_engine.store
@@ -361,12 +389,141 @@ def test_a_goal_that_paused_itself_at_the_budget_a_reply_gave_it_still_goes_back
            words="give my quotes goal more budget")
     client = TestClient(app)
     (row,) = _record_rows(client, "turn-budget")
+    assert not store.get(goal.id).paused_for_budget(), "the reply set it working again"
     store.add_spend(goal.id, dollars=7.0, iterations=1, session_id="s1")
     assert store.pause_for_budget(goal.id)[1] is True
+    _refused_both_ways(app, row, "goal", "quotes")
+    back = store.get(goal.id)
+    assert back.decoded_budget() == {"max_dollars": 12} and back.paused_for_budget(), "left as it is"
+
+
+def test_a_pause_until_a_day_that_ended_then_switched_off_on_its_page_stays_off(tmp_path):
+    """Review 6's first probe: a reply pauses a schedule until a day; the day
+    comes and it resumes by itself; the person then switches it OFF on the
+    Schedules page (a PATCH, no journal row). Every field holds either the
+    reply's value or the one before, yet the record is neither: Undo all and
+    the single Undo are refused, and the schedule stays off."""
+    app, p, _ws = _app(tmp_path)
+    p.scheduler.add_task(SCHEDULE, "0 9 * * 1", kind="workflow", payload={"workflow": "weekly"})
+    until = _ahead()
+    _reply(app, "turn-until-off", [("schedule_update", {"name": SCHEDULE, "resume_at": until})],
+           ["schedule_update"], words="pause it until the 10th")
+    rec = _sched(p)
+    assert rec.enabled is False and rec.resume_at is not None
+    assert p.scheduler._resume(SCHEDULE) is True  # the day comes
+    assert _sched(p).enabled is True and _sched(p).resume_at is None
+    assert _patch(app, SCHEDULE, {"enabled": False})  # the person, on its page
+    (row,) = _record_rows(TestClient(app), "turn-until-off")
+    _refused_both_ways(app, row, "schedule", SCHEDULE)
+    rec = _sched(p)
+    assert rec.enabled is False and rec.resume_at is None, "the person's switch-off stands"
+
+
+def test_a_schedule_the_person_turned_on_moved_and_turned_off_again_stays_off(tmp_path):
+    """Review 6's second probe, the person alone: the reply sets a new time
+    and switches the schedule off; the person turns it on, sets the old time
+    back, then switches it off again. Refused both ways; it stays off."""
+    app, p, _ws = _app(tmp_path)
+    p.scheduler.add_task(SCHEDULE, "0 9 * * 1", kind="workflow", payload={"workflow": "weekly"})
+    _reply(app, "turn-aba", [("schedule_update", {"name": SCHEDULE, "cron": "0 10 * * 1", "enabled": False})],
+           ["schedule_update"], words="move it to ten and switch it off")
+    assert _patch(app, SCHEDULE, {"enabled": True})
+    assert _patch(app, SCHEDULE, {"cron": "0 9 * * 1"})
+    assert _patch(app, SCHEDULE, {"enabled": False})
+    (row,) = _record_rows(TestClient(app), "turn-aba")
+    _refused_both_ways(app, row, "schedule", SCHEDULE)
+    rec = _sched(p)
+    assert rec.cron == "0 9 * * 1" and rec.enabled is False, "left as the person set it"
+
+
+def test_a_watcher_paused_and_switched_back_off_after_its_reports_stopped_stays_off(tmp_path):
+    """The same for a watcher: a reply pauses it and has it report here; the
+    person resumes it on the Watchers page, stops its reports, then pauses
+    it again. Refused both ways; it stays paused."""
+    app, p, ws = _app(tmp_path)
+    chat = _saved_chat(p)
+    p.sentinels.add("Inbox folder", path=str(ws), task="sort what lands")
+    _reply(app, "turn-watch", [("sentinel_update", {"name": "Inbox folder", "enabled": False, "report_here": True})],
+           ["sentinel_update"], words="pause my inbox watcher and report here", thread=chat)
+    w = p.sentinels.get("Inbox folder")
+    assert w.enabled is False and w.chat_thread_id == chat
+    client = TestClient(app)
+    assert client.patch("/sentinels/Inbox folder", json={"enabled": True}).status_code == 200
+    r = client.post("/reports/target", json={"kind": "watcher", "id": w.id, "thread_id": ""})
+    assert r.status_code == 200, r.text
+    assert client.patch("/sentinels/Inbox folder", json={"enabled": False}).status_code == 200
+    (row,) = _record_rows(client, "turn-watch", thread=chat)
+    body = _undo_all(client, [row["id"]])
+    assert body["reverted"] == [] and body["skipped"][0]["reason"] == MOVED_REASON, body
+    r = client.post(f"/undo/{row['id']}")
+    assert r.status_code == 409 and r.json()["detail"] == f"The watcher “Inbox folder” {MOVED}.", r.text
+    w = p.sentinels.get("Inbox folder")
+    assert w.enabled is False and w.chat_thread_id == "", "left as the person set it"
+
+
+def test_a_workflow_whose_words_were_set_back_on_its_page_keeps_the_replys_steps(tmp_path):
+    """The same for a workflow: a reply re-describes it and replaces its
+    steps; the person sets the old words back on the Workflows page. Partly
+    as the reply left it: refused both ways, nothing written."""
+    app, p, _ws = _app(tmp_path)
+    store = WorkflowStore(p.engine)
+    store.save("Weekly tidy", [{"kind": "notify", "message": "tidy the folder"}], "first words")
+    new_steps = [{"kind": "notify", "message": "tidy and file the folder"}]
+    _reply(app, "turn-wf-mix", [("workflow_update", {"name": "Weekly tidy", "description": "second words",
+                                                     "steps": new_steps})],
+           ["workflow_update"], words="re-describe my workflow and change its step")
+    client = TestClient(app)
+    assert client.patch("/workflows/Weekly tidy", json={"description": "first words"}).status_code == 200
+    (row,) = _record_rows(client, "turn-wf-mix")
+    _refused_both_ways(app, row, "workflow", "Weekly tidy")
+    wf = store.get("Weekly tidy")
+    assert wf.description == "first words" and "tidy and file" in wf.steps_json, "left as it is"
+
+
+def test_a_schedule_changed_and_changed_back_exactly_as_the_reply_left_it_goes_back(tmp_path):
+    """Outcome 1: the person moved it on its page, then set it back exactly
+    as the reply left it. It is put back: every field the Undo writes holds
+    the reply's own value, so it writes over nothing else (the person's own
+    middle step was already undone by the person)."""
+    app, p, _ws = _app(tmp_path)
+    p.scheduler.add_task(SCHEDULE, "0 9 * * 1", kind="workflow", payload={"workflow": "weekly"})
+    _reply(app, "turn-back-exact", [("schedule_update", {"name": SCHEDULE, "cron": "0 10 * * 1", "enabled": False})],
+           ["schedule_update"], words="move it to ten and switch it off")
+    assert _patch(app, SCHEDULE, {"cron": "0 17 * * 5", "enabled": True})
+    assert _patch(app, SCHEDULE, {"cron": "0 10 * * 1", "enabled": False})
+    client = TestClient(app)
+    (row,) = _record_rows(client, "turn-back-exact")
     body = _undo_all(client, [row["id"]])
     assert [x["id"] for x in body["reverted"]] == [row["id"]] and body["skipped"] == [], body
-    back = store.get(goal.id)
-    assert back.decoded_budget() == {"max_dollars": 5} and back.paused_for_budget(), "the budget went back"
+    assert not body["reverted"][0].get("already") and body["words"] == "1 record put back.", body
+    rec = _sched(p)
+    assert rec.cron == "0 9 * * 1" and rec.enabled is True, "back to how it was before the reply"
+
+
+def test_a_record_that_cannot_be_read_now_is_refused_and_nothing_is_written(tmp_path, monkeypatch):
+    """No fourth outcome: when what the record holds now cannot be read, the
+    Undo cannot tell outcome 1, so it is refused, in words that say so."""
+    app, p, _ws = _app(tmp_path)
+    p.scheduler.add_task(SCHEDULE, "0 9 * * 1", kind="workflow", payload={"workflow": "weekly"})
+    _reply(app, "turn-unread", [("schedule_update", {"name": SCHEDULE, "cron": "0 10 * * 1"})], ["schedule_update"],
+           words="move it to ten")
+    client = TestClient(app)
+    (row,) = _record_rows(client, "turn-unread")
+
+    def _broken(platform, name):
+        raise RuntimeError("the store could not be read")
+
+    monkeypatch.setitem(R._SNAP, "schedule", _broken)
+    body = _undo_all(client, [row["id"]])
+    assert body["reverted"] == [] and body["skipped"][0]["reason"] == (
+        "it could not be read now, so it is left as it is"
+    ), body
+    r = client.post(f"/undo/{row['id']}")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == f"The schedule “{SCHEDULE}” could not be read now, so it is left as it is.", r.text
+    monkeypatch.undo()
+    assert _sched(p).cron == "0 10 * * 1", "nothing was written"
+    assert [x["state"] for x in _record_rows(client, "turn-unread")] == ["can"]
 
 
 # --------------------------------------------------------------------------- #
@@ -565,3 +722,56 @@ def test_undo_all_with_a_mix_goes_newest_first_and_says_each_in_its_own_true_wor
     _no_retired(words)
     assert (ws / "note.txt").read_text(encoding="utf-8") == "n0\n"
     assert _sched(p, "Moved").cron == "0 17 * * 5" and _sched(p, "Later").cron == "0 12 * * 1"
+
+
+def test_a_records_undo_has_exactly_three_outcomes_after_rule_one_all_in_one_press(tmp_path):
+    """RULE 1 first, then EXACTLY three outcomes and no fourth, one record row
+    of each in ONE Undo all press, newest first:
+
+    * RULE 1: "Later", which a newer reply changed again: refused by name;
+    * outcome 3: "Off", paused until a day, resumed by itself on the day,
+      then switched off on its page: refused in the one sentence;
+    * outcome 2: "Paused", paused until a day and resumed by itself: already
+      as it was before, nothing written;
+    * outcome 1: "Kept", exactly as the reply left it: put back.
+    """
+    app, p, _ws = _app(tmp_path)
+    for name in ("Kept", "Paused", "Off", "Later"):
+        p.scheduler.add_task(name, "0 9 * * 1", kind="workflow", payload={"workflow": "weekly"})
+    until = _ahead()
+    _reply(app, "turn-three", [
+        ("schedule_update", {"name": "Kept", "cron": "0 10 * * 1"}),
+        ("schedule_update", {"name": "Paused", "resume_at": until}),
+        ("schedule_update", {"name": "Off", "resume_at": until}),
+        ("schedule_update", {"name": "Later", "cron": "0 11 * * 1"}),
+    ], ["schedule_update"], words="move Kept, pause two of them, move Later")
+    _reply(app, "turn-three-after", [("schedule_update", {"name": "Later", "cron": "0 12 * * 1"})],
+           ["schedule_update"], words="move Later again")
+    for name in ("Paused", "Off"):
+        assert p.scheduler._resume(name) is True  # the day comes
+    assert _patch(app, "Off", {"enabled": False})  # the person, on its page
+    client = TestClient(app)
+    rows = _record_rows(client, "turn-three")
+    assert len(rows) == 4, rows
+
+    def _id(word: str) -> str:
+        (one,) = [r["id"] for r in rows if word in r["target"]]
+        return one
+
+    body = _undo_all(client, [r["id"] for r in rows])
+    assert [s["id"] for s in body["skipped"]] == [_id("Later"), _id("Off")], body
+    assert [s["reason"] for s in body["skipped"]] == [R.NEWER_REASON, MOVED_REASON], body
+    assert [x["id"] for x in body["reverted"]] == [_id("Paused"), _id("Kept")], body
+    assert [bool(x.get("already")) for x in body["reverted"]] == [True, False], body
+    words = body["words"]
+    assert words.startswith("1 record put back. Already as it was before, so nothing needed writing:"), words
+    assert words.count("Not put back:") == 2, words
+    _no_retired(words)
+    assert _sched(p, "Kept").cron == "0 9 * * 1", "outcome 1: put back"
+    paused = _sched(p, "Paused")
+    assert paused.enabled is True and paused.resume_at is None, "outcome 2: nothing written"
+    off = _sched(p, "Off")
+    assert off.enabled is False and off.resume_at is None, "outcome 3: the person's switch-off stands"
+    assert _sched(p, "Later").cron == "0 12 * * 1", "RULE 1: the newer change stands"
+    states = {r["id"]: r["state"] for r in _record_rows(client, "turn-three")}
+    assert states == {_id("Kept"): "undone", _id("Paused"): "undone", _id("Off"): "can", _id("Later"): "can"}, states
