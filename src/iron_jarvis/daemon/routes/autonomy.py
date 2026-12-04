@@ -173,7 +173,14 @@ def register(app: FastAPI, d) -> None:
         # Redesign S2: the one writer (ledger + Undo, loop re-armed).
         from .settings import config_writer
 
-        config_writer(d).apply({"autonomy_kill_switch": bool(body.enabled)}, actor="autonomy_page")
+        from ...settings.writer import SettingError
+
+        try:
+            config_writer(d).apply({"autonomy_kill_switch": bool(body.enabled)}, actor="autonomy_page")
+        except SettingError as exc:
+            # Next leaps 11-a: a paired phone may turn Emergency stop on,
+            # never off (settings/writer says so in words).
+            raise HTTPException(status_code=403, detail=str(exc)) from None
         engaged = bool(d.platform.config.autonomy_kill_switch)
         stopped: list[str] = []
         if engaged:

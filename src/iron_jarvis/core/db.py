@@ -350,6 +350,7 @@ _LATE_MODEL_MODULES = (
     "..providers.forecast",   # AccountRate — how much of a window an account's tokens take (next leaps 46-b)
     "..desktop.programs",  # DesktopApp + DesktopNever — the programs Jarvis may read (next leaps 35-a)
     "..browser.replay",  # JarvisReplayRun — a recorded task's runs in the Jarvis browser (next leaps 07-b)
+    "..phone.models",         # PhoneDevice — a phone paired with this PC (next leaps 11-a)
 )
 
 

@@ -1022,6 +1022,12 @@ class Config(BaseModel):
     #: install token; each door its own). Read by ``routes/agents.reachability``
     #: so the doors' sentence points at THIS setting, never a command line.
     lan_access: bool = False
+    #: Next leaps 11-a: a paired phone may open the real app through Tailscale
+    #: (``phone/door.py``, a second server inside the daemon). Off until the
+    #: user turns it on; the door starts and stops with it, no restart.
+    phone_access: bool = False
+    #: The door's own port (never 8787, 8788 or 8765).
+    phone_port: int = 8789
     #: v1.391.0 (the long-jobs plan's Phase 2, decision 1): the desktop app
     #: keeps this PC from SLEEPING while work runs (a reply, an agent run or a
     #: mission, a workflow run, a coding tool working in a Build terminal) and

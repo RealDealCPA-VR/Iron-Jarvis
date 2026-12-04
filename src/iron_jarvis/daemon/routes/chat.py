@@ -1888,6 +1888,13 @@ def search_chat_threads(
     return {"threads": out[:limit], "text": index is not None, "query": needle}
 
 
+#: Next leaps 11-a: a card that always asks, pressed on a paired phone.
+PHONE_CARD_WAITS = (
+    "This card is answered on your PC: it asks before something that cannot be taken back or that "
+    "costs. Open Iron Jarvis on your PC to answer it."
+)
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -1909,6 +1916,13 @@ def register(app: FastAPI, d) -> None:
                 status_code=400,
                 detail=f"decision must be one of: {', '.join(DECISIONS)}",
             )
+        from ...phone.context import from_phone
+
+        if from_phone() and _approvals(d).once_kind(approval_id):
+            # Next leaps 11-a: a card that is answered one action at a time
+            # (a commit or push, a project's own command, a risky page click,
+            # a spend, Local only) waits for the PC in this version.
+            raise HTTPException(status_code=403, detail=PHONE_CARD_WAITS)
         if not _approvals(d).resolve(approval_id, decision):
             raise HTTPException(
                 status_code=404, detail="no such pending approval"

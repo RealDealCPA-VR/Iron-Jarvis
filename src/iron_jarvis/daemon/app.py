@@ -145,6 +145,13 @@ def _ws_token_ok(ws: WebSocket) -> bool:
         # one from another computer's address is refused, however the app
         # was served. The packaged app always has a token: unchanged there.
         return not _from_another_computer(ws)
+    # Next leaps 11-a: the phone's door hands a socket in with the install
+    # token in the Authorization header (added inside this process), so the
+    # token never rides a URL. A browser cannot set that header; the query
+    # form stays for the dashboard's own sockets.
+    header = ws.headers.get("authorization") or ""
+    if header.lower().startswith("bearer ") and _token_matches(header[7:].strip(), token):
+        return True
     return _token_matches(ws.query_params.get("token") or "", token)
 
 
@@ -2669,6 +2676,34 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
         _live_rearm["browser"] = _arm_browser
 
+        # Next leaps 11-a: THE PHONE'S DOOR. A second server inside this
+        # process (phone/door.py), on ``phone_port``, open only while
+        # ``phone_access`` is on (off by default) and only to Tailscale. A
+        # settings change re-arms it here (settings/writer ``phone``), with
+        # no restart. It reports its own state: running, failing in words
+        # (a port another program holds), or nothing while it is off.
+        from ..phone.door import PhoneDoor
+
+        def _tick_phone(_name: str, ok: Any, err: BaseException | None = None) -> None:
+            if ok is None:
+                loop_health.pop("phone_door", None)
+            else:
+                _tick("phone_door", bool(ok), err)
+
+        _phone_door = PhoneDoor(platform, _app, tick=_tick_phone)
+        platform.phone_door = _phone_door
+
+        _phone_applies: set[asyncio.Future[Any]] = set()
+
+        def _arm_phone() -> None:
+            fut = asyncio.ensure_future(_phone_door.apply())
+            _phone_applies.add(fut)  # held until it ends (the loop keeps a weak one)
+            fut.add_done_callback(_phone_applies.discard)
+
+        _live_rearm["phone"] = _arm_phone
+        if bool(getattr(platform.config, "phone_access", False)):
+            _arm_phone()
+
         # Two-way comm inbound poller — the receive leg. The task is ALWAYS
         # created (v1.136.0 live re-arm) but each pass re-checks
         # poller.enabled() and IDLES when no channel is inbound-enabled +
@@ -2858,6 +2893,12 @@ def create_app(project_root: str | None = None) -> FastAPI:
             _remove_gc_watch(_gc_watch)  # v1.333.0: before the log closes
             _coding_record_off()  # 28-a: this daemon's checks are no longer heard
             _live_rearm.clear()  # daemon going down — no more live re-arms
+            # Next leaps 11-a: the phone's door closes first (its sockets
+            # with it), so no phone starts work while the rest stops.
+            try:
+                await asyncio.wait_for(_phone_door.stop(), timeout=10.0)
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                pass
             # Stop the session-queue governor FIRST (v1.166.0): cancelling a
             # running session below fires its slot-free hook, which would
             # otherwise promote a parked run and start a brand-new agent run
@@ -4951,6 +4992,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import peers as _peers_routes
 
     _peers_routes.register(app, d)
+    # Your phone (next leaps 11-a): pair a phone and switch it off, on the PC.
+    from .routes import phone as _phone_routes
+
+    _phone_routes.register(app, d)
     from .routes import followups as _followups_routes
 
     _followups_routes.register(app, d)

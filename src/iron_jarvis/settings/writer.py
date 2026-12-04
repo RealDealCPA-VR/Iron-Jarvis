@@ -43,6 +43,7 @@ from typing import Any
 
 from ..core.config import is_secret_config_key, persist_config_values
 from . import schema
+from ..phone.context import from_phone
 from .device import DevicePrefs
 
 log = logging.getLogger("ironjarvis.settings")
@@ -125,7 +126,14 @@ class SettingChangedSince(ValueError):
     ``str()`` is :func:`changed_since_words`."""
 
 #: Loops that re-arm live when a key with this prefix changes.
-_REARM_GROUPS = ("autonomy", "sentinels", "calendar", "fleet", "browser")
+_REARM_GROUPS = ("autonomy", "sentinels", "calendar", "fleet", "browser", "phone")
+#: Next leaps 11-a: the settings a paired phone may never change (who may
+#: reach this PC). ``phone/allowed`` lists the routes; this is the one writer.
+PHONE_REFUSED_KEYS = frozenset({"lan_access", "phone_access", "phone_port"})
+PHONE_REFUSED_WORDS = "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings › Connections."
+PHONE_STOP_WORDS = (
+    "Emergency stop is turned off on your PC, not from your phone. Open this on your PC: Autonomy."
+)
 _LOCAL_ENDPOINT_KEYS = ("ollama_base_url", "ollama_model", "custom_base_url", "custom_model")
 #: Keys applied by their own service's setter (they persist themselves).
 #: v1.433.0 (Wave 1, A2): ``mcp_auto_approve`` joined them — turning it OFF
@@ -317,6 +325,15 @@ class ConfigWriter:
                 d = schema.get(key)
             except KeyError:
                 raise SettingError(f"There is no setting called {key!r}.") from None
+            if key in PHONE_REFUSED_KEYS and from_phone():
+                # Next leaps 11-a: who may reach this PC is changed on the PC.
+                # The phone's door marks everything it hands in (PUT /settings,
+                # an Undo, chat's config_set in a turn typed on the phone).
+                raise SettingError(PHONE_REFUSED_WORDS.format(label=_label(key)))
+            if key == "autonomy_kill_switch" and not value and from_phone():
+                # Next leaps 11-a: Emergency stop may be turned ON from the
+                # phone, never off (the Autonomy page, chat, an Undo alike).
+                raise SettingError(PHONE_STOP_WORDS)
             if value is None and (
                 d.store == "device" or d.unset_ok or (d.pattern and key.startswith("permissions."))
             ):
