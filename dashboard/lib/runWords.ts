@@ -313,6 +313,10 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Next leaps 43-a: the model library.
   model_library: { did: "Looked at which models fit this PC", noun: "model library" },
   model_download: { did: "Started downloading a model", noun: "model download" },
+  // Next leaps 43-b: Load, Unload, Remove.
+  model_load: { did: "Loaded a model", noun: "model load" },
+  model_unload: { did: "Unloaded a model", noun: "model unload" },
+  model_remove: { did: "Removed a model", noun: "model removal" },
   // The intelligence plan, release 9. Twin: agents/mission.py.
   model_report: { did: "Looked at what your own models are good at", noun: "model check" },
   model_measure: { did: "Started measuring one of your own models", noun: "model measure" },

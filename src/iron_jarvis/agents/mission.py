@@ -421,6 +421,8 @@ ASK_WORDS: dict[str, str] = {
     "app_tasks_off": "stop an app handing Jarvis tasks",
     # Next leaps 43-a: a model downloaded into a model server.
     "model_download": "download a model into your model server",
+    # Next leaps 43-b: a model removed from a model server.
+    "model_remove": "remove a model from your model server",
     # Next leaps 04-b: what a call of each may do (its step words do not say
     # it, as a call that works may only list).
     "open_item_close": "close an open item",
@@ -758,6 +760,10 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # Next leaps 43-a: the model library. Twin: lib/runWords.ts AGENT_TOOLS.
     "model_library": ("looked at which models fit this PC", "model library"),
     "model_download": ("started downloading a model", "model download"),
+    # Next leaps 43-b. Twin: lib/runWords.ts AGENT_TOOLS.
+    "model_load": ("loaded a model", "model load"),
+    "model_unload": ("unloaded a model", "model unload"),
+    "model_remove": ("removed a model", "model removal"),
     # The intelligence plan, release 9. Twin: lib/runWords.ts AGENT_TOOLS.
     "model_report": ("looked at what your own models are good at", "model check"),
     "model_measure": ("started measuring one of your own models", "model measure"),
@@ -1006,6 +1012,8 @@ _PRESENT: dict[str, str] = {
     "queued": "queue",
     "removed": "remove",
     "restarted": "restart",
+    # Next leaps 43-b: "unloaded a model".
+    "unloaded": "unload",
     "scanned": "scan",
     "scheduled": "schedule",
     "sent": "send",
@@ -1132,6 +1140,8 @@ _ING: dict[str, str] = {
     "acted": "acting", "captured": "capturing", "connected": "connecting",
     "created": "creating", "dropped": "dropping", "published": "publishing",
     "queued": "queuing", "removed": "removing", "restarted": "restarting",
+    # Next leaps 43-b.
+    "unloaded": "unloading",
     "scanned": "scanning", "scheduled": "scheduling", "sent": "sending", "set": "setting",
     "switched": "switching", "tested": "testing", "took": "taking", "typed": "typing",
     "undid": "undoing", "waited": "waiting", "worked": "working", "traced": "tracing", "matched": "matching", "applied": "applying",

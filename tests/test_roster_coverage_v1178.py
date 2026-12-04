@@ -438,6 +438,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # arms them (settings.records_library.library_tools_for). Pinned by
     # tests/test_next_leaps_43a_library.py.
     "model_library", "model_download",
+    # Next leaps 43-b: Load, Unload and Remove from chat, armed by the same
+    # words (Remove asks on its own once-only card, every time). Pinned by
+    # tests/test_next_leaps_43b_load.py.
+    "model_load", "model_unload", "model_remove",
     # The intelligence plan, release 9: what the owner's own models are good
     # at, and measuring one, asked in chat where the owner is present; chat
     # arms them (settings.records_models.model_tools_for). An agent run has

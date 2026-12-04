@@ -652,14 +652,18 @@ def start_download(
         raise PullRefused(str(preview["refusal"]))
     target = L.target_for(d, node_id)
     mgr = manager_for(d)
-    row = mgr.start(
-        target,
-        model=str(preview["model"]),
-        name=str(preview.get("name") or preview["model"]),
-        size=preview.get("size_bytes"),
-        size_from=str(preview.get("size_from") or ""),
-        headers=L.auth_headers(d, target),
-        loop=loop,
-        started_by=started_by,
-    )
+    # 43-b: a download starts under the server's action lock, so it never
+    # starts while a model is being removed from that server (Remove checks
+    # for a running download under the same lock). Starting returns at once.
+    with L.server_action(target):
+        row = mgr.start(
+            target,
+            model=str(preview["model"]),
+            name=str(preview.get("name") or preview["model"]),
+            size=preview.get("size_bytes"),
+            size_from=str(preview.get("size_from") or ""),
+            headers=L.auth_headers(d, target),
+            loop=loop,
+            started_by=started_by,
+        )
     return {"download": row, "preview": preview}

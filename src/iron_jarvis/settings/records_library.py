@@ -1,5 +1,6 @@
 """The model library from chat (next leaps 43-a): ``model_library`` and
-``model_download``.
+``model_download``; 43-b adds ``model_load`` and ``model_unload`` (allow) and
+``model_remove`` (asks on a card every time, kept from a low-trust run).
 
 * ``model_library`` (allow, reads): what fits this PC and what a server has
   installed, from the same view the Model servers › Models tab shows. Never a
@@ -276,8 +277,158 @@ class ModelDownloadTool(Tool):
         return ToolResult(ok=True, output=" ".join(lines), data={"model_download": card, "door": HREF})
 
 
+# --------------------------------------------------------------------------- #
+# 43-b: Load, Unload, Remove
+# --------------------------------------------------------------------------- #
+LOADER = "model_load"
+UNLOADER = "model_unload"
+REMOVER = "model_remove"
+
+_ACT_PROPS = {
+    "model": {"type": "string", "description": "An installed model's name (model_library lists them), like qwen3:8b."},
+    "model_server": {"type": "string", "description": "A model server's name; empty = Ollama on this PC."},
+}
+
+
+def _acting_server(d: Any, ref: Any) -> L.Target:
+    """The server *ref* names, else the first that can act (Ollama on this
+    PC first). Raises ``LibraryProblem`` in words."""
+    if " ".join(str(ref or "").split()):
+        return _pick_server(d, ref)
+    all_targets = L.targets(d)
+    for t in all_targets:
+        if L.actions_of(t)[L.LOAD]:
+            return t
+    return _pick_server(d, ref)
+
+
+class _ActTool(Tool):
+    action = ""
+    input_schema = {"type": "object", "properties": _ACT_PROPS, "required": ["model"]}
+    reversibility = Reversibility.IRREVERSIBLE
+    risk_class = RiskClass.PAGE_ACTION
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    def _run(self, d: Any, args: dict[str, Any]) -> dict[str, Any]:
+        target = _acting_server(d, (args or {}).get("model_server"))
+        fn = {L.LOAD: L.load, L.UNLOAD: L.unload}[self.action]
+        return fn(d, target.id, str((args or {}).get("model") or ""))
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        d = _d(self.platform)
+        if d is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+        try:
+            out = await asyncio.to_thread(self._run, d, args or {})
+        except L.LibraryProblem as exc:
+            return ToolResult(ok=False, error=exc.words, data={"door": HREF})
+        except Exception:  # noqa: BLE001 — said in words, never a traceback
+            return ToolResult(ok=False, error="The model server could not be asked just now.", data={"door": HREF})
+        await L.announce(d, self.action, out, by="chat")
+        return ToolResult(ok=True, output=str(out.get("words") or ""), data={"door": HREF, "model": out.get("model")})
+
+
+class ModelLoadTool(_ActTool):
+    name = LOADER
+    action = L.LOAD
+    description = (
+        "Load an installed model on a model server the user runs (Ollama on this PC by default) so its first "
+        "answer does not wait, kept loaded until model_unload. Iron Jarvis reads back how much the server gave "
+        "it room for and plans chats for exactly that (written to the user's settings, with Undo). It says when "
+        "the loaded model uses more memory than was free. `model` is an installed model's name; "
+        "`model_server` a model server's NAME, never an address."
+    )
+
+
+class ModelUnloadTool(_ActTool):
+    name = UNLOADER
+    action = L.UNLOAD
+    description = (
+        "Unload a loaded model from a model server the user runs (Ollama on this PC by default), so its memory "
+        "is free again. It says unloaded only once the server no longer lists it. `model` is the model's name; "
+        "`model_server` a model server's NAME."
+    )
+
+
+class ModelRemoveTool(Tool):
+    name = REMOVER
+    description = (
+        "Remove ONE installed model from a model server the user runs (Ollama on this PC by default): its files "
+        "are deleted from that server's drive. It cannot be undone (the model can be downloaded again). The user "
+        "approves on a card that names the model, its size and what Iron Jarvis uses it for, every time. Never "
+        "more than one model per call. `model` is the model's name; `model_server` a model server's NAME."
+    )
+    input_schema = {"type": "object", "properties": _ACT_PROPS, "required": ["model"]}
+    reversibility = Reversibility.IRREVERSIBLE
+    risk_class = RiskClass.EXTERNAL_COMMIT
+
+    def __init__(self, platform: Any) -> None:
+        self.platform = platform
+
+    def _card(self, args: dict[str, Any]) -> dict[str, Any]:
+        d = _d(self.platform)
+        if d is None:
+            raise L.LibraryProblem(NEEDS_THE_APP)
+        target = _acting_server(d, (args or {}).get("model_server"))
+        return L.remove_preview(d, target.id, str((args or {}).get("model") or ""))
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        """A card every time, whatever the approval setting ("Don't ask"
+        included), and only where a person can answer it: the model, its size,
+        "This cannot be undone" and what Iron Jarvis uses it for. When the card
+        cannot be read it still asks (``execute`` then refuses in words)."""
+        raw = " ".join(str((args or {}).get("model") or "").split())[:120]
+        try:
+            card = await asyncio.to_thread(self._card, args)
+            words = str(card.get("words") or "")
+            note = str(card.get("size_words") or "")
+        except L.LibraryProblem as exc:
+            words, note = f"Removes {raw or 'a model'}. {exc.words}", ""
+        except Exception:  # noqa: BLE001 — still a card
+            words, note = f"Removes {raw or 'a model'}. This cannot be undone.", ""
+        return SpendCheck(
+            ask=True,
+            words=words,
+            cost_note=note,
+            once_only=True,
+            dont_ask_skips=False,
+            attended_only=True,
+            irreversible=True,
+        )
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        d = _d(self.platform)
+        if d is None:
+            return ToolResult(ok=False, error=NEEDS_THE_APP)
+
+        def _run() -> dict[str, Any]:
+            target = _acting_server(d, (args or {}).get("model_server"))
+            # The card above is this call's confirmation: the registry runs
+            # execute only after the user approved it.
+            return L.remove(d, target.id, str((args or {}).get("model") or ""), confirmed=True)
+
+        try:
+            out = await asyncio.to_thread(_run)
+        except L.LibraryProblem as exc:
+            return ToolResult(ok=False, error=exc.words, data={"door": HREF})
+        except Exception:  # noqa: BLE001
+            return ToolResult(ok=False, error="The model server could not be asked just now.", data={"door": HREF})
+        await L.announce(d, L.REMOVE, out, by="chat")
+        if not out.get("removed"):
+            return ToolResult(ok=False, error=str(out.get("words") or ""), data={"door": HREF})
+        return ToolResult(ok=True, output=str(out.get("words") or ""), data={"door": HREF, "model": out.get("model")})
+
+
 def library_tools(platform: Any) -> list[Tool]:
-    return [ModelLibraryTool(platform), ModelDownloadTool(platform)]
+    return [
+        ModelLibraryTool(platform),
+        ModelDownloadTool(platform),
+        ModelLoadTool(platform),
+        ModelUnloadTool(platform),
+        ModelRemoveTool(platform),
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -297,20 +448,48 @@ _FIT_WORDS = re.compile(
 )
 
 
+#: 43-b: the verbs that load, unload or remove a model ("free up the memory
+#: qwen uses" unloads; "delete" and "uninstall" remove).
+_LOAD_VERB = re.compile(r"\b(?:load(?:s|ed|ing)?|warm\s+up|preload)\b", re.IGNORECASE)
+_UNLOAD_VERB = re.compile(r"\b(?:unload(?:s|ed|ing)?|free\s+(?:up\s+)?(?:the\s+)?(?:memory|ram))\b", re.IGNORECASE)
+_REMOVE_VERB = re.compile(
+    r"\b(?:remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|uninstall(?:s|ed|ing)?)\b", re.IGNORECASE
+)
+#: "a model server" is the server, not a model (``model_server_remove``).
+_MODEL_SERVER = re.compile(r"\bmodel\s+servers?\b", re.IGNORECASE)
+
+
+def _asks(t: str) -> bool:
+    """An instruction, or "can you …": a plain question keeps the reader only."""
+    from . import records as R
+
+    return not R.is_question(t) or re.search(r"\b(?:can|could|would|will)\s+you\b", t, re.IGNORECASE) is not None
+
+
 def library_tools_for(text: str) -> list[str]:
     """The library tools a message asks for: the reader when it is about
-    local models fitting or downloading; the writer too when it asks to
-    download one (a question about downloading keeps the reader only)."""
+    local models fitting, downloading, loading, unloading or removing; the
+    download, load, unload or remove tool too when it asks for that (a
+    question about it keeps the reader only). "A model server" is never a
+    model here (removing one is ``model_server_remove``)."""
     t = str(text or "")[:SCAN_CHARS]
-    if not t.strip() or not _MODEL_NOUN.search(t):
+    bare = _MODEL_SERVER.sub(" ", t)
+    if not t.strip() or not _MODEL_NOUN.search(bare):
         return []
     getting = _GET_VERB.search(t) is not None
-    if not (getting or _FIT_WORDS.search(t)):
+    unloading = _UNLOAD_VERB.search(t) is not None
+    loading = _LOAD_VERB.search(_UNLOAD_VERB.sub(" ", t)) is not None
+    removing = _REMOVE_VERB.search(t) is not None
+    if not (getting or loading or unloading or removing or _FIT_WORDS.search(t)):
         return []
     out = [READER]
-    if getting:
-        from . import records as R
-
-        if not R.is_question(t) or re.search(r"\b(?:can|could|would|will)\s+you\b", t, re.IGNORECASE):
+    if (getting or loading or unloading or removing) and _asks(t):
+        if getting:
             out.append(WRITER)
+        if loading:
+            out.append(LOADER)
+        if unloading:
+            out.append(UNLOADER)
+        if removing:
+            out.append(REMOVER)
     return out

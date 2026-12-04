@@ -408,6 +408,13 @@ class EventType:
     # "stopped" | "failed") and error (plain words). Never a key.
     MODEL_DOWNLOAD_PROGRESS = "model.download.progress"
     MODEL_DOWNLOAD_ENDED = "model.download.ended"
+    # Next leaps 43-b (fleet/library): a model on a model server was loaded,
+    # unloaded or removed from the library or chat. {node_id, server, model,
+    # name, by ("page" | "chat")}; LOADED adds context (the room the server
+    # gave it, tokens; null when not reported). One row each on Activity.
+    MODEL_LOADED = "model.loaded"
+    MODEL_UNLOADED = "model.unloaded"
+    MODEL_REMOVED = "model.removed"
     # YOUR BROWSER (v1.235.0) — the user's own Chrome/Edge over /browser/ws.
     # Ambient facts about a browser, so they carry NO session_id: nothing here
     # belongs to one conversation. No payload ever carries the pairing token;

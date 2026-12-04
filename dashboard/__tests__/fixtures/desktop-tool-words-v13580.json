@@ -656,6 +656,12 @@
       "desktop": "download a model into your model server"
     },
     {
+      "tool": "model_remove",
+      "kind": "table",
+      "card": "remove a model from your model server",
+      "desktop": "remove a model from your model server"
+    },
+    {
       "tool": "open_item_close",
       "kind": "table",
       "card": "close an open item",

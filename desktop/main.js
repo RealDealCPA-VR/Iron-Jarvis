@@ -4892,6 +4892,9 @@ const TOOL_WORDS = {
   // Next leaps 43-a: a model downloaded into a model server (lib/toolWords.ts,
   // pinned equal).
   model_download: "download a model into your model server",
+  // Next leaps 43-b: a model removed from a model server (lib/toolWords.ts,
+  // pinned equal).
+  model_remove: "remove a model from your model server",
   // Next leaps 04-b: what a call of each may do (lib/toolWords.ts, pinned
   // equal).
   open_item_close: "close an open item",
@@ -5123,11 +5126,14 @@ const TOOL_WORDS_BUILTIN = {
   message_agent: "message a teammate",
   model_download: "download a model into your model server",
   model_library: "look at which models fit this PC",
+  model_load: "load a model",
   model_measure: "start measuring one of your own models",
+  model_remove: "remove a model from your model server",
   model_report: "look at what your own models are good at",
   model_server_add: "add a model server",
   model_server_default: "set the default model to one of a model server's",
   model_server_remove: "remove a model server",
+  model_unload: "unload a model",
   multi_edit: "change a file",
   night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
   night_review_run: "run the night review now",

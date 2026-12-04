@@ -19,29 +19,44 @@
  *   nothing is polled (G7).
  * - The search box asks Hugging Face ONLY for what you type there (D-43.1),
  *   and says so beside the box.
+ * - Installed (43-b): each model the server has, loaded or not, with Load,
+ *   Unload and Remove where its kind can (else one line says why). Load
+ *   says the room the server gave it, which chat now plans for. Remove first
+ *   shows its card ("This cannot be undone. You can download it again
+ *   (5.2 GB).") and removes only from that card's own press.
  *
  * At 390 px every row stacks: its words first, then its marks, then its
  * press; nothing sits side by side that cannot wrap (G11).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download as DownloadIcon, HardDrive, Loader2, Search } from "lucide-react";
+import { Boxes, Download as DownloadIcon, HardDrive, Loader2, Search } from "lucide-react";
 import { Badge, Card, Empty, ErrorNote, SkeletonRows } from "@/components/ui";
 import { DownloadProgress } from "@/components/fleet/DownloadProgress";
 import { useEvents } from "@/lib/useEvents";
 import {
+  CHANGE_EVENT_TYPES,
   DOWNLOAD_EVENT_TYPES,
   fitTone,
   foldDownload,
+  loadModel,
   readDownloads,
   readLibrary,
+  readRemoveCard,
   readSize,
+  removeModel,
   startDownload,
+  unloadModel,
   type Download,
   type DownloadSize,
+  type InstalledModel,
   type LibraryModel,
   type LibraryView,
+  type RemoveCard,
 } from "@/lib/modelLibrary";
+
+/** The events the tab listens to: downloads, and a model loaded, unloaded or removed. */
+const LIBRARY_EVENT_TYPES = [...DOWNLOAD_EVENT_TYPES, ...CHANGE_EVENT_TYPES];
 
 /** How long the search box waits after the last key before it asks. */
 export const SEARCH_WAIT_MS = 600;
@@ -185,6 +200,122 @@ function ModelRow({
   );
 }
 
+/** One installed model: its state, and Load / Unload / Remove where its
+ *  server's kind can. Remove opens its card first; only that card's Remove
+ *  removes it. At 390 px the words stack above the presses. */
+function InstalledRow({ m, node, onChanged }: { m: InstalledModel; node: string; onChanged: () => void }) {
+  const [busy, setBusy] = useState<"" | "load" | "unload" | "card" | "remove">("");
+  const [said, setSaid] = useState("");
+  const [card, setCard] = useState<RemoveCard | null>(null);
+  const [err, setErr] = useState("");
+
+  async function act(kind: "load" | "unload" | "card" | "remove") {
+    setBusy(kind);
+    setErr("");
+    setSaid("");
+    try {
+      if (kind === "card") {
+        setCard(await readRemoveCard(node, m.id));
+        return;
+      }
+      const out =
+        kind === "load" ? await loadModel(node, m.id) : kind === "unload" ? await unloadModel(node, m.id) : await removeModel(node, m.id);
+      setCard(null);
+      setSaid(out.words);
+      onChanged();
+    } catch (e) {
+      setErr(errorWords(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const state =
+    m.loaded === true
+      ? `Loaded${m.room_words ? ` · ${m.room_words}` : ""}${m.memory_words ? ` · uses ${m.memory_words}` : ""}`
+      : m.loaded === false
+        ? "Not loaded"
+        : "";
+  const quiet =
+    "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50";
+  return (
+    <li data-testid={`installed-row-${m.id}`} className="space-y-2 py-3 first:pt-0 last:pb-0">
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-0.5">
+          <p className="break-words text-[13px] font-medium text-zinc-100">{m.name}</p>
+          <p className="break-words text-[11px] text-zinc-500">
+            <span className="font-mono">{m.id}</span>
+            {m.size_words && ` · ${m.size_words}`}
+          </p>
+          {state && (
+            <p data-testid={`installed-state-${m.id}`} className="break-words text-xs text-zinc-400">
+              {state}
+            </p>
+          )}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
+          {m.can_load && (
+            <button type="button" data-testid={`installed-load-${m.id}`} onClick={() => void act("load")} disabled={!!busy} className={quiet}>
+              {busy === "load" && <Loader2 size={12} className="animate-spin" aria-hidden />}
+              Load
+            </button>
+          )}
+          {m.can_unload && (
+            <button type="button" data-testid={`installed-unload-${m.id}`} onClick={() => void act("unload")} disabled={!!busy} className={quiet}>
+              {busy === "unload" && <Loader2 size={12} className="animate-spin" aria-hidden />}
+              Unload
+            </button>
+          )}
+          {m.can_remove && !card && (
+            <button type="button" data-testid={`installed-remove-${m.id}`} onClick={() => void act("card")} disabled={!!busy} className={quiet}>
+              {busy === "card" && <Loader2 size={12} className="animate-spin" aria-hidden />}
+              Remove
+            </button>
+          )}
+        </div>
+      </div>
+      {card && (
+        <div
+          data-testid={`installed-remove-card-${m.id}`}
+          className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs text-zinc-300"
+        >
+          <p className="break-words">{card.words}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid={`installed-remove-confirm-${m.id}`}
+              onClick={() => void act("remove")}
+              disabled={!!busy}
+              className="btn-danger btn-sm inline-flex items-center gap-1.5"
+            >
+              {busy === "remove" && <Loader2 size={12} className="animate-spin" aria-hidden />}
+              Remove
+            </button>
+            <button
+              type="button"
+              data-testid={`installed-remove-not-now-${m.id}`}
+              onClick={() => setCard(null)}
+              className="rounded-md px-2 py-1 text-xs text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+            >
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+      {said && (
+        <p data-testid={`installed-said-${m.id}`} role="status" className="break-words text-xs text-zinc-400">
+          {said}
+        </p>
+      )}
+      {err && (
+        <p role="alert" className="break-words text-xs text-tone-danger">
+          {err}
+        </p>
+      )}
+    </li>
+  );
+}
+
 export function ModelLibrary() {
   const [node, setNode] = useState("");
   const [view, setView] = useState<LibraryView | null>(null);
@@ -219,7 +350,7 @@ export function ModelLibrary() {
   }, []);
 
   // Progress and the end, as the daemon says them (no polling).
-  const { events } = useEvents(40, { types: DOWNLOAD_EVENT_TYPES });
+  const { events } = useEvents(40, { types: LIBRARY_EVENT_TYPES });
   const lastSeen = useRef<string>("");
   useEffect(() => {
     if (!events.length) return;
@@ -234,8 +365,8 @@ export function ModelLibrary() {
     setDownloads((cur) => {
       let next = cur;
       for (const e of fresh.slice().reverse()) {
-        next = foldDownload(next, e.payload);
-        if (e.type === "model.download.ended") ended = true;
+        if (e.type === "model.download.progress" || e.type === "model.download.ended") next = foldDownload(next, e.payload);
+        if (e.type !== "model.download.progress") ended = true;
       }
       return next;
     });
@@ -329,6 +460,31 @@ export function ModelLibrary() {
           )}
         </div>
       </Card>
+
+      {server && (view.installed.length > 0 || server.actions.why || view.installed_why) && (
+        <Card title="Installed" icon={<Boxes size={15} />}>
+          <div className="space-y-3">
+            {server.actions.why && (
+              <p data-testid="installed-why" className="break-words text-xs leading-relaxed text-zinc-500">
+                {server.actions.why}
+              </p>
+            )}
+            {view.installed.length > 0 ? (
+              <ul data-testid="installed-list" className="divide-y divide-white/[0.05]">
+                {view.installed.map((m) => (
+                  <InstalledRow key={m.id} m={m} node={server.id} onChanged={() => void load(node)} />
+                ))}
+              </ul>
+            ) : (
+              view.installed_why && (
+                <p className="break-words text-xs text-zinc-500">
+                  What {server.label} has installed could not be read ({view.installed_why}).
+                </p>
+              )
+            )}
+          </div>
+        </Card>
+      )}
 
       {view.servers.length === 0 && view.models.length === 0 ? (
         <Card title="The list" icon={<DownloadIcon size={15} />}>

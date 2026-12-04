@@ -550,6 +550,12 @@ def default_permissions() -> dict[str, str]:
         # names the size and the free space after).
         "model_library": "allow",
         "model_download": "ask",
+        # Next leaps 43-b: Load and Unload change only what the user's own
+        # model server keeps in memory; Remove deletes a model's files and
+        # asks every time (its card is once-only).
+        "model_load": "allow",
+        "model_unload": "allow",
+        "model_remove": "ask",
         # The intelligence plan, release 9 (settings/records_models): what
         # your own model is good at reads only; measuring it presses the
         # Measure button (made-up text, your own model server, nothing paid).

@@ -29,7 +29,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from ...core.failures import plain_failure
 
 #: Priced against this when ``config.fleet_savings_baseline`` is unset. An
@@ -140,6 +140,15 @@ class ModelDownloadBody(BaseModel):
     from the library's list, or ``hf.co/<user>/<repo>[:<file>]``)."""
 
     model: str = ""
+
+
+class ModelRemoveBody(BaseModel):
+    """Next leaps 43-b: the model to remove, and the card's own press
+    (``confirm``); without it the route refuses (it cannot be undone)."""
+
+    model: str = ""
+    #: Strict: only a real ``true`` removes ("yes" or 1 is refused).
+    confirm: StrictBool = False
 
 
 #: Next leaps 43-a: the library's sentence when it could not be read.
@@ -1602,3 +1611,55 @@ def register(app: FastAPI, d) -> None:
             return {"download": await asyncio.to_thread(mgr.cancel, download_id)}
         except _pulls.PullRefused as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
+
+    # --- the model library (next leaps 43-b): Load, Unload, Remove ---------
+    # Each runs off the loop (a load can take minutes); one action per
+    # server at a time (``library.server_action``). Remove is refused without
+    # its card's press (``confirm``): it cannot be undone.
+
+    async def _library_act(action: str, node_id: str, model: str, **kw: Any) -> dict[str, Any]:
+        from ...fleet import library as _lib
+
+        fn = {_lib.LOAD: _lib.load, _lib.UNLOAD: _lib.unload, _lib.REMOVE: _lib.remove}[action]
+        try:
+            out = await asyncio.to_thread(fn, d, node_id, model, **kw)
+        except _lib.LibraryProblem as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from None
+        await _lib.announce(d, action, out, by="page")
+        return out
+
+    @app.post("/fleet/nodes/{node_id}/models/load")
+    async def fleet_model_load(node_id: str, body: ModelDownloadBody) -> dict[str, Any]:
+        """Load: the model kept loaded until Unload, the room the server gave
+        it read back and written as its window (Undo puts it back)."""
+        from ...fleet import library as _lib
+
+        return await _library_act(_lib.LOAD, node_id, body.model)
+
+    @app.post("/fleet/nodes/{node_id}/models/unload")
+    async def fleet_model_unload(node_id: str, body: ModelDownloadBody) -> dict[str, Any]:
+        """Unload: its memory is freed; "unloaded" only once the server no
+        longer lists it."""
+        from ...fleet import library as _lib
+
+        return await _library_act(_lib.UNLOAD, node_id, body.model)
+
+    @app.post("/fleet/nodes/{node_id}/models/remove/card")
+    async def fleet_model_remove_card(node_id: str, body: ModelDownloadBody) -> dict[str, Any]:
+        """The Remove card's words BEFORE anything is removed: "This cannot
+        be undone. You can download it again (19 GB).", and what Iron Jarvis
+        uses it for."""
+        from ...fleet import library as _lib
+
+        try:
+            return await asyncio.to_thread(_lib.remove_preview, d, node_id, body.model)
+        except _lib.LibraryProblem as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from None
+
+    @app.post("/fleet/nodes/{node_id}/models/remove")
+    async def fleet_model_remove(node_id: str, body: ModelRemoveBody) -> dict[str, Any]:
+        """Remove ONE model. 409 in words without ``confirm`` (the card's own
+        press); cannot be undone."""
+        from ...fleet import library as _lib
+
+        return await _library_act(_lib.REMOVE, node_id, body.model, confirmed=body.confirm is True)

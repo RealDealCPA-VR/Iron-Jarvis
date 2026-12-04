@@ -8,7 +8,12 @@
  *   POST /fleet/nodes/{id}/models/download   start it (409 in words when refused)
  *   GET  /fleet/downloads                 the newest downloads
  *   POST /fleet/downloads/{id}/cancel     Cancel
- * and the events `model.download.progress` / `model.download.ended`.
+ *   POST /fleet/nodes/{id}/models/load    Load (43-b): the room it was given, read back
+ *   POST /fleet/nodes/{id}/models/unload  Unload (43-b)
+ *   POST /fleet/nodes/{id}/models/remove/card   Remove's card words, before anything is removed
+ *   POST /fleet/nodes/{id}/models/remove  Remove ({model, confirm: true}; 409 without confirm)
+ * and the events `model.download.progress` / `model.download.ended`, and
+ * `model.loaded` / `model.unloaded` / `model.removed` (43-b).
  *
  * Every read is decoded defensively: what a server or Hugging Face named a
  * model is text, never markup. Its own file (not lib/api.ts, which ~70 test
@@ -24,6 +29,8 @@ export type FleetView = typeof LIBRARY_VIEW | typeof SERVERS_VIEW;
 export const LIBRARY_HREF = "/fleet?view=models";
 
 export const DOWNLOAD_EVENT_TYPES = ["model.download.progress", "model.download.ended"] as const;
+/** 43-b: a model loaded, unloaded or removed (from here, chat or another window). */
+export const CHANGE_EVENT_TYPES = ["model.loaded", "model.unloaded", "model.removed"] as const;
 
 export type FitMark = "fits" | "tight" | "too_big" | "unknown";
 
@@ -44,6 +51,14 @@ export interface LibraryModel {
   vision: boolean | null;
 }
 
+/** 43-b: what the library offers for a server's installed models, or why not. */
+export interface LibraryActions {
+  load: boolean;
+  unload: boolean;
+  remove: boolean;
+  why: string;
+}
+
 export interface LibraryServer {
   id: string;
   label: string;
@@ -51,6 +66,32 @@ export interface LibraryServer {
   this_pc: boolean;
   downloads: boolean;
   download_why: string;
+  actions: LibraryActions;
+}
+
+/** 43-b: one model a server has installed. `loaded` null = not known. */
+export interface InstalledModel {
+  id: string;
+  name: string;
+  size_words: string;
+  loaded: boolean | null;
+  room_words: string;
+  memory_words: string;
+  can_load: boolean;
+  can_unload: boolean;
+  can_remove: boolean;
+}
+
+/** What Load, Unload or Remove did, in the daemon's words. */
+export interface ActionResult {
+  words: string;
+  advice: string;
+}
+
+export interface RemoveCard {
+  model: string;
+  name: string;
+  words: string;
 }
 
 export interface LibraryView {
@@ -60,6 +101,9 @@ export interface LibraryView {
   models: LibraryModel[];
   search: { words: string; models: LibraryModel[]; why: string };
   checked: string;
+  /** 43-b: what the server has installed, loaded or not. */
+  installed: InstalledModel[];
+  installed_why: string;
   error?: string;
 }
 
@@ -133,6 +177,7 @@ function decodeServer(raw: unknown): LibraryServer | null {
   const r = raw as Record<string, unknown>;
   const id = str(r.id, 120);
   if (!id) return null;
+  const a = r.actions && typeof r.actions === "object" ? (r.actions as Record<string, unknown>) : {};
   return {
     id,
     label: str(r.label, 80) || id,
@@ -140,6 +185,26 @@ function decodeServer(raw: unknown): LibraryServer | null {
     this_pc: r.this_pc === true,
     downloads: r.downloads === true,
     download_why: str(r.download_why, 400),
+    actions: { load: a.load === true, unload: a.unload === true, remove: a.remove === true, why: str(a.why, 400) },
+  };
+}
+
+function decodeInstalled(raw: unknown): InstalledModel | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id, 200);
+  if (!id) return null;
+  const loaded = r.loaded === true ? true : r.loaded === false ? false : null;
+  return {
+    id,
+    name: str(r.name, 120) || id,
+    size_words: str(r.size_words, 40),
+    loaded,
+    room_words: str(r.room_words, 80),
+    memory_words: str(r.memory_words, 40),
+    can_load: r.can_load === true && loaded !== true,
+    can_unload: r.can_unload === true && loaded === true,
+    can_remove: r.can_remove === true,
   };
 }
 
@@ -154,6 +219,10 @@ export function decodeLibrary(raw: unknown): LibraryView {
     models: list(r.models),
     search: { words: str(search.words, 80), models: list(search.models), why: str(search.why, 200) },
     checked: str(r.checked, 20),
+    installed: Array.isArray(r.installed_models)
+      ? r.installed_models.slice(0, 100).map(decodeInstalled).filter((m): m is InstalledModel => !!m)
+      : [],
+    installed_why: str(r.installed_why, 200),
     ...(str(r.error) ? { error: str(r.error) } : {}),
   };
 }
@@ -294,4 +363,33 @@ export async function readDownloads(): Promise<Download[]> {
 export async function cancelDownload(id: string): Promise<Download | null> {
   const res = await post<{ download?: unknown }>(`/fleet/downloads/${encodeURIComponent(id)}/cancel`, {});
   return decodeDownload(res?.download);
+}
+
+// --------------------------------------------------------------------------- //
+// 43-b: Load, Unload, Remove
+// --------------------------------------------------------------------------- //
+function decodeResult(raw: unknown): ActionResult {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return { words: str(r.words, 600), advice: str(r.advice, 400) };
+}
+
+const nodePath = (node: string, what: string) => `/fleet/nodes/${encodeURIComponent(node)}/models/${what}`;
+
+export async function loadModel(node: string, model: string): Promise<ActionResult> {
+  return decodeResult(await post<unknown>(nodePath(node, "load"), { model }));
+}
+
+export async function unloadModel(node: string, model: string): Promise<ActionResult> {
+  return decodeResult(await post<unknown>(nodePath(node, "unload"), { model }));
+}
+
+/** Remove's card, read BEFORE anything is removed. */
+export async function readRemoveCard(node: string, model: string): Promise<RemoveCard> {
+  const r = (await post<unknown>(nodePath(node, "remove/card"), { model })) as Record<string, unknown> | null;
+  return { model: str(r?.model, 200) || model, name: str(r?.name, 120) || model, words: str(r?.words, 600) };
+}
+
+/** Remove, from the card's own press only (`confirm: true`). */
+export async function removeModel(node: string, model: string): Promise<ActionResult> {
+  return decodeResult(await post<unknown>(nodePath(node, "remove"), { model, confirm: true }));
 }

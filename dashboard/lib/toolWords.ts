@@ -185,6 +185,8 @@ const WORDS: Record<string, string> = {
   app_tasks_off: "stop an app handing Jarvis tasks",
   // Next leaps 43-a: a model downloaded into a model server.
   model_download: "download a model into your model server",
+  // Next leaps 43-b: a model removed from a model server.
+  model_remove: "remove a model from your model server",
   // Next leaps 04-b: what a call of each may do. agents/mission.ASK_WORDS
   // says the same (pinned equal).
   open_item_close: "close an open item",

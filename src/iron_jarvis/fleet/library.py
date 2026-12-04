@@ -804,6 +804,8 @@ def target_view(t: Target) -> dict[str, Any]:
         "downloads": t.downloads,
         "abilities": dict(ABILITIES.get(t.kind, ABILITIES["unknown"])),
         "download_why": download_why(t),
+        # 43-b: Load, Unload and Remove for its installed models, or why not.
+        "actions": actions_of(t),
     }
 
 
@@ -820,6 +822,8 @@ def library_view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
         "models": [],
         "installed": [],
         "installed_why": "",
+        # 43-b: each installed model, loaded or not, with its presses.
+        "installed_models": [],
         "search": {"words": clean_search_words(q), "models": [], "why": ""},
         "checked": catalog_checked(),
         "free_floor": FREE_FLOOR,
@@ -841,7 +845,9 @@ def library_view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
     if target is None:
         target = all_targets[0]
     hw = hardware_for(target)
-    installed, why = installed_on(target, auth_headers(d, target))
+    headers = auth_headers(d, target)
+    installed, why = installed_on(target, headers)
+    loaded, loaded_why = loaded_on(target, headers) if not why else ([], why)
     rows = [entry_view(e, hw, installed, downloads=target.downloads) for e in catalog()]
     view.update(
         server=target_view(target),
@@ -850,6 +856,7 @@ def library_view(d: Any, node_id: str = "", q: str = "") -> dict[str, Any]:
         models=rows,
         installed=installed,
         installed_why=why,
+        installed_models=installed_rows(target, installed, loaded, loaded_why),
     )
     words = view["search"]["words"]
     if len(words) >= 2:
@@ -917,3 +924,606 @@ def preview(d: Any, node_id: str, model: str) -> dict[str, Any]:
             f"{after_words}."
         ),
     }
+
+
+# =========================================================================== #
+# 43-b: Load, Unload and Remove, and the room a loaded model has (next leaps
+# 43-b, R3.29)
+# =========================================================================== #
+# Each installed model on a server whose kind can do it (:data:`ACTS_FOR`,
+# from :data:`ABILITIES`) has Load, Unload and Remove; any other kind gets no
+# press and says why (:data:`NO_ACTION_WORDS`).
+#
+# THE ROOM A LOADED MODEL HAS. Iron Jarvis asks Ollama through its
+# OpenAI-compatible address (``/v1/chat/completions``), and that address has
+# no way to send a context size: Ollama's own code fills only stop,
+# num_predict, temperature, seed, the two penalties and top_p from it
+# (``openai/openai.go`` ``FromChatRequest``). Ollama reloads a model whose
+# loaded context differs from the one a request asks for
+# (``server/sched.go`` ``reloadReason``: "runner options changed"; two
+# automatic sizes count as equal). So a model loaded with a size Iron Jarvis
+# chose would be loaded AGAIN, at Ollama's own size, by the first chat that
+# reaches it, and a window written for the chosen size would then be wrong:
+# chat would send more than the model holds and Ollama would cut the start
+# without a word. Load therefore loads the model exactly as Iron Jarvis's
+# chats will use it (no size of its own, so the first answer does not wait
+# for a second load), READS BACK the room Ollama gave it (``/api/ps``
+# ``context_length``), and writes THAT into ``model_context_windows`` through
+# the settings writer (with Undo): the window chat plans against is the one
+# the model really has. Free memory then decides what is SAID: when the
+# loaded model uses more memory than this PC had free, Load says so and names
+# the largest room, in steps of 8k, that would fit (:func:`choose_context`,
+# at most the model's own), as the one setting that changes it for every app
+# (Ollama's own "Context length"). Nothing is guessed: a size Ollama does not
+# report is "not known" and nothing is written.
+#
+# Remove deletes ONE model, never a list (``docs/rules/tools.md``: a bulk
+# action moves; nothing here is bulk). It cannot be undone and says so; the
+# route refuses it without the card's own press (``confirm``) and chat's
+# ``model_remove`` asks on a card every time.
+#
+# Every action on one server holds that server's lock
+# (:func:`server_action`, keyed by the server's address, so two saved names
+# for one Ollama share it); a download into it (``pulls.start_download``)
+# takes the same lock to start, so a model is never removed while a download
+# of it starts. Everything here is BLOCKING (network, the settings file):
+# the routes and tools run it off the event loop.
+
+LOAD = "load"
+UNLOAD = "unload"
+REMOVE = "remove"
+ACTIONS = (LOAD, UNLOAD, REMOVE)
+
+#: The kinds this version loads, unloads and removes for (their own APIs;
+#: LM Studio and llama.cpp's router mode need their own kinds first, 43-c).
+ACTS_FOR: frozenset[str] = frozenset({"ollama"})
+#: Loading a large model from a slow drive can take minutes.
+LOAD_TIMEOUT_S = 300.0
+UNLOAD_TIMEOUT_S = 60.0
+REMOVE_TIMEOUT_S = 60.0
+PS_TIMEOUT_S = 3.0
+#: Ollama's ``keep_alive`` for Load: kept until Unload or Ollama restarts (a
+#: chat that reaches it later sends none, so Ollama keeps this one).
+KEEP_LOADED = -1
+#: The steps the room is said in (8k = 8,192).
+CONTEXT_STEP = 8192
+#: Characters per token and per page, as the rest of the app says "pages".
+_CHARS_PER_TOKEN = 3.6
+_PAGE_CHARS = 3000
+
+#: Why a server gets no Load, Unload or Remove, by kind.
+NO_ACTION_WORDS: dict[str, str] = {
+    "vllm": (
+        "vLLM serves the one model it was started with: which model, and how much it holds, are set when vLLM "
+        "starts, so Iron Jarvis cannot load, unload or remove its models."
+    ),
+    "litellm": (
+        "A LiteLLM gateway passes requests on to other servers, so there is nothing to load or remove in it. "
+        "Do it on the server behind it."
+    ),
+    "openai-compat": (
+        "This server reads as a plain OpenAI-compatible server (LM Studio, llama.cpp and others read this way), "
+        "so Iron Jarvis cannot load, unload or remove its models. Do it in its own app."
+    ),
+    "unknown": "Iron Jarvis has not told yet what kind of server this is, so it offers no Load, Unload or Remove here.",
+}
+REMOVE_WORDS = "This cannot be undone. You can download it again{size}."
+REMOVE_ASKS = "Remove asks first: press Remove on its card on Model servers › Models, or ask in chat."
+NOT_INSTALLED_WORDS = "{name} is not on {server}. Download it first on Model servers › Models."
+BUSY_ACTION_WORDS = "{server} is busy loading, unloading or removing a model. Wait for it to finish, then try again."
+DOWNLOADING_WORDS = "{name} is downloading into {server} now. Cancel it first, or wait for it to finish."
+NOT_ANSWERING_WORDS = "{server} did not answer ({why}), so nothing was changed."
+TOO_BIG_ADVICE = (
+    "Loaded, it uses {used} and this PC had {free} free, so it may answer slowly. "
+    "{fit} Ollama's own setting Context length changes it for every program."
+)
+
+
+def actions_of(target: "Target") -> dict[str, Any]:
+    """What the library offers for *target*'s installed models: ``{"load",
+    "unload", "remove": bool, "why": words}`` (``why`` is "" when all three
+    are offered). From :data:`ABILITIES`, for the kinds this version acts
+    for. Never raises."""
+    if target.kind in ACTS_FOR:
+        ab = ABILITIES.get(target.kind, {})
+        return {a: ab.get(a) is True for a in ACTIONS} | {"why": ""}
+    return {a: False for a in ACTIONS} | {"why": NO_ACTION_WORDS.get(target.kind, NO_ACTION_WORDS["unknown"])}
+
+
+def pages_words(tokens: Any) -> str:
+    """The room a model holds, as the app says it: "Holds about 39 pages at
+    once" (a page is 3,000 characters; ``""`` when not known)."""
+    if not isinstance(tokens, int) or isinstance(tokens, bool) or tokens <= 0:
+        return ""
+    pages = int(tokens * _CHARS_PER_TOKEN / _PAGE_CHARS + 0.5)
+    if pages < 1:
+        return "Holds less than a page at once"
+    return f"Holds about {pages} page{'s' if pages != 1 else ''} at once"
+
+
+def step_words(tokens: int) -> str:
+    """``32768`` -> ``32k`` (how Ollama's Context length setting writes it)."""
+    return f"{tokens // 1024}k" if tokens >= 1024 and tokens % 1024 == 0 else f"{tokens:,}"
+
+
+def choose_context(free: Any, weights: Any, per_token: Any, limit: Any, step: int = CONTEXT_STEP) -> int | None:
+    """The largest room, in steps of *step* tokens, whose memory fits in
+    *free* bytes next to the model's *weights*, at most *limit* (the model's
+    own). ``None`` when not even one step fits, or anything is not known."""
+    nums = (free, weights, per_token, limit)
+    if any(not isinstance(n, (int, float)) or isinstance(n, bool) or n <= 0 for n in nums):
+        return None
+    room = float(free) - float(weights)
+    if room <= 0:
+        return None
+    steps = min(int(room / float(per_token)) // step, int(limit) // step)
+    return steps * step if steps >= 1 else None
+
+
+# --- one action per server at a time ------------------------------------- #
+_server_locks_guard = threading.Lock()
+_server_locks: dict[str, threading.Lock] = {}
+
+
+def server_key(base_url: str) -> str:
+    """One key per model server, whatever it was saved as: loopback spellings
+    (``localhost``, ``127.0.0.1``, ``::1``) are this PC. Never raises."""
+    from urllib.parse import urlsplit
+
+    root = server_root(str(base_url or "")).lower()
+    try:
+        parts = urlsplit(root if "://" in root else "http://" + root)
+        host = (parts.hostname or "").rstrip(".")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except Exception:  # noqa: BLE001
+        return root
+    if HW.on_this_pc(root):
+        host = "this-pc"
+    return f"{host}:{port}"
+
+
+class server_action:  # noqa: N801 — used as ``with server_action(target):``
+    """Holds *target*'s server lock for one action; a second action on the
+    same server meanwhile is refused in words (never a wait of minutes)."""
+
+    def __init__(self, target: "Target") -> None:
+        key = server_key(target.base_url) or target.id
+        with _server_locks_guard:
+            self._lock = _server_locks.setdefault(key, threading.Lock())
+        self._label = target.label
+
+    def __enter__(self) -> "server_action":
+        if not self._lock.acquire(blocking=False):
+            raise LibraryProblem(BUSY_ACTION_WORDS.format(server=self._label))
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self._lock.release()
+
+
+# --- what the server says ------------------------------------------------- #
+def loaded_on(target: "Target", headers: "dict[str, str] | None" = None) -> tuple[list[dict[str, Any]], str]:
+    """``(models, why)``: what an Ollama server has loaded now (``/api/ps``,
+    one bounded GET), each ``{id, size_bytes, vram_bytes, context}`` (a
+    number it did not report is ``None``); ``([], why)`` when it did not
+    answer or is another kind. BLOCKING."""
+    if target.kind != "ollama":
+        return [], ""
+    root = server_root(target.base_url)
+    if not root:
+        return [], "it has no address"
+    try:
+        from ..core import http as _http
+
+        with _http.client(timeout=PS_TIMEOUT_S, follow_redirects=False, trust_env=False) as c:
+            r = c.get(f"{root}/api/ps", headers=headers or {})
+        if r.status_code != 200:
+            return [], f"it answered {r.status_code}"
+        rows = (r.json() or {}).get("models") or []
+    except Exception:  # noqa: BLE001
+        return [], "it did not answer"
+
+    def _n(v: Any) -> int | None:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
+    out: list[dict[str, Any]] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        name = clean_model_name(row.get("name") or row.get("model"))
+        if not name or any(o["id"] == name for o in out):
+            continue
+        out.append({
+            "id": name,
+            "size_bytes": _n(row.get("size")),
+            "vram_bytes": _n(row.get("size_vram")),
+            "context": _n(row.get("context_length")),
+        })
+    return out[:100], ""
+
+
+def installed_rows(
+    target: "Target", installed: list[dict[str, Any]], loaded: list[dict[str, Any]], loaded_why: str = ""
+) -> list[dict[str, Any]]:
+    """The Installed list: each model the server has, whether it is loaded
+    now (``None`` = not known), the room it was given and the memory it
+    uses, and the presses its kind allows."""
+    acts = actions_of(target)
+    out: list[dict[str, Any]] = []
+    for row in installed:
+        name = str(row.get("id") or "")
+        live = next((x for x in loaded if same_model(x["id"], name)), None)
+        known = target.kind == "ollama" and not loaded_why
+        is_loaded: bool | None = (live is not None) if known else None
+        entry = entry_for(name)
+        out.append({
+            "id": name,
+            "name": entry.name if entry is not None else name,
+            "size_bytes": row.get("size_bytes"),
+            "size_words": fmt_bytes(row.get("size_bytes")),
+            "loaded": is_loaded,
+            "context": live.get("context") if live else None,
+            "room_words": pages_words(live.get("context")) if live else "",
+            "memory_words": fmt_room(live.get("size_bytes")) if live and live.get("size_bytes") else "",
+            "can_load": acts[LOAD] and is_loaded is not True,
+            "can_unload": acts[UNLOAD] and is_loaded is True,
+            "can_remove": acts[REMOVE],
+        })
+    return out
+
+
+def _installed_name(d: Any, target: "Target", model: str) -> tuple[str, int | None]:
+    """The name *model* has on *target* (``llama3.2`` -> ``llama3.2:latest``)
+    and its size, or :class:`LibraryProblem` when it is not installed there
+    or the server did not answer. BLOCKING."""
+    raw = str(model or "").strip()
+    entry = entry_for(raw)
+    name = entry.ollama if entry is not None else clean_model_name(raw)
+    if not name:
+        raise LibraryProblem(BAD_NAME_WORDS.replace("download", "use"), status=400)
+    installed, why = installed_on(target, auth_headers(d, target))
+    if why:
+        raise LibraryProblem(NOT_ANSWERING_WORDS.format(server=target.label, why=why), status=502)
+    for row in installed:
+        if same_model(row["id"], name):
+            return str(row["id"]), row.get("size_bytes")
+    shown = entry.name if entry is not None else name
+    raise LibraryProblem(NOT_INSTALLED_WORDS.format(name=shown, server=target.label), status=404)
+
+
+def _acting_target(d: Any, node_id: str, action: str) -> "Target":
+    target = target_for(d, node_id)
+    acts = actions_of(target)
+    if not acts.get(action):
+        raise LibraryProblem(acts["why"] or NO_ACTION_WORDS["unknown"])
+    return target
+
+
+def _ollama_call(d: Any, target: "Target", method: str, path: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """One bounded request to an Ollama server; its JSON answer, or
+    :class:`LibraryProblem` in words (what it said is data: masked,
+    bounded). BLOCKING."""
+    root = server_root(target.base_url)
+    if not root:
+        raise LibraryProblem(NOT_ANSWERING_WORDS.format(server=target.label, why="it has no address"), status=502)
+    try:
+        from ..core import http as _http
+
+        with _http.client(timeout=timeout, follow_redirects=False, trust_env=False) as c:
+            r = c.request(method, f"{root}{path}", json=body, headers=auth_headers(d, target))
+    except Exception:  # noqa: BLE001
+        raise LibraryProblem(
+            NOT_ANSWERING_WORDS.format(server=target.label, why="it could not be reached"), status=502
+        ) from None
+    try:
+        data = r.json() if r.content else {}
+    except Exception:  # noqa: BLE001
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    if r.status_code != 200 or data.get("error"):
+        from .pulls import server_words
+
+        said = server_words(data.get("error") or f"it answered {r.status_code}")
+        raise LibraryProblem(f"{target.label} did not do it. It said: {said}", status=502)
+    return data
+
+
+# --- the window, written for you ----------------------------------------- #
+def pin_providers(node_id: str) -> list[str]:
+    """Every provider name the router sends to the server *node_id* (the
+    reverse of ``fleet.registry.FleetRegistry._node_id_for``): ``fleet-<id>``,
+    and the settings slot itself for ``ollama`` / ``custom``."""
+    from .registry import provider_name
+
+    nid = str(node_id or "").strip()
+    if not nid:
+        return []
+    out = [provider_name(nid)]
+    if nid in ("ollama", "custom"):
+        out.insert(0, nid)
+    return out
+
+
+def pin_keys(node_id: str, model: str) -> list[str]:
+    """The ``model_context_windows`` keys a window for *model* on *node_id*
+    goes under: ``provider::model`` for each provider that reaches it (the
+    ladder in ``daemon/chat_turn._ladder_window_source`` reads these), with
+    Ollama's ``:latest`` spelled both ways."""
+    names = [model]
+    if model.endswith(":latest"):
+        names.append(model[: -len(":latest")])
+    elif ":" not in model:
+        names.append(f"{model}:latest")
+    return [f"{p}::{n}" for p in pin_providers(node_id) for n in names]
+
+
+def pin_context(d: Any, node_id: str, model: str, tokens: int, *, actor: str = "model_library") -> bool:
+    """Write *tokens* as *model*'s window on *node_id* through the settings
+    writer (journaled, so Undo puts it back). Read, compared and written
+    under the writer's own lock; a window that is already there is not
+    written again. Returns whether it wrote. BLOCKING."""
+    if not isinstance(tokens, int) or isinstance(tokens, bool) or tokens <= 0:
+        return False
+    keys = pin_keys(node_id, model)
+    if not keys:
+        return False
+    from ..daemon.routes.settings import config_writer
+
+    writer = config_writer(d)
+    with writer._lock:  # noqa: SLF001 — one check-and-write under the writer's lock
+        now = dict(getattr(writer.platform.config, "model_context_windows", None) or {})
+        if all(now.get(k) == tokens for k in keys):
+            return False
+        for k in keys:
+            now[k] = tokens
+        writer.apply({"model_context_windows": now}, actor=actor)
+    return True
+
+
+# --- the three actions ----------------------------------------------------- #
+def _check_again(d: Any) -> None:
+    """The Model servers page's next look sees the change (its own bounded
+    check, on its own thread; returns at once)."""
+    sampler = getattr(d, "fleet_sampler", None)
+    if sampler is None:
+        return
+
+    def _run() -> None:
+        try:
+            sampler.sample_once(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_run, name="ij-model-library-check", daemon=True).start()
+
+
+def _free_now(target: "Target") -> int | None:
+    """Memory free on this PC now (system memory plus every graphics card's
+    free memory), or ``None`` (another computer, or not read)."""
+    if not target.this_pc:
+        return None
+    hw = hardware_for(target, force=True)
+    if not hw.free_ram:
+        return None
+    gpu = sum(g.free for g in (hw.gpus or ()) if isinstance(g.free, int) and g.free > 0)
+    return int(hw.free_ram) + gpu
+
+
+def _model_limit(model: str, given: int | None) -> int | None:
+    entry = entry_for(model)
+    limit = entry.context if entry is not None and entry.context else None
+    if limit and given:
+        return max(limit, given)
+    return limit or given
+
+
+def load(d: Any, node_id: str, model: str) -> dict[str, Any]:
+    """Load *model* on *node_id* (Ollama: a request with no prompt, kept
+    loaded until Unload), read back the room Ollama gave it, and write that
+    window for you (:func:`pin_context`). Returns what happened in words.
+    Raises :class:`LibraryProblem`. BLOCKING."""
+    target = _acting_target(d, node_id, LOAD)
+    with server_action(target):
+        name, weights = _installed_name(d, target, model)
+        before, _ = loaded_on(target, auth_headers(d, target))
+        already = next((x for x in before if same_model(x["id"], name)), None)
+        free = _free_now(target) if already is None else None
+        # Sent for a model already loaded too: it keeps it loaded until
+        # Unload (Ollama reuses the loaded one; nothing loads twice).
+        _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": KEEP_LOADED}, LOAD_TIMEOUT_S)
+        after, why = loaded_on(target, auth_headers(d, target))
+        live = next((x for x in after if same_model(x["id"], name)), None)
+    _check_again(d)
+    shown = entry_for(name).name if entry_for(name) is not None else name
+    if live is None:
+        words = (
+            f"{target.label} said it loaded {shown}, but does not list it as loaded"
+            + (f" ({why})." if why else ".")
+            + " Press Load again, or look at the Servers tab."
+        )
+        return {"model": name, "name": shown, "server": target.label, "loaded": False, "context": None,
+                "pinned": False, "words": words, "advice": ""}
+    ctx = live.get("context")
+    pinned = pin_context(d, target.id, name, ctx) if ctx else False
+    room = pages_words(ctx)
+    lead = f"{shown} was already loaded on {target.label}." if already is not None else f"Loaded {shown} on {target.label}."
+    if ctx:
+        tail = f" {room} ({step_words(ctx)}), the room {target.label} gave it; chat now plans for that."
+    else:
+        tail = f" {target.label} did not say how much it holds, so chat plans as before."
+    used = live.get("size_bytes")
+    advice = ""
+    if free is not None and used and ctx and used > free:
+        per_token = (used - weights) / ctx if weights and used > weights else None
+        fit = choose_context(free, weights, per_token, _model_limit(name, ctx))
+        if fit and fit < ctx:
+            fit_words = f"{pages_words(fit)} ({step_words(fit)}) would fit."
+        else:
+            fit_words = "Not even 8k would fit in the memory free then."
+        advice = TOO_BIG_ADVICE.format(used=fmt_room(used), free=fmt_room(free), fit=fit_words)
+    return {
+        "model": name,
+        "name": shown,
+        "server": target.label,
+        "node_id": target.id,
+        "loaded": True,
+        "already": already is not None,
+        "context": ctx,
+        "room_words": room,
+        "memory_bytes": used,
+        "pinned": pinned,
+        "words": lead + tail + (f" {advice}" if advice else ""),
+        "advice": advice,
+    }
+
+
+def unload(d: Any, node_id: str, model: str) -> dict[str, Any]:
+    """Unload *model* (Ollama: ``keep_alive`` 0), then read what it still has
+    loaded: it says "unloaded" only when the server no longer lists it.
+    BLOCKING."""
+    target = _acting_target(d, node_id, UNLOAD)
+    with server_action(target):
+        name, _ = _installed_name(d, target, model)
+        before, _ = loaded_on(target, auth_headers(d, target))
+        was = next((x for x in before if same_model(x["id"], name)), None)
+        if was is not None:
+            _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": 0}, UNLOAD_TIMEOUT_S)
+        after, why = loaded_on(target, auth_headers(d, target))
+        still = next((x for x in after if same_model(x["id"], name)), None)
+    _check_again(d)
+    shown = entry_for(name).name if entry_for(name) is not None else name
+    if was is None:
+        words = f"{shown} was not loaded on {target.label}; nothing to unload."
+    elif still is None and not why:
+        freed = fmt_room(was.get("size_bytes")) if was.get("size_bytes") else ""
+        words = f"Unloaded {shown} from {target.label}" + (f"; {freed} of memory is free again." if freed else ".")
+    else:
+        words = (
+            f"{target.label} took the request to unload {shown}, but still lists it as loaded"
+            + (f" ({why})" if why else "")
+            + ". Look again in a moment."
+        )
+    return {"model": name, "name": shown, "server": target.label, "node_id": target.id,
+            "unloaded": was is not None and still is None and not why, "was_loaded": was is not None, "words": words}
+
+
+def _uses_of(d: Any, target: "Target", name: str) -> list[str]:
+    """What Iron Jarvis itself uses *name* on *target* for (said on the Remove
+    card before it is pressed). Never raises; best effort."""
+    out: list[str] = []
+    cfg = getattr(getattr(d, "platform", None), "config", None)
+    providers = set(pin_providers(target.id))
+    try:
+        if same_model(str(getattr(cfg, "default_model", "") or ""), name) and str(
+            getattr(cfg, "default_provider", "") or ""
+        ) in providers:
+            out.append("it is the default model for chat")
+        if "ollama" in providers and same_model(str(getattr(cfg, "ollama_model", "") or ""), name):
+            out.append("it is the model Ollama answers with")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from ..memory import meaning
+
+        choice = meaning.parse_choice(meaning.setting_value(getattr(d, "platform", None)))
+        if choice and same_model(str(choice[1]), name) and target.this_pc:
+            out.append("search by meaning uses it")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def remove_preview(d: Any, node_id: str, model: str) -> dict[str, Any]:
+    """The Remove card, BEFORE anything is removed: the model, its size, that
+    it cannot be undone, and what Iron Jarvis uses it for. BLOCKING."""
+    target = _acting_target(d, node_id, REMOVE)
+    name, size = _installed_name(d, target, model)
+    shown = entry_for(name).name if entry_for(name) is not None else name
+    size_words = fmt_bytes(size)
+    words = f"Removes {shown} ({name}) from {target.label}. " + REMOVE_WORDS.format(
+        size=f" ({size_words})" if size_words else ""
+    )
+    uses = _uses_of(d, target, name)
+    if uses:
+        words += " Iron Jarvis uses it now: " + "; ".join(uses) + "."
+    return {"model": name, "name": shown, "server": target.label, "node_id": target.id,
+            "size_bytes": size, "size_words": size_words, "uses": uses, "words": words}
+
+
+def _downloading_here(d: Any, target: "Target", name: str) -> bool:
+    """Is *name* downloading into *target*'s server now (any saved name for
+    that server)? Never raises (not read = not claimed busy)."""
+    try:
+        from . import pulls as P
+
+        rows = P.manager_for(d).list()
+        keys = {t.id: server_key(t.base_url) for t in targets(d)}
+        mine = server_key(target.base_url)
+    except Exception:  # noqa: BLE001
+        return False
+    for r in rows:
+        if r.get("state") == "downloading" and same_model(str(r.get("model") or ""), name):
+            if r.get("node_id") == target.id or keys.get(str(r.get("node_id"))) == mine:
+                return True
+    return False
+
+
+def remove(d: Any, node_id: str, model: str, *, confirmed: bool = False) -> dict[str, Any]:
+    """Remove ONE model from *node_id* (Ollama: unload it if loaded, then
+    ``DELETE /api/delete``). Refused without its card (*confirmed*), while
+    that model downloads into the server, and for a kind that cannot.
+    Cannot be undone, and says so. BLOCKING."""
+    target = _acting_target(d, node_id, REMOVE)
+    if confirmed is not True:
+        raise LibraryProblem(REMOVE_ASKS, status=409)
+    with server_action(target):
+        name, size = _installed_name(d, target, model)
+        shown = entry_for(name).name if entry_for(name) is not None else name
+        if _downloading_here(d, target, name):
+            raise LibraryProblem(DOWNLOADING_WORDS.format(name=shown, server=target.label))
+        before, _ = loaded_on(target, auth_headers(d, target))
+        if any(same_model(x["id"], name) for x in before):
+            _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": 0}, UNLOAD_TIMEOUT_S)
+        _ollama_call(d, target, "DELETE", "/api/delete", {"model": name, "name": name}, REMOVE_TIMEOUT_S)
+        left, why = installed_on(target, auth_headers(d, target))
+        gone = not why and not any(same_model(r["id"], name) for r in left)
+    try:
+        from .pulls import _after_download
+
+        _after_download(d)(target.id, name)  # the model menu, the drive, the next check
+    except Exception:  # noqa: BLE001
+        pass
+    size_words = fmt_bytes(size)
+    if gone:
+        words = f"Removed {shown} from {target.label}" + (f"; {size_words} of the drive is free again." if size_words else ".")
+    else:
+        words = f"{target.label} took the request to remove {shown}, but " + (
+            f"its list could not be read ({why})." if why else "still lists it."
+        )
+    return {"model": name, "name": shown, "server": target.label, "node_id": target.id,
+            "removed": gone, "size_words": size_words, "words": words}
+
+
+async def announce(d: Any, action: str, result: dict[str, Any], *, by: str) -> None:
+    """One event for an action that changed something (a model loaded, one
+    that was loaded unloaded, one removed); nothing for one that changed
+    nothing. Never raises."""
+    from ..core.events import EventType
+
+    changed = {
+        LOAD: result.get("loaded") is True,
+        UNLOAD: result.get("was_loaded") is True,
+        REMOVE: result.get("removed") is True,
+    }.get(action, False)
+    bus = getattr(getattr(d, "platform", None), "event_bus", None)
+    if not changed or bus is None:
+        return
+    etype = {LOAD: EventType.MODEL_LOADED, UNLOAD: EventType.MODEL_UNLOADED, REMOVE: EventType.MODEL_REMOVED}[action]
+    payload = {k: result.get(k) for k in ("node_id", "server", "model", "name")}
+    if action == LOAD:
+        payload["context"] = result.get("context")
+    payload["by"] = by
+    try:
+        await bus.publish(etype, payload)
+    except Exception:  # noqa: BLE001 — the action itself is done
+        pass

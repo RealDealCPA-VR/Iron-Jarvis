@@ -153,6 +153,10 @@ _CATALOG: dict[str, dict[str, str]] = {
     # Next leaps 43-a: the model library is the Models tab on Model servers.
     "model_library": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},
     "model_download": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},
+    # Next leaps 43-b: Load, Unload and Remove sit on the same tab.
+    "model_load": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},
+    "model_unload": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},
+    "model_remove": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},
     # The intelligence plan, release 9: each model's plain lines are on Model servers.
     "model_report": {"href": "/fleet", "label": "Open Model servers"},
     "model_measure": {"href": "/fleet", "label": "Open Model servers"},

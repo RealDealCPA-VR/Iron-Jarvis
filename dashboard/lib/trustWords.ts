@@ -133,6 +133,8 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       "app_tasks_off",
       // Next leaps 43-a: a model downloaded (it fills the drive).
       "model_download",
+      // Next leaps 43-b: a model removed (its files are deleted).
+      "model_remove",
     ],
   },
   {
