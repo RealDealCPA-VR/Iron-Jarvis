@@ -267,8 +267,11 @@ export function AssignmentRow({
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Badge variant="calm" value={state.word} tone={state.tone} keepCase />
+        {/* 46-b review 5: a minimum width, so at a phone's width the row's
+            presses wrap to the next line instead of squeezing the task's
+            title to a few letters. */}
         <span
-          className="min-w-0 flex-1 truncate text-[13px] text-zinc-200"
+          className="min-w-[9rem] flex-1 truncate text-[13px] text-zinc-200"
           title={a.task}
         >
           {showAssignee && (
