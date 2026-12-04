@@ -74,6 +74,9 @@ ANSWER_CHARS = 2000
 #: The clock the wait is measured on (seconds). Tests inject one; the wait is
 #: never measured by how long a sleep lasted (on Windows a sleep can end early).
 CLOCK: Callable[[], float] = time.monotonic
+#: The wait wakes at least this often to read :data:`CLOCK` again (an answer
+#: wakes it at once). The time waited is the clock's, never the wakes'.
+WAKE_S = 15.0
 
 #: A question id and a run id on the wire: plain, short.
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -119,6 +122,29 @@ def no_answer_words(caller: str) -> str:
 def not_asked_words(caller: str, why: str) -> str:
     why = str(why or "").strip().rstrip(".")
     return f"The question did not reach {caller}" + (f" ({why})" if why else "") + ". " + _DECIDE
+
+
+def no_chat_words(caller: str) -> str:
+    return (
+        f"{caller} sent this task from somewhere other than a chat, so there is nowhere to ask "
+        "it a question. " + _DECIDE
+    )
+
+
+def why_not_sent(status: int, timed_out: bool = False) -> str:
+    """Why a question did not reach the other computer, in plain words (never
+    its own text: what it says is data, not a sentence for this run)."""
+    if timed_out:
+        return "it did not answer in time"
+    if not status:
+        return "it could not be reached"
+    if status == 401:
+        return "it refused this computer's key for the task"
+    if status == 429:
+        return "it asked to slow down"
+    if status >= 500:
+        return "it had a problem taking it"
+    return "it did not take the question"
 
 
 def switched_off_words(caller: str) -> str:
@@ -304,9 +330,10 @@ async def wait_answer(question_id: str, wait_s: float = ASK_WAIT_S) -> str | Non
         if left <= 0:
             return None
         try:
-            await asyncio.wait_for(entry.event.wait(), timeout=left)
+            await asyncio.wait_for(entry.event.wait(), timeout=max(0.0, min(left, float(WAKE_S))))
         except (asyncio.TimeoutError, TimeoutError):
-            continue
+            pass
+        entry.event.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -423,12 +450,18 @@ class AskSenderTool(Tool):
                 body["choices"] = choices
             sent = await post_to_sender(self.platform, session, body)
             if not sent.get("ok"):
-                words = (
-                    switched_off_words(caller)
-                    if int(sent.get("status") or 0) == 403
-                    else not_asked_words(caller, str(sent.get("detail") or ""))
-                )
-                return ToolResult(ok=True, output=words, data={"answered": False, "why": "not_sent"})
+                status = int(sent.get("status") or 0)
+                if status == 403:
+                    words = switched_off_words(caller)
+                elif status == 409:
+                    words = no_chat_words(caller)
+                elif sent.get("why"):
+                    # Nothing was sent: this computer's own reason.
+                    words = not_asked_words(caller, str(sent["why"]))
+                else:
+                    words = not_asked_words(caller, why_not_sent(status, bool(sent.get("timed_out"))))
+                return ToolResult(ok=True, output=words,
+                                  data={"answered": False, "why": "not_sent", "status": status})
             answer = await wait_answer(question_id, ASK_WAIT_S)
         finally:
             _close(question_id)

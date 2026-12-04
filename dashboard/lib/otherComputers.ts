@@ -104,6 +104,12 @@ export const LATER_SWITCHES = "Coming in later versions:";
 export const MODELS_HINT =
   "“Use my models” lets it pick the models on your own model servers, never a cloud one, in its " +
   "model menu. Your own work goes first: its message waits for a free slot.";
+/** Next leaps 41-b: what "Ask me questions about tasks I send it" lets the
+ *  other computer do (its question lands in the chat that sent the task). */
+export const ASK_BACK_HINT =
+  "“Ask me questions about tasks I send it” lets it ask one short question at a time in the chat " +
+  "that sent the task. It waits up to 30 minutes for your answer, then decides by itself. An answer " +
+  "is never an OK for anything that needs one there.";
 export const KEPT_NOTE_OK = "OK";
 /** The switch's accessible name: "Send me tasks, for desk". */
 export function switchLabel(name: string, label: string): string {

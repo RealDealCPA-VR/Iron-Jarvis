@@ -1440,32 +1440,35 @@ async def post_to_sender(platform: Any, session: Any, body: dict[str, Any]) -> d
     (:func:`_paired_reply_to`, by the pairing's id: a removed pairing or a task
     from another address sends nothing), with the answer key the sender gave,
     which stays kept for the answer. A task from the hand-made door has no
-    pairing and sends nothing. Returns ``{ok, status, detail}`` (``detail`` in
-    plain words, never the key). Never raises."""
+    pairing and sends nothing. Returns ``{ok, status, timed_out, why}``:
+    ``why`` is this computer's own plain reason when nothing was sent at all
+    (never the key, never the other computer's text). Never raises."""
+    def nothing(why: str) -> dict[str, Any]:
+        return {"ok": False, "status": 0, "timed_out": False, "why": why}
+
     spec = reply_spec_of(session)
     sid = str(getattr(session, "id", "") or "")
     if spec is None or not sid or spec.get("door") != DOOR_PEER:
-        return {"ok": False, "status": 0, "detail": "no paired computer waits on this task"}
+        return nothing("no paired computer waits on this task")
     if not spec.get("conversation_id"):
-        return {"ok": False, "status": 0, "detail": "the other computer sent no conversation to ask into"}
+        return nothing("it sent no conversation to ask into")
     try:
         token = await asyncio.to_thread(_read_reply_token, platform.secrets, sid)
     except Exception:  # noqa: BLE001
         token = ""
     if not token:
-        return {"ok": False, "status": 0, "detail": "no answer key for this task is held here"}
+        return nothing("no key for this task is held here")
     try:
         _paired, target, why = await asyncio.to_thread(_paired_reply_to, platform, spec)
     except Exception:  # noqa: BLE001 — unreadable: nothing is sent
         target, why = "", PAIRINGS_UNREADABLE
     if not target:
-        return {"ok": False, "status": 0, "detail": why or "that computer's address is not known here"}
+        return nothing(why or "its address is not known here")
     body = {**body, "conversation_id": spec["conversation_id"]}
-    status, text, exc, timed_out = await _bounded_post(target, body, token)
+    status, _text, exc, timed_out = await _bounded_post(target, body, token)
     if exc is None and status // 100 == 2:
-        return {"ok": True, "status": status, "detail": ""}
-    return {"ok": False, "status": status,
-            "detail": _plain_reply_failure(exc, status, text, timed_out=timed_out)}
+        return {"ok": True, "status": status, "timed_out": False, "why": ""}
+    return {"ok": False, "status": 0 if exc is not None else status, "timed_out": timed_out, "why": ""}
 
 
 async def _send_once(

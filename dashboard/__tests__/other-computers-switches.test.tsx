@@ -61,7 +61,7 @@ vi.mock("@/lib/useEvents", () => ({
 vi.mock("@/lib/desktopShell", () => ({ requestTidyRestart: vi.fn(async () => "restarting") }));
 
 import { OtherComputers } from "@/components/settings/OtherComputers";
-import { LATER_SWITCHES, PEER_EVENT_TYPES, decodePeers, switchLabel } from "@/lib/otherComputers";
+import { ASK_BACK_HINT, LATER_SWITCHES, PEER_EVENT_TYPES, decodePeers, switchLabel } from "@/lib/otherComputers";
 
 /** The daemon's one table (peers/allows.SWITCHES), as GET /peers sends it. */
 const SWITCHES = [
@@ -224,5 +224,25 @@ describe("reads", () => {
     });
     expect(v.switches.map((s) => s.key)).toEqual(SWITCHES.map((s) => s.key));
     expect(v.peers[0].allows).toEqual({ may_use_models: true });
+  });
+});
+
+describe("next leaps 41-b: asking back", () => {
+  it("says what “Ask me questions about tasks I send it” lets the other computer do, once it is in this version", async () => {
+    H.view = {
+      ...view([peer()]),
+      switches: SWITCHES.map((s) => (s.key === "may_ask_back" ? { ...s, ready: true } : s)),
+    };
+    fireEvent.click(await opened());
+    const box = await screen.findByTestId("peer-switches-laptop");
+    expect(within(box).getByRole("switch", { name: switchLabel("laptop", "Ask me questions about tasks I send it") }))
+      .toHaveAttribute("aria-checked", "false");
+    expect(screen.getByTestId("peer-ask-hint-laptop")).toHaveTextContent(ASK_BACK_HINT);
+  });
+
+  it("says nothing about it while it is not in this version", async () => {
+    fireEvent.click(await opened());
+    await screen.findByTestId("peer-switches-laptop");
+    expect(screen.queryByTestId("peer-ask-hint-laptop")).toBeNull();
   });
 });

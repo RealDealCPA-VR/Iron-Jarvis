@@ -404,6 +404,8 @@ def test_the_keep_list_names_real_tools_and_none_that_is_kept_away(tmp_path):
 
 
 @pytest.mark.parametrize("tool", ["browser_read_page", "pane_read", "config_list", "mcp_read_resource",
+                                  # 41-b: asking the sender, for a task whose sender does not allow it.
+                                  "ask_sender",
                                   # 17-b: the night review run now (it spends the owner's plan).
                                   "night_review_run"])
 async def test_a_tool_off_the_keep_list_is_refused_for_another_computers_task(

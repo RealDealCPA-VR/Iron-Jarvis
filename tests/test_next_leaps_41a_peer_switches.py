@@ -46,7 +46,13 @@ from iron_jarvis.agents.remote import RemoteAgentRegistry
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import Session, SessionStatus
 from iron_jarvis.daemon.app import create_app
-from iron_jarvis.daemon.auth import PEER_ALLOWS_PATH, PEER_DOOR_PATHS, TASK_DOOR_PATH, _is_exempt
+from iron_jarvis.daemon.auth import (
+    PEER_ALLOWS_PATH,
+    PEER_ANSWER_PATH,
+    PEER_DOOR_PATHS,
+    TASK_DOOR_PATH,
+    _is_exempt,
+)
 from iron_jarvis.daemon.routes import peers as R
 from iron_jarvis.peers import allows as A
 from iron_jarvis.peers import door as PD
@@ -207,8 +213,9 @@ async def test_a_new_pairing_has_every_switch_off_on_both_computers(tmp_path, la
             assert row["kept_note"] == "", "a new pairing is no pairing from before"
             # The card draws from the daemon's one table, in its order.
             assert [s["key"] for s in view["switches"]] == list(A.KEYS)
-            # Next leaps 42-a made "Use my models" ready; it starts off all the same.
-            assert [s["key"] for s in view["switches"] if s["ready"]] == [A.SEND_TASKS, A.USE_MODELS]
+            # Next leaps 42-a made "Use my models" ready, 41-b "Ask me questions";
+            # they start off all the same.
+            assert [s["key"] for s in view["switches"] if s["ready"]] == [A.SEND_TASKS, A.ASK_BACK, A.USE_MODELS]
     for app in (a, b):
         (peer,) = _peers(app)
         assert all(getattr(peer, k) is False for k in A.KEYS)
@@ -485,7 +492,8 @@ def test_an_older_iron_jarvis_probe_reads_as_taking_tasks():
 
 
 def test_the_peer_door_is_exempt_for_exactly_its_own_paths():
-    assert PEER_DOOR_PATHS == frozenset({PEER_ALLOWS_PATH})
+    # 41-b: the answer to a question a task asked (tests/test_next_leaps_41b_ask_back.py).
+    assert PEER_DOOR_PATHS == frozenset({PEER_ALLOWS_PATH, PEER_ANSWER_PATH})
     for path in PEER_DOOR_PATHS:
         assert path.startswith(PD.PREFIX) and _is_exempt(path)
     for guarded in ("/peer/v1", "/peer/v1/", "/peer/v1/allows/", "/peer/v1/allowsx", "/peer/v1/allows/x",
@@ -511,9 +519,13 @@ async def test_only_a_paired_computers_own_token_opens_the_peer_door(tmp_path, l
                 # Another method there is the install guard's, not the door's.
                 r = await raw.get(path, headers={"Authorization": f"Bearer {_laptop_token(a)}"})
                 assert r.status_code == 401 and r.json()["detail"] == "missing or invalid token"
-                # The laptop's own token opens it.
+                # The laptop's own token opens it (the answer door then asks
+                # its switch, "Send me tasks", which is off here: 41-b).
                 r = await raw.post(path, json=body, headers={"Authorization": f"Bearer {_laptop_token(a)}"})
-                assert r.status_code == 200, r.text
+                if path == PEER_ANSWER_PATH:
+                    assert r.status_code == 403 and r.json()["detail"] == A.tasks_off_words("desk", "laptop")
+                else:
+                    assert r.status_code == 200, r.text
         assert _view_of((await cb.get("/peers")).json(), "laptop")["they_allow"]["allows"] == [A.SEND_TASKS]
 
 

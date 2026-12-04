@@ -40,6 +40,7 @@ import {
   ADDRESS_PLACEHOLDER,
   ANSWERS_AFTER_RESTART,
   ANSWERS_CANNOT_COME_BACK,
+  ASK_BACK_HINT,
   CALL_IT_LABEL,
   CALL_IT_PLACEHOLDER,
   CANCEL_CODE,
@@ -219,6 +220,11 @@ function PeerSwitches({
             ))}
           </ul>
           <p className="text-[12px] leading-relaxed text-zinc-500">{SWITCHES_HINT}</p>
+          {ready.some((s) => s.key === "may_ask_back") && (
+            <p data-testid={`peer-ask-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
+              {ASK_BACK_HINT}
+            </p>
+          )}
           {ready.some((s) => s.key === "may_use_models") && (
             <p data-testid={`peer-models-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
               {MODELS_HINT}

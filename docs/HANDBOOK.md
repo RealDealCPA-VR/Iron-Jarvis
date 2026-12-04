@@ -129,6 +129,41 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Your other computer can ask you a question (v1.663.0)
+
+When your laptop sends a task to your desk (in a chat, write **@desk** and the
+task), the desk works on it with nobody in front of it. Before this version, a
+choice the task did not settle was guessed. Now the desk can ask you.
+
+**On the laptop.** Press the line under the desk (**Settings › Connections ›
+Your other computers**) and turn on **Ask me questions about tasks I send it**.
+It starts off. While it is on, a task you send the desk from a chat may ask you
+one short question at a time, at most three a task. The question appears in
+that chat as the desk's line, with **desk waits for your answer until 14:32,
+then decides by itself.**, its choices as buttons, and a box. Press a choice,
+or write your own answer and press **Send answer**. The line then shows **You
+answered:** and your answer, and the desk's task carries on with it. Its answer
+comes back to the same chat as before.
+
+**If you do not answer** within 30 minutes, the desk decides by itself and says
+in its answer what it decided. A press after that says **desk no longer waits
+for this answer**. If the chat is on your phone, the question says to answer it
+in Iron Jarvis on the laptop.
+
+**With the switch off**, the desk is told it cannot ask, decides by itself, and
+says so in its answer. Turning it off while a task runs refuses the next
+question, and nothing is written in your chat.
+
+**What an answer cannot do.** Your answer is your words about the task, never
+an OK: anything on the desk that needs an OK there is still not done. Only the
+computer that sent the task can answer its question; another paired computer
+is turned away.
+
+**Nothing to set up on the desk**: its **Send me tasks** switch for the laptop
+is all it needs, as before.
+
+---
+
 ## A copied fix request says what Iron Jarvis took your request to need (v1.666.0)
 
 When you copy a reply with the bug button (**Copy as a fix request**), the

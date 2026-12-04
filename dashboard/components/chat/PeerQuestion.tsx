@@ -23,7 +23,7 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { post } from "@/lib/api";
-import { failureOf } from "@/lib/loadFailed";
+import { failureOf, serverSentence } from "@/lib/loadFailed";
 import {
   PEER_ANSWERED,
   PEER_ANSWER_CHARS,
@@ -85,7 +85,9 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
         settle({ ...q, state: "gone", words: message || goneWords(q.peer) });
         return;
       }
-      setError(message || PEER_ANSWER_FAILED);
+      // A 4xx says why in the user's words; so does this route's 502 (the
+      // answer did not reach that computer: its words, never engine text).
+      setError((serverSentence(f) || f.status === 502) && message ? message : PEER_ANSWER_FAILED);
     } finally {
       setPending(null);
     }
