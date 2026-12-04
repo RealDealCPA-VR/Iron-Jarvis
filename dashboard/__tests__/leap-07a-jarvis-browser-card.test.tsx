@@ -246,6 +246,29 @@ describe("Jarvis browser card (07-a)", () => {
     );
   });
 
+  it("07-b: a site's nobody-there yes can be stopped here, and the downloads folder is named", async () => {
+    H.state.sites = [
+      { host: "reports.example", access: "act", unattended: true, last_used_at: null },
+      { host: "portal.example", access: "act", unattended: false, last_used_at: null },
+    ];
+    (H.state as Record<string, unknown>).downloads = "C:/Users/someone/Downloads/Jarvis browser";
+    render(<JarvisBrowserCard />);
+    expect((await screen.findByTestId("jarvis-browser-downloads")).textContent).toBe(
+      "Its downloads are saved in C:/Users/someone/Downloads/Jarvis browser",
+    );
+    // Only a site that has the yes shows it; there is no press that gives it.
+    expect(screen.queryByTestId("jarvis-browser-unattended-portal.example")).toBeNull();
+    const stop = screen.getByTestId("jarvis-browser-unattended-reports.example");
+    fireEvent.click(stop);
+    await screen.findByText("Stop that?");
+    expect(H.patches).toEqual([]);
+    fireEvent.click(screen.getByTestId("jarvis-browser-unattended-reports.example"));
+    await waitFor(() =>
+      expect(H.patches).toEqual([["/browser/jarvis/sites/reports.example", { access: "act", unattended: false }]]),
+    );
+    await screen.findByText("Recorded tasks no longer run on reports.example with nobody there.");
+  });
+
   it("a card whose first load failed watches its live view once it loads", async () => {
     H.failLoads = 1;
     H.state.running = true;

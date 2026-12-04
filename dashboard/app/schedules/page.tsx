@@ -44,6 +44,7 @@ import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import type { Schedule, ScheduleScript } from "@/lib/types";
 import { Modal } from "@/components/Modal";
 import { HeldOks } from "@/components/workflow/HeldOks";
+import { RecordedTaskRow } from "@/components/schedules/RecordedTaskRow";
 import { ReportsTo } from "@/components/ReportsTo";
 import { CHOOSE_FOLDER_WORDS, useFolderPicker } from "@/components/folders/FolderChip";
 import {
@@ -1189,6 +1190,15 @@ export default function SchedulesPage() {
                                   place="schedule"
                                   name={s.name}
                                   onRemoved={reload}
+                                />
+                                {/* Next leaps 07-b: a recorded task's last proof,
+                                    its picture, Allow and Check it. */}
+                                <RecordedTaskRow
+                                  name={s.name}
+                                  skill={s.replay}
+                                  browser={s.browser}
+                                  proof={s.proof}
+                                  onChanged={reload}
                                 />
                                 {/* Idea 39 (39-a): made in a chat, it reports there. */}
                                 {s.id ? (

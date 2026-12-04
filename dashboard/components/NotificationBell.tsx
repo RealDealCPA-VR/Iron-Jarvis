@@ -103,6 +103,7 @@ import {
 import { STATUS_HREF, loopWords } from "@/lib/loopWords";
 import { uncheckedWords } from "@/lib/statusWords";
 import { EVERYTHING_TAB_EVENT } from "@/lib/surfaces";
+import { pictureHref } from "@/lib/replayPicture";
 // v1.409.0: Build's Code view (a waiting Claude Code / Codex approval).
 import { announceBuildCodeLink, buildCodeHref, toolLabel } from "@/lib/buildApp";
 
@@ -182,6 +183,9 @@ export interface ActivityItem {
   body: string;
   /** v1.305.0: a row for the dropdown only — never pinged to the desktop. */
   quiet?: boolean;
+  /** 07-b: where a recorded task finished (the daemon's own
+   *  `/creative/file/...` path); the row shows a Picture link beside it. */
+  picture?: string;
   /** v1.374.0: the Build session a `build.turn_finished` row is about (its
    *  thread id). Its ping is skipped, and its badge count dropped, while the
    *  user is LOOKING at that session (lib/buildWatching) — they saw it end. */
@@ -349,6 +353,10 @@ export const BELL_ACTIVITY_TYPES: readonly string[] = [
   // negligible amount here. ONE quiet row, once ever; it opens the setting,
   // whose row has Turn off (the stop answer).
   "memory.meaning_on",
+  // Next leaps 07-b: a schedule's recorded task ran in the Jarvis browser
+  // with nobody there. Done is a quiet row; Needs you, could not prove it and
+  // failed are counted (nobody watched). Each carries its picture.
+  "browser.replay_finished",
 ];
 
 /** Every /events type the bell reads (v1.311.0, wave 3,
@@ -859,6 +867,24 @@ export function toActivity(e: IJEvent): ActivityItem | null {
       title: `A report arrived in ${title}`,
       body: name ? `From your ${REPORT_KIND_WORDS[kind] ?? "task"} “${name}”. The chat stays archived.` : "The chat stays archived.",
       quiet: true,
+    };
+  }
+  if (e.type === "browser.replay_finished") {
+    // 07-b: {schedule, status, words, picture_url, run_id}. The words are the
+    // daemon's own (Done only with every check passed). The row opens the
+    // picture when there is one (the daemon's file route), else Schedules.
+    const name = typeof p.schedule === "string" && p.schedule.trim() ? p.schedule.trim() : "a schedule";
+    const done = p.status === "done";
+    const pic = typeof p.picture_url === "string" && p.picture_url.startsWith("/creative/file/") ? p.picture_url : "";
+    return {
+      id: e.id,
+      ts: e.ts,
+      href: "/schedules",
+      ...(pic ? { picture: pic } : {}),
+      icon: CalendarClock,
+      title: done ? `Recorded task done: ${name}` : `Recorded task needs a look: ${name}`,
+      body: clip(typeof p.words === "string" ? p.words : ""),
+      ...(done ? { quiet: true } : { attention: true }),
     };
   }
   if (e.type === "memory.meaning_on") {
@@ -2508,6 +2534,17 @@ function ActivityRow({
         </span>
         <ArrowRight size={13} className="shrink-0 text-zinc-600" />
       </Link>
+      {item.picture ? (
+        <a
+          href={pictureHref(item.picture)}
+          target="_blank"
+          rel="noreferrer"
+          className="block px-4 pb-2 pl-15 text-[11px] text-zinc-400 underline"
+          data-testid={testId ? `${testId}-picture` : undefined}
+        >
+          Picture
+        </a>
+      ) : null}
     </li>
   );
 }

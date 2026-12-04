@@ -72,6 +72,8 @@ export interface JarvisState {
   window_open: boolean;
   tab_count: number;
   sites: JarvisSite[];
+  /** 07-b: the folder its downloads are saved in (absolute). */
+  downloads?: string;
 }
 
 interface JarvisView {
@@ -274,7 +276,30 @@ export function JarvisBrowserCard() {
                       data-testid={`jarvis-browser-site-${site.host}`}
                     >
                       <span className="min-w-0 break-all text-zinc-200">{site.host}</span>
-                      <span className="flex items-center gap-2">
+                      <span className="flex flex-wrap items-center gap-2">
+                        {/* 07-b: a schedule's Allow gave this site its "nobody
+                            there" yes; here it can be taken back, never given. */}
+                        {site.unattended && (
+                          <ConfirmButton
+                            label="Runs with nobody there"
+                            confirmLabel="Stop that?"
+                            title={`Recorded tasks may run on ${site.host} with nobody there. Press twice to stop; a schedule's Allow asks again.`}
+                            disabled={Boolean(busy)}
+                            testId={`jarvis-browser-unattended-${site.host}`}
+                            onConfirm={() =>
+                              act(
+                                `unattended:${site.host}`,
+                                () =>
+                                  patch(`/browser/jarvis/sites/${encodeURIComponent(site.host)}`, {
+                                    access: site.access,
+                                    unattended: false,
+                                  }),
+                                `Recorded tasks no longer run on ${site.host} with nobody there.`,
+                                "Couldn't change that site. Try again.",
+                              )
+                            }
+                          />
+                        )}
                         <label className="flex items-center gap-1 text-[12px] text-zinc-400">
                           <input
                             type="checkbox"
@@ -335,6 +360,11 @@ export function JarvisBrowserCard() {
             <p className="text-[12px] text-zinc-500" data-testid="jarvis-browser-calm-note">
               {JARVIS_BROWSER_NOTE}
             </p>
+            {data?.downloads ? (
+              <p className="break-all text-[12px] text-zinc-500" data-testid="jarvis-browser-downloads">
+                Its downloads are saved in {data.downloads}
+              </p>
+            ) : null}
             {note && <p className="text-[12px] text-zinc-300" role="status">{note}</p>}
             {problem && <p className="text-[12px] text-tone-danger" role="alert">{problem}</p>}
           </>
