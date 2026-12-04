@@ -464,6 +464,17 @@ async def test_with_it_on_the_desks_local_model_is_in_the_laptops_menu_and_a_clo
         r = await _relay(_token(a), {"model": HIDDEN_MODEL, "messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 404 and r.json()["detail"] == MR.not_shared_words("desk", HIDDEN_MODEL)
         assert gpu.calls == []
+        # Review round 10: judged again at the call, a server the desk itself
+        # reads as not answering is refused there, and nothing is sent.
+        pm_b = b.state.platform.providers
+        real_available = pm_b.available
+        pm_b.available = lambda name, *x, **k: name != "fleet-gpu" and real_available(name, *x, **k)
+        try:
+            r = await _relay(_token(a), {"model": LOCAL_MODEL, "messages": [{"role": "user", "content": "hi"}]})
+        finally:
+            del pm_b.available
+        assert r.status_code == 503 and r.json()["detail"] == MR.server_not_answering_words("desk", "Desk GPU"), r.text
+        assert gpu.calls == []
         # The Model servers page shows "desk" as a paired computer's server,
         # answering, with its models, and refuses to change it here.
         (view,) = [n for n in (await ca.get("/fleet")).json()["nodes"] if n["node"]["source"] == "peer"]
@@ -479,6 +490,12 @@ async def test_with_it_on_the_desks_local_model_is_in_the_laptops_menu_and_a_clo
                      ca.post(f"/fleet/nodes/{nid}/verify", json={})):
             res = await call
             assert res.status_code == 409 and "shared by a paired computer" in res.json()["detail"], res.text
+        # Review round 10: "verify all" here never asks the desk's server.
+        # The laptop has no server of its own, so the sweep reaches nothing.
+        assert [n.id for n in a.state.d.fleet.nodes() if n.source != "peer"] == []
+        before = len(gpu.calls)
+        swept = (await ca.post("/fleet/verify-all")).json()["results"]
+        assert [x["id"] for x in swept] == [] and len(gpu.calls) == before, swept
     finally:
         await _close(ca, cb)
 
