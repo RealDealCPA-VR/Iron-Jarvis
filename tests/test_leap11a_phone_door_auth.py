@@ -219,8 +219,14 @@ async def test_another_origin_is_refused_for_a_change_and_a_socket(setup):
         same = await c.post("/api/chat/approvals/x", json={"decision": "deny"}, headers={"Origin": ORIGIN})
         assert same.status_code == 404  # reached the app: no such card
         assert (await c.get("/api/health", headers=evil)).status_code == 200
-        form = await c.post("/pair", data={"code": "123456"}, headers=evil)
-        assert form.status_code == 403
+        # A RIGHT code from another page is refused for where it came from,
+        # and pairs nothing.
+        code, _ = door.codes.make()
+        before = len(door.store().list())
+        form = await c.post("/pair", data={"code": code, "name": "Elsewhere"}, headers=evil)
+        assert form.status_code == 403 and "did not come from this page" in form.text
+        assert D.COOKIE not in form.cookies
+        assert len(door.store().list()) == before
     outbox, task, _ = await _open_socket(door, cookie, origin="http://elsewhere.example")
     assert (await _next(outbox)) == {"type": "websocket.close", "code": 1008}
     await asyncio.wait_for(task, 10.0)
