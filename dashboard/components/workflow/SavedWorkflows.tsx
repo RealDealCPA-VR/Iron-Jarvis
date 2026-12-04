@@ -17,6 +17,7 @@
 // commits; when the check itself fails it says so instead of claiming
 // "nothing uses this".
 
+import { RehearseFirstLine } from "@/components/RehearseFirstLine";
 import { useCallback, useEffect, useState } from "react";
 import { FlaskConical, FolderOpen, Trash2, Workflow, X } from "lucide-react";
 import { useApi } from "@/lib/useApi";
@@ -41,6 +42,8 @@ export interface SavedWorkflowDef {
   standing_grants?: unknown;
   /** Leap 06-b: when Keep it was pressed on a rehearsal of it (null = never). */
   rehearsed_at?: string | null;
+  /** Leap 06-c: "Changed since rehearsal" (its steps edited after a kept one). */
+  rehearse?: unknown;
   /** Release 11: "It runs the same way each time and uses no model.", worked
    *  out by the daemon from the steps as they are now ("" when not true). */
   same_way?: string;
@@ -296,6 +299,8 @@ export function SavedWorkflows() {
                         </span>
                       ) : null}
                     </div>
+                    {/* Leap 06-c: its steps were edited after a kept rehearsal. */}
+                    <RehearseFirstLine kind="workflow" id={String(d.id ?? d.name)} raw={d.rehearse} />
                     {/* v1.505.0 (D10): what "Always for this workflow" let
                         it do, each with Remove. */}
                     <HeldOks

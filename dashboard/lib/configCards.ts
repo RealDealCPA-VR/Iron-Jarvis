@@ -42,6 +42,43 @@ export interface ConfigChangeCard {
   /** Leap 05-a: a rule's card says When, Do, Where it works and Limits —
    *  the daemon's words (composed by code, triggers/starts.describe). */
   rule?: RuleCardLines;
+  /** Leap 06-c: a rule, schedule or goal Jarvis just made that waits to be
+   *  kept: the card's "Ready to rehearse" section (Rehearse is its main
+   *  button; Keep it without rehearsing and Undo are text buttons). */
+  rehearse?: ReadyToRehearse;
+  /** Set on the message once Keep it without rehearsing was pressed. */
+  kept_live?: boolean;
+}
+
+/** Leap 06-c: what a record that waits to be kept shows on its card. */
+export interface ReadyToRehearse {
+  kind: "rule" | "schedule" | "goal";
+  id: string;
+  name: string;
+  /** "rehearse_next" | "rehearse_first". */
+  mode: string;
+  /** "Ready to rehearse". */
+  title: string;
+  /** What it waits for, in the daemon's words. */
+  words: string;
+}
+
+/** Whitelisted and cut; null for anything that is not one. */
+export function decodeReadyToRehearse(raw: unknown): ReadyToRehearse | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const kind = r.kind === "rule" || r.kind === "schedule" || r.kind === "goal" ? r.kind : null;
+  const id = typeof r.id === "string" ? r.id.trim().slice(0, 80) : "";
+  if (!kind || !id) return null;
+  const cut = (v: unknown, n: number) => (typeof v === "string" ? v.trim().slice(0, n) : "");
+  return {
+    kind,
+    id,
+    name: cut(r.name, 120),
+    mode: cut(r.mode, 40),
+    title: cut(r.title, 60) || "Ready to rehearse",
+    words: cut(r.words, 400),
+  };
 }
 
 /** Leap 05-a: the four lines of a rule's card (and of its row on Rules). */
@@ -96,7 +133,7 @@ export interface ModelDownloadCard {
 export interface RehearsalCard {
   kind: "rehearsal";
   rehearsal_id: string;
-  /** "rule" | "schedule". */
+  /** "rule" | "schedule" | "workflow" | "goal". */
   subject_kind: string;
   name: string;
 }
@@ -120,6 +157,7 @@ export function decodeConfigCards(raw: unknown): ConfigCard[] {
     const r = c as Record<string, unknown>;
     if (r.kind === "change" && str(r.key) && str(r.change_id)) {
       const rule = decodeRuleLines(r.rule);
+      const rehearse = decodeReadyToRehearse(r.rehearse);
       out.push({
         kind: "change",
         ...(str(r.title) ? { title: str(r.title).slice(0, 60) } : {}),
@@ -134,6 +172,8 @@ export function decodeConfigCards(raw: unknown): ConfigCard[] {
         ...(r.undone === true ? { undone: true } : {}),
         ...(r.undone === true && str(r.undone_note) ? { undone_note: str(r.undone_note).slice(0, 300) } : {}),
         ...(rule ? { rule } : {}),
+        ...(rehearse ? { rehearse } : {}),
+        ...(rehearse && r.kept_live === true ? { kept_live: true } : {}),
       });
     } else if (r.kind === "download" && str(r.id) && str(r.node_id)) {
       out.push({
@@ -164,7 +204,7 @@ export function decodeConfigCards(raw: unknown): ConfigCard[] {
       out.push({
         kind: "rehearsal",
         rehearsal_id: str(r.rehearsal_id),
-        subject_kind: str(r.subject_kind) === "schedule" ? "schedule" : "rule",
+        subject_kind: ["schedule", "workflow", "goal"].includes(str(r.subject_kind)) ? str(r.subject_kind) : "rule",
         name: str(r.name).slice(0, 120),
       });
     } else if (r.kind === "stack") {

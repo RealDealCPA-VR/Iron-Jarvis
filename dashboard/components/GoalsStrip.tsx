@@ -86,6 +86,8 @@ export interface GoalVerifier {
 
 export interface GoalRecord {
   id: string;
+  /** Leap 06-c: what it waits for, and "Changed since rehearsal". */
+  rehearse?: unknown;
   name: string;
   contract_text: string;
   state: GoalState;

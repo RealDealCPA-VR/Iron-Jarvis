@@ -129,6 +129,50 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## What Jarvis makes in chat is rehearsed before it runs for real (v1.663.0)
+
+A rule, a schedule or a goal you ask for in chat now starts as **Ready to
+rehearse**. Nothing it does happens for real until you have seen it work
+and kept it.
+
+**What you see.** The card under Jarvis's reply says **Ready to rehearse**,
+with one main button, **Rehearse**, and two quiet ones, **Keep it without
+rehearsing** and **Undo**. Rehearse runs it once, changing nothing, and
+shows the report right there; **Keep it** on the report makes it live.
+
+**A rule or a schedule waits for its next real one.** A rule waits on
+something that has not happened yet, so its card says "I will rehearse on
+the next real one and show you before it goes live." When that signal comes
+(or the schedule's time), it runs as a rehearsal instead: nothing changes,
+and its report arrives in the chat you made it in, with **Keep it** on it,
+plus one quiet row in the bell. The next signals start nothing while that
+report waits for you. Press **Keep it**, and the one after that runs for
+real. At most 3 rehearsals a day run this way for one rule or schedule.
+
+**A goal waits for you.** Its first try does not start. Rehearse it, or
+keep it; keeping it starts its first try. Its schedule does not run it
+before that. **Run now** on Autonomy still runs it, because you pressed it.
+
+**When you want it live at once.** Say so ("make it live now, no
+rehearsal"), or press **Keep it without rehearsing** on the card or on its
+row on Rules, Schedules or Autonomy. In chat that change has an Undo, which
+puts it back to waiting.
+
+**Changed since rehearsal.** When you change what a rule, schedule or
+workflow does after you kept its rehearsal (its task, its steps, what starts
+it, where it works), its row says **Changed since rehearsal** until it is
+rehearsed and kept again. Renaming it or changing where its results go does
+not count.
+
+**What is not rehearsed first.** A rule that starts a workflow, and a
+schedule that runs a workflow, an event or a recorded browser task, cannot
+be rehearsed this way, so they run for real as before. A schedule you
+accept from an Improvements offer can already be rehearsed on its offer.
+Rules, schedules and goals you make on their own pages are yours and run
+for real.
+
+---
+
 ## The night review looks at more of the day, and catches up a night your PC slept through (v1.669.0)
 
 If the night review is on, it now does three more things. There is nothing

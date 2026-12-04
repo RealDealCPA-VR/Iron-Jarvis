@@ -1,5 +1,6 @@
 "use client";
 
+import { RehearseFirstLine } from "@/components/RehearseFirstLine";
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -1270,6 +1271,8 @@ export default function SchedulesPage() {
                                 {new Date(s.rehearsed_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
                               </div>
                             ) : null}
+                            {/* Leap 06-c: made in chat, it waits to be kept. */}
+                            <RehearseFirstLine kind="schedule" id={s.id ?? ""} raw={s.rehearse} onChanged={reload} />
                           </td>
                           <td className="px-2 py-2.5 text-zinc-500" data-testid={`schedule-next-${s.name}`}>
                             {/* v1.446.0 (review items 23-24): a paused row

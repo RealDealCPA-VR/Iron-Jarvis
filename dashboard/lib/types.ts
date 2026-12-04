@@ -546,6 +546,8 @@ export interface WorkflowDraft {
 }
 
 export interface Schedule {
+  /** Leap 06-c: what it waits for, and "Changed since rehearsal". */
+  rehearse?: unknown;
   name: string;
   cron: string;
   kind: string;

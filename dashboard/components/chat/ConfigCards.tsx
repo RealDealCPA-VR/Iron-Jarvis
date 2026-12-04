@@ -152,6 +152,8 @@ function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (nex
     }
   }
 
+  // Leap 06-c: Rehearse is the main button; Undo is a text button beside it.
+  const waits = Boolean(card.rehearse && !card.kept_live);
   // v1.448.0 (Wave A, A3): the option's display name, never the wire value.
   const oldShown = showValue(card.old, card.old_label);
   const newShown = showValue(card.new, card.new_label);
@@ -204,13 +206,21 @@ function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (nex
           type="button"
           onClick={() => void undo()}
           disabled={busy}
-          className="rounded-lg border border-white/10 px-2.5 py-1 text-[12px] text-zinc-200 hover:border-white/20 disabled:opacity-50"
+          className={
+            waits
+              ? "text-[12px] text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
+              : "rounded-lg border border-white/10 px-2.5 py-1 text-[12px] text-zinc-200 hover:border-white/20 disabled:opacity-50"
+          }
         >
           Undo
         </button>
       </span>
       {/* Leap 05-a: a rule's card says When, Do, Where it works, Limits. */}
       {card.rule && <RuleLines lines={card.rule} testId="config-card-rule" />}
+      {/* Leap 06-c: what Jarvis made waits to be kept. */}
+      {card.rehearse && (
+        <ReadyToRehearseSection card={card} onSettle={onSettle} />
+      )}
       {error && (
         <p role="alert" className="basis-full text-[12px] text-tone-danger">
           {error}
@@ -234,6 +244,96 @@ export function replyStamp(reply: CardReply | null | undefined): { turn_id?: str
   if (!turn) return {};
   const thread = typeof reply?.threadId === "string" ? reply.threadId.trim() : "";
   return thread ? { turn_id: turn, thread_id: thread } : { turn_id: turn };
+}
+
+/** Leap 06-c: "Ready to rehearse" under the card of a rule, schedule or goal
+ *  Jarvis just made. Rehearse (the main button) runs it once, changing
+ *  nothing, and shows its report here (Keep it there makes it live); Keep it
+ *  without rehearsing (a text button) makes it live now. */
+function ReadyToRehearseSection({
+  card,
+  onSettle,
+}: {
+  card: ConfigChangeCard;
+  onSettle: (next: ConfigCard) => void;
+}) {
+  const ready = card.rehearse!;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [rehearsal, setRehearsal] = useState("");
+  const [live, setLive] = useState(card.kept_live ? "Runs for real" : "");
+
+  async function rehearse() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await post<{ id: string }>("/rehearsals", { kind: ready.kind, id: ready.id });
+      setRehearsal(res.id);
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "It could not be rehearsed. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function keepLive() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await post<{ words?: string }>("/rehearsals/live", { kind: ready.kind, id: ready.id });
+      setLive(typeof res.words === "string" && res.words ? res.words : "Runs for real.");
+      onSettle({ ...card, kept_live: true });
+      emitRecordChanged(card.key, "landed", card.change_id);
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "That did not change. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (live) {
+    return (
+      <p data-testid="ready-to-rehearse-live" className="basis-full text-[12px] text-zinc-400">
+        {live}
+      </p>
+    );
+  }
+  return (
+    <div data-testid="ready-to-rehearse" className="basis-full space-y-1.5 pt-1">
+      <p className="text-[12px] text-zinc-300">
+        <span className="font-medium text-zinc-100">{ready.title || "Ready to rehearse"}</span>
+        {ready.words ? <span className="text-zinc-400"> · {ready.words}</span> : null}
+      </p>
+      {rehearsal ? (
+        <RehearsalReport
+          id={rehearsal}
+          onKept={() => {
+            setLive("Kept. It runs for real from now on.");
+            onSettle({ ...card, kept_live: true });
+          }}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Button variant="primary" size="sm" onClick={() => void rehearse()} disabled={busy}>
+            Rehearse
+          </Button>
+          <button
+            type="button"
+            onClick={() => void keepLive()}
+            disabled={busy}
+            className="text-[12px] text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
+          >
+            Keep it without rehearsing
+          </button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="text-[12px] text-tone-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function CredentialCard({

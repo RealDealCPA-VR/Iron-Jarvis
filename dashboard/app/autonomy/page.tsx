@@ -1,5 +1,6 @@
 "use client";
 
+import { RehearseFirstLine } from "@/components/RehearseFirstLine";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -1376,6 +1377,8 @@ function GoalsSection() {
                         </span>
                       )}
                     </div>
+                    {/* Leap 06-c: made in chat, it waits to be kept. */}
+                    <RehearseFirstLine kind="goal" id={g.id} raw={g.rehearse} onChanged={goals.reload} />
                     {contract && (
                       <p
                         className={`mt-1.5 whitespace-pre-wrap text-sm text-zinc-400 ${

@@ -357,6 +357,10 @@ export const BELL_ACTIVITY_TYPES: readonly string[] = [
   // with nobody there. Done is a quiet row; Needs you, could not prove it and
   // failed are counted (nobody watched). Each carries its picture.
   "browser.replay_finished",
+  // Leap 06-c: a rule or schedule Jarvis made in chat was rehearsed on a real
+  // one. ONE quiet row a day per rule or schedule (the daemon counts); Keep it
+  // on its report is the stop answer. It opens the chat its report went to.
+  "rehearsal.ready",
 ];
 
 /** Every /events type the bell reads (v1.311.0, wave 3,
@@ -866,6 +870,25 @@ export function toActivity(e: IJEvent): ActivityItem | null {
       icon: MessageSquare,
       title: `A report arrived in ${title}`,
       body: name ? `From your ${REPORT_KIND_WORDS[kind] ?? "task"} “${name}”. The chat stays archived.` : "The chat stays archived.",
+      quiet: true,
+    };
+  }
+  if (e.type === "rehearsal.ready") {
+    // Leap 06-c: {rehearsal_id, kind, subject_id, name (null when Local
+    // only), status, thread_id}. Its report is in the chat that made it.
+    const thread = typeof p.thread_id === "string" ? p.thread_id.trim() : "";
+    const name = typeof p.name === "string" ? p.name.trim() : "";
+    const kind = p.kind === "schedule" ? "schedule" : "rule";
+    const failed = p.status === "failed";
+    return {
+      id: e.id,
+      ts: e.ts,
+      href: thread ? `/chat?thread=${encodeURIComponent(thread)}` : kind === "schedule" ? "/schedules" : "/reflex",
+      icon: MessageSquare,
+      title: failed
+        ? `Your ${kind}${name ? ` “${name}”` : ""} could not be rehearsed`
+        : `Your ${kind}${name ? ` “${name}”` : ""} was rehearsed on a real one`,
+      body: "Nothing was changed. Keep it on its report to let it run for real.",
       quiet: true,
     };
   }

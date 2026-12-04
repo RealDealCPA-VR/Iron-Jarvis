@@ -1,5 +1,6 @@
 "use client";
 
+import { RehearseFirstLine } from "@/components/RehearseFirstLine";
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -106,6 +107,8 @@ interface ReflexRule {
   last_href?: string | null;
   /** Leap 06-a: when Keep it was pressed on a rehearsal of this rule. */
   rehearsed_at?: string | null;
+  /** Leap 06-c: what it waits for, and "Changed since rehearsal". */
+  rehearse?: unknown;
   /** Leap 05-a: what a file rule watches / a download rule hears; 05-b:
    *  which task a "when another task fails" rule listens for. */
   start?: {
@@ -835,6 +838,8 @@ export default function ReflexPage() {
                 )}
               </p>
             )}
+            {/* Leap 06-c: made in chat, it waits to be kept. */}
+            <RehearseFirstLine kind="rule" id={r.id} raw={r.rehearse} onChanged={reload} />
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-600">
               <span>
                 Fired <span className="text-zinc-400">{r.fire_count}×</span>
