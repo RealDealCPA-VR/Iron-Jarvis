@@ -506,18 +506,24 @@ def pick_tool(entry: Any) -> str:
     return ""
 
 
-def _why_no_lookup(d: Any, ceiling: Any, max_tools: Any) -> str:
+def _why_no_lookup(d: Any, ceiling: Any, max_tools: Any, tool_ceiling: Any = None) -> str:
     """Why the lookup tool is not among the reply's tools, as a code of
-    ``join.WHY_CODES``: the user set it to Never run, or a weak model's tool
-    limit was full when it would have been armed (``chat_turn`` arms it only
-    while there is room), else only that it is not there."""
-    try:
-        from .join import NAME
+    ``join.WHY_CODES``: the user set it to Never run, the chat's own list of
+    tools leaves it out (``tool_ceiling``), or a weak model's tool limit was
+    full when it would have been armed (``chat_turn`` arms it only while
+    there is room), else only that it is not there."""
+    from .join import NAME
 
+    try:
         perms = getattr(d.platform, "permissions", None)
         if perms is not None and getattr(perms.mode_for(NAME), "value", "") == "deny":
             return "lookup_denied"
     except Exception:  # noqa: BLE001 — not known: the plainer reason below
+        pass
+    try:
+        if tool_ceiling is not None and NAME not in {str(n) for n in tool_ceiling}:
+            return "surface"
+    except TypeError:
         pass
     try:
         if ceiling is not None and max_tools is not None and int(ceiling) < int(max_tools):
@@ -528,7 +534,8 @@ def _why_no_lookup(d: Any, ceiling: Any, max_tools: Any) -> str:
 
 
 def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = (),
-                    ceiling: Any = None, max_tools: Any = None) -> tuple[list[str], list[dict[str, Any]]]:
+                    ceiling: Any = None, max_tools: Any = None,
+                    tool_ceiling: Any = None) -> tuple[list[str], list[dict[str, Any]]]:
     """The answer lines and the join rows for *routed* (both empty when there
     is nothing to bring, or the lookup tool is not among the reply's tools:
     the user may have set it to Never run, or a weak model's budget kept it
@@ -538,8 +545,9 @@ def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = 
     reasons are said), and a pick whose outcome is settled HERE is kept on
     ``routed.pre``: every pick, when the lookup tool is not among the reply's
     tools (with why: :func:`_why_no_lookup`, or "already" for a tool the reply
-    holds); a page step this PC does not need; a page or a "not offered" line
-    named to the model (nothing to join)."""
+    holds); a page step this PC does not need (recorded, never told: it
+    wanted no place, ``_no_place``); a page or a "not offered" line named to
+    the model (nothing to join)."""
     from .join import GOT_NONE, NAME, ROUTED
     from .tool import _not_needed, entry_line
 
@@ -552,9 +560,12 @@ def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = 
         return [], []
     names = {str(n) for n in (armed or ())}
     if NAME not in names:
-        why = _why_no_lookup(d, ceiling, max_tools)
+        why = _why_no_lookup(d, ceiling, max_tools, tool_ceiling)
         holds = names | {str(n) for n in (held or ())}
         for entry in routed.entries:
+            if _not_needed(entry):
+                routed.pre.setdefault(entry.id, (GOT_NONE, "not_needed"))
+                continue
             tool = pick_tool(entry)
             routed.pre.setdefault(entry.id, (GOT_NONE, "already" if tool and tool in holds else why))
         return [], []
@@ -599,15 +610,21 @@ def outcomes(routed: "Routed | None") -> list[tuple[Any, str, str, str]]:
     return out
 
 
+#: Outcomes kept in the record but never told to the model: a page step
+#: this PC no longer needs wanted no place (it was skipped in silence before
+#: release 2, and telling it would ask a reply that ended on words again).
+UNTOLD_WHY = frozenset({"not_needed"})
+
+
 def _no_place(routed: "Routed | None") -> tuple[list[str], dict[str, tuple[str, str]]]:
-    """The picks that got no place, by the name the model knows them by,
-    and their outcomes."""
+    """The picks that wanted a place and got none, by the name the model
+    knows them by, and their outcomes."""
     from .join import GOT_NONE
 
     names: list[str] = []
     fates: dict[str, tuple[str, str]] = {}
     for entry, tool, got, why in outcomes(routed):
-        if got != GOT_NONE:
+        if got != GOT_NONE or why in UNTOLD_WHY:
             continue
         name = tool or str(getattr(entry, "id", "") or "")
         if name and name not in fates:
@@ -649,7 +666,8 @@ def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx:
         from .join import FOUND, NAME, join_found, turn_key
 
         lines, rows = _lines_and_rows(d, routed, armed, held=lists.get("ask_armed") or (),
-                                      ceiling=lists.get("ceiling"), max_tools=lists.get("max_tools"))
+                                      ceiling=lists.get("ceiling"), max_tools=lists.get("max_tools"),
+                                      tool_ceiling=lists.get("tool_ceiling"))
         key = turn_key(ctx)
         if routed is not None and key:
             routed.key = key
@@ -674,7 +692,8 @@ def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx:
 
 
 def note_late(d: Any, routed: "Routed | None", *, armed: Any, msgs: list, ctx: Any,
-              held: Any = (), ceiling: Any = None, max_tools: Any = None) -> bool:
+              held: Any = (), ceiling: Any = None, max_tools: Any = None,
+              tool_ceiling: Any = None) -> bool:
     """The picks arrived while a tool round ran: leave them for THIS round's
     join (``join.FOUND``; the lane calls ``join_found`` right after, as for
     the model's own lookups) and say what was found on the round's newest
@@ -688,7 +707,8 @@ def note_late(d: Any, routed: "Routed | None", *, armed: Any, msgs: list, ctx: A
         from ..providers.adapters.base import LLMMessage
         from .join import FOUND, turn_key
 
-        lines, rows = _lines_and_rows(d, routed, armed, held=held, ceiling=ceiling, max_tools=max_tools)
+        lines, rows = _lines_and_rows(d, routed, armed, held=held, ceiling=ceiling, max_tools=max_tools,
+                                      tool_ceiling=tool_ceiling)
         key = turn_key(ctx)
         if routed is not None and key:
             routed.key = key

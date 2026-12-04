@@ -8952,7 +8952,7 @@ async def chat_stream(
                         stopped=(handle.wait_stopped if handle is not None else None))
                     _rf_in, _rf_o, _rf_n = _chat_turn.note_route_late(
                         _route, d, armed=armed, msgs=msgs, ctx=ctx, tally=_tally,
-                        ask_armed=ask_armed, ceiling=_arm_ceiling)
+                        ask_armed=ask_armed, ceiling=_arm_ceiling, tool_ceiling=tool_ceiling)
                     usage_in += _rf_in
                     usage_out += _rf_o
                     completions += _rf_n

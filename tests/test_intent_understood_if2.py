@@ -308,7 +308,11 @@ def test_a_fourth_pick_past_the_places_is_said(desk):
 
 
 @pytest.mark.asyncio
-async def test_a_pick_that_arrives_after_the_reply_began_is_told_in_a_note_of_iron_jarvis(desk, monkeypatch):
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_pick_that_arrives_after_the_reply_began_is_told_in_a_note_of_iron_jarvis(desk, monkeypatch, lane):
+    """Both lanes hand their own tool limit to the late note (lock-step): a
+    lane that dropped it would say "not among this reply's tools" instead of
+    the full limit."""
     app, ws = desk
     monkeypatch.setattr(RT, "HEAD_START_S", 0.05)
     _weak(app, monkeypatch)
@@ -322,7 +326,7 @@ async def test_a_pick_that_arrives_after_the_reply_began_is_told_in_a_note_of_ir
 
     routing_in_before_the_round_ends(app, monkeypatch, "list_files")
     model = Slow([first, "Done."], picks=["pdf_arrange"])
-    await _stream(app, _weak_body(ws), model)
+    await (_stream if lane == "stream" else _post)(app, _weak_body(ws), model)
     assert "pdf_arrange" not in " ".join(model.systems[0].split(RT.NO_PLACE_LEAD)[1:]), "not known yet"
     said = model.user_texts[1][-1]
     assert said.startswith(RT.LATE_NO_PLACE_LEAD), said
@@ -475,3 +479,105 @@ def test_a_late_note_needs_a_round_with_tool_results(desk):
     msgs.append(LLMMessage(role="tool", tool_call_id="c1", name="list_files", content="a.txt"))
     RT.note_late(SimpleNamespace(platform=p), routed, armed=[], msgs=msgs, ctx=ctx, ceiling=3, max_tools=6)
     assert msgs[-1].role == "user" and "`pdf_arrange` did not join: " + J.WHY_BUDGET in msgs[-1].content
+
+
+# =========================================================================== #
+# a page step this PC no longer needs wanted no place: recorded, never told
+# =========================================================================== #
+def _a_page(app) -> str:
+    _text, by_id = RT.catalog(app.state.platform)
+    return next(i for i, e in sorted(by_id.items()) if e.kind == "page")
+
+
+@pytest.mark.parametrize("armed", [[NAME], []])
+def test_a_page_step_this_pc_does_not_need_is_recorded_but_not_told(desk, monkeypatch, armed):
+    from iron_jarvis.capability_search import tool as T
+
+    app, _ws = desk
+    p = app.state.platform
+    page = _a_page(app)
+    monkeypatch.setattr(T, "_not_needed", lambda entry: entry.id == page)
+    ctx = SimpleNamespace(session_id="chat", turn_id=f"turn-if2-notneeded-{len(armed)}")
+    body = SimpleNamespace(auto_tools=True, granted_tools=[])
+    routed = _routed(app, [page])
+    lists = _lists(p, ctx, armed=list(armed), ceiling=3)
+    for found_text in (True, False):
+        assert RT.join_routed(SimpleNamespace(platform=p), body, routed, found_text=found_text, **lists) == ""
+    assert RT.told_line(routed) == ""
+    ((_entry, _tool, got, why),) = RT.outcomes(routed)
+    assert (got, why) == (J.GOT_NONE, "not_needed")
+
+
+@pytest.mark.asyncio
+async def test_a_reply_whose_only_pick_is_a_step_not_needed_is_not_asked_again(desk, monkeypatch):
+    """The end-of-reply path asks the model again only when there is
+    something to say: a page step this PC no longer needs is not."""
+    from iron_jarvis.capability_search import tool as T
+    from iron_jarvis.daemon import chat_turn as CT
+
+    app, _ws = desk
+    p = app.state.platform
+    page = _a_page(app)
+    monkeypatch.setattr(T, "_not_needed", lambda entry: entry.id == page)
+    routed = _routed(app, [page])
+
+    async def wait():
+        return routed
+
+    route = SimpleNamespace(used=False, wait=wait, bill=lambda tally: (0, 0, 0))
+    ctx = SimpleNamespace(session_id="chat", turn_id="turn-if2-notneeded-end")
+    lists = _lists(p, ctx)
+    lists.pop("max_tools")
+    note, _used = await CT.route_first_at_end(route, SimpleNamespace(platform=p),
+                                              SimpleNamespace(auto_tools=True, granted_tools=[]),
+                                              wanted=True, tally=None, **lists)
+    assert note == "", note
+
+
+def test_a_chat_whose_own_tool_list_leaves_the_lookup_out_says_so(desk):
+    """The chat's own list of tools (``tool_ceiling``) is read before the
+    tool limit is guessed at."""
+    app, _ws = desk
+    p = app.state.platform
+    ctx = SimpleNamespace(session_id="chat", turn_id="turn-if2-ceiling")
+    routed = _routed(app, ["pdf_arrange"])
+    text = RT.join_routed(SimpleNamespace(platform=p), SimpleNamespace(auto_tools=True, granted_tools=[]),
+                          routed, **_lists(p, ctx, armed=["list_files"], ceiling=3,
+                                           tool_ceiling=frozenset({"list_files"})))
+    assert "`pdf_arrange` did not join: " + J.WHY_SURFACE + "." in text, text
+    ((_entry, _tool, got, why),) = RT.outcomes(routed)
+    assert (got, why) == (J.GOT_NONE, "surface")
+
+
+@pytest.mark.asyncio
+async def test_a_late_pick_in_a_chat_whose_tool_list_leaves_the_lookup_out_is_told_why(desk, monkeypatch):
+    """The stream lane hands its own ``tool_ceiling`` to the late note: a
+    chat surface whose tool list leaves the lookup out (the browser
+    sidebar's) says so, not "not among this reply's tools"."""
+    from iron_jarvis.daemon.routes.chat import stream_chat_turn
+    from iron_jarvis.daemon.schemas import ChatBody
+    from iron_jarvis.personas.builtins import BUILTIN_PERSONAS
+    from tests.test_route_first_v1489 import routing_in_before_the_round_ends
+
+    app, ws = desk
+    p = app.state.platform
+    monkeypatch.setattr(RT, "HEAD_START_S", 0.05)
+    (ws / "notes.txt").write_text("hello\n", encoding="utf-8")
+
+    def first(m):
+        m.gate.set()
+        return _call(1, "list_files", path=".")
+
+    routing_in_before_the_round_ends(app, monkeypatch, "list_files")
+    model = Slow([first, "Done."], picks=["pdf_arrange"])
+    monkeypatch.setattr(p.router, "stream", model.stream)
+    monkeypatch.setattr(p.router, "complete", model.complete)
+    ceiling = frozenset({"list_files"})
+    body = ChatBody(**_body(ws, ASK, tools=["list_files"], thread_id=THREAD))
+    gen = await stream_chat_turn(p, BUILTIN_PERSONAS, body, tool_ceiling=ceiling, arm_family=ceiling)
+    async for _ in gen:
+        pass
+    assert len(model.route_calls) == 1, "the understanding step ran"
+    said = model.user_texts[1][-1]
+    assert said.startswith(RT.LATE_NO_PLACE_LEAD), said
+    assert "`pdf_arrange` did not join: " + J.WHY_SURFACE + "." in said, said

@@ -4263,14 +4263,15 @@ async def _second_look(route: "RouteFirst", ids: list, stopped: Any) -> set:
 
 
 def note_route_late(route: "RouteFirst | None", d: Any, *, armed: Any, msgs: list, ctx: Any,
-                    tally: Any, ask_armed: Any = (), ceiling: Any = None) -> tuple[int, int, int]:
+                    tally: Any, ask_armed: Any = (), ceiling: Any = None,
+                    tool_ceiling: Any = None) -> tuple[int, int, int]:
     """AT THE END OF A TOOL ROUND: if the routing call answered meanwhile,
     what it found is left for this round's join (the lane calls
     ``join_found_tools`` right after) and said on the round's newest tool
     result. Returns the usage to add. MIRROR NOTE (lock-step). Never raises.
 
-    Intent-first release 2: ``ask_armed`` and ``ceiling`` (the lane's own)
-    say why a pick got no place when the lookup is not among the reply's
+    Intent-first release 2: ``ask_armed``, ``ceiling`` and ``tool_ceiling``
+    (the lane's own) say why a pick got no place when the lookup is not among the reply's
     tools; such a pick is named in a note of Iron Jarvis's own."""
     try:
         if route is None:
@@ -4284,7 +4285,7 @@ def note_route_late(route: "RouteFirst | None", d: Any, *, armed: Any, msgs: lis
         from ..capability_search import route as _route
 
         _route.note_late(d, routed, armed=armed, msgs=msgs, ctx=ctx, held=ask_armed or (),
-                         ceiling=ceiling, max_tools=_MAX_ARMED_TOOLS)
+                         ceiling=ceiling, max_tools=_MAX_ARMED_TOOLS, tool_ceiling=tool_ceiling)
         used = route.bill(tally)
         return (owed[0] + used[0], owed[1] + used[1], owed[2] + used[2])
     except Exception:  # noqa: BLE001
