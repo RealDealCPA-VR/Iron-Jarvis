@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import timedelta
 
 import pytest
 from sqlmodel import select
@@ -236,11 +237,18 @@ async def test_resume_when_ready_continues_after_the_reset(app, fake, work, monk
     wait = view["account_wait"]
     assert wait["account"] == "c-work" and wait["resets_at"] and wait["next_check_at"]
     assert accounts.iso_utc(wait["resets_at"]) == card["resets_at"]
-    # Before the reset nothing is checked and nothing runs.
+    # Before the reset nothing is checked and nothing runs. The pass is told
+    # the time (a second before the wait is due), never the wall clock: on a
+    # slow runner the 1.5 s park had passed before this line ran, and a pass
+    # on the wall clock found the wait due (tests.yml 47308195434, backend
+    # (5): passed only on its retry).
     fake.queries.clear()
-    assert await build_routes.resume_due(app.state.d) == []
+    due_at = build_routes._parse_iso(wait["next_check_at"]) or build_routes._parse_iso(wait["resets_at"])
+    assert await build_routes.resume_due(app.state.d, now=due_at - timedelta(seconds=1)) == []
     assert picks(fake) == [] and len(beh.calls) == 1
-    # After it: a pinned pick of THAT account, then the same conversation goes on.
+    # After it: a pinned pick of THAT account, then the same conversation goes
+    # on. The fake Iron-Proxy parks the account on the wall clock for 1.5 s, so
+    # this wait is for the fake's park only (a slower runner only waits longer).
     await asyncio.sleep(1.7)
     resumed = await build_routes.resume_due(app.state.d)
     assert resumed == [sid]
