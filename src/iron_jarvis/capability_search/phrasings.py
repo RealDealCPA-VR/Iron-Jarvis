@@ -1006,6 +1006,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'repair checks without me stepping in',
         'turn on automatic PR check fixing',
     ),
+    'ci_autofix_build_code': (
+        'fix failed checks in Build Code too',
+        'let Codex fix my failing pull request checks',
+        'have Claude Code repair broken checks by itself',
+        'auto-fix checks on my Build Code pull requests',
+        'send failed checks back to my coding tool',
+        'stop fixing checks in Build Code',
+        'fix CI for my Codex sessions automatically',
+        'let my coding tool fix the failing build',
+    ),
     'ci_reviewer': (
         'Who checks my fix before it goes up',
         'Pick which AI double-checks the code fix',

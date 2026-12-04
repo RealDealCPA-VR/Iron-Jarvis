@@ -858,6 +858,22 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="allow", floor_when=(True,),
       aliases=("fix failing checks", "ci autofix", "auto fix ci", "fix ci", "pull request checks",
                "watch my pull requests")),
+    # 22-c (R4.10, hosted/ci_fix_app): Build › Code's pull requests too. Not
+    # set until chosen: the first failed check on a Build › Code session's own
+    # branch asks ONCE on its line. ON from chat is carded every time (it
+    # pushes with no card); off applies at once.
+    S("ci_autofix_build_code", "Fix failed checks in Build › Code too", "automation", "bool",
+      "When a Build › Code session works on its own branch and its pull request has a failed check, "
+      "Iron Jarvis sends the failure to that session's own coding tool as a message, which uses your "
+      "plan. Claude Code or Codex reviews the fix, and "
+      "only an approved fix is pushed to the pull request's own branch, at most 3 rounds, never with "
+      "force. A session that works in your folder directly is never pushed: its line offers Fix it. "
+      "Off: the failed checks are shown with Fix it, which sends them to the tool as your own "
+      "message. Not set: the first failed check asks once. Needs \"Fix my pull requests' failing "
+      "checks\" on.",
+      tier="allow", unset_ok=True, floor_when=(True,),
+      aliases=("fix failed checks in build code", "build code pull request checks",
+               "fix checks with codex", "fix checks with claude code", "ci autofix build code")),
     S("ci_reviewer", "Who reviews a check fix", "automation", "enum",
       "The cloud model that reviews a fix of a pull request's failing checks before Iron Jarvis "
       "pushes it. Automatic: Claude Code or Codex, whichever is connected, the one that did not write "

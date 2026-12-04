@@ -468,7 +468,7 @@ def _ci_facts(rec: Any) -> dict[str, Any]:
         return {"url": url, "open": False, "checks": "", "merged_at": _iso(rec.updated_at) if merged else ""}
     checks = {
         CI.WATCHING: PR_WAITING, CI.FIX_DUE: PR_FIXING, CI.FIXING: PR_FIXING, CI.REVIEWING: PR_FIXING,
-        CI.PASSING: PR_PASSING, CI.GAVE_UP: PR_FAILING, CI.ASKING: PR_FAILING,
+        CI.PASSING: PR_PASSING, CI.GAVE_UP: PR_FAILING, CI.ASKING: PR_FAILING, CI.HELD: PR_FAILING,
     }.get(state, "")
     return {"url": url, "number": str(getattr(rec, "pr_number", "") or ""), "open": bool(url),
             "checks": checks, "merged_at": ""}
@@ -766,12 +766,17 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             merged_at = ""
         pr_url = (git or {}).get("pr_url", "") or (direct or {}).get("url", "")
         pr_number = (git or {}).get("pr_number", "") or str((direct or {}).get("number") or "")
+        # 22-c (R4.10): a Build › Code pull request is watched too; its checks
+        # in one word, from the same watch record a Chat › Code card reads.
+        watch = ci.get(sid)
+        pr_checks = str(_ci_facts(watch).get("checks") or "") if watch is not None and pr_url else ""
         facts = {
             "asking": asking, "running": running, "checking": checking, "limit": limit,
             "not_done": (W_REPLY_FAILED if ended == "failed" else W_AT_LIMIT if ended == "limit" else "")
             if unsettled else "",
             "check": rec["check"], "unsettled": unsettled,
-            "pr_open": bool(pr_url) and not merged_at, "pr_checks": "",
+            "pr_open": bool(pr_url) and not merged_at, "pr_checks": pr_checks,
+            "fixing": bool(pr_url) and not merged_at and pr_checks == PR_FIXING,
             "merged_at": merged_at, "merged_words": merged_words,
         }
         lane = lane_of(facts, moment)
@@ -783,7 +788,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "title": _first_line(getattr(r, "title", "") or "") or NEW_SESSION_TITLE,
             "tool": str(getattr(r, "harness", "") or ""), "folder": SG.checkout_of(r),
             "branch": (git or {}).get("branch", "") or str((direct or {}).get("branch") or ""),
-            "pr": _pr_chip(pr_url, pr_number, "") if facts["pr_open"] else None,
+            "pr": _pr_chip(pr_url, pr_number, pr_checks) if facts["pr_open"] else None,
             "check": counts or (CHECK_PASSED_WORDS if rec["check"] == "passed"
                                 else CHECK_FAILED_WORDS if rec["check"] == "failed" else ""),
             "why": why_of(facts, lane), "at": _iso(getattr(r, "updated_at", None)), "session_id": sid,

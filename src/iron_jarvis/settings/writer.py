@@ -833,6 +833,15 @@ class ConfigWriter:
                 notices.withdraw_switched_off(self.platform)
             except Exception:  # noqa: BLE001 — the list's own read skips them too
                 log.warning("suggestions of a switched-off kind could not be taken off the list", exc_info=True)
+        if any(k in ("ci_autofix", "ci_autofix_build_code") for k in updated):
+            # 22-c: a yes to fixing failed checks by itself is acted on now,
+            # not at the watch's next pass.
+            try:
+                from ..daemon.routes.ci_watch import wake_ci_loop
+
+                wake_ci_loop()
+            except Exception:  # noqa: BLE001 — the next pass picks it up
+                pass
         if "opencode_local_models" in updated:
             try:
                 self.platform.providers.refresh_opencode()

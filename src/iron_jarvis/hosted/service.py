@@ -2154,6 +2154,12 @@ class HostedService:
         from . import proof as PROOF
 
         view["checking"] = PROOF.checking(self, view["id"])
+        # 22-c: the pull request's watch can write the next line by itself
+        # (read again while it holds), and whether the yes to fixing failed
+        # checks by itself is still to be asked. In memory, no read.
+        from . import ci_fix_app as CIA
+
+        view.update(CIA.view_facts(self.platform, view["id"]))
         # v1.422.0 (B4): the programs the reaper keeps this session open for
         # (masked command + ports, never a pid) with the line that says so and
         # how to stop it; and the words of a stop that ended programs (until
@@ -2865,6 +2871,10 @@ class HostedService:
                 if marked:
                     await asyncio.to_thread(CK.unmark_own_store, self.home, sid)
                 raise
+            # 22-c: its pull request's watch goes with it.
+            from . import ci_fix_app as CIA
+
+            await asyncio.to_thread(CIA.forget, self.engine, sid)
             # v1.543.0: its checkpoints' hidden refs leave the folder's
             # repository with it (before a folder of its own is removed).
             await asyncio.to_thread(CK.forget_session, self.home, sid, str(getattr(row, "folder", "") or ""))

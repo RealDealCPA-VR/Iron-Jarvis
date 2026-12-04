@@ -127,9 +127,13 @@ ASKING = "asking"
 STOPPED = "stopped"
 #: The pull request was merged or closed.
 CLOSED = "closed"
-STATES = (WATCHING, FIX_DUE, FIXING, REVIEWING, PASSING, GAVE_UP, ASKING, STOPPED, CLOSED)
+#: 22-c (R4.10, Build › Code only, ``hosted/ci_fix_app``): a check failed and
+#: the fix waits for the user's press (Fix it) or for the yes to fixing by
+#: itself; nothing is read from GitHub meanwhile.
+HELD = "held"
+STATES = (WATCHING, FIX_DUE, FIXING, REVIEWING, PASSING, GAVE_UP, ASKING, STOPPED, CLOSED, HELD)
 #: The states a new push of the branch (by the user) starts watching again.
-SETTLED = (PASSING, GAVE_UP, ASKING, STOPPED)
+SETTLED = (PASSING, GAVE_UP, ASKING, STOPPED, HELD)
 
 #: What a session's line / bell row is about (``ci`` on the line, ``kind`` on
 #: the events).

@@ -1407,6 +1407,15 @@ class Config(BaseModel):
     #: session's own provider when there is one), "claude-cli" or "codex-cli".
     #: None connected: the fix waits for the user, never pushed by itself.
     ci_reviewer: str = "auto"
+    #: 22-c (R4.10, ``hosted/ci_fix_app``): Build › Code's pull requests too.
+    #: A Build › Code session on its OWN branch whose pull request has a
+    #: failed check gets the failure as a hidden message to its own coding
+    #: tool; ``ci_reviewer`` approves the fix before Iron Jarvis pushes it
+    #: (the same watch, rounds and refusals as above). None = never chosen:
+    #: the first failed check asks ONCE on that session's line; until then,
+    #: and when False, the line offers Fix it (an ordinary message). Needs
+    #: ``ci_autofix`` on too. Read live; ON from chat asks first.
+    ci_autofix_build_code: bool | None = None
     #: v1.393.0 (decision 4): ACCOUNT GROUPS — ``{group name: [Iron-Proxy
     #: account ids]}``, made by the user on the Iron-Proxy card. A coding
     #: session whose account reaches its limit moves BY ITSELF only to another

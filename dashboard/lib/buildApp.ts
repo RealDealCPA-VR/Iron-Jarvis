@@ -29,6 +29,7 @@ import { SUBSCRIPTION_CLI_ROWS } from "./subscriptionClis";
 import { secondsText } from "./durationWords";
 import { commentLines, decodeComments, type CommentBody } from "./codeComments";
 import { decodeProofMark, type ProofMark } from "./buildAppProof";
+import { decodeCiMark, type CiMark } from "./buildCodeCi";
 import { branchLine, decodeSessionGit, type SessionGit } from "./buildGit";
 
 // ── the view and the address ────────────────────────────────────────────────
@@ -597,6 +598,12 @@ export interface CodeSession {
   /** v1.417.0: the tool is writing a reply no message of the user's owns
    *  (Claude Code's report once its helpers end). */
   selfReply: boolean;
+  /** 22-c: Iron Jarvis watches this session's pull request and its next line
+   *  can come by itself (the page reads the session again meanwhile). */
+  ciWatching?: boolean;
+  /** 22-c: the yes to fixing failed checks by itself was never given (the
+   *  newest failed-checks line asks it once). */
+  ciUnset?: boolean;
   /** v1.422.0 (B4): the programs the coding tool started that still serve
    *  (a dev server listening on a port) and that keep the session open past
    *  its idle stop — masked command + ports, never a pid. [] otherwise. */
@@ -755,7 +762,7 @@ export const CODE_COMMANDS_REREAD_MS = 20_000;
 /** v1.417.0: how often to read the session again for work no reply owns
  *  (0 = not at all). Never while a reply of the user's runs (it is followed). */
 export function backgroundRereadMs(
-  s: Pick<CodeSession, "background" | "backgroundHelpers" | "selfReply"> & Partial<Pick<CodeSession, "programs" | "checking">> | null,
+  s: Pick<CodeSession, "background" | "backgroundHelpers" | "selfReply"> & Partial<Pick<CodeSession, "programs" | "checking" | "ciWatching">> | null,
   running: boolean,
 ): number {
   if (!s || running) return 0;
@@ -767,6 +774,9 @@ export function backgroundRereadMs(
   // like one with background commands — its line stays true (the program can
   // end), and each read tells Iron Jarvis the session is still in front.
   if (s.background > 0 || (s.programs?.length ?? 0) > 0) return CODE_COMMANDS_REREAD_MS;
+  // 22-c: while Iron Jarvis watches the session's pull request and its next
+  // line can come by itself (a fix, its review, the push).
+  if (s.ciWatching) return CODE_COMMANDS_REREAD_MS;
   return 0;
 }
 
@@ -845,6 +855,8 @@ export function decodeCodeSession(raw: unknown): CodeSession | null {
     background: count(r.background),
     backgroundHelpers: count(r.background_helpers),
     selfReply: r.self_reply === true,
+    ciWatching: r.ci_watching === true,
+    ciUnset: r.ci_unset === true,
     programs: keptPrograms(r.programs),
     keepNote: str(r.keep_note, 1_000),
     stoppedNote: str(r.stopped_note, 2_000),
@@ -1173,7 +1185,7 @@ type CodeEventBody =
     }
   /** v1.545.0: `switch` = this line is the one a tool switch wrote ("Switched
    *  from Claude Code to Codex."): the tools it went from and to. */
-  | { type: "notice"; at: string; text: string; switch?: ToolSwitchMark }
+  | { type: "notice"; at: string; text: string; switch?: ToolSwitchMark; ci?: CiMark }
   /** v1.545.0: the summary a tool was given with the user's message after a
    *  switch: `text` is EXACTLY what it was given (plain text, never Markdown),
    *  `note` a sentence to show under it ("" = none). */
@@ -1363,7 +1375,9 @@ function decodeEventBody(raw: unknown, hint: string): CodeEventBody | null {
       const text = str(r.text, 2_000).trim();
       if (!text) return null;
       const mark = decodeSwitchMark(r.switch);
-      return mark ? { type, at, text, switch: mark } : { type, at, text };
+      // 22-c: a pull-request watch line (its step, Fix it's words, the ask).
+      const ci = decodeCiMark(r.ci);
+      return { type, at, text, ...(mark ? { switch: mark } : {}), ...(ci ? { ci } : {}) };
     }
     case "handoff": {
       // v1.545.0: a row that could not say which tool it was for, or with
@@ -1708,7 +1722,7 @@ export type ConvItem =
   | { kind: "plan"; key: string; steps: { text: string; status: PlanStatus }[] }
   | { kind: "resolved"; key: string; requestId: string; decision: string; about: string; question: boolean }
   /** v1.545.0: `switch` = the line a tool switch wrote. */
-  | { kind: "notice"; key: string; text: string; switch?: ToolSwitchMark }
+  | { kind: "notice"; key: string; text: string; switch?: ToolSwitchMark; ci?: CiMark }
   /** v1.545.0: the summary a tool was given after a switch, drawn folded
    *  under the message it rode. */
   | { kind: "handoff"; key: string; to: string; from: string; resumes: boolean; text: string; note: string }
@@ -2257,7 +2271,13 @@ function foldStep(s: FoldState, ev: CodeEvent): void {
         s.model = "";
         s.tool = ev.switch.to;
       }
-      s.items.push({ kind: "notice", key: key("n"), text: ev.text, ...(ev.switch ? { switch: ev.switch } : {}) });
+      s.items.push({
+        kind: "notice",
+        key: key("n"),
+        text: ev.text,
+        ...(ev.switch ? { switch: ev.switch } : {}),
+        ...(ev.ci ? { ci: ev.ci } : {}),
+      });
       break;
     case "handoff": {
       // v1.545.0: right under the message it rode (after an earlier hand-off
