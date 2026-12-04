@@ -40,6 +40,7 @@ import asyncio
 import inspect
 import json
 import logging
+import threading
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
@@ -89,6 +90,9 @@ REMOTE_PREFIX = "remote:"
 #: The longest held reason kept (next leaps 46-b: the look ahead's sentence,
 #: about 250 characters, plus what happens next, about 150).
 HELD_MAX = 600
+#: Next leaps 46-b (review 4): one writer of a task's kept look ahead at a
+#: time — the dispatcher's compare-and-set, the user's press and its Undo.
+_FORECAST_LOCK = threading.Lock()
 
 
 def _one_line(text_: Any, limit: int) -> str:
@@ -596,19 +600,36 @@ class AssignmentStore:
 
         return self._mutate(id_, fn)
 
-    def set_forecast(self, id_: str, keep: "dict[str, Any] | None") -> AssignmentRecord | None:
+    def set_forecast(self, id_: str, keep: "dict[str, Any] | None", *,
+                     expect: "dict[str, Any] | None" = None) -> AssignmentRecord | None:
         """Next leaps 46-b: keep (or, with None / ``{}``, clear) what the look
         ahead said about a QUEUED job's account, or a job that just started on
-        another account of its group (claimed). Never on a settled job."""
+        another account of its group (claimed). Never on a settled job.
+        ``expect`` (review 4): the look ahead the dispatcher's pass READ —
+        written only while the stored one is still that hold
+        (``providers/forecast.same_hold``): a Start anyway, a Wait for the
+        reset or an Undo that landed since is never written over (None,
+        nothing written)."""
+        from ..providers.forecast import same_hold
+
         raw = json.dumps(keep) if keep else ""
+        refused = False
 
         def fn(row: AssignmentRecord) -> bool:
-            if row.status not in (QUEUED, CLAIMED) or (row.forecast_json or "") == raw:
+            nonlocal refused
+            if row.status not in (QUEUED, CLAIMED):
+                return False
+            if expect is not None and not same_hold(forecast_of(row), expect):
+                refused = True
+                return False
+            if (row.forecast_json or "") == raw:
                 return False
             row.forecast_json = raw
             return True
 
-        return self._mutate(id_, fn)
+        with _FORECAST_LOCK:
+            row = self._mutate(id_, fn)
+        return None if refused else row
 
     def choose_forecast(self, id_: str, choice: str) -> AssignmentRecord:
         """Next leaps 46-b: the user's answer to a job HELD because it would
@@ -621,7 +642,7 @@ class AssignmentStore:
 
         if choice not in CHOICES:
             raise ForecastRefused("Choose Start anyway or Wait for the reset.")
-        with session_scope(self.engine) as db:
+        with _FORECAST_LOCK, session_scope(self.engine) as db:
             row = db.get(AssignmentRecord, id_)
             if row is None:
                 raise LookupError(id_)
@@ -654,7 +675,7 @@ class AssignmentStore:
         ``"started"`` or ``"changed"``."""
         from ..providers.forecast import hold_mark
 
-        with session_scope(self.engine) as db:
+        with _FORECAST_LOCK, session_scope(self.engine) as db:
             row = db.get(AssignmentRecord, id_)
             if row is None:
                 return "gone"

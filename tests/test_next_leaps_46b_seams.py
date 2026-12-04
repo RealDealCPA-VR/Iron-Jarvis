@@ -16,7 +16,8 @@
   went missing. The agent's later tasks wait behind a held one, and their
   rows say so (review). Local only work is not looked at (review). A held
   row's figure follows a newer read and its read is said as a clock time
-  (review 3).
+  (review 3); a moved row's read too, and a press made while the dispatcher
+  decides is never written over (review 4).
 
 Every account is a seeded stand-in (``tests/_fakes/team_world_v1395``: the
 account manager's CACHED snapshot only, recording model doubles): nothing
@@ -200,7 +201,10 @@ async def test_a_queued_task_starts_on_another_account_of_its_group_and_its_row_
     assert calls and all(c["pin"] is not None and c["pin"].profile_id == "c-spare" for c in calls)
     kept = _row(w, rec.id)["forecast"]
     assert kept["moved"] is True and kept["to"] == "c-spare" and kept["to_name"] == "Spare"
-    assert kept["words"] == f"{NEED_HEAD}. Starting on Spare."
+    assert forecast_of(w.p.assignments.get(rec.id))["words"] == f"{NEED_HEAD}. Starting on Spare."
+    # Review 4: the inbox row stays after the start, so it says the read as
+    # a clock time, never the age written at the start.
+    assert kept["words"] == f"{_head(w, rec.id)}. Starting on Spare."
 
 
 async def test_a_queued_task_on_its_own_account_is_held_in_words_until_start_anyway(w):
@@ -303,6 +307,44 @@ async def test_a_held_rows_figure_follows_a_newer_read_and_never_says_a_stale_ag
     await d.tick()
     assert forecast_of(w.p.assignments.get(rec.id)) == kept
     assert not [c for c in w.log if c["task"].startswith("Write it")]
+
+
+async def test_a_press_made_while_the_dispatcher_decides_is_never_written_over(w, monkeypatch):
+    """Review 4: the dispatcher read the queue, then a NEWER read made it write
+    the held words again from that copy. Start anyway, pressed in between, is
+    kept: the row says it starts at the next chance, nothing runs on this
+    pass, and the next pass starts it on its own account."""
+    from iron_jarvis.assignments import dispatcher as D
+
+    member(w.p, "claude-code", "claude-cli", "subscription", roles=("code",), account="c-work")
+    seed(w, groups=WORK)
+    d = _dispatcher(w)
+    rec, _ = w.p.assignments.create("custom:claude-code", "Write it.")
+    await d.tick()
+    first = forecast_of(w.p.assignments.get(rec.id))
+    assert first["held"] is True and "choice" not in first
+    w.svc.states["c-work"]["windows"] = _read(90.0, read_ago=60)
+    real = D._forecast_plan  # noqa: SLF001
+
+    def plan_after_a_press(platform, row, record, local_only):
+        # The press lands after the pass read ``row``, before it writes.
+        w.p.assignments.choose_forecast(row.id, F.CHOICE_ANYWAY)
+        return real(platform, row, record, local_only)
+
+    monkeypatch.setattr(D, "_forecast_plan", plan_after_a_press)
+    out = await d.tick()
+    assert out["held"] == 1 and not out["started"], out
+    kept = forecast_of(w.p.assignments.get(rec.id))
+    assert kept["choice"] == "anyway" and kept["held_at"] == first["held_at"], kept
+    assert w.p.assignments.get(rec.id).held_reason.endswith(
+        "Starts on its account at the next chance (you chose Start anyway).")
+    assert not [c for c in w.log if c["task"].startswith("Write it")]
+    monkeypatch.setattr(D, "_forecast_plan", real)
+    out = await d.tick()
+    await d.drain()
+    assert out["started"] == [rec.id], out
+    calls = [c for c in w.log if c["task"].startswith("Write it")]
+    assert calls and all(c["pin"].profile_id == "c-work" for c in calls)
 
 
 async def test_an_agents_later_tasks_wait_behind_a_held_one_and_say_so(w):

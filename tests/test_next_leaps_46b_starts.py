@@ -409,10 +409,14 @@ async def test_a_night_task_starts_on_another_account_of_its_group_and_its_row_s
     ended = await _ended(app, queued["id"], 60)
     assert ended["forecast"]["moved"] is True and ended["forecast"]["to"] == "c-spare"
     assert ended["forecast"]["words"].endswith("Starting on Spare.")
+    # Review 4: the row (it stays on Tonight) says the read as a clock time;
+    # the session's first line, a message, keeps the age it was said with.
+    assert "Work Max has 25% left (measured at " in ended["forecast"]["words"], ended["forecast"]
     sid = ended["thread_id"]
     assert setup_of(app, sid)["account"] == "c-spare"
     _only_pinned(manager, "c-spare")
     assert messages_of(app, sid)[0]["forecast"]["to"] == "c-spare"
+    assert messages_of(app, sid)[0]["forecast"]["words"].endswith(" ago). Starting on Spare.")
 
 
 # --------------------------------------------------------------------------- #

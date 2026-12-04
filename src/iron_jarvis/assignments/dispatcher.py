@@ -433,17 +433,21 @@ class AssignmentDispatcher:
         try:
             local_only = await self._local_only_of(row)
             plan = await asyncio.to_thread(_forecast_plan, self.p, row, record, local_only)
+            kept = forecast_of(row)  # what this pass READ
             if plan.keep is not None and store is not None:
-                await asyncio.to_thread(store.set_forecast, row.id, plan.keep)
+                # Review 4: written only over the hold this pass read. A press
+                # (or an Undo) that landed since is kept, nothing starts on
+                # this pass's view of it, and the row says what the press does
+                # (the next pass decides with it). Nothing but this serialized
+                # tick clears a hold here, so a refused write finds one.
+                wrote = await asyncio.to_thread(store.set_forecast, row.id, plan.keep, expect=kept)
+                if wrote is None:
+                    self._moves.pop(row.id, None)
+                    fresh = await asyncio.to_thread(store.get, row.id)
+                    return self._held_words(forecast_of(fresh) if fresh is not None else {}, row.id)
             if plan.kind in (F.HOLD, F.SKIP):
                 self._moves.pop(row.id, None)
-                kept = plan.keep if plan.keep else forecast_of(row)
-                # Review 3: its read said as a clock time, never a stale age.
-                said = str(F.shown(kept).get("words") or "")
-                words = " ".join(p for p in (said, F.held_words(kept)) if p)
-                if words:
-                    self._forecast_held.add(row.id)
-                return words
+                return self._held_words(plan.keep if plan.keep else kept, row.id)
             if plan.kind == F.MOVE and plan.move_to:
                 self._moves[row.id] = dict(plan.move_to)
             else:
@@ -451,6 +455,18 @@ class AssignmentDispatcher:
         except Exception:  # noqa: BLE001 — a look ahead never stops the queue
             log.debug("assignment look ahead failed", exc_info=True)
         return ""
+
+    def _held_words(self, kept: dict[str, Any], row_id: str) -> str:
+        """A held task's reason: its sentence, its read said as a clock time
+        (review 3: never a stale age), then what happens next
+        (``forecast.held_words``); "" for a task that is not held."""
+        from ..providers import forecast as F
+
+        said = str(F.shown(kept).get("words") or "") if kept.get("held") is True else ""
+        words = " ".join(p for p in (said, F.held_words(kept)) if p)
+        if words:
+            self._forecast_held.add(row_id)
+        return words
 
     async def _local_only_of(self, row: AssignmentRecord) -> bool:
         """Was this job queued inside Local only work: its own mark (H-1

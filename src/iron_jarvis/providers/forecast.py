@@ -916,8 +916,8 @@ CHOICE_ANYWAY = "anyway"
 CHOICE_WAIT = "wait"
 CHOICES = (CHOICE_ANYWAY, CHOICE_WAIT)
 #: The keys a held or moved piece of work keeps (everything else is dropped).
-#: ``read_at``: when the window read its sentence says was made (a held row
-#: says it as a clock time, :func:`shown`); ``held_at``: when this hold
+#: ``read_at``: when the window read its sentence says was made (a held or
+#: moved row says it as a clock time, :func:`shown`); ``held_at``: when this hold
 #: began (kept while a newer read rewrites the words; an Undo checks it).
 KEPT_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice", "read_at", "held_at")
 
@@ -973,8 +973,12 @@ def decide_queued(kept: "Mapping[str, Any] | None", look: Any, now: datetime) ->
       figure — once per read, never every pass).
 
     A piece whose reset time has passed is let go too, unless a new read
-    finds it short again (then it is held with the new words). Pure but for
-    ``look``; never raises (START, nothing kept)."""
+    finds it short again (then it is held with the new words). ``kept`` is
+    what the caller READ; a press can land before it writes, so the callers
+    (the night pass, the agents' dispatcher) write ``keep``, and start or
+    move work that kept a look ahead, only while the stored look ahead is
+    still that hold (:func:`same_hold`, review 4). Pure but for ``look``;
+    never raises (START, nothing kept)."""
     try:
         kept = dict(kept or {})
         held = kept.get("held") is True
@@ -994,11 +998,16 @@ def decide_queued(kept: "Mapping[str, Any] | None", look: Any, now: datetime) ->
             return Decision(keep={} if kept else None)
         if found.moved:
             to = found.move_to or {}
+            moved = {"words": found.sentence, "moved": True, "account": found.account_id,
+                     "account_name": found.account_name, "to": str(to.get("id") or ""),
+                     "to_name": str(to.get("name") or "")}
+            if found.read_at is not None:
+                # Review 4: a moved row stays on Tonight and in an agent's
+                # inbox after the start; its read is said as a clock time
+                # there (shown), never the age written at the start.
+                moved["read_at"] = _iso(found.read_at)
             return Decision(
-                kind=MOVE, account=str(to.get("id") or ""), line=found.line(), move_to=dict(to),
-                keep={"words": found.sentence, "moved": True, "account": found.account_id,
-                      "account_name": found.account_name, "to": str(to.get("id") or ""),
-                      "to_name": str(to.get("name") or "")},
+                kind=MOVE, account=str(to.get("id") or ""), line=found.line(), move_to=dict(to), keep=moved,
             )
         if held and not reset_passed and kept.get("account") == found.account_id:
             # Still short, still waiting for the user's answer: the words
@@ -1042,23 +1051,38 @@ _MEASURED = re.compile(r"(\bhas \d{1,3}% left )\(measured[^()]{0,40}\)")
 
 
 def shown(kept: "Mapping[str, Any] | None", now: "datetime | None" = None) -> dict[str, Any]:
-    """A kept look ahead as a row shows it (review 3). A HELD piece of work
-    can wait for hours or days, so an age written when it was held ("3
-    minutes ago") would go stale: its read is said as the clock time it was
-    made instead ("measured at 12:57 PM"; another day gets its weekday,
-    :func:`clock_words`). Work that is not held, or whose read time was not
-    kept, is shown as kept. Pure but for the clock; never raises."""
+    """A kept look ahead as a row shows it (review 3). A row stays for hours
+    or days (a HELD piece of work waits; a MOVED one stays on Tonight and in
+    an agent's inbox after it started, review 4), so an age written when it
+    was kept ("3 minutes ago") would go stale: its read is said as the clock
+    time it was made instead ("measured at 12:57 PM"; another day gets its
+    weekday, :func:`clock_words`). Words whose read time was not kept are
+    shown as kept. Pure but for the clock; never raises."""
     out = dict(kept or {})
     try:
-        read_at = _parse(out.get("read_at")) if out.get("held") is True else None
+        read_at = _parse(out.get("read_at"))
         words = str(out.get("words") or "")
         if read_at is None or not words:
             return out
         when = clock_words(read_at, _aware(now) or now_local())
         out["words"] = _MEASURED.sub(lambda m: f"{m.group(1)}(measured at {when})", words, count=1)
     except Exception:  # noqa: BLE001 — the words as kept
-        log.debug("forecast: a held row's words could not be re-said", exc_info=True)
+        log.debug("forecast: a kept row's words could not be re-said", exc_info=True)
     return out
+
+
+def same_hold(stored: "Mapping[str, Any] | None", read: "Mapping[str, Any] | None") -> bool:
+    """Is a queued piece of work's STORED look ahead still the one a pass
+    read before it decided (review 4)? The same hold (``held``, when it
+    began) with the same answer (``choice``): a Start anyway, a Wait for the
+    reset, an Undo of either, or an edit that cleared a hold, landed since
+    make it another, and the pass's write is refused (the next pass decides
+    with it). Words a row re-says (:func:`shown`) do not count. Pure."""
+    def key(k: "Mapping[str, Any] | None") -> tuple[bool, str, str]:
+        k = k or {}
+        return (k.get("held") is True, str(k.get("choice") or ""), str(k.get("held_at") or ""))
+
+    return key(stored) == key(read)
 
 
 def hold_mark(kept: "Mapping[str, Any] | None") -> str:
@@ -1137,6 +1161,7 @@ __all__ = [
     "observe_call",
     "rate",
     "rooms",
+    "same_hold",
     "sentence_for",
     "shown",
     "windows_read",

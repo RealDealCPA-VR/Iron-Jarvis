@@ -141,9 +141,12 @@ you already do, and says nothing until it knows enough.
   in this folder). Account A has 25% left (measured 3 minutes ago). Starting
   on Account B.* What a task needs is an estimate from up to 10 earlier tasks
   like it: night tasks or replies in the same folder, or the same agent's
-  runs. What is left is the account's own measured figure, with how long ago
-  it was read. When nothing else has room it says how far the task will
-  likely get, and when the account resets, in your computer's own time.
+  runs. What is left is the account's own measured figure, with when it was
+  read: how long ago, in a session's first message or a hand-off's start;
+  the clock time of the reading ("measured at 12:57 PM") on a row on Tonight
+  or in an agent's inbox, which stays there after the task has started. When
+  nothing else has room it says how far the task will likely get, and when
+  the account resets, in your computer's own time.
 - **Where.** Under the first message of a new coding session (Chat › Code);
   on the task's row on Coding sessions › Tonight; on a queued task's row in
   an agent's inbox (Agents); and on the start of a piece of work an agent
@@ -166,9 +169,8 @@ you already do, and says nothing until it knows enough.
   when a new reading shows room, or, when its account's reset time is
   known, after that time unless a reading then still finds it short (then
   its row says why again); a reading that goes missing does not start it.
-  While it waits, its row says the time of the reading it is based on
-  ("measured at 12:57 PM"), and a newer reading that still finds it short
-  updates the figure. **Start anyway** starts it
+  While it waits, a newer reading that still finds it short updates the
+  figure. **Start anyway** starts it
   on its own account at the next chance. **Wait for the
   reset**, offered when the reset time is known, starts it once that time
   has passed even if a reading then still finds it short, or sooner when a
@@ -185,6 +187,10 @@ you already do, and says nothing until it knows enough.
   know how fast that window fills, nothing is said and the work starts as
   before. Local only work does not run on these accounts, so it is not
   looked at.
+- **Not looked at yet: Build › Code.** A Build › Code session (your own
+  Claude Code, Codex or other coding tool at work) starts as before, and
+  nothing is said: what its replies use is not yet in the record of earlier
+  work that the estimate is made from.
 - **What it reads.** The usage figures that already come back with each
   finished request on an account. It does not ask the account's usage page
   for anything more. Use of an account outside Iron Jarvis, or by another

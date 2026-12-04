@@ -843,14 +843,22 @@ FORECAST_NO_RESET = (
 )
 
 
-def set_forecast(engine: Any, task_id: str, forecast: "dict[str, Any] | None") -> bool:
+def set_forecast(engine: Any, task_id: str, forecast: "dict[str, Any] | None", *,
+                 expect: "dict[str, Any] | None" = None) -> bool:
     """Keep (or, with None / ``{}``, clear) a QUEUED task's look ahead
-    (next leaps 46-b). False when the task is not queued. BLOCKING; never
-    raises."""
+    (next leaps 46-b). False when the task is not queued. ``expect`` (review
+    4): the look ahead the night pass READ — written only while the stored
+    one is still that hold (``providers/forecast.same_hold``), so a Start
+    anyway, a Wait for the reset or an Undo that landed since is never
+    written over (False, nothing written). BLOCKING; never raises."""
+    from ..providers.forecast import same_hold
+
     try:
         with _RECORD_LOCK, session_scope(engine) as db:
             row = db.get(NightTaskRecord, str(task_id or ""))
             if row is None or row.state != QUEUED:
+                return False
+            if expect is not None and not same_hold(forecast_of(row), expect):
                 return False
             row.forecast_json = json.dumps(forecast) if forecast else ""
             row.updated_at = utcnow()

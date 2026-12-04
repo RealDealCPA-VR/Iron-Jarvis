@@ -14,23 +14,33 @@
   (it starts by itself after the reset unless a read then still finds it
   short) and what Wait for the reset changes (it starts after the reset
   whatever a read says, or sooner on room).
+* Fourth review: a moved row says its read as a clock time too, the next
+  day as on the day; a Start anyway or an Undo made while the night pass
+  runs (after it read the queue, before it decides the task) is never
+  written over, and the pass neither starts nor moves the task on what it
+  read: the next pass decides with the press.
 
 Every account is a seeded stand-in; nothing reads or changes a real account.
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from iron_jarvis.core.db import session_scope
 from iron_jarvis.daemon.app import create_app
+from iron_jarvis.daemon.routes import night as night_routes
 from iron_jarvis.harness import night as N
 from iron_jarvis.harness import night_forecast as NF
 from iron_jarvis.providers import forecast as F
 from tests.test_build_account_turns_v1368 import _finish, _session, _turn
 from tests.test_build_accounts_v1368 import Behaviour, wire_doubles
+from tests.test_build_git_v1375 import make_repo
 from tests.test_build_sessions_v1367 import messages_of
+from tests.test_night_shift_review_v1398 import _queue, _task
 from tests.test_next_leaps_46b_forecast import (  # noqa: F401 — the engine fixture
     FOLDER,
     NOW,
@@ -50,6 +60,7 @@ from tests.test_next_leaps_46b_starts import (  # noqa: F401 — the fixtures
     night_platform,
     seeded,
     task,
+    tonight,
     work,
 )
 
@@ -257,8 +268,7 @@ def test_a_held_rows_figure_follows_a_newer_read_and_says_when_it_was_read(seede
 
 def test_the_tonight_row_says_a_held_reads_clock_time(seeded, monkeypatch):
     """The night store's view (the Tonight row, the night list in chat) shows
-    a held task's read as a clock time, however long it has waited; a moved
-    task's start record is shown as kept."""
+    a held task's read as a clock time, however long it has waited."""
     _p, _svc, held = _held(seeded)
     t = N.add_task(seeded, folder=FOLDER, words="tidy the site")
     assert N.set_forecast(seeded, t["id"], held)
@@ -266,6 +276,151 @@ def test_the_tonight_row_says_a_held_reads_clock_time(seeded, monkeypatch):
     words = N.get_task(seeded, t["id"])["forecast"]["words"]
     assert "Account A has 25% left (measured at 12:57 PM), so it will likely run out about halfway." in words
     assert "3 minutes ago" not in words
-    moved = {"words": "… Account A has 25% left (measured 3 minutes ago). Starting on Account B.", "moved": True,
-             "read_at": at(-3)}
-    assert F.shown(moved, NOW + timedelta(hours=5))["words"] == moved["words"]
+
+
+# --------------------------------------------------------------------------- #
+# review 4: a moved row's read is a clock time too; a press made mid-pass stays
+# --------------------------------------------------------------------------- #
+
+
+def test_a_moved_rows_read_is_said_as_a_clock_time_the_next_day(seeded, monkeypatch):
+    """A task that started on another account stays on Tonight (3 days once
+    ended) and in an agent's inbox: the next morning its row says when
+    Account A was read, never the "3 minutes ago" written at the start. The
+    session's own first line (a message, read against its own time) keeps the
+    age it was said with."""
+    p = night_platform(seeded, Svc(*two_accounts()), {"Work": ["acct-a", "acct-b"]})
+    plan = NF.decide(p, task(), NOW)
+    assert plan.kind == NF.MOVE and plan.keep["read_at"] == at(-3)
+    assert plan.keep["words"].endswith("Account A has 25% left (measured 3 minutes ago). Starting on Account B.")
+    assert plan.line["words"] == plan.keep["words"]
+    next_day = NOW + timedelta(hours=20)
+    said = F.shown(plan.keep, next_day)["words"]
+    assert said.endswith("Account A has 25% left (measured at Thu 12:57 PM). Starting on Account B."), said
+    assert " ago" not in said
+    # The Tonight row, through the night store's own view.
+    t = N.add_task(seeded, folder=FOLDER, words="tidy the site")
+    assert N.set_forecast(seeded, t["id"], plan.keep)
+    monkeypatch.setattr(F, "CLOCK", lambda: next_day)
+    row = N.get_task(seeded, t["id"])["forecast"]
+    assert row["moved"] is True and row["words"] == said
+
+
+@pytest.fixture()
+def pressing(tonight, monkeypatch):
+    """The ``tonight`` app with ``night_max_at_once`` 4 and a start that, for
+    the task named in ``on_start``, runs one action first: a press (or an
+    Undo) landing while the pass starts an earlier task, after the pass read
+    the queue and before it decides the later one."""
+    app = tonight.app
+    app.state.platform.config.night_max_at_once = 4
+    tonight.on_start = {}
+
+    async def start(d, t, plan=None):
+        action = tonight.on_start.pop(t["id"], None)
+        if action is not None:
+            await asyncio.to_thread(action)
+        tonight.started.append((t["id"], getattr(plan, "kind", "")))
+        await asyncio.to_thread(N.cancel_queued, d.platform.engine, t["id"])
+        night_routes._release(d, t["id"])  # noqa: SLF001
+        return True
+
+    monkeypatch.setattr(night_routes, "start_task", start)
+    return tonight
+
+
+async def _held_then_first(pressing, *, own: bool = True, groups=None):
+    """HELD (on Account A, its own pick when ``own``) is held on a first
+    pass; then FIRST is queued and moved before it, so the next pass starts
+    FIRST before it decides HELD."""
+    app = pressing.app
+    engine = app.state.platform.engine
+    if groups is not None:
+        app.state.platform.config.account_groups = groups
+    held = await _queue(app, make_repo(pressing.tmp / "site"), "HELD: tidy the site")
+    seed_night_tasks(engine, [20_000] * 6, folder=held["folder"])
+    seed_rate(engine, "acct-a", 2.0)
+    seed_rate(engine, "acct-b", 2.0)
+    if own:
+        with session_scope(engine) as db:
+            row = db.get(N.NightTaskRecord, held["id"])
+            row.account = "acct-a"
+            db.add(row)
+            db.commit()
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [] and _task(app, held["id"])["forecast"]["held"] is True, out
+    first = await _queue(app, make_repo(pressing.tmp / "notes"), "FIRST: sort the notes")
+    N.move_task(engine, first["id"], "up")
+    assert [t["id"] for t in N.rows_in(engine, N.QUEUED)] == [first["id"], held["id"]]
+    return engine, held, first
+
+
+async def test_a_press_made_while_the_night_pass_runs_is_never_written_over(pressing, monkeypatch):
+    """The reviewer's case: a NEWER read still finds Account A short, so the
+    pass would write HELD's words again, from the copy it read before FIRST
+    started. Start anyway, pressed while FIRST started, is kept; HELD starts
+    on its own account on the next pass."""
+    app = pressing.app
+    engine, held, first = await _held_then_first(pressing)
+    before = _task(app, held["id"])["forecast"]
+    svc = app.state.platform.iron_proxy
+    svc.states["acct-a"] = {"status": "ready", "windows": [
+        {"kind": "5h", "usedPercent": 90.0, "windowMins": 300, "resetsAt": at(160), "at": at(119),
+         "source": "headers"}]}
+    monkeypatch.setattr(N, "CLOCK", lambda: NOW + timedelta(minutes=120))
+    pressing.on_start[first["id"]] = lambda: N.choose_forecast(engine, held["id"], N.CHOICE_ANYWAY)
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [first["id"]], out
+    kept = N.forecast_of(_raw(engine, held["id"]))
+    assert kept["choice"] == "anyway" and kept["held_at"] == before["held_at"], kept
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [held["id"]] and pressing.started[-1] == (held["id"], NF.START), out
+
+
+async def test_an_undo_made_while_the_night_pass_runs_keeps_the_task_waiting(pressing):
+    """Start anyway was pressed; the pass read it; an Undo lands while FIRST
+    starts. The pass's start of HELD (and its clearing of the words) is not
+    made on what it read: HELD waits for an answer again, as the Undo said."""
+    app = pressing.app
+    engine, held, first = await _held_then_first(pressing)
+    asked = N.forecast_of(_raw(engine, held["id"]))
+    N.choose_forecast(engine, held["id"], N.CHOICE_ANYWAY)
+    pressing.on_start[first["id"]] = lambda: N.set_forecast(engine, held["id"], asked)
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [first["id"]], out
+    row = _task(app, held["id"])
+    assert row["state"] == N.QUEUED and row["forecast"]["held"] is True and "choice" not in row["forecast"]
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [], out
+
+
+async def test_a_press_made_while_the_night_pass_runs_is_not_turned_into_a_move(pressing, monkeypatch):
+    """HELD has no account of its own; nothing in its group had room. A newer
+    read gives Account B room, so the pass would move it there; Start anyway,
+    pressed while FIRST started, is what happens: it starts on its own
+    account on the next pass, not on Account B."""
+    app = pressing.app
+    svc = app.state.platform.iron_proxy
+    svc.states["acct-b"] = {"status": "ready", "windows": [
+        {"kind": "5h", "usedPercent": 90.0, "windowMins": 300, "resetsAt": at(160), "at": at(-10),
+         "source": "headers"}]}
+    engine, held, first = await _held_then_first(pressing, own=False, groups={"Work": ["acct-a", "acct-b"]})
+    svc.states["acct-b"] = {"status": "ready", "windows": [
+        {"kind": "5h", "usedPercent": 20.0, "windowMins": 300, "resetsAt": at(400), "at": at(1),
+         "source": "headers"}]}
+    monkeypatch.setattr(N, "CLOCK", lambda: NOW + timedelta(minutes=2))
+    plan = NF.decide(app.state.platform, N.get_task(engine, held["id"]), NOW + timedelta(minutes=2))
+    assert plan.kind == NF.MOVE, plan  # what the pass would do without the press
+    pressing.on_start[first["id"]] = lambda: N.choose_forecast(engine, held["id"], N.CHOICE_ANYWAY)
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [first["id"]], out
+    assert N.forecast_of(_raw(engine, held["id"]))["choice"] == "anyway"
+    out = await night_routes.night_pass(app.state.d)
+    assert out["started"] == [held["id"]] and pressing.started[-1] == (held["id"], NF.START), out
+
+
+def _raw(engine, task_id: str):
+    with session_scope(engine) as db:
+        row = db.get(N.NightTaskRecord, task_id)
+        db.expunge(row)
+        return row

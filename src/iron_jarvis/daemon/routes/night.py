@@ -1364,16 +1364,26 @@ async def _night_pass(d: Any) -> dict[str, list[str]]:
         # press (Start anyway / Wait for the reset) — skipped, the tasks after
         # it go on — or started on another account of its group.
         plan = await asyncio.to_thread(NF.decide, platform, task, N.now_local())
+        # Review 4: what this pass READ. A press (or an Undo) can land while
+        # the tasks before this one start; nothing is written over it, and a
+        # task that kept a look ahead is not started on this pass's view of
+        # it: the next pass decides with the press.
+        read = task.get("forecast") if isinstance(task.get("forecast"), dict) else {}
         if plan.kind in (NF.HOLD, NF.SKIP):
             if plan.keep is not None:
-                await asyncio.to_thread(N.set_forecast, engine, task["id"], plan.keep or None)
+                await asyncio.to_thread(
+                    functools.partial(N.set_forecast, engine, task["id"], plan.keep or None, expect=read))
             continue
         if not _hold(d, task["id"]):
             break  # every "Runs at once" slot is busy: nothing more this pass
-        if plan.keep is not None and plan.kind != NF.MOVE:
-            # Cleared only once it really starts: a press that met a full
-            # pass is kept for the next one.
-            await asyncio.to_thread(N.set_forecast, engine, task["id"], plan.keep or None)
+        # Cleared only once it really starts (a press that met a full pass is
+        # kept for the next one), and only if it is still what this pass read
+        # (after this, a press is refused: nothing waits for one). A move's
+        # own words are kept once its session is made (``_keep_moved``).
+        if read and not await asyncio.to_thread(
+                functools.partial(N.set_forecast, engine, task["id"], None, expect=read)):
+            _release(d, task["id"])
+            continue
         started = await start_task(d, task, plan)
         if started:
             busy.add(key)
