@@ -450,6 +450,27 @@ def test_the_memory_tidy_up_runs_once_a_week_with_new_material(desk, monkeypatch
     assert res["made"] == 1 and len(started) == 2, res
 
 
+def test_a_tidy_up_that_timed_out_or_failed_still_waits_a_week(desk, monkeypatch):
+    # A run that ran out of time may have asked a model: it counts for the
+    # week like one that finished (never a tidy-up every night).
+    _steward, started = _memory_desk(desk, monkeypatch)
+    tries: list[str] = []
+
+    async def timed_out(platform, job, night):
+        tries.append(night)
+        raise TimeoutError(NR.WHY_TIMEOUT)
+
+    monkeypatch.setitem(NR._RUNNERS, "memory_review", timed_out)
+    _look(desk, IN_WINDOW)
+    (entry,) = [r for r in json.loads(_row(desk).ran_json) if r["proposer"] == "memory_review"]
+    assert entry["reason"] == NR.WHY_TIMEOUT
+    for days in range(1, NR.MEMORY_REVIEW_DAYS):
+        _look(desk, IN_WINDOW + timedelta(days=days))
+    assert tries == [NIGHT]
+    _look(desk, IN_WINDOW + timedelta(days=NR.MEMORY_REVIEW_DAYS))
+    assert len(tries) == 2
+
+
 def test_no_new_material_or_a_tidy_up_this_week_starts_nothing(desk, monkeypatch):
     steward, started = _memory_desk(desk, monkeypatch)
     steward.material = False

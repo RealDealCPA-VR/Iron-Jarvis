@@ -883,12 +883,20 @@ def _parse_utc(text: Any) -> "datetime | None":
     return _utc(got)
 
 
+def _tidy_up_ran(entry: dict[str, Any]) -> bool:
+    """Did this night's memory tidy-up entry spend (or may it have)? Every
+    entry counts but a refusal and one that says it asked nothing: a run
+    that timed out or failed midway may have asked a model, so it waits a
+    week like one that finished (never a tidy-up every night)."""
+    return entry.get("result") != REFUSED and entry.get("asked") is not False
+
+
 def memory_review_due(platform: Any, steward: Any, now: datetime, night: str) -> bool:
     """Is a memory tidy-up due for night ``night`` (none in the last
-    :data:`MEMORY_REVIEW_DAYS` nights)? One the night review RAN to its end
-    in one of those nights counts, whatever it found (its entry says
-    ``asked``; one stopped midway recorded nothing, so it may run again);
-    so does one that
+    :data:`MEMORY_REVIEW_DAYS` nights)? One the night review ran in one of
+    those nights counts, whatever came of it (:func:`_tidy_up_ran`: only a
+    refusal or an entry with ``asked`` False does not; a pass stopped before
+    the job recorded no entry, so it may run again); so does one that
     finished well from the Memory page or a schedule in the
     :data:`MEMORY_REVIEW_DAYS` days before ``now`` (the steward's own record;
     ``now`` naive UTC). BLOCKING; RAISES when the night's record cannot be
@@ -905,7 +913,7 @@ def memory_review_due(platform: Any, steward: Any, now: datetime, night: str) ->
         ))
     for text in rows:
         for r in _loads(text):
-            if str(r.get("key") or "") == "memory_review" and r.get("asked") is True:
+            if str(r.get("key") or "") == "memory_review" and _tidy_up_ran(r):
                 return False
     lister = getattr(steward, "runs", None)
     if callable(lister):
@@ -2273,7 +2281,7 @@ async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> 
     orchestrator = getattr(platform, "orchestrator", None)
     steward = MR.steward_of(platform)
     if orchestrator is None or steward is None:
-        return _entry(job, NOTHING, WHY_NO_MEMORY_REVIEW), []
+        return {**_entry(job, NOTHING, WHY_NO_MEMORY_REVIEW), "asked": False}, []
     refused = await _gate(platform, job, night)()
     if refused:
         return _entry(job, REFUSED, refused), []
