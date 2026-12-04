@@ -1030,6 +1030,14 @@ class MemorySteward:
                 "docs": win.docs,
                 "truncated": win.truncated,
                 "refs": win.refs(),
+                # 17-c: which conversations the prompt quotes (the night
+                # review's Local only reading: a review that reads a Local
+                # only chat is Local only work).
+                "hits": [
+                    {"kind": str(_get(h, "kind", "") or ""), "ref": str(_get(h, "ref", "") or ""),
+                     "thread_id": str(_get(h, "thread_id", "") or "")}
+                    for h in win.hits
+                ],
             }
         except Exception:  # noqa: BLE001
             log.exception("memory steward plan failed")

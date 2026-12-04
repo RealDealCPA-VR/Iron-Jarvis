@@ -77,3 +77,24 @@ class HarnessLibraryRecord(SQLModel, table=True):
     model: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     decided_at: datetime | None = None
+
+
+class LibraryWaitRecord(SQLModel, table=True):
+    """A coding session's stretch of finished turns KEPT FOR LATER (17-c,
+    build-out plan R4.36, idea 17): its reflection was not made because the
+    session's account was at or near its limit, or the session was answering
+    (``harness/library._retry_later``), so nothing was spent. Kept here, not
+    only in memory, so a restart no longer loses it; the night review
+    reflects on it (``improve/night_review``'s ``library`` row) once the
+    account has room, and a reflection that covers the turns takes them out.
+
+    ONE row per session (``thread_id``): ``turn_ids_json`` its turns, oldest
+    first, at most ``harness.library.MAX_STRETCH_TURNS``; ``at`` when the
+    stretch was last kept. Every write is a read-modify-write under
+    ``harness.library._WAIT_LOCK`` in one transaction."""
+
+    __tablename__ = "librarywait"
+
+    thread_id: str = Field(primary_key=True)
+    turn_ids_json: str = "[]"
+    at: datetime = Field(default_factory=utcnow, index=True)

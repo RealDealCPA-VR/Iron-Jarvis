@@ -15,7 +15,7 @@ from typing import Any
 from ...core.failures import plain_failure
 from .. import app as _app
 from ..app import _ws_token_ok
-from ..schemas import DesktopIncidentBody, ScheduleAdd, SchedulePatch, UpdateBody
+from ..schemas import DesktopIncidentBody, ScheduleAdd, SchedulePatch, SystemIdleBody, UpdateBody
 from ... import __version__
 from ...core.db import session_scope
 from ...scheduling import knobs as _knobs
@@ -475,7 +475,29 @@ def register(app: FastAPI, d) -> None:
     def system_activity() -> dict[str, Any]:
         """v1.226.0 (contract C6): is the daemon mid-work? Electron's update
         install reads this to warn before it kills the process."""
-        return activity_snapshot(d)
+        out = activity_snapshot(d)
+        # 17-c: a missed night's review waits for the PC to be idle: the
+        # desktop app then reports the PC's idle time (POST /system/idle). A
+        # flag in memory, no table read.
+        try:
+            from ...improve.night_review import catch_up_wanted
+
+            out["idle_wanted"] = catch_up_wanted(d.platform)
+        except Exception:  # noqa: BLE001 — the update warning reads this route
+            out["idle_wanted"] = False
+        return out
+
+    @app.post("/system/idle")
+    def system_idle(body: SystemIdleBody) -> dict[str, Any]:
+        """17-c: how long the PC has had no keyboard or mouse input, from the
+        desktop app, while a missed night's review waits for the PC to be
+        idle. Kept in memory with the time it was said (a report older than
+        a few minutes counts as not known). Answers whether it is still
+        wanted."""
+        from ...improve.night_review import catch_up_wanted, note_pc_idle
+
+        seconds = note_pc_idle(d.platform, body.seconds)
+        return {"ok": True, "seconds": seconds, "idle_wanted": catch_up_wanted(d.platform)}
 
     @app.get("/diagnostics/reliability")
     def diagnostics_reliability() -> dict[str, Any]:

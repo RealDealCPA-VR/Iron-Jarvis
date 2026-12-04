@@ -59,7 +59,14 @@ nor when Iron-Proxy says the account has used :data:`ACCOUNT_BUSY_PERCENT` or
 more of a window — those stretches wait for a later idle period. A stretch in
 which a turn's trust was lowered (it read something flagged) is not learned
 from at all: injected words must not become a lesson. Pending stretches live
-in memory: a restart forgets them (nothing was spent).
+in memory; 17-c (build-out plan R4.36): a stretch KEPT FOR LATER (its
+account was at or near its limit, or the session was answering:
+:func:`_retry_later`) is also written to the ``librarywait`` table
+(:func:`keep_waiting`), so a restart no longer loses it, and the night
+review reflects on it (:func:`take_waiting`, ``reflect(before_call=...,
+announce=False)``) once the account has room. A reflection that covers the
+turns, or a rewind of them, takes them out (:func:`clear_waiting`,
+:func:`forget_turns`).
 
 Every database / file function here is BLOCKING; the async ones hop.
 """
@@ -74,11 +81,12 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from ..core.db import session_scope
 from ..core.ids import new_id, utcnow
@@ -91,6 +99,7 @@ from .library_models import (
     PROPOSED,
     STALE,
     HarnessLibraryRecord,
+    LibraryWaitRecord,
 )
 
 log = logging.getLogger(__name__)
@@ -811,7 +820,108 @@ def forget_turns(engine: Any, thread_id: str, turn_ids: Any) -> int:
         for r in rows:
             db.delete(r)
         db.commit()
+    # 17-c: a stretch kept for later loses the rewound turns too (the night
+    # review never reflects on work that is no longer there).
+    clear_waiting(engine, thread_id, turns)
     return len(rows)
+
+
+# --------------------------------------------------------------------------- #
+# 17-c: stretches kept for later, in the database (BLOCKING)
+# --------------------------------------------------------------------------- #
+
+#: Every read-modify-write of the ``librarywait`` table holds this lock, in
+#: ONE transaction: a stretch kept by an idle reflection and the night review
+#: taking it never interleave.
+_WAIT_LOCK = threading.Lock()
+
+
+def _wait_turns(row: "LibraryWaitRecord | None") -> list[str]:
+    if row is None:
+        return []
+    try:
+        got = json.loads(row.turn_ids_json or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [str(t) for t in got if isinstance(t, str) and t] if isinstance(got, list) else []
+
+
+def keep_waiting(engine: Any, thread_id: str, turn_ids: Any) -> list[str]:
+    """Keep ``turn_ids`` (oldest first) of session ``thread_id`` for later,
+    merged with what is already kept (at most :data:`MAX_STRETCH_TURNS`, the
+    newest). Returns the turns now kept. BLOCKING; raises when the database
+    cannot be written (the caller logs it: the stretch still waits in
+    memory)."""
+    tid = str(thread_id or "")
+    turns = [str(t) for t in (turn_ids or []) if t]
+    if not tid or not turns:
+        return []
+    with _WAIT_LOCK, session_scope(engine) as db:
+        row = db.get(LibraryWaitRecord, tid)
+        merged = list(dict.fromkeys([*_wait_turns(row), *turns]))[-MAX_STRETCH_TURNS:]
+        if row is None:
+            row = LibraryWaitRecord(thread_id=tid)
+        row.turn_ids_json = json.dumps(merged)
+        row.at = utcnow()
+        db.add(row)
+        db.commit()
+        return merged
+
+
+def clear_waiting(engine: Any, thread_id: str, turn_ids: Any) -> int:
+    """Take ``turn_ids`` out of session ``thread_id``'s kept stretch (a
+    reflection covered them, or they were rewound); the row goes when none is
+    left. How many were taken out. BLOCKING; never raises."""
+    tid = str(thread_id or "")
+    gone = {str(t) for t in (turn_ids or []) if t}
+    if not tid or not gone or engine is None:
+        return 0
+    try:
+        with _WAIT_LOCK, session_scope(engine) as db:
+            row = db.get(LibraryWaitRecord, tid)
+            have = _wait_turns(row)
+            left = [t for t in have if t not in gone]
+            if row is None or len(left) == len(have):
+                return 0
+            if left:
+                row.turn_ids_json = json.dumps(left)
+                db.add(row)
+            else:
+                db.delete(row)
+            db.commit()
+            return len(have) - len(left)
+    except Exception:  # noqa: BLE001 — a kept stretch is a nicety, never a failed turn
+        log.warning("Build library: a kept stretch could not be updated", exc_info=True)
+        return 0
+
+
+def waiting_sessions(engine: Any, limit: int = 20) -> list[str]:
+    """The sessions with a stretch kept for later, oldest kept first, at most
+    ``limit``. BLOCKING; raises when the table cannot be read."""
+    from sqlmodel import select
+
+    with session_scope(engine) as db:
+        return [str(t) for t in db.exec(
+            select(LibraryWaitRecord.thread_id)
+            .order_by(LibraryWaitRecord.at.asc()).limit(max(1, int(limit)))  # type: ignore[attr-defined]
+        )]
+
+
+def take_waiting(engine: Any, thread_id: str) -> list[str]:
+    """CLAIM session ``thread_id``'s kept stretch (the night review is about
+    to reflect on it): its turns, and the row is gone, in one transaction
+    under :data:`_WAIT_LOCK`. A caller that does not reflect gives it back
+    with :func:`keep_waiting`. ``[]`` when nothing is kept. BLOCKING."""
+    tid = str(thread_id or "")
+    if not tid:
+        return []
+    with _WAIT_LOCK, session_scope(engine) as db:
+        row = db.get(LibraryWaitRecord, tid)
+        turns = _wait_turns(row)
+        if row is not None:
+            db.delete(row)
+            db.commit()
+        return turns
 
 
 #: v1.423.0: a NEW role brief starts with the header the validator requires
@@ -1034,6 +1144,8 @@ def _is_mock(provider: Any, reason: Any = "") -> bool:
 class Reflection:
     minted: list[HarnessLibraryRecord] = field(default_factory=list)
     reason: str = ""
+    #: 17-c: a request was sent to the model (the night review's record).
+    sent: bool = False
 
 
 def account_refusal(platform: Any, setup: dict[str, Any]) -> str:
@@ -1189,22 +1301,36 @@ def _clean_lesson(text: Any) -> str:
     return text[:MAX_LESSON_CHARS].rstrip()
 
 
-async def reflect(platform: Any, thread_id: str, turn_id: "str | Any") -> Reflection:
+#: 17-c: the check the NIGHT REVIEW makes right before the one request is
+#: sent, with the model, account and Local only reading the request will
+#: really use: "" = send it (and it was counted), else why not (nothing is
+#: sent; the reason is the reflection's).
+BeforeCall = Callable[..., Awaitable[str]]
+
+
+async def reflect(platform: Any, thread_id: str, turn_id: "str | Any", *,
+                  before_call: "BeforeCall | None" = None, announce: bool = True) -> Reflection:
     """Reflect on finished build turns — ``turn_id`` is one turn, or a
     stretch of them (oldest first): ONE model call, at most one lesson and
     one edit proposal minted for the session's folder (see the module
-    docstring). Never raises; ``reason`` says why nothing was minted."""
+    docstring). Never raises; ``reason`` says why nothing was minted.
+
+    17-c, for the night review: ``before_call(provider=, model=, account=,
+    local_only=)`` is asked right before the request is sent (its "" lets it
+    go); ``announce`` False publishes no ``library.proposal`` (the night's
+    ONE notice says it). ``sent`` says whether a request was sent."""
     out = Reflection()
     turns = [turn_id] if isinstance(turn_id, str) else [str(t) for t in (turn_id or [])]
     try:
-        return await _reflect(platform, thread_id, turns, out)
+        return await _reflect(platform, thread_id, turns, out, before_call=before_call, announce=announce)
     except Exception:  # noqa: BLE001 — a reflector must never take anything down
         log.warning("Build library reflection failed", exc_info=True)
         out.reason = REASON_MODEL_FAILED
         return out
 
 
-async def _reflect(platform: Any, thread_id: str, turn_ids: list[str], out: Reflection) -> Reflection:
+async def _reflect(platform: Any, thread_id: str, turn_ids: list[str], out: Reflection, *,
+                   before_call: "BeforeCall | None" = None, announce: bool = True) -> Reflection:
     from ..core.promptguard import scan_context
     from .components import TEXT_FILES
     from .sessions import _setup, get_row
@@ -1242,6 +1368,18 @@ async def _reflect(platform: Any, thread_id: str, turn_ids: list[str], out: Refl
     for name in EDIT_FILES:
         layer_files[name] = await asyncio.to_thread(read_layer_file, layer_at, name) or ""
     _notes, shown_full = notes_shown(layer_files)
+    if before_call is not None:
+        # 17-c: the night budget, with what the request will really use (the
+        # turn's own model, the session's account and Local only reading:
+        # ``_complete``'s own).
+        held = await before_call(
+            provider=str(evidence.route.get("provider") or ""), model=str(evidence.route.get("model") or ""),
+            account=str(setup.get("account") or ""), local_only=setup.get("local_only") is True,
+        )
+        if held:
+            out.reason = str(held)
+            return out
+    out.sent = True
     route, why = await _complete(platform, evidence, reflect_prompt(evidence, layer_files), setup)
     if route is None:
         out.reason = why
@@ -1336,8 +1474,9 @@ async def _reflect(platform: Any, thread_id: str, turn_ids: list[str], out: Refl
                         out.minted.append(minted)
     if not out.minted:
         out.reason = out.reason or REASON_NOTHING
-    for row in out.minted:
-        await _publish(platform, row)
+    if announce:
+        for row in out.minted:
+            await _publish(platform, row)
     return out
 
 
@@ -1522,8 +1661,19 @@ def flush(platform: Any, thread_id: str) -> "asyncio.Task | None":
 
     async def _run() -> Reflection:
         out = await reflect(platform, thread_id, list(stretch))
+        engine = getattr(platform, "engine", None)
         if _retry_later(out.reason):
             _keep_for_later(thread_id, list(stretch))
+            # 17-c: kept in the database too, so a restart does not lose it
+            # and the night review reflects on it once the account has room.
+            try:
+                if engine is not None:
+                    await asyncio.to_thread(keep_waiting, engine, thread_id, list(stretch))
+            except Exception:  # noqa: BLE001 — it still waits in memory
+                log.warning("Build library: a stretch kept for later could not be saved", exc_info=True)
+        elif engine is not None:
+            # Reflected on (or never to be): no longer waiting anywhere.
+            await asyncio.to_thread(clear_waiting, engine, thread_id, list(stretch))
         return out
 
     task = loop.create_task(_run())
@@ -1537,6 +1687,31 @@ def flush(platform: Any, thread_id: str) -> "asyncio.Task | None":
 
     task.add_done_callback(_done)
     return task
+
+
+def reflecting_now(thread_id: str) -> bool:
+    """17-c: is a reflection of this session running in this process right
+    now? (The night review then leaves its kept stretch for later.)"""
+    running = _REFLECTING.get(str(thread_id or ""))
+    return bool(running is not None and not running[0].done())
+
+
+def drop_noted(thread_id: str, turn_ids: Any) -> None:
+    """17-c: the night review reflects on these turns now: they leave the
+    session's noted stretch in memory (its idle wait stops when none is
+    left), so they are never reflected on twice. Call on the loop; never
+    raises."""
+    gone = {str(t) for t in (turn_ids or []) if t}
+    with contextlib.suppress(Exception):
+        noted = _STRETCH.get(thread_id)
+        if noted is None or not gone:
+            return
+        left = [t for t in noted if t not in gone]
+        if left:
+            _STRETCH[thread_id] = left
+        else:
+            _STRETCH.pop(thread_id, None)
+            _cancel_timer(thread_id)
 
 
 def take_stretch(thread_id: str) -> list[str]:

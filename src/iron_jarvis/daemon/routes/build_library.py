@@ -125,5 +125,15 @@ def register(app: FastAPI, d: Any) -> None:
         if _running_turn(d, thread_id) and not S.has_turn_reply(row, turn_id):
             raise HTTPException(status_code=409, detail="That turn is still answering.")
         out = await L.reflect(platform, thread_id, turns)
+        # 17-c: the same bookkeeping as the idle wait's: a stretch the
+        # account could not take now is kept for the night review; one
+        # reflected on is no longer kept.
+        try:
+            if L._retry_later(out.reason):
+                await asyncio.to_thread(L.keep_waiting, platform.engine, thread_id, turns)
+            else:
+                await asyncio.to_thread(L.clear_waiting, platform.engine, thread_id, turns)
+        except Exception:  # noqa: BLE001 — the answer stands; the stretch was only not kept
+            pass
         return {"minted": [L.row_view(r) for r in out.minted], "reason": out.reason, "turn_id": turn_id,
                 "turns": turns}

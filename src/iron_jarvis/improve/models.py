@@ -59,6 +59,12 @@ class NightReviewRecord(SQLModel, table=True):
       loop leaves it alone (no cut off, so no notice) until it is asked again
       or the next night opens; a loop pass inside the window that carries it
       on clears it.
+    * ``catch_up_at`` (17-c, D-17.2): the night was MISSED (no pass ran in
+      its window: the PC was off or asleep) and its review was caught up
+      the next day, outside the window, after 30 idle minutes. Set when that
+      pass began; one stopped midway carries on at a later idle look that
+      day, and is ended (cut off, rung) once it is 2 hours before the next
+      window opens.
     """
 
     __tablename__ = "nightreview"
@@ -80,6 +86,8 @@ class NightReviewRecord(SQLModel, table=True):
     line_shown_at: datetime | None = None
     phoned_at: datetime | None = None
     asked_at: datetime | None = None
+    # 17-c: additive, like the 17-b columns.
+    catch_up_at: datetime | None = None
 
 
 class ChangeResultRecord(SQLModel, table=True):

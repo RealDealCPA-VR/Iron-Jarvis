@@ -1577,6 +1577,15 @@ class DesktopIncidentBody(BaseModel):
     detail: str = ""
 
 
+class SystemIdleBody(BaseModel):
+    """17-c: the desktop app's word on how long the PC has had no keyboard or
+    mouse input (``powerMonitor.getSystemIdleTime()``, seconds), sent every
+    5 minutes while a missed night's review waits for the PC to be idle.
+    Kept in memory only (``improve/night_review.note_pc_idle``)."""
+
+    seconds: float = 0.0
+
+
 class MemoryWrite(BaseModel):
     """Body of the (single) POST /memory. ``layer`` defaults to "user" — the
     layer that endpoint has always actually written to; this model once

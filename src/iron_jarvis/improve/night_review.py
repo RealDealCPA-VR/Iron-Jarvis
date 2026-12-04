@@ -33,7 +33,7 @@ a night's window closed ends a row of that night still ``waiting`` (or
 ``running`` with no pass in this process: a restart) with what it ran, plus
 one ``cut off`` entry saying why it stopped, and ends ``done`` (never
 ``skipped``: the jobs it never reached might have asked a model). The rest
-of that night's work is not run (17-a catches nothing up), and the night's
+of that night's work is not run, and the night's
 ONE bell row rings for
 what it made, the way a finished night's does. A night first seen only after
 the next window opened (the PC was off all day) is ended without a ring, so
@@ -128,6 +128,30 @@ owner answers on Improvements (``improve/undo_change``, through its route).
   newest night rings); inside the window the loop carries it on as its own
   and tells it as usual.
 
+17-c (build-out plan R4.36, idea 17), MORE OF THE DAY, AND A MISSED NIGHT:
+
+* ``library`` (:data:`PROPOSERS`): a coding session's stretch the library
+  KEPT FOR LATER (its account was at or near its limit: ``harness/library.
+  _retry_later``) is kept in the ``librarywait`` table, so a restart no
+  longer loses it, and is reflected on here (:func:`_run_library`): claimed
+  first, ONE request through the budget with the session's own model,
+  account and Local only reading, given back when nothing was sent.
+* ``memory_review``: once a week (:func:`memory_review_due`, counting one
+  the owner ran), and only when the steward's plan has new conversations,
+  the memory review's own run (``routes/memory_review``: one plan, one
+  prompt, one record), counted as ONE request, its model asked of the budget
+  before it starts and held for the whole run (:func:`_run_memory_review`).
+* A MISSED NIGHT (D-17.2: no pass began in its window, the PC was off or
+  asleep) is caught up ONCE, outside the window, after 30 idle minutes, never
+  within 2 hours of the next opening (:func:`_catch_up_wait`). Idle = Iron
+  Jarvis idle now (:func:`busy_reason`) and, from the desktop app's report
+  (``POST /system/idle``, sent while :func:`catch_up_wanted`), the PC had
+  no input for 30 minutes; with no fresh report, every look for 30 minutes
+  found Iron Jarvis idle. The night is stamped ``catch_up_at``; one stopped
+  midway carries on at a later idle look that day and is ended (cut off,
+  rung) 2 hours before the next opening. Its bell row and phone message are
+  the night's usual ones.
+
 Every database read here is BLOCKING (SQLite): the async functions hop with
 ``asyncio.to_thread``. Nothing here raises into the daemon's loop.
 """
@@ -139,6 +163,7 @@ import functools
 import json
 from pathlib import Path
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -181,6 +206,24 @@ REPEAT_DRAFTS = 2
 CALL_TIMEOUT_S = 180.0
 #: Night rows read for the reasons shown on Improvements.
 REASON_NIGHTS = 14
+#: 17-c: coding-session stretches kept for later that one night reflects on
+#: (one request each, inside the night's cap), and their time limit (the
+#: reflection's own, plus reading the session).
+LIBRARY_STRETCHES = 2
+LIBRARY_TIMEOUT_S = 300.0
+#: 17-c: the memory tidy-up runs at most once in this many days (counting
+#: one the owner started or a schedule ran), and only when the steward's
+#: plan has new conversations to read. Its run is an agent run: ONE request
+#: against the night's cap, and at most this long.
+MEMORY_REVIEW_DAYS = 7
+MEMORY_REVIEW_TIMEOUT_S = 1800.0
+#: 17-c (D-17.2): a MISSED night is caught up once, outside the window, after
+#: the PC has been idle this long, and never this close to the next opening.
+CATCH_UP_IDLE_S = 1800.0
+CATCH_UP_BEFORE_OPEN_S = 7200.0
+#: The desktop app's report of the PC's idle time counts while it is this
+#: fresh (it reports every 5 minutes while a catch-up waits).
+IDLE_REPORT_FRESH_S = 420.0
 
 # What a pass that did not run says (``review_pass``'s ``skipped``).
 SKIP_STOPPED = "Emergency stop is on"
@@ -192,6 +235,11 @@ SKIP_DONE = "tonight's review is done"
 SKIP_RUNNING = "a review pass is already running"
 SKIP_UNREADABLE = "Iron Jarvis could not tell whether the PC is idle"
 STOP_OFF = "the night review was switched off"
+# 17-c: why a missed night's catch-up waits (``review_pass``'s ``catch_up``).
+CATCH_UP_NOT_MISSED = "last night's review ran"
+CATCH_UP_LATE = "tonight's window opens within 2 hours"
+CATCH_UP_WAIT = "waiting for 30 idle minutes"
+CATCH_UP_IN_USE = "the PC is in use"
 
 # What one suggestion maker did (``ran_json[*].result``), and the one entry
 # a night the window closed on ends with (``CUT_OFF``).
@@ -205,6 +253,11 @@ WHY_TIMEOUT = "the model did not answer in time"
 WHY_FAILED = "the model did not answer"
 WHY_KEPT = "the draft was kept without asking (Approve learned skills automatically is on)"
 WHY_CUT_OFF = "the night window closed before the review finished"
+# 17-c
+WHY_LIBRARY = "Written from a coding session's work that waited while its account was busy."
+WHY_LIBRARY_RUNNING = "a look back at that coding session is running now"
+WHY_NO_MEMORY_REVIEW = "the memory tidy-up is not available"
+MEMORY_ORIGIN = "memory-review"
 
 #: The suggestion makers, in the order a pass runs them: ``(name, what it
 #: does)``. Ideas 19, 20 and 21 add rows (and a runner in ``_RUNNERS``).
@@ -231,6 +284,14 @@ PROPOSERS: tuple[tuple[str, str], ...] = (
     # the draft. No model, no schedule, no rehearsal: the owner's Accept
     # makes the schedule and their Rehearse runs the rehearsal.
     ("schedule_offer", "an offer to run a repeated task by itself, when the times it was asked for fell on a rhythm"),
+    # 17-c: a coding session's stretch the library kept for later (its
+    # account was at or near its limit) gets its lesson tonight, on the
+    # session's own model and account (``harness/library.reflect``).
+    ("library", "a lesson from a coding session's work that waited while its account was busy"),
+    # 17-c: once a week, when there are new conversations, memory is tidied
+    # (the memory review's own run, ``routes/memory_review``); its
+    # suggestions wait on Improvements under Memory tidy-up.
+    ("memory_review", "the weekly memory tidy-up, when there are new conversations to read"),
 )
 
 #: The coach's categories as the reason on a suggestion (``{n}`` is how
@@ -278,6 +339,158 @@ def reset() -> None:
     global _IN_PASS, CLOCK
     _IN_PASS = False
     CLOCK = None
+
+
+# --------------------------------------------------------------------------- #
+# 17-c: is the PC idle? (a missed night's catch-up)
+# --------------------------------------------------------------------------- #
+class _Idle:
+    """What THIS daemon knows of the PC's idleness (one per platform, in
+    memory: a restart knows nothing again). Every read and write holds
+    ``lock``."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        #: The desktop app's last report: (seconds with no input, when).
+        self.report: "tuple[float, datetime] | None" = None
+        #: Since when every look outside the window found Iron Jarvis idle.
+        self.since: "datetime | None" = None
+        #: A missed night's catch-up is waiting (the desktop app then reports
+        #: the PC's idle time: ``GET /system/activity``'s ``idle_wanted``).
+        self.wanted = False
+
+
+_IDLE_STATES_LOCK = threading.Lock()
+
+
+def _idle(platform: Any) -> _Idle:
+    with _IDLE_STATES_LOCK:
+        state = getattr(platform, "_night_review_idle", None)
+        if not isinstance(state, _Idle):
+            state = _Idle()
+            try:
+                setattr(platform, "_night_review_idle", state)
+            except Exception:  # noqa: BLE001 — a platform that takes no attribute: a fresh state each time
+                pass
+        return state
+
+
+def note_pc_idle(platform: Any, seconds: Any, at: "datetime | None" = None) -> float:
+    """``POST /system/idle``: the desktop app says the PC has had no keyboard
+    or mouse input for ``seconds`` (``powerMonitor.getSystemIdleTime``).
+    Kept in memory with the time it was said; returns the seconds kept.
+    Never raises."""
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value != value or value < 0:  # NaN, negative
+        value = 0.0
+    value = min(value, 365 * 24 * 3600.0)
+    state = _idle(platform)
+    with state.lock:
+        state.report = (value, at or now_local())
+    return value
+
+
+def pc_idle_seconds(platform: Any, at: datetime) -> "float | None":
+    """The desktop app's word on the PC's idle time, or None when it has not
+    said one in the last :data:`IDLE_REPORT_FRESH_S` ("not known": Iron
+    Jarvis then goes by its own activity only)."""
+    state = _idle(platform)
+    with state.lock:
+        report = state.report
+    if report is None:
+        return None
+    seconds, when = report
+    age = (_utc(at) - _utc(when)).total_seconds()
+    if age < -60 or age > IDLE_REPORT_FRESH_S:
+        return None
+    return seconds
+
+
+def catch_up_wanted(platform: Any) -> bool:
+    """Is a missed night's catch-up waiting for the PC to be idle? (Read by
+    ``GET /system/activity`` every few seconds: a flag, no table.)"""
+    state = _idle(platform)
+    with state.lock:
+        return bool(state.wanted)
+
+
+def _set_wanted(platform: Any, wanted: bool) -> None:
+    state = _idle(platform)
+    with state.lock:
+        state.wanted = bool(wanted)
+
+
+def catch_up_hours(config: Any, at: datetime) -> bool:
+    """May a catch-up run at ``at``? Outside the night window, and not within
+    :data:`CATCH_UP_BEFORE_OPEN_S` of the next opening."""
+    from ..harness import night as N
+
+    if N.window_open(config, at):
+        return False
+    next_open = _opened(config, at) + timedelta(days=1)
+    return (next_open - at).total_seconds() >= CATCH_UP_BEFORE_OPEN_S
+
+
+def _missed(engine: Any, night: str) -> bool:
+    """Was night ``night`` missed (no pass began in its window), or is its
+    catch-up still to finish? BLOCKING."""
+    with session_scope(engine) as db:
+        row = db.get(NightReviewRecord, night)
+        if row is None:
+            return True
+        return (row.catch_up_at is not None and row.asked_at is None
+                and row.state in (WAITING, RUNNING))
+
+
+def _idle_for_catch_up(d: Any, at: datetime) -> str:
+    """"" when the PC has been idle for :data:`CATCH_UP_IDLE_S`; else why not.
+    Iron Jarvis must be idle now (:func:`busy_reason`: nothing working, no
+    chat used in the last 30 minutes, no night task). Then the desktop app's
+    fresh report decides (under 30 minutes: the PC is in use); with no
+    report, Iron Jarvis's own activity does: every look for the last 30
+    minutes found it idle. BLOCKING; never raises."""
+    platform = d.platform
+    state = _idle(platform)
+    busy = busy_reason(d, at)
+    if busy:
+        with state.lock:
+            state.since = None
+        return busy
+    seconds = pc_idle_seconds(platform, at)
+    if seconds is not None:
+        if seconds < CATCH_UP_IDLE_S:
+            with state.lock:
+                state.since = None
+            return CATCH_UP_IN_USE
+        return ""
+    with state.lock:
+        if state.since is None or state.since > at:
+            state.since = at
+        since = state.since
+    return "" if (at - since).total_seconds() >= CATCH_UP_IDLE_S else CATCH_UP_WAIT
+
+
+def _catch_up_wait(d: Any, at: datetime, night: str) -> str:
+    """"" = night ``night`` (the one whose window last closed) is caught up
+    NOW; else why it is not (said in the look's answer, never on screen).
+    Sets :func:`catch_up_wanted`. BLOCKING; never raises."""
+    platform = d.platform
+    try:
+        if not catch_up_hours(platform.config, at):
+            _set_wanted(platform, False)
+            return CATCH_UP_LATE
+        if not _missed(platform.engine, night):
+            _set_wanted(platform, False)
+            return CATCH_UP_NOT_MISSED
+    except Exception:  # noqa: BLE001 — cannot tell: nothing runs
+        log.debug("night review: the catch-up could not be read", exc_info=True)
+        _set_wanted(platform, False)
+        return SKIP_UNREADABLE
+    _set_wanted(platform, True)
+    return _idle_for_catch_up(d, at)
 
 
 # --------------------------------------------------------------------------- #
@@ -630,7 +843,133 @@ def match(platform: Any, start: datetime, end: datetime, night: str = "") -> lis
     if getattr(platform, "skill_learning", None) is not None:
         # 19-b: after the repeat drafts, so tonight's draft gets its offer.
         jobs.append({"key": "schedule_offer", "proposer": "schedule_offer", "target": ""})
+    # 17-c
+    jobs += _library_jobs(platform)
+    jobs += _memory_jobs(platform, end, night)
     return jobs
+
+
+# --------------------------------------------------------------------------- #
+# 17-c: coding-session stretches kept for later, and the weekly memory tidy-up
+# --------------------------------------------------------------------------- #
+def _library_jobs(platform: Any) -> list[dict[str, Any]]:
+    """One job per coding session whose stretch the library kept for later
+    (``librarywait``, oldest first), at most :data:`LIBRARY_STRETCHES`. Its
+    model, account and Local only reading are the session's own, read when
+    the request is about to be sent (``library.reflect(before_call=...)``).
+    None while learning from coding sessions is off. BLOCKING; RAISES when
+    the table cannot be read."""
+    if getattr(getattr(platform, "config", None), "build_reflect", True) is False:
+        return []
+    from ..harness import library as L
+
+    return [{"key": f"library:{tid}", "proposer": "library", "target": tid}
+            for tid in L.waiting_sessions(platform.engine, LIBRARY_STRETCHES)]
+
+
+def memory_why(n: int) -> str:
+    """Why the review made a memory tidy-up suggestion."""
+    n = int(n)
+    if n <= 0:
+        return "Found while tidying memory over the conversations since the last tidy-up."
+    return f"Found while tidying memory over {n} conversation{'' if n == 1 else 's'} since the last tidy-up."
+
+
+def _parse_utc(text: Any) -> "datetime | None":
+    try:
+        got = datetime.fromisoformat(str(text or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return _utc(got)
+
+
+def memory_review_due(platform: Any, steward: Any, now: datetime) -> bool:
+    """Is a memory tidy-up due (none in the last :data:`MEMORY_REVIEW_DAYS`
+    days)? One the night review STARTED counts, whatever its run did; so does
+    one that finished well from the Memory page or a schedule (the steward's
+    own record). ``now`` is naive UTC. BLOCKING; RAISES when the night's
+    record cannot be read."""
+    since = _naive(now) - timedelta(days=MEMORY_REVIEW_DAYS)
+    with session_scope(platform.engine) as db:
+        rows = list(db.exec(
+            select(NightReviewRecord.ran_json)
+            .where(NightReviewRecord.started_at >= since)  # type: ignore[operator]
+        ))
+    for text in rows:
+        for r in _loads(text):
+            if str(r.get("key") or "") == "memory_review" and r.get("asked") is True:
+                return False
+    lister = getattr(steward, "runs", None)
+    if callable(lister):
+        try:
+            runs = list(lister(20, kind="review") or [])
+        except Exception:  # noqa: BLE001 — the steward's record unreadable: the night's own is enough
+            runs = []
+        for run in runs:
+            if not isinstance(run, dict) or not run.get("ok"):
+                continue
+            at = _parse_utc(run.get("created_at"))
+            if at is not None and at >= since:
+                return False
+    return True
+
+
+def _plan_local_only(engine: Any, plan: dict[str, Any]) -> bool:
+    """Does the tidy-up read Local only work (a chat switched Local only, or
+    a Local only run)? Fail closed: a list that cannot be read, or a
+    conversation whose kind is not known, is Local only."""
+    from ..core.models import Session
+    from ..providers import egress as _egress
+
+    hits = [h for h in plan.get("hits") or [] if isinstance(h, dict)]
+    if not hits and int(plan.get("conversations") or 0) > 0:
+        return True
+    kept_home = _egress.local_only_thread_ids(engine)
+    if kept_home is None:
+        return True
+    try:
+        from ..agents.orchestrator import session_local_only
+    except Exception:  # noqa: BLE001
+        return True
+    for h in hits:
+        thread = str(h.get("thread_id") or "")
+        if thread and thread in kept_home:
+            return True
+        if str(h.get("kind") or "") == "session":
+            with session_scope(engine) as db:
+                sess = db.get(Session, str(h.get("ref") or ""))
+            if sess is None or session_local_only(sess):
+                return True
+        elif not thread:
+            return True
+    return False
+
+
+def _memory_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str, Any]]:
+    """The weekly memory tidy-up, when it is due (:func:`memory_review_due`)
+    and the steward's plan has new conversations to read (an empty plan is
+    never a run: asking a model to curate nothing is how memory fills with
+    invented facts). On the model a memory review from the Memory page uses
+    (the default model), pinned; Local only when it reads Local only work.
+    BLOCKING; RAISES when the records cannot be read."""
+    if getattr(platform, "orchestrator", None) is None:
+        return []
+    from ..daemon.routes import memory_review as MR
+
+    steward = MR.steward_of(platform)
+    if steward is None or not memory_review_due(platform, steward, end):
+        return []
+    plan = MR.plan_of(steward)
+    if not plan or not str(plan.get("task") or "").strip():
+        return []
+    config = platform.config
+    return [{
+        "key": "memory_review", "proposer": "memory_review", "target": "",
+        "provider": str(getattr(config, "default_provider", "") or ""),
+        "model": str(getattr(config, "default_model", "") or ""),
+        "account": "", "local_only": _plan_local_only(platform.engine, plan),
+        "why": memory_why(int(plan.get("conversations") or 0)), "plan": plan,
+    }]
 
 
 # --------------------------------------------------------------------------- #
@@ -650,13 +989,15 @@ def _state_of(engine: Any, night: str) -> str:
         return str(row.state) if row is not None else ""
 
 
-def _begin(engine: Any, night: str, *, asked: bool = False) -> "dict[str, Any] | None":
+def _begin(engine: Any, night: str, *, asked: bool = False,
+           catch_up: bool = False) -> "dict[str, Any] | None":
     """Mark ``night`` running; what an earlier, cut-off pass already did, or
     None when the night is already finished. 17-b: the LOOP (``asked``
     False) carrying on, inside its window, a night an asked pass stopped
     (``asked_at``) takes it back as its own: it is told as usual when it
     ends (its bell row, the chat line, the phone the morning after), and the
-    window closing on it ends it as any other night."""
+    window closing on it ends it as any other night. 17-c: a CATCH-UP pass
+    stamps ``catch_up_at`` (a missed night, caught up the next day)."""
     with session_scope(engine) as db:
         row = db.get(NightReviewRecord, night)
         if row is None:
@@ -668,6 +1009,8 @@ def _begin(engine: Any, night: str, *, asked: bool = False) -> "dict[str, Any] |
             row.started_at = row.started_at or utcnow()
             if not asked:
                 row.asked_at = None
+        if catch_up and row.catch_up_at is None:
+            row.catch_up_at = utcnow()
         db.add(row)
         db.commit()
         return {"ran": _loads(row.ran_json), "made": _loads(row.made_json)}
@@ -701,7 +1044,12 @@ def _close_cut_off(engine: Any, config: Any, at: datetime, *, keep: str = "") ->
     pass is about to carry on is left alone. So is an asked night that
     STOPPED (``asked_at``) while it is still the night that last opened: it
     carries on when it is asked again, and is ended only once the next
-    night's window opens. BLOCKING; RAISES when the record cannot be read."""
+    night's window opens. BLOCKING; RAISES when the record cannot be read.
+
+    17-c: so is a CATCH-UP (``catch_up_at``) of the night that last opened
+    while it may still run (:func:`catch_up_hours`): it carries on at a later
+    idle look. Within 2 hours of the next opening it is ended here like any
+    other, and the caller rings what it made."""
     from sqlalchemy import or_
 
     from ..harness import night as N
@@ -715,6 +1063,9 @@ def _close_cut_off(engine: Any, config: Any, at: datetime, *, keep: str = "") ->
             stmt = stmt.where(NightReviewRecord.night != keep)
         stmt = stmt.where(or_(NightReviewRecord.asked_at.is_(None),  # type: ignore[union-attr]
                               NightReviewRecord.night < current))
+        if catch_up_hours(config, at):
+            stmt = stmt.where(or_(NightReviewRecord.catch_up_at.is_(None),  # type: ignore[union-attr]
+                                  NightReviewRecord.night < current))
         # While the window is open, tonight is still tonight's to finish.
         if N.window_open(config, at):
             stmt = stmt.where(NightReviewRecord.night < current)
@@ -1837,6 +2188,138 @@ async def _run_schedule_offer(platform: Any, job: dict[str, Any], night: str) ->
     return _entry(job, MADE if out else NOTHING), out
 
 
+def _library_kind(row: Any) -> str:
+    """The Improvements kind of a library row (``inbox/collect.library_item``)."""
+    from ..harness.library_models import KIND_LAYER_EDIT
+
+    return "session_edit" if str(getattr(row, "kind", "") or "") == KIND_LAYER_EDIT else "lesson"
+
+
+async def _run_library(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
+    """17-c: a coding session's stretch kept for later gets its reflection
+    tonight (``harness/library.reflect``): the stretch is CLAIMED first
+    (taken from the table and from memory, so it is never reflected on twice)
+    and given back when nothing was sent because the budget or the account
+    said no, or the pass stopped; a reflection that ran (minted or not) uses
+    it up, as the idle wait's does. ONE request, checked by the night budget
+    right before it is sent, with the session's own model, account and
+    Local only reading; no ``library.proposal`` of its own (the night's one
+    notice says it)."""
+    from ..harness import library as L
+
+    engine = platform.engine
+    tid = str(job["target"])
+    if L.reflecting_now(tid):
+        return {**_entry(job, NOTHING, WHY_LIBRARY_RUNNING), "asked": False}, []
+    turns = await asyncio.to_thread(L.take_waiting, engine, tid)
+    if not turns:
+        return {**_entry(job, NOTHING), "asked": False}, []
+    L.drop_noted(tid, turns)
+    home = getattr(getattr(platform, "config", None), "home", None)
+    refused = {"why": ""}
+
+    async def before_call(*, provider: str, model: str, account: str = "", local_only: bool = False) -> str:
+        why = await asyncio.to_thread(
+            B.may_spend, platform, provider=provider, model=model, account=account,
+            local_only=bool(local_only), night=night,
+        )
+        if not why:
+            await asyncio.to_thread(B.count, home, night)
+        refused["why"] = why
+        return why
+
+    settled = False
+    try:
+        out = await L.reflect(platform, tid, turns, before_call=before_call, announce=False)
+        if refused["why"] or (not out.sent and L._retry_later(out.reason)):
+            # Nothing was sent: it waits for a night the account has room.
+            return {**_entry(job, REFUSED, refused["why"] or out.reason), "asked": False}, []
+        settled = True
+        made = [{"kind": _library_kind(r), "ref": str(r.id), "why": WHY_LIBRARY} for r in out.minted]
+        if made:
+            return _entry(job, MADE), made
+        return {**_entry(job, NOTHING, out.reason), "asked": bool(out.sent)}, []
+    finally:
+        if not settled:
+            try:
+                await asyncio.to_thread(L.keep_waiting, engine, tid, turns)
+            except Exception:  # noqa: BLE001 — logged; nothing was spent on it
+                log.warning("night review: a kept coding-session stretch could not be given back", exc_info=True)
+
+
+async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
+    """17-c: the weekly memory tidy-up, through the memory review's own body
+    (``routes/memory_review``: the steward's plan, its prompt, the run
+    recorded so the review point moves only on a finished run). An agent
+    run, so its model is asked of the night budget BEFORE it starts and it
+    is counted as ONE request; it runs pinned to that model (a model hold:
+    no failover, no other provider), as background work, Local only when it
+    reads Local only work, and is stopped with the pass (Emergency stop, the
+    time limit). Its suggestions are the ones it filed that still wait."""
+    from ..core.models import Session
+    from ..daemon.routes import memory_review as MR
+    from ..memory.proposals import MemoryProposalRecord
+    from ..providers import egress as _egress
+    from ..providers import hold as _hold
+
+    orchestrator = getattr(platform, "orchestrator", None)
+    steward = MR.steward_of(platform)
+    if orchestrator is None or steward is None:
+        return _entry(job, NOTHING, WHY_NO_MEMORY_REVIEW), []
+    refused = await _gate(platform, job, night)()
+    if refused:
+        return _entry(job, REFUSED, refused), []
+    plan = job.get("plan") or {}
+    options = {"local_only": True} if job.get("local_only") else None
+    try:
+        session = await orchestrator.create_session(
+            MR.review_task(plan), provider=job["provider"], model=job["model"] or None,
+            origin=MEMORY_ORIGIN, options=options,
+        )
+    except Exception as exc:  # noqa: BLE001 — refused at the door: a reason, never a crash
+        if _egress.refusal_of(exc) is not None:
+            return _entry(job, REFUSED, B.WHY_LOCAL.format(name=B._name(job["provider"], platform))), []
+        if _stopped(getattr(platform, "config", None)):
+            raise _Stopped(SKIP_STOPPED) from None
+        log.info("night review: the memory tidy-up could not start", exc_info=True)
+        return {**_entry(job, NOTHING, WHY_FAILED), "asked": False}, []
+    # The run's context: pinned to the budget's model (created inside it, so
+    # the run's task carries it), and the pass's background mark.
+    token = _hold.set_hold(job["provider"], job["model"])
+    try:
+        run = asyncio.ensure_future(MR.run_and_record(platform.engine, orchestrator, steward, plan, session.id))
+    finally:
+        _hold.reset_hold(token)
+    try:
+        orchestrator.register_running(session.id, run)
+    except Exception:  # noqa: BLE001 — the pass still stops it
+        log.debug("night review: the memory tidy-up could not be registered", exc_info=True)
+    try:
+        await asyncio.wait({run})
+    except asyncio.CancelledError:
+        # The pass stopped (Emergency stop, its time limit, a shutdown): the
+        # run stops with it; a run stopped midway records nothing.
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        raise
+
+    def filed() -> tuple[list[str], str]:
+        with session_scope(platform.engine) as db:
+            ids = [str(i) for i in db.exec(
+                select(MemoryProposalRecord.id).where(
+                    MemoryProposalRecord.run_id == session.id, MemoryProposalRecord.status == "pending")
+            )]
+            row = db.get(Session, session.id)
+            status = str(getattr(getattr(row, "status", ""), "value", getattr(row, "status", "")) or "")
+        return ids, status
+
+    ids, status = await asyncio.to_thread(filed)
+    made = [{"kind": "memory", "ref": i, "why": job["why"]} for i in ids]
+    if made:
+        return _entry(job, MADE), made
+    return _entry(job, NOTHING, "" if status == "completed" else WHY_FAILED), []
+
+
 async def _arm_account(platform: Any, job: dict[str, Any]) -> Any:
     """The account pin for the work's own account (``iron_proxy.choice.
     pin_for``), or None with no account. RAISES ``_Refused`` when that
@@ -1879,8 +2362,20 @@ _RUNNERS: dict[str, Callable[[Any, dict[str, Any], str], Awaitable[tuple[dict[st
     "tryout": _run_tryout,
     # 19-b: no model.
     "schedule_offer": _run_schedule_offer,
+    # 17-c
+    "library": _run_library,
+    "memory_review": _run_memory_review,
 }
 assert set(_RUNNERS) == {name for name, _ in PROPOSERS}
+
+
+#: The suggestion makers with a time limit of their own (else
+#: :data:`CALL_TIMEOUT_S`).
+_TIMEOUTS: dict[str, float] = {
+    "tryout": TRYOUT_TIMEOUT_S,
+    "library": LIBRARY_TIMEOUT_S,
+    "memory_review": MEMORY_REVIEW_TIMEOUT_S,
+}
 
 
 async def _run(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
@@ -1894,7 +2389,7 @@ async def _run(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str
     try:
         with background("night_review"):
             return await _bounded(platform, runner(platform, job, night),
-                                  timeout=TRYOUT_TIMEOUT_S if job["proposer"] == "tryout" else None)
+                                  timeout=_TIMEOUTS.get(str(job["proposer"])))
     except (asyncio.CancelledError, _Stopped):
         raise
     except TimeoutError:
@@ -2246,11 +2741,13 @@ def _mark_asked(engine: Any, night: str) -> None:
 # --------------------------------------------------------------------------- #
 # the pass and the loop
 # --------------------------------------------------------------------------- #
-async def _stop_reason(d: Any, at: datetime, asked: "Asked | None" = None) -> str:
+async def _stop_reason(d: Any, at: datetime, asked: "Asked | None" = None, *, catch_up: bool = False) -> str:
     """Why the pass must stop before its next suggestion maker, read at
     ``at`` (the clock read again, never the pass's start): the setting,
     Emergency stop, the night window, idle. "" = carry on. An ASKED pass
-    (17-b) reads Emergency stop and other work only."""
+    (17-b) reads Emergency stop and other work only. A CATCH-UP (17-c) reads
+    its own hours instead of the window, and stops when the desktop app says
+    the PC is in use again."""
     from ..harness import night as N
 
     config = d.platform.config
@@ -2258,7 +2755,13 @@ async def _stop_reason(d: Any, at: datetime, asked: "Asked | None" = None) -> st
         return STOP_OFF
     if _stopped(config):
         return SKIP_STOPPED
-    if asked is None and not N.window_open(config, at):
+    if catch_up:
+        if not catch_up_hours(config, at):
+            return CATCH_UP_LATE
+        seconds = pc_idle_seconds(d.platform, at)
+        if seconds is not None and seconds < CATCH_UP_IDLE_S:
+            return CATCH_UP_IN_USE
+    elif asked is None and not N.window_open(config, at):
         return SKIP_WINDOW
     return await asyncio.to_thread(functools.partial(busy_reason, d, at, asked=asked))
 
@@ -2266,8 +2769,8 @@ async def _stop_reason(d: Any, at: datetime, asked: "Asked | None" = None) -> st
 #: The suggestion makers that send a model request, and the answers of
 #: theirs that mean no request was ever going to be sent (the maker is not
 #: there at all).
-_ASKS_A_MODEL = frozenset({"coach", "skill", "repeat", "tryout"})
-_UNAVAILABLE = frozenset({WHY_NO_COACH, WHY_NO_SKILLS})
+_ASKS_A_MODEL = frozenset({"coach", "skill", "repeat", "tryout", "library", "memory_review"})
+_UNAVAILABLE = frozenset({WHY_NO_COACH, WHY_NO_SKILLS, WHY_NO_MEMORY_REVIEW})
 
 
 def _would_ask(entry: dict[str, Any]) -> bool:
@@ -2362,15 +2865,25 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
         # carries its own night on instead.
         await asyncio.to_thread(functools.partial(_close_cut_off, engine, config, at,
                                                   keep=night if asked is not None else ""))
+    catch_up = False
     if asked is None and not N.window_open(config, at):
         # A notice still owed (the publish failed, or Iron Jarvis stopped
         # between the night's end and its notice) is rung the next morning:
         # one row read. 17-b: the phone's one message goes now, the morning
         # after (never from a pass inside the window).
-        if not _IN_PASS:
-            await announce_once(platform, night)
-            await phone_once(platform, night)
-        return {"skipped": SKIP_WINDOW}
+        if _IN_PASS:
+            return {"skipped": SKIP_WINDOW}
+        await announce_once(platform, night)
+        await phone_once(platform, night)
+        # 17-c (D-17.2): a night no pass began in (the PC was off or asleep)
+        # is caught up ONCE, now, after 30 idle minutes, never within 2
+        # hours of the next opening.
+        wait = await asyncio.to_thread(_catch_up_wait, d, at, night)
+        if wait:
+            return {"skipped": SKIP_WINDOW, "catch_up": wait}
+        catch_up = True
+    elif asked is None:
+        _set_wanted(platform, False)
     if _IN_PASS:
         return {"skipped": SKIP_RUNNING}
     _IN_PASS = True
@@ -2384,7 +2897,8 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
         busy = await asyncio.to_thread(functools.partial(busy_reason, d, at, asked=asked))
         if busy:
             return {"skipped": busy, "night": night}
-        prior = await asyncio.to_thread(functools.partial(_begin, engine, night, asked=asked is not None))
+        prior = await asyncio.to_thread(functools.partial(_begin, engine, night, asked=asked is not None,
+                                                          catch_up=catch_up))
         if prior is None:
             return {"skipped": SKIP_DONE, "night": night}
         ran: list[dict[str, Any]] = prior["ran"]
@@ -2400,7 +2914,7 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
         for job in jobs:
             if job["key"] in done_keys:
                 continue
-            stop = await _stop_reason(d, clock(), asked)
+            stop = await _stop_reason(d, clock(), asked, catch_up=catch_up)
             if not stop:
                 try:
                     entry, new = await _run(platform, job, night)
@@ -2416,7 +2930,8 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
                     # 17-b: what it made so far is in the answer; the loop
                     # leaves the night to the asker outside the window.
                     await asyncio.to_thread(_mark_asked, engine, night)
-                return {"stopped": stop, "night": night, "made": len(made), "requests": spent}
+                out = {"stopped": stop, "night": night, "made": len(made), "requests": spent}
+                return {**out, "catch_up": True} if catch_up else out
             ran.append(entry)
             made += new
             if entry.get("kept"):
@@ -2441,10 +2956,16 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
             # (its notice and its phone line say how many, never which).
             await asyncio.to_thread(_assign_worse, engine, night, clock())
             await announce_once(platform, night)
+            if catch_up:
+                # 17-c: a caught-up night ends the morning after (or later
+                # that day): its one phone message may go now.
+                await phone_once(platform, night)
+                _set_wanted(platform, False)
         else:
             # 17-b: asked for and answered where it was asked.
             await asyncio.to_thread(_mark_told, engine, night)
-        return {"state": final, "night": night, "made": len(made), "requests": spent}
+        out = {"state": final, "night": night, "made": len(made), "requests": spent}
+        return {**out, "catch_up": True} if catch_up else out
     finally:
         _IN_PASS = False
 
@@ -2475,6 +2996,8 @@ async def review_loop(d: Any, on_tick: Callable[[bool, Any], None], *, on_off: "
 def _pending_models() -> dict[str, tuple[Any, Any]]:
     """Improvements kind -> (table, the "still waiting" status)."""
     from ..coach.models import PENDING, CoachProposalRecord
+    from ..harness.library_models import PROPOSED as LIB_PROPOSED, HarnessLibraryRecord
+    from ..memory.proposals import MemoryProposalRecord
     from ..motivation.models import ProposalRecord
     from ..scheduling.offers import WAITING as OFFER_WAITING, ScheduleOfferRecord
     from ..skills.learning_models import SkillProposalRecord
@@ -2487,6 +3010,10 @@ def _pending_models() -> dict[str, tuple[Any, Any]]:
         "wants": (ProposalRecord, "pending"),
         # 21-a: a fix to Iron Jarvis itself.
         "self_fix": (SelfFixRecord, FIX_WAITING),
+        # 17-c: a memory tidy-up, a coding session's lesson or instructions edit.
+        "memory": (MemoryProposalRecord, "pending"),
+        "lesson": (HarnessLibraryRecord, LIB_PROPOSED),
+        "session_edit": (HarnessLibraryRecord, LIB_PROPOSED),
     }
 
 
@@ -2601,4 +3128,7 @@ __all__ = [
     "WHY_BUILT_IN", "WHY_CUT_OFF", "WHY_KEPT", "announce_once", "busy_reason", "coach_why", "enabled", "match", "night_line", "night_of",
     "notice_payload", "notice_title", "now_local", "offer_of", "page_view", "period_of", "reasons", "reset",
     "review_loop", "review_pass", "reviewed_within",
+    # 17-c
+    "CATCH_UP_IDLE_S", "LIBRARY_STRETCHES", "MEMORY_REVIEW_DAYS", "WHY_LIBRARY", "catch_up_hours",
+    "catch_up_wanted", "memory_review_due", "memory_why", "note_pc_idle", "pc_idle_seconds",
 ]

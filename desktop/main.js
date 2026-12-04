@@ -6821,10 +6821,60 @@ function keepAwakeHeld() {
   return keepAwakeState.id !== null && keepAwakeState.id !== undefined;
 }
 
+// 17-c (build-out plan R4.36, D-17.2): a night review the PC slept through
+// runs the next day once the PC has been idle for 30 minutes. While one waits
+// (`/system/activity` answers `idle_wanted: true`), the PC's idle time
+// (seconds with no keyboard or mouse input) goes to the daemon every 5
+// minutes; otherwise nothing is sent. The daemon treats no report as "not
+// known" and goes by its own activity.
+const IDLE_REPORT_MS = 5 * 60 * 1000;
+let idleReportedAt = 0;
+
+// Pure: should the idle time be sent now, given one /system/activity answer?
+function idleReportDue(activity, lastAt, now) {
+  if (!activity || typeof activity !== "object" || activity.idle_wanted !== true) return false;
+  return !(lastAt > 0) || now - lastAt >= IDLE_REPORT_MS;
+}
+
+// POST the PC's idle seconds. Never throws.
+function reportSystemIdle(seconds, timeoutMs = 3000) {
+  try {
+    const data = JSON.stringify({ seconds: Math.max(0, Number(seconds) || 0) });
+    const headers = {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(data),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+    };
+    const req = http.request(
+      { host: "127.0.0.1", port: DAEMON_PORT, path: "/system/idle", method: "POST", headers },
+      (res) => res.resume()
+    );
+    req.on("error", () => {});
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("idle report timeout")));
+    req.end(data);
+  } catch {
+    /* the daemon goes by its own activity */
+  }
+}
+
+function maybeReportIdle(activity) {
+  const now = Date.now();
+  if (!idleReportDue(activity, idleReportedAt, now)) return;
+  idleReportedAt = now;
+  let seconds = 0;
+  try {
+    seconds = powerMonitor.getSystemIdleTime();
+  } catch {
+    return;
+  }
+  reportSystemIdle(seconds);
+}
+
 function keepAwakeTick() {
   if (isQuitting) return;
   probeDaemonActivity(ACTIVITY_PROBE_TIMEOUT_MS).then((activity) => {
     if (isQuitting) return;
+    maybeReportIdle(activity);
     const d = keepAwakeDecision(activity, keepAwakeState);
     keepAwakeState.misses = d.misses;
     try {

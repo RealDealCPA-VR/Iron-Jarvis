@@ -186,6 +186,139 @@ def suggestion_view(store, p) -> dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------------------- #
+# The review run's body, shared by ``POST /memory/review/run`` and the night
+# review's weekly memory tidy-up (17-c, ``improve/night_review``): ONE plan,
+# ONE prompt, ONE way a run is recorded.
+# --------------------------------------------------------------------------- #
+def steward_of(platform: Any) -> Any:
+    """The MemorySteward if this build has one, else None. Never raises."""
+    steward = getattr(platform, "memory_steward", None)
+    if steward is not None:
+        return steward
+    try:
+        from ...memory.steward import MemorySteward  # type: ignore
+    except Exception:  # noqa: BLE001 — not landed yet / import error
+        return None
+    try:
+        return MemorySteward(platform)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def plan_of(steward: Any) -> "dict[str, Any] | None":
+    """The steward's one-call review plan, or None when it can't be had.
+
+    ``plan()`` is the sanctioned entry point (window + prompt + the exact
+    bookkeeping fields ``record_run`` wants). Older/partial stewards fall
+    back to ``window()``/``unreviewed()`` + ``build_task``; a steward that
+    raises falls all the way through to the durable template prompt.
+    """
+    if steward is None:
+        return None
+    planner = getattr(steward, "plan", None)
+    if callable(planner):
+        try:
+            result = planner()
+            if isinstance(result, dict):
+                return result
+        except Exception:  # noqa: BLE001
+            return None
+    builder = getattr(steward, "build_task", None)
+    window_fn = getattr(steward, "window", None) or getattr(
+        steward, "unreviewed", None
+    )
+    if not callable(builder):
+        return None
+    try:
+        window = window_fn() if callable(window_fn) else []
+        built = builder(window)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(built, str):
+        return None
+    return {"task": built.strip(), "refs": [], "conversations": 0, "docs": 0}
+
+
+def review_task(plan: "dict[str, Any] | None") -> str:
+    """The prompt a review run is started with (the plan's, else the durable
+    template), always telling the session how to file a suggestion."""
+    return with_filing_instructions(
+        str((plan or {}).get("task") or "").strip() or MEMORY_REVIEW_TASK
+    )
+
+
+def count_notes(engine: Any, session_id: str) -> int:
+    """Successful ``ltm_append`` calls this session made (the ADD lane).
+
+    The implementation MOVED to ``memory/steward.py`` in v1.143.0, when the
+    weekly schedule started recording its own run: two copies of "what
+    counts as a note this review added" is exactly how the review card and
+    the schedule lane would drift into reporting different numbers for the
+    same session. Delegated rather than duplicated; still never raises.
+    """
+    try:
+        from ...memory.steward import count_notes_added
+
+        return count_notes_added(engine, session_id)
+    except Exception:  # noqa: BLE001 — a steward-less build still counts 0
+        return 0
+
+
+def count_proposals(engine: Any, session_id: str) -> int:
+    """Housekeeping suggestions this session filed (the SUGGEST lane).
+
+    Same move, same reason as :func:`count_notes`.
+    """
+    try:
+        from ...memory.steward import count_proposals_raised
+
+        return count_proposals_raised(engine, session_id)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+async def run_and_record(engine: Any, orchestrator: Any, steward: Any, plan: Any, session_id: str) -> None:
+    """Run the review session, then record the run. NEVER raises (a cancel
+    is passed on: a run stopped midway records nothing, so the review point
+    does not move).
+
+    Counting is READ, never estimated: notes added = the session's own
+    successful ``ltm_append`` calls; proposals raised = rows this session
+    actually filed. A failed session records a failed run, which by
+    construction cannot advance the review cursor.
+    """
+    ok = False
+    outcome = ""
+    try:
+        done = await orchestrator.run_session(session_id)
+        status = getattr(
+            getattr(done, "status", ""), "value", str(getattr(done, "status", ""))
+        )
+        ok = status == "completed"
+        outcome = (getattr(done, "summary", "") or "").strip() or f"session {status}"
+    except Exception as exc:  # noqa: BLE001 — recorded, not raised
+        outcome = f"{type(exc).__name__}: {exc}"
+    recorder = getattr(steward, "record_run", None) if steward is not None else None
+    if not callable(recorder):
+        return
+    try:
+        recorder(
+            ok=ok,
+            cursor=str((plan or {}).get("cursor") or ""),
+            since=str((plan or {}).get("since") or ""),
+            conversations=int((plan or {}).get("conversations") or 0),
+            docs=int((plan or {}).get("docs") or 0),
+            notes_added=count_notes(engine, session_id),
+            proposals_raised=count_proposals(engine, session_id),
+            outcome=outcome[:400],
+            session_id=session_id,
+            refs=list((plan or {}).get("refs") or []),
+        )
+    except Exception:  # noqa: BLE001 — bookkeeping must not break a run
+        pass
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -222,17 +355,7 @@ def register(app: FastAPI, d) -> None:
         cached = getattr(d, "_memory_steward_cache", "unset")
         if cached != "unset":
             return cached
-        steward = getattr(d.platform, "memory_steward", None)
-        if steward is None:
-            try:
-                from ...memory.steward import MemorySteward  # type: ignore
-            except Exception:  # noqa: BLE001 — not landed yet / import error
-                steward = None
-            else:
-                try:
-                    steward = MemorySteward(d.platform)
-                except Exception:  # noqa: BLE001
-                    steward = None
+        steward = steward_of(d.platform)
         d._memory_steward_cache = steward
         return steward
 
@@ -400,103 +523,16 @@ def register(app: FastAPI, d) -> None:
     # -- the review run (helpers for POST /memory/review/run) ---------------
 
     def _plan(steward) -> "dict[str, Any] | None":
-        """The steward's one-call review plan, or None when it can't be had.
-
-        ``plan()`` is the sanctioned entry point (window + prompt + the exact
-        bookkeeping fields ``record_run`` wants). Older/partial stewards fall
-        back to ``window()``/``unreviewed()`` + ``build_task``; a steward that
-        raises falls all the way through to the durable template prompt.
-        """
-        if steward is None:
-            return None
-        planner = getattr(steward, "plan", None)
-        if callable(planner):
-            try:
-                result = planner()
-                if isinstance(result, dict):
-                    return result
-            except Exception:  # noqa: BLE001
-                return None
-        builder = getattr(steward, "build_task", None)
-        window_fn = getattr(steward, "window", None) or getattr(
-            steward, "unreviewed", None
-        )
-        if not callable(builder):
-            return None
-        try:
-            window = window_fn() if callable(window_fn) else []
-            built = builder(window)
-        except Exception:  # noqa: BLE001
-            return None
-        if not isinstance(built, str):
-            return None
-        return {"task": built.strip(), "refs": [], "conversations": 0, "docs": 0}
+        return plan_of(steward)
 
     async def _run_and_record(orchestrator, steward, plan, session_id: str) -> None:
-        """Run the review session, then record the run. NEVER raises.
-
-        Counting is READ, never estimated: notes added = the session's own
-        successful ``ltm_append`` calls; proposals raised = rows this session
-        actually filed. A failed session records a failed run, which by
-        construction cannot advance the review cursor.
-        """
-        ok = False
-        outcome = ""
-        try:
-            done = await orchestrator.run_session(session_id)
-            status = getattr(
-                getattr(done, "status", ""), "value", str(getattr(done, "status", ""))
-            )
-            ok = status == "completed"
-            outcome = (getattr(done, "summary", "") or "").strip() or f"session {status}"
-        except Exception as exc:  # noqa: BLE001 — recorded, not raised
-            outcome = f"{type(exc).__name__}: {exc}"
-        recorder = getattr(steward, "record_run", None) if steward is not None else None
-        if not callable(recorder):
-            return
-        try:
-            recorder(
-                ok=ok,
-                cursor=str((plan or {}).get("cursor") or ""),
-                since=str((plan or {}).get("since") or ""),
-                conversations=int((plan or {}).get("conversations") or 0),
-                docs=int((plan or {}).get("docs") or 0),
-                notes_added=_count_notes(session_id),
-                proposals_raised=_count_proposals(session_id),
-                outcome=outcome[:400],
-                session_id=session_id,
-                refs=list((plan or {}).get("refs") or []),
-            )
-        except Exception:  # noqa: BLE001 — bookkeeping must not break a run
-            pass
+        await run_and_record(d.platform.engine, orchestrator, steward, plan, session_id)
 
     def _count_notes(session_id: str) -> int:
-        """Successful ``ltm_append`` calls this session made (the ADD lane).
-
-        The implementation MOVED to ``memory/steward.py`` in v1.143.0, when the
-        weekly schedule started recording its own run: two copies of "what
-        counts as a note this review added" is exactly how the review card and
-        the schedule lane would drift into reporting different numbers for the
-        same session. Delegated rather than duplicated; still never raises.
-        """
-        try:
-            from ...memory.steward import count_notes_added
-
-            return count_notes_added(d.platform.engine, session_id)
-        except Exception:  # noqa: BLE001 — a steward-less build still counts 0
-            return 0
+        return count_notes(d.platform.engine, session_id)
 
     def _count_proposals(session_id: str) -> int:
-        """Housekeeping suggestions this session filed (the SUGGEST lane).
-
-        Same move, same reason as :func:`_count_notes`.
-        """
-        try:
-            from ...memory.steward import count_proposals_raised
-
-            return count_proposals_raised(d.platform.engine, session_id)
-        except Exception:  # noqa: BLE001
-            return 0
+        return count_proposals(d.platform.engine, session_id)
 
     @app.get("/memory/review")
     def memory_review_overview() -> dict[str, Any]:
@@ -550,9 +586,7 @@ def register(app: FastAPI, d) -> None:
                 "note": _empty_note(plan),
                 "steward": True,
             }
-        task = with_filing_instructions(
-            str((plan or {}).get("task") or "").strip() or MEMORY_REVIEW_TASK
-        )
+        task = review_task(plan)
 
         try:
             session = await orchestrator.create_session(task, origin="memory-review")
