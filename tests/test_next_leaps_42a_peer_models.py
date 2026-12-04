@@ -931,6 +931,10 @@ def test_a_paired_computers_server_is_never_saved_sampled_or_given_a_reserved_id
     snap, kids = sampler._probe_one(nodes[0])
     assert asked == [] and kids == [] and snap.status == "online"
     assert [m.id for m in snap.models] == [LOCAL_MODEL]
+    # Review round 10 (M9): never a place the model library downloads to.
+    from iron_jarvis.fleet import library
+
+    assert nodes[0].id not in [t.id for t in library.targets(app.state.d)]
 
 
 async def test_removing_the_pairing_empties_the_laptops_menu_on_both_sides(tmp_path, lan):
@@ -1999,10 +2003,20 @@ async def test_a_model_the_desk_stopped_sharing_is_refused_by_its_name_in_both_c
                 shown = {k: v for k, v in dd.items() if k in ("title", "fix", "detail", "technical", "message", "text")}
                 _no_id_anywhere(f"stream {ev}", json.dumps(shown, ensure_ascii=False))
         # The banner and the phone read the computer's name too.
+        from iron_jarvis.providers import failure_words as FW
+
+        downgraded = 0
         for e in list(app.state.platform.event_bus.history)[history:]:
             if e.type in ("provider.downgraded", "provider.failed"):
                 shown = {k: e.payload.get(k) for k in ("title", "fix", "label", "reason")}
                 _no_id_anywhere(e.type, json.dumps(shown, ensure_ascii=False))
+            if e.type == "provider.downgraded":
+                # Review round 10: the reason a run's step and the banner show
+                # is what really happened (router._publish_not_connected),
+                # never "not connected".
+                downgraded += 1
+                assert e.payload["reason"] == FW.PEER_GONE_REASON, e.payload
+        assert downgraded, "no provider.downgraded event was published"
         assert gpu.calls[1:] == [] and _events(app, "provider.failover") == []
     finally:
         await _close(ca, cb)
@@ -2324,9 +2338,10 @@ async def test_a_default_on_the_desks_model_never_stands_in_for_another_pick(lan
 
 # --------------------------------------------------------------------------- #
 # Review round 7: THE KIND. A model the desk stopped sharing reads "pay per
-# use" and "cloud" to the shared cost and place readers; every place that
-# turns one of those readings into a refusal or words a person sees asks the
-# one rule (``egress.peer_gone_name``) FIRST.
+# use" and "cloud" to the shared cost and place readers. Each place the guard
+# at the end of this file lists as asking calls the one rule
+# (``egress.peer_gone_name`` / ``peer_gone``); the guard checks only that
+# call, and a behaviour test below sees what each place then says.
 # --------------------------------------------------------------------------- #
 
 _OLD_WORDS = ("bills per use", "pay per use", "pay-per-use", "works in the cloud", "is not one",
@@ -2771,16 +2786,23 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
     """THE guard (review round 7): every function in src that calls one of
     the shared cost and place readers (``billing_kind``, ``cost_type``,
     ``place_of``, ``stays_on_this_network``), or a wrapper that passes their
-    answer on (``PASSES``: its own callers are listed too), is listed here as
-    one that ASKS the gone check first (its own body calls
-    ``egress.peer_gone_name`` / ``peer_gone`` or a helper named for it), one
-    that passes the reading on, or one whose reading is never a refusal or a
-    sentence a person sees (``QUIET``, with why). A new caller fails until it
-    is one of these: a model a paired computer no longer shares reads "billed
-    per use" and "cloud" to those readers, which is untrue."""
+    answer on (``passes``: its own callers are listed too), is listed here as
+    one that asks the gone check (``asks``), one that passes the reading on,
+    or one whose reading is never a refusal or a sentence a person sees
+    (``quiet``, with why). A new caller fails until it is one of these: a
+    model a paired computer no longer shares reads "billed per use" and
+    "cloud" to those readers, which is untrue.
+
+    For a place in ``asks`` this test checks ONE thing (review round 10): its
+    own body calls the rule, ``egress.peer_gone`` or ``egress.peer_gone_name``
+    (calls are read by name, and only ``providers/egress.py`` may define those
+    two names), or one of the place's own wrappers named in ``wrappers`` (each
+    checked to call the rule itself). Calling only the words helper
+    ``peer_gone_words`` does not count. It does not check the order of the
+    calls or what the place then says; the behaviour tests above check what
+    each place says."""
     import ast
     import pathlib
-    import re
 
     root = pathlib.Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
     readers = {"billing_kind", "cost_type", "place_of", "stays_on_this_network"}
@@ -2875,7 +2897,15 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("skills/own_model.py", "place_words"): "read only for a model that stays",
         ("skills/own_model.py", "preferred"): "a pick (None when it leaves); available is asked after",
     }
+    rule = {"peer_gone", "peer_gone_name"}  # providers/egress.py: the gone check itself
+    wrappers = {  # a place reaches the rule only through this helper of its own file, which calls it
+        ("agents/model_team.py", "peer_gone_refusal"): "calls egress.peer_gone_name and words a member's refusal",
+        ("harness/attempts.py", "_peer_gone_words"): "calls egress.peer_gone and words its answer",
+        ("harness/council.py", "_peer_gone_reviewer"): "calls peer_gone_name and words the reviewer's refusal",
+        ("providers/router.py", "ModelRouter._peer_gone"): "calls egress.peer_gone for the router's own checks",
+    }
     assert not (asks & set(passes)) and not (asks & set(quiet)) and not (set(passes) & set(quiet))
+    assert not (set(wrappers) & (asks | set(passes) | set(quiet)))
     names = readers | {q.rsplit(".", 1)[-1] for _f, q in passes}
     found: dict[tuple[str, str], tuple[str, set[str]]] = {}
     for path in sorted(root.rglob("*.py")):
@@ -2911,11 +2941,20 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
     assert not new, (
         "These functions read where a model runs or what it costs and are not classified in this test: "
         f"{new}. A model a paired computer no longer shares reads 'billed per use' and 'cloud' there. If the "
-        "reading becomes a refusal or words a person sees, ask egress.peer_gone_name FIRST and add it to "
-        "`asks`; otherwise add it to `passes` or `quiet` with why."
+        "reading becomes a refusal or words a person sees, make it call egress.peer_gone_name, add it to "
+        "`asks` and give it a behaviour test; otherwise add it to `passes` or `quiet` with why."
     )
-    stale = sorted(k for k in (asks | set(passes) | set(quiet)) if k not in found)
+    stale = sorted(k for k in (asks | set(passes) | set(quiet) | set(wrappers)) if k not in found)
     assert not stale, f"{stale} are gone: update this test"
+    # The calls are read by name, so the rule's two names belong to egress alone.
+    assert sorted(k for k in found if k[1].rsplit(".", 1)[-1] in rule) == [
+        ("providers/egress.py", "peer_gone"), ("providers/egress.py", "peer_gone_name")]
+    for key in sorted(wrappers):
+        assert found[key][1] & rule, f"the wrapper {key} no longer calls egress.peer_gone or peer_gone_name"
     for key in sorted(asks):
         own, called = found[key]
-        assert any(re.search(r"peer_gone", n) for n in called), f"{key} no longer asks egress.peer_gone_name first"
+        mine = rule | {q.rsplit(".", 1)[-1] for f, q in wrappers if f == key[0]}
+        assert called & mine, (
+            f"{key} no longer calls the gone check (egress.peer_gone or peer_gone_name, or a wrapper in "
+            "`wrappers`); calling peer_gone_words alone does not count"
+        )
