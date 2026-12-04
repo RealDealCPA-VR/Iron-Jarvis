@@ -1045,6 +1045,7 @@
   },
   "python_own_words": [
     "ask_lead",
+    "ask_sender",
     "blackboard_post",
     "brain_search",
     "browse",

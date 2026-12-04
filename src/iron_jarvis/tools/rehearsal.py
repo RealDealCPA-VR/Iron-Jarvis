@@ -67,7 +67,9 @@ REHEARSAL_HELPERS = frozenset({"delegate", "spawn_agent"})
 #: acts only on one argument may instead skip that part itself in a
 #: rehearsal and record it as a side door (``excel_live_look``'s ``show``:
 #: :data:`SIDE_DOORS` ``excel_show``), so the read still runs.
-REHEARSAL_HOLDS = frozenset({"browser_screenshot"})
+#: ``ask_sender`` (next leaps 41-b) declares READONLY (it changes nothing
+#: here), yet it sends a question to another computer and waits for a person.
+REHEARSAL_HOLDS = frozenset({"browser_screenshot", "ask_sender"})
 
 
 def _reads_only() -> frozenset[str]:
@@ -357,6 +359,10 @@ def effect_of(name: str, args: Any, tool: Any = None) -> Effect:
         return Effect("run", cmd, words, "run", "command")
     if name.startswith("mcp__"):
         return Effect("app", _app_of(name), _ask_words(name) or "use an app", "use", "app action")
+    if name == "ask_sender":
+        quoted = _one_line(a.get("question") or "")
+        words = "ask the computer that sent the task a question" + (f": “{quoted}”" if quoted else "")
+        return Effect("send", "", words, "send", "message")
     if name == "browser_screenshot":
         return Effect(
             "page", "", "bring a tab of your browser to the front and take a picture of it",

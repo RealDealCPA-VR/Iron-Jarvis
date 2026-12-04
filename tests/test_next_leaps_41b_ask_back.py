@@ -659,3 +659,16 @@ async def test_a_delegated_job_to_a_paired_computer_says_it_may_ask_only_while_t
         again = await open_handoff_room(a.state.platform, rec, "write the summary", "", "")
         assert "ask_back" not in again["kwargs"]
         await R.drain_tells()
+
+
+def test_a_rehearsal_holds_the_question(tmp_path):
+    """``ask_sender`` changes nothing here, yet it sends to another computer
+    and waits for a person: a rehearsal holds it (``tools/rehearsal``) and
+    says what it would have asked."""
+    from iron_jarvis.tools import rehearsal as RH
+
+    app = create_app(str(tmp_path / "desk"))
+    tool = app.state.platform.registry.get(RA.ASK_SENDER)
+    assert tool is not None and RH.holds(tool)
+    effect = RH.effect_of(RA.ASK_SENDER, {"question": QUESTION}, tool)
+    assert effect.kind == "send" and QUESTION in effect.words
