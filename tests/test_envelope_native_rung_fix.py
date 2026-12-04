@@ -191,6 +191,12 @@ def test_a_weak_strict_json_still_narrows_when_native_was_not_measured():
     assert owners_card(tool_protocols={"native": 0.0, "strict_json": 0.5}).max_tools() == 3
 
 
+def test_a_strict_json_between_its_bar_and_the_top_band_gives_six():
+    """Read in native's place, strict_json goes through the SAME bands: 0.92
+    is six tools, as a native 0.92 is (the test below), never "no limit"."""
+    assert owners_card(tool_protocols={"native": 0.0, "strict_json": 0.92}).max_tools() == 6
+
+
 def test_no_tool_form_rung_measured_means_no_limit():
     card = owners_card(measured_fields=["chars_per_token", "json_adherence"])
     assert card.max_tools() is None
@@ -290,6 +296,13 @@ def test_the_card_test_names_only_the_check_that_never_reached_the_model():
     })
     assert T.native_check_unread(refused) is False
     assert T.native_check_unread(None) is False
+    # The note alone is not enough: a card that says native WAS measured has
+    # nothing left to look at, whatever an old note beside it says.
+    stale_note = owners_card(
+        measured_fields=["tool_protocols.native", "tool_protocols.strict_json"],
+        tool_protocols={"native": 1.0, "strict_json": 1.0},
+    )
+    assert T.native_check_unread(stale_note) is False
 
 
 def _wire(trials: T.AutoTrials, ran: list, writes) -> T.AutoTrials:
@@ -415,3 +428,25 @@ def test_a_model_done_with_a_good_card_is_never_queued(tmp_path):
     trials._loaded = True
     trials._set("ollama", M, T.DONE, "tried")
     assert _step(trials) == T.NOTHING and ran == []
+
+
+def test_the_done_models_are_asked_once_a_start_not_every_pass(tmp_path):
+    """The card read behind ``one_more_look`` happens once per start: a model
+    whose card is fine is not read again on every pass of the idle watch."""
+    asked: list = []
+
+    def look(provider, model):
+        asked.append((provider, model))
+        return False
+
+    trials = _wire(T.AutoTrials(
+        home=tmp_path, is_trusted=lambda p: False, measured=lambda p, m: True,
+        one_more_look=look, refusal=lambda p, m: "", run=None,
+        idle_seconds=lambda: 900.0, busy=lambda: False, stopped=lambda: False,
+    ), [], lambda: None)
+    trials._loaded = True
+    trials._set("ollama", M, T.DONE, "tried")
+    assert _step(trials) == T.NOTHING
+    assert _step(trials) == T.NOTHING
+    assert _step(trials) == T.NOTHING
+    assert asked == [("ollama", M)]
