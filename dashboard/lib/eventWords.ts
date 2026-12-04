@@ -72,6 +72,8 @@ export const EVENT_WORDS: Record<string, string> = {
   "reflex.failed": "A rule couldn't start",
   // Leap 05-a (D-05.3): a rule started 12 times in an hour and paused itself.
   "reflex.paused": "A rule paused itself",
+  // Leap 06-c: a bell row only, once a day per rule or schedule.
+  "rehearsal.ready": "A rule or schedule was rehearsed on a real one",
   // v1.449.0 (readiness 0h.5 item 14): the rest of core/events.py's
   // EventType, in the order it declares them.
   "session.queued": "A run was queued until a slot frees",

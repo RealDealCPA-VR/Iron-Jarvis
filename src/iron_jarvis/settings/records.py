@@ -1081,6 +1081,14 @@ def restore_schedule(platform: Any, name: str, prior: dict[str, Any] | None) -> 
         resume_at=None if enabled else (prior.get("resume_at") or None),
     )
     _restore_report_target(platform, "schedule", getattr(rec, "id", ""), prior)
+    prior_payload = prior.get("payload") if isinstance(prior.get("payload"), dict) else {}
+    from ..tools.rehearse_first import MODE_CHANGE_MARK, set_mode
+
+    if prior.get(MODE_CHANGE_MARK) and getattr(rec, "id", ""):
+        # Leap 06-c: an edit never writes how it waits (``update_task``
+        # keeps it), so the Undo of Keep it without rehearsing puts it back
+        # through the mode's one writer.
+        set_mode(platform.engine, "schedule", rec.id, str(prior_payload.get("mode") or ""))
     return f"undo: restored the schedule '{name}'"
 
 
@@ -2101,10 +2109,19 @@ def snap_reflex(platform: Any, rule_id: str) -> dict[str, Any] | None:
         # remove); an Undo never lifts a pause (only Resume does).
         paused_at=_iso(getattr(r, "paused_at", None)),
         paused_reason=getattr(r, "paused_reason", None) if getattr(r, "paused_at", None) else None,
+        # Leap 06-c: how it waits to be kept (put back by a recreate, and by
+        # the Undo of Keep it without rehearsing).
+        mode=_mode_norm(getattr(r, "mode", None)),
     )
     if getattr(r, "local_only", False) is True:
         out["local_only"] = True  # H-1 review 2: an Undo brings it back Local only
     return out
+
+
+def _mode_norm(value: Any) -> str:
+    from ..tools.rehearse_first import norm
+
+    return norm(value)
 
 
 def resolve_reflex(platform: Any, ref: str) -> str:
@@ -2140,6 +2157,9 @@ def restore_reflex(platform: Any, rule_id: str, prior: dict[str, Any] | None) ->
             row.fire_count = int(prior.get("fire_count") or 0)
             row.last_error = prior.get("last_error")
             row.last_result = prior.get("last_result")
+            # Leap 06-c: a rule brought back waits as it did (a snapshot from
+            # before 06-c ran for real).
+            row.mode = _mode_norm(prior.get("mode"))
         for f in _REFLEX_FIELDS:
             if f == "chat_thread_id" and not recreated:
                 # Idea 39's rule: an Undo of a change never re-points reports
@@ -2163,6 +2183,12 @@ def restore_reflex(platform: Any, rule_id: str, prior: dict[str, Any] | None) ->
             paused_again = bool(row.enabled)
         db.add(row)
         db.commit()
+    from ..tools.rehearse_first import MODE_CHANGE_MARK, set_mode
+
+    if not recreated and prior.get(MODE_CHANGE_MARK):
+        # Leap 06-c: the Undo of Keep it without rehearsing, through the
+        # mode's one writer.
+        set_mode(store.engine, "rule", rule_id, str(prior.get("mode") or ""))
     # Leap 05-a: a file rule brought back has its watcher back (a fresh
     # baseline: files that landed meanwhile are left alone).
     problem = sync_rule_watcher(platform, rule_id)
@@ -2922,6 +2948,12 @@ class _RecordTool(Tool):
             # puts back where the record reported (an Undo of a pause or a
             # cron change never re-points reports the user stopped since).
             prior[_hist().REPORT_CHANGE_MARK] = True
+        if isinstance(prior, dict) and args.get("keep_without_rehearsing") is True:
+            # Leap 06-c: only the Undo of Keep it without rehearsing puts back
+            # how the record waited (an Undo of an edit never touches it).
+            from ..tools.rehearse_first import MODE_CHANGE_MARK
+
+            prior[MODE_CHANGE_MARK] = True
         desc = {"record": record, "name": name, "prior": prior, "change_id": change_id}
         now = self._now(args)
         if now:
@@ -2930,6 +2962,42 @@ class _RecordTool(Tool):
 
     def _card(self, title: str, label: str, old: Any, new: Any, key: str) -> dict[str, Any]:
         return {"title": title, "key": key, "label": label, "old": old, "new": new, "change_id": _CHANGE_ID.get()}
+
+
+#: Leap 06-c: the arguments of an update tool that are not a change.
+_NOT_A_CHANGE = frozenset({"name", "rule", "goal", "keep_without_rehearsing"})
+#: Leap 06-c: Keep it without rehearsing, said once in each update tool's description.
+KEEP_WITHOUT_ARG_WORDS = (
+    "`keep_without_rehearsing`: true, ON ITS OWN, only when the user says to keep it without "
+    "rehearsing: one Jarvis made that waits to be kept (Ready to rehearse) runs for real from "
+    "now on, with no rehearsal (a goal's first try starts then)."
+)
+
+
+async def keep_without_rehearsing(
+    tool: Any, kind: str, subject_id: str, label: str, key: str, args: dict[str, Any]
+) -> ToolResult:
+    """Leap 06-c: Keep it without rehearsing, from chat (``*_update`` with
+    ``keep_without_rehearsing: true``): the same door as the card's and the
+    page's text button (``rehearse_first.go_live``). On its own; its Undo
+    puts back how it waited (the snapshot's ``MODE_CHANGE_MARK``)."""
+    from ..tools import rehearse_first as RF
+
+    others = [k for k, v in args.items() if k not in _NOT_A_CHANGE and v is not None]
+    if others:
+        return ToolResult(ok=False, error="Keep it without rehearsing on its own; change the rest in another step.")
+    got = await RF.go_live(tool.platform, kind, subject_id)
+    if not got.get("ok"):
+        return ToolResult(ok=False, error=str(got.get("words") or "It is no longer there."))
+    if got.get("previous") == RF.LIVE:
+        return ToolResult(ok=False, error=f"{label}: {RF.ALREADY_LIVE_WORDS}")
+    extra = f" {got['words']}" if got.get("words") else ""
+    title = {"rule": "Rule changed", "schedule": "Schedule changed"}.get(kind, "Goal changed")
+    return ToolResult(
+        ok=True,
+        output=f"{label} runs for real from now on, without a rehearsal.{extra}",
+        data={"record_change": tool._card(title, label, RF.READY_WORDS, RF.RUNS_FOR_REAL_WORDS, key)},
+    )
 
 
 # --- schedules
@@ -2945,12 +3013,13 @@ class ScheduleUpdateTool(_RecordTool):
         "when it turns back on by itself (\"pause the Monday one until January\" = "
         "resume_at the 1st of the next January; leave `enabled` out or false). "
         "`report_here`: true makes it report each result in THIS chat, false stops its "
-        "reports (Stop reporting). The user approves on a card; the change has an Undo."
+        "reports (Stop reporting). " + KEEP_WITHOUT_ARG_WORDS + " The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "name": {"type": "string"},
+            "keep_without_rehearsing": {"type": "boolean"},
             "cron": {"type": "string"},
             "run_at": {"type": "string"},
             "interval_seconds": {"type": "integer", "minimum": 1},
@@ -2997,6 +3066,10 @@ class ScheduleUpdateTool(_RecordTool):
         before = await asyncio.to_thread(snap_schedule, self.platform, name)
         if before is None:
             return ToolResult(ok=False, error=await _no_schedule_words(self.platform, name))
+        if args.get("keep_without_rehearsing") is True:
+            return await keep_without_rehearsing(
+                self, "schedule", str(before.get("id") or ""), f"Schedule “{name}”", f"schedule.{name}", args,
+            )
         resume_at, why_not = self._until(args)
         if why_not:
             return ToolResult(ok=False, error=why_not)
@@ -4451,7 +4524,8 @@ class GoalUpdateTool(_GoalTool):
         "the user can finish it (goal_list says so), `report_here`: true "
         "makes each try report in THIS chat, false stops its reports (Stop reporting), and "
         "`budget`: Add budget, its budget in dollars, checked before each try (more than it has "
-        "used; a goal that paused at its budget carries on). The user approves on a card; the change has an Undo."
+        "used; a goal that paused at its budget carries on). " + KEEP_WITHOUT_ARG_WORDS
+        + " The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",
@@ -4467,6 +4541,8 @@ class GoalUpdateTool(_GoalTool):
             "report_here": {"type": "boolean"},
             # Leap 08-a: Add budget, for a goal from chat (dollars in all).
             "budget": {"type": "number", "exclusiveMinimum": 0},
+            # Leap 06-c: Keep it without rehearsing (a goal from chat).
+            "keep_without_rehearsing": {"type": "boolean"},
         },
         "required": ["goal"],
     }
@@ -4502,6 +4578,10 @@ class GoalUpdateTool(_GoalTool):
             return ToolResult(ok=False, error=problem)
         if kind == "goal_contract":
             return await _hist().update_goal_contract(self, gid, args, ctx)
+        if args.get("keep_without_rehearsing") is True:
+            return ToolResult(ok=False, error=(
+                "Only a goal from chat waits to be kept; this goal is only kept in mind and never acts by itself."
+            ))
         if args.get("budget") is not None:
             return ToolResult(
                 ok=False,
@@ -4898,12 +4978,13 @@ class ReflexUpdateTool(_ReflexTool):
         "often it may start (`max_fires_per_hour`, 1-120), a file rule's folder (`path`, `glob`), "
         "a download rule's site (`match_site`), or which task a \"when another task fails\" rule "
         "listens for (`what`, `what_name`, `outcome`) and whether it runs that task once more "
-        "(`again`). The user approves on a card; the change has an Undo."
+        "(`again`). " + KEEP_WITHOUT_ARG_WORDS + " The user approves on a card; the change has an Undo."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "rule": {"type": "string"},
+            "keep_without_rehearsing": {"type": "boolean"},
             "enabled": {"type": "boolean"},
             "project_id": {"type": "string"},
             "task_template": {"type": "string"},
@@ -4926,6 +5007,10 @@ class ReflexUpdateTool(_ReflexTool):
         before = await asyncio.to_thread(snap_reflex, self.platform, rid) if rid else None
         if before is None:
             return self._missing(args)
+        if args.get("keep_without_rehearsing") is True:
+            return await keep_without_rehearsing(
+                self, "rule", rid, f"Rule “{before['name']}”", f"reflex.{rid}", args,
+            )
         enabled = args.get("enabled") if isinstance(args.get("enabled"), bool) else None
         project = args.get("project_id") if isinstance(args.get("project_id"), str) else None
         edits, problem = await asyncio.to_thread(rule_edits_from_args, self.platform, before, args)

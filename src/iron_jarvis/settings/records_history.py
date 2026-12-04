@@ -599,6 +599,15 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
         # Idea 39 (39-a): the Undo of a report_here change puts back the chat
         # it reported to (a chat that is gone since stays unset).
         R._restore_report_target(platform, "goal", goal_id, prior)
+    from ..tools.rehearse_first import MODE_CHANGE_MARK, set_mode
+
+    if not recreated and prior.get(MODE_CHANGE_MARK):
+        # Leap 06-c: the Undo of Keep it without rehearsing: it waits again
+        # (a first try it started is not undone; its Undo answer says so).
+        set_mode(platform.engine, "goal", goal_id, str(prior.get("mode") or ""))
+        note_mode = " (it waits to be kept again; a try it already started is not undone)"
+    else:
+        note_mode = ""
     try:
         # The store's schedule rule (enabled IFF active) — the same call every
         # state door ends in.
@@ -622,7 +631,7 @@ def restore_goal_contract(platform: Any, goal_id: str, prior: dict[str, Any] | N
     if running and state_now == "stopped":
         note = " (a run that was stopped is not started again)"
     extra = f", and gave back {given_back} always-allow{'s' if given_back != 1 else ''}" if given_back else ""
-    return f"undo: {'recreated' if recreated else 'restored'} the goal from chat '{name}'{listed}{extra}{note}"
+    return f"undo: {'recreated' if recreated else 'restored'} the goal from chat '{name}'{listed}{extra}{note}{note_mode}"
 
 
 def _unrevoke_grants(platform: Any, grant_ids: list[str]) -> int:
@@ -703,6 +712,13 @@ async def update_goal_contract(
     before = await asyncio.to_thread(snap_goal_contract, platform, goal_id)
     if before is None:
         return ToolResult(ok=False, error=f"There is no goal {goal_id!r} — goal_list shows each goal's id.")
+    if args.get("keep_without_rehearsing") is True:
+        # Leap 06-c: a goal from chat that waits to be kept runs for real
+        # from now on (its first try starts); the Undo puts it back waiting.
+        return await R.keep_without_rehearsing(
+            tool, "goal", goal_id, f"Goal from chat “{_contract_name(before, goal_id)}”", f"goal.{goal_id}",
+            {k: v for k, v in args.items() if k != "goal"},
+        )
     others = [
         k for k in ("text", "category", "priority", "autonomy_level", "action_budget", "spend_budget")
         if args.get(k) is not None

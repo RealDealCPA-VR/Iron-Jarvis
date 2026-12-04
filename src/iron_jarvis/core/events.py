@@ -210,6 +210,13 @@ class EventType:
     #: rule; the bell's row opens the rule (Resume, or Keep it paused). Not
     #: sent to the phone. {rule, rule_id, source, reason, limit}.
     REFLEX_PAUSED = "reflex.paused"
+    #: Leap 06-c: a rule or schedule that waits to be kept was rehearsed on a
+    #: REAL signal or time; its report is in the chat that made it. The
+    #: bell's QUIET row, at most once a day per rule or schedule (counted
+    #: from the rehearsal rows); Keep it is the stop answer (it then runs for
+    #: real and is never rehearsed by itself again). Not sent to the phone.
+    #: {rehearsal_id, kind, subject_id, name, status, thread_id}.
+    REHEARSAL_READY = "rehearsal.ready"
     SCHEDULE_FIRED = "schedule.fired"
     COMPUTERUSE_RUN_FINISHED = "computeruse.run_finished"
     # Motivation Layer (the pulse): a deliberation tick produced a candidate

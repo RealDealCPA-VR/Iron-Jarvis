@@ -135,6 +135,13 @@ class ReflexRule(SQLModel, table=True):
     #: on (``ReflexStore.keep_local_only``); removing the rule is the way out.
     #: Additive; NULL on an older table reads as off.
     local_only: bool | None = Field(default=False)
+    #: Leap 06-c: how it waits before it runs for real (``tools/
+    #: rehearse_first``): "live", "rehearse_next" (its next real signal runs
+    #: as a rehearsal) or "rehearse_first" (it waits for the user). A rule
+    #: Jarvis makes starts waiting (D-06.1); a page's runs for real. Written
+    #: after it is made only by ``rehearse_first.set_mode`` (Keep it, Keep it
+    #: without rehearsing, their Undo). Additive; NULL reads as live.
+    mode: str | None = Field(default="live")
 
     def decoded_start(self) -> dict:
         """``start_json`` as a dict (junk reads ``{}``)."""

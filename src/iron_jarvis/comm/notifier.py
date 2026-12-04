@@ -157,6 +157,9 @@ EVENT_WORDS: dict[str, str] = {
     # Leap 05-a (D-05.3): words for the Activity page only; the kind is not
     # sent to the phone (only the bell says it, once a day per rule).
     "reflex.paused": "A rule paused itself",
+    # Leap 06-c: a bell row only (never the phone), once a day per rule or
+    # schedule.
+    "rehearsal.ready": "A rule or schedule was rehearsed on a real one",
     # v1.449.0 (readiness 0h.5 item 14): EVERY EventType member and every
     # OTHER_PUBLISHED_TYPES name — ``tests/test_event_words_every_type_v1449.py``
     # fails on a new type with no words; the dashboard twin is lib/eventWords.

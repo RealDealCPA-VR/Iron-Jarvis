@@ -244,6 +244,12 @@ class Scheduler:
         # Leap 05-b (review): told when a fire lets go of its name, so a
         # rule's "try once more" waits for the fire that ended (no polling).
         self._inflight_freed = threading.Condition(self._inflight_lock)
+        #: Leap 06-c: asked before every TIMED fire (and the start-up catch-up)
+        #: of a schedule, never before Run now (a person's press): None = run
+        #: it for real; words = it did not run (it was rehearsed instead, or
+        #: it waits to be kept), written on the row. Set by the platform
+        #: (``rehearse_first``); unset = every fire runs, as before.
+        self.fire_gate: Callable[[ScheduledTaskRecord], "str | None"] | None = None
         # APScheduler's two silent outcomes — an overlap skipped and a fire
         # missed past its grace — used to be a WARNING in its own logger; the
         # listener writes them on the row the user reads.
@@ -474,6 +480,9 @@ class Scheduler:
                 # already fired would otherwise never fire at its new time.
                 if rec.trigger_type == "date":
                     rec.last_run = None
+            kind_before = rec.kind
+            if kind is not None and kind != rec.kind and payload is None:
+                rec.rehearsed_at = None  # Leap 06-c: another kind of work
             if kind is not None:
                 rec.kind = kind
             if payload is not None:
@@ -488,6 +497,22 @@ class Scheduler:
                     # Undo), so none can send a Local only schedule's runs
                     # off this network; remove the schedule to drop it.
                     payload["local_only"] = True
+                # Leap 06-c: how it waits to be kept is never an edit's: the
+                # stored mode is kept whatever the new payload says (PATCH,
+                # chat's schedule_update, an Undo), so no edit makes a
+                # schedule that waits run for real. Only
+                # ``rehearse_first.set_mode`` writes it after the schedule
+                # is made (Keep it, Keep it without rehearsing, their Undo).
+                payload.pop("mode", None)
+                if isinstance(was, dict) and "mode" in was:
+                    payload["mode"] = was["mode"]
+                from ..tools.rehearse_first import schedule_task_changed
+
+                if schedule_task_changed(kind_before, was, rec.kind, payload):
+                    # Leap 06-c: what it does changed, so the rehearsal it
+                    # was kept on no longer shows it ("Changed since
+                    # rehearsal" on its row).
+                    rec.rehearsed_at = None
                 rec.payload_json = json.dumps(payload, default=str)
             if enabled is not None:
                 rec.enabled = bool(enabled)
@@ -909,6 +934,19 @@ class Scheduler:
             )
             return
         try:
+            gate = self.fire_gate
+            if gate is not None:
+                # Leap 06-c: a schedule Jarvis made does not run for real
+                # until it is kept (BEFORE a one-time task's claim, so it
+                # stays unrun: Keep it runs it then).
+                try:
+                    held = gate(task)
+                except Exception:  # noqa: BLE001 — unsure: the safe direction
+                    log.warning("schedule %r: whether it is kept could not be read", name, exc_info=True)
+                    held = "Not run: whether it is kept could not be read."
+                if held:
+                    self._stamp(name, "skipped", held, recompute_next=True)
+                    return
             if task.trigger_type == "date":
                 # Claim atomically first so the catch-up + APScheduler paths
                 # can't both fire the same one-time task.

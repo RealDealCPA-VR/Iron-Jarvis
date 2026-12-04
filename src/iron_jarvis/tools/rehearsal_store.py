@@ -50,6 +50,13 @@ class RehearsalRecord(SQLModel, table=True):
     kept_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
+    #: Leap 06-c: "next" for a rehearsal a REAL signal or time started while
+    #: its subject waited to be kept (``tools/rehearse_first.claim``); "" for
+    #: one a person pressed. Additive.
+    origin: str = Field(default="", index=True)
+    #: Leap 06-c: when a rehearsal on a real one was told (its chat report,
+    #: the bell): told once. Additive.
+    told_at: datetime | None = None
 
 
 #: The words a rule's rehearsal runs on when no real signal was seen.

@@ -123,11 +123,16 @@ class ReflexStore:
         chat_thread_id: str = "",
         max_fires_per_hour: int | None = None,
         local_only: bool = False,
+        mode: str = "live",
     ) -> ReflexRule:
         """Leap 05-a: ``start`` (a file rule's folder, a download rule's site),
         ``agent_name``, ``workspace_root``, ``chat_thread_id`` and
         ``max_fires_per_hour`` (12 when not given, D-05.3). H-1:
-        ``local_only`` for a rule made inside Local only work."""
+        ``local_only`` for a rule made inside Local only work. Leap 06-c:
+        ``mode``, how it waits before it runs for real (a page's rule is
+        ``live``; ``tools/rehearse_first.create_mode`` for one Jarvis makes)."""
+        from ..tools.rehearse_first import norm as _mode_norm
+
         rule = ReflexRule(
             name=name.strip() or match.strip() or "reflex",
             source=source,
@@ -145,6 +150,7 @@ class ReflexStore:
             chat_thread_id=str(chat_thread_id or "").strip(),
             max_fires_per_hour=_limit(max_fires_per_hour),
             local_only=local_only is True,
+            mode=_mode_norm(mode),
         )
         with session_scope(self.engine) as db:
             db.add(rule)
@@ -244,9 +250,15 @@ class ReflexStore:
             # where it worked; an edit of either drops them (rehearse it
             # again to keep new ones). Its name and hourly limit keep them.
             kept = _kept_limits(row)
-            if kept and any(before[k] != _limits_value(row, k) for k in LIMITS_FIELDS):
+            changed = any(before[k] != _limits_value(row, k) for k in LIMITS_FIELDS)
+            if kept and changed:
                 dropped = list(kept.get("grants") or [])
                 row.limits_json = ""
+            if changed:
+                # Leap 06-c: what it does or where it works changed, so the
+                # rehearsal it was kept on no longer shows it: its row says
+                # "Changed since rehearsal" (``rehearse_first.row_view``).
+                row.rehearsed_at = None
             db.add(row)
             db.commit()
             db.refresh(row)

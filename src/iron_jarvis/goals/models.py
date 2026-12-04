@@ -210,6 +210,11 @@ class GoalContractRecord(SQLModel, table=True):
     #: only (and its checker with it), whatever becomes of its chat. Only
     #: ever turned ON, and only when the record is made. Additive column.
     local_only: bool = False
+    #: Leap 06-c: "live", or "rehearse_first" for a goal Jarvis made that
+    #: waits for the user before its first try (``tools/rehearse_first``):
+    #: a try nobody asked for starts nothing until it is kept. Additive;
+    #: NULL reads as live.
+    mode: str | None = Field(default="live")
 
     # -- never-raising decoded views ---------------------------------------
     # (the store's loads must not die on a hand-edited or half-written row)

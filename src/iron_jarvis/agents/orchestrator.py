@@ -2670,7 +2670,13 @@ class Orchestrator:
     async def _deliver_to_chat(self, session: Session) -> dict[str, Any]:
         """``_deliver_to_chat_sync`` off the loop (the ledger read + the
         append are SQLite work; the finalizers already run theirs there).
-        A session carrying no chat never leaves the loop."""
+        A session carrying no chat never leaves the loop.
+
+        Leap 06-c: every end of a run passes here (done, failed, stopped),
+        so a REHEARSAL's run tells its rehearsal it ended: a rehearsal on a
+        real one (its subject waits to be kept) is then reported in its
+        subject's chat and on the bell, once (``tools/rehearse_first``)."""
+        await self._rehearsal_ended(session)
         if not _chat_delivery.chat_thread_of(session):
             return {"ok": False, "why": "no chat", "appended": 0, "skipped": 0}
         try:
@@ -2678,6 +2684,22 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 — never block teardown on the chat
             log.exception("chat delivery failed for session %s", session.id)
             return {"ok": False, "why": "delivery failed", "appended": 0, "skipped": 0}
+
+    async def _rehearsal_ended(self, session: Session) -> None:
+        """Leap 06-c: a rehearsal's run ended; its rehearsal on a real one is
+        told (``rehearse_first.after_run_async``). Any other run returns at
+        once. Never raises."""
+        try:
+            from ..tools import rehearsal as _rehearsal
+
+            rid = _rehearsal.rehearsal_of(session)
+            if not rid:
+                return
+            from ..tools import rehearse_first as _rehearse_first
+
+            await _rehearse_first.after_run_async(self.p, rid)
+        except Exception:  # noqa: BLE001 — never block teardown on a report
+            log.warning("rehearsal end of %s could not be told", session.id, exc_info=True)
 
     def _reply_home(self, session: Session, *, from_boot: bool = False) -> None:
         """A TASK ANOTHER COMPUTER SENT gets its answer sent home (v1.357.0,

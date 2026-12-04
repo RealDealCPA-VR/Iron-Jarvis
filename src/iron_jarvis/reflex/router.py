@@ -494,7 +494,7 @@ class ReflexRouter:
 
     # -- execution ---------------------------------------------------------
     async def rehearse(
-        self, rule: ReflexRule, context: dict[str, str], *, rehearsal: str
+        self, rule: ReflexRule, context: dict[str, str], *, rehearsal: str, by_person: bool = True
     ) -> dict[str, Any]:
         """Start ``rule``'s work as a REHEARSAL (leap 06-a): through the same
         door as a real fire, with the run carrying ``rehearsal`` so every
@@ -502,7 +502,10 @@ class ReflexRouter:
         count, ``reflex.fired`` and every failure notice are left alone: a
         rehearsal is not a fire. The work starts at the posture a real
         signal's would (an outside source starts low), and the person who
-        pressed Rehearse started it (Emergency stop admits it).
+        pressed Rehearse started it (Emergency stop admits it). Leap 06-c:
+        ``by_person=False`` for a rehearsal a REAL signal started while the
+        rule waits to be kept: nobody pressed anything, so Emergency stop
+        refuses it like any start.
 
         * ``session`` — the run is created and launched; returns its id.
         * ``remote_agent`` — nothing is sent; one rehearsed row says what
@@ -520,7 +523,9 @@ class ReflexRouter:
                 # "when another task fails" rule on a careful run's end starts
                 # carefully too, as the real fire would.
                 trust = self._signal_trust(rule, attended=False, context=context)
-                return await self._run_session(rule, context, trust=trust, rehearsal=rehearsal)
+                return await self._run_session(
+                    rule, context, trust=trust, rehearsal=rehearsal, by_person=by_person,
+                )
             if rule.action == "remote_agent":
                 # Review 2: as the real fire would, a Local only task's end
                 # is not handed on (nothing is recorded as "would have gone").
@@ -595,6 +600,13 @@ class ReflexRouter:
                 held, slot = await self._hold_if_paused(rule)
                 if held is not None:
                     return held
+                # Leap 06-c: a rule Jarvis made does not act for real until
+                # it is kept: its next real signal runs as a REHEARSAL (told
+                # in its chat and on the bell), or it waits for the user.
+                # Read and claimed under ONE lock (``rehearse_first.claim``).
+                waiting = await self._unless_live(rule, context, slot)
+                if waiting is not None:
+                    return waiting
             try:
                 # v1.502.0 (north-star 2.8): the posture the work starts at.
                 # Passed only when low, so a full fire calls exactly as before.
@@ -687,6 +699,59 @@ class ReflexRouter:
                 attended=attended,
             )
         return {"rule": rule.name, "rule_id": rule.id, **result}
+
+    async def _unless_live(
+        self, rule: ReflexRule, context: dict[str, str], slot: str
+    ) -> "dict[str, Any] | None":
+        """Leap 06-c: None when ``rule`` runs for real (``live``); else what
+        this real signal did instead -- a REHEARSAL of it (``rehearse_next``,
+        at most :data:`rehearse_first.NEXT_MAX_PER_DAY` a day, one at a
+        time) or nothing (it waits) -- written on the row (never a fire, never
+        a failure notice). The answer is ``held``, so a file rule's files
+        wait and start it for real once it is kept. Never raises: a mode that
+        cannot be read holds unless the rule itself reads ``live``."""
+        from ..tools import rehearse_first as RF
+        from ..tools import rehearsal_runs as RR
+
+        try:
+            got = await _off_loop(functools.partial(
+                RF.claim, self.p, "rule", rule.id, name=rule.name, sample=context, now=self._now(),
+            ))
+        except Exception:  # noqa: BLE001 — unsure: the safe direction
+            log.warning("rule %r: whether it is kept could not be read", rule.name, exc_info=True)
+            if RF.mode_of("rule", rule) == RF.LIVE:
+                return None
+            got = RF.Claim(RF.FIRST, words=RF.HELD_FIRST_WORDS)
+        if got.mode == RF.LIVE:
+            return None
+        words = got.words
+        rid = ""
+        if got.rehearsal is not None:
+            rid = got.rehearsal.id
+            res = await self.rehearse(rule, context, rehearsal=rid, by_person=False)
+            store = RR.RehearsalStore(self.p.engine)
+            await _off_loop(functools.partial(RR._settle_start, store, rid, res))
+            words = RF.REHEARSED_WORDS if res.get("ok") else (
+                f"Not run: its rehearsal on a real one could not start: {res.get('error') or 'it failed'}"
+            )
+            if res.get("ok") and not res.get("session_id"):
+                # Nothing runs (a hand-off is one rehearsed row): told now.
+                # A run's report is told when that run ends (the
+                # orchestrator's end of a rehearsal's run).
+                await RF.after_run_async(self.p, rid)
+        if slot and not (rid and words == RF.REHEARSED_WORDS):
+            # Only a rehearsal that started counts toward the hour.
+            try:
+                await _off_loop(functools.partial(self.store.release_start, rule.id, slot))
+            except Exception:  # noqa: BLE001 — a count left too high only pauses sooner
+                log.warning("rule %r: could not uncount a held start", rule.name, exc_info=True)
+        store = getattr(self, "store", None)
+        if store is not None:
+            await _off_loop(functools.partial(store.mark_result, rule.id, ok=False, detail=words))
+        return {
+            "rule": rule.name, "rule_id": rule.id, "ok": False, "held": True, "waiting": True,
+            "error": words, **({"rehearsal_id": rid} if rid else {}),
+        }
 
     def _now(self) -> Any:
         clock = getattr(self, "clock", None)
@@ -899,7 +964,7 @@ class ReflexRouter:
 
     async def _run_session(
         self, rule: ReflexRule, context: dict[str, str], *, trust: dict[str, str] | None = None,
-        rehearsal: str = "",
+        rehearsal: str = "", by_person: bool = True,
     ) -> dict[str, Any]:
         task = _render(rule.task_template, context) or _default_task(rule, context)
         # v1.200.0 — context spine: a rule tagged with a project spawns a
@@ -1000,7 +1065,8 @@ class ReflexRouter:
             **extra,
             # Leap 06-a: the person who pressed Rehearse started it (passed
             # only then: a real fire's call is unchanged).
-            **({"started_by_person": True} if rehearsal else {}),
+            # Leap 06-c: never for a rehearsal a real signal started.
+            **({"started_by_person": True} if rehearsal and by_person else {}),
         )
         self._launch(self._run_as(who, session.id), session.id)
         return {"ok": True, "kind": "session", "session_id": session.id}
@@ -1032,8 +1098,15 @@ class ReflexRouter:
             if kind == "workflow":
                 return await self._workflow_once_more(rule, name, local_only)
             scheduler = getattr(self.p, "scheduler", None)
-            if scheduler is None or await _off_loop(functools.partial(scheduler.get, name)) is None:
+            target = await _off_loop(functools.partial(scheduler.get, name)) if scheduler is not None else None
+            if target is None:
                 return f"The schedule “{name}” is no longer there, so it was not run once more."
+            from ..tools import rehearse_first as _RF
+
+            if _RF.mode_of("schedule", target) != _RF.LIVE:
+                # Leap 06-c: a schedule that waits to be kept is not run for
+                # real by a rule either.
+                return _RF.ONCE_MORE_HELD_WORDS.format(name=name)
             self._launch(self._schedule_once_more(scheduler, name, rule, local_only), f"reflex-again-{rule.id}")
             return once_more_schedule_words(name)
         except Exception:  # noqa: BLE001 — the rule's own start stands
