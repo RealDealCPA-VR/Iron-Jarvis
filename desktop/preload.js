@@ -249,6 +249,20 @@ contextBridge.exposeInMainWorld("ironjarvis", {
       return () => ipcRenderer.removeListener("quick-ask:focus", handler);
     },
   },
+  // Next leaps 35-a: the thin border on another program's window while Jarvis
+  // reads it (main.js openDesktopOverlay). `show({id, rect, program})` on a
+  // `desktop.reading` start, `hide(id)` on its end. Null when refused.
+  desktopOverlay: {
+    show: (payload) => {
+      const p = payload && typeof payload === "object" ? payload : {};
+      return ipcRenderer.invoke("desktopOverlay:show", {
+        id: String(p.id ?? ""),
+        rect: Array.isArray(p.rect) ? p.rect.slice(0, 4).map(Number) : null,
+        program: String(p.program ?? ""),
+      });
+    },
+    hide: (id) => ipcRenderer.invoke("desktopOverlay:hide", String(id ?? "")),
+  },
   // v1.456.0: the Text size setting (90-150 %), applied as the window's zoom.
   // `onChanged` hears a size the View menu's keys or Ctrl + wheel chose, so
   // the page saves it as the setting. Calls resolve null when refused.

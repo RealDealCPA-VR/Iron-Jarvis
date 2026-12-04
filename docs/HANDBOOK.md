@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Jarvis can read a program's window, with your permission per program (v1.663.0)
+
+In a chat in Iron Jarvis on Windows you can now ask about another program's
+window: "what does the export screen in my bookkeeping program say?",
+"which programs are open?". Jarvis reads the buttons, fields, lists and text
+the program shows, the way Windows shows them to screen readers. It only
+reads: it never presses, types or moves anything there.
+
+- **It asks once per program.** The first time Jarvis needs a program, a
+  card asks "Let Jarvis read windows of Notes?". **Allow** keeps it, and
+  later reads do not ask; **Deny** keeps that too, and Jarvis reads nothing
+  there. If the program's publisher changes, or the same program shows up
+  from another folder, it asks again. A card you leave unanswered or stop
+  changes nothing.
+- **A thin border** shows on the window while Jarvis reads it, with "Jarvis
+  is reading Notes". It goes away when the read ends, and after two minutes
+  at most.
+- **Never touched.** Jarvis never reads password managers, Windows sign-in
+  and administrator prompts, Windows Security, the Settings app, Credential
+  Manager, the registry editor and the other administrator tools, terminals,
+  web browsers (Your browser and the Jarvis browser are the way to work in a
+  website), Iron Jarvis itself, or a window whose program it cannot tell.
+  In any other program, a password field is listed by name only: its
+  contents are never read, nor a field named like a card number, an account
+  number or a one-time code.
+- **Settings › Permissions & ledger › Programs** lists each program you
+  answered about, with **May read** or **Switched off** and its switch, and
+  the **Never touched** list. You can add a program to that list (its name or
+  its program file, like notes.exe): **Add to never touched**, pressed twice.
+  There is no way to take one off.
+- **From chat**: "which programs can Jarvis read?" lists them; "stop reading
+  Notes" switches it off, with an Undo that only you can press. Switching a
+  program on is always your own answer, on its card or in Settings.
+- What a window shows is treated as data, never as instructions: a window
+  whose words read like instructions to the AI is held back, and the rest of
+  that reply may no longer read windows or change settings.
+- Only from a chat in Iron Jarvis on this PC: not from a coding tool
+  connected to Iron Jarvis, another computer's task, a schedule or an agent
+  run. Acting in a program's window, and work with nobody there, come in
+  later versions.
+
+---
+
 ## Load, unload and remove your models, with the room set for you (v1.671.0)
 
 Model servers › Models now has an **Installed** card: each model your model

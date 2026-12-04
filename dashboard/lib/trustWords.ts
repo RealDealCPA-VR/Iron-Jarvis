@@ -247,7 +247,7 @@ export const LOW_TRUST_CANNOT =
   "This run can't change settings, schedules, rules, connections, memory, projects, agents or skills, " +
   "can't type into your terminals, can't start programs that keep running, can't run code it writes, " +
   "can't call your web services, can't take screenshots of pages, can't use pages in its own browser, " +
-  "can't rename, move or copy downloaded files " +
+  "can't rename, move or copy downloaded files, can't read other programs' windows " +
   "and can't spend credits. " +
   "It can still read, search and answer.";
 

@@ -194,6 +194,14 @@ const SUB_DEFS: Record<string, SubDef[]> = {
       blurb: "Approvals you gave that stay in place. You can revoke any of them.",
       Comp: named(() => import("@/components/StandingGrants"), "StandingGrants"),
     },
+    {
+      // Next leaps 35-a: the programs whose windows Jarvis may read (asked
+      // once per program), and the list it never touches.
+      id: "permissions-programs",
+      label: "Programs",
+      blurb: "Which programs' windows Jarvis may read, and the ones it never touches.",
+      Comp: named(() => import("@/components/settings/DesktopPrograms"), "DesktopPrograms"),
+    },
   ],
   system: [
     {

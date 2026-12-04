@@ -3401,6 +3401,101 @@ function scheduleSpotlightDestroy(win) {
   if (typeof _spotlightDestroyTimer.unref === "function") _spotlightDestroyTimer.unref();
 }
 
+// Next leaps 35-a: the thin border Jarvis draws on ANOTHER program's window
+// while it reads it (desktop_look). The dashboard hears the daemon's
+// `desktop.reading` event (start / end, one id per read) and asks for it
+// through the preload's `desktopOverlay`; the window exists only while Jarvis
+// reads: it ignores the mouse, never takes the focus, is not in the taskbar,
+// and closes itself after DESKTOP_OVERLAY_MAX_MS whatever happens (a lost
+// "end" never leaves a border behind). At most DESKTOP_OVERLAY_MAX at once.
+const DESKTOP_OVERLAY_MAX_MS = 120 * 1000;
+const DESKTOP_OVERLAY_MAX = 4;
+const desktopOverlays = new Map(); // read id -> { win, timer }
+
+/** The window's place from the daemon (`[left, top, right, bottom]`, in the
+ *  screen's own pixels) as a rectangle in the window system's units, or null
+ *  for anything that is not four finite numbers making a real rectangle. */
+function desktopOverlayBounds(rect) {
+  if (!Array.isArray(rect) || rect.length !== 4) return null;
+  const [left, top, right, bottom] = rect.map(Number);
+  if (![left, top, right, bottom].every(Number.isFinite)) return null;
+  const width = Math.round(right - left);
+  const height = Math.round(bottom - top);
+  if (width < 8 || height < 8 || width > 20000 || height > 20000) return null;
+  let r = { x: Math.round(left), y: Math.round(top), width, height };
+  try {
+    if (process.platform === "win32" && typeof screen.screenToDipRect === "function") {
+      r = screen.screenToDipRect(null, r);
+    }
+  } catch {
+    /* keep the pixels: a border slightly off beats none */
+  }
+  return r;
+}
+
+function closeDesktopOverlay(id) {
+  const key = String(id || "");
+  const entry = desktopOverlays.get(key);
+  if (!entry) return false;
+  desktopOverlays.delete(key);
+  clearTimeout(entry.timer);
+  try {
+    if (!entry.win.isDestroyed()) entry.win.destroy();
+  } catch {
+    /* already gone */
+  }
+  return true;
+}
+
+function openDesktopOverlay(payload) {
+  const p = payload && typeof payload === "object" ? payload : {};
+  const id = String(p.id || "").slice(0, 64);
+  if (!id) return false;
+  if (desktopOverlays.has(id)) return true; // two dashboard windows heard the same read
+  const bounds = desktopOverlayBounds(p.rect);
+  if (!bounds) return false;
+  if (desktopOverlays.size >= DESKTOP_OVERLAY_MAX) {
+    closeDesktopOverlay(desktopOverlays.keys().next().value);
+  }
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    backgroundColor: "#00000000",
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.setIgnoreMouseEvents(true);
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const program = String(p.program || "").slice(0, 80);
+  win.loadFile(path.join(__dirname, "reading-border.html"), { query: { program } }).catch(() => {});
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed()) win.showInactive();
+  });
+  const timer = setTimeout(() => closeDesktopOverlay(id), DESKTOP_OVERLAY_MAX_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  win.on("closed", () => {
+    const entry = desktopOverlays.get(id);
+    if (entry && entry.win === win) {
+      clearTimeout(entry.timer);
+      desktopOverlays.delete(id);
+    }
+  });
+  desktopOverlays.set(id, { win, timer });
+  return true;
+}
+
 function toggleSpotlight() {
   // 36-a: while Quick Ask's answer window is on screen the hotkey goes back
   // to it (one at a time), with the cursor in its box.
@@ -4449,6 +4544,16 @@ function installSpotlightIpc() {
   // user's next paste. Refused = false, never a write.
   // v1.456.0: the Text size setting, applied as the window's zoom. Refused
   // (null) for an untrusted sender; false for a size not on the list.
+  // Next leaps 35-a: the reading border (openDesktopOverlay). Sender-checked:
+  // only the dashboard may draw it. Refused = null.
+  ipcMain.handle("desktopOverlay:show", (event, payload) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return openDesktopOverlay(payload);
+  });
+  ipcMain.handle("desktopOverlay:hide", (event, id) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return closeDesktopOverlay(id);
+  });
   ipcMain.handle("textSize:set", (event, pct) => {
     if (!isTrustedDashboardSender(event)) return null;
     return setTextSize(pct);

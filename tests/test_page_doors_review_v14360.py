@@ -158,6 +158,11 @@ WEB_ONLY = {
 #: workbook open in Excel through Excel itself (no mouse, no keyboard, no
 #: screen), and the desktop line says that way in.
 EXCEL_ITSELF = {"excel_live_look", "word_live_look"}  # idea 32-a: Word, through Word itself
+#: Next leaps 35-a (moved on purpose): the tools that READ another program's
+#: window through Windows, once the user allowed that program, and the list
+#: of programs. None presses or types (tests/test_leap35a_worker_pin.py reads
+#: the child that does the reading); the desktop line says reading only.
+DESKTOP_READS = {"desktop_windows", "desktop_look", "desktop_programs", "desktop_program_off"}
 
 
 def test_no_built_in_tool_controls_the_desktop(tmp_path):
@@ -172,8 +177,8 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     }
     # Anti-vacuity: the net catches the web tools that are really there.
     assert {"browser_click", "page_type", "web_look"} <= sounds_like
-    assert sounds_like <= WEB_ONLY | EXCEL_ITSELF, sounds_like - WEB_ONLY - EXCEL_ITSELF
-    assert EXCEL_ITSELF <= names
+    assert sounds_like <= WEB_ONLY | EXCEL_ITSELF | DESKTOP_READS, sounds_like - WEB_ONLY - EXCEL_ITSELF - DESKTOP_READS
+    assert EXCEL_ITSELF <= names and DESKTOP_READS <= names
     line = _line("desktop_control")
     # …and the line never claims more than that: an app the user connected
     # could, so "of its own", and the screenshot way in is said.
@@ -186,6 +191,9 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     assert "when the tools for the open workbook are in your list" in line
     assert "never by clicking or typing in Excel's window" in line
     assert "a document that is open in Word" in line and "through Word itself" in line
+    # 35-a: reading an allowed program's window, never pressing or typing there.
+    assert "It can READ the window of a program the user allows" in line
+    assert "it does not press or type there" in line
 
 
 def test_the_local_model_line_names_the_place_that_offers_the_starter_model():

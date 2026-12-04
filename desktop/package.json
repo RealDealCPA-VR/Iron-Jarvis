@@ -41,6 +41,7 @@
       "integrity.js",
       "loading.html",
       "spotlight.html",
+      "reading-border.html",
       "assets/**"
     ],
     "afterPack": "./afterPack.js",

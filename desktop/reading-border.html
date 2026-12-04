@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>Jarvis is reading this window</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  .border { position: fixed; inset: 0; border: 3px solid rgba(96, 165, 250, 0.9); border-radius: 6px; box-sizing: border-box; }
+  .tag {
+    position: fixed; top: 6px; right: 8px; padding: 3px 8px; border-radius: 999px;
+    font: 12px "Segoe UI", system-ui, sans-serif; color: #e5edff; background: rgba(30, 41, 59, 0.88);
+  }
+</style>
+</head>
+<body>
+<!-- Next leaps 35-a: drawn over another program's window while Jarvis reads
+     it (main.js openDesktopOverlay). It ignores the mouse and takes no focus. -->
+<div class="border"></div>
+<div class="tag" id="tag">Jarvis is reading this window</div>
+<script>
+  try {
+    var program = new URLSearchParams(location.search).get("program") || "";
+    if (program) document.getElementById("tag").textContent = "Jarvis is reading " + program.slice(0, 80);
+  } catch (e) { /* the plain words stay */ }
+</script>
+</body>
+</html>
