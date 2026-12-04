@@ -46,7 +46,7 @@ export interface CarryFacts {
 export interface CarryMark {
   /** v1.498.0: "check" = Iron Jarvis sent the reply back (its own record
    *  said it was not done: hosted/check_again.py); `note` says why. */
-  why: "restart" | "reset" | "move" | "check";
+  why: "restart" | "reset" | "move" | "check" | "ci";
   fromAccount: string;
   toAccount: string;
   accountName: string;
@@ -54,7 +54,9 @@ export interface CarryMark {
   pressed: boolean;
   /** v1.422.0 review: the user pressed Retry on a carry-on that failed. */
   retry?: boolean;
-  /** v1.498.0: the daemon's own plain line for a "check" follow-up. */
+  /** v1.498.0: the daemon's own plain line for a "check" follow-up (22-c:
+   *  and for a "ci" message — the failed checks of the session's pull
+   *  request, sent to its tool to fix: hosted/ci_fix_app.py). */
   note?: string;
 }
 
@@ -98,7 +100,8 @@ export function decodeCarry(raw: unknown): CarryFacts {
 export function decodeCarryMark(raw: unknown): CarryMark | null {
   const r = obj(raw);
   if (!r) return null;
-  const why = r.why === "restart" || r.why === "reset" || r.why === "move" || r.why === "check" ? r.why : null;
+  const why =
+    r.why === "restart" || r.why === "reset" || r.why === "move" || r.why === "check" || r.why === "ci" ? r.why : null;
   if (!why) return null;
   return {
     why,
@@ -108,7 +111,7 @@ export function decodeCarryMark(raw: unknown): CarryMark | null {
     group: str(r.group, 120),
     pressed: r.pressed === true,
     ...(r.retry === true ? { retry: true } : {}),
-    ...(why === "check" && str(r.note, 400) ? { note: str(r.note, 400) } : {}),
+    ...((why === "check" || why === "ci") && str(r.note, 400) ? { note: str(r.note, 400) } : {}),
   };
 }
 
@@ -116,6 +119,7 @@ export function decodeCarryMark(raw: unknown): CarryMark | null {
 export function carryLineWords(m: CarryMark): string {
   if (m.retry) return "You pressed Retry: carrying the reply on again.";
   if (m.why === "check") return m.note || "Iron Jarvis sent it back to finish what it said it had done.";
+  if (m.why === "ci") return m.note || "Iron Jarvis sent the pull request's failed checks to fix.";
   if (m.why === "restart") {
     return m.pressed
       ? "You pressed Continue: carrying on the reply Iron Jarvis's restart cut off."

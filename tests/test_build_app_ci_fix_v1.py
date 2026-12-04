@@ -1,0 +1,512 @@
+"""22-c (R4.10): a failed check on a Build › Code session's pull request is
+FIXED BY THE SAME TOOL (``hosted/ci_fix_app``; the watch, the review and
+every refusal before a push are Chat › Code's own, ``daemon/routes/ci_watch``).
+
+Driven with REAL ``git`` (a scratch repository, the session's ``ij/`` branch
+in its copy of the folder, a local BARE remote the pushes really land in: its
+fetch address says github.com, so nothing leaves this PC), the REAL app
+factory and the real Code-view service; the coding tool is a stand-in (it
+records what it is sent; the test writes its file and ends its reply), ``gh``
+is a FAKE on PATH (never the real GitHub) and the reviewer is the
+``ci_watch.REVIEWER`` seam.
+
+Pinned, each guard mutation-checked:
+
+* a failing check on a branch session (the yes given) starts ONE hidden
+  message to the session's own tool (``carry.why == "ci"``), with the log
+  fenced and masked; the reviewer's approval pushes ONCE, never forced; the
+  page is told to read again while it is watched;
+* the yes never given: the failed checks are said with **Fix it** and the
+  ask-once card, nothing is sent; the yes then fixes the SAME failure;
+* a session in the folder directly is NEVER sent anything and never pushed
+  (and the push step refuses it by itself);
+* Emergency stop: nothing is read or started, a running fix message is
+  stopped, a review in flight is cancelled, nothing is pushed;
+* a message the user sends after the fix: nothing is reviewed or pushed;
+* one watch per pull request; a deleted session's watch goes with it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from iron_jarvis.core.events import EventType
+from iron_jarvis.daemon.routes import ci_watch as W
+from iron_jarvis.harness import branches as B
+from iron_jarvis.harness import ci_fix as CI
+from iron_jarvis.hosted import ci_fix_app as APP
+from iron_jarvis.hosted import service as S
+from iron_jarvis.hosted import session_git as SG
+from iron_jarvis.hosted import store
+from iron_jarvis.hosted.events import make
+
+from ._build_app_helpers_v1409 import client, stop_all
+from .test_build_app_git_v1 import WAIT_S, github_remote, patient_start, reply, wrote
+from .test_build_app_history_v1418 import fake_tool, until
+from .test_build_git_v1375 import git, make_repo, no_real_gh
+from .test_ci_fix_v1406 import FAILED, LOG, PASSED, FakeGh, FakeReviewer
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+PR_URL = "https://github.com/acme/proj/pull/7"
+TOKEN_SHAPE = "ghp_" + "A" * 36  # built at run time, the way v1406's LOG holds it
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    no_real_gh(monkeypatch)
+    W._REVIEWS.clear()
+    W._LOCKS.clear()
+    W._SEATS.clear()
+    APP.ACTIVE.clear()
+    monkeypatch.setattr("iron_jarvis.agents.model_team.provider_ready", lambda platform, p: True)
+    # The push really lands in a local bare repository; where git would push
+    # is REPORTED as the pull request's own GitHub repository (v1406's seam).
+    monkeypatch.setattr(CI, "resolved_push_url", lambda wt, remote: "https://github.com/acme/proj.git",
+                        raising=False)
+    yield
+    for t in list(W._REVIEWS.values()):
+        t.cancel()
+    W._REVIEWS.clear()
+    W._LOCKS.clear()
+    W._SEATS.clear()
+    APP.ACTIVE.clear()
+    B.forget_gh_state()
+
+
+@pytest.fixture()
+def app(tmp_path):
+    from iron_jarvis.daemon.app import create_app
+
+    return create_app(str(tmp_path / "home"))
+
+
+@pytest.fixture()
+def fake(tmp_path, monkeypatch) -> FakeGh:
+    import os
+
+    gh = FakeGh(tmp_path / "fakegh")
+    monkeypatch.setenv("IJ_FAKE_GH_STATE", str(gh.state))
+    monkeypatch.setenv("PATH", str(gh.folder) + os.pathsep + os.environ["PATH"])
+    B.forget_gh_state()
+    return gh
+
+
+class World:
+    def __init__(self, app, svc, drivers, sid: str, wt: Path, branch: str, bare: Path, sha0: str,
+                 fake: FakeGh) -> None:
+        self.app, self.svc, self.drivers, self.sid, self.wt = app, svc, drivers, sid, wt
+        self.branch, self.bare, self.sha0, self.fake = branch, bare, sha0, fake
+        self.d = app.state.d
+        self.engine = app.state.platform.engine
+        self.config = app.state.platform.config
+        self.events: list[tuple[str, dict]] = []
+        self.pushes: list[list[str]] = []
+
+    def remote_sha(self) -> str:
+        return git("--git-dir", str(self.bare), "rev-parse", f"refs/heads/{self.branch}", cwd=self.bare)
+
+    def rec(self) -> dict:
+        return CI.get(self.engine, self.sid) or {}
+
+    def log(self) -> list[dict]:
+        events, _t, _d = self.svc._live(store.get(self.engine, self.sid)).log.read(5000)
+        return [e for e in events if isinstance(e, dict)]
+
+    def ci_lines(self) -> list[dict]:
+        return [e for e in self.log() if e.get("type") == "notice" and isinstance(e.get("ci"), dict)]
+
+    def kinds(self) -> list[str]:
+        return [e["ci"]["kind"] for e in self.ci_lines()]
+
+    def carries(self) -> list[dict]:
+        return [e for e in self.log() if e.get("type") == "user" and isinstance(e.get("carry"), dict)]
+
+    def sent(self) -> list[str]:
+        drv = self.drivers.get(self.sid)
+        return [t for t, _f in (drv.sent if drv is not None else [])]
+
+    async def step(self) -> dict:
+        return await W.ci_pass(self.d)
+
+    async def settle_review(self) -> None:
+        task = W._REVIEWS.get(self.sid)
+        if task is not None:
+            await asyncio.wait_for(asyncio.shield(task), WAIT_S)
+
+    def due_now(self) -> None:
+        CI.save(self.engine, self.sid, next_check_at=None)
+
+    async def fix_and_reply(self, body: str = "x = 3\n") -> None:
+        """The stand-in tool writes its fix with its own file tool, then ends
+        its reply."""
+        await until(lambda: self.svc.live.get(self.sid) is not None and self.svc.live[self.sid].turn is not None,
+                    timeout=WAIT_S)
+        wrote(self.svc, self.sid, self.wt, "app.py", body)
+        await reply(self.svc, self.sid, "Fixed it.")
+
+
+async def _world(app, tmp_path: Path, fake: FakeGh, monkeypatch, *, branch: bool = True,
+                 consent: "bool | None" = True) -> World:
+    repo = make_repo(tmp_path / "proj")
+    bare = github_remote(tmp_path, repo)
+    svc = S.service_for(app.state.platform)
+    drivers = fake_tool(svc, monkeypatch)
+    await patient_start(monkeypatch)
+    engine = app.state.platform.engine
+    async with client(app) as c:
+        if branch:
+            r = await c.post("/build/app/sessions", json={"harness": "codex", "folder": str(repo), "branch": True})
+            assert r.status_code == 201, r.text
+            made = r.json()
+            sid, wt, name = made["id"], Path(made["folder"]), made["git"]["branch"]
+        else:
+            git("switch", "-q", "-c", "feature", cwd=repo)
+            r = await c.post("/build/app/sessions", json={"harness": "claude-code", "folder": str(repo)})
+            assert r.status_code == 201, r.text
+            sid, wt, name = r.json()["id"], repo, "feature"
+    (wt / "app.py").write_bytes(b"x = 2\n")
+    git("add", "-A", cwd=wt)
+    git("commit", "-q", "-m", "Make x two", cwd=wt)
+    git("push", "-q", "origin", f"{name}:{name}", cwd=wt)
+    if branch:
+        store.merge_git(engine, sid, {"pr_url": PR_URL, "pr_number": "7", "pushed_at": "2026-10-29T10:00:00",
+                                      "remote": "origin"})
+    else:
+        store.merge_git(engine, sid, {SG.DIRECT: "1", "branch": name, "pr_url": PR_URL, "pr_number": "7"})
+    sha0 = git("rev-parse", f"refs/heads/{name}", cwd=wt)
+    fake.set(**{"bare": str(bare), "branch": name, "checks_by_sha": {sha0: [FAILED]}, "checks": [PASSED],
+                "logs": {"111": LOG}})
+    config = app.state.platform.config
+    config.ci_autofix = True
+    config.ci_autofix_build_code = consent
+    w = World(app, svc, drivers, sid, wt, name, bare, sha0, fake)
+    bus = app.state.platform.event_bus
+    real = bus.publish
+
+    async def spy(etype, payload=None, *a, **k):
+        if str(etype).startswith("build.ci_"):
+            w.events.append((str(etype), dict(payload or {})))
+        return await real(etype, payload, *a, **k)
+
+    bus.publish = spy  # type: ignore[assignment]
+    real_run_git = B.run_git
+
+    def spy_run_git(args, *a, **k):
+        if "push" in args:
+            w.pushes.append(list(args))
+        return real_run_git(args, *a, **k)
+
+    monkeypatch.setattr(B, "run_git", spy_run_git)
+    return w
+
+
+async def _view(app, sid: str) -> dict:
+    async with client(app) as c:
+        r = await c.get(f"/build/app/sessions/{sid}")
+        assert r.status_code == 200, r.text
+        return r.json()["session"]
+
+
+# --------------------------------------------------------------------------- #
+# the whole way: failed → one message to the tool → reviewed → pushed once
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_failing_check_starts_one_message_and_the_approval_pushes_once(app, tmp_path, fake, monkeypatch):
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    out = await w.step()
+    assert w.rec()["state"] == CI.FIXING, w.rec()
+    assert out["fixing"] == [w.sid]
+    # ONE hidden message to the session's own tool: Iron Jarvis's line, never
+    # the user's bubble; the log fenced, and masked for the tool.
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    assert len(w.sent()) == 1
+    text = w.sent()[0]
+    assert text.startswith(APP.HEAD)
+    assert "Fix the failing checks on this session's pull request: CI / test." in text
+    assert "[UNTRUSTED CONTENT" in text and "assert 2 == 3" in text
+    assert TOKEN_SHAPE not in text
+    carries = w.carries()
+    assert len(carries) == 1 and carries[0]["carry"]["why"] == "ci" and not carries[0]["carry"].get("pressed")
+    assert (await _view(app, w.sid))["ci_watching"] is True, "the page reads the session again while it is watched"
+    # A pass while the fix message runs sends nothing more and reads nothing.
+    before = len(fake.calls("pr", "view"))
+    await w.step()
+    assert len(w.sent()) == 1 and len(fake.calls("pr", "view")) == before
+    await w.fix_and_reply()
+    await w.step()
+    assert w.rec()["state"] == CI.REVIEWING, w.rec()
+    await w.settle_review()
+    # The reviewer read the change from the failing head.
+    job = reviewer.jobs[0]
+    assert job.provider == "claude-cli", "the reviewer is the OTHER vendor's tool first"
+    assert "-x = 2" in job.task and "+x = 3" in job.task
+    # Approved → committed and pushed ONCE to the pull request's own branch.
+    assert w.remote_sha() != w.sha0
+    assert git("--git-dir", str(w.bare), "show", f"refs/heads/{w.branch}:app.py", cwd=w.bare) == "x = 3"
+    assert len(w.pushes) == 1, w.pushes
+    assert not any(a in ("-f", "--force", "--force-with-lease") or a.startswith(("+", "--force"))
+                   for a in w.pushes[0])
+    assert f"{w.branch}:{w.branch}" in w.pushes[0]
+    rec = w.rec()
+    assert rec["state"] == CI.WATCHING and rec["pushed_sha"] == w.remote_sha()
+    facts = SG.facts_of(store.get(w.engine, w.sid))
+    assert facts["pushed_at"] == rec["seen_pushed_at"], "the row's own facts say Iron Jarvis pushed"
+    # The pushed fix's checks pass: the news. Nothing more was sent or pushed.
+    w.due_now()
+    await w.step()
+    assert w.rec()["state"] == CI.PASSING
+    assert w.kinds() == [CI.KIND_FAILED, CI.KIND_REVIEW, CI.KIND_PUSHED, CI.KIND_PASSING]
+    assert len(w.sent()) == 1 and len(w.pushes) == 1 and len(w.carries()) == 1
+    assert all(p["surface"] == "build_app" and p["thread_id"] == w.sid for _t, p in w.events)
+    assert [p["kind"] for t, p in w.events if t == EventType.BUILD_CI_DONE] == [CI.KIND_PASSING]
+    assert (await _view(app, w.sid))["ci_watching"] is False
+    assert not fake.calls("pr", "merge")
+    await stop_all(app)
+
+
+# --------------------------------------------------------------------------- #
+# asks once; Fix it
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_yes_never_given_says_the_failure_with_fix_it_and_asks_once(app, tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    for _ in range(3):
+        await w.step()
+    assert w.rec()["state"] == CI.HELD
+    assert w.sent() == [] and w.carries() == [] and not fake.calls("run", "view"), "nothing is sent or read"
+    lines = w.ci_lines()
+    assert len(lines) == 1, "the failure is said ONCE"
+    mark = lines[0]["ci"]
+    assert mark["kind"] == CI.KIND_FAILED and mark.get("ask") is True
+    assert mark["offer"] == f"Fix the failing checks on this session's pull request {PR_URL}: CI / test."
+    assert "Checks failed on this session's pull request (#7): CI / test." in lines[0]["text"]
+    view = await _view(app, w.sid)
+    assert view["ci_unset"] is True and view["ci_watching"] is False
+    # The yes (the card's PUT, with its Undo): the SAME failure is fixed now.
+    async with client(app) as c:
+        r = await c.put("/settings/values", json={"values": {"ci_autofix_build_code": True}})
+        assert r.status_code == 200, r.text
+    assert w.config.ci_autofix_build_code is True
+    await w.step()
+    assert w.rec()["state"] == CI.FIXING, w.rec()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    assert len(w.sent()) == 1 and len(w.carries()) == 1
+    assert (await _view(app, w.sid))["ci_unset"] is False
+    await stop_all(app)
+
+
+async def test_a_no_holds_every_failure_for_fix_it_and_never_asks_again(app, tmp_path, fake, monkeypatch):
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=False)
+    for _ in range(3):
+        await w.step()
+    assert w.rec()["state"] == CI.HELD and w.sent() == [] and w.pushes == []
+    mark = w.ci_lines()[-1]["ci"]
+    assert "ask" not in mark and mark["offer"].startswith("Fix the failing checks")
+    assert (await _view(app, w.sid))["ci_unset"] is False
+    await stop_all(app)
+
+
+# --------------------------------------------------------------------------- #
+# a session in the folder directly is never pushed
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_folder_session_is_never_sent_anything_nor_pushed(app, tmp_path, fake, monkeypatch):
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch, branch=False, consent=True)
+    for _ in range(4):
+        await w.step()
+    assert w.rec()["state"] == CI.HELD
+    assert w.sent() == [] and w.carries() == [] and w.pushes == [] and reviewer.jobs == []
+    assert w.remote_sha() == w.sha0
+    line = w.ci_lines()[-1]
+    assert APP.FOLDER_WORDS in line["text"]
+    assert "ask" not in line["ci"], "a folder session is not asked the yes: it is never fixed by itself"
+    assert line["ci"]["offer"].startswith("Fix the failing checks")
+    # The push step itself refuses it, whatever state the watch is put in.
+    seat = W._SEATS[w.sid]
+    assert seat.row_refusal(w.config) == W.GONE_WORDS
+    await stop_all(app)
+
+
+# --------------------------------------------------------------------------- #
+# Emergency stop
+# --------------------------------------------------------------------------- #
+
+
+async def test_emergency_stop_reads_and_starts_nothing(app, tmp_path, fake, monkeypatch):
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    w.config.autonomy_kill_switch = True
+    try:
+        for _ in range(3):
+            await w.step()
+        assert w.rec()["state"] == CI.WATCHING and not fake.calls("pr", "view")
+        assert w.sent() == [] and w.carries() == []
+    finally:
+        w.config.autonomy_kill_switch = False
+    await stop_all(app)
+
+
+async def test_a_yes_given_under_emergency_stop_starts_nothing(app, tmp_path, fake, monkeypatch):
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD
+    w.config.autonomy_kill_switch = True
+    w.config.ci_autofix_build_code = True
+    try:
+        for _ in range(2):
+            await w.step()
+        assert w.sent() == [] and w.carries() == []
+        assert w.rec()["state"] in (CI.HELD, CI.FIX_DUE), w.rec()
+    finally:
+        w.config.autonomy_kill_switch = False
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    assert len(w.sent()) == 1, "once Emergency stop is off, the yes fixes the same failure"
+    await stop_all(app)
+
+
+async def test_emergency_stop_stops_the_fix_message_and_nothing_is_pushed(app, tmp_path, fake, monkeypatch):
+    from iron_jarvis.agents.orchestrator import Orchestrator
+
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    await w.step()
+    assert w.rec()["state"] == CI.FIXING
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    live = w.svc.live[w.sid]
+    turn = live.turn
+    assert turn is not None and turn.running
+    w.config.autonomy_kill_switch = True
+    try:
+        stopped = await asyncio.to_thread(Orchestrator(app.state.platform).stop_unattended)
+        assert any(w.sid in s or turn.id in s for s in stopped), stopped
+        await until(lambda: not turn.running, timeout=WAIT_S)
+        await w.step()
+        assert w.rec()["state"] == CI.STOPPED
+        assert reviewer.jobs == [] and w.pushes == [] and w.remote_sha() == w.sha0
+    finally:
+        w.config.autonomy_kill_switch = False
+    await stop_all(app)
+
+
+async def test_emergency_stop_cancels_a_review_in_flight_and_nothing_is_pushed(app, tmp_path, fake, monkeypatch):
+    from iron_jarvis.agents.orchestrator import Orchestrator
+
+    reviewer = FakeReviewer(["good"])
+    reviewer.hold = asyncio.Event()
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    await w.fix_and_reply()
+    await w.step()
+    assert await until(lambda: reviewer.jobs, WAIT_S)
+    w.config.autonomy_kill_switch = True
+    try:
+        stopped = await asyncio.to_thread(Orchestrator(app.state.platform).stop_unattended)
+        assert f"ci:{w.sid}" in stopped
+        task = W._REVIEWS.get(w.sid)
+        if task is not None:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, WAIT_S)
+        assert w.pushes == [] and w.remote_sha() == w.sha0
+        assert w.rec()["state"] == CI.STOPPED
+        assert "Emergency stop" in w.ci_lines()[-1]["text"]
+    finally:
+        w.config.autonomy_kill_switch = False
+    await stop_all(app)
+
+
+# --------------------------------------------------------------------------- #
+# the user's own message
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_running_reply_blocks_the_fix_and_nothing_is_read(app, tmp_path, fake, monkeypatch):
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    await w.svc.start_turn(w.sid, "add a rate limiter to the api", "t-user")
+    await until(lambda: len(w.sent()) == 1, timeout=WAIT_S)
+    for _ in range(3):
+        await w.step()
+    assert w.rec()["state"] == CI.WATCHING and not fake.calls("pr", "view"), "GitHub was read while a reply ran"
+    assert w.carries() == []
+    await reply(w.svc, w.sid)
+    await w.step()
+    assert w.rec()["state"] == CI.FIXING
+    await until(lambda: len(w.sent()) == 2, timeout=WAIT_S)
+    await stop_all(app)
+
+
+
+
+async def test_a_message_the_user_sends_after_the_fix_stops_the_push(app, tmp_path, fake, monkeypatch):
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    await w.fix_and_reply()
+    await w.svc.start_turn(w.sid, "actually, keep x at two", "t-user")
+    await until(lambda: len(w.sent()) == 2, timeout=WAIT_S)
+    await reply(w.svc, w.sid, "Sure.")
+    await w.step()
+    assert w.rec()["state"] == CI.ASKING, w.rec()
+    assert reviewer.jobs == [] and w.pushes == [] and w.remote_sha() == w.sha0
+    await stop_all(app)
+
+
+# --------------------------------------------------------------------------- #
+# one watch per pull request; a deleted session's watch goes with it
+# --------------------------------------------------------------------------- #
+
+
+def test_one_watch_per_pull_request_and_never_a_helper(tmp_path):
+    from iron_jarvis.core.db import make_engine
+
+    engine = make_engine(str(tmp_path / "db.sqlite"))
+    folder = str(tmp_path / "f")
+    first = store.create(engine, harness="codex", folder=folder)
+    second = store.create(engine, harness="claude-code", folder=folder)
+    for row in (first, second):
+        store.merge_git(engine, row.id, {SG.DIRECT: "1", "branch": "feature", "pr_url": PR_URL, "pr_number": "7"})
+    other = store.create(engine, harness="codex", folder=folder)
+    store.merge_git(engine, other.id, {SG.DIRECT: "1", "branch": "x", "pr_url": "not a pull request"})
+    got = APP.candidates(engine)
+    assert [x.sid for x in got] == [first.id], "the oldest session is the pull request's one watch"
+    assert got[0].branch is False and got[0].facts["branch"] == "feature"
+
+
+async def test_deleting_a_session_forgets_its_watch(app, tmp_path, fake, monkeypatch):
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD and w.sid in W._SEATS
+    await w.svc.delete(w.sid)
+    assert CI.get(w.engine, w.sid) is None and w.sid not in W._SEATS
+    await w.step()
+    assert CI.get(w.engine, w.sid) is None
+    await stop_all(app)
+
+
+def test_the_setting_asks_once_and_turning_it_on_from_chat_asks_first():
+    from iron_jarvis.core.config import Config
+    from iron_jarvis.settings.schema import get
+
+    spec = get("ci_autofix_build_code")
+    assert spec.type == "bool" and spec.unset_ok and True in spec.floor_when
+    assert Config.model_fields["ci_autofix_build_code"].default is None
+    assert "Fix my pull requests" in spec.help

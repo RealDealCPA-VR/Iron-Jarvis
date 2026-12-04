@@ -1433,9 +1433,15 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     // side branch, waiting for you, stopped) is a quiet row; the NEWS
     // (`build.ci_done`: stopped fixing, or the checks pass now) rings and
     // counts on the badge.
+    // 22-c (R4.10): a Build › Code session's pull request too (`surface:
+    // "build_app"`, session id "build_app:<id>"), opened on that session in
+    // Build › Code.
+    const ciSid = typeof e.session_id === "string" ? e.session_id : "";
+    const ciApp = p.surface === "build_app" || ciSid.startsWith("build_app:");
     const thread =
       (typeof p.thread_id === "string" && p.thread_id.trim()) ||
-      buildThreadOf(typeof e.session_id === "string" ? e.session_id : "") ||
+      (ciSid.startsWith("build_app:") ? ciSid.slice("build_app:".length) : "") ||
+      buildThreadOf(ciSid) ||
       "";
     if (!thread) return null;
     const news = e.type === "build.ci_done";
@@ -1443,11 +1449,11 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     const item: ActivityItem = {
       id: e.id,
       ts: e.ts,
-      href: buildSessionHref(thread),
+      href: ciApp ? buildCodeHref(thread) : buildSessionHref(thread),
       icon: news ? (p.kind === "passing" ? CheckCircle2 : AlertTriangle) : GitBranch,
       title,
       body: clip(p.body),
-      build: thread,
+      ...(ciApp ? {} : { build: thread }),
     };
     if (news) item.attention = true;
     else item.quiet = true;

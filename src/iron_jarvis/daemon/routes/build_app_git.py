@@ -280,7 +280,12 @@ def register(app: FastAPI, d: Any) -> None:
                     store.merge_git(service.engine, sid, {"remote": done["remote"],
                                                           "pushed_at": utcnow().isoformat()})
                     return done
-                return SG.folder_push(folder)
+                done = SG.folder_push(folder)
+                if SG.direct_pr(row):
+                    # 22-c: a push of the folder's pull request starts its
+                    # checks' watch again (a new head, a new streak).
+                    store.merge_git(service.engine, sid, {"pushed_at": utcnow().isoformat()})
+                return done
 
             return await asyncio.to_thread(locked, sid, folder, go)
 

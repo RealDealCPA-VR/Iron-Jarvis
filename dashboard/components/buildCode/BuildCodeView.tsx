@@ -79,7 +79,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { ApiError, del, get, patch, post } from "@/lib/api";
+import { ApiError, del, get, patch, post, put } from "@/lib/api";
 import { statusWords } from "@/lib/statusWords";
 import { ConfirmButton } from "@/components/ui";
 import { streamSSE } from "@/lib/useChatStream";
@@ -92,6 +92,7 @@ import { scrollToLatest } from "@/lib/transcriptRepin";
 import { HARNESS_COLUMN, HARNESS_COMPOSER_BOX } from "@/components/harness/harnessLook";
 import { CodeConversation, type MessageActions } from "@/components/buildCode/CodeConversation";
 import type { ProofActions } from "@/components/buildCode/ProofLine";
+import type { CiActions } from "@/lib/buildCodeCi";
 import { checkAnswerPath, proofShape } from "@/lib/buildAppProof";
 import { ReplyGit } from "@/components/buildCode/ReplyGit";
 import { RewindDialog } from "@/components/buildCode/RewindDialog";
@@ -1794,6 +1795,31 @@ function SessionPane({
     [sessionIdNow, sessionSource, load, messageActions, branch],
   );
 
+  // 22-c (R4.10): the pull request's failed-checks line — Fix it sends the
+  // failure as the user's own ordinary message; the ask-once card keeps the
+  // answer as a setting (with its Undo, like every Settings change).
+  const ciUnset = session?.ciUnset === true;
+  const ciActions = useMemo<CiActions | null>(
+    () =>
+      sessionIdNow && sessionSource !== "disk"
+        ? {
+            onFixIt: (text) => void sendRef.current?.(text, [], undefined, sessionIdNow),
+            onAnswer: async (yes) => {
+              try {
+                await put("/settings/values", { values: { ci_autofix_build_code: yes } });
+                void load({ follow: true });
+                return null;
+              } catch (e) {
+                return errorWords(e, "Iron Jarvis could not keep that answer.");
+              }
+            },
+            unset: ciUnset,
+            running,
+          }
+        : null,
+    [sessionIdNow, sessionSource, load, ciUnset, running],
+  );
+
   const retryFailed = useCallback(() => {
     if (runningRef.current) return;
     for (let i = conv.items.length - 1; i >= 0; i--) {
@@ -2485,6 +2511,7 @@ function SessionPane({
                 severalTools={switchedTools}
                 proofActions={proofActions}
                 checkingNow={session.checking === true}
+                ciActions={ciActions}
               />
             )}
             {gitKey ? (

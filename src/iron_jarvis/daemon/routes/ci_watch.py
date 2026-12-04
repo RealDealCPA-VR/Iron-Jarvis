@@ -137,6 +137,16 @@ _DECLINED: dict[str, list[str]] = {}
 _REVIEWS: dict[str, "asyncio.Task[Any]"] = {}
 #: ONE watch step at a time per session.
 _LOCKS: dict[str, asyncio.Lock] = {}
+#: 22-c (R4.10): the Build › Code sessions this watch also tends, by session
+#: id (``hosted/ci_fix_app.AppSeat``: its lines, its hold, its locks, its
+#: row). A Chat › Code thread is never in it, so every step below reads
+#: :func:`_seat` and does exactly what it did before for a thread.
+_SEATS: dict[str, Any] = {}
+
+
+def _seat(thread_id: str) -> Any:
+    """The Build › Code session's side of the watch, or None (Chat › Code)."""
+    return _SEATS.get(str(thread_id or ""))
 
 
 def wake_ci_loop() -> None:
@@ -214,14 +224,48 @@ def _session_busy(d: Any, thread_id: str) -> bool:
 def _busy(d: Any, thread_id: str) -> bool:
     """The session is held — or (26-b) an Answer these run is working through
     its comments, one turn and one commit each: no fix turn starts and no
-    comment is read in the gap between two of its turns."""
+    comment is read in the gap between two of its turns. 22-c: a Build ›
+    Code session says it itself (``AppSeat.busy``)."""
+    seat = _seat(thread_id)
+    if seat is not None:
+        return bool(seat.busy())
     return _session_busy(d, thread_id) or answer_running(thread_id)
 
 
 def _git_locked(thread_id: str, fn: Any) -> Any:
+    seat = _seat(thread_id)
+    if seat is not None:
+        return seat.git_locked(fn)  # 22-c: the session's git lock and its folder's
     from .build_git import _locked
 
     return _locked(thread_id, fn)
+
+
+def _hold(thread_id: str) -> bool:
+    """The push step HOLDS the session (no message or turn starts meanwhile).
+    False when it could not (22-c: something else holds a Build › Code
+    session). Called right after :func:`_busy` said no, with no await between."""
+    seat = _seat(thread_id)
+    if seat is not None:
+        return bool(seat.hold())
+    from .build import _STARTING
+    from .build_git import _GIT_ACTING
+
+    _STARTING.add(thread_id)
+    _GIT_ACTING.add(thread_id)
+    return True
+
+
+def _release(thread_id: str) -> None:
+    seat = _seat(thread_id)
+    if seat is not None:
+        seat.release()
+        return
+    from .build import _STARTING
+    from .build_git import _GIT_ACTING
+
+    _GIT_ACTING.discard(thread_id)
+    _STARTING.discard(thread_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -249,9 +293,14 @@ async def _say(d: Any, thread_id: str, title: str, kind: str, words: str, *, rou
                reviewer: str = "", verdict: str = "", local_only: bool = False) -> None:
     """ONE step said: a line on the session (``ci: {kind, round}``) and a
     bell row (``build.ci_step``, quiet; ``build.ci_done`` for the two NEWS
-    kinds). Never raises."""
+    kinds). Never raises. 22-c: a Build › Code session's line goes in its
+    own log (``AppSeat.say``)."""
     from ...core.events import EventType
 
+    seat = _seat(thread_id)
+    if seat is not None:
+        await seat.say(kind, words, round_=round_, reviewer=reviewer, verdict=verdict)
+        return
     engine = d.platform.engine
     line = {"role": "assistant", "content": words, "ci": {"kind": kind, "round": int(round_)}}
     try:
@@ -327,8 +376,10 @@ async def run_review(d: Any, job: ReviewJob) -> ReviewResult:
     from ...harness.finish import REVIEW_DEADLINE_S
 
     platform = d.platform
+    seat = _seat(job.thread_id)
     parent = H.HelperParent(
-        session_id=S.session_id_for(job.thread_id), folder=job.folder, provider=job.provider, model="",
+        session_id=seat.review_session_id() if seat is not None else S.session_id_for(job.thread_id),
+        folder=job.folder, provider=job.provider, model="",
         tools=tuple(H.REVIEW_TOOLS), review_only=True, own_model=True,
     )
     orch = Orchestrator(platform)
@@ -473,6 +524,27 @@ async def ci_pass(d: Any) -> dict[str, list[str]]:
                     raise
                 except Exception:  # noqa: BLE001 — one session never stops the watch
                     log.warning("the pull-request watch of %s failed", thread_id, exc_info=True)
+        # 22-c (R4.10): Build › Code's pull requests, the same way.
+        from ...hosted import ci_fix_app as APP
+
+        try:
+            watched = await asyncio.to_thread(APP.candidates, d.platform.engine)
+        except Exception:  # noqa: BLE001 — Chat › Code's watch went on all the same
+            log.warning("reading Build › Code's pull requests failed", exc_info=True)
+            watched = []
+        for w in watched:
+            if w.sid in _REVIEWS and not _REVIEWS[w.sid].done():
+                continue
+            lock = _lock_for(w.sid)
+            if lock.locked():
+                continue
+            async with lock:
+                try:
+                    await APP.tend(d, w, out, fixing=fixing)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 — one session never stops the watch
+                    log.warning("the pull-request watch of %s failed", w.sid, exc_info=True)
         return out
 
 
@@ -852,10 +924,8 @@ async def _land_and_push(d: Any, thread_id: str, title: str, facts: dict[str, st
     still match ``job``'s fingerprint and HEAD right before the commit and
     the same fingerprint right after it — and only while the session is still
     there, not archived, not Local only, with the setting still on."""
-    from .build import _STARTING
-    from .build_git import _GIT_ACTING
-
     engine = d.platform.engine
+    seat = _seat(thread_id)
     if _busy(d, thread_id):
         await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, BUSY_WORDS)
         return
@@ -872,14 +942,21 @@ async def _land_and_push(d: Any, thread_id: str, title: str, facts: dict[str, st
         from ...agents.orchestrator import emergency_stop_on
         from .build import _setup_of
 
-        row = S.get_row(engine, thread_id)
-        if row is None or getattr(row, "archived_at", None) is not None:
-            raise B.GitRefused(GONE_WORDS, 409)
-        setup_now = _setup_of(row)
-        if isinstance(setup_now, dict) and setup_now.get("local_only") is True:
-            raise B.GitRefused(LOCAL_ONLY_WORDS, 409)
-        if not autofix_on(config):
-            raise B.GitRefused(OFF_WORDS, 409)
+        if seat is not None:
+            # 22-c: the Build › Code session's own row, read here inside the
+            # locks: gone or archived, the setting off, no longer its branch.
+            why = seat.row_refusal(config)
+            if why:
+                raise B.GitRefused(why, 409)
+        else:
+            row = S.get_row(engine, thread_id)
+            if row is None or getattr(row, "archived_at", None) is not None:
+                raise B.GitRefused(GONE_WORDS, 409)
+            setup_now = _setup_of(row)
+            if isinstance(setup_now, dict) and setup_now.get("local_only") is True:
+                raise B.GitRefused(LOCAL_ONLY_WORDS, 409)
+            if not autofix_on(config):
+                raise B.GitRefused(OFF_WORDS, 409)
         wt = B._live(facts)
         reviewed = job.fingerprint if job is not None else ""
         if CI.changed_since_review(wt, base_sha, reviewed, job.head if job is not None else ""):
@@ -934,8 +1011,9 @@ async def _land_and_push(d: Any, thread_id: str, title: str, facts: dict[str, st
         done["committed"] = committed
         return done
 
-    _STARTING.add(thread_id)
-    _GIT_ACTING.add(thread_id)
+    if not _hold(thread_id):
+        await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, BUSY_WORDS)
+        return
     try:
         push_job = asyncio.ensure_future(asyncio.to_thread(_git_locked, thread_id, run))
         try:
@@ -957,8 +1035,7 @@ async def _land_and_push(d: Any, thread_id: str, title: str, facts: dict[str, st
                 await asyncio.shield(_settle_push(d, thread_id, title, facts, rec, push_job, box, kill, own))
             raise
     finally:
-        _GIT_ACTING.discard(thread_id)
-        _STARTING.discard(thread_id)
+        _release(thread_id)
     # H-4: the push step has ended (Emergency stop's switch, seen by the loop
     # above, can end it before the stop's cancel lands). What it really did
     # is written even when that cancel lands while it is read back or written
@@ -1031,7 +1108,12 @@ async def _record_pushed(d: Any, thread_id: str, title: str, facts: dict[str, st
     engine = d.platform.engine
     pushed_at = utcnow().isoformat()
 
+    seat = _seat(thread_id)
+
     def record() -> None:
+        if seat is not None:
+            seat.record_pushed(remote, pushed_at)  # 22-c: the Build › Code row's own facts
+            return
         row = S.get_row(engine, thread_id)
         from .build import _setup_of
 
@@ -1058,9 +1140,6 @@ async def _keep_on_side(d: Any, thread_id: str, title: str, facts: dict[str, str
     """NOT APPROVED: the fix committed on a side branch (made from the PR
     branch, which does not move), never pushed; the next round works on what
     the reviewer found — or, past the last round, Iron Jarvis gives up."""
-    from .build import _STARTING
-    from .build_git import _GIT_ACTING
-
     engine = d.platform.engine
     platform = d.platform
     if _busy(d, thread_id):
@@ -1090,8 +1169,9 @@ async def _keep_on_side(d: Any, thread_id: str, title: str, facts: dict[str, str
             own.append(CI.ref_sha(wt, "HEAD"))
         return side
 
-    _STARTING.add(thread_id)
-    _GIT_ACTING.add(thread_id)
+    if not _hold(thread_id):
+        await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, BUSY_WORDS)
+        return
     try:
         side = await asyncio.to_thread(_git_locked, thread_id, run)
     except CI.AskUser as exc:
@@ -1101,8 +1181,7 @@ async def _keep_on_side(d: Any, thread_id: str, title: str, facts: dict[str, str
         await _end(d, thread_id, title, CI.GAVE_UP, CI.KIND_GAVE_UP, str(exc))
         return
     finally:
-        _GIT_ACTING.discard(thread_id)
-        _STARTING.discard(thread_id)
+        _release(thread_id)
     rounds = int(rec.get("rounds") or 0)
     label = CI.reviewer_label(str(rec.get("reviewer") or ""))
     if rounds >= CI.MAX_ROUNDS:

@@ -5797,9 +5797,13 @@ function runOutcomeNotice(entry) {
   if (entry.type === "build.ci_done") {
     // v1.406.0 part 3: the bell's row, word for word (the daemon wrote it:
     // routes/ci_watch); the click opens the coding session.
+    // 22-c (R4.10): a Build › Code session's pull request too (`surface:
+    // "build_app"`, session id "build_app:<id>"): opened in Build › Code.
     const sid = typeof entry.session_id === "string" ? entry.session_id : "";
+    const app = p.surface === "build_app" || sid.startsWith("build_app:");
     const thread =
       (typeof p.thread_id === "string" && p.thread_id.trim()) ||
+      (sid.startsWith("build_app:") ? sid.slice("build_app:".length) : "") ||
       (sid.startsWith("build:") ? sid.slice("build:".length) : "");
     if (!thread) return null;
     const title = typeof p.title === "string" && p.title.trim() ? p.title.trim() : "Your pull request's checks";
@@ -5808,7 +5812,9 @@ function runOutcomeNotice(entry) {
       ts: runOutcomeTsMs(entry.ts),
       title,
       body: runOutcomeClip(p.body) || RUN_OUTCOME_NO_DETAIL,
-      href: `/chat?view=code&session=${encodeURIComponent(thread)}`,
+      href: app
+        ? `/terminals?view=code&code=${encodeURIComponent(thread)}`
+        : `/chat?view=code&session=${encodeURIComponent(thread)}`,
     };
   }
   if (entry.type === "build.turn_stalled") {

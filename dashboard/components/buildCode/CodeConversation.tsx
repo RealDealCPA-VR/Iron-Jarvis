@@ -48,6 +48,8 @@ import { ConfirmButton } from "@/components/ui";
 import { MENU_BUTTON_HOVER_FADE, useMenuClose } from "@/components/buildCode/useMenuClose";
 import { HandoffRow } from "@/components/buildCode/ToolSwitch";
 import { ProofLine, type ProofActions } from "@/components/buildCode/ProofLine";
+import { CiLine } from "@/components/buildCode/CiLine";
+import { ciOfferLive, type CiActions } from "@/lib/buildCodeCi";
 import {
   CONTINUE_ON_ANOTHER_TOOL,
   CONTINUE_ON_ANOTHER_TOOL_TITLE,
@@ -589,6 +591,8 @@ const Item = memo(function Item({
   proofActions,
   newestAsk = false,
   checkingNow = true,
+  ciActions,
+  ciLive = false,
 }: {
   item: ConvItem;
   folder: string;
@@ -606,6 +610,10 @@ const Item = memo(function Item({
   proofActions?: ProofActions | null;
   newestAsk?: boolean;
   checkingNow?: boolean;
+  /** 22-c: on a pull-request watch line — Fix it and the ask-once card, and
+   *  whether this line's offer is still worth a press. */
+  ciActions?: CiActions | null;
+  ciLive?: boolean;
 }) {
   codeRowDraws.items += 1;
   switch (item.kind) {
@@ -683,6 +691,8 @@ const Item = memo(function Item({
         </p>
       );
     case "notice":
+      // 22-c (R4.10): a line of Iron Jarvis's watch of the pull request.
+      if (item.ci) return <CiLine text={item.text} mark={item.ci} live={ciLive} actions={ciActions} />;
       return (
         <p data-testid="code-notice" data-switch={item.switch ? "true" : undefined} className="text-[12px] text-zinc-500">
           {item.text}
@@ -905,6 +915,7 @@ export const CodeConversation = memo(function CodeConversation({
   severalTools = false,
   proofActions = null,
   checkingNow = true,
+  ciActions = null,
 }: {
   items: readonly ConvItem[];
   /** v1.473.0: the first row drawn (earlier rows wait behind "Show
@@ -949,6 +960,9 @@ export const CodeConversation = memo(function CodeConversation({
   /** 22-a: the session says Iron Jarvis is checking a reply now (absent =
    *  trust the record). */
   checkingNow?: boolean;
+  /** 22-c (R4.10): Fix it and the ask-once card on the pull request's
+   *  failed-checks line (absent = the lines are drawn with nothing to press). */
+  ciActions?: CiActions | null;
 }) {
   // v1.545.0: a session can switch its coding tool, so each row is named for
   // the tool that wrote ITS turn (the fold reads it off the record;
@@ -989,6 +1003,18 @@ export const CodeConversation = memo(function CodeConversation({
   items.forEach((it, i) => {
     if (it.kind === "error") lastError = i;
   });
+  // 22-c: only the newest pull-request line with an offer, while no reply
+  // runs and nothing was sent after it, offers Fix it.
+  let liveCi = -1;
+  if (ciActions) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const it = items[i];
+      if (it.kind === "notice" && it.ci) {
+        if (ciOfferLive(items, i, ciActions.running)) liveCi = i;
+        break;
+      }
+    }
+  }
   // A failure is worth a press only while it is the newest thing said.
   // v1.545.0: a switch to another coding tool after it ends its presses too
   // (they act on the tool that failed, and the session is no longer on it).
@@ -1032,6 +1058,8 @@ export const CodeConversation = memo(function CodeConversation({
           proofActions={item.kind === "proof" ? proofActions : undefined}
           newestAsk={item.kind === "proof" && i === lastProof}
           checkingNow={checkingNow}
+          ciActions={item.kind === "notice" && item.ci ? ciActions : undefined}
+          ciLive={i === liveCi}
           actions={
             messageActions && item.kind === "user" && !item.carry && item.at &&
             (messageActions.facts.at.has(item.at) || messageActions.facts.filesAt.has(item.at))

@@ -129,6 +129,46 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A failed check on a Build › Code pull request is fixed by the same tool
+
+When a Build › Code session has opened a pull request, Iron Jarvis now watches
+its checks on GitHub, the way it already did for Chat › Code. When a check
+fails, a quiet line under the conversation says which one:
+
+> Checks failed on this session's pull request (#7): CI / test.
+
+**The first time, it asks once.** On a session that works on its own branch,
+the line asks *Fix failed checks in Build › Code by itself from now on?*
+**Yes, fix them** lets Iron Jarvis send the failure (with the failed run's
+log) to the session's own coding tool, Claude Code, Codex or whichever it
+uses, as a message of its own. That message uses your plan, like any other.
+The line says *Codex is fixing them (round 1 of 3); a reviewer checks the fix
+before anything is pushed.* Claude Code or Codex then reviews the fix, and
+only a fix it approves is pushed to the pull request's own branch: never with
+force, never to your main branch, never merged. After 3 rounds Iron Jarvis
+stops and says so. **No, ask me with Fix it** keeps it from fixing by itself.
+You can change the answer in Settings › Automation (*Fix failed checks in
+Build › Code too*), or in chat ("fix failed checks in Build › Code too").
+
+**Fix it.** Whenever Iron Jarvis does not fix the checks by itself, the line
+offers **Fix it**: one press sends the failed checks to the coding tool as
+your own message, and you watch the reply as usual. A session that works in
+your folder directly is never fixed or pushed by itself (the line says so);
+**Fix it** is how its checks get fixed.
+
+**It stays out of your way.** Nothing is read from GitHub or sent while a
+reply runs, a card waits for you, or a message waits its turn. If you write
+to the session while a fix is being made, Iron Jarvis does not push it: the
+fix stays in the session's folder for you to look at. **Emergency stop**
+stops the fix message, cancels a review in flight and pushes nothing. The
+bell has a quiet row for each step, and rings when the checks pass or when
+Iron Jarvis stops fixing them; the row opens the session.
+
+It needs *Fix my pull requests' failing checks* on (it is, unless you turned
+it off) and the GitHub CLI signed in.
+
+---
+
 ## Suggestions from your mail, your calendar and the folders you work in (v1.677.0)
 
 Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things
