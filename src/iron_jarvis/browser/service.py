@@ -397,7 +397,19 @@ class BrowserRuntime:
         router_resolver: Any | None = None,
         event_bus: Any | None = None,
         approval_resolver: Any | None = None,
+        name: str = "yours",
+        access_setting: str = "browser_access",
+        sites: Any | None = None,
     ) -> None:
+        #: 07-a: WHICH browser this runtime drives. ``"yours"`` is the user's own
+        #: browser through the add-on (``config.browser_access``); ``"jarvis"`` is
+        #: the Jarvis browser (``browser/managed_backend``), read from
+        #: ``config.jarvis_browser_access`` and gated per site by ``sites``
+        #: (``browser/jarvis_sites.JarvisSites``). Same policy, same approvals,
+        #: same risk door: only the transport and the setting differ.
+        self.name = name
+        self.access_setting = access_setting
+        self.sites = sites
         #: THE USER'S OWN REQUEST TEXT FOR THIS TURN, or ``""`` (Q03, plan §9.5).
         #:
         #: Set per turn by whichever lane is driving, and read through exactly one
@@ -495,7 +507,7 @@ class BrowserRuntime:
         An unrecognised value is also ``off``, for the same reason: a typo in a
         hand-edited ``config.toml`` must not widen access.
         """
-        value = str(getattr(self.config, "browser_access", ACCESS_OFF) or ACCESS_OFF).strip()
+        value = str(getattr(self.config, self.access_setting, ACCESS_OFF) or ACCESS_OFF).strip()
         return value if value in ACCESS_LEVELS else ACCESS_OFF
 
     def require(self, min_access: str = ACCESS_READ_ONLY) -> str:
@@ -662,7 +674,49 @@ class BrowserRuntime:
             own = own_app_refusal(str(row.get("url") or ""))
             if own is not None:
                 raise own
+            if self.sites is not None:
+                await self._require_site(str(row.get("url") or ""))
         return dict(row)
+
+    async def _require_site(self, url: str) -> None:
+        """07-a: the Jarvis browser reads a page only on a site the user said
+        yes to (a row at ``read`` or ``act``). A page it was sent to by a
+        redirect, or one the user opened in the sign-in window, is refused in
+        words until a task asks to open that site (the one card, by name)."""
+        from .jarvis_sites import ACCESS_OFF as SITE_OFF
+        from .jarvis_sites import host_of
+
+        if not url or url == "about:blank":
+            return
+        host = host_of(url)
+        if not host:
+            raise BrowserError(
+                BrowserErrorCode.PERMISSION_DENIED,
+                message="The Jarvis browser reads web pages only (http and https).",
+            )
+        try:
+            access = await asyncio.to_thread(self.sites.access_of, host)
+        except Exception:  # noqa: BLE001 — an unreadable row refuses, it never allows
+            logger.debug("reading a Jarvis browser site failed", exc_info=True)
+            access = None
+        if access is None:
+            raise BrowserError(
+                BrowserErrorCode.PERMISSION_DENIED,
+                message=(
+                    f"The Jarvis browser has not been allowed to use {host} yet. Nothing was "
+                    f"read. Ask to open {host} in the Jarvis browser first (the user is asked "
+                    "once, by name)."
+                ),
+            )
+        if access == SITE_OFF:
+            raise BrowserError(
+                BrowserErrorCode.PERMISSION_DENIED,
+                message=(
+                    f"The Jarvis browser is not allowed to open {host}: it is switched off on "
+                    "the Jarvis browser card on the Browser page. Nothing was read."
+                ),
+            )
+        await asyncio.to_thread(self.sites.touch, host)
 
     async def read_page_snapshot(
         self,
@@ -1338,11 +1392,18 @@ class BrowserRuntime:
         """
         if not is_acting_browser_tool(tool_name):
             return False
+        if not _names_this_browser(args, self.name):
+            # 07-a: a tab grant is for one browser. A call in the other one
+            # (``browser="jarvis"`` against Your browser's grants) is never
+            # covered, so its card is always shown.
+            return False
         return self.tab_grants.covers(self.effective_tab(args))
 
     def grant_tab_for(self, tool_name: str, args: Mapping[str, Any] | None) -> str:
         """Record a grant for the tab this call acts on; the tab key, or ``""`` when none is known."""
         if not is_acting_browser_tool(tool_name):
+            return ""
+        if not _names_this_browser(args, self.name):
             return ""
         return self.tab_grants.grant(self.effective_tab(args))
 
@@ -1428,6 +1489,19 @@ class BrowserRuntime:
         except Exception:  # noqa: BLE001 — status must never fail (plan §3.1)
             logger.debug("pairing lookup failed during status", exc_info=True)
             return False
+
+
+def _names_this_browser(args: Mapping[str, Any] | None, name: str) -> bool:
+    """Whether a call's ``browser`` argument names the runtime called
+    ``name`` (no argument names ``yours``; an unknown word names neither)."""
+    raw = str(args.get("browser") or "").strip().lower() if isinstance(args, Mapping) else ""
+    if raw in ("", "yours", "your browser"):
+        which = "yours"
+    elif raw in ("jarvis", "jarvis browser", "jarvis_browser"):
+        which = "jarvis"
+    else:
+        which = ""
+    return which == name
 
 
 __all__ = [

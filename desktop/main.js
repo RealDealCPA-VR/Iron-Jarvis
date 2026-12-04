@@ -5094,6 +5094,8 @@ const TOOL_WORDS_BUILTIN = {
   image_resize: "make a file",
   integration_list: "list your web services",
   integration_test: "test a web service",
+  jarvis_browser_open: "open the Jarvis browser for you to sign in",
+  jarvis_browser_status: "check the Jarvis browser",
   jarvis_task_check: "check on a task another app handed in",
   jarvis_task_start: "start a task another app handed in",
   jarvis_task_stop: "stop a task another app handed in",

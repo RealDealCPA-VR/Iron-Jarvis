@@ -79,6 +79,17 @@ def inside_a_folder(raw: str, folders: list[Path]) -> Path | None:
     return None
 
 
+def _kept_here(path: Path) -> bool:
+    """Whether ``path`` is in a protected place (``core.fs_policy``), which
+    no file ever leaves this PC from. Unknown reads as protected."""
+    try:
+        from ..core.fs_policy import is_protected_path
+
+        return bool(is_protected_path(path))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def pick(paths: list[str], folders: list[Path], caps: Caps) -> Picked:
     """The files of ``paths`` that are inside ``folders`` and fit ``caps``,
     in order, each once; the rest named with why. BLOCKING. Never raises."""
@@ -92,6 +103,11 @@ def pick(paths: list[str], folders: list[Path], caps: Caps) -> Picked:
         inside = inside_a_folder(raw, folders) if folders else None
         if inside is None:
             out.left.append((name, "it is not in the folder this work was done in"))
+            continue
+        if _kept_here(inside):
+            # 07-a (D-07.1) and every other protected place (the vault, the
+            # Jarvis browser's sign-ins): never sent to another computer.
+            out.left.append((name, "it is kept on this PC only"))
             continue
         key = str(inside).lower()
         if key in seen:

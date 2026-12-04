@@ -7408,6 +7408,17 @@ def _filter_browser_tools(d, body, armed: list[str]) -> list[str]:
         access = runtime.access() if runtime is not None else "off"
     except Exception:  # noqa: BLE001 — an unreadable setting is not a permission
         access = "off"
+    # 07-a: the same tools reach the Jarvis browser (``browser="jarvis"``), so
+    # they are offered at the HIGHER of the two settings; each call is still
+    # gated by the setting of the browser it names (``browser/tools.py``).
+    jarvis = getattr(getattr(d, "platform", None), "jarvis_browser", None)
+    try:
+        jarvis_access = jarvis.access() if jarvis is not None else "off"
+    except Exception:  # noqa: BLE001
+        jarvis_access = "off"
+    _rank = {"off": 0, "read_only": 1, "interactive": 2}
+    if _rank.get(jarvis_access, 0) > _rank.get(access, 0):
+        access = jarvis_access
     if not _pane_browser_allowed(d, getattr(body, "pane_id", "") or ""):
         return [name for name in armed if not name.startswith(_BROWSER_TOOL_PREFIX)]
     if access == "off":

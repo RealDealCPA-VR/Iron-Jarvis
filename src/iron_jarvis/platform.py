@@ -232,6 +232,12 @@ class Platform:
     #: Outward MCP sessions (the Mcp-Session-Id lifecycle), memory only.
     mcp_sessions: Any
     blackboard: "BlackboardStore | None" = None
+    #: THE JARVIS BROWSER (next leaps 07-a): Iron Jarvis's own Edge with the
+    #: sign-ins the user makes in it (``browser/managed_backend.py``). A second
+    #: ``BrowserRuntime`` with the SAME policy, approvals and risk door as
+    #: ``browser``; its own setting (``jarvis_browser_access``, off by default)
+    #: and its own per-site rows. None only on a platform built without it.
+    jarvis_browser: "BrowserRuntime | None" = None
     #: The department's durable WORKLIST (v1.174.0) — which units of a bulk job
     #: exist, which are claimed, which are finished and what each produced. Same
     #: scope as ``blackboard`` (the root session id), so a supervisor and its
@@ -760,6 +766,12 @@ def build_platform(
     # the Fernet key material, regardless of the FS allowlist (security).
     register_protected_root(config.home / "secrets")
     register_protected_root(config.browser_dir)
+    # 07-a (D-07.1): the Jarvis browser's kept profile holds the user's
+    # sign-ins (cookies, saved sessions). No agent file tool reads it, no
+    # backup holds it, no file goes from it to another computer.
+    from .browser.managed_backend import folder_of as _jarvis_browser_folder
+
+    register_protected_root(_jarvis_browser_folder(config.home))
     # TX-01 undo journal pre-images can hold prior file content (incl. from the
     # user's real folders) — never let an agent file tool read them back out.
     register_protected_root(config.home / "undo")
@@ -1291,7 +1303,30 @@ def build_platform(
         router_resolver=lambda: router,
         event_bus=event_bus,
     )
-    for tool in browser_tools(browser):
+    # 07-a: the JARVIS BROWSER. Built always (the card reads it), started
+    # only when a task needs it, closed after a few idle minutes; gated by
+    # ``jarvis_browser_access`` (off by default) and by its own site rows.
+    from .browser.jarvis_sites import JarvisSites
+    from .browser.managed_backend import ManagedBackend
+
+    jarvis_browser = BrowserRuntime(
+        backend=ManagedBackend(home=config.home),
+        config=config,
+        snapshots=SnapshotCache(),
+        policy=cu_policy,
+        approvals=computeruse.approvals,
+        artifacts=artifacts,
+        router_resolver=lambda: router,
+        event_bus=event_bus,
+        name="jarvis",
+        access_setting="jarvis_browser_access",
+        sites=JarvisSites(engine),
+    )
+    for tool in browser_tools(browser, jarvis=jarvis_browser):
+        registry.register(tool)
+    from .browser.jarvis_tools import jarvis_browser_tools
+
+    for tool in jarvis_browser_tools(jarvis_browser):
         registry.register(tool)
     # v1.444.0: the browser's downloads, REMEMBERED (on disk, bounded) from the
     # verified ``browser.download_completed`` events, so a later turn can list
@@ -1872,6 +1907,7 @@ def build_platform(
         connections=connections,
         computeruse=computeruse,
         browser=browser,
+        jarvis_browser=jarvis_browser,
         terminals=terminals,
         pane_tokens=terminals.pane_tokens,
         mcp_sessions=mcp_sessions,

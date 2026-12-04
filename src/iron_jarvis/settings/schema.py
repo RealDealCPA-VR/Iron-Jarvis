@@ -647,6 +647,14 @@ SETTINGS: tuple[SettingDef, ...] = (
       "What Jarvis may do in your own browser through the add-on.",
       options=(("off", "Off"), ("read_only", "Read pages only"), ("interactive", "Read and act (each action asks)")),
       tier="ask", floor_when=("interactive",), aliases=("browser", "chrome", "edge")),
+    # 07-a (next leaps): the Jarvis browser, Iron Jarvis's own Edge with the
+    # sign-ins you make in it. Off by default; turning it to act asks.
+    S("jarvis_browser_access", "Jarvis browser", "connections", "enum",
+      "What Jarvis may do in the Jarvis browser, its own Edge on this PC with the sign-ins "
+      "you make in it. Each site is asked about once, by name, the first time a task opens it.",
+      options=(("off", "Off"), ("read_only", "Read pages only"), ("interactive", "Read and act (each action asks)")),
+      tier="ask", floor_when=("interactive",), section="Browser",
+      aliases=("jarvis browser", "jarvis's browser", "own browser", "signed in browser")),
     # v1.454.0: the owner's "a preference of interaction on a page". Added to
     # every turn that has a browser tool (the sidebar's and the chat page's),
     # before the history planner, scanned and capped. Controlled on the Your

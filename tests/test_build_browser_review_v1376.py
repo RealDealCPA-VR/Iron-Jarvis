@@ -461,7 +461,10 @@ def test_kill_ends_a_process_of_the_tree_that_is_outside_the_job(tmp_path, monke
                                  note=lambda k, t: None)
         backend._job = procs._Job.create(kill_on_close=True, below_normal=False)  # holds nothing
         backend._driver = 4242
-        monkeypatch.setattr(PB, "_tree_procs", lambda pid: [psutil.Process(sleeper.pid)])
+        # 07-a: the kill is the shared Edge host's (browser/edge_host).
+        from iron_jarvis.browser import edge_host as EH
+
+        monkeypatch.setattr(EH, "_tree_procs", lambda pid: [psutil.Process(sleeper.pid)])
         ended = backend.kill()
         assert sleeper.pid in ended
         sleeper.wait(10)
@@ -490,15 +493,18 @@ async def test_real_edge_no_job_for_the_driver_means_no_browser(monkeypatch):
 
     from iron_jarvis.core import procs
 
+    from iron_jarvis.browser import edge_host as EH
+
     drivers: list[int] = []
-    real_pid = PB._driver_pid
+    real_pid = EH._driver_pid
 
     def spy(cm):
         pid = real_pid(cm)
         drivers.append(pid)
         return pid
 
-    monkeypatch.setattr(PB, "_driver_pid", spy)
+    # 07-a: the driver is started by the shared Edge host (browser/edge_host).
+    monkeypatch.setattr(EH, "_driver_pid", spy)
     monkeypatch.setattr(procs, "adopt", lambda *a, **k: None)
     site = Site({"/": "<title>Shop</title>shop"})
     b = _browsers()

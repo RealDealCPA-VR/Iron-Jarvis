@@ -86,7 +86,6 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-import importlib
 import itertools
 import json
 import os
@@ -95,13 +94,24 @@ import sys
 import tempfile
 import threading
 import time
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from ..core import procs
+from ..browser import edge_host as EH
+from ..browser.edge_host import (  # noqa: F401 — the names this module always had
+    _DRIVER_NODE,
+    _DRIVER_TEMP,
+    _bundled_driver,
+    _driver_pid,
+    _kill_procs,
+    _tree_of,
+    _tree_procs,
+    edge_executable,
+)
+from ..browser.edge_host import driver_env_hook as _driver_env_hook  # noqa: F401
+from ..core import procs  # noqa: F401 — tests patch procs.adopt through this module's view
 from ..core.logging import get_logger
 from .preview import local_address, origin
 
@@ -205,7 +215,7 @@ NO_DRIVER_NODE = (
 #: own node.exe is 24.15.0; it needs >= 18); the driver opens, clicks, reads
 #: and closes Edge on it, and is adopted into the job like node.exe. A source
 #: run keeps Playwright's own node.exe (it is there).
-NODE_ENV = "IRONJARVIS_PLAYWRIGHT_NODE"
+NODE_ENV = EH.NODE_ENV
 NOT_LOCAL = (
     "The agent's browser only opens pages on this PC or your own network "
     "(http://localhost:…, http://127.0.0.1:…, a 192.168.… or .local address). "
@@ -519,53 +529,19 @@ def _target_key(target: Any) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def edge_executable() -> str:
-    """The installed Microsoft Edge ("" when there is none). The doctor's own
-    list of places (``onboarding.doctor._browser_candidates``), Edge only —
-    the user's decision names Edge. Reached by module path (``onboarding``
-    re-exports a FUNCTION named ``doctor``). BLOCKING (file checks)."""
-    try:
-        doctor = importlib.import_module("iron_jarvis.onboarding.doctor")
-        candidates = list(doctor._browser_candidates())
-    except Exception:  # noqa: BLE001
-        candidates = [shutil.which("msedge") or ""]
-    for path in candidates:
-        if not path:
-            continue
-        base = os.path.basename(path).lower()
-        # "microsoft-edge": Edge's name on Linux (the doctor's list has it there).
-        if "msedge" not in base and "microsoft edge" not in path.lower() and not base.startswith("microsoft-edge"):
-            continue
-        if os.path.isfile(path):
-            return str(path)
-    return ""
-
-
-def _bundled_driver() -> "tuple[str, str]":
-    """Playwright's own (node, cli.js) paths. BLOCKING (an import)."""
-    from playwright._impl._driver import compute_driver_executable  # noqa: PLC0415
-
-    node, cli = compute_driver_executable()
-    return str(node), str(cli)
-
-
 def driver_node() -> "tuple[str, str]":
     """``(node, problem)``: the executable the driver runs on — "" for
     Playwright's own node.exe (it is there), else the app's Electron
     (:data:`NODE_ENV`) when that exists — or the reason there is none, in
-    words. BLOCKING (file checks)."""
-    try:
-        node, cli = _bundled_driver()
-    except Exception:  # noqa: BLE001
+    words. BLOCKING (file checks). The check itself is the shared Edge
+    host's (``browser/edge_host.driver_status``, 07-a); the words are this
+    browser's own."""
+    node, kind = EH.driver_status(_bundled_driver)
+    if kind == EH.DRIVER_NO_PLAYWRIGHT:
         return "", NO_PLAYWRIGHT
-    if not os.path.isfile(cli):
-        return "", NO_PLAYWRIGHT
-    if os.path.isfile(node):
-        return "", ""
-    electron = os.environ.get(NODE_ENV, "").strip()
-    if electron and os.path.isfile(electron):
-        return electron, ""
-    return "", NO_DRIVER_NODE
+    if kind == EH.DRIVER_NO_NODE:
+        return "", NO_DRIVER_NODE
+    return node, ""
 
 
 def playwright_problem() -> str:
@@ -672,51 +648,6 @@ def _local_only_now() -> bool:
         return bool(current_scope().on)
     except Exception:  # noqa: BLE001
         return True
-
-
-#: The temp folder the NEXT Playwright driver started in this context gets
-#: (:func:`_driver_env_hook`); "" = the daemon's own.
-_DRIVER_TEMP: ContextVar[str] = ContextVar("ij_page_driver_temp", default="")
-#: The executable the NEXT driver runs on ("" = Playwright's own node.exe).
-_DRIVER_NODE: ContextVar[str] = ContextVar("ij_page_driver_node", default="")
-
-
-def _driver_env_hook() -> None:
-    """v1.376.0 review: Playwright's driver makes a ``playwright-artifacts-*``
-    folder in ITS temp folder for each browser, and a browser that crashed or
-    a daemon that was killed left it in the PC's temp folder for good. The
-    driver's environment is Playwright's ``get_driver_env()`` (a copy of the
-    daemon's), so it is wrapped ONCE to give the driver — and so Edge — the
-    browser's own throwaway folder as TEMP/TMP while :data:`_DRIVER_TEMP` is
-    set (only around this module's start; computer use's Playwright and
-    every other caller see Playwright's own environment unchanged). Never
-    the daemon's ``os.environ``: other threads start children from it."""
-    try:
-        from playwright._impl import _transport  # noqa: PLC0415 — lazy
-    except Exception:  # noqa: BLE001 — no Playwright: nothing starts anyway
-        return
-    current = _transport.get_driver_env
-    if getattr(current, "_ij_temp", False):
-        return
-    current_exe = _transport.compute_driver_executable
-
-    def get_driver_env() -> dict:
-        env = current()
-        temp = _DRIVER_TEMP.get()
-        if temp:
-            env["TEMP"] = env["TMP"] = temp
-        if _DRIVER_NODE.get():
-            env["ELECTRON_RUN_AS_NODE"] = "1"  # the app's Electron, as Node
-        return env
-
-    def compute_driver_executable() -> "tuple[str, str]":
-        node, cli = current_exe()
-        override = _DRIVER_NODE.get()
-        return (override, cli) if override else (node, cli)
-
-    get_driver_env._ij_temp = True  # type: ignore[attr-defined]
-    _transport.get_driver_env = get_driver_env
-    _transport.compute_driver_executable = compute_driver_executable
 
 
 def idle_close_s() -> float:
@@ -882,15 +813,6 @@ def playwright_words(exc: BaseException, *, what: str, limit_s: float) -> str:
     return f"{what} failed: {_line(first)[:300]}"
 
 
-def _driver_pid(cm: Any) -> int:
-    """The Playwright driver's pid (``node.exe``), read off the context
-    manager's transport; 0 when the shape is not the one measured."""
-    try:
-        return int(cm._connection._transport._proc.pid)
-    except Exception:  # noqa: BLE001
-        return 0
-
-
 # --------------------------------------------------------------------------- #
 # FU-1: how far a page that ran out of time got (one log line)
 # --------------------------------------------------------------------------- #
@@ -1040,29 +962,19 @@ class EdgeBackend:
         #: other program can take the port while the browser lives.
         self.local_only = bool(local_only)
         self._refuser: Any = None
-        self._cm: Any = None
-        self._pw: Any = None
+        #: 07-a: the driver, its job and its tree, and the kill: the shared
+        #: Edge host's (``browser/edge_host.EdgeProcesses``), one
+        #: implementation for this browser and the Jarvis browser.
+        self._px = EH.EdgeProcesses(background=background)
+        self._px.after_kill = self._drop_refuser
         self._ctx: Any = None
         self._page: Any = None
-        self._job: Any = None
-        self._driver = 0
-        self._known: set[int] = set()
-        #: The tree's processes as psutil objects (the no-job fallback kills
-        #: through these: psutil refuses a pid that was reused since).
-        self._procs: dict[int, Any] = {}
-        self._killed = False
-        self._kill_lock = threading.Lock()
         #: Pages being sent away by the rules (``_leave``), awaited by
         #: :meth:`quiet` before the return to the last allowed page.
         self._leaving: set[asyncio.Task] = set()
         #: The context closed on its own (Edge exited: the user closed it, a
         #: crash) — v1.376.0 review: the browser is then replaced, never used.
         self._ctx_closed = False
-        #: Every process seen in the driver's tree (psutil objects, which
-        #: refuse a reused pid) — one of Edge's lives outside the job
-        #: (measured), and a polite close takes its parent away before the
-        #: kill could find it by the tree (v1.376.0 review).
-        self._tree_seen: dict[int, Any] = {}
         #: FU-1: the page load in progress (:meth:`goto`), None between.
         self._trace: "_OpenTrace | None" = None
         #: FU-1: how long Edge took to start, and when it was ready (monotonic).
@@ -1072,37 +984,60 @@ class EdgeBackend:
         #: that may be tried again in a fresh browser: ``OpenNeverStarted``).
         self._opens = 0
 
+    # The process half lives on ``self._px`` (07-a lift); these names are
+    # kept because the browser's own code and its tests read them.
+    @property
+    def _cm(self) -> Any:
+        return self._px.cm
+
+    @property
+    def _pw(self) -> Any:
+        return self._px.pw
+
+    @property
+    def _job(self) -> Any:
+        return self._px.job
+
+    @_job.setter
+    def _job(self, value: Any) -> None:
+        self._px.job = value
+
+    @property
+    def _driver(self) -> int:
+        return self._px.driver
+
+    @_driver.setter
+    def _driver(self, value: int) -> None:
+        self._px.driver = int(value)
+
+    @property
+    def _known(self) -> set[int]:
+        return self._px.known
+
+    @property
+    def _procs(self) -> dict[int, Any]:
+        return self._px.procs
+
+    @property
+    def _tree_seen(self) -> dict[int, Any]:
+        return self._px.tree_seen
+
+    @property
+    def _killed(self) -> bool:
+        return self._px.killed
+
     # -- life ----------------------------------------------------------------
     async def start(self) -> None:
-        from playwright.async_api import async_playwright  # noqa: PLC0415 — lazy
-
         begun = time.monotonic()
         node, problem = await asyncio.to_thread(driver_node)
         if problem:
             raise BrowserProblem(problem)
-        _driver_env_hook()
-        token = _DRIVER_TEMP.set(str(self._work / "tmp"))
-        node_token = _DRIVER_NODE.set(node)
         try:
-            self._cm = async_playwright()
-            self._pw = await self._cm.start()
-        finally:
-            _DRIVER_NODE.reset(node_token)
-            _DRIVER_TEMP.reset(token)
-        self._driver = _driver_pid(self._cm)
-        if self._driver:
-            # BEFORE the driver is asked to launch anything: every process it
-            # starts from here on is born in the job (procs.adopt).
-            self._job = await asyncio.to_thread(procs.adopt, self._driver, background=self._background)
-            self._known.add(self._driver)
-        if self._job is None and sys.platform == "win32":
-            # v1.376.0 review DECISION: on Windows the job is what ends the
-            # browser when the daemon is KILLED (no code of ours runs then).
-            # No job — no job object, access refused, a driver whose pid is
-            # not where it was measured — means no Edge: the driver stops
-            # here and the tool says why.
-            await self._stop_driver()
-            raise BrowserProblem(NO_JOB)
+            # The shared Edge host (07-a): the driver is ADOPTED into the
+            # kill-on-close job before it is asked to launch anything.
+            await self._px.start_driver(temp=str(self._work / "tmp"), node=node)
+        except EH.NoJob:
+            raise BrowserProblem(NO_JOB) from None
         args = [*EDGE_ARGS, *self._extra]
         if self.local_only:
             args += self._refusing_proxy()
@@ -1132,13 +1067,8 @@ class EdgeBackend:
         self._start_s = self._ready_at - begun
 
     async def _stop_driver(self) -> None:
-        """The driver alone (nothing launched yet): Playwright's own stop,
-        then its process if it is still there."""
-        driver = _tree_procs(self._driver)
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(self._cm.__aexit__(None, None, None), CLOSE_TIMEOUT_S)
-        self._cm = self._pw = None
-        await asyncio.to_thread(_kill_procs, driver)
+        """The driver alone (nothing launched yet)."""
+        await self._px.stop_driver(CLOSE_TIMEOUT_S)
 
     def _refusing_proxy(self) -> list[str]:
         """Edge's switches for Local only: every address outside this PC and
@@ -1163,22 +1093,10 @@ class EdgeBackend:
                 refuser.close()
 
     def _remember(self, pids: "list[int]") -> None:
-        self._known.update(pids)
-        try:
-            import psutil
-
-            for pid in pids:
-                if pid not in self._procs:
-                    with contextlib.suppress(Exception):
-                        self._procs[pid] = psutil.Process(pid)
-        except Exception:  # noqa: BLE001
-            pass
+        self._px.remember(pids)
 
     def _note_tree(self) -> list[int]:
-        rows = _tree_procs(self._driver)
-        for proc in rows:
-            self._tree_seen.setdefault(proc.pid, proc)
-        return [proc.pid for proc in rows]
+        return self._px.note_tree()
 
     async def close(self) -> None:
         with contextlib.suppress(Exception):
@@ -1188,64 +1106,23 @@ class EdgeBackend:
                 await self._ctx.close()
         finally:
             self._ctx = None
-            if self._cm is not None:
-                with contextlib.suppress(Exception):
-                    await self._cm.__aexit__(None, None, None)
-            self._cm = self._pw = None
+            await self._px.stop_playwright()
 
     def kill(self) -> list[int]:
         """Thread-safe, BLOCKING: end the driver, Edge and everything Edge
-        started (the job), then release the job. Returns the pids it ended.
-        Once only: a pid freed by the first kill may belong to someone else
-        a moment later (the user's own Edge), so a second call does nothing."""
-        with self._kill_lock:
-            if self._killed:
-                return []
-            members = self._members()  # read BEFORE the flag: it empties the list
-            # v1.376.0 review: the driver's whole tree, read BEFORE the job
-            # ends it — Edge's identity_helper.exe lives OUTSIDE the job
-            # (measured), so the job alone does not end it.
-            self._note_tree()
-            tree = list(self._tree_seen.values())
-            self._killed = True
-            if self._job is None:
-                self._remember(members)
-            pids = sorted(set(members) | self._known | {p.pid for p in tree})
-            job = self._job
-            try:
-                if job is not None:
-                    try:
-                        job.terminate()
-                    finally:
-                        job.close()
-                    self._job = None
-                else:
-                    _kill_procs(list(self._procs.values()))
-                inside = set(members)
-                _kill_procs([p for p in tree if p.pid not in inside and p.pid != os.getpid()])
-            finally:
-                # The Local only proxy's port is let go only once Edge is gone.
-                self._drop_refuser()
-            return pids
+        started (the job and the driver's whole tree), once only; the Local
+        only proxy's port is let go after Edge is gone
+        (``edge_host.EdgeProcesses.kill``)."""
+        return self._px.kill()
 
     def _members(self) -> list[int]:
-        if self._killed:
-            return []
-        job = self._job
-        if job is not None:
-            try:
-                return list(job.member_pids())
-            except Exception:  # noqa: BLE001
-                return []
-        return _tree_of(self._driver)
+        return self._px.members()
 
     def pids(self) -> list[int]:
         """The browser's processes: the job's members, every process the
         driver's tree holds (one of Edge's lives outside the job, measured —
         v1.376.0 review) and every one seen before."""
-        if self._killed:
-            return sorted(self._known | set(self._tree_seen))
-        return sorted(set(self._members()) | self._known | set(self._note_tree()))
+        return self._px.pids()
 
     def alive(self) -> bool:
         """False once Edge or the driver has gone (closed by the user, a
@@ -1767,101 +1644,8 @@ def _alive(backend: Any) -> bool:
         return False
 
 
-def _tree_of(pid: int) -> list[int]:
-    if not pid:
-        return []
-    try:
-        import psutil
-
-        root = psutil.Process(pid)
-        return [root.pid, *(c.pid for c in root.children(recursive=True))]
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def _tree_procs(pid: int) -> list[Any]:
-    """The driver and every process below it, as psutil objects (which
-    refuse a pid that was reused since they were read). [] when unknown."""
-    if not pid:
-        return []
-    try:
-        import psutil
-
-        root = psutil.Process(pid)
-        return [root, *root.children(recursive=True)]
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def _kill_procs(rows: list[Any]) -> None:
-    """The fallback with no job (off Windows, or a job that could not be
-    made): kill each recorded process of THIS browser (psutil objects, which
-    refuse a pid reused since they were recorded)."""
-    for proc in rows:
-        with contextlib.suppress(Exception):
-            proc.kill()
-
-
-# --------------------------------------------------------------------------- #
-# the browser thread
-# --------------------------------------------------------------------------- #
-
-
-class _Host:
-    """ONE thread with its own event loop for every session's browser."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._thread: threading.Thread | None = None
-
-    def loop(self) -> asyncio.AbstractEventLoop:
-        with self._lock:
-            if self._loop is not None and self._thread is not None and self._thread.is_alive():
-                return self._loop
-            ready = threading.Event()
-            box: dict[str, Any] = {}
-
-            def _run() -> None:
-                loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                box["loop"] = loop
-                ready.set()
-                try:
-                    loop.run_forever()
-                finally:
-                    with contextlib.suppress(Exception):
-                        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-                        for t in pending:
-                            t.cancel()
-                        if pending:
-                            loop.run_until_complete(asyncio.wait(pending, timeout=5))
-                    with contextlib.suppress(Exception):
-                        loop.close()
-
-            thread = threading.Thread(target=_run, name="ij-agent-browser", daemon=True)
-            thread.start()
-            ready.wait(10)
-            self._loop, self._thread = box["loop"], thread
-            return self._loop
-
-    def on_thread(self) -> bool:
-        return self._thread is not None and threading.current_thread() is self._thread
-
-    def running(self) -> bool:
-        with self._lock:
-            return self._thread is not None and self._thread.is_alive()
-
-    def stop(self) -> None:
-        with self._lock:
-            loop, thread = self._loop, self._thread
-            self._loop = self._thread = None
-        if loop is None or thread is None:
-            return
-        with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(loop.stop)
-        if threading.current_thread() is not thread:
-            thread.join(10)
+#: The browser thread: the shared Edge host's (``browser/edge_host.Host``, 07-a).
+_Host = EH.Host
 
 
 # --------------------------------------------------------------------------- #

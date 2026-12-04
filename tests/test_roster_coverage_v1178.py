@@ -221,6 +221,12 @@ _OFF_ROSTER_BY_DESIGN = {
     "browser_click", "browser_type", "browser_press_key", "browser_navigate",
     # v1.400.9: a whole form in one call — the same tier, the same reason.
     "browser_fill_form",
+    # Next leaps 07-a: the Jarvis browser's status and its sign-in window.
+    # The window is for the USER, who must be in front of it to sign in; a
+    # background run has nobody there. Chat reaches both through the lookup
+    # (capability_search/phrasings.py), pinned by
+    # tests/test_leap07a_open_lock.py.
+    "jarvis_browser_status", "jarvis_browser_open",
     # SETTINGS FROM CHAT (calm UI redesign S3/S4) — the same reasoning as the
     # browser: they change the user's own configuration and ask for their
     # credentials, so they belong to the surface where the user is present to

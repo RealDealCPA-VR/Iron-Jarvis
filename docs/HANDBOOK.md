@@ -129,6 +129,44 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The Jarvis browser: Iron Jarvis's own browser, with your own sign-ins (v1.659.0)
+
+**Settings → Connections → Your browser** has a new card, **Jarvis browser**:
+Iron Jarvis's own Microsoft Edge on this PC. You sign in to the sites you want
+there yourself; after that you can ask in chat for work on those sites "in the
+Jarvis browser". It is **Off** until you choose otherwise, and Edge does not
+start until a task needs it.
+
+- **Sign in.** Press **Open**: the Jarvis browser opens in a normal Edge
+  window. Sign in to your sites there, then close the window. While the window
+  is open Jarvis does nothing in the Jarvis browser; a task that tries is told
+  "You have the Jarvis browser open." Jarvis does not type into a password or
+  payment field there: if a site wants you to sign in, it says so and you do.
+- **Choose what Jarvis may do.** **Off**, **Read pages only**, or **Read and
+  act (each action asks)**, on the card or in chat ("let Jarvis act in the
+  Jarvis browser").
+- **Each site is asked about once, by name.** The first time a task opens a
+  site, a card asks "Let the Jarvis browser open example.com?". **Yes** puts
+  the site on the card with a switch; **No** keeps nothing, and the next task
+  that wants it asks again. The same checks as in Your browser stop and ask
+  before paying, deleting and similar steps. **Forget** on a site takes it off
+  the card and signs you out of it in the Jarvis browser.
+- **Your browser is separate.** The Jarvis browser has its own sign-ins and
+  its own setting. Your own Chrome or Edge, its add-on and your tabs are not
+  touched by it, and an OK you give in one browser is not used in the other.
+- **Your sign-ins stay on this PC.** They are kept in Iron Jarvis's own data
+  folder. Jarvis's file tools cannot read them, backups leave them out, and no
+  file from them is sent to another computer. After you restore a backup,
+  sign in again.
+- **Light on the PC.** Edge starts when a task needs it and closes after a few
+  idle minutes. The card's live view is fetched only while the card is on
+  screen.
+- **Where it works.** From a chat in Iron Jarvis on this PC. A coding tool
+  connected to Iron Jarvis cannot use it, and in a **Local only** chat it
+  opens nothing in this version.
+
+---
+
 ## Use the models on your other computer (v1.658.0)
 
 When two computers are paired (**Settings › Connections › Your other

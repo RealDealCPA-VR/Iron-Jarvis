@@ -3052,6 +3052,14 @@ def create_app(project_root: str | None = None) -> FastAPI:
             except Exception:  # pragma: no cover
                 pass
             try:
+                # 07-a: the Jarvis browser's Edge and its sign-in window end
+                # with the daemon (the kept profile stays on disk).
+                _jb = getattr(platform, "jarvis_browser", None)
+                if _jb is not None:
+                    await asyncio.wait_for(asyncio.to_thread(_jb.backend.shutdown), timeout=20.0)
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                log.debug("closing the Jarvis browser at shutdown failed", exc_info=True)
+            try:
                 # v1.333.0: the hidden programs finished shell/run_code calls
                 # left running for their session (chat's dev server) end too.
                 from ..core import procs as _procs

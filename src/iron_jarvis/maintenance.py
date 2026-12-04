@@ -199,6 +199,12 @@ def create_backup(
     from .iron_proxy.claude_setup import FOLDER as _CLAUDE_SETUP
 
     claude_setup_dir = home / _CLAUDE_SETUP
+    # Next leaps 07-a (D-07.1): the Jarvis browser's kept profile holds the
+    # sign-ins the user made in it. They live on this PC only and are never in
+    # a backup: after a restore the user signs in again. Matched as walked.
+    from .browser.managed_backend import FOLDER as _JARVIS_BROWSER
+
+    jarvis_browser_dir = home / _JARVIS_BROWSER
     # The running daemon's one-per-home lock (v1.335.0) is a Windows BYTE lock:
     # any other read of that byte fails with Errno 13, so archiving it failed
     # every backup on every install. Neither file means anything in a restore
@@ -225,6 +231,8 @@ def create_backup(
             for p in home.rglob("*"):
                 if claude_setup_dir == p or claude_setup_dir in p.parents:
                     continue  # copies of the owner's own files (v1.424.0)
+                if jarvis_browser_dir == p or jarvis_browser_dir in p.parents:
+                    continue  # the Jarvis browser's sign-ins: this PC only (07-a)
                 if not p.is_file():
                     continue
                 rp = p.resolve()

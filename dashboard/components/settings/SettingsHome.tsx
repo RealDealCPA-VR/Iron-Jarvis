@@ -265,6 +265,8 @@ export const CONTROLLED_IN_SECTION: Record<string, string> = {
   browser_access: "connections-browser",
   // v1.454.0: the browsing preferences' card sits on the same section.
   browsing_preferences: "connections-browser",
+  // Next leaps 07-a: the Jarvis browser card's own choice is this row.
+  jarvis_browser_access: "connections-browser",
   backup_mirror_dir: "system-maintenance",
   backup_mirror_media: "system-maintenance",
   // Wave D item 32: the Several accounts card on Connections has a Group

@@ -660,6 +660,9 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "tool_list": ("listed the custom tools", "tool listing"),
     "web_action": ("acted on a web page", "web page action"),
     "web_look": ("looked at a web page", "web page look"),
+    # Next leaps 07-a: the Jarvis browser's two chat tools.
+    "jarvis_browser_status": ("checked the Jarvis browser", "Jarvis browser check"),
+    "jarvis_browser_open": ("opened the Jarvis browser for you to sign in", "Jarvis browser window"),
     "webhook_add": ("added a webhook", "webhook addition"),
     "webhook_delete": ("removed a webhook", "webhook removal"),
     "webhook_update": ("changed a webhook", "webhook change"),

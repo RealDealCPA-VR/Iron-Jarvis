@@ -480,6 +480,14 @@
       "ok": "tested a web service",
       "failed": "tried a web service test and it failed"
     },
+    "jarvis_browser_open": {
+      "ok": "opened the Jarvis browser for you to sign in",
+      "failed": "tried a Jarvis browser window and it failed"
+    },
+    "jarvis_browser_status": {
+      "ok": "checked the Jarvis browser",
+      "failed": "tried a Jarvis browser check and it failed"
+    },
     "jarvis_task_check": {
       "ok": "checked on a task another app handed in",
       "failed": "tried a task check and it failed"

@@ -48,6 +48,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { YourBrowserCard } from "@/components/browser/YourBrowserCard";
 import { BrowsingPreferencesCard } from "@/components/browser/BrowsingPreferencesCard";
+import { JarvisBrowserCard } from "@/components/browser/JarvisBrowserCard";
 import { PageGrid } from "@/components/PageGrid";
 // v1.353.0 (G54): the app's one "Denied" sentence (dependency-free), and
 // (integrate) the app's one pair of answer words — the queue card says
@@ -634,6 +635,12 @@ export default function ComputerUsePage() {
           instructions for the browser (the `browsing_preferences` setting). */}
       <Reveal>
         <BrowsingPreferencesCard />
+      </Reveal>
+
+      {/* Next leaps 07-a: the Jarvis browser, Iron Jarvis's own Edge with the
+          sign-ins the user makes in it. Off by default; one card, nothing runs. */}
+      <Reveal>
+        <JarvisBrowserCard />
       </Reveal>
 
       {/* v1.315.0: the page holds TWO products and nothing said where the

@@ -90,6 +90,8 @@ from __future__ import annotations
 import logging
 
 import asyncio
+import copy
+import functools
 import hashlib
 import re
 from collections.abc import Mapping
@@ -135,6 +137,97 @@ logger = logging.getLogger(__name__)
 #: the old spelling — the failure mode would be a tool silently allowed at a
 #: level the user thinks is read-only.
 _ACCESS_RANK: dict[str, int] = {"off": 0, "read_only": 1, "interactive": 2}
+
+
+#: 07-a: WHICH BROWSER a call works in, the ``browser`` argument every
+#: browser tool takes. ``"yours"`` (the default, and what a call that names
+#: none means) is the user's own browser through the add-on; ``"jarvis"`` is the
+#: Jarvis browser (``browser/managed_backend``). It is part of an approval's
+#: signature (``_SitedAction.browser``) and of an exact standing OK's
+#: arguments, so an OK given for one browser never covers the other.
+BROWSER_ARG = "browser"
+YOURS = "yours"
+JARVIS = "jarvis"
+_BROWSER_WORDS: dict[str, str] = {
+    "": YOURS,
+    "yours": YOURS,
+    "your browser": YOURS,
+    "jarvis": JARVIS,
+    "jarvis browser": JARVIS,
+    "jarvis_browser": JARVIS,
+}
+BROWSER_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "enum": [YOURS, JARVIS],
+    "description": (
+        "Which browser: 'yours' (the default) is the user's own browser; 'jarvis' is "
+        "the Jarvis browser, Iron Jarvis's own browser with the sign-ins the user made "
+        "in it. Use 'jarvis' only when the user asks for the Jarvis browser."
+    ),
+}
+NOT_A_BROWSER = (
+    "There is no browser called {name!r}. Use browser 'yours' (the user's own browser) "
+    "or 'jarvis' (the Jarvis browser)."
+)
+JARVIS_NOT_HERE = (
+    "The Jarvis browser is used only from a chat in Iron Jarvis, where you can answer "
+    "its cards. Nothing was done."
+)
+
+
+def browser_of(args: Any) -> str | None:
+    """``"yours"`` or ``"jarvis"`` for a call's arguments; None when the
+    ``browser`` argument names neither (refused in words)."""
+    raw = args.get(BROWSER_ARG) if isinstance(args, Mapping) else None
+    word = str(raw or "").strip().lower()
+    return _BROWSER_WORDS.get(word)
+
+
+def _with_browser_arg(schema: Any) -> Any:
+    """A tool's input schema with the ``browser`` property added (a copy)."""
+    if not isinstance(schema, dict):
+        return schema
+    out = dict(schema)
+    props = dict(out.get("properties") or {})
+    props.setdefault(BROWSER_ARG, dict(BROWSER_SCHEMA))
+    out["properties"] = props
+    return out
+
+
+def _from_outside(ctx: Any) -> bool:
+    """A call that did not come from a person's chat in Iron Jarvis: a coding
+    tool over the outward connection (``mcp:`` sessions) or a task from
+    another computer. The Jarvis browser is refused to both in 07-a."""
+    session = str(getattr(ctx, "session_id", "") or "")
+    origin = str(getattr(ctx, "origin", "") or "")
+    return session.startswith("mcp:") or origin.startswith("remote:")
+
+
+def _bound_execute(inner: Any) -> Any:
+    """Wrap a browser tool's ``execute`` so the call runs against the browser
+    its ``browser`` argument names (a shallow copy bound to that runtime: the
+    shared tool object is never changed, so two calls at once cannot cross)."""
+
+    @functools.wraps(inner)
+    async def execute(self: Any, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        if getattr(self, "_bound_to", None) is not None:
+            return await inner(self, args, ctx)
+        which = browser_of(args)
+        if which is None:
+            text = NOT_A_BROWSER.format(name=str((args or {}).get(BROWSER_ARG))[:40])
+            return ToolResult(ok=False, error=text, output=text, data={"status": "invalid"})
+        bound = copy.copy(self)
+        bound._bound_to = which
+        if which == JARVIS:
+            if _from_outside(ctx):
+                return ToolResult(
+                    ok=False, error=JARVIS_NOT_HERE, output=JARVIS_NOT_HERE, data={"status": "refused"}
+                )
+            bound.browser = getattr(self, "jarvis", None)
+        return await inner(bound, args, ctx)
+
+    execute._ij_bound = True  # type: ignore[attr-defined]
+    return execute
 
 
 def _access_of(runtime: Any) -> str:
@@ -414,6 +507,16 @@ class _BrowserTool(Tool):
     risk_class: RiskClass = RiskClass.READ
     reversibility: Reversibility = Reversibility.READONLY
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """07-a: every browser tool takes the ``browser`` argument, and each
+        call runs against the browser it names (:func:`_bound_execute`)."""
+        super().__init_subclass__(**kwargs)
+        if "input_schema" in cls.__dict__:
+            cls.input_schema = _with_browser_arg(cls.__dict__["input_schema"])
+        own = cls.__dict__.get("execute")
+        if own is not None and not getattr(own, "_ij_bound", False):
+            cls.execute = _bound_execute(own)  # type: ignore[method-assign]
+
     def __init__(self, browser: Any) -> None:
         #: The ``BrowserRuntime``. ``None`` when the platform has not built the
         #: capability (an older install, or a test that wires nothing): every
@@ -421,6 +524,12 @@ class _BrowserTool(Tool):
         #: does not exist is indistinguishable from one turned off, and the
         #: remedy — turn it on on the Browser page — is the same sentence.
         self.browser = browser
+        #: 07-a: the Jarvis browser's ``BrowserRuntime`` (``browser="jarvis"``),
+        #: or None when this install has none (such a call then refuses like
+        #: a browser that is off).
+        self.jarvis: Any = None
+        #: Set on the per-call copy only: which browser it was bound to.
+        self._bound_to: str | None = None
 
     # --- refusals ---------------------------------------------------------
 
@@ -1116,6 +1225,16 @@ class _ActingTool(_BrowserTool):
         if self.method in P.ORIGIN_CHECKED_METHODS and origin:
             params["origin"] = origin
 
+        # 07-a: the Jarvis browser's own gate, BEFORE the door. It refuses in
+        # words (a site switched off, a password field) or names the one site
+        # to ask about; it never allows anything the door would have stopped.
+        ask_site = ""
+        if self._bound_to == JARVIS:
+            gate = await _jarvis_site_gate(self, args, plan, params)
+            if isinstance(gate, ToolResult):
+                return gate
+            ask_site = gate
+
         decision = browser_risk_decision(
             self.risk_name(args),
             target_label=plan.label,
@@ -1130,6 +1249,10 @@ class _ActingTool(_BrowserTool):
             press_enter=self.method == P.METHOD_TYPE_TEXT and bool(args.get("press_enter")),
             key=str(args.get("key") or "") if self.method == P.METHOD_PRESS_KEY else "",
         )
+        if ask_site:
+            # A site the Jarvis browser has no row for is asked about ONCE, by
+            # name, on the same card as anything the door asks (one card).
+            decision = _with_site_question(decision, ask_site)
         if decision.requires_approval:
             pending = await self._require_approval(ctx, args, plan, decision)
             if pending is not None:
@@ -1137,6 +1260,10 @@ class _ActingTool(_BrowserTool):
                 # saying the model tried to click "Delete account". It said which
                 # word matched and not which page; D24 asks for both.
                 return self._with_ledger_context(pending, plan, {})
+            if ask_site:
+                # The yes was for this site by name: write its row, so the next
+                # task that opens it does not ask again.
+                await _allow_jarvis_site(self.browser, ask_site)
 
         # Read BEFORE the send (v1.510.0, B3): a BROWSER_NOT_CONNECTED raised
         # with no browser on the socket means nothing went; raised after a
@@ -1359,6 +1486,7 @@ class _ActingTool(_BrowserTool):
             value=value,
             tab_id=plan.tab_id,
             site=P.page_origin(plan.page_url),
+            browser=self._bound_to or browser_of(args) or YOURS,
         )
 
     async def _require_approval(
@@ -1467,6 +1595,127 @@ class _ActingTool(_BrowserTool):
         return None
 
 
+#: 07-a: the Jarvis browser's words, each a refusal a model relays as is.
+JARVIS_SITE_OFF = (
+    "The Jarvis browser is not allowed to open {host}: it is switched off on the "
+    "Jarvis browser card on the Browser page. Nothing was done."
+)
+JARVIS_SITE_UNKNOWN = (
+    "The Jarvis browser has not been allowed to use {host} yet. Nothing was done. "
+    "Ask to open {host} in the Jarvis browser first (the user is asked once, by name)."
+)
+JARVIS_SITE_READ_ONLY = (
+    "The Jarvis browser may read {host} but not act on it. Nothing was done. The user "
+    "can switch it on on the Jarvis browser card on the Browser page."
+)
+JARVIS_WEB_ONLY = (
+    "The Jarvis browser opens web pages only (addresses starting with http or https). "
+    "Nothing was done."
+)
+JARVIS_NO_PASSWORDS = (
+    "This is a password or payment field. Jarvis never types into one in the Jarvis "
+    "browser. Nothing was typed. If the site wants you to sign in, open the Jarvis "
+    "browser from its card on the Browser page and sign in yourself, then ask again."
+)
+JARVIS_ASK_SITE = "Let the Jarvis browser open {host}?"
+
+#: The acting methods that change a page, and so need the site's ``act``.
+_JARVIS_PAGE_METHODS = frozenset(
+    {P.METHOD_CLICK, P.METHOD_TYPE_TEXT, P.METHOD_PRESS_KEY, P.METHOD_SCROLL}
+)
+#: The acting methods that open a site.
+_JARVIS_OPEN_METHODS = frozenset({P.METHOD_NAVIGATE, P.METHOD_CREATE_TAB})
+
+
+def _jarvis_refusal(words: str) -> ToolResult:
+    return ToolResult(ok=False, error=words, output=words, data={"status": "refused"})
+
+
+def _sensitive_field(element: Any) -> bool:
+    """A password or payment control, by what the page reader saw of it."""
+    if not isinstance(element, Mapping):
+        return False
+    if element.get("sensitive"):
+        return True
+    kind = str(element.get("type") or element.get("input_type") or "").strip().lower()
+    auto = str(element.get("autocomplete") or "").strip().lower()
+    return kind == "password" or "password" in auto or auto.startswith("cc-")
+
+
+async def _jarvis_site_gate(
+    tool: Any, args: Mapping[str, Any], plan: ActionTarget, params: Mapping[str, Any]
+) -> ToolResult | str:
+    """07-a: what the Jarvis browser's site rows say about this acting call.
+
+    A :class:`ToolResult` is a refusal in words; a host is the one site to ask
+    about (no row yet); ``""`` lets the call go on to the risk door. Activating
+    or closing a tab names no site.
+    """
+    from .jarvis_sites import ACCESS_ACT, ACCESS_OFF, host_of
+
+    method = getattr(tool, "method", "")
+    if method in _JARVIS_OPEN_METHODS:
+        dest = str(params.get("url") or args.get("url") or "").strip()
+        if not dest or dest == "about:blank":
+            return ""
+        host = host_of(dest)
+        if not host:
+            return _jarvis_refusal(JARVIS_WEB_ONLY)
+        access = await site_access_of(tool.browser, host)
+        if access is None:
+            return host
+        if access == ACCESS_OFF:
+            return _jarvis_refusal(JARVIS_SITE_OFF.format(host=host))
+        return ""
+    if method in _JARVIS_PAGE_METHODS:
+        if method == P.METHOD_TYPE_TEXT and _sensitive_field(plan.element):
+            return _jarvis_refusal(JARVIS_NO_PASSWORDS)
+        host = host_of(plan.page_url)
+        if not host:
+            return _jarvis_refusal(JARVIS_WEB_ONLY)
+        access = await site_access_of(tool.browser, host)
+        if access is None:
+            return _jarvis_refusal(JARVIS_SITE_UNKNOWN.format(host=host))
+        if access == ACCESS_OFF:
+            return _jarvis_refusal(JARVIS_SITE_OFF.format(host=host))
+        if access != ACCESS_ACT:
+            return _jarvis_refusal(JARVIS_SITE_READ_ONLY.format(host=host))
+    return ""
+
+
+async def site_access_of(runtime: Any, host: str) -> str | None:
+    """A Jarvis browser site's access, read off the loop. None = no row (or no
+    sites table: an install with none asks, it never allows)."""
+    sites = getattr(runtime, "sites", None)
+    if sites is None:
+        return None
+    try:
+        return await asyncio.to_thread(sites.access_of, host)
+    except Exception:  # noqa: BLE001 — an unreadable row asks; it never allows
+        logger.debug("reading a Jarvis browser site failed", exc_info=True)
+        return None
+
+
+async def _allow_jarvis_site(runtime: Any, host: str) -> None:
+    from .jarvis_sites import ACCESS_ACT
+
+    sites = getattr(runtime, "sites", None)
+    if sites is None:
+        return
+    try:
+        await asyncio.to_thread(sites.set_access, host, ACCESS_ACT)
+    except Exception:  # noqa: BLE001 — the action already had its yes
+        logger.warning("could not record the Jarvis browser site %s", host, exc_info=True)
+
+
+def _with_site_question(decision: Decision, host: str) -> Decision:
+    """The door's verdict with the site question added: always a card, and
+    its words name the site first."""
+    ask = JARVIS_ASK_SITE.format(host=host)
+    reason = f"{ask} {decision.reason}" if decision.requires_approval and decision.reason else ask
+    return Decision(allowed=decision.allowed, requires_approval=True, reason=reason)
+
+
 @dataclass
 class _SitedAction(Action):
     """An approval's :class:`Action` that also names the tab and the site
@@ -1481,11 +1730,18 @@ class _SitedAction(Action):
 
     tab_id: int | None = None
     site: str = ""
+    #: 07-a: WHICH browser (``yours`` / ``jarvis``). Always in the signature,
+    #: so an OK given for a click in Your browser is never spent by the same
+    #: click in the Jarvis browser, nor the other way round. A row written
+    #: before 07-a has no ``browser`` key and so matches no new call (fail
+    #: closed, as with ``tab_id`` and ``site``).
+    browser: str = YOURS
 
     def to_dict(self) -> dict[str, Any]:
         row = super().to_dict()
         row["tab_id"] = self.tab_id
         row["site"] = self.site
+        row["browser"] = self.browser
         return row
 
 
@@ -2346,7 +2602,7 @@ class BrowserFillFormTool(_BrowserTool):
         """
         if not isinstance(args, Mapping):
             return {"steps": _REDACTED}
-        red = {k: v for k, v in args.items() if k in ("tab_id", "steps")}
+        red = {k: v for k, v in args.items() if k in ("tab_id", "steps", BROWSER_ARG)}
         steps = args.get("steps")
         if "steps" not in args:
             return red
@@ -2411,7 +2667,7 @@ class BrowserFillFormTool(_BrowserTool):
         invalidated = False
         for n, step in enumerate(steps, 1):
             action = str(step.get("action") or "")
-            step_args: dict[str, Any] = {"tab_id": tab_id}
+            step_args: dict[str, Any] = {"tab_id": tab_id, BROWSER_ARG: self._bound_to or YOURS}
             for key in ("target", "text", "clear", "key"):
                 if key in step:
                     step_args[key] = step[key]
@@ -2552,7 +2808,7 @@ def describe_form_step(step: Any) -> str:
     return "do a step"
 
 
-def browser_tools(runtime: Any) -> list[Tool]:
+def browser_tools(runtime: Any, jarvis: Any = None) -> list[Tool]:
     """Build all fifteen Browser tools bound to a ``BrowserRuntime`` (D11).
 
     Six READ, four LOCAL_UI, four PAGE_ACTION — the whole of D11's table, in its
@@ -2564,7 +2820,7 @@ def browser_tools(runtime: Any) -> list[Tool]:
     ``browser_get_status`` answers at every level so "switched off" and "broken"
     stay distinguishable.
     """
-    return [
+    tools: list[Tool] = [
         # READ (Ships 1 and 2).
         BrowserGetStatusTool(runtime),
         BrowserListTabsTool(runtime),
@@ -2587,3 +2843,11 @@ def browser_tools(runtime: Any) -> list[Tool]:
         # tools above, so it adds no path to the page of its own.
         BrowserFillFormTool(runtime),
     ]
+    # 07-a: each tool also holds the Jarvis browser, for a call that names it
+    # (``browser="jarvis"``). One tool, two browsers: the same door, the same
+    # approvals, the same deny floor.
+    for tool in tools:
+        tool.jarvis = jarvis
+        for step in getattr(tool, "_step_tools", {}).values():
+            step.jarvis = jarvis
+    return tools

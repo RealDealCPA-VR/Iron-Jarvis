@@ -1559,6 +1559,15 @@ def register(app: FastAPI, d) -> None:
     # What actually landed. Read off the app's own route table rather than trusted
     # from the tuple above, so a route that failed to register (or was renamed) is
     # reported missing by the doctor instead of being claimed as served.
+    # 07-a: the Jarvis browser's card routes (``routes/jarvis_browser.py``).
+    # A failure here never takes Your browser's routes with it.
+    try:
+        from . import jarvis_browser as _jarvis_browser_routes
+
+        _jarvis_browser_routes.register(app, d)
+    except Exception:  # noqa: BLE001 — registration must never fail Your browser's routes
+        logger.warning("the Jarvis browser's routes could not be registered", exc_info=True)
+
     global _SERVED
     live = {str(getattr(route, "path", "")) for route in app.routes}
     _SERVED = frozenset(path for path in SERVED_PATHS if path in live)

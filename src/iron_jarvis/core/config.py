@@ -680,6 +680,10 @@ def default_permissions() -> dict[str, str]:
         # v1.400.9: a form in one call — ask, on the deny floor, like the four
         # tools its steps run through.
         "browser_fill_form": "ask",
+        # 07-a: the Jarvis browser's two chat tools. Status reads; open shows
+        # the user a window on their own PC (nothing is done in it).
+        "jarvis_browser_status": "allow",
+        "jarvis_browser_open": "allow",
     }
 
 
@@ -1323,6 +1327,11 @@ class Config(BaseModel):
     #   read_only    → the inspection tools only
     #   interactive  → the full MVP tool set (risk classification still applies)
     browser_access: str = "off"
+    # 07-a (next leaps): the JARVIS BROWSER, Iron Jarvis's own Edge with the
+    # sign-ins the user makes in it (browser/managed_backend.py). Same three
+    # words as browser_access, OFF by default: someone who does nothing sees
+    # one new card on the Browser page and nothing runs.
+    jarvis_browser_access: str = "off"
     # v1.454.0: the user's standing instructions for working on web pages
     # ("look for primary sources", "answer concisely"), added to every turn
     # that has a browser tool (chat_turn.browsing_preferences_block). "" =
@@ -1692,7 +1701,7 @@ class Config(BaseModel):
         # here (settings/schema.py `_browsing_preferences_text`).
         return str(v or "")[:BROWSING_PREFERENCES_MAX]
 
-    @field_validator("browser_access")
+    @field_validator("browser_access", "jarvis_browser_access")
     @classmethod
     def _valid_browser_access(cls, v: str) -> str:
         # Reject a bad /settings value (400) rather than persist it. The silent

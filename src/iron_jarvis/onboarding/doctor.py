@@ -1225,6 +1225,15 @@ def _runtime_checks(platform, *, probe: bool) -> list[dict]:
             _result("browser_bridge", False, f"browser check failed: {exc}", level=RECOMMENDED)
         )
 
+    # Next leaps 07-a: the Jarvis browser (Edge, Playwright's driver, the page
+    # reader, its kept profile folder). Off is not broken: ok true.
+    try:
+        checks.append(check_jarvis_browser(platform))
+    except Exception as exc:  # noqa: BLE001
+        checks.append(
+            _result("jarvis_browser", False, f"Jarvis browser check failed: {exc}", level=RECOMMENDED)
+        )
+
     # The connected apps' bridge (v1.538.0, fourth review group 29).
     try:
         checks.append(check_connector_bridge(platform.config.home))
@@ -1461,6 +1470,44 @@ def _find_npx() -> str | None:
     from ..terminals.ai_clis import _find
 
     return _find("npx")
+
+
+def check_jarvis_browser(platform) -> dict:
+    """Next leaps 07-a: can the Jarvis browser start on this install? Reads
+    only (Edge's path, Playwright's driver and its node, the page reader file
+    the add-on build ships, the kept profile's folder); it never starts Edge.
+    Off (the default) is reported ok: someone who never turns it on is not
+    told about a part they do not use."""
+    from ..browser import edge_host as EH
+    from ..browser.managed_backend import folder_of, reader_path
+
+    name = "jarvis_browser"
+    runtime = getattr(platform, "jarvis_browser", None)
+    access = runtime.access() if runtime is not None else "off"
+    if runtime is None or access == "off":
+        return _result(name, True, "The Jarvis browser is off.", level=RECOMMENDED)
+    missing: list[str] = []
+    if not EH.edge_executable():
+        missing.append("Microsoft Edge")
+    _node, kind = EH.driver_status()
+    if kind != EH.DRIVER_OK:
+        missing.append("Playwright's browser driver")
+    if reader_path() is None:
+        missing.append("its page reader (browser-addon/dist/managed-content.js)")
+    import os as _os
+
+    folder = folder_of(platform.config.home)
+    where = folder if folder.exists() else folder.parent
+    if not _os.access(where, _os.W_OK):
+        missing.append(f"a folder it can write ({folder})")
+    if missing:
+        return _result(
+            name, False,
+            "The Jarvis browser cannot start: " + ", ".join(missing) + " missing.",
+            fix="Install Microsoft Edge, or reinstall Iron Jarvis if this is the installed app.",
+            level=RECOMMENDED,
+        )
+    return _result(name, True, "The Jarvis browser can start on this PC (Microsoft Edge).", level=RECOMMENDED)
 
 
 def check_mcp(platform) -> dict:

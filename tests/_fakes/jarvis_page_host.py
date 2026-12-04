@@ -1,0 +1,222 @@
+"""A page host for the Jarvis browser's tests (next leaps 07-a).
+
+It stands in for ``browser/managed_backend.EdgePageHost`` (Edge through
+Playwright) and ONLY for that: ``ManagedBackend``, the ``BrowserRuntime``,
+the browser tools, the risk door, the approvals and the registry above it are
+the shipped code. Pages answer the page reader's six operations in the shape
+the add-on's ``content/index.ts`` (and ``content/managed.ts``) answer them.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from typing import Any
+
+
+from .browser_peer import FakeElement
+
+PNG_1X1 = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+    "1f15c4890000000b49444154789c63f80f0400000301010036ed0d750000000049454e44ae426082"
+)
+JPEG_MARK = b"\xff\xd8\xff\xe0fake-jpeg"
+
+
+@dataclass
+class FakePage:
+    url: str = "about:blank"
+    title: str = ""
+    text: str = ""
+    elements: list[dict[str, Any]] = field(default_factory=list)
+    version: int = 1
+    scrolled: str = "top"
+
+
+class FakePageHost:
+    """``EdgePageHost``'s surface, in memory. ``sites`` maps an address to
+    ``(title, text, elements)`` for :meth:`goto`."""
+
+    def __init__(self, sites: dict[str, tuple[str, str, list[dict[str, Any]]]] | None = None) -> None:
+        self.sites = dict(sites or {})
+        self.started = 0
+        self.closed = 0
+        self.killed = 0
+        self.calls: list[tuple[str, Any]] = []
+        self.cleared: list[str] = []
+        self.screenshots = 0
+        self._pages: list[FakePage] = []
+        self._alive = False
+        self._snap = 0
+
+    # -- life --------------------------------------------------------------
+    async def start(self) -> None:
+        self.started += 1
+        self._alive = True
+
+    async def close(self) -> None:
+        self.closed += 1
+        self._alive = False
+
+    def kill(self) -> list[int]:
+        self.killed += 1
+        self._alive = False
+        return []
+
+    def pids(self) -> list[int]:
+        return []
+
+    def alive(self) -> bool:
+        return self._alive
+
+    # -- pages -------------------------------------------------------------
+    def pages(self) -> list[FakePage]:
+        return list(self._pages)
+
+    async def new_page(self) -> FakePage:
+        page = FakePage()
+        self._pages.append(page)
+        return page
+
+    async def close_page(self, page: FakePage) -> None:
+        self._pages.remove(page)
+
+    async def bring_to_front(self, page: FakePage) -> None:
+        self.calls.append(("bring_to_front", page.url))
+
+    def page_url(self, page: FakePage) -> str:
+        return page.url
+
+    async def page_title(self, page: FakePage) -> str:
+        return page.title
+
+    async def goto(self, page: FakePage, url: str, timeout_s: float) -> None:
+        self.calls.append(("goto", url))
+        title, text, elements = self.sites.get(url, (f"Page at {url}", "", []))
+        page.url, page.title, page.text = url, title, text
+        page.elements = [dict(e) for e in elements]
+        page.version += 1
+
+    async def screenshot(self, page: FakePage, *, jpeg: bool = False) -> bytes:
+        self.screenshots += 1
+        self.calls.append(("screenshot", jpeg))
+        return JPEG_MARK if jpeg else PNG_1X1
+
+    async def clear_cookies(self, host: str) -> None:
+        self.cleared.append(host)
+
+    # -- the page reader ---------------------------------------------------
+    def _element(self, page: FakePage, params: dict[str, Any]) -> dict[str, Any]:
+        target = params.get("target") or {}
+        wanted = str(target.get("element_id") or "") if isinstance(target, dict) else ""
+        for row in page.elements:
+            if row.get("id") == wanted:
+                return row
+        raise AssertionError(f"no element {wanted!r} on {page.url}")
+
+    async def page_call(self, page: FakePage, op: str, params: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((op, dict(params)))
+        if op == "read_page":
+            self._snap += 1
+            mode = str(params.get("mode") or "interactive")
+            return {"ok": True, "result": {
+                "snapshot_id": f"snap_{self._snap:08x}",
+                "page_version": page.version,
+                # content/snapshot.ts: the id it was sent, 0 when none.
+                "tab_id": int(params.get("tab_id") or 0),
+                "title": page.title,
+                "url": page.url,
+                "mode": mode,
+                "truncated": False,
+                "text": page.text,
+                "headings": [],
+                "elements": [] if mode == "summary" else [dict(e) for e in page.elements],
+                "forms": [],
+                "links": [],
+                "security": None,
+            }}
+        if op == "get_elements":
+            self._snap += 1
+            rows = [dict(e) for e in page.elements]
+            return {"ok": True, "result": {
+                "snapshot_id": f"snap_{self._snap:08x}",
+                "page_version": page.version,
+                "elements": rows,
+                "count": len(rows),
+                "truncated": False,
+            }}
+        if op == "click":
+            row = self._element(page, params)
+            page.version += 1
+            return {"ok": True, "result": {
+                "clicked": {"element_id": row["id"], "role": row.get("role"), "name": row.get("name")},
+                "url": page.url, "page_version": page.version, "navigated": False,
+            }}
+        if op == "type_text":
+            row = self._element(page, params)
+            page.version += 1
+            return {"ok": True, "result": {
+                "typed_into": {"element_id": row["id"], "role": row.get("role"), "name": row.get("name")},
+                "cleared": bool(params.get("clear")), "submitted": bool(params.get("press_enter")),
+                "page_version": page.version,
+            }}
+        if op == "press_key":
+            page.version += 1
+            return {"ok": True, "result": {
+                "key": str(params.get("key") or ""), "page_version": page.version, "navigated": False,
+            }}
+        if op == "scroll":
+            page.scrolled = str(params.get("direction") or "down")
+            return {"ok": True, "result": {"scrolled_to": page.scrolled, "page_version": page.version}}
+        return {"ok": False, "failure": {"code": "EXTENSION_ERROR", "fmt": {"detail": f"no {op}"}}}
+
+
+def button(element_id: str, name: str) -> dict[str, Any]:
+    return FakeElement(id=element_id, role="button", name=name).snapshot_row()
+
+
+def textbox(element_id: str, name: str, *, field_type: str = "", autocomplete: str = "") -> dict[str, Any]:
+    return FakeElement(
+        id=element_id, role="textbox", name=name, field_type=field_type, autocomplete=autocomplete
+    ).snapshot_row()
+
+
+class FakeWindow:
+    """The sign-in window's process (``procs.spawn``'s Popen), in memory."""
+
+    def __init__(self) -> None:
+        self._gone = threading.Event()
+
+    @property
+    def ended(self) -> bool:
+        return self._gone.is_set()
+
+    def end(self) -> None:
+        self._gone.set()
+
+    def poll(self) -> int | None:
+        return 0 if self.ended else None
+
+    def wait(self, timeout: float | None = None) -> int:
+        self._gone.wait(timeout)
+        return 0
+
+
+def install(backend: Any, host: FakePageHost) -> list[FakeWindow]:
+    """Point a real ``ManagedBackend`` at ``host`` and at fake windows.
+    Returns the list the windows it opens are appended to."""
+    windows: list[FakeWindow] = []
+
+    def _start(edge: str, profile: Any) -> FakeWindow:
+        win = FakeWindow()
+        windows.append(win)
+        return win
+
+    def _end(win: FakeWindow) -> None:
+        win.end()
+
+    backend._factory = lambda: host
+    backend._edge_finder = lambda: "msedge.exe"
+    backend._window_starter = _start
+    backend._window_ender = _end
+    return windows

@@ -81,6 +81,11 @@ const ENTRY_POINTS = {
   setup: join(ROOT, "src/setup/setup.ts"),
   // v1.272.0: the microphone grant page — see src/mic/mic.html for why a page.
   mic: join(ROOT, "src/mic/mic.ts"),
+  // 07-a: the Jarvis browser's page reader. The SAME page code as `content`
+  // (snapshot, actions, elements, scrub), evaluated by the daemon in an
+  // isolated world of the Jarvis browser's pages (browser/managed_backend.py).
+  // Not loaded by the add-on itself; it ships in dist/ beside the rest.
+  "managed-content": join(ROOT, "src/content/managed.ts"),
 };
 
 /** HTML copied verbatim beside its bundle. */
@@ -137,7 +142,7 @@ async function main() {
     await copyFile(join(ROOT, ICONS_FROM, name), join(OUT, ICONS_TO, name));
   }
   console.log(
-    `built ${OUT}: background.js, content.js, sidepanel.js, setup.js, mic.js + 3 html + ${icons.length} icons` +
+    `built ${OUT}: background.js, content.js, sidepanel.js, setup.js, mic.js, managed-content.js + 3 html + ${icons.length} icons` +
       (DAEMON_WS === DEFAULT_DAEMON_WS ? "" : ` (DEV daemon ${DAEMON_WS})`),
   );
 }

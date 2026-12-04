@@ -142,6 +142,11 @@ function requiredFiles() {
     named.push([match[1], where]);
   }
 
+  // 07-a: the Jarvis browser's page reader. Nothing in the add-on loads it;
+  // the daemon reads it from dist/ (browser/managed_backend.py), so a build
+  // that lost it would leave the Jarvis browser unable to read any page.
+  named.push(["dist/managed-content.js", "esbuild.config.mjs managed-content (the Jarvis browser's page reader)"]);
+
   // Each HTML surface loads its own bundle; the page is useless without it.
   for (const [file, where] of [...named]) {
     if (file.endsWith(".html")) {

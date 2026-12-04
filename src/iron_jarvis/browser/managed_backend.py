@@ -1,0 +1,976 @@
+"""The Jarvis browser: Iron Jarvis's own Edge with its own kept sign-ins (idea 07, 07-a).
+
+User-facing name **Jarvis browser** (``VOCABULARY.md``); "Your browser" is the
+user's own Chrome or Edge, reached through the add-on (``extension_backend``).
+This backend is the second one :class:`~iron_jarvis.browser.service.BrowserService`
+was written for, and it answers the same fourteen wire methods
+(``browser/protocol.py``), so the fourteen browser tools, the risk door and the
+approval cards are the SAME objects for both browsers; a tool picks the browser
+from its ``browser`` argument (``"yours"``, the default, or ``"jarvis"``).
+
+WHAT IT IS. Microsoft Edge (decision D-07.2: already on the PC, never a
+download of another browser), started through the shared Edge host
+(``browser/edge_host``: the driver adopted into a kill-on-close job before it
+launches anything, killed as a tree) with ONE kept profile,
+``<home>/jarvis-browser/profile`` (decision D-07.1: sign-ins live on this PC
+only). That folder is a protected root (no file tool reads it), it is left out
+of every backup, and nothing in it is ever sent to another computer.
+
+WHEN IT RUNS. It is started when a task needs it (the first command) and
+closed after :data:`IDLE_CLOSE_S` with no command (:meth:`ManagedBackend.close_if_idle`,
+read through an injected clock). Nothing runs while it is closed; the idle
+watcher exists only while Edge does. A status read and the card's view never
+start it.
+
+SIGNING IN. ``open_window`` closes the automated browser and starts the SAME
+profile as a normal, visible Edge window with no automation attached to it, for
+the user to sign in to sites themselves. While that window is open every
+command is refused with :data:`WINDOW_OPEN` ("You have the Jarvis browser
+open."), so an agent never acts in a window a person is using. No tool takes a
+password; typing into a password or payment field is refused by the risk door
+in words, as in Your browser.
+
+PAGE CODE. Tab methods and pictures go to Playwright; the six page methods run
+the add-on's OWN page code (``extensions/chrome/src/content/managed.ts``, built
+from the same files as ``content.js`` into ``dist/managed-content.js``),
+evaluated in an ISOLATED WORLD of the page (CDP ``Page.createIsolatedWorld``),
+so a page cannot tamper with what it reports and a field's value is never read.
+
+THE THREAD. Every Playwright call runs on this browser's own thread
+(:class:`~iron_jarvis.browser.edge_host.Host`); the daemon's loop only awaits a
+future from it. A command that lost its answer (a time limit, Edge gone
+mid-action) raises ``ACTION_TIMEOUT``, which the acting tools report as an
+unknown outcome, never a retry (``docs/rules/browser.md``).
+
+LOCAL ONLY. In 07-a the Jarvis browser opens nothing in a Local only chat: every
+command made under a Local only scope is refused in words (:data:`LOCAL_ONLY`),
+so no page it holds can reach a model from such a chat. Opening only this PC and
+the user's network there is phase 07-c.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import os
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from ..core.logging import get_logger
+from . import edge_host as EH
+from . import protocol as P
+from .errors import BrowserError, BrowserErrorCode
+
+logger = get_logger(__name__)
+
+#: The folder under the state home that holds the Jarvis browser (a protected
+#: root: no file tool reads it, no backup holds it).
+FOLDER = "jarvis-browser"
+#: Its one kept profile, inside :data:`FOLDER`.
+PROFILE = "profile"
+
+#: Closed after this many seconds with no command ("a few idle minutes").
+IDLE_CLOSE_S = 300.0
+#: The idle watcher looks at most this often, and only while Edge runs.
+IDLE_CHECK_S = 30.0
+#: Starting Edge (and its driver).
+START_TIMEOUT_S = 45.0
+#: Opening a page.
+OPEN_TIMEOUT_S = 30.0
+#: One page method (read, click, type, key, scroll) or a picture.
+ACTION_TIMEOUT_S = 15.0
+#: The daemon waits this much longer than an action's own limit before it
+#: gives up on the browser thread (the answer is then unknown).
+HARD_EXTRA_S = 10.0
+#: Waiting for the action lock (one action at a time).
+LOCK_WAIT_S = 30.0
+#: A polite close of the sign-in window, before it is ended as a tree.
+WINDOW_CLOSE_WAIT_S = 10.0
+
+VIEWPORT = {"width": 1280, "height": 800}
+#: The isolated world's name, and the one global the page reader installs.
+WORLD_NAME = "ironjarvis-jarvis-browser"
+READER_ENTRY = "__ironJarvisManaged"
+#: The built page reader, inside the add-on folder (``dist/**`` ships).
+READER_FILE = "dist/managed-content.js"
+
+#: Edge's switches for the automated browser, beside Playwright's own.
+EDGE_ARGS = (
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-sync",
+    "--mute-audio",
+)
+#: The sign-in window: a normal Edge on the same profile, nothing attached.
+WINDOW_ARGS = (
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-sync",
+    "--disable-background-mode",
+)
+
+WINDOW_OPEN = (
+    "You have the Jarvis browser open. Nothing was done in it. When you have "
+    "finished signing in, close its window and ask again."
+)
+LOCAL_ONLY = (
+    "The Jarvis browser is not used in a Local only chat yet, so it opened nothing "
+    "and no page was read or sent anywhere."
+)
+NO_EDGE = (
+    "The Jarvis browser needs Microsoft Edge on this PC, and Edge was not found. "
+    "Install Microsoft Edge to use it."
+)
+NO_PLAYWRIGHT = (
+    "The Jarvis browser is missing part of itself in this install of Iron Jarvis (its "
+    "browser driver). Reinstall Iron Jarvis to bring it back."
+)
+NO_DRIVER_NODE = (
+    "The Jarvis browser starts only inside the Iron Jarvis app, and this copy of Iron "
+    "Jarvis was started without it. Open the Iron Jarvis app and try again."
+)
+NO_READER = (
+    "The Jarvis browser cannot read pages in this install of Iron Jarvis (its page "
+    "reader is missing). Reinstall Iron Jarvis to bring it back."
+)
+NO_JOB = (
+    "The Jarvis browser was not started: Windows would not let Iron Jarvis hold its "
+    "processes so that they end when Iron Jarvis does. Restart Iron Jarvis and try again."
+)
+BUSY = "The Jarvis browser is still busy with another action. Try again in a moment."
+
+
+def folder_of(home: "str | Path") -> Path:
+    """``<home>/jarvis-browser``: the protected root."""
+    return Path(home) / FOLDER
+
+
+def profile_of(home: "str | Path") -> Path:
+    """``<home>/jarvis-browser/profile``: the kept profile."""
+    return folder_of(home) / PROFILE
+
+
+def reader_path() -> "Path | None":
+    """The built page reader (``dist/managed-content.js`` in the add-on
+    folder the doctor finds: the repository in a source run, the installed
+    app's ``browser-addon`` folder in the packaged one), or None. BLOCKING."""
+    try:
+        from ..onboarding.doctor import browser_addon_dir
+
+        folder = browser_addon_dir()
+    except Exception:  # noqa: BLE001
+        folder = None
+    if folder is None:
+        return None
+    path = Path(folder) / READER_FILE
+    return path if path.is_file() else None
+
+
+def _refuse(words: str) -> BrowserError:
+    """A refusal in plain words that is never read as a lost answer."""
+    return BrowserError(BrowserErrorCode.PERMISSION_DENIED, message=words)
+
+
+def _local_only_now() -> bool:
+    """Whether the work in flight in THIS context is Local only. Unknown
+    reads as Local only (the stricter)."""
+    try:
+        from ..providers.egress import current_scope
+
+        return bool(current_scope().on)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def seed_profile(profile: Path) -> None:
+    """BLOCKING: make the profile folder, and on its first use tell Edge not
+    to keep running in the background after its window closes (so the
+    sign-in window's close ends it, and the lock with it)."""
+    profile.mkdir(parents=True, exist_ok=True)
+    state = profile / "Local State"
+    if not state.exists():
+        with contextlib.suppress(OSError):
+            state.write_text(json.dumps({"background_mode": {"enabled": False}}), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# the real browser: Edge through Playwright, on the browser thread
+# --------------------------------------------------------------------------- #
+
+
+class EdgePageHost:
+    """The Jarvis browser's Edge, driven by Playwright's async API on the
+    browser thread. :meth:`kill` is the one method another thread may call."""
+
+    def __init__(self, *, edge: str, profile: Path, reader: str, node: str = "") -> None:
+        self._edge = edge
+        self._profile = profile
+        self._reader = reader
+        self._node = node
+        self._px = EH.EdgeProcesses(background=False)
+        self._ctx: Any = None
+        self._closed = False
+        #: page -> (cdp session, frame id, loader id, execution context id)
+        self._worlds: dict[int, tuple[Any, str, str, int]] = {}
+
+    async def start(self) -> None:
+        work = self._profile.parent
+        temp = work / "tmp"
+        await asyncio.to_thread(temp.mkdir, parents=True, exist_ok=True)
+        try:
+            pw = await self._px.start_driver(temp=str(temp), node=self._node)
+        except EH.NoJob:
+            raise _refuse(NO_JOB) from None
+        self._ctx = await pw.chromium.launch_persistent_context(
+            str(self._profile),
+            executable_path=self._edge,
+            headless=True,
+            viewport=dict(VIEWPORT),
+            accept_downloads=False,
+            handle_sigint=False,
+            handle_sigterm=False,
+            handle_sighup=False,
+            args=list(EDGE_ARGS),
+            timeout=START_TIMEOUT_S * 1000,
+        )
+        self._ctx.on("close", lambda *_a: setattr(self, "_closed", True))
+        self._px.remember(self._px.members())
+
+    async def clear_cookies(self, host: str) -> None:
+        """Clear the cookies of ``host`` and its sub-domains."""
+        pattern = re.compile(r"(^|\.)" + re.escape(host) + r"$")
+        await self._ctx.clear_cookies(domain=pattern)
+
+    async def close(self) -> None:
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(self._px.note_tree)
+        try:
+            if self._ctx is not None:
+                await self._ctx.close()
+        finally:
+            self._ctx = None
+            await self._px.stop_playwright()
+
+    def kill(self) -> list[int]:
+        return self._px.kill()
+
+    def pids(self) -> list[int]:
+        return self._px.pids()
+
+    def alive(self) -> bool:
+        if self._px.killed or self._ctx is None or self._closed:
+            return False
+        return self._px.driver_running()
+
+    def pages(self) -> list[Any]:
+        return list(self._ctx.pages) if self._ctx is not None else []
+
+    async def new_page(self) -> Any:
+        return await self._ctx.new_page()
+
+    async def close_page(self, page: Any) -> None:
+        self._worlds.pop(id(page), None)
+        await page.close()
+
+    async def bring_to_front(self, page: Any) -> None:
+        await page.bring_to_front()
+
+    def page_url(self, page: Any) -> str:
+        try:
+            return str(page.url or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    async def page_title(self, page: Any) -> str:
+        try:
+            return str(await page.title())
+        except Exception:  # noqa: BLE001
+            return ""
+
+    async def goto(self, page: Any, url: str, timeout_s: float) -> None:
+        await page.goto(url, wait_until="domcontentloaded", timeout=timeout_s * 1000)
+
+    async def screenshot(self, page: Any, *, jpeg: bool = False) -> bytes:
+        if jpeg:
+            return await page.screenshot(type="jpeg", quality=70, timeout=10_000)
+        return await page.screenshot(type="png", timeout=10_000)
+
+    async def _world(self, page: Any, *, fresh: bool = False) -> tuple[Any, int]:
+        """The page's isolated world with the reader installed: one per
+        document (a new document, a new world; the reader's element ids live
+        as long as the document)."""
+        known = self._worlds.get(id(page))
+        session = known[0] if known else await self._ctx.new_cdp_session(page)
+        tree = await session.send("Page.getFrameTree")
+        frame = dict(tree.get("frameTree", {}).get("frame", {}))
+        frame_id, loader = str(frame.get("id") or ""), str(frame.get("loaderId") or "")
+        if known and not fresh and known[1] == frame_id and known[2] == loader:
+            return session, known[3]
+        made = await session.send(
+            "Page.createIsolatedWorld",
+            {"frameId": frame_id, "worldName": WORLD_NAME, "grantUniveralAccess": False},
+        )
+        context_id = int(made["executionContextId"])
+        installed = await session.send(
+            "Runtime.evaluate", {"expression": self._reader, "contextId": context_id}
+        )
+        if installed.get("exceptionDetails"):
+            raise BrowserError(BrowserErrorCode.EXTENSION_ERROR, detail="the page reader did not start")
+        self._worlds[id(page)] = (session, frame_id, loader, context_id)
+        return session, context_id
+
+    async def page_call(self, page: Any, op: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Run one of the six page operations in the page's isolated world."""
+        expression = f"globalThis.{READER_ENTRY}({json.dumps(op)}, {json.dumps(params)})"
+        for attempt in (0, 1):
+            session, context_id = await self._world(page, fresh=bool(attempt))
+            reply = await session.send(
+                "Runtime.evaluate",
+                {"expression": expression, "contextId": context_id, "returnByValue": True},
+            )
+            if reply.get("exceptionDetails") and attempt == 0:
+                continue  # the document changed under the cached world: once more, fresh
+            value = dict(reply.get("result", {})).get("value")
+            if isinstance(value, dict):
+                return value
+            break
+        raise BrowserError(BrowserErrorCode.EXTENSION_ERROR, detail="the page reader gave no answer")
+
+
+# --------------------------------------------------------------------------- #
+# the sign-in window: a normal Edge on the same profile, nothing attached
+# --------------------------------------------------------------------------- #
+
+
+def _start_window(edge: str, profile: Path) -> Any:
+    """BLOCKING: the visible Edge window, through ``core/procs`` (its own
+    kill-on-close job: it ends with Iron Jarvis)."""
+    from ..core import procs
+
+    argv = [edge, f"--user-data-dir={profile}", *WINDOW_ARGS, "about:blank"]
+    return procs.spawn(argv, no_window=False)
+
+
+def _end_window(proc: Any) -> None:
+    """BLOCKING: ask the window to close (Edge saves its sign-ins), then end
+    it as a tree if it is still there. Never raises."""
+    from ..core import procs
+
+    try:
+        if proc.poll() is None and os.name == "nt":
+            windir = os.environ.get("SystemRoot", r"C:\Windows")
+            taskkill = os.path.join(windir, "System32", "taskkill.exe")
+            if not os.path.exists(taskkill):
+                taskkill = "taskkill"
+            procs.run([taskkill, "/PID", str(proc.pid)], timeout=WINDOW_CLOSE_WAIT_S)
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=WINDOW_CLOSE_WAIT_S)
+    except Exception:  # noqa: BLE001
+        pass
+    with contextlib.suppress(Exception):
+        procs.kill_tree(proc)
+    with contextlib.suppress(Exception):
+        procs.release(proc)
+
+
+# --------------------------------------------------------------------------- #
+# the backend
+# --------------------------------------------------------------------------- #
+
+
+class ManagedBackend:
+    """The transport a :class:`~iron_jarvis.browser.service.BrowserRuntime`
+    holds for the Jarvis browser: ``command``, ``status``, ``connected`` and
+    the runtime's hooks, like ``ExtensionBackend``. Holds no policy: access,
+    the risk door and site consent are decided before a command reaches it.
+
+    ``host_factory`` builds the page host (tests pass a fake); ``clock`` is
+    read for the idle close; ``window_starter`` / ``window_ender`` start and
+    end the sign-in window (tests pass fakes)."""
+
+    #: Not a socket: there is never a pairing connection to release.
+    connection = None
+
+    def __init__(
+        self,
+        *,
+        home: "str | Path",
+        host_factory: "Callable[..., Any] | None" = None,
+        clock: Callable[[], float] = time.monotonic,
+        idle_s: float = IDLE_CLOSE_S,
+        window_starter: "Callable[[str, Path], Any] | None" = None,
+        window_ender: "Callable[[Any], None] | None" = None,
+        edge_finder: "Callable[[], str] | None" = None,
+    ) -> None:
+        self.home = Path(home)
+        self.root = folder_of(home)
+        self.profile = profile_of(home)
+        self._factory = host_factory
+        self._clock = clock
+        self.idle_s = float(idle_s)
+        self._window_starter = window_starter or _start_window
+        self._window_ender = window_ender or _end_window
+        self._edge_finder = edge_finder or EH.edge_executable
+        self._thread = EH.Host("ij-jarvis-browser")
+        # The runtime's hooks (``BrowserRuntime.__init__`` installs them).
+        self.access_reader: "Callable[[], str] | None" = None
+        self.on_tab_removed: "Callable[[Any], None] | None" = None
+        self.on_browser_session: "Callable[[Any], None] | None" = None
+        self.snapshot_invalidator: "Callable[[Any], None] | None" = None
+        #: The tab in front (``BrowserRuntime.effective_tab`` reads it).
+        self.active_tab: dict[str, Any] = {}
+        # Browser-thread state.
+        self._host: Any = None
+        self._lock: "asyncio.Lock | None" = None
+        self._ids: dict[int, Any] = {}
+        self._page_ids: dict[int, int] = {}
+        self._next_id = 1
+        self._front: "int | None" = None
+        self._watcher: "asyncio.Task[None] | None" = None
+        # Any-thread state.
+        self._state = threading.Lock()
+        self._running = False
+        self._last_used = 0.0
+        self._window: Any = None
+        self._view: dict[str, Any] = {}
+
+    # -- what the card and the status read (never start anything) ------------
+
+    @property
+    def connected(self) -> bool:
+        """Whether Edge is running for the Jarvis browser right now."""
+        with self._state:
+            return self._running
+
+    def window_open(self) -> bool:
+        """Whether the user's sign-in window is open (it holds the lock)."""
+        with self._state:
+            proc = self._window
+        if proc is None:
+            return False
+        try:
+            if proc.poll() is None:
+                return True
+        except Exception:  # noqa: BLE001
+            return False
+        self._window_gone(proc)
+        return False
+
+    def status(self) -> dict[str, Any]:
+        with self._state:
+            running, tabs = self._running, len(self._ids)
+        return {
+            "connected": running,
+            "browser_name": "Jarvis browser",
+            "tab_count": tabs if running else 0,
+            "window_open": self.window_open(),
+            "host_permission": True,
+        }
+
+    def last_used(self) -> float:
+        with self._state:
+            return self._last_used
+
+    # -- the transport ---------------------------------------------------------
+
+    async def command(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Run one wire method in the Jarvis browser, starting it when a
+        task needs it. Refused while the sign-in window is open, and in a
+        Local only context."""
+        if method == P.METHOD_STATUS:
+            # What the card and browser_get_status read: never starts Edge,
+            # and answers while the window is open or in a Local only chat.
+            return self.status()
+        if self.window_open():
+            raise _refuse(WINDOW_OPEN)
+        if _local_only_now():
+            raise _refuse(LOCAL_ONLY)
+        limit = float(timeout_s or (OPEN_TIMEOUT_S if method in (P.METHOD_NAVIGATE, P.METHOD_CREATE_TAB) else ACTION_TIMEOUT_S))
+        try:
+            return await asyncio.wait_for(
+                self._thread.run(self._command(method, dict(params or {}), limit)),
+                START_TIMEOUT_S + limit + HARD_EXTRA_S,
+            )
+        except asyncio.TimeoutError:
+            raise BrowserError(BrowserErrorCode.ACTION_TIMEOUT) from None
+
+    async def _command(self, method: str, params: dict[str, Any], limit: float) -> dict[str, Any]:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        try:
+            await asyncio.wait_for(self._lock.acquire(), LOCK_WAIT_S)
+        except asyncio.TimeoutError:
+            raise _refuse(BUSY) from None
+        try:
+            await self._ensure_started()
+            self._touch()
+            try:
+                return await asyncio.wait_for(self._dispatch(method, params, limit), limit + 1.0)
+            except asyncio.TimeoutError:
+                raise BrowserError(BrowserErrorCode.ACTION_TIMEOUT) from None
+            except BrowserError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if self._host is not None and not self._host.alive():
+                    # Edge went away mid-action: what it did is not known.
+                    await self._drop_host()
+                    raise BrowserError(BrowserErrorCode.ACTION_TIMEOUT) from None
+                raise BrowserError(
+                    BrowserErrorCode.EXTENSION_ERROR, detail=f"{type(exc).__name__}: {str(exc)[:200]}"
+                ) from None
+            finally:
+                self._touch()
+        finally:
+            self._lock.release()
+
+    def _touch(self) -> None:
+        with self._state:
+            self._last_used = self._clock()
+
+    # -- life (browser thread) -------------------------------------------------
+
+    async def _ensure_started(self) -> None:
+        host = self._host
+        if host is not None and host.alive():
+            return
+        if host is not None:
+            await self._drop_host()
+        host = await self._make_host()
+        try:
+            await asyncio.wait_for(host.start(), START_TIMEOUT_S)
+        except BrowserError:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(host.kill)
+            raise
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(host.kill)
+            if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                raise
+            raise BrowserError(
+                BrowserErrorCode.EXTENSION_ERROR,
+                detail=f"the Jarvis browser did not start ({type(exc).__name__})",
+            ) from None
+        self._host = host
+        self._ids.clear()
+        self._page_ids.clear()
+        self._front = None
+        with self._state:
+            self._running = True
+            self._last_used = self._clock()
+        if not host.pages():
+            await host.new_page()
+        self._sync_pages()
+        if self._watcher is None or self._watcher.done():
+            self._watcher = asyncio.get_running_loop().create_task(self._watch_idle())
+
+    async def _make_host(self) -> Any:
+        if self._factory is not None:
+            return self._factory()
+        edge = await asyncio.to_thread(self._edge_finder)
+        if not edge:
+            raise _refuse(NO_EDGE)
+        node, kind = await asyncio.to_thread(EH.driver_status)
+        if kind == EH.DRIVER_NO_PLAYWRIGHT:
+            raise _refuse(NO_PLAYWRIGHT)
+        if kind == EH.DRIVER_NO_NODE:
+            raise _refuse(NO_DRIVER_NODE)
+        found = await asyncio.to_thread(reader_path)
+        if found is None:
+            raise _refuse(NO_READER)
+        reader = await asyncio.to_thread(found.read_text, encoding="utf-8")
+        await asyncio.to_thread(seed_profile, self.profile)
+        return EdgePageHost(edge=edge, profile=self.profile, reader=reader, node=node)
+
+    async def _drop_host(self) -> None:
+        host, self._host = self._host, None
+        with self._state:
+            self._running = False
+        gone = list(self._ids)
+        self._ids.clear()
+        self._page_ids.clear()
+        self._front = None
+        self.active_tab = {}
+        if host is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(host.close(), 8.0)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(host.kill)
+        for tab_id in gone:
+            self._tab_gone(tab_id)
+        if self.snapshot_invalidator is not None:
+            with contextlib.suppress(Exception):
+                self.snapshot_invalidator(None)
+
+    def close_if_idle(self, now: "float | None" = None) -> bool:
+        """Whether the browser has been idle for :attr:`idle_s` (read through
+        the injected clock). The watcher calls this and closes it when True;
+        an action in progress is never idle."""
+        with self._state:
+            if not self._running:
+                return False
+            moment = self._clock() if now is None else float(now)
+            return moment - self._last_used >= self.idle_s
+
+    async def _watch_idle(self) -> None:
+        """While Edge runs, and only then: close it after :attr:`idle_s`."""
+        try:
+            while self._host is not None:
+                await asyncio.sleep(min(IDLE_CHECK_S, max(1.0, self.idle_s / 4)))
+                if self._lock is not None and self._lock.locked():
+                    continue
+                if self.close_if_idle():
+                    await self.close_idle_now()
+                    return
+        except asyncio.CancelledError:
+            return
+
+    async def close_idle_now(self) -> bool:
+        """BROWSER THREAD: close Edge when it is idle (the lock free and the
+        clock past :attr:`idle_s`). Returns whether it was closed."""
+        if self._lock is not None and self._lock.locked():
+            return False
+        if not self.close_if_idle():
+            return False
+        await self._drop_host()
+        return True
+
+    async def idle_check(self) -> bool:
+        """From the daemon's loop: one idle check now (what the watcher does
+        every :data:`IDLE_CHECK_S`)."""
+        if not self.connected:
+            return False
+        return bool(await self._thread.run(self.close_idle_now()))
+
+    async def close(self) -> None:
+        """From the daemon's loop: close Edge now (nothing kept but the
+        profile on disk)."""
+        if self._thread.running():
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._thread.run(self._drop_host()), 15.0)
+
+    def shutdown(self) -> None:
+        """Daemon shutdown, any thread: Edge, the sign-in window and the
+        thread end."""
+        host = self._host
+        if host is not None:
+            with contextlib.suppress(Exception):
+                host.kill()
+        with self._state:
+            self._running = False
+            proc, self._window = self._window, None
+        if proc is not None:
+            with contextlib.suppress(Exception):
+                self._window_ender(proc)
+        self._thread.stop()
+
+    # -- the sign-in window ----------------------------------------------------
+
+    async def open_window(self) -> dict[str, Any]:
+        """Close the automated browser and open the profile in a normal,
+        visible Edge window for the user. Returns ``{opened, already}``."""
+        if self.window_open():
+            return {"opened": True, "already": True}
+        if self._thread.running():
+            try:
+                await asyncio.wait_for(self._thread.run(self._drop_for_window()), LOCK_WAIT_S + 15.0)
+            except asyncio.TimeoutError:
+                raise _refuse(BUSY) from None
+        edge = await asyncio.to_thread(self._edge_finder)
+        if not edge:
+            raise _refuse(NO_EDGE)
+        await asyncio.to_thread(seed_profile, self.profile)
+        proc = await asyncio.to_thread(self._window_starter, edge, self.profile)
+        with self._state:
+            self._window = proc
+        watcher = threading.Thread(
+            target=self._wait_window, args=(proc,), name="ij-jarvis-browser-window", daemon=True
+        )
+        watcher.start()
+        return {"opened": True, "already": False}
+
+    async def _drop_for_window(self) -> None:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        await asyncio.wait_for(self._lock.acquire(), LOCK_WAIT_S)
+        try:
+            await self._drop_host()
+        finally:
+            self._lock.release()
+
+    def _wait_window(self, proc: Any) -> None:
+        with contextlib.suppress(Exception):
+            proc.wait()
+        self._window_gone(proc)
+
+    def _window_gone(self, proc: Any) -> None:
+        with self._state:
+            if self._window is not proc:
+                return
+            self._window = None
+        from ..core import procs
+
+        with contextlib.suppress(Exception):
+            procs.release(proc)
+
+    async def close_window(self) -> bool:
+        """End the sign-in window (asked to close first). Returns whether
+        one was open."""
+        with self._state:
+            proc = self._window
+        if proc is None:
+            return False
+        await asyncio.to_thread(self._window_ender, proc)
+        self._window_gone(proc)
+        return True
+
+    # -- the live view (never starts the browser) ------------------------------
+
+    async def view(self) -> dict[str, Any]:
+        """The latest picture of the tab in front and its SITE (scheme and
+        host only, never the path, query or title). A fresh picture only when
+        Edge is already running and free; never starts it and never counts as
+        use (the idle close is unchanged)."""
+        if self.connected and not self.window_open():
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._thread.run(self._take_view()), 15.0)
+        with self._state:
+            row = dict(self._view)
+        return {
+            "running": self.connected,
+            "window_open": self.window_open(),
+            "site": str(row.get("site") or ""),
+            "taken_at": row.get("taken_at"),
+            "picture": row.get("picture") or "",
+        }
+
+    async def _take_view(self) -> None:
+        host = self._host
+        if host is None or (self._lock is not None and self._lock.locked()):
+            return
+        page = self._page_of(self._front) if self._front is not None else None
+        if page is None:
+            return
+        shot = await host.screenshot(page, jpeg=True)
+        site = P.page_origin(host.page_url(page)) or ""
+        with self._state:
+            self._view = {
+                "site": site,
+                "taken_at": time.time(),
+                "picture": "data:image/jpeg;base64," + base64.b64encode(shot).decode("ascii"),
+            }
+
+    # -- tabs (browser thread) -------------------------------------------------
+
+    def _sync_pages(self) -> None:
+        host = self._host
+        pages = host.pages() if host is not None else []
+        live = {id(p) for p in pages}
+        for tab_id, page in list(self._ids.items()):
+            if id(page) not in live:
+                self._ids.pop(tab_id, None)
+                self._page_ids.pop(id(page), None)
+                if self._front == tab_id:
+                    self._front = None
+                self._tab_gone(tab_id)
+        for page in pages:
+            if id(page) not in self._page_ids:
+                tab_id = self._next_id
+                self._next_id += 1
+                self._ids[tab_id] = page
+                self._page_ids[id(page)] = tab_id
+        if self._front is None and self._ids:
+            self._front = max(self._ids)
+
+    def _tab_gone(self, tab_id: int) -> None:
+        for hook in (self.on_tab_removed, self.snapshot_invalidator):
+            if hook is not None:
+                with contextlib.suppress(Exception):
+                    hook(tab_id)
+
+    def _page_of(self, tab_id: Any) -> Any:
+        try:
+            return self._ids.get(int(tab_id))
+        except (TypeError, ValueError):
+            return None
+
+    def _resolve(self, params: dict[str, Any]) -> tuple[int, Any]:
+        self._sync_pages()
+        wanted = params.get("tab_id")
+        tab_id = self._front if wanted is None else wanted
+        page = self._page_of(tab_id)
+        if page is None:
+            raise BrowserError(BrowserErrorCode.TAB_NOT_FOUND, tab_id=wanted if wanted is not None else "active")
+        return int(tab_id), page
+
+    async def _row(self, tab_id: int, page: Any) -> dict[str, Any]:
+        host = self._host
+        url = host.page_url(page)
+        return {
+            "id": tab_id,
+            "window_id": 1,
+            "title": await host.page_title(page),
+            "url": url,
+            "active": tab_id == self._front,
+            "status": "complete",
+            "supported": not P.unsupported_page_scheme(url),
+        }
+
+    async def _front_row(self) -> dict[str, Any]:
+        tab_id, page = self._resolve({})
+        row = await self._row(tab_id, page)
+        self.active_tab = {"tab_id": tab_id, "id": tab_id, "url": row["url"]}
+        return row
+
+    async def _dispatch(self, method: str, params: dict[str, Any], limit: float) -> dict[str, Any]:
+        host = self._host
+        if method == P.METHOD_LIST_TABS:
+            self._sync_pages()
+            return {"tabs": [await self._row(i, p) for i, p in sorted(self._ids.items())]}
+        if method == P.METHOD_ACTIVE_TAB:
+            return await self._front_row()
+        if method == P.METHOD_CREATE_TAB:
+            page = await host.new_page()
+            self._sync_pages()
+            tab_id = self._page_ids[id(page)]
+            if params.get("active", True):
+                self._front = tab_id
+            url = str(params.get("url") or "")
+            if url:
+                await self._goto(page, url, limit)
+            row = await self._row(tab_id, page)
+            return {"tab_id": tab_id, "url": row["url"], "title": row["title"]}
+        tab_id, page = self._resolve(params)
+        if method == P.METHOD_NAVIGATE:
+            await self._goto(page, str(params.get("url") or ""), limit)
+            row = await self._row(tab_id, page)
+            self._invalidate(tab_id)
+            return {"tab_id": tab_id, "url": row["url"], "title": row["title"], "page_version": 0, "status": "complete"}
+        if method == P.METHOD_ACTIVATE_TAB:
+            await host.bring_to_front(page)
+            self._front = tab_id
+            row = await self._row(tab_id, page)
+            return {"tab_id": tab_id, "title": row["title"], "url": row["url"], "activated": True}
+        if method == P.METHOD_CLOSE_TAB:
+            await host.close_page(page)
+            self._sync_pages()
+            return {"tab_id": tab_id, "closed": True}
+        if method == P.METHOD_SCREENSHOT:
+            shot = await host.screenshot(page, jpeg=False)
+            return {
+                "tab_id": tab_id,
+                "media_type": "image/png",
+                "data_b64": base64.b64encode(shot).decode("ascii"),
+                "full_page": False,
+            }
+        if method in (
+            P.METHOD_READ_PAGE,
+            P.METHOD_GET_ELEMENTS,
+            P.METHOD_CLICK,
+            P.METHOD_TYPE_TEXT,
+            P.METHOD_PRESS_KEY,
+            P.METHOD_SCROLL,
+        ):
+            # The tab id rides the call as the add-on's background sends it
+            # (the reader echoes it in a snapshot); the answer is stamped
+            # with OUR id below whatever the page said.
+            wire = {**params, "tab_id": tab_id}
+            reply = await host.page_call(page, method, wire)
+            if not reply.get("ok"):
+                failure = dict(reply.get("failure") or {})
+                fmt = {k: v for k, v in dict(failure.get("fmt") or {}).items() if isinstance(k, str)}
+                code = str(failure.get("code") or BrowserErrorCode.EXTENSION_ERROR.value)
+                try:
+                    known = BrowserErrorCode(code)
+                except ValueError:
+                    known = BrowserErrorCode.EXTENSION_ERROR
+                    fmt = {"detail": f"the page reader said {code}"}
+                raise BrowserError(known, **fmt)
+            result = dict(reply.get("result") or {})
+            result["tab_id"] = tab_id
+            result.setdefault("url", host.page_url(page))
+            return result
+        raise BrowserError(BrowserErrorCode.EXTENSION_ERROR, detail=f"the Jarvis browser has no {method}")
+
+    async def _goto(self, page: Any, url: str, limit: float) -> None:
+        try:
+            await self._host.goto(page, url, limit)
+        except BrowserError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if "Timeout" in type(exc).__name__ or "timeout" in str(exc).lower():
+                raise BrowserError(BrowserErrorCode.ACTION_TIMEOUT) from None
+            raise BrowserError(BrowserErrorCode.NAVIGATION_FAILED, url=url) from None
+
+    def _invalidate(self, tab_id: int) -> None:
+        if self.snapshot_invalidator is not None:
+            with contextlib.suppress(Exception):
+                self.snapshot_invalidator(tab_id)
+
+    # -- the profile -----------------------------------------------------------
+
+    async def clear_site(self, host: str) -> bool:
+        """Forget one site's cookies in the kept profile (its sign-in there),
+        for the card's Remove. Starts Edge (closed again after the idle
+        minutes) when it is not running; refused while the sign-in window is
+        open, because that window holds the profile. Returns True when done."""
+        name = str(host or "").strip().lower().lstrip(".")
+        if not name:
+            return False
+        if self.window_open():
+            raise _refuse(WINDOW_OPEN)
+        try:
+            return bool(
+                await asyncio.wait_for(
+                    self._thread.run(self._clear_site(name)), START_TIMEOUT_S + HARD_EXTRA_S
+                )
+            )
+        except asyncio.TimeoutError:
+            raise BrowserError(BrowserErrorCode.ACTION_TIMEOUT) from None
+
+    async def _clear_site(self, host: str) -> bool:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        try:
+            await asyncio.wait_for(self._lock.acquire(), LOCK_WAIT_S)
+        except asyncio.TimeoutError:
+            raise _refuse(BUSY) from None
+        try:
+            await self._ensure_started()
+            await self._host.clear_cookies(host)
+            self._touch()
+            return True
+        finally:
+            self._lock.release()
+
+
+def remove_profile(home: "str | Path") -> None:
+    """BLOCKING: delete the kept profile (every sign-in in it). Never raises."""
+    shutil.rmtree(profile_of(home), ignore_errors=True)
+
+
+__all__ = [
+    "ACTION_TIMEOUT_S",
+    "EdgePageHost",
+    "FOLDER",
+    "IDLE_CLOSE_S",
+    "LOCAL_ONLY",
+    "ManagedBackend",
+    "NO_EDGE",
+    "NO_READER",
+    "WINDOW_OPEN",
+    "folder_of",
+    "profile_of",
+    "reader_path",
+]
