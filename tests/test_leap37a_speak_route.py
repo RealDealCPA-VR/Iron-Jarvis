@@ -195,7 +195,10 @@ def test_remove_ends_the_worker_first(client, monkeypatch):
 def test_the_doctor_check_starts_nothing_until_it_is_downloaded_and_names_a_voice_that_cannot_start(
     client, monkeypatch, tmp_path
 ):
-    from iron_jarvis.onboarding import doctor as D
+    import importlib
+
+    # The package's ``doctor`` name is the function; the module is wanted.
+    D = importlib.import_module("iron_jarvis.onboarding.doctor")
 
     monkeypatch.setattr(D, "_NATURAL_VOICE", {})
     platform = client.app.state.platform

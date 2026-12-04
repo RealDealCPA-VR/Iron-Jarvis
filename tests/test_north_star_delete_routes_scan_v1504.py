@@ -43,6 +43,7 @@ ALLOWED: dict[str, str] = {
     "DELETE /brain/pending/{pending_id}": "soft: marks the pending write discarded, the row is kept",
     "POST /team/notes/{note_id}/remove": "soft: stamps the note removed, the row is kept",
     "DELETE /backgrounds/{bg_id}": "a downloaded copy of a catalog file; downloaded again from the catalog",
+    "DELETE /voice/speak/download": "the natural voice's downloaded files (37-a); downloaded again from their publisher in Settings › Voice",
     # -- in a file another change owns in v1.504.0 (chat lanes)
     "DELETE /chat/threads/{thread_id}": "daemon/routes/chat.py is edited by another change in v1.504.0; a saved chat has no record kind yet",
     # -- removes saved keys: a key's value is never written into the journal

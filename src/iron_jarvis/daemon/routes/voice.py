@@ -364,8 +364,12 @@ def register(app: FastAPI, d) -> None:
             return _vs.service_for(_home()).with_worker_stopped(_vm.download_for(_home()).remove)
         except _vm.DownloadRefused as exc:
             raise HTTPException(409, str(exc)) from None
-        except OSError as exc:
-            raise HTTPException(409, f"The natural voice's files could not be removed ({exc.strerror or exc}).") from None
+        except OSError:
+            raise HTTPException(
+                409,
+                "The natural voice's files could not be removed: one is in use or cannot be changed. "
+                "Close Iron Jarvis's other windows and try again.",
+            ) from None
 
     @app.post("/voice/transcribe")
     async def voice_transcribe(body: _TranscribeBody) -> dict[str, Any]:

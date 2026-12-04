@@ -47,7 +47,7 @@ GAP_S = 0.12
 
 def wav_bytes(samples: Any, rate: int = SAMPLE_RATE) -> bytes:
     """Float samples (-1..1) as a 16-bit mono WAV file."""
-    import numpy as np  # noqa: PLC0415
+    from .core._numpy import np  # noqa: PLC0415 (the one door numpy comes in through)
 
     pcm = (np.clip(np.asarray(samples, dtype=np.float32).reshape(-1), -1.0, 1.0) * 32767.0).astype("<i2")
     buf = io.BytesIO()
@@ -98,7 +98,7 @@ class KokoroEngine:
         return lex
 
     def _voice(self, voice: str) -> Any:
-        import numpy as np  # noqa: PLC0415
+        from .core._numpy import np  # noqa: PLC0415 (the one door numpy comes in through)
 
         v = self._voices.get(voice)
         if v is None:
@@ -107,7 +107,7 @@ class KokoroEngine:
         return v
 
     def samples(self, text: str, voice: str, speed: float = 1.0) -> Any:
-        import numpy as np  # noqa: PLC0415
+        from .core._numpy import np  # noqa: PLC0415 (the one door numpy comes in through)
 
         if voice not in M.VOICES:
             voice = M.DEFAULT_VOICE
