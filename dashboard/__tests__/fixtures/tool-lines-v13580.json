@@ -148,6 +148,10 @@
       "ok": "used your browser",
       "failed": "tried a browser step and it failed"
     },
+    "browser_replay": {
+      "ok": "ran a recorded task in the Jarvis browser",
+      "failed": "tried a recorded task run and it failed"
+    },
     "browser_screenshot": {
       "ok": "used your browser",
       "failed": "tried a browser step and it failed"
