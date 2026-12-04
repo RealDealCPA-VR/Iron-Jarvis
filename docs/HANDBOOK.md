@@ -149,7 +149,8 @@ you already do, and says nothing until it knows enough.
   an agent's inbox (Agents); and on the start of a piece of work an agent
   hands to a team member by name. A custom agent's card also says, once its
   month has a pace: *At this rate it uses its allowance about the 20th
-  (estimated from this month so far).*
+  (estimated from this month so far).* Ask in chat ("when will the writer
+  agent use up its allowance?") and the answer says the same.
 - **When it starts the work on another account.** When the account it would
   start on is one Iron Jarvis chose (the default nobody picked, or the
   account a team member gets by the team's rules), and another account in
@@ -164,7 +165,10 @@ you already do, and says nothing until it knows enough.
   row says why and what happens next. If you do nothing, it starts by itself
   when a new reading shows room, or, when its account's reset time is
   known, after that time unless a reading then still finds it short (then
-  its row says why again); a reading that goes missing does not start it. **Start anyway** starts it
+  its row says why again); a reading that goes missing does not start it.
+  While it waits, its row says the time of the reading it is based on
+  ("measured at 12:57 PM"), and a newer reading that still finds it short
+  updates the figure. **Start anyway** starts it
   on its own account at the next chance. **Wait for the
   reset**, offered when the reset time is known, starts it once that time
   has passed even if a reading then still finds it short, or sooner when a
@@ -172,8 +176,8 @@ you already do, and says nothing until it knows enough.
   its tasks one at a time, so its later tasks wait behind the held one, and
   their rows say which. Both can be answered from chat ("start the README
   task anyway", "wait for the reset on the summary task"): a card asks
-  first, and its Undo makes the task wait for your answer again while it
-  has not started. A coding session you start yourself, or a piece of work
+  first, and its Undo makes the task wait for your answer again while it is
+  still waiting to start. A coding session you start yourself, or a piece of work
   an agent hands out, is not held: it starts, and the sentence says how far
   it will likely get.
 - **When it says nothing.** With fewer than 3 earlier tasks like it, no

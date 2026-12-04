@@ -438,7 +438,9 @@ class AssignmentDispatcher:
             if plan.kind in (F.HOLD, F.SKIP):
                 self._moves.pop(row.id, None)
                 kept = plan.keep if plan.keep else forecast_of(row)
-                words = " ".join(p for p in (str(kept.get("words") or ""), F.held_words(kept)) if p)
+                # Review 3: its read said as a clock time, never a stale age.
+                said = str(F.shown(kept).get("words") or "")
+                words = " ".join(p for p in (said, F.held_words(kept)) if p)
                 if words:
                     self._forecast_held.add(row.id)
                 return words

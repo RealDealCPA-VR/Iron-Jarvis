@@ -389,10 +389,15 @@ def snap_night_answer(platform: Any, task_id: str) -> "dict[str, Any] | None":
         if row is None:
             return None
         return {"state": row.status, "forecast": forecast_of(row)}
-    task = N.get_task(_engine(platform), task_id)
-    if task is None:
-        return None
-    return {"state": task.get("state"), "forecast": dict(task.get("forecast") or {})}
+    from ..core.db import session_scope
+
+    # The kept look ahead as stored (a row shows its read as a clock time;
+    # an Undo puts back what was kept, review 3).
+    with session_scope(_engine(platform)) as db:
+        row = db.get(N.NightTaskRecord, str(task_id or ""))
+        if row is None:
+            return None
+        return {"state": row.state, "forecast": N.forecast_of(row)}
 
 
 def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | None",
@@ -405,6 +410,7 @@ def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | N
     from ..core.db import session_scope
     from ..core.ids import utcnow
     from ..harness import night as N
+    from ..providers.forecast import hold_mark
 
     after = desc.get("after") if isinstance(desc.get("after"), dict) else {}
     if task_id.startswith(AGENT_ANSWER):
@@ -414,10 +420,11 @@ def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | N
     if current is None:
         raise R.RecordError("The night task was removed after it was answered, so there is nothing to put back.")
     if current.get("state") != N.QUEUED:
-        raise R.RecordError(f"The night task {words} has already started, so Undo cannot make it wait again.")
+        raise R.RecordError(_night_not_waiting(words, current.get("state"), current.get("started_at")))
     now_kept = current.get("forecast") or {}
+    # The same hold (review 3: words a newer read rewrote are still it).
     if not now_kept.get("held") or now_kept.get("choice") != after.get("choice") or \
-            now_kept.get("words") != after.get("words"):
+            hold_mark(now_kept) != hold_mark(after):
         raise R.RecordError(
             f"The night task {words} was answered or changed again since, so Undo leaves it as it is."
         )
@@ -425,12 +432,22 @@ def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | N
     with N._RECORD_LOCK, session_scope(_engine(platform)) as db:  # noqa: SLF001 — the store's own lock
         row = db.get(N.NightTaskRecord, task_id)
         if row is None or row.state != N.QUEUED:
-            raise R.RecordError(f"The night task {words} has already started, so Undo cannot make it wait again.")
+            raise R.RecordError(_night_not_waiting(words, getattr(row, "state", ""), getattr(row, "started_at", None)))
         row.forecast_json = json.dumps(before) if before else ""
         row.updated_at = utcnow()
         db.add(row)
         db.commit()
     return f"undo: {words} waits for your answer about its account again"
+
+
+def _night_not_waiting(words: str, state: Any, started_at: Any) -> str:
+    """Why Undo cannot make a night task wait again, true for how it left the
+    queue (review 3): cancelled before it started, or started."""
+    from ..harness import night as N
+
+    if state == N.STOPPED and not started_at:
+        return f"The night task {words} was cancelled before it started, so there is nothing to put back."
+    return f"The night task {words} has already started, so Undo cannot make it wait again."
 
 
 def _restore_agent_answer(platform: Any, assignment_id: str, prior: "dict[str, Any] | None",
@@ -442,13 +459,18 @@ def _restore_agent_answer(platform: Any, assignment_id: str, prior: "dict[str, A
     row = store.get(assignment_id) if store is not None else None
     if row is None:
         raise R.RecordError("The task was removed after it was answered, so there is nothing to put back.")
+    from ..providers.forecast import hold_mark
+
     label = _agent_task_label(row)
     why = store.put_back_forecast(
         assignment_id, dict((prior or {}).get("forecast") or {}),
-        choice=str(after.get("choice") or ""), words=str(after.get("words") or ""),
+        choice=str(after.get("choice") or ""), mark=hold_mark(after),
     )
     if why == "gone":
         raise R.RecordError("The task was removed after it was answered, so there is nothing to put back.")
+    if why == "cancelled":
+        # Review 3: a cancelled task never started; it is not said to have.
+        raise R.RecordError(f"The task {label} was cancelled, so there is nothing to put back.")
     if why == "started":
         raise R.RecordError(f"The task {label} has already started, so Undo cannot make it wait again.")
     if why:
@@ -1507,7 +1529,7 @@ class NightTaskAnswerTool(_BuildTool):
         "by itself once that account's reset time has passed, or sooner when a read shows room; only when "
         "the reset time is known). With no answer, a held task whose reset time is known starts by itself "
         "after that reset unless a read then still finds it short. The user approves on a card; Undo makes "
-        "it wait for an answer again while it has not started."
+        "it wait for an answer again while it is still waiting to start."
     )
     input_schema = {
         "type": "object",
@@ -1554,7 +1576,7 @@ class NightTaskAnswerTool(_BuildTool):
         except N.NightRefused as exc:
             return ToolResult(ok=False, error=_refusal_words(exc))
         kept = task.get("forecast") or {}
-        _note(after={"choice": kept.get("choice"), "words": kept.get("words")})
+        _note(after={"choice": kept.get("choice"), "words": kept.get("words"), "held_at": kept.get("held_at")})
         try:
             wake_night_loop()
         except Exception:  # noqa: BLE001 — the next pass reads it anyway
@@ -1584,7 +1606,7 @@ class NightTaskAnswerTool(_BuildTool):
         except LookupError:
             return ToolResult(ok=False, error="That task is no longer queued.")
         kept = forecast_of(row)
-        _note(after={"choice": kept.get("choice"), "words": kept.get("words")})
+        _note(after={"choice": kept.get("choice"), "words": kept.get("words"), "held_at": kept.get("held_at")})
         await _wake_agents(self.platform)
         label = _agent_task_label(row)
         said = _ANSWER_WORDS[answer]

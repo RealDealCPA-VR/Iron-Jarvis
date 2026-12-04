@@ -9,6 +9,10 @@
   has not started, and refuses once it has.
 * "start it anyway" / "wait for the reset" arm it in the stream lane; a
   question does not. A low-trust turn keeps it away (review).
+* Review 3: Undo of an answer to a task cancelled since says it was
+  cancelled, never that it started; an answer survives a newer read that
+  rewrote the held words; and "when will my writer agent use up its
+  allowance?" is answered from the agent's row in ``usage_report``.
 
 Every behaviour test drives the REAL stream lane (``/chat/stream``) and reads
 the record straight from the night store.
@@ -16,6 +20,7 @@ the record straight from the night store.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -264,3 +269,137 @@ def test_a_low_trust_turn_keeps_the_answer_away():
         refused = _low_trust_invoke_kwargs(state, "night_task_answer")
         assert refused.get("deny_label") == "low trust" and "night_task_answer is kept away" in refused["deny_reason"]
     assert _low_trust_invoke_kwargs({}, "night_task_answer") == {}
+
+
+# --------------------------------------------------------------------------- #
+# review 3: Undo's words are true for how the task left the queue, an answer
+# survives a newer read, and an agent's allowance pace is asked in chat
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_undo_of_an_answer_to_a_night_task_cancelled_since_never_says_it_started(tmp_path, repo):
+    app = _app(tmp_path / "home", [("night_task_answer", {"task": "README", "answer": "start_anyway"})])
+    p = app.state.platform
+    a = N.add_task(p.engine, folder=str(repo), words="update the README")
+    assert N.set_forecast(p.engine, a["id"], held())
+    frames = await _drive_stream(app, _body("start the README task anyway"), await _seen_cards(app, []))
+    card = _card(frames, "Night task answered")
+    assert N.cancel_queued(p.engine, a["id"])
+    refused = await _undo(app, card, status=409)
+    assert refused["detail"] == ("The night task “update the README” was cancelled before it started, so there is "
+                                 "nothing to put back."), refused
+    assert N.get_task(p.engine, a["id"])["state"] == N.STOPPED
+
+
+@pytest.mark.asyncio
+async def test_undo_of_an_answer_to_an_agents_task_cancelled_since_never_says_it_started(tmp_path):
+    app = _app(tmp_path / "home", [("night_task_answer", {"task": "summary", "answer": "start_anyway"})])
+    store = app.state.platform.assignments
+    rec, _ = store.create("builder", "Write the summary")
+    store.set_forecast(rec.id, agent_held())
+    frames = await _drive_stream(app, _body("start the summary task anyway"), await _seen_cards(app, []))
+    card = _card(frames, "Queued task answered")
+    assert store.cancel(rec.id).status == "cancelled"
+    refused = await _undo(app, card, status=409)
+    assert refused["detail"] == ("The task “Write the summary” for builder was cancelled, so there is nothing to "
+                                 "put back."), refused
+
+
+@pytest.mark.asyncio
+async def test_undo_still_works_after_a_newer_read_rewrote_the_held_words(tmp_path):
+    """Review 3: a newer read rewrites a held task's figure but it is the same
+    hold (its start kept), so Undo of the answer still puts it back."""
+    app = _app(tmp_path / "home", [("night_task_answer", {"task": "summary", "answer": "wait_for_reset"})])
+    store = app.state.platform.assignments
+    rec, _ = store.create("builder", "Write the summary")
+    store.set_forecast(rec.id, {**agent_held(), "held_at": "2030-01-01T18:00:00Z", "read_at": "2030-01-01T17:57:00Z"})
+    frames = await _drive_stream(app, _body("wait for the reset on the summary task"), await _seen_cards(app, []))
+    card = _card(frames, "Queued task answered")
+    kept = forecast_of(store.get(rec.id))
+    newer = AGENT_WORDS.replace("25% left (measured 3 minutes ago)", "10% left (measured 1 minute ago)")
+    store.set_forecast(rec.id, {**kept, "words": newer, "read_at": "2030-01-01T19:59:00Z"})
+    undone = await _undo(app, card)
+    assert "waits for your answer about its account again" in undone["output"]
+    assert forecast_of(store.get(rec.id)).get("choice") is None
+
+
+def test_undo_puts_back_only_the_hold_its_answer_was_given_to(tmp_path):
+    """Review 3: the hold is told apart by when it began (``hold_mark``), not
+    by its words: a rewritten figure is the same hold, a new hold is not."""
+    from iron_jarvis.providers import forecast as F
+
+    store = create_app(str(tmp_path / "home")).state.platform.assignments
+    rec, _ = store.create("builder", "Write the summary")
+    answered = {**agent_held(), "held_at": "2030-01-01T18:00:00Z", "choice": "anyway"}
+    store.set_forecast(rec.id, answered)
+    another = F.hold_mark({**answered, "held_at": "2030-01-02T01:00:00Z"})
+    assert store.put_back_forecast(rec.id, agent_held(), choice="anyway", mark=another) == "changed"
+    assert forecast_of(store.get(rec.id))["choice"] == "anyway"
+    same = F.hold_mark({**answered, "words": "Work Max has 10% left (measured 1 minute ago)."})
+    assert store.put_back_forecast(rec.id, agent_held(), choice="anyway", mark=same) == ""
+    assert forecast_of(store.get(rec.id)).get("choice") is None
+
+
+PACE_NOW = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+PACE = "At this rate it uses its allowance about the 22nd (estimated from this month so far)."
+
+
+def _writer(p, *, runs: int) -> None:
+    """A custom agent with a 100,000-token monthly allowance and ``runs``
+    finished runs of 15,000 tokens this month (45% used by the 10th at noon
+    with three: about the 22nd at that pace), each with its usage row."""
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.ids import new_id
+    from iron_jarvis.core.models import AgentRun, Session, SessionStatus
+
+    p.agents_registry.register("writer", "Writes short summaries.", ["read_file"], allowance_tokens=100_000)
+    with session_scope(p.engine) as db:
+        for i in range(runs):
+            at = PACE_NOW - timedelta(days=2 + 2 * i)
+            sid = new_id("session")
+            db.add(Session(id=sid, task="seeded", agent_name="custom:writer", provider="claude-cli", model="m",
+                           status=SessionStatus.COMPLETED, input_tokens=14_000, output_tokens=1_000,
+                           created_at=at))
+            db.add(AgentRun(session_id=sid, provider="claude-cli", model="m", input_tokens=14_000,
+                            output_tokens=1_000, created_at=at))
+        db.commit()
+
+
+@pytest.mark.parametrize("runs", [3, 2])
+def test_when_an_agent_uses_up_its_allowance_is_asked_in_the_stream_lane(tmp_path, monkeypatch, runs):
+    """Review 3 (G9): the agent card's look ahead is reached from chat. The
+    question arms usage_report by its words alone; the agent's row says the
+    day at this month's pace, and with too little to go on (two runs) it says
+    nothing about a day: no guess, no zero."""
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.providers.adapters.base import ToolCall
+    from iron_jarvis.settings import records_usage as RU
+    from tests.test_next_leaps_46a_usage_by import _scripted, _tool_text
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    _writer(p, runs=runs)
+    monkeypatch.setattr(RU, "CLOCK", lambda: PACE_NOW)
+    seen = _scripted(p, monkeypatch, [ToolCall("c1", "usage_report", {"group": "agent", "name": "writer"})])
+    body = {"messages": [{"role": "user", "content": "when will my writer agent use up its allowance?"}],
+            "auto_tools": True}
+    r = TestClient(app).post("/chat/stream", json=body)
+    assert r.status_code == 200, r.text
+    assert "usage_report" in seen["tools"][0], seen["tools"][0]  # armed by the words alone
+    told = _tool_text(seen)
+    assert "- writer: " in told, told[:800]
+    if runs == 3:
+        assert PACE in told, told[:800]
+    else:
+        assert "At this rate" not in told and "about the" not in told, told[:800]
+
+
+def test_the_pace_sentence_is_the_cards_own():
+    from iron_jarvis.settings import records_usage as RU
+
+    assert [RU.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 20, 21, 22, 23, 31)] == [
+        "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "20th", "21st", "22nd", "23rd", "31st"]
+    assert RU.PACE_WORDS.format(day="20th") == (
+        "At this rate it uses its allowance about the 20th (estimated from this month so far).")

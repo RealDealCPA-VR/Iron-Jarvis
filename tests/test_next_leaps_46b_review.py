@@ -214,3 +214,58 @@ def test_the_night_store_refuses_wait_when_no_reset_is_known(seeded):
     assert str(refused.value) == N.FORECAST_NO_RESET and refused.value.status == 409
     assert N.get_task(seeded, t["id"])["forecast"].get("choice") is None
     assert N.choose_forecast(seeded, t["id"], N.CHOICE_ANYWAY)["forecast"]["choice"] == "anyway"
+
+
+# --------------------------------------------------------------------------- #
+# review 3: a held row never says a stale figure or a stale age
+# --------------------------------------------------------------------------- #
+
+
+def test_a_held_rows_figure_follows_a_newer_read_and_says_when_it_was_read(seeded):
+    """A hold can last hours. Two hours on, a NEWER read (1 minute old) finds
+    Account A at 90% used: the kept words say that figure, the user's answer
+    and the hold's start stay, and a row says the read as a clock time — not
+    the 25% and "3 minutes ago" written when it was held. The same read again
+    writes nothing (once per read, never every pass)."""
+    p, svc, held = _held(seeded)
+    assert held["read_at"] == at(-3) and held["held_at"] == at(0)
+    waiting = {**held, "choice": F.CHOICE_WAIT}
+    same = NF.decide(p, task(account="acct-a", forecast=waiting), NOW + timedelta(minutes=120))
+    assert same.kind == NF.SKIP and same.keep is None
+    svc.states["acct-a"] = {"status": "ready", "windows": [
+        {"kind": "5h", "usedPercent": 90.0, "windowMins": 300, "resetsAt": at(160), "at": at(119),
+         "source": "headers"}]}
+    later = NOW + timedelta(minutes=120)
+    newer = NF.decide(p, task(account="acct-a", forecast=waiting), later)
+    assert newer.kind == NF.SKIP, newer
+    kept = newer.keep
+    assert ("Account A has 10% left (measured 1 minute ago), so it will likely run out about a third of "
+            "the way in.") in kept["words"]
+    assert "25%" not in kept["words"]
+    assert (kept["read_at"], kept["held_at"], kept["choice"], kept["resets_at"]) == (at(119), at(0), "wait", at(160))
+    assert kept["held"] is True and kept["account"] == "acct-a"
+    # A row says the read as the clock time it was made, never a stale age.
+    shown = F.shown(kept, later + timedelta(hours=3))["words"]
+    assert ("Account A has 10% left (measured at 2:59 PM), so it will likely run out about a third of "
+            "the way in.") in shown
+    assert "ago" not in shown
+    assert "(measured at Thu 2:59 PM)" in F.shown(kept, later + timedelta(days=1))["words"]
+    # The same newer read on the next pass: nothing is written again.
+    again = NF.decide(p, task(account="acct-a", forecast=kept), later + timedelta(minutes=1))
+    assert again.kind == NF.SKIP and again.keep is None
+
+
+def test_the_tonight_row_says_a_held_reads_clock_time(seeded, monkeypatch):
+    """The night store's view (the Tonight row, the night list in chat) shows
+    a held task's read as a clock time, however long it has waited; a moved
+    task's start record is shown as kept."""
+    _p, _svc, held = _held(seeded)
+    t = N.add_task(seeded, folder=FOLDER, words="tidy the site")
+    assert N.set_forecast(seeded, t["id"], held)
+    monkeypatch.setattr(F, "CLOCK", lambda: NOW + timedelta(hours=5))
+    words = N.get_task(seeded, t["id"])["forecast"]["words"]
+    assert "Account A has 25% left (measured at 12:57 PM), so it will likely run out about halfway." in words
+    assert "3 minutes ago" not in words
+    moved = {"words": "… Account A has 25% left (measured 3 minutes ago). Starting on Account B.", "moved": True,
+             "read_at": at(-3)}
+    assert F.shown(moved, NOW + timedelta(hours=5))["words"] == moved["words"]

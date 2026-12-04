@@ -4,7 +4,10 @@
 $4.10 pay per use (measured), and it asked you twice." from the same usage
 rows the Usage page's **By** switch reads (``eval.usage_by``): by folder,
 client, automation or agent, with pay per use (money, measured or
-estimated), your plan (tokens, never money) and free kept apart.
+estimated), your plan (tokens, never money) and free kept apart. A custom
+agent's row with a monthly allowance also says, at this month's pace, about
+which day it uses it up (next leaps 46-b, ``agents/allowance.runs_out_day``,
+an estimate; nothing when that says nothing).
 
 THE CLIENT WALL decides what an answer may name (``workmap.clients.wall``,
 the turn's own wall, ``wall.current()``, from the OWNER's words; this tool's
@@ -73,6 +76,57 @@ _GROUP_WORDS = {
     "automation": "by automation",
     "agent": "by agent",
 }
+
+
+#: Next leaps 46-b (review 3): a custom agent's allowance at this month's
+#: pace, the agent card's own sentence (``lib/format.allowancePaceWords``).
+PACE_WORDS = "At this rate it uses its allowance about the {day} (estimated from this month so far)."
+
+
+def _utcnow() -> Any:
+    from ..core.ids import utcnow
+
+    return utcnow()
+
+
+#: The clock a report is read at (a seam: tests set one they control).
+CLOCK = _utcnow
+
+
+def ordinal(n: int) -> str:
+    """"1st", "2nd", "3rd", "11th", "20th", "22nd". Pure."""
+    v = int(n)
+    tail = "th" if 11 <= v % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(v % 10, "th")
+    return f"{v}{tail}"
+
+
+def allowance_paces(platform: Any, engine: Any, keys: "list[str]", now: Any) -> dict[str, str]:
+    """Next leaps 46-b (review 3): for each agent row (``usage_by``'s key,
+    ``custom:<name>`` lower-cased) that is a custom agent with a monthly
+    allowance whose month has a pace (``agents/allowance.runs_out_day``), the
+    card's sentence; a row with nothing to say is left out (no guess, no
+    zero). BLOCKING (the allowance's own month read); never raises."""
+    want = {str(k) for k in keys if str(k).startswith("custom:")}
+    registry = getattr(platform, "agents_registry", None)
+    if not want or registry is None:
+        return {}
+    out: dict[str, str] = {}
+    try:
+        from ..agents import allowance as A
+
+        for record in registry.list():
+            key = A.roster_name_for(record).lower()
+            if key not in want:
+                continue
+            state = A.state_for(record, engine, now)
+            day = state.get("runs_out_day")
+            if state.get("status") == "exhausted" or isinstance(day, bool) or not isinstance(day, int):
+                continue
+            if 1 <= day <= 31:
+                out[key] = PACE_WORDS.format(day=ordinal(day))
+    except Exception:  # noqa: BLE001 — no pace beats no answer
+        return out
+    return out
 
 
 def _when(days: int) -> str:
@@ -258,10 +312,12 @@ class UsageReportTool(Tool):
         "automation (a schedule, rule, workflow, goal, queued task) or agent, over the last `days` "
         "(default 30). Each row keeps three figures apart: pay per use (money, said as measured when the "
         "vendor reported it, else estimated from the price table), your plan (tokens, never money) and "
-        "free (your own models); an automation also says how many times it asked the user. `name` picks "
-        "one row (\"invoice rule\", a client's name, a folder's name). Use it for \"what did the invoice "
-        "rule cost this month?\", \"what does each client cost?\", \"which agent used the most?\". Work "
-        "for a client is told only where the user's own words allow it. Read-only."
+        "free (your own models); an automation also says how many times it asked the user, and an agent "
+        "with a monthly allowance, at this month's pace, about which day it uses it up (estimated). `name` "
+        "picks one row (\"invoice rule\", a client's name, a folder's name, an agent's name). Use it for "
+        "\"what did the invoice rule cost this month?\", \"what does each client cost?\", \"which agent "
+        "used the most?\", \"when will the writer agent use up its allowance?\" (group agent). Work for a "
+        "client is told only where the user's own words allow it. Read-only."
     )
     input_schema = {
         "type": "object",
@@ -328,7 +384,6 @@ def _report(platform: Any, engine: Any, turn: Any, group: str, days: int, name: 
             phone: bool, withhold: bool) -> ToolResult:
     """The answer (BLOCKING: the usage read and the client map). ``group``
     is "" when the model gave no grouping."""
-    from ..core.ids import utcnow
     from ..eval import usage_by as UB
     from ..workmap.block import _safe
     from ..workmap.clients import wall
@@ -395,7 +450,7 @@ def _report(platform: Any, engine: Any, turn: Any, group: str, days: int, name: 
     # A name with no grouping of the model's own is looked for by automation,
     # then by client, folder and agent (one read of the window for them all).
     order = [group] + ([g for g in _FALLBACK_GROUPS if g != group] if (name and not given) else [])
-    now = utcnow()
+    now = CLOCK()
     window = UB.read_window(platform, days, now=now)
 
     def of_kind(row: dict[str, Any]) -> bool:
@@ -482,8 +537,12 @@ def _report(platform: Any, engine: Any, turn: Any, group: str, days: int, name: 
         lines.append(nothing_sentence(_safe(name) or ("that" if name else ""), kinds,
                                       searched if not kinds else [group], when,
                                       withheld=withheld, phone=phone))
+    # Next leaps 46-b (review 3): an agent's allowance at this month's pace.
+    paces = (allowance_paces(platform, engine, [str(r.get("key") or "") for _l, r in told[:LIST_MAX]], now)
+             if group == "agent" else {})
     for lbl, r in told[:LIST_MAX]:
-        lines.append("- " + row_sentence(lbl, r, asks=asks))
+        pace = paces.get(str(r.get("key") or ""), "")
+        lines.append("- " + row_sentence(lbl, r, asks=asks) + (f" {pace}" if pace else ""))
     more += max(0, len(told) - LIST_MAX)
     if more > 0:
         lines.append(f"(and {more:,} more; Usage in the app lists them all)")
@@ -527,7 +586,10 @@ def usage_tools(platform: Any) -> list[Tool]:
 # --------------------------------------------------------------------------- #
 _COST_WORDS = re.compile(
     r"\b(?:cost(?:s|ing)?|spen(?:d|ds|t|ding)|usage|tokens?|bill(?:s|ed|ing)?|charged?"
-    r"|pay\s+per\s+use|how\s+much\s+(?:\w+\s+){0,6}?(?:use[sd]?|using|run|ran))\b",
+    r"|pay\s+per\s+use|how\s+much\s+(?:\w+\s+){0,6}?(?:use[sd]?|using|run|ran)"
+    # Next leaps 46-b (review 3): "when will the writer agent use up its
+    # allowance?" (an agent's pace is in its row).
+    r"|allowances?|monthly\s+limits?)\b",
     re.IGNORECASE,
 )
 
@@ -542,7 +604,8 @@ def usage_tools_for(text: str) -> list[str]:
 
 
 __all__ = [
-    "HREF", "NAME", "UsageReportTool", "asked_words", "figure_parts", "kinds_named",
-    "left_out_sentences", "matches", "money", "nothing_sentence", "row_sentence", "usage_tools",
+    "CLOCK", "HREF", "NAME", "PACE_WORDS", "UsageReportTool", "allowance_paces", "asked_words", "figure_parts",
+    "kinds_named", "left_out_sentences", "matches", "money", "nothing_sentence", "ordinal", "row_sentence",
+    "usage_tools",
     "usage_tools_for",
 ]

@@ -127,6 +127,14 @@ def forecast_of(record: Any) -> dict[str, Any]:
     return clean_kept(decode_payload(getattr(record, "forecast_json", "") or ""), 400)
 
 
+def _forecast_shown(record: Any) -> dict[str, Any]:
+    """:func:`forecast_of` as the row shows it (``providers/forecast.shown``:
+    a held row's read said as a clock time, review 3)."""
+    from ..providers.forecast import shown
+
+    return shown(forecast_of(record))
+
+
 def as_dict(record: AssignmentRecord) -> dict[str, Any]:
     """JSON-ready view: ISO timestamps and the decoded payload."""
     return {
@@ -152,7 +160,7 @@ def as_dict(record: AssignmentRecord) -> dict[str, Any]:
         # v1.503.0 (north-star 3.4): the verdict of a done row (None: none).
         "outcome": getattr(record, "outcome", None) or None,
         # Next leaps 46-b: what the look ahead said about its account ({}: none).
-        "forecast": forecast_of(record),
+        "forecast": _forecast_shown(record),
         "created_at": _iso(record.created_at),
         "claimed_at": _iso(record.claimed_at),
         "started_at": _iso(record.started_at),
@@ -635,20 +643,27 @@ class AssignmentStore:
             db.expunge(row)
             return row
 
-    def put_back_forecast(self, id_: str, before: "dict[str, Any] | None", *, choice: str, words: str) -> str:
+    def put_back_forecast(self, id_: str, before: "dict[str, Any] | None", *, choice: str, mark: str) -> str:
         """Next leaps 46-b (review): Undo of an answer given from chat — the
         job waits for an answer again (``before``: its kept look ahead before
         the answer). Only while it is still queued, still held and still
-        carries THIS answer (``choice``, ``words``). Answers ``""`` when put
-        back, else why not: ``"gone"``, ``"started"`` or ``"changed"``."""
+        carries THIS answer (``choice``) on THIS hold (``mark``:
+        ``providers/forecast.hold_mark``; words a newer read rewrote are the
+        same hold, review 3). Answers ``""`` when put back, else why not:
+        ``"gone"``, ``"cancelled"`` (review 3: never called started),
+        ``"started"`` or ``"changed"``."""
+        from ..providers.forecast import hold_mark
+
         with session_scope(self.engine) as db:
             row = db.get(AssignmentRecord, id_)
             if row is None:
                 return "gone"
+            if row.status == CANCELLED:
+                return "cancelled"
             if row.status != QUEUED:
                 return "started"
             kept = forecast_of(row)
-            if not kept.get("held") or kept.get("choice") != choice or kept.get("words") != words:
+            if not kept.get("held") or kept.get("choice") != choice or hold_mark(kept) != mark:
                 return "changed"
             row.forecast_json = json.dumps(before) if before else ""
             row.updated_at = utcnow()

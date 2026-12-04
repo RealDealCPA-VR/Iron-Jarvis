@@ -286,6 +286,13 @@ def forecast_of(row: Any) -> dict[str, Any]:
     return clean_kept(data, MAX_NOTE_CHARS)
 
 
+def _forecast_shown(row: Any) -> dict[str, Any]:
+    """:func:`forecast_of` as the row shows it (``providers/forecast.shown``)."""
+    from ..providers.forecast import shown
+
+    return shown(forecast_of(row))
+
+
 def morning_of(row: Any) -> dict[str, Any]:
     """The task's morning facts (``morning_json``, v1.399.0), {} when none.
     Never raises."""
@@ -347,7 +354,9 @@ def view(row: Any) -> dict[str, Any]:
         "local_only": getattr(row, "local_only", False) is True,
         # Next leaps 46-b: what the look ahead said (held for the user's
         # press, or started on another account of the group); {} for none.
-        "forecast": forecast_of(row),
+        # Review 3: a held row's read is said as a clock time, never as an
+        # age that was true only when it was written.
+        "forecast": _forecast_shown(row),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
         "started_at": _iso(row.started_at),

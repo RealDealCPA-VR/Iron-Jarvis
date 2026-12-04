@@ -14,7 +14,9 @@
   (``POST /assignments/{id}/forecast``); a hold is let go when a read shows
   room, the reset time passes, or the owner presses, and not because a read
   went missing. The agent's later tasks wait behind a held one, and their
-  rows say so (review). Local only work is not looked at (review).
+  rows say so (review). Local only work is not looked at (review). A held
+  row's figure follows a newer read and its read is said as a clock time
+  (review 3).
 
 Every account is a seeded stand-in (``tests/_fakes/team_world_v1395``: the
 account manager's CACHED snapshot only, recording model doubles): nothing
@@ -178,6 +180,14 @@ def _row(w, rid: str) -> dict:
     return w.p.assignments.as_dict(w.p.assignments.get(rid))
 
 
+def _head(w, rid: str) -> str:
+    """:data:`NEED_HEAD` as a held row says it (review 3: its read as the
+    clock time it was made, ``forecast.shown``)."""
+    said = F.shown({**forecast_of(w.p.assignments.get(rid)), "words": NEED_HEAD})["words"]
+    assert said != NEED_HEAD and "(measured at " in said, said
+    return said
+
+
 async def test_a_queued_task_starts_on_another_account_of_its_group_and_its_row_says_so(w):
     member(w.p, "claude-code", "claude-cli", "subscription", roles=("code",))
     seed(w, groups=WORK)
@@ -202,7 +212,7 @@ async def test_a_queued_task_on_its_own_account_is_held_in_words_until_start_any
     assert out["held"] == 1 and not out["started"], out
     row = w.p.assignments.get(rec.id)
     assert row.status == "queued" and int(row.failure_count or 0) == 0
-    assert row.held_reason.startswith(f"{NEED_HEAD}, so it will likely run out about halfway. It resets at ")
+    assert row.held_reason.startswith(f"{_head(w, rec.id)}, so it will likely run out about halfway. It resets at ")
     # Review: the row says what happens if nobody answers (it is not a wait
     # for a press: the reset passing lets it go too).
     assert row.held_reason.endswith(" unless a read then still finds it short."), row.held_reason
@@ -265,6 +275,36 @@ async def test_a_held_task_with_no_answer_starts_by_itself_after_its_reset(w, mo
     assert out["started"] == [rec.id], (out, w.p.assignments.get(rec.id).held_reason)
 
 
+async def test_a_held_rows_figure_follows_a_newer_read_and_never_says_a_stale_age(w):
+    """Review 3: a hold can last hours. A NEWER read that still finds the
+    account short rewrites the row's figure (once per read), the user's
+    answer and the hold's start kept; the held reason and the inbox row say
+    the read as a clock time, never the age written when it was held."""
+    member(w.p, "claude-code", "claude-cli", "subscription", roles=("code",), account="c-work")
+    seed(w, groups=WORK)
+    d = _dispatcher(w)
+    rec, _ = w.p.assignments.create("custom:claude-code", "Write it.")
+    await d.tick()
+    first = forecast_of(w.p.assignments.get(rec.id))
+    assert "minutes ago" not in w.p.assignments.get(rec.id).held_reason
+    w.p.assignments.choose_forecast(rec.id, F.CHOICE_WAIT)
+    w.svc.states["c-work"]["windows"] = _read(90.0, read_ago=60)
+    out = await d.tick()
+    assert out["held"] == 1 and not out["started"], out
+    kept = forecast_of(w.p.assignments.get(rec.id))
+    assert kept["read_at"] != first["read_at"] and kept["held_at"] == first["held_at"] and kept["choice"] == "wait"
+    reason = w.p.assignments.get(rec.id).held_reason
+    when = F.clock_words(datetime.fromisoformat(kept["read_at"].replace("Z", "+00:00")), F.now_local())
+    said = f"Work Max has 10% left (measured at {when}), so it will likely run out about a third of the way in."
+    assert said in reason, reason
+    assert "25%" not in reason and " ago" not in reason, reason
+    assert f"Work Max has 10% left (measured at {when})" in _row(w, rec.id)["forecast"]["words"]
+    # The same read on the next pass writes nothing again.
+    await d.tick()
+    assert forecast_of(w.p.assignments.get(rec.id)) == kept
+    assert not [c for c in w.log if c["task"].startswith("Write it")]
+
+
 async def test_an_agents_later_tasks_wait_behind_a_held_one_and_say_so(w):
     """Review: an agent takes its queued tasks one at a time, so the task after
     a held one waits too: its row says behind which, never a silent
@@ -296,7 +336,7 @@ async def test_local_only_work_is_not_looked_at_and_starts_as_before(w):
     d = _dispatcher(w)
     control, _ = w.p.assignments.create("custom:scout", "Plain task.")
     out = await d.tick()
-    assert out["held"] == 1 and w.p.assignments.get(control.id).held_reason.startswith(NEED_HEAD), out
+    assert out["held"] == 1 and w.p.assignments.get(control.id).held_reason.startswith(_head(w, control.id)), out
     w.p.assignments.cancel(control.id)
     rec, _ = w.p.assignments.create("custom:scout", "Local task.", payload={"local_only": True})
     await d.tick()

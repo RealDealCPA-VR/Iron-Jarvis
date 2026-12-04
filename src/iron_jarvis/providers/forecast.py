@@ -43,6 +43,9 @@ pass and the agents' queue): start, move, hold for the user's Start anyway /
 Wait for the reset, or leave a held piece waiting. A hold is let go only on a
 read that shows room, its reset time passing, or the user's press — never
 because a read went missing; Wait for the reset needs a known reset time.
+A held piece's words are written again when a NEWER read still finds it
+short (the newest figure), and a row shows its read as a clock time
+(:func:`shown`), so a hold that lasts hours never says a stale age.
 
 The rate is learned per account id, from every finished call's reads: use of
 the same account outside Iron Jarvis (or by another account on the same
@@ -58,6 +61,7 @@ event loop. Nothing here raises.
 from __future__ import annotations
 
 import logging
+import re
 import statistics
 import threading
 from collections.abc import Iterable, Mapping
@@ -198,6 +202,11 @@ def _parse(value: Any) -> "datetime | None":
     except (TypeError, ValueError, OverflowError, OSError):
         return None
     return _aware(when)
+
+
+def _iso(moment: datetime) -> str:
+    """``2026-12-03T18:00:00Z``: how a kept look ahead stores a time."""
+    return (_aware(moment) or moment).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 # --------------------------------------------------------------------------- #
@@ -907,7 +916,10 @@ CHOICE_ANYWAY = "anyway"
 CHOICE_WAIT = "wait"
 CHOICES = (CHOICE_ANYWAY, CHOICE_WAIT)
 #: The keys a held or moved piece of work keeps (everything else is dropped).
-KEPT_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice")
+#: ``read_at``: when the window read its sentence says was made (a held row
+#: says it as a clock time, :func:`shown`); ``held_at``: when this hold
+#: began (kept while a newer read rewrites the words; an Undo checks it).
+KEPT_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice", "read_at", "held_at")
 
 
 @dataclass
@@ -954,9 +966,11 @@ def decide_queued(kept: "Mapping[str, Any] | None", look: Any, now: datetime) ->
       and nothing is said.
     * it would run the account out and another account of the group has room
       (``Look.moved``): ``MOVE`` there, said.
-    * it would run out with no room in the group: ``HOLD`` with the sentence,
-      written once (a later pass that finds the same account still short
-      ``SKIP``s it and keeps the user's press, if any).
+    * it would run out with no room in the group: ``HOLD`` with the sentence
+      (a later pass that finds the same account still short ``SKIP``s it and
+      keeps the user's press, if any; its words are written again only when
+      that look comes from a NEWER window read, so the row says the newest
+      figure — once per read, never every pass).
 
     A piece whose reset time has passed is let go too, unless a new read
     finds it short again (then it is held with the new words). Pure but for
@@ -988,17 +1002,71 @@ def decide_queued(kept: "Mapping[str, Any] | None", look: Any, now: datetime) ->
             )
         if held and not reset_passed and kept.get("account") == found.account_id:
             # Still short, still waiting for the user's answer: the words
-            # already kept stand (written once, not every pass).
-            return Decision(kind=SKIP)
+            # already kept stand, unless this look comes from a NEWER read
+            # (review 3): then they say its figure, the answer and the hold's
+            # start kept.
+            before = _parse(kept.get("read_at"))
+            if found.read_at is None or (before is not None and found.read_at <= before):
+                return Decision(kind=SKIP)
+            return Decision(kind=SKIP, keep=_reheld(kept, found))
         line = found.line()
         keep = {"words": found.sentence, "held": True, "account": found.account_id,
-                "account_name": found.account_name}
+                "account_name": found.account_name, "held_at": _iso(now)}
+        if found.read_at is not None:
+            keep["read_at"] = _iso(found.read_at)
         if line.get("resetsAt"):
             keep["resets_at"] = str(line["resetsAt"])  # none known: nothing to wait for
         return Decision(kind=HOLD, line=line, keep=keep)
     except Exception:  # noqa: BLE001 — a look ahead never stops the queue
         log.debug("forecast: a queued decision failed", exc_info=True)
         return Decision()
+
+
+def _reheld(kept: Mapping[str, Any], found: Look) -> dict[str, Any]:
+    """A held piece of work's kept look ahead, rewritten from a NEWER read
+    that still finds its account short: the new sentence, read time and
+    reset time; the user's answer and when the hold began stay."""
+    keep: dict[str, Any] = {k: kept[k] for k in ("choice", "held_at", "resets_at") if kept.get(k)}
+    keep.update({"words": found.sentence, "held": True, "account": found.account_id,
+                 "account_name": found.account_name})
+    if found.read_at is not None:
+        keep["read_at"] = _iso(found.read_at)
+    if found.resets is not None:
+        keep["resets_at"] = _iso(found.resets)
+    return keep
+
+
+#: The read's age in a sentence: "Account A has 25% left (measured 3 minutes
+#: ago)" (:func:`_left_words`).
+_MEASURED = re.compile(r"(\bhas \d{1,3}% left )\(measured[^()]{0,40}\)")
+
+
+def shown(kept: "Mapping[str, Any] | None", now: "datetime | None" = None) -> dict[str, Any]:
+    """A kept look ahead as a row shows it (review 3). A HELD piece of work
+    can wait for hours or days, so an age written when it was held ("3
+    minutes ago") would go stale: its read is said as the clock time it was
+    made instead ("measured at 12:57 PM"; another day gets its weekday,
+    :func:`clock_words`). Work that is not held, or whose read time was not
+    kept, is shown as kept. Pure but for the clock; never raises."""
+    out = dict(kept or {})
+    try:
+        read_at = _parse(out.get("read_at")) if out.get("held") is True else None
+        words = str(out.get("words") or "")
+        if read_at is None or not words:
+            return out
+        when = clock_words(read_at, _aware(now) or now_local())
+        out["words"] = _MEASURED.sub(lambda m: f"{m.group(1)}(measured at {when})", words, count=1)
+    except Exception:  # noqa: BLE001 — the words as kept
+        log.debug("forecast: a held row's words could not be re-said", exc_info=True)
+    return out
+
+
+def hold_mark(kept: "Mapping[str, Any] | None") -> str:
+    """Which hold a kept look ahead is (an Undo puts back only the hold its
+    answer was given to): when the hold began, or, for one kept without it,
+    its words. Pure."""
+    kept = kept or {}
+    return str(kept.get("held_at") or "") or "words:" + str(kept.get("words") or "")
 
 
 def held_words(kept: "Mapping[str, Any] | None") -> str:
@@ -1062,6 +1130,7 @@ __all__ = [
     "decide_queued",
     "fold",
     "held_words",
+    "hold_mark",
     "look_ahead",
     "need",
     "now_local",
@@ -1069,5 +1138,6 @@ __all__ = [
     "rate",
     "rooms",
     "sentence_for",
+    "shown",
     "windows_read",
 ]
