@@ -3730,6 +3730,50 @@ def wants_live_word(text: str, word_open: bool, has_files: bool = False) -> bool
     return bool(_DOC_TALK_RX.search(msg))
 
 
+#: HANDS FOR ANY WINDOW (next leaps 35-a). A program on this PC named with a
+#: window, screen or dialog of it, or a question about which programs or
+#: windows are open. Arms ``desktop_windows`` and ``desktop_look`` (the tools
+#: ask once per program and never touch the never list). A website, a tab or
+#: Office (their own tools read them) is never this.
+_DESKTOP_OPEN_RX = re.compile(
+    r"(?i)\b(?:"
+    r"(?:which|what)\s+(?:programs?|apps?|applications?|windows)\s+(?:are|do\s+i\s+have|i\s+have|is)\s+(?:open|running)"
+    r"|(?:programs?|apps?|applications?|windows)\s+(?:that\s+are\s+|i\s+have\s+)?open\s+on\s+(?:my|this|the)\s+(?:pc|computer|screen|desktop)"
+    r"|what(?:'s|\s+is)\s+open\s+on\s+(?:my|this|the)\s+(?:pc|computer|screen|desktop)"
+    r"|(?:read|look\s+at|check|see)\s+(?:the\s+|my\s+)?(?:open\s+)?(?:window|screen|dialog(?:\s+box)?)\s+(?:of|in|from)\s+(?:the\s+|my\s+)?\S+"
+    r")"
+)
+_DESKTOP_THING_RX = re.compile(
+    r"(?i)\b(?:window|screen|dialog(?:\s+box)?|pop-?up|message\s+box|error\s+message|tab\s+page|panel|button|field|menu)s?\b"
+)
+_DESKTOP_PROGRAM_RX = re.compile(
+    r"(?i)\b(?:program|app|application|software|desktop\s+app)s?\b(?!\s+(?:store|idea|developer|development))"
+)
+_DESKTOP_ASK_RX = re.compile(
+    r"(?i)\b(?:what\s+(?:does|do|is|'s|are)|what's|read|look\s+at|check|tell\s+me|says?|shows?|showing|saying|see)\b"
+)
+_DESKTOP_NOT_RX = re.compile(
+    r"(?i)\b(?:browser|website|web\s*site|web\s*page|webpage|url|chrome|edge|firefox|safari|tab\b|excel|word\s+(?:doc|document|file)"
+    r"|powerpoint|spreadsheet|workbook|code|coding|repo|terminal|shell|command\s+line|phone)\b"
+)
+
+
+def wants_desktop(text: str) -> bool:
+    """True when the message asks about another PROGRAM's window on this PC
+    (next leaps 35-a): which programs or windows are open, or a program named
+    beside a window, screen, dialog or control of it with a word that asks
+    what it says. A website, a tab, Office files, code and the phone are other
+    tools' work. Pure, linear."""
+    msg = (text or "")[:4000]
+    if _DESKTOP_NOT_RX.search(msg):
+        return False
+    if _DESKTOP_OPEN_RX.search(msg):
+        return True
+    return bool(
+        _DESKTOP_THING_RX.search(msg) and _DESKTOP_PROGRAM_RX.search(msg) and _DESKTOP_ASK_RX.search(msg)
+    )
+
+
 #: TRACING (v1.467.0): words that ask how a figure is built, what uses it,
 #: or what would change it. They arm ``excel_trace`` only beside a
 #: spreadsheet tool the turn already has (``_TRACE_CARRIERS``): on their own

@@ -192,6 +192,9 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # from chat. Allow: it only narrows what another app may do here; its Undo
     # is the user's press only (D-44.2).
     "app_tasks_off": "allow",
+    # Next leaps 35-a (settings/records_desktop): a program switched OFF from
+    # chat. Allow: it only narrows what Jarvis reads; its Undo is a press.
+    "desktop_program_off": "allow",
     # Next leaps 15-b (settings/records_memory): That's wrong from chat — one
     # item the last reply was given from memory, fixed where it is kept. It
     # asks on the card (quoting the item and the owner's words) and has an Undo.
@@ -2456,6 +2459,16 @@ def _app_tasks_snap(platform: Any, name: str) -> Any:
 _SNAP["app_tasks"] = _app_tasks_snap
 
 
+def _desktop_program_snap(platform: Any, name: str) -> Any:
+    from .records_desktop import snap
+
+    return snap(platform, name)
+
+
+#: Next leaps 35-a: what Jarvis may read in a program (settings/records_desktop).
+_SNAP["desktop_program"] = _desktop_program_snap
+
+
 def _memory_fix_snap(platform: Any, name: str) -> Any:
     from .records_memory import snap
 
@@ -2889,6 +2902,11 @@ def restore(platform: Any, desc: dict[str, Any]) -> str:
         from .records_app_tasks import restore_kind as _app_tasks_restore
 
         return _app_tasks_restore(platform, name, prior, desc)
+    if record == "desktop_program":
+        # Next leaps 35-a: back on only on a person's Undo press.
+        from .records_desktop import restore_kind as _desktop_restore
+
+        return _desktop_restore(platform, name, prior, desc)
     if record == "memory_fix":
         # Next leaps 15-b: a That's wrong from the box, chat or the Memory
         # page's Use again (memory/fix: its steps, undone in reverse).
@@ -5428,6 +5446,8 @@ def record_tools(platform: Any) -> list[Tool]:
         *_peer_tools(platform),
         # Next leaps 44-a: which other apps may hand Jarvis tasks (show; off).
         *_app_task_tools(platform),
+        # Next leaps 35-a: a program Jarvis may read, switched off from chat.
+        *_desktop_record_tools(platform),
         # Next leaps 43-a: the model library (what fits; download one).
         *_library_tools(platform),
         # The intelligence plan, release 9: what your own model is good at;
@@ -5482,6 +5502,12 @@ def _app_task_tools(platform: Any) -> list[Tool]:
     from .records_app_tasks import app_task_tools
 
     return app_task_tools(platform)
+
+
+def _desktop_record_tools(platform: Any) -> list[Tool]:
+    from .records_desktop import desktop_record_tools
+
+    return desktop_record_tools(platform)
 
 
 def _upkeep_tools(platform: Any) -> list[Tool]:

@@ -100,6 +100,8 @@ SAFETY_REASONS = frozenset({
     "command", "git", "page", "guarded", "privacy", "undo", "memory",
     # v1.479.0: a tool the MODEL brought into the reply by looking it up.
     "looked_up",
+    # Next leaps 35-a: "Let Jarvis read windows of <program>?" (core/risk_door).
+    "program",
 })
 
 #: How long a turn will hold for an answer before denying honestly. Long

@@ -5981,14 +5981,17 @@ async def chat_stream(
         _rapr = _approvals(d)
         _reason = " ".join(str(getattr(req, "reason", "") or "").split())
         _rargs = dict(args or {})
+        # Next leaps 35-a: the door's question about a PROGRAM (desktop/tools)
+        # carries its own safety reason, "program"; every other ask is "page".
+        _rwhy = _risk_door.reason_of(req)
         _rid, _rfut = _rapr.request(
-            name, _rargs, once_only=True, once_reason=_risk_door.REASON,
+            name, _rargs, once_only=True, once_reason=_rwhy,
         )
         _rframe = {
             "id": _rid, "call_id": "", "tool": name, "args": _rargs,
             "args_hash": "", "quarantined": False, "can_always": False,
             "timeout_s": (max(1, int(_night_turn.card_wait_s)) if _night_turn is not None else 0),
-            "once_only": True, "once_reason": _risk_door.REASON, "floor": True,
+            "once_only": True, "once_reason": _rwhy, "floor": True,
             "asker": "model",
             "why": _reason or f"{name} would act on the page in a way Iron Jarvis asks about first",
         }
@@ -6001,7 +6004,7 @@ async def chat_stream(
                 _tool_session.split(":", 1)[1] if _tool_session.startswith("build:")
                 else str(getattr(body, "thread_id", "") or "")
             ),
-            turn_id=_step_turn, once_only=True, reason=_risk_door.REASON,
+            turn_id=_step_turn, once_only=True, reason=_rwhy,
             thread_for=_turn_thread_lookup(d, _step_turn),
         )
         _rnote.asked()

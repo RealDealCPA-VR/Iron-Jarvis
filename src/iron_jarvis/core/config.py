@@ -387,6 +387,12 @@ def default_permissions() -> dict[str, str]:
         # Idea 32-a: the document open in Word. Looking reads what is selected;
         # a change asks (all or nothing, listed, one Undo, never saved).
         "word_live_look": "allow",
+        # Next leaps 35-a: other programs' windows on this PC. Reading only;
+        # each program is asked about once by the tool's own door
+        # (desktop/tools.py), and the never list is code.
+        "desktop_windows": "allow",
+        "desktop_look": "allow",
+        "desktop_programs": "allow",
         "word_live_edit": "ask",
         "excel_trace": "allow",  # v1.467.0: reads and works out; changes nothing
         # v1.469.0: reads two lists; writes only a NEW result file in the
@@ -545,6 +551,9 @@ def default_permissions() -> dict[str, str]:
         # (its Undo is the user's press). Turning one ON is never a tool.
         "app_tasks": "allow",
         "app_tasks_off": "allow",
+        # Next leaps 35-a (settings/records_desktop): a program switched OFF
+        # from chat; it only narrows what Jarvis reads. Its Undo is a press.
+        "desktop_program_off": "allow",
         # Next leaps 43-a (settings/records_library): the model library. What fits
         # reads only; a download asks every time (its card is once-only and
         # names the size and the free space after).

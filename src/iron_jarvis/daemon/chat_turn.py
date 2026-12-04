@@ -5674,6 +5674,7 @@ _READS_ONLY_TOOLS: frozenset[str] = frozenset({
     "guide_search", "guide_read", "app_search", "app_status", "app_health", "grep", "glob", "code_search",
     "image_info", "view_image", "extract_pdf", "excel_read", "excel_query", "excel_profile", "excel_trace",
     "excel_formula_check", "excel_live_look", "word_live_look", "compare_documents", "pdf_form_fields", "redact_scan",
+    "desktop_windows", "desktop_look", "desktop_programs",
     "document_versions",
     "find_capability", "config_list", "schedule_list", "workflow_list", "goal_list", "night_task_list",
     "start_list",
@@ -6435,6 +6436,13 @@ def settings_ask_tools(
         from ..settings.records_app_tasks import tools_for as _app_tasks_for
 
         names += _app_tasks_for(text)
+        # Next leaps 35-a: which programs Jarvis may read, shown and switched
+        # OFF from chat (never on: that is the user's own answer). The
+        # programs' names are one SQLite read; both lanes run this off the loop.
+        from ..settings.records_desktop import program_names as _desktop_names
+        from ..settings.records_desktop import tools_for as _desktop_for
+
+        names += _desktop_for(text, _desktop_names(d.platform))
         # Next leaps 43-a: the model library ("which models fit my PC",
         # "download the newest coding model that fits"). Pure words; the
         # download asks on its own once-only card.
@@ -7154,6 +7162,24 @@ def _resolve_armed_tools(
 
         if _word_on or wants_live_word(last_user, word_seen(), bool(getattr(body, "attachments", None))):
             auto.append("word_live_look")
+    # HANDS FOR ANY WINDOW (next leaps 35-a): another program's window on this
+    # PC, read through Windows. BOTH lanes arm the list and the look here; the
+    # tools themselves run only in a chat-page turn (the POST lane's call is
+    # refused in words by the tool), and each program is asked about once by
+    # the tool's own door. Two names, one decision, under the same ceiling.
+    if getattr(body, "auto_tools", False):
+        from ..desktop.client import available as _desktop_available
+        from ..tools.autoselect import wants_desktop
+
+        if _desktop_available() and wants_desktop(last_user):
+            for _dname in ("desktop_windows", "desktop_look"):
+                if (
+                    _dname not in explicit
+                    and _dname not in auto
+                    and (_ceiling >= _MAX_ARMED_TOOLS or len(explicit) + len(auto) < _ceiling)
+                    and d.platform.registry.get(_dname) is not None
+                ):
+                    auto.append(_dname)
     # THE CANVAS (next leaps 34-a): a part the user SELECTED on the canvas is
     # their own act, like "Use it in this chat": the change that touches only
     # that part (``docx_edit`` with ``scope_blocks``) is armed whatever the

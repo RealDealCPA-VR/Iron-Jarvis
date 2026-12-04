@@ -230,6 +230,12 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         # Next leaps 44-a: nor which other apps may hand Jarvis tasks (a task
         # from another app must not change what other apps may do).
         "app_tasks_off",
+        # Next leaps 35-a: nor another program's window read, nor a program
+        # switched off: a run that read outside text must not look into the
+        # PC's other programs or change what Jarvis may read.
+        "desktop_windows",
+        "desktop_look",
+        "desktop_program_off",
         # Next leaps 43-a: nor a model downloaded (it fills the drive and
         # reaches a registry on the internet). What fits stays allowed.
         "model_download",

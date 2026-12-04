@@ -61,6 +61,20 @@ STOPPED_TAIL = "The turn was stopped before it was answered."
 NOT_ALLOWED_TAIL = "It did not get the user's OK, so it was not done."
 
 
+#: Next leaps 35-a: the door's question about reading a PROGRAM's windows
+#: (``desktop/tools.DesktopLookTool``) — a SAFETY reason too.
+PROGRAM_REASON = "program"
+#: The reasons a request may carry (anything else reads as :data:`REASON`).
+REASONS = frozenset({REASON, PROGRAM_REASON})
+
+
+def reason_of(req: Any) -> str:
+    """The once-only reason the card for ``req`` carries: its own
+    ``once_reason`` when it is one of :data:`REASONS`, else :data:`REASON`."""
+    why = str(getattr(req, "once_reason", "") or "").strip()
+    return why if why in REASONS else REASON
+
+
 @dataclass(frozen=True)
 class Verdict:
     """A resolver's answer: ``granted`` and, when not, the words that end the
@@ -186,7 +200,7 @@ def refusal_words(reason: str, *, resolver: Any, tail: str = "") -> str:
 
 
 __all__ = [
-    "DECLINED_TAIL", "NO_RESOLVER_TAIL", "NOT_ALLOWED_TAIL", "REASON", "STOPPED_TAIL", "Verdict",
-    "consult", "has_turn", "refusal_words", "register_session", "register_turn", "registered_sessions",
+    "DECLINED_TAIL", "NO_RESOLVER_TAIL", "NOT_ALLOWED_TAIL", "PROGRAM_REASON", "REASON", "REASONS",
+    "STOPPED_TAIL", "Verdict", "consult", "reason_of", "has_turn", "refusal_words", "register_session", "register_turn", "registered_sessions",
     "registered_turns", "resolver_for", "unregister_session", "unregister_turn",
 ]

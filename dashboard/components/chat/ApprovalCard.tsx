@@ -630,6 +630,14 @@ export function ApprovalCard({
         <p data-testid="approval-extension-once" className="text-[11px] leading-relaxed text-zinc-400">
           Adding an extension or an app asks you every time, whatever your approval setting.
         </p>
+      ) : onceOnly && !planAsk && !buildPlanAsk && approval.onceReason === "program" ? (
+        // Next leaps 35-a: "Let Jarvis read windows of <program>?"
+        // (src/iron_jarvis/desktop/tools.py). The answer is KEPT for the
+        // program: Allow lets Jarvis read it, Deny switches it off.
+        <p data-testid="approval-program-once" className="text-[11px] leading-relaxed text-zinc-400">
+          Jarvis asks once for each program before it reads its windows, and keeps your answer. You
+          can change it under Settings › Permissions &amp; ledger › Programs.
+        </p>
       ) : onceOnly && !planAsk && !buildPlanAsk && approval.onceReason !== undefined && approval.onceReason !== "local_only" ? (
         // Fourth review PG-A: a card that asks every time for a reason of
         // its own (a locked app, a batch of changes, its own check) never

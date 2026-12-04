@@ -348,6 +348,7 @@ _LATE_MODEL_MODULES = (
     "..memory.excluded",      # MemoryExcluded — what not to bring up again (next leaps 15-b)
     "..browser.jarvis_sites",  # JarvisBrowserSite — the sites the Jarvis browser may open (next leaps 07-a)
     "..providers.forecast",   # AccountRate — how much of a window an account's tokens take (next leaps 46-b)
+    "..desktop.programs",  # DesktopApp + DesktopNever — the programs Jarvis may read (next leaps 35-a)
     "..browser.replay",  # JarvisReplayRun — a recorded task's runs in the Jarvis browser (next leaps 07-b)
 )
 

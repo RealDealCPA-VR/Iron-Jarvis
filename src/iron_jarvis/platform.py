@@ -238,6 +238,10 @@ class Platform:
     #: ``browser``; its own setting (``jarvis_browser_access``, off by default)
     #: and its own per-site rows. None only on a platform built without it.
     jarvis_browser: "BrowserRuntime | None" = None
+    #: HANDS FOR ANY WINDOW (next leaps 35-a): the programs Jarvis may read
+    #: and the user's own additions to the never list
+    #: (``desktop/programs.DesktopPrograms``). None on a platform built without it.
+    desktop_programs: Any = None
     #: The department's durable WORKLIST (v1.174.0) — which units of a bulk job
     #: exist, which are claimed, which are finished and what each produced. Same
     #: scope as ``blackboard`` (the root session id), so a supervisor and its
@@ -1335,6 +1339,14 @@ def build_platform(
 
     for tool in jarvis_browser_tools(jarvis_browser):
         registry.register(tool)
+    # Next leaps 35-a: reading other programs' windows on this PC, per program
+    # (desktop/): one short-lived child per question, never in the daemon.
+    from .desktop.programs import DesktopPrograms
+    from .desktop.tools import desktop_tools
+
+    desktop_programs = DesktopPrograms(engine)
+    for tool in desktop_tools(desktop_programs, event_bus):
+        registry.register(tool)
     # v1.444.0: the browser's downloads, REMEMBERED (on disk, bounded) from the
     # verified ``browser.download_completed`` events, so a later turn can list
     # them and download_manage can rename / move / copy one; only a file this
@@ -1915,6 +1927,7 @@ def build_platform(
         computeruse=computeruse,
         browser=browser,
         jarvis_browser=jarvis_browser,
+        desktop_programs=desktop_programs,
         terminals=terminals,
         pane_tokens=terminals.pane_tokens,
         mcp_sessions=mcp_sessions,

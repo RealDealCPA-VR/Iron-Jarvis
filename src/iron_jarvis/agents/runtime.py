@@ -5559,7 +5559,7 @@ class AgentRuntime:
             )
             words = reason or f"{name} acts on a page in a way that needs the user's OK"
             spend = SpendCheck(
-                ask=True, words=words, cost_note="", once_only=True, reason=_risk_door.REASON,
+                ask=True, words=words, cost_note="", once_only=True, reason=_risk_door.reason_of(req),
                 dont_ask_skips=False, attended_only=True,
             )
             deny, _grant = await self._pause_for_approval(
