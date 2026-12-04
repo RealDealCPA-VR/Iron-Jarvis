@@ -140,7 +140,7 @@ function runs.
 
 | Package | Area | Files | Imported by | Imports at load time | Imports inside functions only |
 |---|---|---:|---|---|---|
-| `core` | daemon | 35 | **73**: agents, artifacts, assignments, audio_worker, backgrounds, blackboard, brain, browser, capability, capability_search, checks, coach, codehost, codelab, comm, computeruse, connections, connectors, context, creative, daemon, deliverables, detections, documents, envelope, eval, filesearch, fleet, git, goals, guide, harness, harness_bench, hosted, improve, improvement, inbox, integrations, iron_proxy, learning, ltm, maintenance, mcp, mcpserver, meaning_model, media, memory, motivation, onboarding, peers, personas, platform, profile, projects, providers, reflex, repl, sandbox, scheduling, search, secrets, sentinels, settings, skills, templates, terminals, tools, triggers, voice_speak, webhooks, workflows, worklist, workmap | none | __init__, agents, computeruse, detections, harness, iron_proxy, profile, providers, search, secrets, settings, tools |
+| `core` | daemon | 35 | **74**: agents, artifacts, assignments, audio_worker, backgrounds, blackboard, brain, browser, capability, capability_search, checks, coach, codehost, codelab, comm, computeruse, connections, connectors, context, creative, daemon, deliverables, detections, documents, envelope, eval, filesearch, fleet, git, goals, guide, harness, harness_bench, hosted, improve, improvement, inbox, integrations, iron_proxy, learning, ltm, maintenance, mcp, mcpserver, meaning_model, media, memory, motivation, onboarding, peers, personas, platform, profile, projects, providers, reflex, repl, sandbox, scheduling, search, secrets, sentinels, settings, skills, templates, terminals, tools, triggers, tts_worker, voice_speak, webhooks, workflows, worklist, workmap | none | __init__, agents, computeruse, detections, harness, iron_proxy, profile, providers, search, secrets, settings, tools |
 | `tools` | tools | 30 | **48**: agents, assignments, blackboard, brain, browser, capability, capability_search, checks, coach, codelab, comm, computeruse, connectors, core, daemon, documents, eval, filesearch, goals, guide, harness, harness_bench, hosted, improve, inbox, integrations, learning, ltm, mcp, mcpserver, memory, motivation, platform, projects, providers, reflex, sandbox, scheduling, search, secrets, sentinels, settings, skills, triggers, webhooks, workflows, worklist, workmap | browser, computeruse, context, core, detections, harness, media, providers, sandbox | __init__, agents, capability_search, connectors, creative, daemon, deliverables, documents, eval, goals, mcp, onboarding, reflex, repl, scheduling, settings, skills, terminals, workflows |
 | `providers` | providers | 50 | **46**: agents, assignments, brain, browser, capability_search, checks, coach, comm, computeruse, connections, connectors, core, daemon, documents, eval, fleet, goals, harness, harness_bench, history, hosted, improve, improvement, inbox, iron_proxy, learning, ltm, mcp, media, memory, motivation, onboarding, peers, platform, projects, reflex, scheduling, search, sentinels, settings, skills, terminals, tools, triggers, workflows, workmap | context, core, envelope | __init__, agents, browser, comm, computeruse, detections, eval, fleet, harness, hosted, iron_proxy, ltm, mcp, sandbox, terminals, tools |
 | `agents` | agents | 38 | **37**: assignments, browser, capability_search, checks, coach, comm, context, core, daemon, documents, eval, goals, guide, harness, harness_bench, hosted, improve, improvement, iron_proxy, learning, mcpserver, motivation, peers, platform, projects, providers, reflex, scheduling, search, sentinels, settings, skills, tools, triggers, workflows, worklist, workmap | context, core, deliverables, envelope, eval, git, goals, memory, providers, sandbox, tools, worklist | __init__, assignments, blackboard, brain, browser, capability_search, checks, coach, computeruse, daemon, detections, documents, fleet, guide, harness, hosted, iron_proxy, learning, maintenance, mcp, mcpserver, peers, personas, profile, projects, reflex, scheduling, sentinels, skills, workflows, workmap |
@@ -223,7 +223,7 @@ function runs.
 | `harness_bench` | build | 410 | **1**: daemon | __init__, core | agents, daemon, detections, eval, harness, iron_proxy, personas, platform, providers, terminals, tools |
 | `ocr_worker` | documents | 1 | **1**: daemon | none | none |
 | `office_worker` | documents | 1 | **1**: daemon | none | __init__, excel_worker |
-| `tts_worker` | chat | 1 | **1**: daemon | __init__, voice_g2p, voice_model | none |
+| `tts_worker` | chat | 1 | **1**: daemon | __init__, voice_g2p, voice_model | core |
 | `voice_g2p` | chat | 1 | **1**: tts_worker | none | none |
 
 ## Packages that import each other at load time
@@ -237,7 +237,7 @@ import inside the function instead.
 2. (3) `daemon`, `peers`, `settings`
 3. (2) `connectors`, `mcp`
 
-Counting imports inside functions too, 75 of the 85 packages
+Counting imports inside functions too, 76 of the 85 packages
 reach one another, so at run time almost any change can reach almost
 anything. That is why `--impact` lists the direct importers by file and
 the tests that import them.
@@ -260,7 +260,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | httpx | `httpx>=0.27` | agents, backgrounds, brain, comm, connections, core, daemon, envelope, fleet, improve, integrations, iron_proxy, ltm, mcp, media, memory, onboarding, peers, platform, providers, skills, tools |
 | mammoth | `mammoth>=1.12.0` | daemon |
 | markitdown | `markitdown[pdf]>=0.1.6` | documents |
-| numpy | `numpy>=2.5.0` | core, tts_worker |
+| numpy | `numpy>=2.5.0` | core |
 | onnxruntime | `onnxruntime>=1.20` | meaning_model, tts_worker |
 | openpyxl | `openpyxl>=3.1.5` | checks, daemon, deliverables, documents, skills |
 | paramiko | `paramiko>=3.4` | ltm |
