@@ -1,0 +1,292 @@
+"""Your phone (next leaps 11-a): what a paired phone is refused, in words.
+
+Driven through the real door (``phone/door.PhoneDoor``) in front of a real
+``create_app``; the network is an httpx ASGI transport from a Tailscale
+address, as in ``test_leap11a_phone_door_auth.py``.
+
+  R1 THE ROUTE CENSUS: every route of the app is classed, allowed
+     (``phone/census.ALLOWED``) or refused (``phone/allowed.REFUSED``), and
+     no census line names a route that is gone. A failure prints the lines.
+  R2 every class of refused route answers 403 in words, with the PC page.
+  R3 a route in neither list is refused ("not on your phone yet").
+  R4 the refusals that depend on what is sent, each where the body is read:
+     who may reach this PC (``lan_access``, ``phone_access``, ``phone_port``),
+     Emergency stop off (on is allowed), a chat's or a coding session's
+     Local only off, and a card answered one action at a time.
+  R5 the PC's own /phone routes refuse a phone again, behind the door.
+  R6 pages: only the pages checked at 390 px open; any other page, and the
+     coding view, answer "Open this on your PC".
+"""
+
+from __future__ import annotations
+
+import json
+from contextlib import aclosing
+
+import httpx
+import pytest
+from starlette.routing import Route, WebSocketRoute
+
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.phone import allowed as A
+from iron_jarvis.phone import census
+from iron_jarvis.phone import door as PD
+from iron_jarvis.phone.context import FROM_PHONE
+from iron_jarvis.phone.door import PhoneDoor
+
+INSTALL = "install-word-for-the-phone-tests"
+PC = "100.100.1.1"
+PHONE = "100.64.0.5"
+ORIGIN = f"http://{PC}:8789"
+SAME = {"Origin": ORIGIN}
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL)
+    app = create_app(str(tmp_path / "pc"))
+    platform = app.state.platform
+    door = PhoneDoor(platform, app)
+    platform.phone_door = door
+    return app, door
+
+
+def phone_client(door: PhoneDoor) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=door, client=(PHONE, 51000))
+    return httpx.AsyncClient(transport=transport, base_url=f"http://{PC}:8789", follow_redirects=False)
+
+
+async def paired(door: PhoneDoor) -> httpx.AsyncClient:
+    c = phone_client(door)
+    code, _ = door.codes.make()
+    r = await c.post("/pair", data={"code": code, "name": "Pocket"}, headers=SAME)
+    assert r.status_code == 303, r.text
+    return c
+
+
+def _routes(app) -> set[tuple[str, str]]:
+    out: set[tuple[str, str]] = set()
+    for r in app.routes:
+        if isinstance(r, WebSocketRoute):
+            out.add(("WS", r.path))
+        elif isinstance(r, Route):
+            out |= {(m, r.path) for m in (r.methods or []) if m != "HEAD"}
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# R1 the census
+# --------------------------------------------------------------------------- #
+
+
+def test_every_route_is_classed_and_no_census_line_is_stale(setup):
+    app, _door = setup
+    routes = _routes(app)
+    assert len(routes) > 500  # the real app, not a stub
+    unclassed = sorted(
+        (rt for rt in routes if rt not in census.ALLOWED and A.refusal_for(*rt) is None), key=lambda x: (x[1], x[0])
+    )
+    assert not unclassed, (
+        "routes a paired phone has not been classed for: add each to phone/census.ALLOWED, or to "
+        "phone/allowed.REFUSED with its words:\n" + "\n".join(f"    ({m!r}, {p!r})," for m, p in unclassed)
+    )
+    stale = sorted(census.ALLOWED - routes)
+    assert not stale, "census lines for routes that are gone:\n" + "\n".join(map(repr, stale))
+    both = sorted(rt for rt in census.ALLOWED if A.refusal_for(*rt) is not None)
+    assert not both, "routes both allowed and refused: " + repr(both)
+
+
+# --------------------------------------------------------------------------- #
+# R2 every class answers in words
+# --------------------------------------------------------------------------- #
+
+#: One real request per refused class: (method, path under /api, body).
+SAMPLES: list[tuple[str, str, str, dict | None]] = [
+    ("secrets", "GET", "/api/secrets", None),
+    ("secrets", "POST", "/api/config/secret", {"name": "x", "value": "y"}),
+    ("terminals", "GET", "/api/terminals", None),
+    ("destinations", "POST", "/api/comm/channels", {"name": "x"}),
+    ("destinations", "DELETE", "/api/comm/channels/slack", None),
+    ("apps", "POST", "/api/mcp/servers", {"name": "x"}),
+    ("model_servers", "POST", "/api/fleet/nodes", {"name": "x"}),
+    ("accounts", "DELETE", "/api/connections/openai", None),
+    ("computers", "GET", "/api/peers", None),
+    ("phones", "GET", "/api/phone", None),
+    ("phones", "POST", "/api/phone/code", None),
+    ("restore", "POST", "/api/maintenance/restore", {}),
+    ("updates", "POST", "/api/update/apply", {}),
+    ("updates", "POST", "/api/shutdown", {}),
+    ("cards", "POST", "/api/computeruse/approvals/x/approve", {}),
+    ("developer", "GET", "/api/openapi.json", None),
+]
+
+
+def test_the_samples_cover_every_refused_class():
+    assert {k for k, *_ in SAMPLES} == {r.key for r in A.REFUSED} - {"other_doors"}
+    # the doors that belong to other computers and services, by template
+    for m, t in [("POST", "/agents/task-door/task"), ("WS", "/browser/ws"), ("POST", "/browser/pair")]:
+        got = A.refusal_for(m, t)
+        assert got is not None and got.key == "other_doors"
+
+
+@pytest.mark.parametrize(("key", "method", "path", "body"), SAMPLES, ids=[f"{s[0]}:{s[2]}" for s in SAMPLES])
+async def test_each_refused_class_answers_in_words(setup, key, method, path, body):
+    _app, door = setup
+    c = await paired(door)
+    async with aclosing(c):
+        r = await c.request(method, path, headers=SAME, content=None if body is None else json.dumps(body))
+    assert r.status_code == 403, (path, r.status_code, r.text)
+    got = r.json()
+    assert got["code"] == A.CODE and got["place"] == A.ON_YOUR_PC
+    want = A.refusal_for(*_template_of(_app, method, path))
+    assert want is not None and want.key == key
+    assert got["detail"] == want.words and "your PC" in got["detail"]
+    assert got["href"] == want.href and got["href"].startswith("/")
+
+
+def _template_of(app, method: str, path: str) -> tuple[str, str]:
+    found = A.RouteMatcher(app).template("http", method, path[len("/api"):])
+    assert found is not None, path
+    return found
+
+
+# --------------------------------------------------------------------------- #
+# R3 a route in neither list
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_route_not_in_the_census_is_refused(setup, monkeypatch):
+    _app, door = setup
+    c = await paired(door)
+    async with aclosing(c):
+        assert (await c.get("/api/health")).status_code == 200
+        monkeypatch.setattr(census, "ALLOWED", census.ALLOWED - {("GET", "/health")})
+        r = await c.get("/api/health")
+        assert r.status_code == 403 and r.json()["detail"] == A.NOT_YET
+        nothing = await c.get("/api/no/such/route/at/all")
+        assert nothing.status_code == 403 and nothing.json()["detail"] == A.NOT_YET
+
+
+# --------------------------------------------------------------------------- #
+# R4 refusals that depend on the body
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("key", ["lan_access", "phone_access", "phone_port"])
+async def test_who_may_reach_this_pc_is_changed_on_the_pc(setup, key):
+    app, door = setup
+    value = 8790 if key == "phone_port" else True
+    before = getattr(app.state.platform.config, key)
+    c = await paired(door)
+    async with aclosing(c):
+        r = await c.put("/api/settings/values", json={"values": {key: value}}, headers=SAME)
+    assert r.status_code in (400, 403, 422), r.text
+    assert "on your PC, not from your phone" in r.text
+    assert getattr(app.state.platform.config, key) == before
+
+
+async def test_another_setting_still_changes_from_the_phone(setup):
+    app, door = setup
+    c = await paired(door)
+    before = app.state.platform.config.autonomy_kill_switch
+    async with aclosing(c):
+        r = await c.put("/api/settings/values", json={"values": {"autonomy_kill_switch": not before}},
+                        headers=SAME)
+    assert r.status_code == 200, r.text
+    assert app.state.platform.config.autonomy_kill_switch is (not before)
+
+
+async def test_emergency_stop_turns_on_from_the_phone_never_off(setup):
+    app, door = setup
+    c = await paired(door)
+    async with aclosing(c):
+        on = await c.post("/api/autonomy/kill", json={"enabled": True}, headers=SAME)
+        assert on.status_code == 200, on.text
+        assert app.state.platform.config.autonomy_kill_switch is True
+        off = await c.post("/api/autonomy/kill", json={"enabled": False}, headers=SAME)
+        assert off.status_code == 403 and "Emergency stop is turned off on your PC" in off.json()["detail"]
+        by_setting = await c.put("/api/settings/values", json={"values": {"autonomy_kill_switch": False}},
+                                 headers=SAME)
+        assert by_setting.status_code != 200
+    assert app.state.platform.config.autonomy_kill_switch is True
+
+
+async def test_a_card_answered_one_action_at_a_time_waits_for_the_pc(setup):
+    app, door = setup
+    approvals = app.state.platform.approvals
+    once_id, once_fut = approvals.request("git_push", {"branch": "x"}, once_only=True, once_reason="git")
+    plain_id, plain_fut = approvals.request("read_file", {"path": "a.txt"})
+    c = await paired(door)
+    async with aclosing(c):
+        r = await c.post(f"/api/chat/approvals/{once_id}", json={"decision": "once"}, headers=SAME)
+        assert r.status_code == 403 and "answered on your PC" in r.json()["detail"]
+        assert not once_fut.done()
+        ok = await c.post(f"/api/chat/approvals/{plain_id}", json={"decision": "deny"}, headers=SAME)
+        assert ok.status_code == 200, ok.text
+    assert plain_fut.done()
+
+
+async def test_a_chats_local_only_is_not_turned_off_from_the_phone(setup):
+    app, door = setup
+    c = await paired(door)
+    async with aclosing(c):
+        made = await c.put("/api/chat/threads/new", json={"messages": [], "setup": {"local_only": True}},
+                           headers=SAME)
+        assert made.status_code == 200, made.text
+        tid = made.json()["id"]
+        off = await c.put(f"/api/chat/threads/{tid}", json={"setup": {}}, headers=SAME)
+        assert off.status_code == 403 and "Local only is turned off on your PC" in off.json()["detail"]
+        still = await c.put(f"/api/chat/threads/{tid}", json={"setup": {"local_only": True}, "title": "t"},
+                            headers=SAME)
+        assert still.status_code == 200, still.text
+        autosave = await c.put(f"/api/chat/threads/{tid}", json={"messages": []}, headers=SAME)
+        assert autosave.status_code == 200, autosave.text
+
+
+# --------------------------------------------------------------------------- #
+# R5 the PC's /phone routes, behind the door
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_phone_routes_refuse_a_phone_even_past_the_door(setup, monkeypatch):
+    app, door = setup
+    c = await paired(door)
+    monkeypatch.setattr(PD.A, "verdict", lambda *a, **k: ("ok", None))  # as if the door's list missed it
+    async with aclosing(c):
+        for method, path in [("GET", "/api/phone"), ("POST", "/api/phone/code"),
+                             ("POST", "/api/phone/devices/x/off"), ("DELETE", "/api/phone/devices/x")]:
+            r = await c.request(method, path, headers=SAME)
+            assert r.status_code == 403, (path, r.text)
+            assert "added and switched off on your PC" in r.json()["detail"]
+
+
+def test_the_mark_is_the_phone_id_only_while_handed_in():
+    from iron_jarvis.phone.context import from_phone
+
+    assert from_phone() == ""
+    token = FROM_PHONE.set("phone_1")
+    try:
+        assert from_phone() == "phone_1"
+        assert from_phone({"ij_phone": "phone_2"}) == "phone_2"
+    finally:
+        FROM_PHONE.reset(token)
+    assert from_phone() == ""
+
+
+# --------------------------------------------------------------------------- #
+# R6 pages
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_page_not_checked_at_390px_answers_open_this_on_your_pc(setup):
+    _app, door = setup
+    c = await paired(door)
+    async with aclosing(c):
+        for path in ("/settings", "/terminals", "/chat?view=code", "/fleet"):
+            r = await c.get(path)
+            assert r.status_code == 200 and A.ON_YOUR_PC in r.text, path
+            assert "<script" not in r.text.lower()
+        post = await c.post("/chat", headers=SAME)
+        assert post.status_code == 405
+    assert A.page_allowed("/chat", {}) and A.page_allowed("/", {})
+    assert not A.page_allowed("/chat", {"view": ["code"]})

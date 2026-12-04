@@ -3403,6 +3403,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         "load up the page I'm building",
         'open the cart page on my computer',
     ),
+    'page_your_phone': (
+        'open the phone card',
+        'where do I add my phone',
+        'see my paired phones',
+        'show the QR code for my phone',
+        'where is the phone access setting',
+        'switch off my old phone in settings',
+        'which phones can open Jarvis',
+        'the page for using Jarvis on my phone',
+    ),
     'page_other_computers': (
         'see my paired computers',
         'show a pairing code',

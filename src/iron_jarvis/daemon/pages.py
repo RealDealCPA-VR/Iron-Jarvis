@@ -215,6 +215,11 @@ PAGES: tuple[Page, ...] = (
          "Pair this computer with another one running Iron Jarvis (one shows a six-digit pairing code, the "
          "other types it), so each can hand the other tasks; check or remove a paired computer.",
          in_settings=True),
+    # Next leaps 11-a: a paired phone opens the real app through Tailscale.
+    Page("page_your_phone", "Your phone", _section("connections-phone"),
+         "Let a paired phone open Iron Jarvis through Tailscale: add your phone with a QR code and six digits, "
+         "see when each phone was last used, and switch one off.",
+         in_settings=True),
     Page("page_memory_profile", "Memory profile", _section("memory-brain-profile"),
          "Your main memory base, and how Iron Jarvis searches it and saves new knowledge to it.",
          in_settings=True),

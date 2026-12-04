@@ -1,0 +1,378 @@
+"use client";
+
+/**
+ * Your phone (next leaps 11-a): Settings › Connections › Your phone.
+ *
+ * 1. "Let a paired phone reach this PC" (the `phone_access` setting, which
+ *    this card controls: SettingsHome CONTROLLED_IN_SECTION). Saved through
+ *    the one settings writer, so the change has its Undo in the ledger; the
+ *    door opens or closes at once (no restart).
+ * 2. Add your phone: the six digits, the address to open on the phone and its
+ *    QR code (the QR holds the address only; the digits are typed).
+ * 3. The paired phones: when each was last used and from where, Rename,
+ *    Switch off (it is refused at its next tap and its live view closes),
+ *    Remove.
+ *
+ * Reads: on mount, after the daemon comes back, after a press, on a
+ * `phone.*` event, and when a shown code runs out. Never on a clock.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Smartphone } from "lucide-react";
+import { ApiError, del, get, patch, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useEvents } from "@/lib/useEvents";
+import { timeAgo } from "@/lib/format";
+import { Button, Card, ConfirmButton, LoaderInline } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
+import {
+  ADD,
+  ADD_STEPS,
+  CODE_LABEL,
+  CODE_TRIED_OUT,
+  INTRO,
+  NO_PHONES,
+  PHONES_HEADING,
+  PHONE_EVENT_TYPES,
+  PHONE_SETTING_KEY,
+  REMOVE,
+  REMOVE_CONFIRM,
+  RENAME,
+  SAVE,
+  SAVED_OFF,
+  SAVED_ON,
+  STOP_CODE,
+  SWITCH_OFF,
+  SWITCH_OFF_CONFIRM,
+  TAILSCALE_STEPS,
+  TITLE,
+  TOGGLE_LABEL,
+  decodeView,
+  doorLine,
+  phoneLine,
+  qrPicture,
+  removeTitle,
+  switchOffTitle,
+  type PairedPhone,
+  type PhoneView,
+} from "@/lib/yourPhone";
+
+/** A burst of events is one read. */
+const EVENT_REREAD_MS = 600;
+
+function failureWords(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && err.message) return err.message;
+  return fallback;
+}
+
+function PhoneRow({
+  phone,
+  busy,
+  onOff,
+  onRemove,
+  onRename,
+}: {
+  phone: PairedPhone;
+  busy: boolean;
+  onOff: () => void | Promise<void>;
+  onRemove: () => void | Promise<void>;
+  onRename: (name: string) => void | Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(phone.name);
+  return (
+    <li className="flex flex-wrap items-center gap-2 py-2" data-testid={`phone-row-${phone.id}`}>
+      <div className="min-w-0 flex-1">
+        {editing ? (
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setEditing(false);
+              void onRename(name);
+            }}
+          >
+            <input
+              aria-label={`New name for ${phone.name}`}
+              className="field w-40 max-w-full text-[13px]"
+              maxLength={40}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <Button size="sm" type="submit" disabled={busy || !name.trim()}>
+              {SAVE}
+            </Button>
+          </form>
+        ) : (
+          <div className="truncate text-[13px] text-zinc-200">{phone.name}</div>
+        )}
+        <div className="text-[12px] text-zinc-400">{phoneLine(phone, timeAgo)}</div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {!editing && (
+          <Button size="sm" disabled={busy} onClick={() => setEditing(true)}>
+            {RENAME}
+          </Button>
+        )}
+        {!phone.switchedOffAt && (
+          <ConfirmButton
+            label={SWITCH_OFF}
+            confirmLabel={SWITCH_OFF_CONFIRM}
+            title={switchOffTitle(phone.name)}
+            testId={`phone-off-${phone.id}`}
+            disabled={busy}
+            onConfirm={onOff}
+          />
+        )}
+        <ConfirmButton
+          label={REMOVE}
+          confirmLabel={REMOVE_CONFIRM}
+          title={removeTitle(phone.name)}
+          testId={`phone-remove-${phone.id}`}
+          disabled={busy}
+          onConfirm={onRemove}
+        />
+      </div>
+    </li>
+  );
+}
+
+export function YourPhone() {
+  const [view, setView] = useState<PhoneView | null>(null);
+  const [failure, setFailure] = useState<ApiError | null>(null);
+  const [supported, setSupported] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [qr, setQr] = useState<Record<string, string>>({});
+  const epoch = useDaemonEpoch();
+  const seq = useRef(0);
+
+  const load = useCallback(async () => {
+    const mine = ++seq.current;
+    try {
+      const raw = await get<unknown>("/phone");
+      if (mine !== seq.current) return;
+      setView(decodeView(raw));
+      setFailure(null);
+      setSupported(true);
+    } catch (err) {
+      if (mine !== seq.current) return;
+      // An older Iron Jarvis has no paired phones: show nothing broken.
+      if (err instanceof ApiError && err.status === 404) {
+        setSupported(false);
+        return;
+      }
+      setFailure(err instanceof ApiError ? err : new ApiError(String(err), 0));
+    }
+  }, []);
+
+  const take = useCallback((raw: unknown) => {
+    seq.current += 1;
+    setView(decodeView(raw));
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, epoch]);
+
+  // A phone paired, was switched off or renamed, or the code ended.
+  const { events } = useEvents(5, { types: PHONE_EVENT_TYPES });
+  const newest = events[0]?.id ?? "";
+  const newestType = events[0]?.type ?? "";
+  useEffect(() => {
+    if (!newest) return;
+    if (newestType === "phone.code_ended") setNote(CODE_TRIED_OUT);
+    const t = setTimeout(() => void load(), EVENT_REREAD_MS);
+    return () => clearTimeout(t);
+  }, [newest, newestType, load]);
+
+  // A shown code runs out: read once at that moment, so it is not left up.
+  const codeEnds = view?.code?.expiresAt ?? "";
+  useEffect(() => {
+    if (!codeEnds) return;
+    const wait = Date.parse(codeEnds) - Date.now();
+    if (!Number.isFinite(wait)) return;
+    const t = setTimeout(() => void load(), Math.min(Math.max(0, wait) + 500, 2_147_483_647));
+    return () => clearTimeout(t);
+  }, [codeEnds, load]);
+
+  // The QR pictures for the shown code's addresses (fetched once per code).
+  const shown = view?.code?.shown ?? "";
+  const addressKey = (view?.addresses ?? []).join(",");
+  useEffect(() => {
+    if (!shown || !addressKey) {
+      setQr({});
+      return;
+    }
+    let live = true;
+    const made: string[] = [];
+    void (async () => {
+      const next: Record<string, string> = {};
+      for (const a of addressKey.split(",")) {
+        const url = await qrPicture(a);
+        if (url) {
+          next[a] = url;
+          made.push(url);
+        }
+      }
+      if (live) setQr(next);
+    })();
+    return () => {
+      live = false;
+      for (const u of made) {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+  }, [shown, addressKey]);
+
+  async function press(fn: () => Promise<unknown>, fallback: string, after?: (raw: unknown) => void) {
+    setBusy(true);
+    setNote("");
+    try {
+      const raw = await fn();
+      if (after) after(raw);
+      else void load();
+    } catch (err) {
+      setNote(failureWords(err, fallback));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggle(on: boolean) {
+    await press(
+      () => put("/settings/values", { values: { [PHONE_SETTING_KEY]: on } }),
+      "That could not be saved. Try again.",
+      () => {
+        setNote(on ? SAVED_ON : SAVED_OFF);
+        void load();
+      },
+    );
+  }
+
+  if (!supported) return null;
+
+  return (
+    <Card title={TITLE} icon={<Smartphone size={15} />}>
+      <div className="space-y-4 text-[13px]" data-testid="your-phone">
+        <p className="text-zinc-400">{INTRO}</p>
+        {failure && !view && <LoadFailedLine thing="Your paired phones" error={failure} onRetry={() => void load()} />}
+        {!view && !failure && <LoaderInline label="Reading your phones…" />}
+        {view && (
+          <>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={view.on}
+                aria-label={TOGGLE_LABEL}
+                data-testid="phone-access-switch"
+                disabled={busy}
+                onClick={() => void toggle(!view.on)}
+                className={`relative h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
+                  view.on ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
+                }`}
+              >
+                <span
+                  className={`absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full transition-all ${
+                    view.on ? "left-[0.95rem] bg-accent" : "left-[3px] bg-zinc-400"
+                  }`}
+                />
+              </button>
+              <span className="text-zinc-200">{TOGGLE_LABEL}</span>
+            </div>
+            {doorLine(view) && (
+              <p className="text-zinc-400" data-testid="phone-door-line">
+                {doorLine(view)}
+              </p>
+            )}
+            {view.on && !view.tailscale && (
+              <ol className="list-decimal space-y-1 pl-5 text-zinc-300" data-testid="phone-tailscale-steps">
+                {TAILSCALE_STEPS.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ol>
+            )}
+            {view.on && view.running && view.tailscale && !view.code && (
+              <Button
+                variant="primary"
+                disabled={busy}
+                data-testid="phone-add"
+                onClick={() => void press(() => post("/phone/code"), "A code could not be shown. Try again.", take)}
+              >
+                {ADD}
+              </Button>
+            )}
+            {view.code && (
+              <div className="space-y-3 rounded-lg border border-white/10 p-3" data-testid="phone-code">
+                <ol className="list-decimal space-y-1 pl-5 text-zinc-300">
+                  {ADD_STEPS.map((s) => (
+                    <li key={s}>{s}</li>
+                  ))}
+                </ol>
+                <div>
+                  <div className="text-[12px] text-zinc-400">{CODE_LABEL}</div>
+                  <div className="font-mono text-2xl tracking-widest text-zinc-100" data-testid="phone-code-digits">
+                    {view.code.shown}
+                  </div>
+                </div>
+                {view.pairUrls.map((u, i) => (
+                  <div key={u} className="flex flex-wrap items-center gap-3">
+                    {qr[view.addresses[i]] && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={qr[view.addresses[i]]}
+                        alt={`QR code of ${u}`}
+                        width={160}
+                        height={160}
+                        className="rounded bg-white p-1"
+                      />
+                    )}
+                    <code className="break-all text-zinc-200">{u}</code>
+                  </div>
+                ))}
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void press(() => post("/phone/code/cancel"), "Try again.", take)}
+                >
+                  {STOP_CODE}
+                </Button>
+              </div>
+            )}
+            <div>
+              <div className="mb-1 text-[12px] uppercase tracking-wide text-zinc-500">{PHONES_HEADING}</div>
+              {view.phones.length === 0 ? (
+                <p className="text-zinc-400">{NO_PHONES}</p>
+              ) : (
+                <ul className="divide-y divide-white/5">
+                  {view.phones.map((p) => (
+                    <PhoneRow
+                      key={p.id}
+                      phone={p}
+                      busy={busy}
+                      onOff={() => press(() => post(`/phone/devices/${encodeURIComponent(p.id)}/off`), "Try again.")}
+                      onRemove={() => press(() => del(`/phone/devices/${encodeURIComponent(p.id)}`), "Try again.")}
+                      onRename={(name) =>
+                        press(() => patch(`/phone/devices/${encodeURIComponent(p.id)}`, { name }), "Try again.")
+                      }
+                    />
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
+        )}
+        {note && (
+          <p className="text-zinc-300" role="status" data-testid="phone-note">
+            {note}
+          </p>
+        )}
+      </div>
+    </Card>
+  );
+}

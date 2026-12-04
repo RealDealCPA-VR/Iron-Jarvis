@@ -215,6 +215,7 @@ function runs.
 | `connections` | connections | 7 | **2**: daemon, platform | core | providers |
 | `filesearch` | documents | 4 | **2**: daemon, platform | core, tools | documents, memory |
 | `meaning_model` | memory | 1 | **2**: daemon, memory | none | core |
+| `phone` | messaging | 8 | **2**: daemon, settings | core | peers |
 | `secrets` | tools | 4 | **2**: core, platform | core, tools | none |
 | `voice_speak` | chat | 1 | **2**: daemon, onboarding | __init__, voice_model | core, providers |
 | `audio_worker` | messaging | 1 | **1**: daemon | none | core |
@@ -260,7 +261,7 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | docker | `docker>=7.1.0` | not imported directly |
 | fastapi | `fastapi>=0.115` | browser, capability, comm, core, daemon, documents, harness_bench, improve, peers, settings |
 | fpdf2 | `fpdf2>=2.8.7` | documents |
-| httpx | `httpx>=0.27` | agents, backgrounds, brain, comm, connections, core, daemon, envelope, fleet, improve, integrations, iron_proxy, ltm, mcp, media, memory, onboarding, peers, platform, providers, skills, tools |
+| httpx | `httpx>=0.27` | agents, backgrounds, brain, comm, connections, core, daemon, envelope, fleet, improve, integrations, iron_proxy, ltm, mcp, media, memory, onboarding, peers, phone, platform, providers, skills, tools |
 | mammoth | `mammoth>=1.12.0` | daemon |
 | markitdown | `markitdown[pdf]>=0.1.6` | documents |
 | numpy | `numpy>=2.5.0` | core |
@@ -280,13 +281,14 @@ its `packaging/ironjarvis.spec` entry checked on the frozen build.
 | pywinpty | `pywinpty>=3.0.5` | terminals |
 | pyyaml | `pyyaml>=6.0.3` | detections, documents, harness, skills |
 | rich | `rich>=13` | daemon |
+| segno | `segno>=1.6` | daemon |
 | sqlalchemy | `sqlalchemy>=2.0` | agents, artifacts, assignments, blackboard, browser, capability_search, checks, codelab, comm, computeruse, connections, context, core, daemon, detections, documents, eval, harness, hosted, improve, inbox, integrations, learning, ltm, media, memory, motivation, onboarding, peers, personas, platform, profile, projects, reflex, scheduling, search, secrets, sentinels, settings, skills, templates, tools, triggers, webhooks, workflows, worklist, workmap |
 | sqlmodel | `sqlmodel>=0.0.21` | agents, artifacts, assignments, blackboard, brain, browser, capability, capability_search, checks, coach, codelab, comm, computeruse, connections, connectors, context, core, creative, daemon, desktop, detections, documents, eval, filesearch, fleet, goals, guide, harness, hosted, improve, improvement, inbox, integrations, learning, ltm, mcpserver, media, memory, motivation, onboarding, peers, personas, platform, profile, projects, providers, reflex, scheduling, search, secrets, sentinels, settings, skills, templates, tools, triggers, webhooks, workflows, worklist, workmap |
 | starlette | `starlette>=0.40` | daemon |
 | tomli-w | `tomli-w>=1.0` | core, mcpserver |
 | typer | `typer>=0.12` | daemon, harness_bench |
 | tzdata | `tzdata>=2024.1` | not imported directly (pulled in by another library) |
-| uvicorn | `uvicorn[standard]>=0.30` | core, daemon |
+| uvicorn | `uvicorn[standard]>=0.30` | core, daemon, phone |
 | vosk | `vosk>=0.3.45` | audio_worker, browser, daemon |
 | winrt-runtime | `winrt-*` (7 wheels, Windows only) | ocr_worker |
 | xlrd | `xlrd>=2.0.1` | documents |

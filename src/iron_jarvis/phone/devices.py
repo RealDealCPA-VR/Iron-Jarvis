@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import secrets
 import threading
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -356,19 +357,22 @@ class PhoneDevices:
 
 
 _STORE_LOCK = threading.Lock()
+#: One store per database, whatever object asks for it: the chat tools hold
+#: the platform through a forwarding wrapper (``platform._LazyPlatform``),
+#: and two stores over one table would each keep their own copy of the rows
+#: (a phone paired through one would be unknown to the other).
+_STORES: "weakref.WeakKeyDictionary[Any, PhoneDevices]" = weakref.WeakKeyDictionary()
 
 
 def store_for(platform: Any) -> PhoneDevices:
-    """The platform's one :class:`PhoneDevices` (made once, under a lock)."""
+    """The one :class:`PhoneDevices` of the platform's database (made once,
+    under a lock)."""
+    engine = platform.engine
     with _STORE_LOCK:
-        store = getattr(platform, "_phone_devices", None)
-        if isinstance(store, PhoneDevices) and store.engine is platform.engine:
-            return store
-        store = PhoneDevices(platform.engine)
-        try:
-            setattr(platform, "_phone_devices", store)
-        except Exception:  # noqa: BLE001
-            pass
+        store = _STORES.get(engine)
+        if store is None:
+            store = PhoneDevices(engine)
+            _STORES[engine] = store
         return store
 
 

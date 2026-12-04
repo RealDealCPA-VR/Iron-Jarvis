@@ -17,6 +17,7 @@
 import { useEffect, useState } from "react";
 import { KeyRound, ShieldCheck, Trash2 } from "lucide-react";
 import { ijToken, setIjToken } from "@/lib/api";
+import { onPhoneDoor } from "@/lib/phoneDoor";
 import { isDesktopShell } from "@/lib/desktopShell";
 import { Card, SectionLabel, SuccessNote } from "@/components/ui";
 
@@ -27,11 +28,14 @@ export function DaemonTokenCard() {
   // Resolved after mount: `window` is absent during SSR, and the desktop
   // preload has written the token before any effect runs.
   const [seededByDesktop, setSeededByDesktop] = useState(false);
+  // Next leaps 11-a: a paired phone holds no token, so it has no box.
+  const [phone, setPhone] = useState(false);
 
   useEffect(() => {
     const t = ijToken();
     setToken(t);
     setSeededByDesktop(isDesktopShell() && t.trim().length > 0);
+    setPhone(onPhoneDoor());
   }, []);
 
   function saveToken() {
@@ -44,6 +48,8 @@ export function DaemonTokenCard() {
     setToken("");
     setTokenNote("Token cleared.");
   }
+
+  if (phone) return null;
 
   if (seededByDesktop) {
     return (

@@ -98,6 +98,8 @@ export const RETIRED_ON_SCREEN: readonly Retired[] = [
   // A Build session's branch lives in a git worktree beside the repository
   // (v1.375.0); a person reads "its own copy of the folder".
   onScreen("worktree", /\bworktrees?\b/i, "its own copy of the folder"),
+  // Next leaps 11-a: one name for the phone that opens Iron Jarvis.
+  onScreen("phone app", /\bphone (?:app|access)\b/i, "paired phone (Settings › Connections › Your phone)"),
   // The undo journal's word for a write it cannot reverse.
   onScreen("no safe inverse", /\bno safe inverse\b/i, "can't be undone"),
   // Connections headings a person read as engine-room words (v1.420.0, lane P).

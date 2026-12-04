@@ -191,7 +191,7 @@ async def test_a_phone_unused_for_thirty_days_pairs_again(setup):
     app, door = setup
     now = [utcnow()]
     platform = app.state.platform
-    platform._phone_devices = D.PhoneDevices(platform.engine, clock=lambda: now[0])
+    monkeypatch.setitem(D._STORES, platform.engine, D.PhoneDevices(platform.engine, clock=lambda: now[0]))
     async with phone_client(door) as c:
         code, _ = door.codes.make()
         await _try(c, code)

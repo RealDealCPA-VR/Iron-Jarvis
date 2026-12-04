@@ -246,16 +246,16 @@ def phone_tools(platform: Any) -> list[Tool]:
 # --------------------------------------------------------------------------- #
 # the words that bring them to a chat reply
 # --------------------------------------------------------------------------- #
-_PHONE = re.compile(r"\b(?:my\s+phone|the\s+phone|paired\s+phones?|phones?\s+(?:app|access)|your\s+phone)\b",
+_PHONE = re.compile(r"\b(?:(?:my|the|your)\s+(?:\w+\s+)?phone|paired\s+phones?|phones?\s+(?:app|access))\b",
                     re.IGNORECASE)
 _ABOUT = re.compile(
     r"\b(?:connected|paired|pair(?:ing)?|reach|open|use[ds]?|access|status|signed\s+in|last\s+used"
-    r"|switch(?:ed)?\s+off|turn(?:ed)?\s+off|disconnect|block|revoke|lost|stolen)\b",
+    r"|(?:switch|turn|cut)(?:ed)?\s+(?:[\w']+\s+){0,3}?off|disconnect|block|revoke|lost|stolen)\b",
     re.IGNORECASE,
 )
 _OFF = re.compile(
-    r"\b(?:switch(?:ed)?\s+(?:it\s+|them\s+)?off|turn(?:ed)?\s+(?:it\s+|them\s+)?off|disconnect|block|revoke"
-    r"|cut\s+off|lost|stolen|sign\s+(?:it\s+)?out|kick\s+(?:it\s+)?out)\b",
+    r"\b(?:(?:switch|turn)(?:ed)?\s+(?:[\w']+\s+){0,3}?off|disconnect|block|revoke"
+    r"|cut\s+(?:[\w']+\s+){0,3}?off|lost|stolen|(?:sign|kick|lock|shut)\s+(?:[\w']+\s+){0,2}?out)\b",
     re.IGNORECASE,
 )
 

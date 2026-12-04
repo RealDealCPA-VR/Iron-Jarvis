@@ -1888,6 +1888,20 @@ def search_chat_threads(
     return {"threads": out[:limit], "text": index is not None, "query": needle}
 
 
+#: Next leaps 11-a: a chat's Local only, turned off from a paired phone.
+PHONE_LOCAL_ONLY_WORDS = (
+    "Local only is turned off on your PC, not from your phone. Open this on your PC: Chat."
+)
+
+
+def _setup_local_only(setup_json: Any) -> bool:
+    """Is Local only on in a stored setup (a JSON text, or None)?"""
+    try:
+        return bool(json.loads(setup_json or "{}").get("local_only") is True)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 #: Next leaps 11-a: a card that always asks, pressed on a paired phone.
 PHONE_CARD_WAITS = (
     "This card is answered on your PC: it asks before something that cannot be taken back or that "
@@ -2746,7 +2760,14 @@ def register(app: FastAPI, d) -> None:
                     merged = dict(raw_setup) if isinstance(raw_setup, dict) else {}
                     merged[HOLDS_KEY] = clean_holds([*kept_holds, *(merged.get(HOLDS_KEY) or [])])
                     raw_setup = merged
-                r.setup_json = _clean_setup(raw_setup)
+                new_setup = _clean_setup(raw_setup)
+                from ...phone.context import from_phone
+
+                if from_phone() and _setup_local_only(r.setup_json) and not _setup_local_only(new_setup):
+                    # Next leaps 11-a: a chat's Local only is turned off on
+                    # the PC, never from a paired phone (on is allowed).
+                    raise HTTPException(status_code=403, detail=PHONE_LOCAL_ONLY_WORDS)
+                r.setup_json = new_setup
             kept: list = []
             if not daemon_owned:
                 # v1.499.3: the newest _LIVE_MAX stay LIVE (what the page

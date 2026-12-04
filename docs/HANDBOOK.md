@@ -129,6 +129,43 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Open Iron Jarvis on your phone (v1.663.0)
+
+A **paired phone** opens Iron Jarvis itself: the chat, its cards, the bell
+and replies as they are written. It reaches your PC through **Tailscale**
+only, so it works away from home and nothing is opened to your home Wi-Fi or
+the internet. It is off until you turn it on.
+
+- **Set it up once.** Install Tailscale on your PC and on your phone, and
+  sign in to both with the same account. On the PC open **Settings ›
+  Connections › Your phone**, turn on **Let a paired phone reach this PC** and
+  press **Add your phone**. The card shows six digits and the address to open
+  on the phone, with a QR code of that address. Open it on the phone (or scan
+  the code), type the six digits and give the phone a name. The chat opens.
+  The code works once, for ten minutes; five wrong tries end it.
+- **Each phone has its own key.** It is kept on that phone only, and this PC
+  keeps only a fingerprint of it. A phone not used for 30 days is signed out
+  and is added again the same way. Up to ten phones can be paired.
+- **Switch off** on a phone's row ends it at its next tap, and closes what
+  it has open at once. **Remove** forgets it. In chat, "is my phone
+  connected?" lists your phones and "switch my phone off" switches one off.
+  The change has an Undo that you press on this PC.
+- **Some things stay on your PC.** Secrets and keys, terminals, adding or
+  removing destinations, apps, model servers, accounts, paired computers and
+  phones, who may reach this PC, restoring a backup, updates and quitting.
+  The phone may turn **Emergency stop** on but never off, and may not turn a
+  chat's **Local only** off. A card that asks before something that cannot be
+  taken back or that costs waits for your PC in this version. Each of these
+  says why and **Open this on your PC**. So does any page not made for a
+  phone yet; in this version that is every page but the chat (and the chat's
+  Code view).
+- **If something is wrong**, the card says it: Tailscale not running on this
+  PC, or another program using the phone's port (8789; change it under the
+  card's settings). The first time the door opens, Windows may ask whether
+  Iron Jarvis may accept connections: allow it for private networks.
+
+---
+
 ## Jarvis can read a program's window, with your permission per program (v1.672.0)
 
 In a chat in Iron Jarvis on Windows you can now ask about another program's
