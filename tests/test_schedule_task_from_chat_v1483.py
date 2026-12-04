@@ -49,7 +49,10 @@ def desk(tmp_path):
 
 
 def _run(tool, ctx, args):
-    return asyncio.run(tool.execute(args, ctx))
+    # Leap 06-c: made live (``rehearse_first: false``), as the user can say,
+    # so its payload is exactly the user's; rehearsing first is pinned in
+    # tests/test_leap06c_*.py.
+    return asyncio.run(tool.execute({"rehearse_first": False, **args}, ctx))
 
 
 def test_a_task_makes_a_task_schedule_with_the_users_words(desk):

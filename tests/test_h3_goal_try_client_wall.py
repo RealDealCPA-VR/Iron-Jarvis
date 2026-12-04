@@ -309,7 +309,7 @@ def test_a_goals_first_try_from_a_chat_in_a_clients_folder_keeps_that_chats_wall
             # tool call as the POST lane sets it around the whole turn.
             chat_wall = await client_wall_for(p, body)
             with wall.turn_scope(chat_wall):
-                res = await p.registry.invoke("goal_start", {"text": words, "budget": 5}, ctx,
+                res = await p.registry.invoke("goal_start", {"text": words, "budget": 5, "rehearse_first": False}, ctx,
                                               p.permissions, session_allow=["goal_start"])
             assert res.ok, res.error
             assert len(first_tries) == 1, first_tries

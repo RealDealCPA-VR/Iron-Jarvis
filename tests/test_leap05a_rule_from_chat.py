@@ -67,7 +67,11 @@ def _ctx(p, tmp_path, thread_id: str = "") -> ToolContext:
 
 
 def _invoke(p, name: str, args: dict, ctx: ToolContext):
-    """As a chat turn runs it once the user approved its card."""
+    """As a chat turn runs it once the user approved its card. Leap 06-c: a
+    rule made live (``rehearse_first: false``), as the user can say;
+    rehearsing first is pinned in tests/test_leap06c_*.py."""
+    if name == "reflex_create":
+        args = {"rehearse_first": False, **args}
     return asyncio.run(p.registry.invoke(name, args, ctx, p.permissions, session_allow=[name]))
 
 

@@ -330,3 +330,17 @@ def test_a_mode_nobody_knows_waits_and_every_older_row_is_live():
     assert RF.norm(None) == RF.LIVE and RF.norm("") == RF.LIVE and RF.norm("live") == RF.LIVE
     assert RF.norm("rehearse_next") == RF.NEXT
     assert RF.norm("junk") == RF.FIRST and RF.norm("rehearse_first") == RF.FIRST
+
+
+def test_a_rule_or_schedule_made_on_its_own_page_is_the_persons_and_runs_for_real(desk):
+    app, p, ws = desk
+    with TestClient(app) as c:
+        r = c.post("/reflex/rules", json={"name": "Page rule", "source": "webhook", "match": "page-made",
+                                          "action": "session", "task_template": "Say hello"})
+        assert r.status_code == 200, r.text
+        s = c.post("/schedules", json={"name": "Page schedule", "cron": "0 9 * * *", "kind": "task",
+                                       "payload": {"task": "Say hello"}})
+        assert s.status_code in (200, 201), s.text
+    rule = [x for x in p.reflex.list() if x.name == "Page rule"][0]
+    assert RF.mode_of("rule", rule) == RF.LIVE
+    assert RF.mode_of("schedule", p.scheduler.get("Page schedule")) == RF.LIVE

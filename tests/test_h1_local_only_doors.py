@@ -87,7 +87,11 @@ def _ctx(desk, thread_id: str = PLAIN) -> ToolContext:
 def call(desk, tool: str, args: dict, *, local_only: bool):
     """``tool`` through the REAL registry, inside a Local only scope when
     ``local_only`` (exactly what the runtime sets around a Local only run's
-    body), from a run linked to the ordinary chat."""
+    body), from a run linked to the ordinary chat. Leap 06-c: a create tool's
+    record is made live (``rehearse_first: false``), as the user can say;
+    rehearsing first is pinned in tests/test_leap06c_*.py."""
+    if tool in ("schedule_create", "reflex_create", "goal_start"):
+        args = {"rehearse_first": False, **args}
 
     async def go():
         if local_only:

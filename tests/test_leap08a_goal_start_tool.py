@@ -98,7 +98,9 @@ async def test_it_asks_first_and_its_goal_is_the_row_get_goals_returns(tmp_path,
     app = create_app(str(tmp_path))
     p = app.state.platform
     p.config.default_provider, p.config.default_model = "mock", ""
-    args = {"text": ASK, "done_when": 'quotes.xlsx is made and it says "all quotes in"', "budget": 3}
+    # Leap 06-c: the user said to start it now (``rehearse_first: false``).
+    args = {"text": ASK, "done_when": 'quotes.xlsx is made and it says "all quotes in"', "budget": 3,
+            "rehearse_first": False}
     p.router.stream = _calls_stream([("goal_start", args)])
     tries = _first_tries(p, monkeypatch)
     monkeypatch.setattr(p.orchestrator, "run_session", _completing_run(p))
@@ -172,6 +174,9 @@ def _ctx(p, ws) -> ToolContext:
 
 
 async def _invoke(p, ws, args, *, local_only=False):
+    # Leap 06-c: started for real (``rehearse_first: false``), as the user can
+    # say; a goal that waits to be kept is pinned in tests/test_leap06c_*.py.
+    args = {"rehearse_first": False, **args}
     if local_only:
         with egress.local_only_scope(True):
             return await p.registry.invoke("goal_start", args, _ctx(p, ws), p.permissions, session_allow=["goal_start"])
@@ -278,7 +283,7 @@ async def test_undo_removes_the_goal_and_stops_its_try_in_flight(tmp_path, monke
     app = create_app(str(tmp_path))
     p = app.state.platform
     p.config.default_provider, p.config.default_model = "mock", ""
-    p.router.stream = _calls_stream([("goal_start", {"text": ASK})])
+    p.router.stream = _calls_stream([("goal_start", {"text": ASK, "rehearse_first": False})])
     tries = _first_tries(p, monkeypatch)
     started = asyncio.Event()
 
