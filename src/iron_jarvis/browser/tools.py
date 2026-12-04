@@ -91,6 +91,7 @@ import logging
 
 import asyncio
 import copy
+import dataclasses
 import functools
 import hashlib
 import re
@@ -1579,7 +1580,10 @@ class _ActingTool(_BrowserTool):
                 # The row an incident review reads FIRST, because it is the one
                 # saying the model tried to click "Delete account". It said which
                 # word matched and not which page; D24 asks for both.
-                return self._with_ledger_context(pending, plan, {})
+                shown, _none, cut = await self._site_only_view(plan)
+                if cut and isinstance(pending.data, dict) and "url" in pending.data:
+                    pending.data["url"] = shown.page_url
+                return self._with_ledger_context(pending, shown, {}, site_only=cut)
             if ask_site:
                 # The yes was for this site by name: write its row, so the next
                 # task that opens it does not ask again.
@@ -1610,12 +1614,17 @@ class _ActingTool(_BrowserTool):
                 # in the words that fit what happened.
                 exc = BrowserError(exc.code, message=PAGE_CHANGED_AFTER_WAIT_MESSAGE)
             answer = self._refusal_from(exc, outcome_unknown=lost)
+            shown, _none, cut = await self._site_only_view(plan)
             if lost and isinstance(answer.data, dict):
                 answer.data.update(
-                    {"tab_id": plan.tab_id, "url": plan.page_url, "title": plan.page_title}
+                    {"tab_id": plan.tab_id, "url": shown.page_url, "title": shown.page_title}
                 )
-            return self._with_ledger_context(answer, plan, {})
+            return self._with_ledger_context(answer, shown, {}, site_only=cut)
         settled = self._settle(plan, result)
+        # 07-a review (round 5): from here on the answer is built from what
+        # the model may see of the page (``_site_only_view``); ``plan`` was
+        # what the door judged.
+        shown, settled, cut = await self._site_only_view(plan, settled)
         # BOTH names, because they can legitimately differ. ``risk_name`` is what
         # ``base`` is derived from — the rules the verdict was reached under, or a
         # create_tab judged as a navigation would record ``local_ui`` beside the
@@ -1623,11 +1632,29 @@ class _ActingTool(_BrowserTool):
         # calls spliced together. ``tool`` is what actually RAN, so a row for a tab
         # that was OPENED never reads as one that was replaced.
         row = risk_row(self.risk_name(args), decision, tool=self.name)
-        answer = self.render(args, plan, settled, row)
-        return self._with_ledger_context(answer, plan, settled)
+        answer = self.render(args, shown, settled, row)
+        return self._with_ledger_context(answer, shown, settled, site_only=cut)
+
+    async def _site_only_view(
+        self, plan: ActionTarget, result: dict[str, Any] | None = None
+    ) -> tuple[ActionTarget, dict[str, Any], bool]:
+        """07-a review (round 5): the plan and result an answer and its ledger
+        row are built from. In the Jarvis browser a page on a site with no
+        yes is named by its site only (:func:`_jarvis_site_only_view`), in
+        every acting tool's answer, by this one rule; in Your browser both
+        are returned as they are."""
+        if self._bound_to != JARVIS:
+            return plan, dict(result or {}), False
+        shown, shown_result, cut = await _jarvis_site_only_view(self.browser, plan, result)
+        return shown, dict(shown_result or {}), cut
 
     def _with_ledger_context(
-        self, answer: ToolResult, plan: ActionTarget, result: dict[str, Any]
+        self,
+        answer: ToolResult,
+        plan: ActionTarget,
+        result: dict[str, Any],
+        *,
+        site_only: bool = False,
     ) -> ToolResult:
         """Append the page context to the OUTPUT, because ``data`` is not stored.
 
@@ -1680,11 +1707,15 @@ class _ActingTool(_BrowserTool):
         # rows, where there is no echo because there was no answer.
         if not element_id:
             element_id = str((plan.target or {}).get("element_id") or "")
-        if not bits and not element_id:
+        if not bits and not element_id and not site_only:
             return answer
         suffix = " Page: " + " ".join(bits) + "." if bits else ""
         if element_id:
             suffix += f" Element: {_fence_label(element_id)}."
+        if site_only:
+            # 07-a review (round 5): the page named above is on a site the
+            # user has not said yes to, so it is named by its site only.
+            suffix += f" {JARVIS_PAGE_SITE_ONLY}"
         return ToolResult(
             ok=answer.ok,
             output=f"{answer.output}{suffix}",
@@ -1994,6 +2025,43 @@ async def _jarvis_tab_rows(runtime: Any, rows: list[dict[str, Any]]) -> tuple[li
                 cut += 1
         out.append(row)
     return out, cut
+
+
+#: 07-a review (round 5): what an acting tool's answer says when the page it
+#: names (a tab switched to or closed, where a page or a click took the tab)
+#: is on a site the user has not said yes to.
+JARVIS_PAGE_SITE_ONLY = (
+    "That page is on a site the Jarvis browser has not been allowed to use, so only "
+    "its site is shown."
+)
+
+
+async def _jarvis_site_only_view(
+    runtime: Any, plan: ActionTarget, result: Mapping[str, Any] | None = None
+) -> tuple[ActionTarget, dict[str, Any] | None, bool]:
+    """07-a review (round 5): an acting call's plan and result as the model
+    and the ledger may see them, by the tab list's rule
+    (:func:`_jarvis_tab_rows`): a page on a site with no yes keeps its site
+    only, with no title. Returns the plan, the result and whether the page
+    the answer names was cut (the result's when there is one, else the
+    plan's). Display only: the door and the approval read the real plan."""
+    (tab,), plan_cut = await _jarvis_tab_rows(runtime, [dict(plan.tab)])
+    shown_result: dict[str, Any] | None = None
+    cut = bool(plan_cut)
+    if result is not None:
+        (shown_result,), result_cut = await _jarvis_tab_rows(runtime, [dict(result)])
+        cut = bool(result_cut)
+        if result_cut:
+            # The call ended on that page: the title of the page it started
+            # on is not put beside it (``_with_ledger_context`` falls back to it).
+            tab = {**tab, "title": ""}
+            if not shown_result.get("url"):
+                # An address with no site (``data:``): its kind, never "" (a
+                # render would then name the address the model asked for).
+                scheme = str(result.get("url") or "").split(":", 1)[0].strip().lower()
+                shown_result["url"] = f"{scheme}:" if scheme.isalpha() else "(no site)"
+    shown = dataclasses.replace(plan, tab=tab) if tab != dict(plan.tab) else plan
+    return shown, shown_result, cut
 
 #: 07-a review: the Jarvis browser's own remedy words for the codes whose
 #: default names Your browser's setting or its add-on. A call bound to the

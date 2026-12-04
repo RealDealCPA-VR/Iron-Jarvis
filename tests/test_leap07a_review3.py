@@ -22,6 +22,10 @@ could not run, and the ``browser`` argument only where it can run.
   name too), a password field named with its snapshot, an id nobody read, a
   tab that is not there, or a look that failed; and the tool takes the same
   look before it starts Edge or reads a page itself.
+* Round 5: every acting tool's answer and ledger row (switching to or
+  closing a tab, a page opened that lands elsewhere, a click that takes the
+  tab elsewhere, a refused or unanswered call) names a page on a site with
+  no yes by its site only, as the tab list does.
 
 Driven through ``/chat/stream`` and ``POST /chat`` (the real lanes, the real
 registry, the real tools and door); only the model and the two browsers' far
@@ -706,3 +710,140 @@ def test_a_look_at_the_tabs_that_gets_no_answer_is_refused(tmp_path, monkeypatch
     finally:
         backend.shutdown()
     assert NO_ANSWER in got.refusal, got
+
+
+# --------------------------------------------------------------------------- #
+# round 5: a page on a site with no yes is named by its site only in every
+# acting tool's answer and ledger row, not only in the tab list
+# --------------------------------------------------------------------------- #
+
+POPUP = "https://popup.example/private/path?code=r5-code-07a"
+POPUP_TITLE = "Popup Title r5"
+
+
+def _leaks(text: str) -> list[str]:
+    return [bit for bit in (POPUP_TITLE, "/private", "r5-code-07a") if bit in text]
+
+
+def _stored(platform, tool: str) -> str:
+    """Every field of every ledger row for ``tool``, as one string."""
+    rows = _rows(platform, tool)
+    assert rows, f"no ledger row for {tool}"
+    return "\n".join(" ".join(str(v) for v in r.model_dump().values()) for r in rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["switch", "close", "navigate", "open", "click", "allowed", "no site"])
+async def test_an_acting_tool_names_a_page_with_no_yes_by_its_site_only(tmp_path, case):
+    """07-a review, round 5: switching to or closing a tab on a site with no
+    yes (a pop-up), a page gone to or opened in a new tab on an allowed site
+    that lands on another one, and a click that takes the tab there: the answer the model reads
+    and the ledger row keep that page's site only, with no title, and say
+    so. A page with no site (``data:``) is named by its kind, never by the
+    address the model asked for. A page on an allowed site keeps its title
+    and address."""
+    app, platform, host = _app(tmp_path)
+    host.sites[POPUP] = (POPUP_TITLE, "popup text", [])
+    backend = platform.jarvis_browser.backend
+    real_goto, real_call = host.goto, host.page_call
+
+    async def redirecting_goto(page, url, timeout_s):
+        landing = {SITE + "/go": POPUP, SITE + "/data": "data:text/html,r5-code-07a"}
+        await real_goto(page, landing.get(url, url), timeout_s)
+
+    async def navigating_click(page, op, params):
+        reply = await real_call(page, op, params)
+        if op == "click":
+            await real_goto(page, POPUP, 5)
+            reply["result"].update({"url": POPUP, "navigated": True})
+        return reply
+
+    host.goto, host.page_call = redirecting_goto, navigating_click
+    allowed = "https://portal.example/other"
+    seen: list = []
+    try:
+        await backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        popup_tab = None
+        if case in ("switch", "close"):
+            popup_tab = (await backend.command(P.METHOD_CREATE_TAB, {"url": POPUP}))["tab_id"]
+        name, args = {
+            "switch": ("browser_activate_tab", {"tab_id": popup_tab}),
+            "close": ("browser_close_tab", {"tab_id": popup_tab}),
+            "navigate": ("browser_navigate", {"url": SITE + "/go"}),
+            "open": ("browser_create_tab", {"url": SITE + "/go"}),
+            "click": ("browser_click", {"target": {"role": "button", "name": "Save"}}),
+            "allowed": ("browser_navigate", {"url": allowed}),
+            "no site": ("browser_navigate", {"url": SITE + "/data"}),
+        }[case]
+        platform.router.stream = _stream([(name, {**args, "browser": "jarvis"})], seen)
+
+        async def allow(data):
+            assert await _asgi_post(app, f"/chat/approvals/{data['id']}", {"decision": "once"}) == 200
+
+        await asyncio.wait_for(_drive_stream(app, _body(f"t-07a-r5-{case.replace(' ', '-')}", [name]), allow), 60)
+    finally:
+        backend.shutdown()
+    text = _tool_text(seen)
+    stored = _stored(platform, name)
+    assert [r.ok for r in _rows(platform, name)] == [True], text
+    if case == "allowed":
+        assert f"Page at {allowed}" in text and allowed in stored, text
+        assert T.JARVIS_PAGE_SITE_ONLY not in text, text
+        return
+    assert _leaks(text) == [], text
+    assert _leaks(stored) == [], stored
+    if case == "no site":
+        assert "is now at data: " in text and SITE + "/data" not in text, text
+    else:
+        assert "https://popup.example" in text, text
+    assert T.JARVIS_PAGE_SITE_ONLY in text and T.JARVIS_PAGE_SITE_ONLY in stored, text
+    assert "Account" not in text.split("Page:")[-1], "the page left was named beside the page reached"
+
+
+def test_a_refused_or_unanswered_call_from_a_tab_with_no_yes_names_it_by_its_site_only(tmp_path):
+    """Round 5: a page opened from a tab on a site with no yes that the user
+    refuses, and one whose answer was lost, name the tab's page (the page
+    they would leave) by its site only, in the answer, its data and the
+    ledger row."""
+    from ._fakes.jarvis_page_host import CHAT_TURN, close_chat_turn, open_chat_turn
+
+    app, platform, host = _app(tmp_path)
+    host.sites[POPUP] = (POPUP_TITLE, "popup text", [])
+
+    def resolver(req):
+        return "new.example" not in str(req.reason)
+
+    platform.jarvis_browser.approval_resolver = resolver
+    open_chat_turn(resolver)
+    ctx = _direct_ctx(platform, tmp_path, CHAT_TURN)
+    real_goto = host.goto
+
+    async def unanswered_goto(page, url, timeout_s):
+        if url == SITE:
+            raise TimeoutError("Timeout 30000ms exceeded")  # Playwright's, by name
+        await real_goto(page, url, timeout_s)
+
+    host.goto = unanswered_goto
+
+    async def go():
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": POPUP})
+        out = {}
+        for key, url in (("refused", NEW), ("lost", SITE)):
+            out[key] = await platform.registry.invoke(
+                "browser_navigate", {"url": url, "browser": "jarvis"}, ctx, platform.permissions,
+                session_allow=["browser_navigate"])
+        return out
+
+    try:
+        out = asyncio.run(go())
+    finally:
+        close_chat_turn()
+        platform.jarvis_browser.backend.shutdown()
+    assert out["refused"].ok is False and out["refused"].data["status"] == "denied", out["refused"].output
+    assert out["lost"].ok is False and out["lost"].data.get("outcome") == "unknown", out["lost"].output
+    for key, res in out.items():
+        assert _leaks(res.output or "") == [], (key, res.output)
+        assert "(https://popup.example)" in res.output and T.JARVIS_PAGE_SITE_ONLY in res.output, (key, res.output)
+        assert res.data.get("url") == "https://popup.example", (key, res.data)
+        assert _leaks(str(res.data)) == [], (key, res.data)
+    assert _leaks(_stored(platform, "browser_navigate")) == []

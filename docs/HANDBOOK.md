@@ -169,9 +169,12 @@ start until a task needs it.
   so it takes two presses and says so; to use the site again, sign in to it
   again. A site that signs you in through another company's sign-in page may
   still let you back in: Forget that one too.
-- **Tabs on other sites.** When Jarvis lists the Jarvis browser's tabs, a tab
-  on a site you have not said yes to (a pop-up a page opened, say) shows its
-  site only, not its title or the rest of its address.
+- **Tabs on other sites.** A page in the Jarvis browser on a site you have
+  not said yes to (a pop-up a page opened, or where a link took a tab) is
+  shown to Jarvis by its site only, not its title or the rest of its
+  address: when it lists the tabs, switches to or closes one, and when a page
+  it opens or a click lands on such a site. Its record of the step shows the
+  same.
 - **Your browser is separate.** The Jarvis browser has its own sign-ins and
   its own setting. Your own Chrome or Edge, its add-on and your tabs are not
   touched by it.
