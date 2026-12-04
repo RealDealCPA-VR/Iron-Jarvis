@@ -2481,6 +2481,11 @@ def build_platform(
             _run_outcome.STATUS_SKIPPED: "Skipped",
         }.get(status, _oc.WORD_FAILED)
         words, name = detail, task.name
+        picture = str((fired.get("replay") or {}).get("picture_path") or "")
+        if picture and not fired.get("local_only"):
+            # 07-b: a recorded task's run names its picture's place on this
+            # PC in the chat that set it up too (as in its notice).
+            words = f"{words} Picture: {picture}"
         if fired.get("local_only"):
             # H-1: a Local only schedule (Local only work made it, so that
             # work wrote its name too) reporting into a chat that is not

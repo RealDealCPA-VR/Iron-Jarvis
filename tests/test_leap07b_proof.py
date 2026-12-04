@@ -236,3 +236,22 @@ def test_one_notice_on_this_pc_per_outcome(jarvis, monkeypatch, proof, this_pc):
     fire_schedule(jarvis)
     assert len(sent) == 1 and "phone" in sent[0]
     assert ("this-pc" in sent[0]) is this_pc
+
+
+def test_the_chat_that_set_it_up_gets_the_words_and_the_picture(jarvis, monkeypatch):
+    from iron_jarvis.agents import chat_delivery
+
+    setup(jarvis, schedule="unused")
+    jarvis.scheduler.add_task(
+        "from-a-chat", "0 7 * * 1", kind="task", chat_thread_id="thread-07b",
+        payload={"task": "Run it", "browser": "jarvis", "replay": NAME},
+    )
+    rec = R.load_recording(jarvis, NAME)
+    RP.allow_schedule(jarvis, "from-a-chat", rec.hosts)
+    reports: list[tuple[str, dict]] = []
+    monkeypatch.setattr(chat_delivery, "report_to_chat", lambda platform, chat, report: reports.append((chat, report)))
+    fire_schedule(jarvis, "from-a-chat")
+    run = RP.last_runs(jarvis.engine, ["from-a-chat"])["from-a-chat"]
+    assert len(reports) == 1 and reports[0][0] == "thread-07b"
+    assert reports[0][1]["words"].startswith("Done: ")
+    assert reports[0][1]["words"].endswith(f" Picture: {run['picture_path']}") and run["picture_path"]

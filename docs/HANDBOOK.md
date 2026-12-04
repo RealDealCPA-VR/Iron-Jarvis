@@ -170,7 +170,7 @@ order, and each run shows where it finished.
   finished". A run that opened a page saves a picture of where it finished
   (its words say so when none could be saved): **Picture** on the schedule's
   row and on the bell's line, and the picture's place on this PC in the
-  schedule's notice. A done run is a quiet line on the bell. Any other is
+  schedule's notice and in the chat that set it up. A done run is a quiet line on the bell. Any other is
   counted on the bell and said once on this PC: by the bell with the window
   open, by the tray icon with it closed.
 - **Check it** on the row opens the recording's first page and says whether
