@@ -288,8 +288,9 @@ async def jarvis_precheck(tool: Any, name: Any, args: Any, *, chat_page: bool) -
     """07-a review (round 3): the lane's look at a Jarvis browser call before
     a card. ``tool`` is the registry's tool for ``name``. A call in Your
     browser, ``browser_get_status`` and anything that is not a browser tool
-    get nothing. Never raises: a check that fails gets nothing (the tool
-    still decides when it runs)."""
+    get nothing. Never raises: a look that fails refuses the call in words
+    (07-a review, round 4: a call nobody could judge is never asked about;
+    the tool takes the same look before it runs)."""
     try:
         if browser_of(args) != JARVIS or str(name or "") == "browser_get_status":
             return _NO_PRECHECK
@@ -301,9 +302,9 @@ async def jarvis_precheck(tool: Any, name: Any, args: Any, *, chat_page: bool) -
         return JarvisPrecheck(refusal=JARVIS_NOT_HERE)
     try:
         return await tool.jarvis_precheck(dict(args or {}))
-    except Exception:  # noqa: BLE001 — cannot tell here: the tool decides
+    except Exception:  # noqa: BLE001 — cannot tell here: refuse, never ask
         logger.debug("a Jarvis browser precheck failed", exc_info=True)
-        return _NO_PRECHECK
+        return JarvisPrecheck(refusal=JARVIS_CHECK_FAILED)
 
 
 def _from_a_chat_page(ctx: Any) -> bool:
@@ -715,8 +716,16 @@ class _BrowserTool(Tool):
         return await bound._jarvis_precheck_more(args)
 
     async def _jarvis_precheck_more(self, args: dict[str, Any]) -> JarvisPrecheck:
-        """A read tool: nothing more to know before it runs."""
-        return _NO_PRECHECK
+        """The tool's own look (:meth:`_jarvis_look`), as a lane reads it."""
+        return _precheck_of(await self._jarvis_look(args))
+
+    async def _jarvis_look(self, args: dict[str, Any]) -> "ToolResult | str":
+        """07-a review (round 4): what this call in the Jarvis browser is,
+        judged without starting Edge or touching a page: a refusal in words,
+        the site to ask about, or "" (go on). ONE rule, read by the lane
+        before a card and by the tool before it starts anything. A read tool:
+        nothing more to know before it runs."""
+        return ""
 
     def __init__(self, browser: Any) -> None:
         #: The ``BrowserRuntime``. ``None`` when the platform has not built the
@@ -1427,56 +1436,101 @@ class _ActingTool(_BrowserTool):
         no tab resolved and nothing started; "" for a tool that opens nothing."""
         return ""
 
-    async def _jarvis_precheck_more(self, args: dict[str, Any]) -> JarvisPrecheck:
-        """07-a review (round 3): the Jarvis browser's own gate
-        (:func:`_jarvis_site_gate`), as far as it can be known before a card:
-        for a page opened, the address and its site row; for a page action,
-        the typing target's shape, the field the last read saw, and the site
-        of the tab it would act in (read off the running Jarvis browser,
-        never starting it). What cannot be known here is left to the tool."""
+    async def _jarvis_look(self, args: dict[str, Any]) -> "ToolResult | str":
+        """07-a review (rounds 3 and 4): the Jarvis browser's own gate
+        (:func:`_jarvis_site_gate`), as far as it can be known with nothing
+        started: for a page opened, the address and its site row; for a page
+        action, the target's shape, the tab it would act in (read off the
+        running Jarvis browser: with Edge not running there is no page, and
+        it is not started for one), that tab's site, and the snapshot gate
+        :meth:`~iron_jarvis.browser.service.BrowserRuntime.prepare_action`
+        will apply. Typing needs a read of that tab made BEFORE the call (a
+        field the read saw, never a password or payment field): the tool
+        never reads the page itself to find where to type here.
+
+        Read by the lane before a card (:meth:`jarvis_precheck`) and by
+        :meth:`execute` before anything runs, so a call one of them refuses
+        the other refuses too."""
         if self.method in _JARVIS_OPEN_METHODS:
             try:
                 dest = self.jarvis_destination(args)
             except BrowserError as exc:
-                return JarvisPrecheck(refusal=str(self._refusal_from(exc).output or ""))
-            return _precheck_of(await _jarvis_open_verdict(self.browser, dest))
+                return self._refusal_from(exc)
+            return await _jarvis_open_verdict(self.browser, dest)
         if self.method not in _JARVIS_PAGE_METHODS:
-            return _NO_PRECHECK
+            return ""
+        targeted = isinstance(self, _TargetedTool)
         clean: dict[str, Any] | None = None
-        if self.method == P.METHOD_TYPE_TEXT:
-            try:
-                clean = dict(P.normalise_target(args.get("target") if args.get("target") is not None else {}))
-            except BrowserError as exc:
-                return JarvisPrecheck(refusal=str(self._refusal_from(exc).output or ""))
-            if not clean.get("element_id") and not clean.get("role"):
+        if targeted:
+            target = args.get("target")
+            if target is None and getattr(self, "target_required", True):
+                target = {}
+            if target is not None:
+                try:
+                    clean = dict(P.normalise_target(target))
+                except BrowserError as exc:
+                    return self._refusal_from(exc)
+            named = clean or {}
+            if self.method == P.METHOD_TYPE_TEXT and not named.get("element_id") and not named.get("role"):
                 # A css target: nothing can tell a password field from the others.
-                return JarvisPrecheck(refusal=JARVIS_TYPE_UNREAD)
+                return _jarvis_refusal(JARVIS_TYPE_UNREAD)
         peek = getattr(getattr(self.browser, "backend", None), "peek_tab", None)
         if not callable(peek):
-            return _NO_PRECHECK
-        tab_id, url = await peek(args.get("tab_id"))
+            # Not the Jarvis browser's backend (it always has one): the
+            # tool's own gate after its plan still decides.
+            return ""
+        try:
+            tab_id, url = await peek(args.get("tab_id"))
+        except BrowserError as exc:
+            return self._refusal_from(exc)
         if tab_id is None:
-            return _NO_PRECHECK
-        if clean is not None and not args.get("snapshot_id"):
-            cache = getattr(self.browser, "snapshots", None)
-            cached = cache.get(tab_id) if cache is not None else None
-            if cached is not None:
-                from .service import _role_name_match
+            return _jarvis_refusal(JARVIS_NO_PAGE)
+        verdict = await _jarvis_page_verdict(self.browser, url)
+        if verdict:
+            return verdict
+        if not targeted:
+            return ""
+        cache = getattr(self.browser, "snapshots", None)
+        cached = cache.get(tab_id) if cache is not None else None
+        if self.method == P.METHOD_TYPE_TEXT and cached is None:
+            # Nobody has read this tab: the tool would read it itself to find
+            # the field, and the field could be a password field.
+            return _jarvis_refusal(JARVIS_TYPE_UNREAD)
+        eid = str((clean or {}).get("element_id") or "")
+        wanted = str(args.get("snapshot_id") or "").strip()
+        if cache is None:
+            return self._refusal(BrowserErrorCode.STALE_SNAPSHOT)
+        if cached is not None or wanted or eid:
+            # The snapshot gate ``prepare_action`` applies (a named target on
+            # a tab nobody has read is read first there, so it passes here).
+            try:
+                cache.check(tab_id, wanted or None, None, eid or None)
+            except BrowserError as exc:
+                return self._refusal_from(exc)
+        if self.method == P.METHOD_TYPE_TEXT and cached is not None:
+            from .service import _role_name_match
 
-                eid = str(clean.get("element_id") or "")
-                element = cached.element(eid) if eid else _role_name_match(cached, clean)
-                if _sensitive_field(element):
-                    return JarvisPrecheck(refusal=JARVIS_NO_PASSWORDS)
-                if not eid and not isinstance(element, Mapping):
-                    # A role and name the read the tool will use did not see.
-                    return JarvisPrecheck(refusal=JARVIS_TYPE_UNREAD)
-        return _precheck_of(await _jarvis_page_verdict(self.browser, url))
+            element = cached.element(eid) if eid else _role_name_match(cached, clean)
+            if _sensitive_field(element):
+                return _jarvis_refusal(JARVIS_NO_PASSWORDS)
+            if not isinstance(element, Mapping):
+                # A role and name the read did not see.
+                return _jarvis_refusal(JARVIS_TYPE_UNREAD)
+        return ""
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         """The one acting path. Do not override this in a subclass."""
         refusal = self._refuse_if_unavailable()
         if refusal:
             return refusal
+        if self._bound_to == JARVIS:
+            # 07-a review (round 4): the lane's look before a card, taken
+            # again before anything runs: a page action with no page open is
+            # refused without starting Edge, and typing needs a field read
+            # before the call. One rule for the lane and the tool.
+            early = await self._jarvis_look(args)
+            if isinstance(early, ToolResult):
+                return early
         try:
             plan, params = await self.plan(args)
         except BrowserError as exc:
@@ -1894,6 +1948,19 @@ JARVIS_TYPE_UNREAD = (
     "it can tell a password or payment field from the others. Call browser_read_page "
     "and name the field by its element_id. Nothing was typed."
 )
+#: 07-a review (round 4): a page action while the Jarvis browser has no page
+#: open (Edge is not running: not started yet, or closed after its idle
+#: minutes). Refused before any card, and Edge is not started for it.
+JARVIS_NO_PAGE = (
+    "The Jarvis browser has no page open, so nothing was done. Open a page there "
+    "first (browser_navigate with browser 'jarvis')."
+)
+#: 07-a review (round 4): the lane's look before a card failed in a way it
+#: could not judge, so the call is refused, never asked about.
+JARVIS_CHECK_FAILED = (
+    "The Jarvis browser could not check this step, so nothing was done. Call "
+    "jarvis_browser_status, then try again."
+)
 JARVIS_ASK_SITE = "Let the Jarvis browser open {host}?"
 #: 07-a review (round 3): what a tab list says of a tab on a site the user
 #: has not said yes to (a popup a page opened, a redirect): its site only.
@@ -2015,11 +2082,16 @@ async def _jarvis_site_gate(
     if method in _JARVIS_PAGE_METHODS:
         if method == P.METHOD_TYPE_TEXT and _sensitive_field(plan.element):
             return _jarvis_refusal(JARVIS_NO_PASSWORDS)
-        if method == P.METHOD_TYPE_TEXT and not isinstance(plan.element, Mapping):
+        if method == P.METHOD_TYPE_TEXT and (
+            getattr(plan, "read_first", False) or not isinstance(plan.element, Mapping)
+        ):
             # 07-a review: a css target (or a role and name the read did not
             # match) resolves to no row, so nothing here can tell a password
             # field from a name field. The page reader refuses one too
             # (content/managed.ts); this refusal comes first, in words.
+            # Round 4: nor is a field found by a read the plan made itself
+            # (``read_first``): typing needs a read made before the call, the
+            # rule the look before a card applies (``_ActingTool._jarvis_look``).
             return _jarvis_refusal(JARVIS_TYPE_UNREAD)
         return await _jarvis_page_verdict(tool.browser, plan.page_url)
     return ""
@@ -3000,14 +3072,15 @@ class BrowserFillFormTool(_BrowserTool):
             "press_key": tools.get("press_key") or BrowserPressKeyTool(browser),
         }
 
-    async def _jarvis_precheck_more(self, args: dict[str, Any]) -> JarvisPrecheck:
-        """07-a review (round 3): each step's own look before the form's one
-        card, made by the step's own tool, in step order; the first refusal
-        is the form's (a form with a password field is refused before it asks,
-        never part way through)."""
+    async def _jarvis_look(self, args: dict[str, Any]) -> "ToolResult | str":
+        """07-a review (rounds 3 and 4): each step's own look before the
+        form's one card, made by the step's own tool, in step order; the
+        first refusal is the form's (a form with a password field is refused
+        before it asks, never part way through). Read again by :meth:`execute`
+        before it resolves the tab, so a form with no page open starts no Edge."""
         steps = args.get("steps")
         if not isinstance(steps, list):
-            return _NO_PRECHECK
+            return ""
         for step in steps:
             if not isinstance(step, Mapping):
                 continue
@@ -3017,10 +3090,10 @@ class BrowserFillFormTool(_BrowserTool):
             step_args: dict[str, Any] = {"tab_id": args.get("tab_id")}
             if "target" in step:
                 step_args["target"] = step["target"]
-            got = await tool._jarvis_bound()._jarvis_precheck_more(step_args)
-            if got.refusal:
+            got = await tool._jarvis_bound()._jarvis_look(step_args)
+            if isinstance(got, ToolResult):
                 return got
-        return _NO_PRECHECK
+        return ""
 
     def redact_args(self, args: dict[str, Any]) -> dict[str, Any]:
         """Every typed text replaced, UNCONDITIONALLY — ``browser_type``'s rule.
@@ -3090,6 +3163,12 @@ class BrowserFillFormTool(_BrowserTool):
         denied = self._denied_step(ctx, steps)
         if denied:
             return ToolResult(ok=False, error=denied, output=denied, data={"status": "denied"})
+        if self._bound_to == JARVIS:
+            # 07-a review (round 4): the steps' look before the tab is
+            # resolved (which would start Edge), as the lane read it.
+            early = await self._jarvis_look(args)
+            if isinstance(early, ToolResult):
+                return early
         # ONE TAB, resolved once (see the class docstring).
         try:
             row = await self.browser.resolve_page_tab(args.get("tab_id"))

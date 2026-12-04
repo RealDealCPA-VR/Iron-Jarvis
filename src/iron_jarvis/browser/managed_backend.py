@@ -144,6 +144,9 @@ NO_JOB = (
     "processes so that they end when Iron Jarvis does. Restart Iron Jarvis and try again."
 )
 BUSY = "The Jarvis browser is still busy with another action. Try again in a moment."
+#: 07-a review (round 4): the look at its tabs before a page action got no
+#: answer in time (:meth:`ManagedBackend.peek_tab`), so nothing was sent.
+NO_ANSWER = "The Jarvis browser did not answer, so nothing was done. Try again in a moment."
 #: Typing into a password or payment field is refused in these words, by the
 #: tools (``browser/tools._jarvis_site_gate``) and by the page reader itself
 #: (``content/managed.ts``, mapped in :meth:`ManagedBackend._dispatch`).
@@ -844,15 +847,26 @@ class ManagedBackend:
 
     async def peek_tab(self, tab_id: Any = None) -> "tuple[int | None, str]":
         """07-a review (round 3): which tab a page action would act in (the
-        one named, else the tab in front) and its address, for a lane's look
-        before a card. Never starts Edge and never counts as use: ``(None,
-        "")`` when Edge is not running, the window is open, or no such tab."""
+        one named, else the tab in front) and its address, for the look
+        before a card and before the tool starts anything
+        (``browser/tools._ActingTool._jarvis_look``). Never starts Edge and
+        never counts as use. ``(None, "")`` when Edge is not running (or the
+        window is open, whose refusal is read first).
+
+        Raises:
+            BrowserError: ``TAB_NOT_FOUND`` when Edge runs with no such tab
+                (07-a review, round 4), and a refusal in :data:`NO_ANSWER`
+                when the browser's thread did not answer in time: a call
+                nobody could judge is refused, never asked about.
+        """
         if not self.connected or self.window_open():
             return None, ""
         try:
             return await asyncio.wait_for(self._thread.run(self._peek(tab_id)), 5.0)
-        except Exception:  # noqa: BLE001 — cannot tell: the tool decides when it runs
-            return None, ""
+        except BrowserError:
+            raise
+        except Exception:  # noqa: BLE001 — cannot tell: refuse, never ask
+            raise _refuse(NO_ANSWER) from None
 
     async def _peek(self, tab_id: Any) -> "tuple[int | None, str]":
         host = self._host
@@ -862,7 +876,7 @@ class ManagedBackend:
         wanted = self._front if tab_id is None else tab_id
         page = self._page_of(wanted)
         if page is None:
-            return None, ""
+            raise BrowserError(BrowserErrorCode.TAB_NOT_FOUND, tab_id=tab_id if tab_id is not None else "active")
         return int(wanted), str(host.page_url(page) or "")
 
     async def _take_view(self) -> None:

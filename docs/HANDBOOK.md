@@ -146,7 +146,8 @@ start until a task needs it.
   and you do.
 - **Choose what Jarvis may do.** **Off**, **Read pages only**, or **Read and
   act (each action asks)**, on the card or in chat ("let Jarvis act in the
-  Jarvis browser").
+  Jarvis browser"). With **Read pages only** Jarvis cannot open a page there;
+  for it to open your sites, choose **Read and act**.
 - **Each change asks you.** In the Jarvis browser a click, typing, a key
   press, a form fill and a page opened each ask on a card in the chat, with
   **Allow once** and **Deny**. An earlier OK does not cover the next one: not
@@ -159,9 +160,9 @@ start until a task needs it.
   Your browser stop and ask before paying, deleting and similar steps.
 - **No card for what Jarvis may not do.** If the Jarvis browser is off or
   reads pages only, the site is switched off, Jarvis would act on a page whose
-  site has had no yes, the address is not a web page, or the field is a
-  password field or one Jarvis has not read, Jarvis is told so in words and
-  you see no card to answer.
+  site has had no yes or with no page open, the address is not a web page, or
+  the field is a password field or one Jarvis has not read, Jarvis is told so
+  in words and you see no card to answer.
 - **Forget** on a site takes it off the card and clears that site's cookies
   and saved data in the Jarvis browser, on the site itself and on the larger
   site it belongs to (for www.example.com, also example.com). It has no Undo,
@@ -176,8 +177,8 @@ start until a task needs it.
   touched by it.
 - **Your sign-ins stay on this PC.** They are kept in Iron Jarvis's own data
   folder. Jarvis's file tools cannot read them, backups leave them out, and no
-  file from them is sent to another computer. After you restore a backup,
-  sign in again.
+  file from them is sent to another computer. A backup does not hold them: on
+  another PC, or after the folder is lost, sign in again.
 - **Light on the PC.** Edge starts when a task needs it and closes after a few
   idle minutes. The card's live view is fetched only while the card is on
   screen, and only while Edge runs or Jarvis may use it; the card then shows

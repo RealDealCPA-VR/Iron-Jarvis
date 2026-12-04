@@ -17,6 +17,11 @@ could not run, and the ``browser`` argument only where it can run.
   session's reply, a goal's try, the sidebar or a turn with no name.
 * A tab on a site the user has not said yes to is listed by its site only.
 * ``jarvis_browser_open`` opens nothing outside a chat-page turn.
+* Round 4: no card either for a page action with no page open (Edge not
+  running), typing with no read of the tab made before the call (by role and
+  name too), a password field named with its snapshot, an id nobody read, a
+  tab that is not there, or a look that failed; and the tool takes the same
+  look before it starts Edge or reads a page itself.
 
 Driven through ``/chat/stream`` and ``POST /chat`` (the real lanes, the real
 registry, the real tools and door); only the model and the two browsers' far
@@ -172,6 +177,11 @@ CASES = {
         {"jarvis": "read_only"}, [("browser_navigate", {"url": NEW, "browser": "jarvis"})],
         T.JARVIS_REMEDIES[BrowserErrorCode.READ_ONLY_MODE.value],
     ),
+    # Round 4 (the Handbook: Read pages only cannot open a page there).
+    "jarvis read only, a new tab": (
+        {"jarvis": "read_only"}, [("browser_create_tab", {"url": NEW, "browser": "jarvis"})],
+        T.JARVIS_REMEDIES[BrowserErrorCode.READ_ONLY_MODE.value],
+    ),
     "site switched off": (
         {}, [("browser_navigate", {"url": OFF, "browser": "jarvis"})],
         T.JARVIS_SITE_OFF.format(host="off.example"),
@@ -206,6 +216,41 @@ CASES = {
         {"switch_off": "portal.example"}, [("browser_press_key", {"key": "Enter", "browser": "jarvis"})],
         T.JARVIS_SITE_OFF.format(host="portal.example"),
     ),
+    # Round 4 (the reviewer's two cases): Edge not running (never started,
+    # or closed after its idle minutes), and a password field named by role
+    # and name with no read of the tab.
+    "a page action with no page open": (
+        {"no_tab": True}, [("browser_click", {"target": {"role": "button", "name": "Save"}, "browser": "jarvis"})],
+        T.JARVIS_NO_PAGE,
+    ),
+    "a password field by role and name with no read": (
+        {}, [("browser_type", {"target": {"role": "textbox", "name": "Password"}, "text": PASSWORD_TEXT,
+                               "browser": "jarvis"})],
+        T.JARVIS_TYPE_UNREAD,
+    ),
+    "typing by element id with no read": (
+        {}, [("browser_type", {"target": {"element_id": "e2"}, "text": "Ada", "browser": "jarvis"})],
+        T.JARVIS_TYPE_UNREAD,
+    ),
+    "a form typing with no read": (
+        {}, [("browser_fill_form", {"steps": [
+            {"action": "type", "target": {"role": "textbox", "name": "Name"}, "text": "Ada"},
+        ], "browser": "jarvis"})],
+        T.JARVIS_TYPE_UNREAD,
+    ),
+    "a password field named with its snapshot": (
+        {"read": True}, [("browser_type", {"target": {"element_id": "e3"}, "snapshot_id": "<snap>",
+                                           "text": PASSWORD_TEXT, "browser": "jarvis"})],
+        T.JARVIS_NO_PASSWORDS,
+    ),
+    "a click by an id nobody read": (
+        {}, [("browser_click", {"target": {"element_id": "e1"}, "browser": "jarvis"})],
+        BrowserErrorCode.STALE_SNAPSHOT.value,
+    ),
+    "a tab that is not there": (
+        {}, [("browser_click", {"tab_id": 99, "target": {"role": "button", "name": "Save"}, "browser": "jarvis"})],
+        BrowserErrorCode.TAB_NOT_FOUND.value,
+    ),
 }
 
 
@@ -213,10 +258,10 @@ CASES = {
 @pytest.mark.parametrize("case", sorted(CASES))
 async def test_a_jarvis_call_the_tool_would_refuse_shows_no_card(tmp_path, case):
     setup, calls, words = CASES[case]
+    calls = [(name, dict(args)) for name, args in calls]
     app, platform, host = _app(tmp_path, jarvis=setup.get("jarvis", "interactive"))
     platform.jarvis_browser.sites.set_access("off.example", "off")
     seen: list = []
-    platform.router.stream = _stream(calls, seen)
     cards: list[dict] = []
 
     async def allow(data):
@@ -225,12 +270,19 @@ async def test_a_jarvis_call_the_tool_would_refuse_shows_no_card(tmp_path, case)
 
     names = sorted({name for name, _a in calls})
     try:
-        if setup.get("jarvis", "interactive") != "off":
+        if setup.get("jarvis", "interactive") != "off" and not setup.get("no_tab"):
             await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        if setup.get("read"):
+            snap = await platform.jarvis_browser.read_page_snapshot(None)
+            calls = [
+                (name, {**args, "snapshot_id": snap.snapshot_id} if args.get("snapshot_id") == "<snap>" else args)
+                for name, args in calls
+            ]
         if setup.get("forget"):
             platform.jarvis_browser.sites.delete(setup["forget"])
         if setup.get("switch_off"):
             platform.jarvis_browser.sites.set_access(setup["switch_off"], "off")
+        platform.router.stream = _stream(calls, seen)
         before = list(host.calls)
         await asyncio.wait_for(_drive_stream(app, _body(f"t-07a-r3-{case[:12]}", names), allow), 60)
     finally:
@@ -239,6 +291,8 @@ async def test_a_jarvis_call_the_tool_would_refuse_shows_no_card(tmp_path, case)
     assert words in _tool_text(seen), _tool_text(seen)
     acted = [c for c in host.calls[len(before):] if c[0] in ("goto", "click", "type_text", "press_key")]
     assert acted == [], acted
+    if setup.get("no_tab"):
+        assert host.started == 0, "Edge was started for a call that was refused"
     last = calls[-1][0]
     rows = _rows(platform, last)
     assert rows and words in (rows[-1].output or ""), [r.output for r in rows]
@@ -524,3 +578,131 @@ def test_the_doors_site_question_names_the_destination_only(tmp_path):
         platform.jarvis_browser.backend.shutdown()
     assert res.ok, res.error
     assert reasons == ["Let the Jarvis browser open new.example?"], reasons
+
+
+# --------------------------------------------------------------------------- #
+# round 4: one look, read by the lane before a card and by the tool before
+# it starts anything
+# --------------------------------------------------------------------------- #
+
+
+def test_the_tool_takes_the_same_look_before_it_starts_anything(tmp_path):
+    """07-a review, round 4: called through the registry with a yes for
+    everything (no lane in front of it), the tool refuses what the lane
+    refuses, before it starts Edge or reads a page itself: a page action or
+    a form with no page open, typing with no read of the tab (by role and
+    name too, which the tool would otherwise read the page to find), and a
+    tab that is not there."""
+    from ._fakes.jarvis_page_host import CHAT_TURN, close_chat_turn, open_chat_turn
+
+    app, platform, host = _app(tmp_path)
+    asked: list[str] = []
+
+    def resolver(req):
+        asked.append(str(req.reason))
+        return True
+
+    platform.jarvis_browser.approval_resolver = resolver
+    open_chat_turn(resolver)
+    ctx = _direct_ctx(platform, tmp_path, CHAT_TURN)
+    form = {"steps": [{"action": "type", "target": {"role": "textbox", "name": "Name"}, "text": "Ada"}]}
+
+    async def call(name, args):
+        return await platform.registry.invoke(
+            name, {**args, "browser": "jarvis"}, ctx, platform.permissions, session_allow=[name])
+
+    async def go():
+        out = {}
+        out["click, no page"] = await call("browser_click", {"target": {"role": "button", "name": "Save"}})
+        out["form, no page"] = await call("browser_fill_form", form)
+        started = host.started
+        await platform.jarvis_browser.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        out["type by name, no read"] = await call(
+            "browser_type", {"target": {"role": "textbox", "name": "Password"}, "text": PASSWORD_TEXT})
+        out["form, no read"] = await call("browser_fill_form", form)
+        out["no such tab"] = await call("browser_click", {"tab_id": 99, "target": {"role": "button", "name": "Save"}})
+        return out, started
+
+    try:
+        out, started = asyncio.run(go())
+    finally:
+        close_chat_turn()
+        platform.jarvis_browser.backend.shutdown()
+    assert started == 0, "Edge was started for a page action with no page open"
+    assert out["click, no page"].output == T.JARVIS_NO_PAGE, out["click, no page"].output
+    assert out["form, no page"].output == T.JARVIS_NO_PAGE, out["form, no page"].output
+    assert out["type by name, no read"].output == T.JARVIS_TYPE_UNREAD, out["type by name, no read"].output
+    assert out["form, no read"].output == T.JARVIS_TYPE_UNREAD, out["form, no read"].output
+    assert BrowserErrorCode.TAB_NOT_FOUND.value in (out["no such tab"].output or "")
+    assert not any(r.ok for r in out.values())
+    assert [c for c in host.calls if c[0] in ("read_page", "click", "type_text")] == [], host.calls
+    assert asked == [], "the door asked about a call the tool refuses"
+
+
+def test_typing_where_the_plan_read_the_page_itself_is_refused(tmp_path):
+    """Round 4: the tool's gate after its plan follows the same rule
+    (``_jarvis_site_gate``): a field found by a read the plan made itself is
+    not a field read before the call. ``prepare_action`` says when it read."""
+    from iron_jarvis.tools.base import ToolResult
+
+    app, platform, host = _app(tmp_path)
+    runtime = platform.jarvis_browser
+    tool = platform.registry.get("browser_type")._jarvis_bound()
+    name = {"role": "textbox", "name": "Name"}
+
+    async def go():
+        await runtime.backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        first = await runtime.prepare_action(None, target=name)
+        second = await runtime.prepare_action(None, target=name)
+        return first, second, await T._jarvis_site_gate(tool, {}, first, {}), await T._jarvis_site_gate(tool, {}, second, {})
+
+    try:
+        first, second, after_own_read, after_read = asyncio.run(go())
+    finally:
+        runtime.backend.shutdown()
+    assert first.read_first is True and second.read_first is False
+    assert isinstance(after_own_read, ToolResult) and after_own_read.output == T.JARVIS_TYPE_UNREAD
+    assert after_read == "", after_read
+
+
+@pytest.mark.asyncio
+async def test_a_look_that_fails_refuses_the_call(tmp_path, monkeypatch):
+    """Round 4: a look the lane could not finish refuses the call in words
+    (never a card for a call nobody could judge)."""
+    app, platform, host = _app(tmp_path)
+
+    async def broken(self, args):
+        raise RuntimeError("the look failed")
+
+    monkeypatch.setattr(T._ActingTool, "_jarvis_look", broken)
+    got = await T.jarvis_precheck(
+        platform.registry.get("browser_click"), "browser_click",
+        {"target": {"role": "button", "name": "Save"}, "browser": "jarvis"}, chat_page=True,
+    )
+    assert got.refusal == T.JARVIS_CHECK_FAILED and got.ask_site == "", got
+
+
+def test_a_look_at_the_tabs_that_gets_no_answer_is_refused(tmp_path, monkeypatch):
+    """Round 4: the Jarvis browser's thread did not answer the look at its
+    tabs (``ManagedBackend.peek_tab``): refused in words, never carded."""
+    from iron_jarvis.browser.managed_backend import NO_ANSWER
+
+    app, platform, host = _app(tmp_path)
+    backend = platform.jarvis_browser.backend
+
+    async def no_answer(tab_id):
+        raise RuntimeError("no answer")
+
+    async def go():
+        await backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+        monkeypatch.setattr(backend, "_peek", no_answer)
+        return await T.jarvis_precheck(
+            platform.registry.get("browser_click"), "browser_click",
+            {"target": {"role": "button", "name": "Save"}, "browser": "jarvis"}, chat_page=True,
+        )
+
+    try:
+        got = asyncio.run(go())
+    finally:
+        backend.shutdown()
+    assert NO_ANSWER in got.refusal, got

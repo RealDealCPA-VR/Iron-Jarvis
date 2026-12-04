@@ -231,6 +231,11 @@ class ActionTarget:
     #: is why an ``element_id`` target is preferred over a css one: a selector
     #: resolves to a node and names nothing a classifier can read.
     label: str = ""
+    #: 07-a review (round 4): True when :meth:`BrowserRuntime.prepare_action`
+    #: read the page itself to resolve this target (a named target on a tab
+    #: nobody had read). The Jarvis browser types only into a field read before
+    #: the call (``browser/tools._jarvis_site_gate``).
+    read_first: bool = False
 
     @property
     def page_url(self) -> str:
@@ -1067,6 +1072,7 @@ class BrowserRuntime:
         wanted = str(snapshot_id or "").strip()
         used = ""
         element: dict[str, Any] | None = None
+        read_first = False
         if need_snapshot:
             cache = self.snapshots
             if cache is None:
@@ -1087,6 +1093,7 @@ class BrowserRuntime:
                 # as by id). An `element_id` target still refuses: ids come from
                 # a read, and a fresh read renumbers them.
                 await self.read_page_snapshot(resolved_tab)
+                read_first = True
             used = cache.check(resolved_tab, wanted or None, None, element_id or None)
             cached = cache.get(resolved_tab)
             if cached is not None:
@@ -1112,6 +1119,7 @@ class BrowserRuntime:
             target=clean,
             element=element,
             label=label,
+            read_first=read_first,
         )
 
     def _settle(self, plan: ActionTarget, result: Mapping[str, Any]) -> dict[str, Any]:

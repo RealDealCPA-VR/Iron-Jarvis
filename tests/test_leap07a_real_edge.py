@@ -11,7 +11,9 @@ is refused and nothing is typed into it, by element and by css (07-a review
 B1), and the page reader refuses the css one by itself too. Forget clears the
 site's cookies on it and on its parent domain, and its saved data, and keeps a
 sibling site's cookie (07-a review S5); then the idle close (an injected clock)
-ends every process the Jarvis browser started.
+ends every process the Jarvis browser started. A page action with no page open
+(before the first page, and after the idle close) is refused in words and
+starts no Edge (07-a review, round 4).
 
 The site is ``app.jarvis-test.localhost``: Edge sends every ``*.localhost``
 name to this PC (127.0.0.1), and a name with a parent domain is what a parent
@@ -127,6 +129,10 @@ def test_real_edge_asks_reads_clicks_refuses_a_password_and_closes_when_idle(tmp
         return await platform.registry.invoke(name, args, ctx, platform.permissions, session_allow=[name])
 
     async def go():
+        # 07-a review, round 4: a page action with no page open is refused in
+        # words and starts no Edge.
+        early = await call("browser_click", {"target": {"role": "button", "name": "Add to cart"}, "browser": "jarvis"})
+        started_early = backend.connected
         nav = await call("browser_navigate", {"url": site.base, "browser": "jarvis"})
         assert nav.ok, nav.error
         pids = list(backend._host.pids()) if backend._host is not None else []
@@ -155,7 +161,9 @@ def test_real_edge_asks_reads_clicks_refuses_a_password_and_closes_when_idle(tmp
         forgot = await forget()
         clock.now += backend.idle_s + 1
         closed = await backend.idle_check()
-        return pids, again, typed, by_css, reader, title, forgot, closed
+        # Round 4: after the idle close, the same: no card, no Edge started.
+        late = await call("browser_click", {"target": {"element_id": add["id"]}, "browser": "jarvis"})
+        return pids, again, typed, by_css, reader, title, forgot, closed, (early, started_early, late, backend.connected)
 
     async def _seed_and_read(page):
         await backend._host._ctx.add_cookies([dict(c) for c in COOKIES])
@@ -176,7 +184,7 @@ def test_real_edge_asks_reads_clicks_refuses_a_password_and_closes_when_idle(tmp
         return before, cleared, names, stored
 
     try:
-        pids, again, typed, by_css, reader, title, forgot, closed = asyncio.run(go())
+        pids, again, typed, by_css, reader, title, forgot, closed, no_page = asyncio.run(go())
     finally:
         close_chat_turn()
         backend.shutdown()
@@ -194,6 +202,9 @@ def test_real_edge_asks_reads_clicks_refuses_a_password_and_closes_when_idle(tmp
     assert stored is None, "Forget left the site's saved data"
     assert pids, "no Edge process was seen"
     assert closed is True and backend.connected is False
+    early, started_early, late, started_late = no_page
+    assert early.output == T.JARVIS_NO_PAGE and started_early is False, (early.output, started_early)
+    assert late.output == T.JARVIS_NO_PAGE and started_late is False, (late.output, started_late)
     assert _alive(pids) == [], "the idle close left Edge processes running"
     assert (tmp_path / ".ironjarvis" / "jarvis-browser" / "profile").exists() or any(
         p.name == "profile" for p in tmp_path.rglob("jarvis-browser/profile")
