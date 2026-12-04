@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.659.0 (2026-11-19).*
+holds itself to. Current as of v1.659.1 (2026-11-19).*
 
 ---
 
@@ -131,14 +131,15 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ## Your own models get the tools a job needs (v1.659.1)
 
-When Iron Jarvis measures a model on a server of your own, one of its checks
-asks the model to call a practice tool. That check never reached the model:
-it failed inside Iron Jarvis every time, for every model. The model's card
-kept a zero for it, and a reply from that model was then given three tools
-at most, however many the job needed. So a model of your own could answer
-"I have no tool for that" for a job Iron Jarvis can do. Now the check
-reaches the model, and the number of tools a reply is given is read only
-from a score that was really measured. A model whose card was saved with
+A model on a server of your own is no longer held to three tools a reply
+because of a check that never ran. When Iron Jarvis measures such a model,
+one of its checks asks the model to call a practice tool. That check never
+reached the model: it failed inside Iron Jarvis every time, for every model.
+The model's card kept a zero for it, and a reply from that model was then
+given three tools at most, however many the job needed. So a model of your
+own could answer "I have no tool for that" for a job Iron Jarvis can do. Now
+the check reaches the model, and the number of tools a reply is given is
+read only from a score that was really measured. A model whose card was saved with
 the failed check is no longer held to three tools, from the first reply
 after the update, with nothing to press. When this PC is idle, Iron Jarvis
 measures such a model once more by itself, the way it already measures a
