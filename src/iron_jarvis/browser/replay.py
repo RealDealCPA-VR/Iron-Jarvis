@@ -93,6 +93,9 @@ FAILED = "failed"
 CANCELLED = "cancelled"
 OUTCOMES: tuple[str, ...] = (DONE, NOT_PROVED, NEEDS_YOU, FAILED, CANCELLED)
 
+#: How long a replay stopped mid-step waits to close the tab it opened.
+CLOSE_ON_STOP_S = 10.0
+
 #: How often, and how long apart, an ``arrive`` step looks for its page.
 ARRIVE_TRIES = 6
 ARRIVE_PAUSE_S = 0.5
@@ -650,6 +653,18 @@ async def run_steps(
 
     try:
         result = await steps_then_checks()
+    except asyncio.CancelledError:
+        # The registry's deadline, or the daemon closing: the tab it opened is
+        # closed (bounded, shielded from a second stop), then the stop goes on
+        # (``fire`` still writes the run's row). 07-b review note.
+        if tab_id is not None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(runtime.command(P.METHOD_CLOSE_TAB, {"tab_id": tab_id})), CLOSE_ON_STOP_S,
+                )
+            except BaseException:  # noqa: BLE001 — the stop goes on whatever this did
+                log.debug("a stopped recorded task's tab was not closed", exc_info=True)
+        raise
     except BrowserError as exc:
         why = _flat(getattr(exc, "message", "") or exc, 200)
         if reading_checks:

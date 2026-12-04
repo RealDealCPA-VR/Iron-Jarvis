@@ -304,6 +304,28 @@ def test_emergency_stops_own_sweep_reaches_a_run_in_flight(jarvis, orchestrator)
     assert len(ops(host, "click")) == 1 and ops(host, "type_text") == []
 
 
+def test_a_run_cancelled_mid_step_still_closes_its_tab_and_writes_its_row(jarvis):
+    """07-b review note: the registry's deadline (or the daemon closing)
+    cancels the replay mid-step. The stop goes on, the tab it opened is
+    closed (bounded) and the run's row is still written."""
+    import asyncio
+
+    host = setup(jarvis)
+    real = host.page_call
+
+    async def call(page, op, params):
+        if op == "click" and ops(host, "click"):
+            raise asyncio.CancelledError
+        return await real(page, op, params)
+
+    host.page_call = call
+    with pytest.raises(asyncio.CancelledError):
+        fire(jarvis)
+    assert [p.url for p in host.pages()] == ["about:blank"]
+    row = RP.last_runs(jarvis.engine, [SCHEDULE])[SCHEDULE]
+    assert row["status"] == RP.FAILED and row["words"] == RP.STOPPED
+
+
 def test_emergency_stop_through_the_schedule_reads_stopped_and_sends_nothing(jarvis, monkeypatch):
     """07-b review: a run Emergency stop stopped is the person's own stop, as
     everywhere else (v1.351.0): through the real schedule door the row reads
