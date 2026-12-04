@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.661.1
+
+**A fixed set of everyday requests now measures whether a reply gets the tools it needs.** Nothing changes on screen in this release: it adds the measure the next changes to how a reply's tools are picked are checked against.
+
 ## v1.661.0
 
 **Know which account a long task will run out, before it starts.** Before some work starts on one of your Claude Code or Codex accounts, Iron Jarvis now looks ahead: will this task use more of the account's usage window than it has left?
@@ -77,7 +81,3 @@
 ## v1.647.1
 
 **What Local only work sets up stays Local only.** A schedule, rule, saved workflow, goal, watcher, night task or queued task made by **Local only** work now stays **Local only** itself, whatever becomes of the chat it reports to: it runs only on a model on your PC or network (any other model is refused by name), and when it reports into a chat that is not Local only it says how it went, never what it was asked or what it found.
-
-## v1.647.0
-
-**Have Jarvis do it from Claude desktop, Claude Code or Codex.** In Claude desktop, Claude Code or Codex you can now say "have Jarvis tidy the downloads folder", and the task runs here, on your own PC, where you can see it.

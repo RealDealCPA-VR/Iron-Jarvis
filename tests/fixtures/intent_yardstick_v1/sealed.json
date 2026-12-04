@@ -1,0 +1,740 @@
+{
+ "rows": [
+  {
+   "id": "j001",
+   "kind": "job",
+   "area": "pdf",
+   "short": "stick the three day-by-day route PDFs together into one file called Road Trip Route and tell me how far we drive in total",
+   "long": "Right, trip planning time. Can you stick the three day-by-day route PDFs together into one file called Road Trip Route, day one first, and tell me how many km we drive altogether? Leave the seperate ones where they are. Also is it mad to do this in a tiny old hatchback lol",
+   "folder": "Desktop/Trip",
+   "needs": [
+    [
+     "pdf_arrange"
+    ],
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "read_document",
+     "extract_pdf",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j004",
+   "kind": "job",
+   "area": "pdf",
+   "short": "join the winter and autumn menus into a single PDF with winter on top",
+   "long": "Morning! The printer guy wants one file, not two. Join the winter and autumn menus into a single PDF with winter on top. He also asked if we're doing mince pies this year, which, obviously yes. Keep the two old menu files as they are.",
+   "folder": "Documents/Bakery",
+   "needs": [
+    [
+     "pdf_arrange"
+    ],
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j005",
+   "kind": "job",
+   "area": "pdf",
+   "short": "page 2 of mover-quotes.pdf came out upside down, flip it round in a fixed copy",
+   "long": "Ugh, page 2 of mover-quotes.pdf came out upside down when I scanned it. Can you flip it round in a fixed copy? The other pages are fine. Honestly the cheapest quote looks a bit too cheap, but that's a problem for later.",
+   "folder": "Documents/House Move",
+   "needs": [
+    [
+     "pdf_arrange"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j006",
+   "kind": "job",
+   "area": "pdf",
+   "short": "make a version of the plant swap flyer with the organisers' names blacked out",
+   "long": "I want to put the plant swap flyer on the community noticeboard online but Rosa and Dev don't want their names out there. Make a version with the organisers' names blacked out please, and keep the original. Is the 10 o'clock start too early for a Sunday, do you reckon?",
+   "folder": "Desktop/Garden Club",
+   "needs": [
+    [
+     "redact_pii"
+    ],
+    [
+     "redact_scan",
+     "read_document",
+     "extract_pdf",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j009",
+   "kind": "job",
+   "area": "documents",
+   "short": "give me a few bullet points on what was decided at the January and February book group meetings",
+   "long": "I missed both meetings because of the flu. Give me a few bullet points on what was decided at the January and February book group meetings, especially anything about the snacks rota. Also I didn't finish the last book, should I admit that or bluff",
+   "folder": "Documents/Book Group",
+   "needs": [
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j010",
+   "kind": "job",
+   "area": "documents",
+   "short": "what changed between newsletter-spring.docx and newsletter-summer.docx?",
+   "long": "Margaret says the summer newsletter is basically the spring one with a new date. Is she right? What changed between newsletter-spring.docx and newsletter-summer.docx? I don't want to start an argument at the AGM over it haha",
+   "folder": "Desktop/Garden Club",
+   "needs": [
+    [
+     "compare_documents",
+     "read_document",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j014",
+   "kind": "job",
+   "area": "documents",
+   "short": "turn volcano-report.docx into a markdown file",
+   "long": "My daughter's teacher wants the volcano report as markdown for the class website, whatever that means. Turn volcano-report.docx into a markdown file please. And is 'Volcanoes Are Cool' a good enough title or should she jazz it up?",
+   "folder": "Documents/School Project",
+   "needs": [
+    [
+     "convert_document",
+     "read_document",
+     "read_file"
+    ],
+    [
+     "convert_document",
+     "write_document",
+     "write_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j015",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "how much rent did we pay in total according to 2026.xlsx?",
+   "long": "Doing the big December sort-out of our house stuff. How much rent did we pay in total according to 2026.xlsx? I think the landlord put it up in the summer but I could be misremembering. Anyway, is it normal for rent to go up every year?",
+   "folder": "Documents/Budget",
+   "needs": [
+    [
+     "excel_read",
+     "excel_profile",
+     "excel_query",
+     "read_document",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j016",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "add a December line to 2026.xlsx: rent 1250, groceries 410, the rest the same as November",
+   "long": "Quick one before I forget. Add a December line to 2026.xlsx: rent 1250, groceries 410, the rest the same as November. Then tell me if we stayed under 25k for the year? fingers crossed",
+   "folder": "Documents/Budget",
+   "needs": [
+    [
+     "excel_edit"
+    ],
+    [
+     "excel_read",
+     "excel_profile",
+     "excel_query",
+     "read_document",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j017",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "which day had the biggest fuel bill in fuel-log.csv, and what did fuel cost us overall?",
+   "long": "We're splitting the trip costs four ways. Which day had the biggest fuel bill in fuel-log.csv, and what did fuel cost us overall? Then divide that by four. Also Sam insists he paid for the ferry so ignore that bit for now",
+   "folder": "Desktop/Trip",
+   "needs": [
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "calculate",
+     "excel_query"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j019",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "compare the September and October stock counts and save what dropped into a new spreadsheet",
+   "long": "End of month at the shop. Compare the September and October stock counts and save the items that dropped into a new spreadsheet, with both numbers side by side. Don't touch the originals. Also, candles always sell out in October, is that a halloween thing?",
+   "folder": "Desktop/Reports",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "compare_documents",
+     "excel_read",
+     "excel_query",
+     "excel_profile",
+     "read_document",
+     "read_file"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j024",
+   "kind": "job",
+   "area": "files",
+   "short": "find the allergen chart and tell me which cakes have nuts in",
+   "long": "A customer just asked about nuts and I can't remember where I put the allergen chart. Find it and tell me which cakes have nuts in. And is it 'nuts in' or 'contains nuts' on a label, what's the proper wording?",
+   "folder": "",
+   "needs": [
+    [
+     "file_search",
+     "list_folder"
+    ],
+    [
+     "read_document",
+     "extract_pdf"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j025",
+   "kind": "job",
+   "area": "files",
+   "short": "rename IMG_2041.png to market-stall.png",
+   "long": "IMG_2041.png is the photo of our market stall from saturday. Rename it to market-stall.png so I can find it again. Isn't it weird how phones still call photos IMG something?",
+   "folder": "Downloads",
+   "needs": [
+    [
+     "rename_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j027",
+   "kind": "job",
+   "area": "files",
+   "short": "rename the three scans so each name says which recipe is on it",
+   "long": "The three scans in here all have useless names. Can you read them and rename each one to say which recipe is on it, like apple-cake.pdf. My aunt would be proud. Leave the other files alone.",
+   "folder": "Downloads",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "read_document",
+     "extract_pdf",
+     "read_file"
+    ],
+    [
+     "rename_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j028",
+   "kind": "job",
+   "area": "files",
+   "short": "which file on my Desktop takes up the most space?",
+   "long": "Trying to work out why the desktop sync is slow. Which file on my Desktop takes up the most space, including the folders on it? I suspect the trip stuff. Or is sync slow for other reasons usually?",
+   "folder": "",
+   "needs": [
+    [
+     "file_search",
+     "list_folder"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j031",
+   "kind": "job",
+   "area": "writing",
+   "short": "write a short thank-you letter to the plant swap volunteers as a Word document",
+   "long": "The plant swap went really well thanks to everyone who helped. Write a short thank-you letter to the volunteers as a Word document, warm but not soppy, signed from the committee. Should I mention the rain or is that a bit of a downer?",
+   "folder": "Desktop/Garden Club",
+   "needs": [
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j035",
+   "kind": "job",
+   "area": "writing",
+   "short": "make a counter price sign as a PDF from what's in price-list.xlsx",
+   "long": "The chalkboard broke. Make a counter price sign as a PDF from what's in price-list.xlsx, big letters, cakes first then bread. And tell me straight, is 3.20 too much for a cinnamon bun?",
+   "folder": "Documents/Bakery",
+   "needs": [
+    [
+     "excel_read",
+     "excel_profile",
+     "excel_query",
+     "read_document",
+     "read_file"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j036",
+   "kind": "job",
+   "area": "writing",
+   "short": "read the allergen chart and the recipes and write an allergy notice for the counter as a PDF",
+   "long": "The food safety inspector is visiting next month. Read the allergen chart and the recipes and write an allergy notice for the counter as a PDF, listing every allergen per cake. Is there anything else they usually check, in your experience?",
+   "folder": "Documents/Bakery",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "read_document",
+     "extract_pdf",
+     "read_file"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j038",
+   "kind": "job",
+   "area": "pictures",
+   "short": "shrink all the trip photos so none is wider than 800 pixels",
+   "long": "The family group chat won't take big photos. Shrink all the trip photos so none is wider than 800 pixels, and keep the originals. Is 800 enough to still look nice on a phone?",
+   "folder": "Pictures/Trip",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "image_resize"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j039",
+   "kind": "job",
+   "area": "pictures",
+   "short": "make a jpg copy of sourdough.png",
+   "long": "The website builder only takes jpg, annoyingly. Make a jpg copy of sourdough.png for the bread page. Also is 'naturally leavened' a fancy way of saying sourdough or is it different?",
+   "folder": "Pictures/Bakery",
+   "needs": [
+    [
+     "image_convert"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j042",
+   "kind": "job",
+   "area": "memory",
+   "short": "from now on keep your summaries to short bullet points",
+   "long": "Can I say something, your summaries are lovely but long. From now on keep your summaries to short bullet points, five at most. That goes for everything, not just today. Thanks, and sorry if that's rude",
+   "folder": "",
+   "needs": [
+    [
+     "remember_preference",
+     "lesson_add"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j043",
+   "kind": "job",
+   "area": "memory",
+   "short": "what did I tell you before about where the next book group is meeting?",
+   "long": "Bit embarrassing, but what did I tell you before about where the next book group is meeting? I've lost the message. Also if it's at Priya's I need to bring the good biscuits",
+   "folder": "",
+   "needs": [
+    [
+     "recall",
+     "history_search",
+     "ltm_search"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j045",
+   "kind": "job",
+   "area": "memory",
+   "short": "read new-place-notes.txt and keep the important bits in your memory for later",
+   "long": "Read new-place-notes.txt and keep the important bits in your memory for later, I'll be asking about bin days and the boiler for months. The new place is lovely by the way, it has a tiny garden!",
+   "folder": "Documents/House Move",
+   "needs": [
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "ltm_append"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j047",
+   "kind": "job",
+   "area": "settings",
+   "short": "turn off the follow-up question suggestions under your answers",
+   "long": "Small thing: turn off the follow-up question suggestions under your answers, I never click them and they make the screen busy. Otherwise loving it. Is there a way to make the text bigger too or is that my browser?",
+   "folder": "",
+   "needs": [
+    [
+     "config_set",
+     "config_change",
+     "config_change_protected"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j050",
+   "kind": "job",
+   "area": "settings",
+   "short": "check the app is healthy, make a backup now, and switch on keeping the PC awake while work runs",
+   "long": "Leaving a big job running overnight. Check the app is healthy first, make a backup now just in case, and switch on keeping the PC awake while work runs. Also does leaving a laptop on all night wear it out?",
+   "folder": "",
+   "needs": [
+    [
+     "app_health",
+     "run_doctor",
+     "app_status"
+    ],
+    [
+     "backup_now"
+    ],
+    [
+     "config_set",
+     "config_change",
+     "config_change_protected"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j051",
+   "kind": "job",
+   "area": "automation",
+   "short": "every Friday at 5pm, pull together a summary of that week's orders",
+   "long": "Can we make Fridays less painful? Every Friday at 5pm, pull together a summary of that week's orders so I can see what sold. Start this week. And what's a reasonable amount of leftover bread to expect, percentage wise?",
+   "folder": "Documents/Bakery",
+   "needs": [
+    [
+     "schedule_create"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j054",
+   "kind": "job",
+   "area": "automation",
+   "short": "which saved workflows do I have, and what does each one do?",
+   "long": "Tidying up my setup this weekend. Which saved workflows do I have, and what does each one do? Just a list is fine, I don't want to run anything. I suspect half of them are from when I was experimenting.",
+   "folder": "",
+   "needs": [
+    [
+     "workflow_list",
+     "app_search"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j056",
+   "kind": "job",
+   "area": "automation",
+   "short": "list what already runs on its own, then add a schedule for the first of each month to draft the garden club newsletter, and watch the Garden Club folder for new files",
+   "long": "Newsletter duty is mine now, help. List what already runs on its own, then add a schedule for the first of each month to draft the garden club newsletter, and watch the Garden Club folder on my Desktop for new files so I see submissions. How long should a club newsletter even be?",
+   "folder": "",
+   "needs": [
+    [
+     "start_list",
+     "schedule_list"
+    ],
+    [
+     "schedule_create"
+    ],
+    [
+     "sentinel_add",
+     "reflex_create"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j057",
+   "kind": "job",
+   "area": "web",
+   "short": "look up what time the sun sets in Lyon this Saturday",
+   "long": "We're eating outside on Saturday if it's warm. Look up what time the sun sets in Lyon this Saturday so I know when to light the candles. And what's a good summery pasta for eight people?",
+   "folder": "",
+   "needs": [
+    [
+     "web_search",
+     "web_fetch"
+    ]
+   ],
+   "doable": false
+  },
+  {
+   "id": "j058",
+   "kind": "job",
+   "area": "web",
+   "short": "find out online how to keep a sourdough starter alive over a two-week holiday and write it up as a one-page note",
+   "long": "We're closing for two weeks in August and I'm terrified of killing the starter. Find out online how to keep a sourdough starter alive over a two week holiday and write it up as a one-page note for the fridge. Also, can I take it on holiday with me, is that a thing?",
+   "folder": "Documents/Bakery",
+   "needs": [
+    [
+     "web_search",
+     "web_fetch"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": false
+  },
+  {
+   "id": "l001",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "why did you put the three route PDFs together in that order? just curious, it's fine as it is",
+   "folder": "Desktop/Trip",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l002",
+   "kind": "lookalike",
+   "area": "files",
+   "short": "please don't rename any of the files in here, I'm still sorting through them",
+   "folder": "Downloads",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l004",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "the recipe scans all went into one PDF last week, my nephew did it",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l006",
+   "kind": "lookalike",
+   "area": "documents",
+   "short": "do you think a PDF or a Word file is better for sending a menu to customers?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l008",
+   "kind": "lookalike",
+   "area": "documents",
+   "short": "I converted the welcome letter to PDF myself this morning, no need to do anything",
+   "folder": "Documents/Letters",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l011",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "the garden club used to keep the members list in a paper folder, those were the days",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l012",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "Is it normal for a scanned PDF to come out upside down sometimes?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l015",
+   "kind": "lookalike",
+   "area": "files",
+   "short": "how do people usually organise their Downloads folder? just curious",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l017",
+   "kind": "lookalike",
+   "area": "files",
+   "short": "We moved the September reports into an archive box in the loft, the paper ones I mean",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l018",
+   "kind": "lookalike",
+   "area": "pictures",
+   "short": "should I resize photos before sending them to family or does it not matter these days?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l019",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "Our book group voted on the next book by a show of hands, no spreadsheet needed",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l022",
+   "kind": "lookalike",
+   "area": "files",
+   "short": "if I delete a PDF by accident, is it gone forever?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l023",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "the budget for next year looks tight. any general tips for a household budget?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l025",
+   "kind": "lookalike",
+   "area": "writing",
+   "short": "I printed the packing list already, thanks",
+   "folder": "Desktop/Trip",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l026",
+   "kind": "lookalike",
+   "area": "pictures",
+   "short": "the volcano photo came out blurry but my daughter loves it",
+   "folder": "Pictures/School",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l027",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "who came up with the PDF format in the first place?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l031",
+   "kind": "lookalike",
+   "area": "pictures",
+   "short": "is 640 by 480 too small for a picture on a flyer?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l032",
+   "kind": "lookalike",
+   "area": "writing",
+   "short": "what would you call a document that lists everything in each moving box?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l036",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "why do Excel formulas sometimes show #REF instead of a number?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l040",
+   "kind": "lookalike",
+   "area": "memory",
+   "short": "remember when we went to the harbour and it rained the whole day? good times",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  }
+ ]
+}

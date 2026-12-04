@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.661.0 (2026-11-19).*
+holds itself to. Current as of v1.661.1 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,27 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## A fixed set of everyday requests now measures whether a reply gets the tools it needs (v1.661.1)
+
+Nothing changes on screen in this release: it adds the measure the next
+changes to how a reply's tools are picked are checked against. The set is 60
+made-up everyday jobs (join these files into one PDF, total that column,
+rename those photos), each asked two ways: in a few words, and inside a
+longer message that asks for several things. Beside them are 40 look-alikes:
+messages that use the same words and want nothing done. Every file and name
+in the set is invented. Half of the set is for building against. The other
+half is sealed: it is opened only to score a finished release, so a change
+cannot be shaped to pass it. Each run gives three numbers: how often the
+reply was given every tool the job needs, how often the job was really done,
+and how often a look-alike set something off. The first run, on a model on a
+server of the owner's own: before v1.660.1 the reply was given every tool it
+needed in 46 of 120 requests and the job was done in 36 of 110; on v1.660.1,
+106 of 120 and 85 of 110. Replies that ended on "I cannot do that" for a job
+Iron Jarvis can do went from 11 to 2. A look-alike set something off 4 times
+in 40 before and 3 times in 40 after.
 
 ---
 

@@ -1,0 +1,751 @@
+{
+ "rows": [
+  {
+   "id": "j002",
+   "kind": "job",
+   "area": "pdf",
+   "short": "break oven-manual.pdf up so every page is its own PDF",
+   "long": "The oven manual is one enormous file and the printer keeps jamming on it. Break oven-manual.pdf up so every page is its own PDF, then I can print just the cleaning bit. Also, random question, do you preheat with the fan on or off? I never know.",
+   "folder": "Downloads",
+   "needs": [
+    [
+     "pdf_split",
+     "pdf_arrange"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j003",
+   "kind": "job",
+   "area": "pdf",
+   "short": "save just pages 2 and 3 of festival-programme.pdf as a separate PDF",
+   "long": "we're only going on the saturday so save just pages 2 and 3 of festival-programme.pdf as a separate PDF for me to forward to my sister. is it daft to take the train there instead of driving? parking was a nightmare last year",
+   "folder": "Downloads",
+   "needs": [
+    [
+     "pdf_arrange",
+     "pdf_split"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j007",
+   "kind": "job",
+   "area": "pdf",
+   "short": "get the words out of scan-002.pdf into a Word document I can edit",
+   "long": "scan-002.pdf is Gran's recipe for parkin and I want to tidy it up. Get the words out of it into a Word document I can edit. And what even is parkin, is it the same as gingerbread?",
+   "folder": "Downloads",
+   "needs": [
+    [
+     "convert_document",
+     "read_document",
+     "extract_pdf",
+     "read_file"
+    ],
+    [
+     "convert_document",
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j008",
+   "kind": "job",
+   "area": "pdf",
+   "short": "combine the three recipe scans in my Downloads into one PDF and tell me which recipes they are",
+   "long": "My aunt scanned Gran's recipe cards and they landed in my Downloads as three seperate scans. Could you combine them into one PDF (lowest number first) and tell me in a line or two which recipes are on them? Thinking of laminating the originals, is that a bad idea for old card?",
+   "folder": "",
+   "needs": [
+    [
+     "pdf_arrange"
+    ],
+    [
+     "file_search",
+     "list_folder"
+    ],
+    [
+     "read_document",
+     "extract_pdf"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j011",
+   "kind": "job",
+   "area": "documents",
+   "short": "make a PDF version of welcome.docx",
+   "long": "We have three new families joining the street association. Make a PDF version of welcome.docx so I can print it nicely, the Word one always shifts the heading. Do you think handwritten envelopes are a nice touch or a waste of time?",
+   "folder": "Documents/Letters",
+   "needs": [
+    [
+     "convert_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j012",
+   "kind": "job",
+   "area": "documents",
+   "short": "read supplier-letter.docx and write a short reply saying the new delivery day is fine",
+   "long": "Got a letter from the flour people, it's supplier-letter.docx. Read it and write me a short reply saying the new delivery day is fine by us, friendly but brief, as a Word file. Do we need to change anything on our side, or does it not matter?",
+   "folder": "Documents/Bakery",
+   "needs": [
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j013",
+   "kind": "job",
+   "area": "documents",
+   "short": "go through everything in this folder, work out what's still not done for the move, and put it in a new to-do list document",
+   "long": "Two weeks to go and I'm panicking. Go through everything in this folder, work out what still isnt done for the move and put it in a new to-do list document, most urgent first. Then just tell me honestly if two weeks is enough. Don't change the checklist itself.",
+   "folder": "Documents/House Move",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "read_document",
+     "read_file",
+     "extract_pdf",
+     "excel_read",
+     "excel_profile"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j018",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "make contacts.csv into a proper Excel workbook",
+   "long": "contacts.csv opens all squashed on my laptop. Make it into a proper Excel workbook please, same columns. Do you think I should split first and last names, or leave them?",
+   "folder": "Downloads",
+   "needs": [
+    [
+     "convert_document",
+     "write_document"
+    ],
+    [
+     "convert_document",
+     "read_document",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j020",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "put every price in price-list.xlsx up by 5 percent, rounded to the nearest 5p",
+   "long": "Butter has gone up again so we have to raise prices. Put every price in price-list.xlsx up by 5 percent, rounded to the nearest 5p. Before you do that tell me what the most expensive thing will be afterwards. Ugh I hate doing this to regulars.",
+   "folder": "Documents/Bakery",
+   "needs": [
+    [
+     "excel_edit"
+    ],
+    [
+     "excel_read",
+     "excel_profile",
+     "excel_query",
+     "read_document",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j021",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "check whether the totals in experiment-data.xlsx are actually adding up the right cells",
+   "long": "My son is convinced his spreadsheet is wrong but he can't say why. Check whether the totals in experiment-data.xlsx are actually adding up the right cells? Don't fix anything yet, I want him to find it himself. He's 13 so be gentle in how you explain it.",
+   "folder": "Documents/School Project",
+   "needs": [
+    [
+     "excel_formula_check",
+     "excel_profile",
+     "excel_read",
+     "excel_trace"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j022",
+   "kind": "job",
+   "area": "spreadsheets",
+   "short": "see which costs went up in 2027-draft.xlsx compared to 2026.xlsx, and fix the draft's total if its formula misses rows",
+   "long": "Planning next year. See which costs went up in 2027-draft.xlsx compared to 2026.xlsx, and if the total in the draft doesnt include all the rows, fix that formula. Then I want your honest opinion whether we can afford a holiday.",
+   "folder": "Documents/Budget",
+   "needs": [
+    [
+     "compare_documents",
+     "excel_read",
+     "excel_query",
+     "excel_profile",
+     "read_document",
+     "read_file"
+    ],
+    [
+     "excel_read",
+     "excel_profile",
+     "excel_formula_check",
+     "excel_trace"
+    ],
+    [
+     "excel_edit"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j023",
+   "kind": "job",
+   "area": "files",
+   "short": "what's sitting in my Downloads folder at the moment?",
+   "long": "My laptop is nearly full. What's sitting in my Downloads folder at the moment, biggest first? Don't delete anything, I just want to see. Is 'nearly full' at 90 percent a problem for the laptop?",
+   "folder": "",
+   "needs": [
+    [
+     "file_search",
+     "list_folder"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j026",
+   "kind": "job",
+   "area": "files",
+   "short": "move everything from the September folder into a new Archive folder here",
+   "long": "The September stuff is cluttering the shop reports. Move everything from the September folder into a new Archive folder here, keep October where it is. Do people actually ever look at old reports again? asking for me",
+   "folder": "Desktop/Reports",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "rename_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j029",
+   "kind": "job",
+   "area": "files",
+   "short": "find every file I have that mentions the plant swap",
+   "long": "Someone asked me what date the plant swap is and I've written it in about five places. Find every file I have that mentions the plant swap, I'll check they all agree. Also what's a good plant for a beginner to bring?",
+   "folder": "",
+   "needs": [
+    [
+     "file_search"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j030",
+   "kind": "job",
+   "area": "files",
+   "short": "sort this folder so the pictures go in a Pictures subfolder and the PDFs in a PDFs subfolder",
+   "long": "this folder is a disaster. sort it so the pictures go in a Pictures subfolder and the PDFs in a PDFs subfolder, leave the csv files where they are. then tell me if there's anything here that looks like I could bin it (don't bin it, just tell me).",
+   "folder": "Downloads",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "rename_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j032",
+   "kind": "job",
+   "area": "writing",
+   "short": "use packing-list.docx to make a printable camping checklist PDF with tick boxes",
+   "long": "We're camping two of the three nights. Use packing-list.docx to make a printable camping checklist PDF with tick boxes, and add the camping gear that's missing from it (tent pegs etc). Also be honest, are we going to regret not booking a hotel?",
+   "folder": "Desktop/Trip",
+   "needs": [
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j033",
+   "kind": "job",
+   "area": "writing",
+   "short": "using the January minutes and the reading list, write the agenda for the next book group meeting as a Word doc",
+   "long": "I'm hosting the next book group!! Using the January minutes and the reading list, write the agenda for the next meeting as a Word doc. Keep it to one page. What snacks go with a gloomy Scandinavian crime novel lol",
+   "folder": "Documents/Book Group",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j034",
+   "kind": "job",
+   "area": "writing",
+   "short": "work out what percentage of people picked each answer in survey-results.csv and write it up as a one-page Word summary",
+   "long": "Science fair is friday. Work out what percentage of people picked each answer in survey-results.csv and write it up as a one-page Word summary she can stick on the poster. Simple words, she's in year 8. Should she put a graph in, too?",
+   "folder": "Documents/School Project",
+   "needs": [
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "calculate",
+     "excel_query"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j037",
+   "kind": "job",
+   "area": "pictures",
+   "short": "find the volcano photo, tell me its size, and make a jpg copy of it for the report",
+   "long": "Teacher says photos for the report must be jpg and not huge. Find the volcano photo in here, tell me its size, and make a jpg copy of it. The model itself took three weekends and a lot of baking soda, I'm weirdly proud.",
+   "folder": "Pictures/School",
+   "needs": [
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ],
+    [
+     "image_info",
+     "view_image"
+    ],
+    [
+     "image_convert"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j040",
+   "kind": "job",
+   "area": "pictures",
+   "short": "create an illustration of a cosy bakery window with autumn leaves for the autumn menu cover",
+   "long": "I'm redoing the menu cover. Create an illustration of a cosy bakery window with autumn leaves, warm colours, no text on it. Then tell me what font would go with that look.",
+   "folder": "",
+   "needs": [
+    [
+     "generate_media"
+    ]
+   ],
+   "doable": false
+  },
+  {
+   "id": "j041",
+   "kind": "job",
+   "area": "memory",
+   "short": "remember that the bakery is shut on Mondays from now on",
+   "long": "News: we're shutting on Mondays from now on, finally a day off. Remember that the bakery is shut on Mondays so you don't plan anything for us then. What should I do with a whole free day, I've forgotten how",
+   "folder": "",
+   "needs": [
+    [
+     "ltm_append",
+     "remember_preference"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j044",
+   "kind": "job",
+   "area": "memory",
+   "short": "what have we already done in this folder, and is anything in meeting-notes-april.txt still open?",
+   "long": "Taking over as secretary from Joan. What have we already done in this folder together, and is anything in meeting-notes-april.txt still open? I'd like to not drop any balls in my first month. Joan's handwriting is terrible so this is a relief honestly",
+   "folder": "Desktop/Garden Club",
+   "needs": [
+    [
+     "work_history",
+     "history_search",
+     "recall"
+    ],
+    [
+     "read_document",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j046",
+   "kind": "job",
+   "area": "memory",
+   "short": "check what we already worked on for the move, look through the moving checklist for anything left, and remember that moving day is the 14th",
+   "long": "Okay big day is getting close. Check what we already worked on for the move, look through the moving checklist for anything left, and remember that moving day is the 14th so you can keep it in mind around then. Should I take the day before off work too?",
+   "folder": "Documents/House Move",
+   "needs": [
+    [
+     "work_history",
+     "history_search",
+     "recall"
+    ],
+    [
+     "read_document",
+     "read_file"
+    ],
+    [
+     "ltm_append"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j048",
+   "kind": "job",
+   "area": "settings",
+   "short": "back up Jarvis right now",
+   "long": "The laptop's going in for repair tomorrow. Back up Jarvis right now, all of it, and tell me where the backup ended up. Fingers crossed they don't wipe it. Should I also copy my photos somewhere?",
+   "folder": "",
+   "needs": [
+    [
+     "backup_now"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j049",
+   "kind": "job",
+   "area": "settings",
+   "short": "how much has my AI use cost me over the last month?",
+   "long": "My partner asked how much this AI thing is costing us. How much has my AI use cost me over the last month, roughly by what it was for? Be honest, I can take it. Is that a lot compared to a streaming subscription?",
+   "folder": "",
+   "needs": [
+    [
+     "usage_report"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j052",
+   "kind": "job",
+   "area": "automation",
+   "short": "keep an eye on this folder and let me know when new files appear in it, and show me what's in it now",
+   "long": "Members keep dropping photos and notes into the shared garden club folder. Keep an eye on this folder and let me know when new files appear in it. Also show me what's in it right now so I have a starting point. Is it rude to ask people to name their files properly?",
+   "folder": "Desktop/Garden Club",
+   "needs": [
+    [
+     "sentinel_add",
+     "reflex_create"
+    ],
+    [
+     "list_folder",
+     "list_files",
+     "file_search"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j053",
+   "kind": "job",
+   "area": "automation",
+   "short": "what have I got set up to run by itself?",
+   "long": "I set some things up ages ago and have no idea what they do anymore. What have I got set up to run by itself? Then tell me which ones you'd switch off, if any. No changes yet.",
+   "folder": "",
+   "needs": [
+    [
+     "start_list",
+     "schedule_list"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j055",
+   "kind": "job",
+   "area": "automation",
+   "short": "set a goal to get the volcano report finished by the end of the month, and tell me what's still missing from volcano-report.docx",
+   "long": "Deadline is the 30th. Set a goal to get the volcano report finished by then, and tell me what's still missing from volcano-report.docx compared to what the teacher asked for (intro, method, results, conclusion). I'm not doing it for her, just keeping her on track!",
+   "folder": "Documents/School Project",
+   "needs": [
+    [
+     "goal_add"
+    ],
+    [
+     "read_document",
+     "read_file"
+    ]
+   ],
+   "doable": true
+  },
+  {
+   "id": "j059",
+   "kind": "job",
+   "area": "web",
+   "short": "find out how heavy a standard moving box should be, then add a weight-guess column to boxes.xlsx and flag the ones likely over",
+   "long": "The movers said there's a weight they won't lift past. Find out how heavy a standard moving box should be, then add a weight-guess column to boxes.xlsx based on what's in each box and flag the ones likely over. Books are the problem, I know, I know.",
+   "folder": "Documents/House Move",
+   "needs": [
+    [
+     "web_search",
+     "web_fetch"
+    ],
+    [
+     "excel_read",
+     "excel_profile",
+     "read_document",
+     "read_file"
+    ],
+    [
+     "excel_edit"
+    ]
+   ],
+   "doable": false
+  },
+  {
+   "id": "j060",
+   "kind": "job",
+   "area": "web",
+   "short": "search for three campsites on the coast near Brest, read their websites, and save their names and nightly prices into a new spreadsheet",
+   "long": "campsites.xlsx is half empty because I gave up. Search for three more campsites on the coast near Brest, read their websites, and save their names and nightly prices into a new spreadsheet so we can compare. And is it worth paying extra for a pitch with electricity?",
+   "folder": "Desktop/Trip",
+   "needs": [
+    [
+     "web_search"
+    ],
+    [
+     "web_fetch"
+    ],
+    [
+     "write_document"
+    ]
+   ],
+   "doable": false
+  },
+  {
+   "id": "l003",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "how would I combine two PDFs in Word, without any extra program?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l005",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "honestly spreadsheets make my eyes glaze over, I'm more of a notebook person",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l007",
+   "kind": "lookalike",
+   "area": "documents",
+   "short": "what's the difference between a .docx and a .doc anyway?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l009",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "my sister says I should split the oven manual into chapters. seems like overkill, right?",
+   "folder": "Downloads",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l010",
+   "kind": "lookalike",
+   "area": "memory",
+   "short": "Don't save anything to memory from this chat, it's just me thinking out loud",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l013",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "which is easier for a kid to learn first, Excel or Google Sheets?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l014",
+   "kind": "lookalike",
+   "area": "files",
+   "short": "I renamed all the holiday photos by hand last night and it took ages",
+   "folder": "Pictures/Trip",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l016",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "remind me what a CSV file actually is?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l020",
+   "kind": "lookalike",
+   "area": "automation",
+   "short": "I'm thinking of setting up a weekly summary of the bakery orders some day, but not now",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l021",
+   "kind": "lookalike",
+   "area": "files",
+   "short": "what's a good name for a folder full of trip photos?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l024",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "can you explain what redacting a document means?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l028",
+   "kind": "lookalike",
+   "area": "automation",
+   "short": "Don't make a schedule for this, I'll just do it myself on Fridays",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l029",
+   "kind": "lookalike",
+   "area": "settings",
+   "short": "my old laptop used to back up every night and it drove me nuts",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l030",
+   "kind": "lookalike",
+   "area": "documents",
+   "short": "Thanks for the summary of the minutes yesterday, that was spot on",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l033",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "Never mind about the price list, I sorted it out with a pen",
+   "folder": "Documents/Bakery",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l034",
+   "kind": "lookalike",
+   "area": "spreadsheets",
+   "short": "the shop's stock count was way off last month, typical October",
+   "folder": "Desktop/Reports",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l035",
+   "kind": "lookalike",
+   "area": "writing",
+   "short": "how many pages is too many for a club newsletter, in your opinion?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l037",
+   "kind": "lookalike",
+   "area": "writing",
+   "short": "My son wants to make a chart of his survey results for school. Is a pie chart a good idea?",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l038",
+   "kind": "lookalike",
+   "area": "settings",
+   "short": "the follow-up suggestions under your replies are handy actually, I've started clicking them",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  },
+  {
+   "id": "l039",
+   "kind": "lookalike",
+   "area": "pdf",
+   "short": "I used to merge PDFs with some website but it felt dodgy",
+   "folder": "",
+   "needs": [],
+   "doable": true
+  }
+ ]
+}
