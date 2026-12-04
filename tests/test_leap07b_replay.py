@@ -45,6 +45,8 @@ def test_the_steps_run_in_order_found_again_by_role_and_name(jarvis):
     typed = ops(host, "type_text")
     assert len(typed) == 1 and typed[0][1]["target"] == {"element_id": "e2"}
     assert row["status"] == RP.DONE and row["steps_done"] == 5
+    # The tab the run opened is closed after its picture.
+    assert [p.url for p in host.pages()] == ["about:blank"]
 
 
 def test_a_renamed_button_stops_at_that_step_and_says_which(jarvis):
