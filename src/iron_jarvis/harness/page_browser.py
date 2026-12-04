@@ -1700,6 +1700,11 @@ class ActResult:
     #: When a one-shot's picture was taken (``time.time()``; 0 = none). The
     #: browser's close comes after it, so the caller's own clock is later.
     taken_at: float = 0.0
+    #: R4.31 (27-b): the JPEG made for the Browser pane after this action
+    #: (b"" when the browser gave none) and when (``time.time()``; 0 = none):
+    #: the reply's step (``harness/evidence.add_step``). Never to a model.
+    frame: bytes = b""
+    frame_at: float = 0.0
 
 
 class AgentBrowsers:
@@ -2356,6 +2361,9 @@ class AgentBrowsers:
         picture = b""
         with contextlib.suppress(Exception):
             picture = await asyncio.wait_for(b.screenshot(jpeg=True), 12.0)
+        if picture:
+            # R4.31 (27-b): the same picture is the reply's step.
+            out.frame, out.frame_at = picture, time.time()
         now = _iso_now()
         with self._lock:
             self._urls[sess.key] = url

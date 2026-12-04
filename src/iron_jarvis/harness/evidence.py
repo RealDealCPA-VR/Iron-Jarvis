@@ -50,6 +50,26 @@ its newest :data:`KEEP_REPLIES` replies (decision D-27.2); the folder goes to
 the app's trash with the session (:func:`trash_session_evidence`). The
 pictures are never pruned by the page screenshots' own count.
 
+THE CLICK-THROUGH (R4.31, phase 27-b). When the agent opens, clicks, types,
+reads or takes a picture in its own browser during the reply
+(``harness/page_act`` / ``page_shot``, through ``page_act.run_action``), the
+JPEG the browser already makes for the Browser pane after each action
+(``page_browser.ActResult.frame``) is kept as one STEP of the reply
+(:func:`add_step`): ``steps/NN.jpg`` beside ``evidence.json``, at most
+:data:`MAX_STEPS` a reply (later ones are counted, never kept), written off
+the loop, numbered and written under the turn's step lock. A step's words
+are Iron Jarvis's own, from the tool call (:func:`step_words`: "Clicked
+“Save”"), never the page's text, and never what was typed. A helper's
+actions land on the reply of the turn it works for (the turn's state is
+copied into its calls, and the browser is the session's,
+``page_browser.browser_key``). No browser is started for them and nothing
+is asked: the pictures were already made. The reply's end closes the steps
+(:func:`at_end`): a step after it is not kept. On the line the record gains
+``steps`` (``{count, dropped, items: [{n, words, where, at, sha}], note}``);
+a reply that changed no screen file but has steps is ``kind`` ``"steps"``
+(:data:`STEPS_KIND`, ``screen`` false: never offered Show me). They play as
+stills; no video is made (no encoder ships).
+
 The pictures go to the USER only: they are never added to a model's context,
 so Local only is untouched. They are taken through the agent browser's own
 one-shot (``page_browser.AgentBrowsers.one_shot``): its address rules on
@@ -67,6 +87,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import uuid
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
@@ -103,6 +124,22 @@ ITEM_IDS: tuple[str, ...] = ("before", "after")
 LABELS = {"before": "Before", "after": "After"}
 #: The record's ``kind`` (27-b adds "steps").
 KIND = "pictures"
+#: R4.31 (27-b): the ``kind`` of a reply's record that has the agent's steps
+#: in its browser and changed no screen file (never offered Show me).
+STEPS_KIND = "steps"
+#: At most this many steps of one reply keep their picture (later ones are
+#: counted on the record, never kept).
+MAX_STEPS = 30
+#: The sub-folder of a reply's folder the steps' pictures are kept in.
+STEPS_DIR = "steps"
+#: The agent-browser tools whose actions are a reply's steps (each runs
+#: through ``page_act.run_action``).
+STEP_TOOLS = frozenset({"page_open", "page_click", "page_type", "page_read", "page_screenshot"})
+#: A step's picture id on the route: ``step-01`` … ``step-30``.
+_STEP_ID_RX = re.compile(r"^step-(\d{2})$")
+#: Every read-modify-write of a reply's ``evidence.json`` (a before, an
+#: after and the steps can be saved from worker threads at the same time).
+_FILE_LOCK = threading.Lock()
 #: The marker that the automatic setting was offered (once, ever).
 OFFERED_MARK = ".offered"
 
@@ -151,6 +188,12 @@ BRANCHED_WORDS = "This reply's pictures stay with the session it was branched fr
 #: Show me on a reply that already has its after picture: the one taken then
 #: is kept, never replaced by a picture of the page as it is now.
 HAS_AFTER_WORDS = "This reply already has its after picture, kept as it was taken."
+#: A step the browser gave no picture for (its count, said on the record).
+STEP_NO_PICTURE_ONE = "1 step has no picture: the browser gave none."
+STEP_NO_PICTURE_MANY = "{n} steps have no picture: the browser gave none."
+#: The steps past :data:`MAX_STEPS` (counted, never kept).
+STEPS_PAST_ONE = "Pictures are kept for the first {keep} steps; the step after them has none."
+STEPS_PAST_MANY = "Pictures are kept for the first {keep} steps; the {n} steps after them have none."
 
 #: "show me it works", "show me that it works", "show me before and after",
 #: "before and after pictures" — linear, bounded, case-insensitive. The last
@@ -283,6 +326,14 @@ class TurnEvidence:
     #: a task giving ``(png, frames left empty, when it was taken)``, held in
     #: memory only until the first screen write takes it.
     early: "asyncio.Task[tuple[bytes, list[str], str]] | None" = None
+    #: R4.31 (27-b): the agent's steps in its browser during this reply (the
+    #: record of each, in order; at most :data:`MAX_STEPS`), how many came
+    #: after those (counted, never kept), and whether the reply's end has
+    #: closed them. All three are read and written under ``step_lock``.
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    steps_past: int = 0
+    steps_closed: bool = False
+    step_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 TURN: "ContextVar[TurnEvidence | None]" = ContextVar("ij_reply_evidence", default=None)
@@ -438,15 +489,29 @@ def reply_folder(home: Any, thread_id: str, turn_id: str) -> "Path | None":
     return session_folder(home, thread_id) / turn
 
 
+def step_number(item_id: Any) -> int:
+    """``step-07`` -> 7; 0 for anything that is not a step's picture id."""
+    m = _STEP_ID_RX.match(str(item_id or ""))
+    if m is None:
+        return 0
+    n = int(m.group(1))
+    return n if 1 <= n <= MAX_STEPS else 0
+
+
+def _step_name(n: int) -> str:
+    return f"{n:02d}.jpg"
+
+
 def picture_file(home: Any, thread_id: str, turn_id: str, item_id: str) -> "Path | None":
-    """The kept picture ``item_id`` of a reply, or None (an unknown id, a
-    picture no longer kept)."""
-    if item_id not in ITEM_IDS:
+    """The kept picture ``item_id`` of a reply (``before``, ``after`` or a
+    step's ``step-NN``), or None (an unknown id, a picture no longer kept)."""
+    n = step_number(item_id)
+    if item_id not in ITEM_IDS and not n:
         return None
     folder = reply_folder(home, thread_id, turn_id)
     if folder is None:
         return None
-    path = folder / f"{item_id}.png"
+    path = folder / STEPS_DIR / _step_name(n) if n else folder / f"{item_id}.png"
     return path if path.is_file() else None
 
 
@@ -477,35 +542,77 @@ def _save(home: Any, thread_id: str, turn_id: str, item_id: str, png: bytes, add
     digest = hashlib.sha256(png).hexdigest()
     item = {"id": item_id, "label": LABELS[item_id], "where": where_of(address), "at": str(at)[:40],
             "sha": digest[:16]}
-    data = _read_json(folder)
-    items = [i for i in (data.get("items") or []) if isinstance(i, dict) and i.get("id") != item_id]
-    items.append({**item, "sha256": digest, "file": str(dest),
-                  **({"blocked": [str(b)[:300] for b in blocked[:5]]} if blocked else {})})
-    items.sort(key=lambda i: ITEM_IDS.index(i["id"]) if i.get("id") in ITEM_IDS else 9)
-    data.update({"turn": turn_id, "where": where_of(address), "items": items, "saved_at": _now(),
-                 "folder": str(folder)})
-    (folder / "evidence.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    with _FILE_LOCK:
+        data = _read_json(folder)
+        items = [i for i in (data.get("items") or []) if isinstance(i, dict) and i.get("id") != item_id]
+        items.append({**item, "sha256": digest, "file": str(dest),
+                      **({"blocked": [str(b)[:300] for b in blocked[:5]]} if blocked else {})})
+        items.sort(key=lambda i: ITEM_IDS.index(i["id"]) if i.get("id") in ITEM_IDS else 9)
+        data.update({"turn": turn_id, "where": where_of(address), "items": items, "saved_at": _now(),
+                     "folder": str(folder)})
+        (folder / "evidence.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
     prune(home, thread_id)
     return item
+
+
+def _save_step(home: Any, thread_id: str, turn_id: str, n: int, jpeg: bytes,
+               item: dict[str, Any]) -> dict[str, Any]:
+    """BLOCKING (R4.31, 27-b): keep step ``n``'s picture (the browser's own
+    JPEG) as ``steps/NN.jpg``, add the step to ``evidence.json`` (its words,
+    where, when, the picture's hash and file), prune the session to its
+    newest replies. Returns the step as the reply line keeps it."""
+    folder = reply_folder(home, thread_id, turn_id)
+    if folder is None:
+        raise PictureProblem("the reply could not be named")
+    sub = folder / STEPS_DIR
+    sub.mkdir(parents=True, exist_ok=True)
+    dest = sub / _step_name(n)
+    tmp = sub / f".{n:02d}-{uuid.uuid4().hex[:6]}.tmp"
+    tmp.write_bytes(jpeg)
+    os.replace(tmp, dest)
+    digest = hashlib.sha256(jpeg).hexdigest()
+    out = {**item, "n": n, "sha": digest[:16]}
+    with _FILE_LOCK:
+        data = _read_json(folder)
+        steps = [s for s in (data.get("steps") or []) if isinstance(s, dict) and s.get("n") != n]
+        steps.append({**out, "sha256": digest, "file": str(dest)})
+        steps.sort(key=lambda s: s.get("n") if isinstance(s.get("n"), int) else 0)
+        data.update({"turn": turn_id, "steps": steps, "saved_at": _now(), "folder": str(folder)})
+        (folder / "evidence.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    prune(home, thread_id)
+    return out
 
 
 def _write_note(home: Any, thread_id: str, turn_id: str, note: str) -> None:
     folder = reply_folder(home, thread_id, turn_id)
     if folder is None or not folder.is_dir():
         return
-    data = _read_json(folder)
-    data["note"] = note
-    with contextlib.suppress(OSError):
-        (folder / "evidence.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    with _FILE_LOCK:
+        data = _read_json(folder)
+        data["note"] = note
+        with contextlib.suppress(OSError):
+            (folder / "evidence.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
-def _drop_reply(home: Any, thread_id: str, turn_id: str) -> None:
-    """BLOCKING: remove THIS turn's own folder (a before picture it took a
-    moment ago for a write that then failed: nothing names it, and it shows
-    no change that happened). Never raises."""
+def _drop_before(home: Any, thread_id: str, turn_id: str) -> None:
+    """BLOCKING: remove THIS turn's own before picture (taken a moment ago
+    for a write that then failed: nothing names it, and it shows no change
+    that happened). The reply's steps (27-b) stay; the folder goes only when
+    nothing else is in it. Never raises."""
     folder = reply_folder(home, thread_id, turn_id)
-    if folder is not None and folder.is_dir():
-        shutil.rmtree(folder, ignore_errors=True)
+    if folder is None or not folder.is_dir():
+        return
+    with _FILE_LOCK:
+        with contextlib.suppress(OSError):
+            (folder / "before.png").unlink()
+        data = _read_json(folder)
+        items = [i for i in (data.get("items") or []) if isinstance(i, dict) and i.get("id") != "before"]
+        if not items and not data.get("steps"):
+            shutil.rmtree(folder, ignore_errors=True)
+            return
+        data["items"] = items
+        with contextlib.suppress(OSError):
+            (folder / "evidence.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
 def prune(home: Any, thread_id: str, keep: int = KEEP_REPLIES) -> list[str]:
@@ -589,16 +696,78 @@ def copied_lines(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for m in lines:
         rec = saved_record(m.get("evidence")) if isinstance(m, dict) else None
-        if rec is not None and rec["items"]:
-            m = {**m, "evidence": {"kind": KIND, "screen": True, "items": [], "note": BRANCHED_WORDS}}
+        steps = rec.get("steps") if rec is not None else None
+        if rec is not None and (rec["items"] or (steps and steps["items"])):
+            if rec["items"]:
+                new: dict[str, Any] = {"kind": KIND, "screen": True, "items": [], "note": BRANCHED_WORDS}
+            else:  # the Show me mark (or a steps-only record) as it was
+                new = {k: v for k, v in rec.items() if k != "steps"}
+            if steps:
+                # R4.31 (27-b): the steps' pictures stay in the origin's
+                # folder too: the copy keeps their count, never their pictures.
+                new["steps"] = {"count": steps["count"], "dropped": steps["dropped"], "items": [],
+                                "note": BRANCHED_WORDS}
+            m = {**m, "evidence": new}
         out.append(m)
     return out
 
 
+def _count(raw: Any, cap: int = 100_000) -> int:
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= cap else 0
+
+
+def saved_steps(raw: Any) -> "dict[str, Any] | None":
+    """A record's ``steps`` (R4.31, 27-b), whitelisted: at most
+    :data:`MAX_STEPS` steps, each numbered once (1 … 30), its words, where,
+    when and the picture's hash ("" = no picture); ``count`` is never less
+    than the steps kept plus those past them. None when there is no step."""
+    if not isinstance(raw, dict):
+        return None
+    items: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for it in raw.get("items") if isinstance(raw.get("items"), list) else []:
+        if not isinstance(it, dict):
+            continue
+        n = it.get("n")
+        if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_STEPS or n in seen:
+            continue
+        seen.add(n)
+        items.append({
+            "n": n, "words": str(it.get("words") or "")[:200], "where": str(it.get("where") or "")[:200],
+            "at": str(it.get("at") or "")[:40], "sha": re.sub(r"[^0-9a-f]", "", str(it.get("sha") or ""))[:16],
+        })
+    items.sort(key=lambda i: i["n"])
+    dropped = _count(raw.get("dropped"))
+    count = max(_count(raw.get("count")), len(items) + dropped)
+    if count < 1:
+        return None
+    return {"count": count, "dropped": dropped, "items": items, "note": str(raw.get("note") or "")[:400]}
+
+
+def changed_screen(raw: Any) -> bool:
+    """Does a reply line's ``evidence`` say the reply changed a screen file
+    (the only reply Show me is for)? A steps-only record does not."""
+    rec = saved_record(raw)
+    return bool(rec and rec.get("screen") is True)
+
+
 def saved_record(raw: Any) -> "dict[str, Any] | None":
     """The reply line's ``evidence``, whitelisted (the lane's done frame or a
-    press). None for anything else."""
-    if not isinstance(raw, dict) or raw.get("kind") != KIND or raw.get("screen") is not True:
+    press): the pictures record (``kind`` ``pictures``, ``screen`` true), or
+    the agent's steps alone (``kind`` ``steps``, R4.31), either with its
+    ``steps``. None for anything else."""
+    if not isinstance(raw, dict):
+        return None
+    steps = saved_steps(raw.get("steps"))
+    if raw.get("kind") == STEPS_KIND and raw.get("screen") is not True:
+        if steps is None:
+            return None
+        only: dict[str, Any] = {"kind": STEPS_KIND, "screen": False, "items": [],
+                                "note": str(raw.get("note") or "")[:600], "steps": steps}
+        if raw.get("folder"):
+            only["folder"] = str(raw["folder"])[:500]
+        return only
+    if raw.get("kind") != KIND or raw.get("screen") is not True:
         return None
     items = []
     for it in raw.get("items") or []:
@@ -614,6 +783,8 @@ def saved_record(raw: Any) -> "dict[str, Any] | None":
         out["beforeNote"] = str(raw["beforeNote"])[:300]
     if raw.get("folder"):
         out["folder"] = str(raw["folder"])[:500]
+    if steps is not None:
+        out["steps"] = steps
     return out
 
 
@@ -740,13 +911,33 @@ async def before_write(name: str, args: Any, workspace: Any = None) -> None:
 async def at_end(documents: Any = None) -> "dict[str, Any] | None":
     """The reply's record for the lanes' done frame (MIRROR NOTE: ``routes/
     chat.py``'s stream and ``chat_turn.py``'s POST answer put it on the same
-    key, ``evidence``): None when nothing is armed or no screen file
-    changed; the Show me mark when the turn does not take pictures by
-    itself; else the after picture, taken now. Never raises (a Stop still
+    key, ``evidence``): None when nothing is armed, or no screen file changed
+    and the agent took no step in its browser; the Show me mark when the turn
+    does not take pictures by itself; else the after picture, taken now. The
+    agent's steps (R4.31, 27-b) are CLOSED first (a step after this is not
+    kept) and ride the record as ``steps``; with no screen change they are
+    the record alone (``kind`` ``steps``). Never raises (a Stop still
     cancels)."""
     st = TURN.get()
     if st is None:
         return None
+    steps = await _close_steps(st)
+    return with_steps(await _pictures_at_end(st, documents), steps)
+
+
+def with_steps(rec: "dict[str, Any] | None", steps: "dict[str, Any] | None") -> "dict[str, Any] | None":
+    """A reply's record with its steps on it: the pictures record (or Show
+    me mark) gains ``steps``; with none, the steps are the record alone
+    (``kind`` ``steps``, never offered Show me). Pure."""
+    if not steps:
+        return rec
+    if rec is None:
+        return {"kind": STEPS_KIND, "screen": False, "items": [], "note": "", "steps": steps}
+    return {**rec, "steps": steps}
+
+
+async def _pictures_at_end(st: TurnEvidence, documents: Any) -> "dict[str, Any] | None":
+    """27-a's part of :func:`at_end`: the before and after pictures."""
     try:
         docs = [d for d in (documents or []) if isinstance(d, str)]
         async with st.lock:  # a before still being taken finishes first
@@ -761,7 +952,7 @@ async def at_end(documents: Any = None) -> "dict[str, Any] | None":
             # it was): no mark, no after. A before taken for that write shows
             # nothing that happened, so it is not kept.
             if st.before is not None:
-                await asyncio.to_thread(_drop_reply, st.home, st.thread_id, st.turn_id)
+                await asyncio.to_thread(_drop_before, st.home, st.thread_id, st.turn_id)
             return None
         if not (st.take and st.address):
             mark: dict[str, Any] = {"kind": KIND, "screen": True, "items": [], "note": ""}
@@ -795,6 +986,119 @@ async def at_end(documents: Any = None) -> "dict[str, Any] | None":
     except Exception:  # noqa: BLE001 — the reply ends; the pictures are only missing
         log.warning("a reply's pictures could not be recorded", exc_info=True)
         return None
+
+
+# ---- R4.31 (27-b): the agent's steps in its browser ----
+
+
+def _target_words(args: dict[str, Any]) -> str:
+    """What a click or a typed entry was aimed at, from the CALL's own
+    arguments (the words it named, else its css selector): one line, masked,
+    at most 80 characters. Never read off the page."""
+    from .page_browser import _line
+
+    raw = str(args.get("target") or "").strip() or str(args.get("css") or "").strip()
+    flat = _line(raw)
+    return flat if len(flat) <= 80 else flat[:79] + "\u2026"
+
+
+def step_words(tool: str, args: Any) -> str:
+    """A step in Iron Jarvis's own words, from the tool call ("Opened
+    localhost:5173/signup", "Clicked “Save”", "Typed into “Email” and pressed
+    Enter", "Read the page", "Took a picture of the page"). Never the page's
+    text, never what was typed. Pure."""
+    from .page_browser import normalize
+
+    a = args if isinstance(args, dict) else {}
+    if tool == "page_open":
+        shown = where_of(normalize(a.get("url")))
+        return f"Opened {shown}" if shown else "Opened a page"
+    if tool == "page_click":
+        t = _target_words(a)
+        return f"Clicked \u201c{t}\u201d" if t else "Clicked"
+    if tool == "page_type":
+        t = _target_words(a)
+        words = f"Typed into \u201c{t}\u201d" if t else "Typed into a field"
+        submit = str(a.get("submit")).strip().lower() in ("true", "1", "yes")
+        return words + (" and pressed Enter" if submit else "")
+    if tool == "page_read":
+        return "Read the page"
+    if tool == "page_screenshot":
+        return "Took a picture of the page"
+    return ""
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts else _now()
+
+
+def _same_session(key: str, thread_id: str) -> bool:
+    """Is browser ``key`` the session this turn is armed for? (Its pictures
+    belong to its session: v1.515.0.)"""
+    from .page_shot import _session_dirname
+
+    return bool(key) and key.startswith("build:") and _session_dirname(key) == _session_dirname(thread_id)
+
+
+async def add_step(tool: str, args: Any, result: Any, *, key: str) -> None:
+    """``page_act.run_action``'s hook, after ONE action of the agent's browser
+    (``key`` = the browser it drove) went through: the step joins the armed
+    turn's reply — numbered, and its picture (``result.frame``, the JPEG the
+    browser made for the Browser pane) written off the loop, both under the
+    turn's step lock, so steps from helpers in parallel keep their order and
+    each its own number. At most :data:`MAX_STEPS` keep their picture; later
+    ones are counted. Nothing when no turn is armed, when the browser is not
+    the turn's session's, or once the reply's end has closed the steps.
+    Never raises (a Stop still cancels)."""
+    st = TURN.get()
+    if st is None or tool not in STEP_TOOLS or not _same_session(key, st.thread_id):
+        return
+    try:
+        words = step_words(tool, args)
+        frame = bytes(getattr(result, "frame", b"") or b"")
+        item = {"n": 0, "words": words, "where": where_of(str(getattr(result, "url", "") or "")),
+                "at": _iso(float(getattr(result, "frame_at", 0.0) or 0.0)), "sha": ""}
+        async with st.step_lock:
+            if st.steps_closed:
+                return
+            if len(st.steps) >= MAX_STEPS:
+                st.steps_past += 1
+                return
+            n = len(st.steps) + 1
+            item["n"] = n
+            if frame:
+                try:
+                    item = await asyncio.to_thread(_save_step, st.home, st.thread_id, st.turn_id, n, frame, item)
+                except (OSError, PictureProblem):
+                    log.warning("a step's picture could not be kept", exc_info=True)
+            st.steps.append(item)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — a hook never fails the action
+        log.warning("a step in the agent's browser could not be recorded", exc_info=True)
+
+
+def _steps_note(past: int, missing: int) -> str:
+    notes = []
+    if past:
+        notes.append(STEPS_PAST_ONE.format(keep=MAX_STEPS) if past == 1
+                     else STEPS_PAST_MANY.format(keep=MAX_STEPS, n=past))
+    if missing:
+        notes.append(STEP_NO_PICTURE_ONE if missing == 1 else STEP_NO_PICTURE_MANY.format(n=missing))
+    return " ".join(notes)
+
+
+async def _close_steps(st: TurnEvidence) -> "dict[str, Any] | None":
+    """The reply's end: no step is kept after this; the steps' record (None
+    when the agent took none)."""
+    async with st.step_lock:
+        st.steps_closed = True
+        items = [{k: s.get(k, "") for k in ("n", "words", "where", "at", "sha")} for s in st.steps]
+        past = st.steps_past
+    if not items and not past:
+        return None
+    missing = sum(1 for s in items if not s["sha"])
+    return {"count": len(items) + past, "dropped": past, "items": items, "note": _steps_note(past, missing)}
 
 
 def has_after(raw: Any) -> bool:
@@ -837,7 +1141,8 @@ async def take_after_now(home: Any, thread_id: str, turn_id: str, address: str,
     items = [before, after] if before else [after]
     rec = _record(items, before_note=before_note, folder=reply_folder(home, thread_id, turn_id))
     await asyncio.to_thread(_write_note, home, thread_id, turn_id, rec["note"])
-    return rec
+    # R4.31 (27-b): the reply's steps stay on its record.
+    return with_steps(rec, old.get("steps"))
 
 
 # --------------------------------------------------------------------------- #

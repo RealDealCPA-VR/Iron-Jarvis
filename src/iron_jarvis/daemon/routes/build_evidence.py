@@ -15,7 +15,8 @@
   pictures by themselves" was never chosen (decision D-27.1: the automatic
   setting is offered once, naming its cost).
 * ``GET /build/sessions/{id}/evidence/{turn}/{item}`` — a kept picture
-  (``item`` = ``before`` | ``after``), to the user's screen only.
+  (``item`` = ``before`` | ``after``, or a step of the agent's click-through,
+  ``step-01`` … ``step-30``: R4.31, 27-b), to the user's screen only.
 """
 
 from __future__ import annotations
@@ -78,7 +79,8 @@ def not_offered(row: Any, turn_id: str, *, after_too: bool = True) -> str:
     last = msgs[-1] if msgs else None
     if last is None or last.get("role") != "assistant" or last.get("turnId") != turn_id:
         return NOT_NEWEST
-    if E.saved_record(line.get("evidence")) is None:
+    # A record of the agent's steps alone (R4.31, 27-b) changed no screen.
+    if not E.changed_screen(line.get("evidence")):
         return NO_SCREEN
     if after_too and E.has_after(line.get("evidence")):
         return E.HAS_AFTER_WORDS
@@ -180,4 +182,5 @@ def register(app: FastAPI, d: Any) -> None:
             data = await asyncio.to_thread(path.read_bytes)
         except OSError:
             return JSONResponse(status_code=404, content={"detail": NOT_KEPT})
-        return Response(content=data, media_type="image/png")
+        # A step's picture (27-b) is the browser's own JPEG.
+        return Response(content=data, media_type="image/jpeg" if path.suffix == ".jpg" else "image/png")

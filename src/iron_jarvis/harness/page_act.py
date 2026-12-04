@@ -74,7 +74,22 @@ def _turn_handle(ctx: Any) -> Any:
         return None
 
 
-async def run_action(ctx: Any, action: "Callable[[str, str], Awaitable[PB.ActResult]]") -> "PB.ActResult | ToolResult":
+async def run_action(ctx: Any, action: "Callable[[str, str], Awaitable[PB.ActResult]]", *,
+                     tool: str, args: Any = None) -> "PB.ActResult | ToolResult":
+    """Run ONE browser action for ``ctx``'s session (:func:`_run_action`)
+    and, when it went through, keep it as a STEP of the reply it was taken
+    in (R4.31, 27-b: ``harness/evidence.add_step`` — ``tool`` and ``args``
+    word it, the picture is the one already made for the Browser pane). Every
+    tool that acts in the agent's browser comes through here."""
+    out = await _run_action(ctx, action)
+    if isinstance(out, PB.ActResult):
+        from . import evidence as _evidence
+
+        await _evidence.add_step(tool, args, out, key=PB.browser_key(ctx))
+    return out
+
+
+async def _run_action(ctx: Any, action: "Callable[[str, str], Awaitable[PB.ActResult]]") -> "PB.ActResult | ToolResult":
     """Run ONE browser action for ``ctx``'s session — raced against the
     turn's Stop. DECISION (v1.376.0): a Stop never leaves an action running:
     Playwright's driver finishes a click or a page load on its own after the
@@ -227,7 +242,7 @@ class PageOpenTool(_PageTool):
         background = _background()
         out = await run_action(ctx, lambda key, preview: PB.BROWSERS.open(
             key, url, preview=preview, background=background,
-        ))
+        ), tool=self.name, args=args)
         if isinstance(out, ToolResult):
             return out
         lines = _summary(out)
@@ -296,7 +311,8 @@ class PageClickTool(_PageTool):
         target = _target_args(args or {})
         if not target:
             return ToolResult(ok=False, error="Say what to click: target (its words) or css.")
-        out = await run_action(ctx, lambda key, preview: PB.BROWSERS.click(key, target, preview=preview))
+        out = await run_action(ctx, lambda key, preview: PB.BROWSERS.click(key, target, preview=preview),
+                               tool=self.name, args=args)
         if isinstance(out, ToolResult):
             return out
         return ToolResult(ok=True, output="\n".join(_summary(out)), data=_data(out))
@@ -380,7 +396,7 @@ class PageTypeTool(_PageTool):
         submit = _submits(a)
         out = await run_action(ctx, lambda key, preview: PB.BROWSERS.type(
             key, target, text, submit=submit, preview=preview,
-        ))
+        ), tool=self.name, args=a)
         if isinstance(out, ToolResult):
             return out
         return ToolResult(ok=True, output="\n".join(_summary(out)), data=_data(out))
@@ -399,7 +415,8 @@ class PageReadTool(_PageTool):
     input_schema = {"type": "object", "properties": {}, "required": []}
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        out = await run_action(ctx, lambda key, preview: PB.BROWSERS.read(key, preview=preview))
+        out = await run_action(ctx, lambda key, preview: PB.BROWSERS.read(key, preview=preview),
+                               tool=self.name, args=args)
         if isinstance(out, ToolResult):
             return out
         return ToolResult(ok=True, output=read_text(out), data={

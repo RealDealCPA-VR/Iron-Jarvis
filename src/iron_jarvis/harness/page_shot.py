@@ -353,7 +353,8 @@ class PageScreenshotTool(Tool):
         from . import page_browser as PB
         from .page_act import run_action
 
-        out = await run_action(ctx, lambda key, preview: PB.BROWSERS.picture(key, preview=preview))
+        out = await run_action(ctx, lambda key, preview: PB.BROWSERS.picture(key, preview=preview),
+                               tool=self.name, args={})
         if isinstance(out, ToolResult):
             return out
         if not out.picture:
