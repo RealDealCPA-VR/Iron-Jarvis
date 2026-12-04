@@ -88,6 +88,9 @@ def test_the_standing_ok_is_for_the_exact_name_and_hash(jarvis):
     # Its row lists it in plain words, never the tool's name and arguments.
     assert held[0].label == f"Run the recorded task “{NAME}” in the Jarvis browser with nobody there"
     assert held[0].args_hash == args_hash(RP.REPLAY_TOOL, {"skill": NAME, "steps": rec.sha})
+    # It lasts 30 days (the Handbook says so); then the row asks again.
+    assert held[0].expires_at is not None
+    assert round((held[0].expires_at - held[0].created_at).total_seconds() / 86400) == 30
 
 
 def test_the_yes_must_name_every_site(jarvis):
