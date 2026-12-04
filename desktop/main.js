@@ -5005,6 +5005,7 @@ const TOOL_WORDS_BUILTIN = {
   browser_navigate: "act in a browser tab",
   browser_press_key: "act in a browser tab",
   browser_read_page: "act in a browser tab",
+  browser_replay: "run a recorded task in the Jarvis browser",
   browser_screenshot: "act in a browser tab",
   browser_scroll: "act in a browser tab",
   browser_type: "act in a browser tab",

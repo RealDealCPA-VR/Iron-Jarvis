@@ -42,6 +42,7 @@
     "browser_navigate",
     "browser_press_key",
     "browser_read_page",
+    "browser_replay",
     "browser_screenshot",
     "browser_scroll",
     "browser_type",
@@ -333,6 +334,7 @@
     "browser_navigate": "act in a browser tab",
     "browser_press_key": "act in a browser tab",
     "browser_read_page": "act in a browser tab",
+    "browser_replay": "run a recorded task in the Jarvis browser",
     "browser_screenshot": "act in a browser tab",
     "browser_scroll": "act in a browser tab",
     "browser_type": "act in a browser tab",
@@ -698,6 +700,10 @@
     "browse": [
       "Opened a web page",
       "Opening a web page"
+    ],
+    "browser_replay": [
+      "Ran a recorded task in the Jarvis browser",
+      "Running a recorded task in the Jarvis browser"
     ],
     "build_checks_set": [
       "Switched tests after each Build › Code reply on or off in a folder",
@@ -1562,6 +1568,7 @@
     "browser_navigate": "browser",
     "browser_press_key": "browser",
     "browser_read_page": "browser",
+    "browser_replay": "",
     "browser_screenshot": "browser",
     "browser_scroll": "browser",
     "browser_type": "browser",

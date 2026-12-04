@@ -315,8 +315,9 @@ def test_every_registry_invoke_is_in_the_table_and_no_entry_is_stale():
     # loop above vacuously).
     # 11 at v1.520.0; 12 since group 19's refusal-only call in the stream lane;
     # 13 since MS8's refusal-only call at the MCP door (fourth fix plan);
-    # 14 since the sorting plan's Confirm (v1.564.0, idea 31-a).
-    assert sum(registry_sites.values()) == 14
+    # 14 since the sorting plan's Confirm (v1.564.0, idea 31-a); 15 since a
+    # schedule's recorded task (next leaps 07-b, ``browser/replay.fire``).
+    assert sum(registry_sites.values()) == 15
 
 
 @pytest.mark.parametrize("key", sorted(SITES), ids=lambda k: f"{k[0]}::{k[1]}")
