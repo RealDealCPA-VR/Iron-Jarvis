@@ -36,7 +36,12 @@ The rules, each pinned (``tests/test_next_leaps_13a_work_history.py``):
   the phone.
 * THE PHONE (decision D-13.2, ``phone=True``): a row that has an owner of
   any kind (a waiting name too) is told only when every owner is a confirmed
-  client the owner's own message named; no recap; Local only never.
+  client the owner's own message named; no recap; Local only never. 13-c:
+  its TITLE names (in any case, ``wall.names_in``) no client the owner's
+  message did not name, whoever owns its folder; a ``client`` is honoured
+  only when the owner's message named it (never only as the chat's own);
+  the status "still open" is counted from the kept recap, its lines never
+  read out.
 * Matching for a tool call is LOOSER than the block's (``WorkMap.matching``
   stays strict for what is pushed unasked): any query word in the title, a
   file name, the folder's name or a recap line this turn may be told, over
@@ -328,7 +333,10 @@ class Reader:
 
     def told(self, r: dict[str, Any]) -> bool:
         """THE WALL (``wall.may_tell``) for one row; on the phone, also no
-        owner the owner's own message did not name (D-13.2)."""
+        owner the owner's own message did not name (D-13.2), and (13-c) a
+        TITLE that names no client, in any case, the owner's own message did
+        not name: the title is what reaches the messaging service, whoever
+        the row's folder belongs to."""
         from .clients import wall
 
         files = [f["path"] for f in r.get("files") or []]
@@ -338,9 +346,11 @@ class Reader:
             return ok
         owners = wall.owners_of(self.cmap, folder=r.get("folder") or "", title=r.get("title") or "",
                                 files=files, waiting=True)
-        if owners is None:
+        said = wall.names_in(self.cmap, r.get("title") or "")
+        if owners is None or said is None:
             return False
-        return owners <= {_CLIENT + str(i) for i in self.turn.named}
+        mine = {_CLIENT + str(i) for i in self.turn.named}
+        return owners <= mine and said <= mine
 
     def live(self, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """``{id: row as it is now}`` for ``rows`` whose source still exists.
@@ -470,7 +480,9 @@ def _client_asked(reader: "Reader", client: str) -> "list[str] | None":
             if any(s and f" {s} " in said for s in (sig, *tuple(aliases or ())))
         )
         allowed = {str(i) for i in (t.named or ())}
-        if t.client is not None:
+        # 13-c (D-13.2): on the phone only a client the owner's own message
+        # named; the chat's own client's name is not put in the answer.
+        if t.client is not None and not reader.phone:
             allowed.add(str(t.client.client_id))
         if not ids or not set(ids) <= allowed:
             return []
@@ -705,10 +717,13 @@ def lookup(platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "
         found.matched = len(groups)
         shown = [{**row, "times": times} for row, times in groups[:n]]
         # 13-b: every piece shown has its kept recap read (never for another
-        # app or the phone), for how many Open lines it holds and where its
-        # decisions are read; the LINES only where ``recap_ok`` allows.
+        # app), for how many Open lines it holds and where its decisions are
+        # read; the LINES only where ``recap_ok`` allows. 13-c (D-13.2): on
+        # the phone the count only, for the status "still open"; no line and
+        # no Decisions (``recap_ok`` is False there; ``rich`` gates the rest).
         rich = not (reader.outside or reader.phone)
-        recaps = _kept_recaps(reader.engine, [r["id"] for r in shown] if rich else [])
+        counted = not reader.outside
+        recaps = _kept_recaps(reader.engine, [r["id"] for r in shown] if counted else [])
         from . import recap as _recap
 
         for r in shown:
@@ -717,6 +732,8 @@ def lookup(platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "
                 continue
             lines = list(got.get("lines") or [])
             r["open"] = sum(1 for ln in lines if _OPEN_RX.match(str(ln)))
+            if not rich:
+                continue
             # Decisions only where there is one to read (review 3): a recap
             # of Done lines alone offers none.
             if any(_DECISION_RX.match(str(ln)) for ln in lines):

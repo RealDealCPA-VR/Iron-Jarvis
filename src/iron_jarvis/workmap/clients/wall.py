@@ -302,6 +302,30 @@ def owners_of(
         return None
 
 
+def names_in(cmap: ClientMap, text: object) -> frozenset[str] | None:
+    """Every client ``text`` NAMES, in any case (``names.named_in`` with
+    ``any_case``): the confirmed ones as ``client:<id>`` and the waiting ones
+    as ``waiting:<id>``. For text that is SENT somewhere (next leaps 13-c,
+    decision D-13.2: a title on its way to the phone names only clients the
+    owner's own message named), whoever the row's folder belongs to. None
+    when the names cannot be read (the caller treats the text as naming
+    someone). Text only; never raises."""
+    try:
+        cmap = cmap if isinstance(cmap, ClientMap) else store.EMPTY_MAP
+        words = str(text or "")[:TEXT_MAX]
+        if not words.strip():
+            return frozenset()
+        table = cmap.names or {}
+        got = {_CLIENT + str(i) for i in names.named_in(words, table, any_case=True) if i in table}
+        waiting = cmap.waiting_names or {}
+        if waiting:
+            got |= {_WAITING + str(i) for i in names.named_in(words, waiting, any_case=True) if i in waiting}
+        return frozenset(got)
+    except Exception:  # noqa: BLE001 — unsure: it names someone
+        log.debug("clients: the names in a text could not be read", exc_info=True)
+        return None
+
+
 def may_tell(
     turn: TurnWall,
     cmap: ClientMap,
@@ -698,6 +722,7 @@ __all__ = [
     "current",
     "inherited",
     "may_tell",
+    "names_in",
     "narrowed",
     "on_owner_screen",
     "outside_and_map",

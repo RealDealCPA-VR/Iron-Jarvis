@@ -407,8 +407,9 @@ async def test_the_query_narrows_inside_the_clients_work(march):
 
 
 async def test_on_the_phone_a_named_client_comes_with_titles_dates_and_status_only(march):
-    # Review finding 2: a kept recap's Open line is never read for the phone,
-    # not even as "still open" (the control below: in the app it is).
+    # Review finding 2: a kept recap's Open line is never SENT to the phone.
+    # 13-c (D-13.2, "status" may go): the phone is told the piece is still
+    # open, counted from the recap, never the line itself.
     _recap(march, march.ids["Baker payroll setup"], "DONE: set up payroll\nOPEN: the bank form waits on Baker")
     with FW.phone_surface():
         got = await _ask(march, folder="", words="what did we do for Baker in March?",
@@ -417,8 +418,11 @@ async def test_on_the_phone_a_named_client_comes_with_titles_dates_and_status_on
     assert "payroll.xlsx" not in got.output and BAKER not in got.output
     assert all(r["link"] == "" and r["paths"] == [] and r["decisions"] == "" for r in got.data["rows"])
     assert WT.screen_rows(got) == []  # nothing to draw
-    assert WT.STILL_OPEN not in got.output and "bank form" not in got.output
-    assert all(r["open"] == 0 and r["status"] != WT.STILL_OPEN for r in got.data["rows"])
+    assert "bank form" not in got.output and "set up payroll" not in got.output
+    phone_row = next(r for r in got.data["rows"] if r["title"] == "Baker payroll setup")
+    assert phone_row["status"] == WT.STILL_OPEN and phone_row["open"] == 1 and not phone_row["has_recap"]
+    assert f"- Baker payroll setup · {B.date_words(_at(3, 4))} · {WT.STILL_OPEN}" in got.output
+    assert all(r["status"] != WT.STILL_OPEN for r in got.data["rows"] if r["title"] != "Baker payroll setup")
     app = await _ask(march, folder="", words="what did we do for Baker in March?",
                      args={"client": "Baker", **MARCH})
     row = next(r for r in app.data["rows"] if r["title"] == "Baker payroll setup")

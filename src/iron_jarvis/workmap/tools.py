@@ -18,9 +18,14 @@ sentence that names no client.
 
 Where the answer goes to the PHONE (``failure_words.answers_the_phone``:
 the phone's own turn, a helper it started, a run the phone started), only
-titles, dates and how each ended (decision D-13.2): no folder, no file
+titles, dates and how each stands (decision D-13.2): no folder, no file
 names, no link, no recap, at most :data:`PHONE_MAX` lines, and no Local only
-work.
+work. THE PHONE'S OWN WORDING (next leaps 13-c, master plan R4.23): each
+piece is one plain line, "- Homepage copy · Dec 3, 2026 · still open"
+(:func:`phone_line`: the title with every path in it cut to its last part,
+the owner's day, how it stands, "still open" counted from the kept recap
+whose lines are never read out); a title that names a client goes only when
+the owner's own message named that client (``lookup.Reader.told``).
 
 BY DATE, BY CLIENT, WITH ROWS YOU CAN PRESS (next leaps 13-b, master plan
 R2.10): ``after`` / ``before`` are ISO dates the MODEL supplies (the owner's
@@ -84,8 +89,8 @@ UNREADABLE = (
 )
 NOT_A_FOLDER = "Give the folder as a full path, for example C:\\Users\\you\\Documents\\Reports."
 PHONE_NOTE = (
-    "(This answer goes to the phone: titles, dates and how each ended only. The files and the "
-    "decisions are in the app.)"
+    "(This answer goes to the phone: titles, dates and how each stands only. The folders, the "
+    "files and the decisions are in the app.)"
 )
 #: Lines an answer for the phone carries, at most.
 PHONE_MAX = 8
@@ -296,6 +301,24 @@ def screen_rows(result: Any) -> list[dict[str, Any]]:
         return []
 
 
+def phone_line(row: dict[str, Any], *, status: str, times: int = 1, at_least: bool = False) -> str:
+    """One piece of work as it is sent to the PHONE (next leaps 13-c): "-
+    <title> · <the owner's day> · <how it stands>", plain words, no kind, no
+    age, no folder, no file, no link. The title through
+    ``block.phone_title`` (every path cut to its last part) and clipped;
+    repeats as in the app ("(3 times, newest shown)"). "" when there is no
+    title to send (the row is not told). Pure."""
+    from .block import TITLE_CHARS, _clip, date_words, phone_title
+
+    title = _clip(phone_title(row.get("title") or ""), TITLE_CHARS)
+    if not title:
+        return ""
+    head = title
+    if times > 1:
+        head += f" ({'at least ' if at_least else ''}{times} times, newest shown)"
+    return "- " + " · ".join(b for b in (head, date_words(row.get("updated")), str(status or "")) if b)
+
+
 def _iso(value: Any) -> str:
     if not isinstance(value, datetime):
         return ""
@@ -316,7 +339,7 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "") -> ToolR
     the model and ``data.rows`` for the screen. ``period`` (13-b): the
     dates asked for, in words (:func:`period_words`). Pure (the scanner
     aside)."""
-    from .block import RECAP_NOTE, TITLE_CHARS, _clip, _safe, entry_line, recap_lines
+    from .block import RECAP_NOTE, TITLE_CHARS, _clip, _safe, entry_line, phone_title, recap_lines
     from .index import link_for
 
     if found.unreadable:
@@ -338,9 +361,14 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "") -> ToolR
         if phone and len(rows) >= PHONE_MAX:
             break
         status = status_of(r)
-        line = _safe(entry_line(r, now, with_folder=not phone, times=int(r.get("times") or 1),
-                                titles_only=phone, dated=True, status=status, at_least=partial))
-        title = _safe(_clip(r.get("title") or "", TITLE_CHARS))
+        if phone:
+            # 13-c: the phone's own plain line (title, day, how it stands).
+            line = _safe(phone_line(r, status=status, times=int(r.get("times") or 1), at_least=partial))
+            title = _safe(_clip(phone_title(r.get("title") or ""), TITLE_CHARS))
+        else:
+            line = _safe(entry_line(r, now, with_folder=True, times=int(r.get("times") or 1),
+                                    dated=True, status=status, at_least=partial))
+            title = _safe(_clip(r.get("title") or "", TITLE_CHARS))
         if not line or not title:
             dropped += 1
             continue  # a flagged or unmaskable title is not told
@@ -356,7 +384,7 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "") -> ToolR
             "files": names, "link": "" if phone else link_for(r["kind"], r["ref"]),
             "has_recap": bool(extra), "times": int(r.get("times") or 1),
             # 13-b: how it stands, and what the row under the reply opens.
-            "status": status, "open": 0 if phone else _int(r.get("open"), 0),
+            "status": status, "open": _int(r.get("open"), 0),
             "paths": [str(f["path"]) for f in files if _path_ok(str(f.get("path") or ""))],
             "files_total": 0 if phone else _int(r.get("files_total"), len(files)),
             "decisions": "" if phone else str(r.get("decisions") or ""),
@@ -495,7 +523,8 @@ def work_history_tools(platform: Any) -> list[Tool]:
 
 __all__ = [
     "BAD_DATE", "BAD_KIND", "BAD_RANGE", "CLIENTS_UNREADABLE", "MAYBE_MORE", "NAME_THE_CLIENT",
-    "STILL_OPEN", "TOOL_NAME", "WorkHistoryTool", "answer", "left_out_words", "nothing_read_words",
-    "period_words", "read_filters", "scope_words", "screen_rows", "status_of", "today_line",
+    "PHONE_MAX", "PHONE_NOTE", "STILL_OPEN", "TOOL_NAME", "WorkHistoryTool", "answer", "left_out_words",
+    "nothing_read_words", "period_words", "phone_line", "read_filters", "scope_words", "screen_rows",
+    "status_of", "today_line",
     "work_history_tools",
 ]

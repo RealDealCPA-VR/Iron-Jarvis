@@ -266,13 +266,18 @@ def possessive(name: str) -> str:
     return text + "'s"
 
 
-def named_in(text: object, names: NameTable) -> frozenset[str]:
+def named_in(text: object, names: NameTable, *, any_case: bool = False) -> frozenset[str]:
     """The ids in ``names`` that ``text`` names. Linear in the text.
 
     A single-word name counts only when written capitalised as a whole word
     (apostrophes fold: "Hartley's" names Hartleys); a lower-case "hartleys"
     names nothing. A multi-word name counts in any case, as contiguous
-    signature tokens. Aliases count."""
+    signature tokens. Aliases count.
+
+    ``any_case`` (next leaps 13-c): a single-word name counts in any case
+    too. For text that is SENT somewhere (a title on its way to the phone):
+    "hartleys" written small still puts the name there. The owner's own
+    words are never read this way (what they NAME stays capitalised)."""
     body = str(text or "")[:NAMED_TEXT_MAX]
     if not body.strip() or not names:
         return frozenset()
@@ -289,7 +294,7 @@ def named_in(text: object, names: NameTable) -> frozenset[str]:
         if not sig:
             continue
         seq.append(sig)
-        if raw[:1].isupper():
+        if any_case or raw[:1].isupper():
             capital.add(sig)
     if not seq:
         return frozenset()

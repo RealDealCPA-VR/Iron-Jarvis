@@ -173,6 +173,45 @@ OUTCOME_WORDS = {
 }
 
 
+#: A full path inside a title (next leaps 13-c): a drive (``C:\`` or
+#: ``C:/``), a share (``\\server\``), ``~/``, or a path from the root
+#: (``/home/…`` or ``\Users\…``), or a relative one (``Sites\shop\…``, or
+#: with two slashes ``Sites/shop/…``; never ``and/or``, ``w/``, ``Q3/Q4``,
+#: a lone " / " or a web address's own slashes), up to its LAST separator.
+#: Spaces may sit inside a segment, so words between two paths go with the
+#: first one: on the phone less is said, never a folder.
+_TITLE_PATH_RX = re.compile(
+    r"(?:\b[A-Za-z]:[\\/]"
+    r"|\\\\[^\\/\s]+[\\/]"
+    r"|(?<![\w.~:/\\])~[\\/]"
+    r"|(?<![\w.~:/\\])[\\/](?=[^\s\\/])"
+    r"|(?<!\S)[^\s\\/]+\\(?=[^\s\\/])"
+    r"|(?<!\S)[^\s\\/:]+/[^\s\\/]+/(?=[^\s\\/]))"
+    r"(?:[^\\/]*[\\/])*"
+)
+
+
+def phone_title(title: object) -> str:
+    r"""A title as it may go to the PHONE (next leaps 13-c, D-13.2: "no
+    folder paths beyond the folder's name"): every full path in it cut to
+    its last part, the folder's or the file's own name ("Tidy
+    C:\Sites\shop\old images" reads "Tidy old images"); a title that was
+    only a path reads as that path's last named part. Single spaces. Text
+    only; never raises ("" when it cannot be read: nothing is told)."""
+    text = " ".join(str(title or "").split())
+    try:
+        last = ""
+        for m in _TITLE_PATH_RX.finditer(text):
+            parts = [p.strip() for p in re.split(r"[\\/]", m.group(0))]
+            parts = [p for p in parts if p and not p.endswith(":")]
+            if parts:
+                last = parts[-1]
+        cut = " ".join(_TITLE_PATH_RX.sub(" ", text).split())
+        return cut or last
+    except Exception:  # noqa: BLE001 — unsure: no path, no title
+        return ""
+
+
 def _withhold_local_only() -> bool:
     """The turn's Local only rule (``lookup.withhold_local_only``, the one
     reader's), asked through this module so a test can set it."""
@@ -242,7 +281,8 @@ def date_words(when: Any) -> str:
 
 def entry_line(row: dict[str, Any], now: datetime, *, with_folder: bool = False,
                times: int = 1, for_name: str = "", titles_only: bool = False,
-               dated: bool = False, status: "str | None" = None, at_least: bool = False) -> str:
+               dated: bool = False, status: "str | None" = None, at_least: bool = False,
+               phone: bool = False) -> str:
     """One piece of work as one line. ``for_name`` says whose work it is
     (", for Hartleys, in …"); ``titles_only`` leaves out its file names and a
     run's result line (a client's other folders); ``dated`` adds the day
@@ -250,7 +290,8 @@ def entry_line(row: dict[str, Any], now: datetime, *, with_folder: bool = False,
     ``work_history`` only) is said instead of the outcome words ("" says
     nothing; None, the block's way, says the outcome when worth saying);
     ``at_least`` (13-b review) says the repeats as "at least N times" (the
-    lookup did not read every row)."""
+    lookup did not read every row); ``phone`` (13-c) cuts every path in the
+    title to its last part (:func:`phone_title`)."""
     from ..projects.recent_activity import age_words
 
     bits = [KIND_WORDS.get(row["kind"], "work")]
@@ -262,7 +303,8 @@ def entry_line(row: dict[str, Any], now: datetime, *, with_folder: bool = False,
     bits.append(age_words(row.get("updated"), now))
     if dated and date_words(row.get("updated")):
         bits.append(date_words(row.get("updated")))
-    line = f"- [{' · '.join(bits)}] {_clip(row.get('title') or '', TITLE_CHARS)}"
+    title = phone_title(row.get("title") or "") if phone else (row.get("title") or "")
+    line = f"- [{' · '.join(bits)}] {_clip(title, TITLE_CHARS)}"
     if times > 1:
         line += f" ({'at least ' if at_least else ''}{times} times, newest shown)"
     if with_folder and row.get("folder"):
@@ -416,7 +458,7 @@ def here_part(engine: Any, folder: str, here_rows: list[dict[str, Any]], now: da
     for row, times in groups:
         if len(told) >= HERE_MAX:
             break
-        line = _safe(entry_line(row, now, times=times, titles_only=phone))
+        line = _safe(entry_line(row, now, times=times, titles_only=phone, phone=phone))
         if not line or used + len(line) + 1 > room:
             continue
         shown: list[str] = []
@@ -688,7 +730,7 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
         for row in other_kept:
             if len(others) >= CLIENT_OTHER_MAX:
                 break
-            line = _safe(entry_line(row, now, with_folder=not phone, titles_only=True))
+            line = _safe(entry_line(row, now, with_folder=not phone, titles_only=True, phone=phone))
             if line and used + len(line) + 1 <= BLOCK_CHARS:
                 others.append(line)
                 used += len(line) + 1
@@ -701,7 +743,7 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
         for row in there_rows:
             if len(there) >= ELSEWHERE_MAX:
                 break
-            line = _safe(entry_line(row, now, with_folder=not phone, titles_only=phone))
+            line = _safe(entry_line(row, now, with_folder=not phone, titles_only=phone, phone=phone))
             if line and used + len(line) + 1 <= BLOCK_CHARS:
                 there.append(line)
                 told_rows.append((row, False))
@@ -709,7 +751,7 @@ def work_block(platform: Any, *, folder: str = "", query: str = "", exclude_ref:
         for row, cid in named_kept:
             name = str((cmap.names.get(cid) or ("",))[0] or "")
             line = _safe(entry_line(row, now, with_folder=not phone, for_name=name,
-                                    titles_only=phone))
+                                    titles_only=phone, phone=phone))
             if line and used + len(line) + 1 <= BLOCK_CHARS:
                 there.append(line)
                 told_rows.append((row, False))
