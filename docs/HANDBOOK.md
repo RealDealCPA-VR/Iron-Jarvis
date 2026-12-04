@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## The night review looks at more of the day, and catches up a night your PC slept through (v1.663.0)
+
+If the night review is on, it now does three more things. There is nothing
+to set up: each one follows the night review's own switch, its limit of
+requests a night, and its one line on the bell.
+
+- **A night your PC slept through is caught up once.** If your PC was off or
+  asleep for the whole night window, the next day that night's review runs
+  once your PC has gone 30 minutes with no keyboard or mouse use and Iron
+  Jarvis has nothing else running. It runs once, never within 2 hours of the
+  next night window, and tells you the way a night does: one line on the
+  bell, and the phone message if you turned that on. If you start using the
+  PC while it runs, it stops and carries on at the next quiet half hour that
+  day; one still unfinished 2 hours before the window opens is ended and
+  told with what it made. While a catch-up waits, the desktop app tells Iron
+  Jarvis every 5 minutes how long the PC has gone without use, and nothing
+  else.
+- **Coding lessons that waited for your account.** When a coding session's
+  account was at or near its limit, the lesson from its work waited. It is
+  now kept even when Iron Jarvis restarts, and the night review writes it
+  when the account has room, on that session's own model and account. It
+  counts as one of the night's requests and waits on **Improvements** under
+  **Lessons from coding sessions** or **Coding session instructions**, saying
+  why it was made.
+- **Memory is tidied once a week.** When there are new conversations since
+  the last memory tidy-up, the night review runs one, at most once a week (a
+  tidy-up run from the Memory page that week counts). It runs on your default
+  model, counts as one of the night's requests, and never on a model that
+  bills per use. When it reads a Local only chat, it runs only on a model on
+  this PC or your network. Its suggestions wait on **Improvements** under
+  **Memory tidy-up**; nothing in memory changes until you approve one.
+
+To stop all of it, turn the night review off in **Settings › Memory & you**.
+
+---
+
 ## Replies read aloud in a natural voice made on this PC, that you can talk over (v1.668.0)
 
 Iron Jarvis can read its replies aloud in a **natural voice** that is made
