@@ -1,0 +1,134 @@
+"""Next leaps 07-b: running with nobody there needs BOTH yeses, every run.
+
+* No yes at all: the run asks (Needs you) and nothing is opened.
+* Every site has its "nobody there" yes but the schedule holds no standing OK:
+  the REAL registry refuses (its ask has nobody to answer it).
+* The standing OK but one site without its yes: refused, the site named.
+* An edited ``steps.json`` (a new hash): the old OK covers nothing, it asks.
+* The yes names every site, once per site, by name: a list that is not the
+  recording's sites changes nothing.
+* The card can turn a site's "nobody there" yes off, never on.
+* A recording that asks for values, or has no check, cannot be scheduled.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from iron_jarvis.browser import recording as R
+from iron_jarvis.browser import replay as RP
+from iron_jarvis.core.grants import args_hash
+from iron_jarvis.scheduling.checks import ScheduleRefused, check_payload
+
+from ._fakes.jarvis_replay import NAME, SCHEDULE, default_steps, fire, setup
+
+
+@pytest.fixture
+def jarvis(platform):
+    yield platform
+    platform.jarvis_browser.backend.shutdown()
+
+
+def _grants(platform):
+    return [g for g in platform.grants.list("schedule") if g.scope_id == SCHEDULE]
+
+
+def test_with_no_yes_it_asks_and_opens_nothing(jarvis):
+    host = setup(jarvis, allow=False)
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU
+    assert "with nobody there" in words
+    assert host.started == 0 and host.calls == []
+
+
+def test_the_sites_yes_alone_is_not_enough_the_registry_refuses(jarvis):
+    host = setup(jarvis, allow=False)
+    rec = R.load_recording(jarvis, NAME)
+    for h in rec.hosts:
+        jarvis.jarvis_browser.sites.set_unattended(h, True)
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU and words == RP.CONSENT_NEEDED.format(name=SCHEDULE)
+    assert host.calls == []
+
+
+def test_the_standing_ok_without_a_sites_yes_is_refused_by_site(jarvis):
+    host = setup(jarvis)
+    jarvis.jarvis_browser.sites.set_unattended("reports.example", False)
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU
+    assert "reports.example" in words and "nobody there" in words
+    assert host.calls == []
+
+
+def test_an_edited_recording_asks_again(jarvis):
+    host = setup(jarvis)
+    rec = R.load_recording(jarvis, NAME)
+    doc = json.loads(rec.path.read_text(encoding="utf-8"))
+    doc["steps"][3]["fixed"] = "monthly"
+    rec.path.write_text(json.dumps(doc), encoding="utf-8")
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU and words == RP.CONSENT_NEEDED.format(name=SCHEDULE)
+    assert host.calls == []
+    # Allowed again, it runs: the OK names the new hash.
+    RP.allow_schedule(jarvis, SCHEDULE, rec.hosts)
+    status, words, _row = fire(jarvis)
+    assert status == RP.DONE, words
+
+
+def test_the_standing_ok_is_for_the_exact_name_and_hash(jarvis):
+    setup(jarvis)
+    rec = R.load_recording(jarvis, NAME)
+    held = _grants(jarvis)
+    assert len(held) == 1 and held[0].tool == RP.REPLAY_TOOL
+    assert held[0].args_hash == args_hash(RP.REPLAY_TOOL, {"skill": NAME, "steps": rec.sha})
+
+
+def test_the_yes_must_name_every_site(jarvis):
+    setup(jarvis, allow=False)
+    with pytest.raises(RP.ReplayRefused):
+        RP.allow_schedule(jarvis, SCHEDULE, ["other.example"])
+    with pytest.raises(RP.ReplayRefused):
+        RP.allow_schedule(jarvis, SCHEDULE, [])
+    assert _grants(jarvis) == []
+    assert jarvis.jarvis_browser.sites.get("reports.example") is None
+    state = RP.consent_state(jarvis, SCHEDULE)
+    assert state["allowed"] is False and state["sites"] == [{"host": "reports.example", "allowed": False}]
+
+
+def test_the_card_turns_nobody_there_off_never_on(tmp_path, monkeypatch):
+    from iron_jarvis.daemon.app import create_app
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", "test-bearer-07b")
+    app = create_app(str(tmp_path / "home"))
+    h = {"Authorization": "Bearer test-bearer-07b"}
+    with TestClient(app) as c:
+        sites = app.state.platform.jarvis_browser.sites
+        sites.set_unattended("reports.example", True)
+        on = c.patch("/browser/jarvis/sites/reports.example", json={"access": "act", "unattended": True}, headers=h)
+        assert on.status_code == 400
+        off = c.patch("/browser/jarvis/sites/reports.example", json={"access": "act", "unattended": False}, headers=h)
+        assert off.status_code == 200 and off.json()["unattended"] is False
+        app.state.platform.jarvis_browser.backend.shutdown()
+
+
+def test_a_recording_that_asks_for_values_or_has_no_check_cannot_be_scheduled(jarvis):
+    setup(jarvis, allow=False)
+    steps = default_steps()
+    steps[3] = {**steps[3], "fixed": None}
+    R.save_recording(jarvis, {"name": "Asks each time", "steps": steps, "proof": [{"kind": "text_present", "value": "Saved"}]})
+    R.save_recording(jarvis, {"name": "Checks nothing", "steps": default_steps(), "proof": []})
+    for skill, words in (("Asks each time", "asks for values"), ("Checks nothing", "no check")):
+        with pytest.raises(ScheduleRefused) as err:
+            check_payload(jarvis, "s2", "task", {"task": "x", "browser": "jarvis", "replay": skill})
+        assert words in err.value.detail
+
+
+def test_a_schedule_with_the_jarvis_browser_off_is_refused(jarvis):
+    setup(jarvis, allow=False)
+    jarvis.config.jarvis_browser_access = "off"
+    with pytest.raises(ScheduleRefused) as err:
+        check_payload(jarvis, "s3", "task", {"task": "x", "browser": "jarvis", "replay": NAME})
+    assert "Jarvis browser is off" in err.value.detail
