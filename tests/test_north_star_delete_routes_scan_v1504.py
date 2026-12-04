@@ -54,6 +54,14 @@ ALLOWED: dict[str, str] = {
     "DELETE /iron-proxy/accounts/{account_id}": "removes an account on the Iron-Proxy service itself; nothing local to restore",
     "DELETE /peers/{name}": "removes a paired computer and its tokens; a token is never journaled",
     "DELETE /agents/remote/{name}": "removes a remote agent and its saved token; a token is never journaled",
+    # Next leaps 07-a: Forget on the Jarvis browser card. The site's row goes
+    # (the next task that opens it asks again, by name) and its cookies and
+    # saved data in the Jarvis browser are cleared, which no journal can bring
+    # back: the user signs in to it again. The card's done line says so.
+    "DELETE /browser/jarvis/sites/{host}": (
+        "forgets a Jarvis browser site: it is asked about again by name, and the cleared cookies "
+        "and saved data cannot be undone (the user signs in again); the card says so"
+    ),
     # -- permanent until a record kind exists (follow-up)
     "DELETE /agents/{name}/avatar": "a picture file; no record kind yet",
     "DELETE /agents/{name}/face": "a face setting file; no record kind yet",

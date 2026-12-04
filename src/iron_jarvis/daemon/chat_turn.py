@@ -7409,11 +7409,16 @@ def _filter_browser_tools(d, body, armed: list[str]) -> list[str]:
     except Exception:  # noqa: BLE001 — an unreadable setting is not a permission
         access = "off"
     # 07-a: the same tools reach the Jarvis browser (``browser="jarvis"``), so
-    # they are offered at the HIGHER of the two settings; each call is still
-    # gated by the setting of the browser it names (``browser/tools.py``).
+    # in a chat-page turn (``browser/tools.jarvis_here``: the one place it is
+    # used) they are offered at the HIGHER of the two settings; each call is
+    # still gated by the setting of the browser it names (``browser/tools.py``).
+    # Everywhere else (the POST lane, the sidebar, a coding session) only Your
+    # browser's setting counts, as before 07-a.
+    from ..browser.tools import jarvis_here as _jarvis_here
+
     jarvis = getattr(getattr(d, "platform", None), "jarvis_browser", None)
     try:
-        jarvis_access = jarvis.access() if jarvis is not None else "off"
+        jarvis_access = jarvis.access() if (jarvis is not None and _jarvis_here()) else "off"
     except Exception:  # noqa: BLE001
         jarvis_access = "off"
     _rank = {"off": 0, "read_only": 1, "interactive": 2}

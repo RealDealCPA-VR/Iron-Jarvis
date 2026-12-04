@@ -4334,6 +4334,20 @@ async def stream_chat_turn(
     # Release 8 of the intelligence plan: the turn is ONE reply; what a plain
     # chat keeps inside it ends with it. MIRROR NOTE (lock-step): chat_turn.
     inner = _chat_turn.kept_reply_frames(inner)
+    # Next leaps 07-a (review, round 3): a turn on the chat page (named, not
+    # the browser sidebar's, not a coding session's reply, a night task or a
+    # goal's try) is the one place the Jarvis browser is offered and used
+    # (``browser/tools.jarvis_here``). Set around the whole turn, so the tool
+    # definitions it builds and the calls it runs read the same answer.
+    # MIRROR NOTE (lock-step): the POST lane sets nothing, so it offers no
+    # `browser` argument and its tools refuse every Jarvis browser call.
+    from ...browser.tools import jarvis_scoped_frames as _jarvis_scoped
+
+    inner = _jarvis_scoped(
+        inner,
+        bool(turn_id) and arm_family is None and tool_ceiling is None
+        and reply_record is None and harness is None,
+    )
     if _acct_pin is not None:
         inner = _chat_turn.account_pinned_frames(inner, _acct_pin)
     if thread_turn is not None:
@@ -5809,8 +5823,17 @@ async def chat_stream(
     # Next leaps 07-a (review): a change in the Jarvis browser cards once-only
     # whatever a grant says, and a Jarvis browser call that cannot run right
     # now is refused in words, never carded (`_jarvis_once`, `_jarvis_blocked`).
+    # Round 3: what can be known before the card is read once per round, off
+    # the loop (`_jarvis_pre`): a refusal, or the site a page opened would ask
+    # about, which the ONE card then names.
+    from ...browser.tools import JARVIS_ASK_SITE as _JARVIS_ASK_SITE
+    from ...browser.tools import JarvisPrecheck as _JarvisPrecheck
+    from ...browser.tools import allow_jarvis_site as _allow_jarvis_site
     from ...browser.tools import jarvis_asks_every_time as _jarvis_asks
-    from ...browser.tools import jarvis_refusal_for as _jarvis_refusal_for
+    from ...browser.tools import jarvis_here as _jarvis_here
+    from ...browser.tools import jarvis_precheck as _jarvis_precheck
+
+    _JARVIS_NO_PRE = _JarvisPrecheck()
 
     _conv_grants = {
         g for g in _conversation_grants(
@@ -7075,6 +7098,22 @@ async def chat_stream(
                     d.platform.registry, calls, ctx, _turn_tools,
                     approval_mode=approval_mode,
                 )
+                # Next leaps 07-a (review, round 3): each armed Jarvis browser
+                # call looked at ONCE, before any card, off the loop (a site
+                # row is SQLite; the tab in front is read on the Jarvis
+                # browser's own thread, never starting it). The POST lane
+                # needs no twin: it refuses every change there in words and
+                # the tools refuse every Jarvis call there (MIRROR NOTE).
+                _jarvis_pre: dict[int, Any] = {}
+                for _jc in calls:
+                    if _jc.name not in _turn_tools:
+                        continue
+                    _jp = await _jarvis_precheck(
+                        d.platform.registry.get(_jc.name), _jc.name, _jc.arguments,
+                        chat_page=bool(_risk_turn) and _jarvis_here(),
+                    )
+                    if _jp.refusal or _jp.ask_site:
+                        _jarvis_pre[id(_jc)] = _jp
 
                 def _spend_once(_c) -> bool:
                     # v1.375.0: a spend check that asks ONCE, every time (a
@@ -7096,17 +7135,26 @@ async def chat_stream(
                     return _jarvis_asks(_c.name, _c.arguments)
 
                 def _jarvis_blocked(_c) -> str:
-                    # Next leaps 07-a (review): a Jarvis browser call while its
-                    # sign-in window is open, or in a Local only chat, or in a
-                    # turn that registered no resolver (the sidebar: the tool
-                    # refuses it there), cannot run whatever the answer: never
+                    # Next leaps 07-a (review): a Jarvis browser call that
+                    # cannot run whatever the answer (its sign-in window is
+                    # open, a Local only chat, a turn that is not the chat
+                    # page's, the Jarvis browser off or read only for an
+                    # acting call, a site switched off or not yet allowed for
+                    # a page action, a page that is not http, typing into a
+                    # field the read did not see or a password field) is never
                     # carded (no question while the user signs in, no Allow
-                    # that could not run), refused in the tool's words through
-                    # the registry's recorded deny path below.
-                    return _jarvis_refusal_for(
-                        getattr(d.platform, "jarvis_browser", None), _c.name, _c.arguments,
-                        chat_page=bool(_risk_turn),
-                    )
+                    # that could not run): refused in the tool's own words
+                    # through the registry's recorded deny path below.
+                    # Round 3: read from `_jarvis_pre` (made off the loop).
+                    return _jarvis_pre.get(id(_c), _JARVIS_NO_PRE).refusal
+
+                def _jarvis_site(_c) -> str:
+                    # 07-a review (round 3): the site a page opened in the
+                    # Jarvis browser would ask about (no row yet). The once-only
+                    # card names it ("Let the Jarvis browser open <site>?") and
+                    # its "Allow once" writes the row before the call runs, so
+                    # the tool does not ask again: ONE card per page opened.
+                    return _jarvis_pre.get(id(_c), _JARVIS_NO_PRE).ask_site
 
                 def _would_card(_c) -> str:
                     # A PROTECTED setting is carded even in Auto-approve
@@ -7824,6 +7872,12 @@ async def chat_stream(
                                 rule=_auto_kept.get(id(tc), ""),
                                 strict=approval_mode == "always_ask",
                             )
+                            if _jarvis_once(tc) and _jarvis_site(tc):
+                                # 07-a review (round 3): a page opened in the
+                                # Jarvis browser on a site with no row yet:
+                                # this card IS the site question, by name (its
+                                # "Allow once" writes the row below).
+                                _frame["why"] = _JARVIS_ASK_SITE.format(host=_jarvis_site(tc))
                             if _use_ext is not None:
                                 # Next leaps 20-b: the extension the card asks
                                 # to use in this chat ({id, name}); the page
@@ -8106,6 +8160,15 @@ async def chat_stream(
                             # apart from the names arming added — the one
                             # "once" that lifts a held-back tool (`card_allow`).
                             _plan["card_once"] = {tc.name}
+                            if _jarvis_once(tc) and _jarvis_site(tc):
+                                # 07-a review (round 3): the user said yes to
+                                # "Let the Jarvis browser open <site>?" on this
+                                # call's card: its row is written now (off the
+                                # loop), so the tool's door does not ask the
+                                # same question a second time.
+                                await _allow_jarvis_site(
+                                    getattr(d.platform, "jarvis_browser", None), _jarvis_site(tc),
+                                )
                         elif _decision == "conversation":
                             # Rest of THIS turn's rounds. For later turns
                             # the client does TWO things (v1.312.0): it

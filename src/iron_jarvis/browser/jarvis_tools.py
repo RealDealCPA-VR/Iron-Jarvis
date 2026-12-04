@@ -12,8 +12,12 @@ Reading and acting on pages in the Jarvis browser is the browser tools' job,
 with ``browser="jarvis"`` (``browser/tools.py``): the same tools, the same
 risk door, the same approvals as Your browser.
 
-Neither tool takes a password or any other secret, and neither is offered to
-a coding tool over the outward connection or to another computer's task.
+Neither tool takes a password or any other secret. Both refuse a coding tool
+over the outward connection (``mcp:`` sessions) and another computer's task
+(``remote:`` origins); ``jarvis_browser_open`` also refuses anything that is
+not a chat-page turn (``browser/tools._from_a_chat_page``: a phone message, an
+agent run, a coding session), so no window opens on this PC that nobody there
+asked for.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from typing import Any
 
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 from .errors import BrowserError
+from .tools import _from_a_chat_page, _from_outside
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +45,9 @@ ALREADY = "The Jarvis browser's window is already open. Close it when you have f
 
 
 def _outside(ctx: Any) -> bool:
-    return str(getattr(ctx, "session_id", "") or "").startswith("mcp:")
+    """A coding tool over the outward connection, or another computer's task
+    (the same test as ``browser/tools._from_outside``)."""
+    return _from_outside(ctx)
 
 
 async def jarvis_status(runtime: Any) -> dict[str, Any]:
@@ -127,7 +134,10 @@ class JarvisBrowserOpenTool(Tool):
         self.runtime = runtime
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        if _outside(ctx):
+        # 07-a review (round 3): only from a chat-page turn, where the person
+        # who will sign in is in front of the PC; never from a phone message,
+        # an agent run, a coding session or another computer.
+        if _outside(ctx) or not _from_a_chat_page(ctx):
             return ToolResult(ok=False, error=NOT_HERE, output=NOT_HERE)
         backend = getattr(self.runtime, "backend", None)
         if backend is None or not hasattr(backend, "open_window"):

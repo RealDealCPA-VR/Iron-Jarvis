@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.659.0
+
+**The Jarvis browser: Iron Jarvis's own browser, with your own sign-ins.** **Settings → Connections → Your browser** has a new card, **Jarvis browser**: Iron Jarvis's own Microsoft Edge on this PC.
+
 ## v1.658.0
 
 **Use the models on your other computer.** When two computers are paired (**Settings › Connections › Your other computers**), one can let the other use the models on its own model servers.
@@ -77,7 +81,3 @@
 ## v1.644.0
 
 **Search by meaning works from day one, with the search model that comes with Iron Jarvis.** Iron Jarvis now comes with its own small **search model**, so **search by meaning** works offline on a fresh install, with nothing else set up: no Ollama, no model server, nothing to download.
-
-## v1.643.0
-
-**Connect Claude desktop blames Claude desktop only when it is running.** **Connect Claude desktop** used to say "Claude desktop is using its settings file" whenever Windows refused the change, even with Claude desktop quit.

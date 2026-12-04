@@ -59,7 +59,6 @@ from typing import Any
 import pytest
 
 from iron_jarvis.browser import protocol as P
-from iron_jarvis.browser import tools as T
 from iron_jarvis.browser.errors import BrowserError, BrowserErrorCode
 from iron_jarvis.browser.extension_backend import ExtensionBackend, ExtensionConnection
 from iron_jarvis.browser.pairing import PairingStore
@@ -287,15 +286,11 @@ def test_browser_tools_declares_the_read_tier_and_only_the_read_tier():
         assert tool.risk_class in (RiskClass.LOCAL_UI, RiskClass.PAGE_ACTION), name
         assert tool.perm_key() == tool.name, name
         assert tool.description.strip(), name
-    # The three Ship 1 tools take no arguments but the one every browser tool
-    # takes since 07-a, ``browser`` (yours / jarvis, optional); the Ship 2 three
-    # take more, and every one of their arguments is optional (plan section
-    # 8.6: `tab_id` omitted means the tab the user is looking at, so a model
-    # never needs two calls).
+    # The three Ship 1 tools take no arguments at all; the Ship 2 three do, and
+    # every one of their arguments is optional (plan section 8.6: `tab_id` omitted
+    # means the tab the user is looking at, so a model never needs two calls).
     for tool in tools[:3]:
-        assert tool.input_schema == {
-            "type": "object", "properties": {"browser": dict(T.BROWSER_SCHEMA)},
-        }, tool.name
+        assert tool.input_schema == {"type": "object", "properties": {}}, tool.name
     for tool in tools[3:6]:
         assert tool.input_schema.get("properties"), tool.name
         assert not tool.input_schema.get("required"), (

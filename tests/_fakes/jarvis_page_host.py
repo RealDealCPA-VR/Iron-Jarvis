@@ -213,20 +213,30 @@ class FakeWindow:
 CHAT_TURN = "t-07a-chat"
 
 
+_HERE_TOKENS: dict[str, Any] = {}
+
+
 def open_chat_turn(resolver: Any, turn_id: str = CHAT_TURN) -> str:
-    """Register ``resolver`` as a chat-page turn's, as the stream lane does.
-    Returns the turn id for ``ToolContext.turn_id``; :func:`close_chat_turn`
-    after."""
+    """Register ``resolver`` as a chat-page turn's, as the stream lane does,
+    and mark the work in this context as a chat-page turn's
+    (``browser/tools.jarvis_here``, which ``stream_chat_turn`` sets around a
+    chat-page turn). Returns the turn id for ``ToolContext.turn_id``;
+    :func:`close_chat_turn` after. Call it in the context the tools run in (a
+    sync fixture, or the test itself), never in an async fixture's own task."""
+    from iron_jarvis.browser.tools import set_jarvis_here
     from iron_jarvis.core import risk_door
 
     risk_door.register_turn(turn_id, resolver)
+    _HERE_TOKENS[turn_id] = set_jarvis_here(True)
     return turn_id
 
 
 def close_chat_turn(turn_id: str = CHAT_TURN) -> None:
+    from iron_jarvis.browser.tools import reset_jarvis_here
     from iron_jarvis.core import risk_door
 
     risk_door.unregister_turn(turn_id)
+    reset_jarvis_here(_HERE_TOKENS.pop(turn_id, None))
 
 
 def install(backend: Any, host: FakePageHost) -> list[FakeWindow]:

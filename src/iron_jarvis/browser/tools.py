@@ -94,7 +94,8 @@ import copy
 import functools
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
@@ -212,30 +213,109 @@ def jarvis_asks_every_time(name: Any, args: Any) -> bool:
         return True
 
 
-def jarvis_refusal_for(runtime: Any, name: Any, args: Any, *, chat_page: bool = True) -> str:
-    """07-a review: for a lane deciding whether to show a card, the words
-    that refuse this Jarvis browser call right now whatever the answer (the
-    turn is not a chat-page turn, its sign-in window is open, or the chat is
-    Local only), or "". A call in Your browser, and ``browser_get_status``,
-    is never refused here."""
+#: 07-a review (round 3): WHERE the Jarvis browser is offered and used: a turn
+#: on the chat page, run by the stream lane (a named turn that is not the
+#: browser sidebar's, not a coding session's reply, not a night task and not a
+#: goal's try). ``routes/chat.stream_chat_turn`` sets it around such a turn
+#: (:func:`jarvis_scoped_frames`); it is read where a browser tool's definition
+#: is built (:meth:`_BrowserTool.spec`: the ``browser`` argument is offered only
+#: there, and only while the Jarvis browser is not off) and where a call runs
+#: (:func:`_from_a_chat_page`). False everywhere else: the POST lane, an agent
+#: run, the sidebar, a coding session, the outward connection.
+_JARVIS_HERE: ContextVar[bool] = ContextVar("ij_jarvis_browser_here", default=False)
+
+
+def jarvis_here() -> bool:
+    """Whether the work in flight is a chat-page turn (see :data:`_JARVIS_HERE`)."""
+    try:
+        return bool(_JARVIS_HERE.get())
+    except Exception:  # noqa: BLE001 — never raises
+        return False
+
+
+def set_jarvis_here(on: bool) -> "Token[bool]":
+    """Set :data:`_JARVIS_HERE` in this context (tests and the lane's wrapper);
+    hand the token to :func:`reset_jarvis_here`."""
+    return _JARVIS_HERE.set(bool(on))
+
+
+def reset_jarvis_here(token: "Token[bool] | None") -> None:
+    if token is None:
+        return
+    try:
+        _JARVIS_HERE.reset(token)
+    except (ValueError, LookupError):  # a token from another context
+        _JARVIS_HERE.set(False)
+
+
+async def jarvis_scoped_frames(frames: AsyncIterator[Any], on: bool) -> AsyncIterator[Any]:
+    """*frames* iterated with :data:`_JARVIS_HERE` set in the iterating task's
+    context when *on* (``providers/egress.scoped_frames``' shape): every task
+    the turn creates from its first frame copies it, and it is reset when the
+    stream ends however it ends. Closing this closes *frames*."""
+    token = set_jarvis_here(True) if on else None
+    try:
+        async for frame in frames:
+            yield frame
+    finally:
+        try:
+            close = getattr(frames, "aclose", None)
+            if close is not None:
+                await close()
+        finally:
+            reset_jarvis_here(token)
+
+
+@dataclass(frozen=True)
+class JarvisPrecheck:
+    """07-a review (round 3): what a lane can know about a Jarvis browser call
+    BEFORE it shows a card, without starting Edge or touching a page.
+
+    ``refusal``: the words the tool itself would refuse the call in, whatever
+    the answer (no card is shown: an Allow that could not run would be a lie);
+    ``ask_site``: the site a page-opening call names that has no row yet, so
+    the ONE card asks about it by name ("Let the Jarvis browser open
+    example.com?") and a yes writes its row (:func:`allow_jarvis_site`)."""
+
+    refusal: str = ""
+    ask_site: str = ""
+
+
+_NO_PRECHECK = JarvisPrecheck()
+
+
+async def jarvis_precheck(tool: Any, name: Any, args: Any, *, chat_page: bool) -> JarvisPrecheck:
+    """07-a review (round 3): the lane's look at a Jarvis browser call before
+    a card. ``tool`` is the registry's tool for ``name``. A call in Your
+    browser, ``browser_get_status`` and anything that is not a browser tool
+    get nothing. Never raises: a check that fails gets nothing (the tool
+    still decides when it runs)."""
     try:
         if browser_of(args) != JARVIS or str(name or "") == "browser_get_status":
-            return ""
+            return _NO_PRECHECK
     except Exception:  # noqa: BLE001
-        return ""
-    if str(name or "") not in BASE_RISK:
-        return ""
+        return _NO_PRECHECK
+    if not isinstance(tool, _BrowserTool) or str(name or "") not in BASE_RISK:
+        return _NO_PRECHECK
     if not chat_page:
-        return JARVIS_NOT_HERE
-    return _jarvis_refusal_now(runtime)
+        return JarvisPrecheck(refusal=JARVIS_NOT_HERE)
+    try:
+        return await tool.jarvis_precheck(dict(args or {}))
+    except Exception:  # noqa: BLE001 — cannot tell here: the tool decides
+        logger.debug("a Jarvis browser precheck failed", exc_info=True)
+        return _NO_PRECHECK
 
 
 def _from_a_chat_page(ctx: Any) -> bool:
     """07-a review: a call made in a chat-page turn, where a card can be shown
-    and answered (the stream lane registers the turn's resolver with the risk
-    door). Not an agent run, a helper, a schedule, the sidebar or the POST
-    lane: the Jarvis browser is not used there in this version."""
+    and answered: the turn is one the stream lane marked as the chat page's
+    (:func:`jarvis_here`) AND it registered the turn's resolver with the risk
+    door. Not an agent run, a helper, a schedule, the sidebar, a coding
+    session's reply, a night task, a goal's try or the POST lane: the Jarvis
+    browser is not used there in this version."""
     if getattr(ctx, "cannot_ask", False):
+        return False
+    if not jarvis_here():
         return False
     return _risk_door.has_turn(str(getattr(ctx, "turn_id", "") or ""))
 
@@ -591,13 +671,52 @@ class _BrowserTool(Tool):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """07-a: every browser tool takes the ``browser`` argument, and each
-        call runs against the browser it names (:func:`_bound_execute`)."""
+        call runs against the browser it names (:func:`_bound_execute`). The
+        class's own ``input_schema`` is left as it was: the argument is OFFERED
+        only where a Jarvis browser call can run (:meth:`spec`)."""
         super().__init_subclass__(**kwargs)
-        if "input_schema" in cls.__dict__:
-            cls.input_schema = _with_browser_arg(cls.__dict__["input_schema"])
         own = cls.__dict__.get("execute")
         if own is not None and not getattr(own, "_ij_bound", False):
             cls.execute = _bound_execute(own)  # type: ignore[method-assign]
+
+    def spec(self) -> dict[str, Any]:
+        """07-a review (round 3): the ``browser`` argument (yours / jarvis) is
+        in what the model is shown ONLY in a chat-page turn (:func:`jarvis_here`)
+        and only while the Jarvis browser is not off. Everywhere else, and for
+        someone who never turned it on, the definition is what it was before
+        07-a (the prompt goldens, ``tests/test_intel_12_prompt_goldens.py``)."""
+        spec = super().spec()
+        if not jarvis_here() or _access_of(self.jarvis) == "off":
+            return spec
+        out = dict(spec)
+        out["input_schema"] = _with_browser_arg(spec.get("input_schema"))
+        return out
+
+    def _jarvis_bound(self) -> Any:
+        """A per-call copy bound to the Jarvis browser (never the shared tool)."""
+        bound = copy.copy(self)
+        bound._bound_to = JARVIS
+        bound.browser = getattr(self, "jarvis", None)
+        return bound
+
+    async def jarvis_precheck(self, args: dict[str, Any]) -> JarvisPrecheck:
+        """07-a review (round 3): this call in the Jarvis browser, judged
+        before any card from what is known without starting Edge: the
+        sign-in window and Local only, then the access setting (the tool's own
+        refusal words), then the tool's own cheap checks
+        (:meth:`_jarvis_precheck_more`)."""
+        bound = self._jarvis_bound()
+        words = _jarvis_refusal_now(bound.browser)
+        if words:
+            return JarvisPrecheck(refusal=words)
+        refusal = bound._refuse_if_unavailable()
+        if refusal is not None:
+            return JarvisPrecheck(refusal=str(refusal.output or refusal.error or ""))
+        return await bound._jarvis_precheck_more(args)
+
+    async def _jarvis_precheck_more(self, args: dict[str, Any]) -> JarvisPrecheck:
+        """A read tool: nothing more to know before it runs."""
+        return _NO_PRECHECK
 
     def __init__(self, browser: Any) -> None:
         #: The ``BrowserRuntime``. ``None`` when the platform has not built the
@@ -819,16 +938,17 @@ class BrowserListTabsTool(_BrowserTool):
         except BrowserError as exc:
             return self._refusal_from(exc)
         host_permission = browser_flag(self.browser, "host_permission")
-        rows = [
-            _tab_row(row, host_permission=host_permission)
-            for row in (result.get("tabs") or [])
-            if isinstance(row, dict)
-        ]
+        raw = [row for row in (result.get("tabs") or []) if isinstance(row, dict)]
+        site_only = 0
+        if self._bound_to == JARVIS:
+            raw, site_only = await _jarvis_tab_rows(self.browser, raw)
+        rows = [_tab_row(row, host_permission=host_permission) for row in raw]
         # Trust the rows over any separate count: the count is a convenience and
         # a disagreement between the two would read as "some tabs were hidden".
         data = {"tabs": rows, "count": len(rows)}
         blocked = sum(1 for row in rows if row["needs_host_permission"])
-        lines = [f"{len(rows)} tab(s) open in your browser:"]
+        where = "the Jarvis browser" if self._bound_to == JARVIS else "your browser"
+        lines = [f"{len(rows)} tab(s) open in {where}:"]
         for row in rows:
             mark = " (active)" if row["active"] else ""
             title = row["title"] or "(title not readable)"
@@ -840,6 +960,8 @@ class BrowserListTabsTool(_BrowserTool):
                 "not been granted to the Iron Jarvis browser add-on. Ask the user to "
                 "open the Browser page in Iron Jarvis and press Grant site access."
             )
+        if site_only:
+            lines.append(JARVIS_SITE_ONLY.format(n=site_only))
         output, security = fence_page_text("\n".join(lines))
         data["security"] = security
         return ToolResult(ok=True, output=output, data=data)
@@ -867,10 +989,15 @@ class BrowserGetActiveTabTool(_BrowserTool):
         except BrowserError as exc:
             return self._refusal_from(exc)
         host_permission = browser_flag(self.browser, "host_permission")
+        site_only = 0
+        if self._bound_to == JARVIS and isinstance(result, dict):
+            (result,), site_only = await _jarvis_tab_rows(self.browser, [result])
         row = _tab_row(result, host_permission=host_permission)
         title = row["title"] or "(title not readable)"
         url = row["url"] or "(URL not readable)"
         output = f"Active tab [{row['id']}]: {title} — {url} (status={row['status']})"
+        if site_only:
+            output = f"{output}\n{JARVIS_SITE_ONLY.format(n=site_only)}"
         if row["needs_host_permission"]:
             output = (
                 f"{output}\nThe title and URL are not readable: site access has not "
@@ -1294,6 +1421,57 @@ class _ActingTool(_BrowserTool):
         """
         return self.name
 
+    def jarvis_destination(self, args: dict[str, Any]) -> str:
+        """07-a review (round 3): the address a page-opening call would open,
+        checked as :meth:`plan` checks it (raises :class:`BrowserError`), with
+        no tab resolved and nothing started; "" for a tool that opens nothing."""
+        return ""
+
+    async def _jarvis_precheck_more(self, args: dict[str, Any]) -> JarvisPrecheck:
+        """07-a review (round 3): the Jarvis browser's own gate
+        (:func:`_jarvis_site_gate`), as far as it can be known before a card:
+        for a page opened, the address and its site row; for a page action,
+        the typing target's shape, the field the last read saw, and the site
+        of the tab it would act in (read off the running Jarvis browser,
+        never starting it). What cannot be known here is left to the tool."""
+        if self.method in _JARVIS_OPEN_METHODS:
+            try:
+                dest = self.jarvis_destination(args)
+            except BrowserError as exc:
+                return JarvisPrecheck(refusal=str(self._refusal_from(exc).output or ""))
+            return _precheck_of(await _jarvis_open_verdict(self.browser, dest))
+        if self.method not in _JARVIS_PAGE_METHODS:
+            return _NO_PRECHECK
+        clean: dict[str, Any] | None = None
+        if self.method == P.METHOD_TYPE_TEXT:
+            try:
+                clean = dict(P.normalise_target(args.get("target") if args.get("target") is not None else {}))
+            except BrowserError as exc:
+                return JarvisPrecheck(refusal=str(self._refusal_from(exc).output or ""))
+            if not clean.get("element_id") and not clean.get("role"):
+                # A css target: nothing can tell a password field from the others.
+                return JarvisPrecheck(refusal=JARVIS_TYPE_UNREAD)
+        peek = getattr(getattr(self.browser, "backend", None), "peek_tab", None)
+        if not callable(peek):
+            return _NO_PRECHECK
+        tab_id, url = await peek(args.get("tab_id"))
+        if tab_id is None:
+            return _NO_PRECHECK
+        if clean is not None and not args.get("snapshot_id"):
+            cache = getattr(self.browser, "snapshots", None)
+            cached = cache.get(tab_id) if cache is not None else None
+            if cached is not None:
+                from .service import _role_name_match
+
+                eid = str(clean.get("element_id") or "")
+                element = cached.element(eid) if eid else _role_name_match(cached, clean)
+                if _sensitive_field(element):
+                    return JarvisPrecheck(refusal=JARVIS_NO_PASSWORDS)
+                if not eid and not isinstance(element, Mapping):
+                    # A role and name the read the tool will use did not see.
+                    return JarvisPrecheck(refusal=JARVIS_TYPE_UNREAD)
+        return _precheck_of(await _jarvis_page_verdict(self.browser, url))
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         """The one acting path. Do not override this in a subclass."""
         refusal = self._refuse_if_unavailable()
@@ -1628,9 +1806,15 @@ class _ActingTool(_BrowserTool):
             # what stops one approval authorising a hundred identical clicks.
             await asyncio.to_thread(queue.consume, prior.id)
             return None
-        req = await asyncio.to_thread(
-            queue.create_request, run_id, action, _row_reason(decision.reason, plan)
+        # 07-a review (round 3): a page opened in the Jarvis browser is asked
+        # about by its DESTINATION; "(on <the page it leaves>, in tab N)"
+        # named the wrong site on the card.
+        row_reason = (
+            decision.reason
+            if self._bound_to == JARVIS and self.method in _JARVIS_OPEN_METHODS
+            else _row_reason(decision.reason, plan)
         )
+        req = await asyncio.to_thread(queue.create_request, run_id, action, row_reason)
         # v1.449.0 (G54): WHO CAN ASK about this call — the chat stream
         # lane's resolver for its turn, the agent runtime's for its run, else
         # the runtime-wide one (the sidebar's, v1.276.0). None = nothing on
@@ -1711,6 +1895,38 @@ JARVIS_TYPE_UNREAD = (
     "and name the field by its element_id. Nothing was typed."
 )
 JARVIS_ASK_SITE = "Let the Jarvis browser open {host}?"
+#: 07-a review (round 3): what a tab list says of a tab on a site the user
+#: has not said yes to (a popup a page opened, a redirect): its site only.
+JARVIS_SITE_ONLY = (
+    "{n} tab(s) are on a site the Jarvis browser has not been allowed to use, so only "
+    "the site is shown."
+)
+
+
+async def _jarvis_tab_rows(runtime: Any, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """07-a review (round 3): Jarvis browser tab rows as the model may see
+    them. A tab on a site with no yes (no row at ``read`` or ``act``, or one
+    switched off) keeps its SITE only: no path, no query, no title. Returns
+    the rows and how many were cut. An empty tab (``about:blank``) is kept."""
+    from .jarvis_sites import ACCESS_ACT, ACCESS_READ, host_of
+
+    out: list[dict[str, Any]] = []
+    cut = 0
+    seen: dict[str, str | None] = {}
+    for row in rows:
+        url = str(row.get("url") or "")
+        if url and url != "about:blank":
+            host = host_of(url)
+            access: str | None = None
+            if host:
+                if host not in seen:
+                    seen[host] = await site_access_of(runtime, host)
+                access = seen[host]
+            if access not in (ACCESS_READ, ACCESS_ACT):
+                row = {**row, "url": P.page_origin(url) or "", "title": ""}
+                cut += 1
+        out.append(row)
+    return out, cut
 
 #: 07-a review: the Jarvis browser's own remedy words for the codes whose
 #: default names Your browser's setting or its add-on. A call bound to the
@@ -1792,22 +2008,10 @@ async def _jarvis_site_gate(
     about (no row yet); ``""`` lets the call go on to the risk door. Activating
     or closing a tab names no site.
     """
-    from .jarvis_sites import ACCESS_ACT, ACCESS_OFF, host_of
-
     method = getattr(tool, "method", "")
     if method in _JARVIS_OPEN_METHODS:
         dest = str(params.get("url") or args.get("url") or "").strip()
-        if not dest or dest == "about:blank":
-            return ""
-        host = host_of(dest)
-        if not host:
-            return _jarvis_refusal(JARVIS_WEB_ONLY)
-        access = await site_access_of(tool.browser, host)
-        if access is None:
-            return host
-        if access == ACCESS_OFF:
-            return _jarvis_refusal(JARVIS_SITE_OFF.format(host=host))
-        return ""
+        return await _jarvis_open_verdict(tool.browser, dest)
     if method in _JARVIS_PAGE_METHODS:
         if method == P.METHOD_TYPE_TEXT and _sensitive_field(plan.element):
             return _jarvis_refusal(JARVIS_NO_PASSWORDS)
@@ -1817,17 +2021,52 @@ async def _jarvis_site_gate(
             # field from a name field. The page reader refuses one too
             # (content/managed.ts); this refusal comes first, in words.
             return _jarvis_refusal(JARVIS_TYPE_UNREAD)
-        host = host_of(plan.page_url)
-        if not host:
-            return _jarvis_refusal(JARVIS_WEB_ONLY)
-        access = await site_access_of(tool.browser, host)
-        if access is None:
-            return _jarvis_refusal(JARVIS_SITE_UNKNOWN.format(host=host))
-        if access == ACCESS_OFF:
-            return _jarvis_refusal(JARVIS_SITE_OFF.format(host=host))
-        if access != ACCESS_ACT:
-            return _jarvis_refusal(JARVIS_SITE_READ_ONLY.format(host=host))
+        return await _jarvis_page_verdict(tool.browser, plan.page_url)
     return ""
+
+
+async def _jarvis_open_verdict(runtime: Any, dest: str) -> ToolResult | str:
+    """A page opened at ``dest``: ``""`` (go on), the host to ask about (no
+    row yet), or a refusal in words. One rule for the tool's gate and the
+    lane's look before a card (:meth:`_ActingTool._jarvis_precheck_more`)."""
+    from .jarvis_sites import ACCESS_OFF, host_of
+
+    dest = str(dest or "").strip()
+    if not dest or dest == "about:blank":
+        return ""
+    host = host_of(dest)
+    if not host:
+        return _jarvis_refusal(JARVIS_WEB_ONLY)
+    access = await site_access_of(runtime, host)
+    if access is None:
+        return host
+    if access == ACCESS_OFF:
+        return _jarvis_refusal(JARVIS_SITE_OFF.format(host=host))
+    return ""
+
+
+async def _jarvis_page_verdict(runtime: Any, page_url: str) -> ToolResult | str:
+    """A page action on ``page_url``: ``""`` when its site may be acted on,
+    else a refusal in words (no row, switched off, read only, not http)."""
+    from .jarvis_sites import ACCESS_ACT, ACCESS_OFF, host_of
+
+    host = host_of(page_url)
+    if not host:
+        return _jarvis_refusal(JARVIS_WEB_ONLY)
+    access = await site_access_of(runtime, host)
+    if access is None:
+        return _jarvis_refusal(JARVIS_SITE_UNKNOWN.format(host=host))
+    if access == ACCESS_OFF:
+        return _jarvis_refusal(JARVIS_SITE_OFF.format(host=host))
+    if access != ACCESS_ACT:
+        return _jarvis_refusal(JARVIS_SITE_READ_ONLY.format(host=host))
+    return ""
+
+
+def _precheck_of(verdict: ToolResult | str) -> JarvisPrecheck:
+    if isinstance(verdict, ToolResult):
+        return JarvisPrecheck(refusal=str(verdict.output or verdict.error or ""))
+    return JarvisPrecheck(ask_site=str(verdict or ""))
 
 
 async def site_access_of(runtime: Any, host: str) -> str | None:
@@ -1841,6 +2080,14 @@ async def site_access_of(runtime: Any, host: str) -> str | None:
     except Exception:  # noqa: BLE001 — an unreadable row asks; it never allows
         logger.debug("reading a Jarvis browser site failed", exc_info=True)
         return None
+
+
+async def allow_jarvis_site(runtime: Any, host: str) -> None:
+    """07-a review (round 3): the user said yes to "Let the Jarvis browser
+    open <host>?" on the lane's card for a call: its row is written (``act``)
+    before the call runs, so the tool does not ask the same question again.
+    Off the loop; never raises."""
+    await _allow_jarvis_site(runtime, host)
 
 
 async def _allow_jarvis_site(runtime: Any, host: str) -> None:
@@ -2096,6 +2343,18 @@ class BrowserCreateTabTool(_ActingTool):
         card is ever shown for it.
         """
         return "browser_navigate" if str(args.get("url") or "").strip() else self.name
+
+    def jarvis_destination(self, args: dict[str, Any]) -> str:
+        """The address :meth:`plan` would open, checked as it checks it."""
+        url = str(args.get("url") or "").strip()
+        if url:
+            scheme = P.unsupported_page_scheme(url)
+            if scheme:
+                raise BrowserError(BrowserErrorCode.UNSUPPORTED_PAGE, scheme=scheme)
+            own = own_app_refusal(url)
+            if own is not None:
+                raise own
+        return url
 
     async def plan(self, args: dict[str, Any]) -> tuple[ActionTarget, dict[str, Any]]:
         # No tab to resolve — this call creates one. The access gate still runs
@@ -2514,6 +2773,15 @@ class BrowserNavigateTool(_ActingTool):
     method = P.METHOD_NAVIGATE
     approval_kind = "navigate"
 
+    def jarvis_destination(self, args: dict[str, Any]) -> str:
+        """The address :meth:`plan` would open, checked as it checks it
+        (``navigate_params``, then Iron Jarvis's own pages)."""
+        url = str(P.navigate_params(str(args.get("url") or ""))["url"])
+        own = own_app_refusal(url)
+        if own is not None:
+            raise own
+        return url
+
     async def plan(self, args: dict[str, Any]) -> tuple[ActionTarget, dict[str, Any]]:
         # v1.271.1: A NAVIGATION IS JUDGED BY ITS DESTINATION, NEVER BY THE PAGE
         # IT LEAVES. The tab must exist; what it currently shows is irrelevant —
@@ -2731,6 +2999,28 @@ class BrowserFillFormTool(_BrowserTool):
             "click": tools.get("click") or BrowserClickTool(browser),
             "press_key": tools.get("press_key") or BrowserPressKeyTool(browser),
         }
+
+    async def _jarvis_precheck_more(self, args: dict[str, Any]) -> JarvisPrecheck:
+        """07-a review (round 3): each step's own look before the form's one
+        card, made by the step's own tool, in step order; the first refusal
+        is the form's (a form with a password field is refused before it asks,
+        never part way through)."""
+        steps = args.get("steps")
+        if not isinstance(steps, list):
+            return _NO_PRECHECK
+        for step in steps:
+            if not isinstance(step, Mapping):
+                continue
+            tool = self._step_tools.get(str(step.get("action") or ""))
+            if not isinstance(tool, _BrowserTool):
+                continue
+            step_args: dict[str, Any] = {"tab_id": args.get("tab_id")}
+            if "target" in step:
+                step_args["target"] = step["target"]
+            got = await tool._jarvis_bound()._jarvis_precheck_more(step_args)
+            if got.refusal:
+                return got
+        return _NO_PRECHECK
 
     def redact_args(self, args: dict[str, Any]) -> dict[str, Any]:
         """Every typed text replaced, UNCONDITIONALLY — ``browser_type``'s rule.

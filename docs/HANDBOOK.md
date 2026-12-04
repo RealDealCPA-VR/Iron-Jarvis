@@ -153,14 +153,24 @@ start until a task needs it.
   an OK for this conversation, not one given in Your browser, and not **Don't
   ask** or **Auto**.
 - **Each site is asked about once, by name.** The first time a task opens a
-  site, a card asks "Let the Jarvis browser open example.com?". **Yes** puts
-  the site on the card with a switch; **No** keeps nothing, and the next task
-  that wants it asks again. The same checks as in Your browser stop and ask
-  before paying, deleting and similar steps. **Forget** on a site takes it off
-  the card and clears that site's cookies and saved data in the Jarvis
-  browser, on the site itself and on the larger site it belongs to (for
-  www.example.com, also example.com). A site that signs you in through another
-  company's sign-in page may still let you back in: Forget that one too.
+  site, one card asks "Let the Jarvis browser open example.com?". **Allow
+  once** opens it and puts the site on the card with a switch; **Deny** keeps
+  nothing, and the next task that wants it asks again. The same checks as in
+  Your browser stop and ask before paying, deleting and similar steps.
+- **No card for what Jarvis may not do.** If the Jarvis browser is off or
+  reads pages only, the site is switched off, Jarvis would act on a page whose
+  site has had no yes, the address is not a web page, or the field is a
+  password field or one Jarvis has not read, Jarvis is told so in words and
+  you see no card to answer.
+- **Forget** on a site takes it off the card and clears that site's cookies
+  and saved data in the Jarvis browser, on the site itself and on the larger
+  site it belongs to (for www.example.com, also example.com). It has no Undo,
+  so it takes two presses and says so; to use the site again, sign in to it
+  again. A site that signs you in through another company's sign-in page may
+  still let you back in: Forget that one too.
+- **Tabs on other sites.** When Jarvis lists the Jarvis browser's tabs, a tab
+  on a site you have not said yes to (a pop-up a page opened, say) shows its
+  site only, not its title or the rest of its address.
 - **Your browser is separate.** The Jarvis browser has its own sign-ins and
   its own setting. Your own Chrome or Edge, its add-on and your tabs are not
   touched by it.
@@ -169,12 +179,16 @@ start until a task needs it.
   file from them is sent to another computer. After you restore a backup,
   sign in again.
 - **Light on the PC.** Edge starts when a task needs it and closes after a few
-  idle minutes. The card's live view is fetched while the card is on screen.
+  idle minutes. The card's live view is fetched only while the card is on
+  screen, and only while Edge runs or Jarvis may use it; the card then shows
+  by itself when Edge starts or stops and when you close the window.
 - **Where it works.** From a chat on the chat page in Iron Jarvis on this PC,
-  where its cards can ask you. A coding tool connected to Iron Jarvis cannot
-  use it, nor can work with no card to ask you on (an agent run, a message
-  sent without the chat page), and in a **Local only** chat it opens nothing
-  in this version.
+  where its cards can ask you. Not from the browser sidebar, a reply in Build ›
+  Code, a goal's try, an agent run or a message sent without the chat page,
+  and a coding tool connected to Iron Jarvis can neither use it nor open its
+  window. The browser tools offer Jarvis the Jarvis browser as a choice only
+  on the chat page, and only while it is not Off. In a **Local only** chat it
+  opens nothing in this version.
 
 ---
 

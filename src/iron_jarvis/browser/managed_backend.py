@@ -842,6 +842,29 @@ class ManagedBackend:
             "picture": row.get("picture") or "",
         }
 
+    async def peek_tab(self, tab_id: Any = None) -> "tuple[int | None, str]":
+        """07-a review (round 3): which tab a page action would act in (the
+        one named, else the tab in front) and its address, for a lane's look
+        before a card. Never starts Edge and never counts as use: ``(None,
+        "")`` when Edge is not running, the window is open, or no such tab."""
+        if not self.connected or self.window_open():
+            return None, ""
+        try:
+            return await asyncio.wait_for(self._thread.run(self._peek(tab_id)), 5.0)
+        except Exception:  # noqa: BLE001 — cannot tell: the tool decides when it runs
+            return None, ""
+
+    async def _peek(self, tab_id: Any) -> "tuple[int | None, str]":
+        host = self._host
+        if host is None:
+            return None, ""
+        self._sync_pages()
+        wanted = self._front if tab_id is None else tab_id
+        page = self._page_of(wanted)
+        if page is None:
+            return None, ""
+        return int(wanted), str(host.page_url(page) or "")
+
     async def _take_view(self) -> None:
         host = self._host
         if host is None or (self._lock is not None and self._lock.locked()):

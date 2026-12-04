@@ -323,6 +323,10 @@ LETS_RUN: dict[str, str] = {
     "history_search": _MEMORY,
     "image_info": _FILES,
     "integration_list": _RECORDS,
+    "jarvis_browser_status": (
+        "reads the Jarvis browser's setting, whether Edge runs for it, whether its sign-in window "
+        "is open and its site rows (07-a); starts nothing, opens no page and writes nothing"
+    ),
     "jarvis_task_check": (
         "waits on a task another app handed in (44-a), served only over the connector; reads its "
         "record and starts nothing"

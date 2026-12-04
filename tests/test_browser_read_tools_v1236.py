@@ -353,15 +353,14 @@ def test_the_schemas_publish_the_documented_inputs_and_require_nothing():
     props = read.input_schema["properties"]
     assert props["mode"]["enum"] == list(P.SNAPSHOT_MODES) == ["summary", "interactive", "full"]
     assert props["tab_id"]["type"] == "integer"
-    # 07-a: every browser tool also takes ``browser`` (yours / jarvis).
-    assert set(props) == {"tab_id", "mode", "max_chars", "max_elements", "browser"}
+    assert set(props) == {"tab_id", "mode", "max_chars", "max_elements"}
 
     elements = BrowserGetElementsTool(ReadRuntime(_peer()))
-    assert set(elements.input_schema["properties"]) == {"tab_id", "query", "role", "limit", "browser"}
+    assert set(elements.input_schema["properties"]) == {"tab_id", "query", "role", "limit"}
     assert "required" not in elements.input_schema
 
     shot = BrowserScreenshotTool(ReadRuntime(_peer()))
-    assert set(shot.input_schema["properties"]) == {"tab_id", "full_page", "question", "browser"}
+    assert set(shot.input_schema["properties"]) == {"tab_id", "full_page", "question"}
     assert "required" not in shot.input_schema
 
 

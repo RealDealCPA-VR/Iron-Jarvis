@@ -15,14 +15,22 @@
  *    /browser/jarvis/open); while it is open Jarvis does nothing in it.
  *  - Each site it may open has a switch, and Forget (which clears the site's
  *    cookies and saved data in the Jarvis browser, its parent domain too).
- *  - The live view is fetched only while this card is on screen; Edge
- *    itself starts when a task needs it and closes after a few idle minutes.
+ *    Forget has no Undo: it takes two presses, and both the press and the
+ *    line after it say it cannot be undone (07-a review: the route is on the
+ *    no-journal allow list with that reason).
+ *  - The live view is fetched only while this card is on screen, and only
+ *    while Edge runs or Jarvis may use it. Each fetch also says whether Edge
+ *    runs and whether its window is open, so the card reads itself again
+ *    when either changes (07-a review: Edge starts when a task needs it and
+ *    the user closes the window in Edge, neither of which the card did).
+ *    Edge itself starts when a task needs it and closes after a few idle
+ *    minutes.
  */
 import { useEffect, useRef, useState } from "react";
 import { AppWindow } from "lucide-react";
 import { ApiError, del, get, patch, post, put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
-import { Button, Card } from "@/components/ui";
+import { Button, Card, ConfirmButton } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 
 /** The setting's key; pinned equal to settings/schema.py. */
@@ -32,8 +40,17 @@ export const JARVIS_BROWSER_KEY = "jarvis_browser_access";
 export const JARVIS_BROWSER_NOTE =
   "The live view is fetched only while its card is on screen. Edge starts when a task needs it and closes after a few idle minutes.";
 
-/** How often the live view is fetched while the card is on screen and Edge runs. */
+/** How often the live view is fetched while the card is on screen and Edge
+ *  runs or Jarvis may use it. */
 export const VIEW_EVERY_MS = 5000;
+
+/** Forget's words: the press's tip and the line after it (no Undo). */
+export function forgetTip(host: string): string {
+  return `Forget ${host}: its cookies and saved data in the Jarvis browser are cleared. This can't be undone.`;
+}
+export function forgotten(host: string): string {
+  return `${host} is forgotten: its cookies and saved data in the Jarvis browser are cleared. This can't be undone; sign in to it again in the Jarvis browser if you need it.`;
+}
 
 export const ACCESS_CHOICES: ReadonlyArray<readonly [string, string]> = [
   ["off", "Off"],
@@ -69,12 +86,17 @@ function problemOf(err: unknown, fallback: string): string {
   return err instanceof ApiError && err.message ? err.message : fallback;
 }
 
-/** Whether `el` is on screen (an IntersectionObserver; true where there is none). */
-function useOnScreen(el: React.RefObject<HTMLElement | null>): boolean {
+/** Whether the element given to the returned ref is on screen (an
+ *  IntersectionObserver; true where there is none). A callback ref, so an
+ *  element mounted later (after a first load that failed) is watched too. */
+function useOnScreen(): [(node: HTMLElement | null) => void, boolean] {
+  const [node, setNode] = useState<HTMLElement | null>(null);
   const [on, setOn] = useState(false);
   useEffect(() => {
-    const node = el.current;
-    if (!node) return;
+    if (!node) {
+      setOn(false);
+      return;
+    }
     if (typeof IntersectionObserver === "undefined") {
       setOn(true);
       return;
@@ -84,8 +106,8 @@ function useOnScreen(el: React.RefObject<HTMLElement | null>): boolean {
     });
     watch.observe(node);
     return () => watch.disconnect();
-  }, [el]);
-  return on;
+  }, [node]);
+  return [setNode, on];
 }
 
 export function JarvisBrowserCard() {
@@ -94,8 +116,7 @@ export function JarvisBrowserCard() {
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
   const [view, setView] = useState<JarvisView | null>(null);
-  const viewRef = useRef<HTMLDivElement | null>(null);
-  const onScreen = useOnScreen(viewRef);
+  const [viewRef, onScreen] = useOnScreen();
 
   // The window is closed by the user in Edge, not here: read the card again
   // when they come back to this window (no polling, no new event).
@@ -106,14 +127,30 @@ export function JarvisBrowserCard() {
   }, [reload]);
 
   const running = Boolean(data?.running);
-  // The live view: only while the card is on screen, and only while Edge runs.
+  const access = data?.access ?? "off";
+  const windowOpen = Boolean(data?.window_open);
+  // What the card last read, for the view's comparison (no restart per read).
+  const held = useRef({ running, windowOpen });
   useEffect(() => {
-    if (!onScreen || !running) return;
+    held.current = { running, windowOpen };
+  }, [running, windowOpen]);
+  // The live view: only while the card is on screen, and only while Edge runs
+  // or Jarvis may use it (so a task that starts Edge shows here). Someone who
+  // does nothing (Jarvis may not use it, Edge not running) fetches nothing.
+  const watching = onScreen && (running || access !== "off");
+  useEffect(() => {
+    if (!watching) return;
     let stop = false;
     const fetchView = async () => {
       try {
         const got = await get<JarvisView>("/browser/jarvis/view");
-        if (!stop) setView(got);
+        if (stop) return;
+        setView(got);
+        // Edge started or stopped, or the user closed the window in Edge:
+        // read the whole card again (its sites and tab count too).
+        if (Boolean(got.running) !== held.current.running || Boolean(got.window_open) !== held.current.windowOpen) {
+          reload();
+        }
       } catch {
         /* the card's own line says what is wrong */
       }
@@ -126,7 +163,7 @@ export function JarvisBrowserCard() {
       stop = true;
       window.clearInterval(every);
     };
-  }, [onScreen, running]);
+  }, [watching, reload]);
 
   async function act(what: string, fn: () => Promise<unknown>, done: string, fallback: string) {
     if (busy) return;
@@ -144,9 +181,7 @@ export function JarvisBrowserCard() {
     }
   }
 
-  const access = data?.access ?? "off";
   const sites = data?.sites ?? [];
-  const windowOpen = Boolean(data?.window_open);
 
   return (
     <Card title="Jarvis browser" icon={<AppWindow className="h-4 w-4" />}>
@@ -260,21 +295,21 @@ export function JarvisBrowserCard() {
                           />
                           {on ? "On" : "Off"}
                         </label>
-                        <Button
-                          size="sm"
+                        <ConfirmButton
+                          label="Forget"
+                          confirmLabel="Forget? This can't be undone"
+                          title={forgetTip(site.host)}
                           disabled={Boolean(busy)}
-                          data-testid={`jarvis-browser-forget-${site.host}`}
-                          onClick={() =>
-                            void act(
+                          testId={`jarvis-browser-forget-${site.host}`}
+                          onConfirm={() =>
+                            act(
                               `forget:${site.host}`,
                               () => del(`/browser/jarvis/sites/${encodeURIComponent(site.host)}`),
-                              `${site.host} is forgotten, and its cookies and saved data in the Jarvis browser are cleared.`,
+                              forgotten(site.host),
                               "Couldn't forget that site. Try again.",
                             )
                           }
-                        >
-                          Forget
-                        </Button>
+                        />
                       </span>
                     </div>
                   );
