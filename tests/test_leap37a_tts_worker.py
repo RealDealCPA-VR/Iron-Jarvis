@@ -1,0 +1,523 @@
+"""Next leaps 37-a (build-out plan R4.8, idea 37): the natural voice runs in
+its OWN process, through ``core/procs`` only, and never on the event loop.
+
+* ``voice_speak.SpeakService`` starts the worker with ``core.procs.spawn``
+  and ends it with ``core.procs.kill_tree`` (never ``subprocess`` itself);
+* a worker that does not answer a sentence in time is killed as a tree and
+  the NEXT sentence starts a new one;
+* the event loop keeps running while a sentence is in hand (a worker that
+  sleeps);
+* at most four sentences are in hand; Stop drops them;
+* the worker's own loop (``tts_worker.serve``) answers line by line and exits
+  after its idle time; the Kokoro engine pads the ids, picks the style row by
+  their count and writes a 24 kHz WAV;
+* the words-to-sounds step (``voice_g2p``) reads the pronunciation lists,
+  forms of listed words and numbers, and spells only what no list holds;
+* the files are pinned (size and hash) and a download keeps only a file that
+  matches.
+
+The worker in these tests is a stand-in (``tests/fixtures/
+fake_tts_worker_leap37a.py``) with the same wire; the real model is not
+downloaded here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import os
+import sys
+import threading
+import time
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from iron_jarvis import tts_worker as W
+from iron_jarvis import voice_g2p as G
+from iron_jarvis import voice_model as M
+from iron_jarvis import voice_speak as S
+from iron_jarvis.core import procs
+
+FAKE = Path(__file__).parent / "fixtures" / "fake_tts_worker_leap37a.py"
+
+
+class _Clock:
+    """Real time, or five seconds a look once ``fast`` is set (a deadline
+    passes without the test waiting for it)."""
+
+    def __init__(self) -> None:
+        self.fast = False
+        self.extra = 0.0
+
+    def __call__(self) -> float:
+        if self.fast:
+            self.extra += 5.0
+        return time.monotonic() + self.extra
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+@pytest.fixture()
+def spawned(monkeypatch):
+    """Every start through core.procs.spawn, recorded; subprocess.Popen
+    called from anywhere else in voice_speak fails the test."""
+    calls: list[list[str]] = []
+    real = procs.spawn
+
+    def spawn(argv, **kw):
+        calls.append(list(argv))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(procs, "spawn", spawn)
+
+    # voice_speak keeps only the pipe constants of subprocess: a Popen, run
+    # or call of its own would fail here.
+    import subprocess as _sp
+
+    monkeypatch.setattr(S, "subprocess", SimpleNamespace(PIPE=_sp.PIPE, DEVNULL=_sp.DEVNULL))
+    return calls
+
+
+def _service(tmp_path, clock=None, pids=None):
+    argv = [sys.executable, str(FAKE)] + ([str(pids)] if pids else [])
+    return S.SpeakService(tmp_path, argv=lambda: argv, clock=clock or time.monotonic)
+
+
+def _is_wav(data: bytes) -> bool:
+    return data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+
+
+# --------------------------------------------------------------------------- #
+# the worker, through core/procs
+# --------------------------------------------------------------------------- #
+def test_the_worker_starts_through_core_procs_and_speaks(tmp_path, spawned):
+    svc = _service(tmp_path)
+    try:
+        wav = asyncio.run(svc.speak("Hello there.", "af_heart"))
+        assert _is_wav(wav)
+        assert spawned == [[sys.executable, str(FAKE)]]
+        # The same worker reads the next sentence (it loads the voice once).
+        asyncio.run(svc.speak("And again.", "af_heart"))
+        assert svc.started == 1 and len(spawned) == 1
+    finally:
+        svc.shutdown()
+
+
+def test_a_hung_worker_is_killed_at_its_deadline_and_the_next_sentence_starts_a_new_one(tmp_path, spawned):
+    clock = _Clock()
+    pids = tmp_path / "pids.txt"
+    svc = _service(tmp_path, clock=clock, pids=pids)
+    try:
+        asyncio.run(svc.speak("Warm up.", "af_heart"))  # a started worker: 10 s budget
+        first = int(pids.read_text().split()[0])
+        clock.fast = True
+        with pytest.raises(S.SpeakRefused) as hung:
+            asyncio.run(svc.speak("Now sleep forever.", "af_heart"))
+        clock.fast = False
+        assert hung.value.status == 503
+        assert "did not answer within 10 seconds" in hung.value.words
+        assert "this computer's own voice read it" in hung.value.words  # D-37.4's words
+        # Killed as a tree: the process is gone.
+        for _ in range(50):
+            if not _pid_alive(first):
+                break
+            time.sleep(0.1)
+        assert not _pid_alive(first)
+        # The next sentence starts a NEW worker and is read.
+        wav = asyncio.run(svc.speak("Back again.", "af_heart"))
+        assert _is_wav(wav)
+        assert svc.started == 2 and len(spawned) == 2
+        second = int(pids.read_text().split()[1])
+        assert second != first
+    finally:
+        svc.shutdown()
+
+
+def test_nothing_blocks_the_loop_while_a_worker_sleeps(tmp_path, spawned):
+    # A real two-second deadline: the sentence must still be in hand when the
+    # loop is looked at, and end by itself.
+    svc = S.SpeakService(tmp_path, argv=lambda: [sys.executable, str(FAKE)], sentence_s=2.0)
+
+    async def run() -> tuple[int, int]:
+        await svc.speak("Warm up.", "af_heart")
+        ticks = 0
+        stop = asyncio.Event()
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while not stop.is_set():
+                ticks += 1
+                await asyncio.sleep(0.02)
+
+        t = asyncio.create_task(ticker())
+        hung = asyncio.create_task(svc.speak("sleep now", "af_heart"))
+        done, _ = await asyncio.wait({hung}, timeout=0.6)
+        during = ticks
+        try:
+            await hung
+        except S.SpeakRefused:
+            pass
+        stop.set()
+        await t
+        return during, len(done)
+
+    try:
+        during, finished_early = asyncio.run(run())
+        # The sentence was still in hand after 0.6 s, and the loop ticked all
+        # the while (a blocked loop ticks at most once).
+        assert finished_early == 0
+        assert during >= 5
+    finally:
+        svc.shutdown()
+
+
+def test_a_worker_that_left_while_idle_is_started_again_for_the_same_sentence(tmp_path, spawned):
+    svc = _service(tmp_path)
+    try:
+        asyncio.run(svc.speak("Warm up.", "af_heart"))
+        # It ends without answering (as its idle exit would, just as a
+        # sentence is written): one fresh worker reads the sentence... which
+        # here says "die" again, so the fresh one ends too and it is refused
+        # in words, never retried a third time.
+        with pytest.raises(S.SpeakRefused) as gone:
+            asyncio.run(svc.speak("please die", "af_heart"))
+        assert gone.value.status == 503 and "the voice program stopped" in gone.value.words
+        assert svc.started == 2
+        # A worker that exited on its own is replaced on the next sentence.
+        assert _is_wav(asyncio.run(svc.speak("Fine now.", "af_heart")))
+        assert svc.started == 3
+    finally:
+        svc.shutdown()
+
+
+def test_a_failed_sentence_is_said_by_the_worker_in_words(tmp_path, spawned):
+    svc = _service(tmp_path)
+    try:
+        with pytest.raises(S.SpeakRefused) as bad:
+            asyncio.run(svc.speak("please fail", "af_heart"))
+        assert bad.value.status == 503
+        assert "the stand-in was told to fail" in bad.value.words
+        assert svc.last_problem.startswith("RuntimeError")
+    finally:
+        svc.shutdown()
+
+
+# --------------------------------------------------------------------------- #
+# the queue and Stop
+# --------------------------------------------------------------------------- #
+def test_at_most_four_sentences_are_in_hand_and_stop_drops_them_all(tmp_path, spawned):
+    clock = _Clock()
+    svc = _service(tmp_path, clock=clock)
+
+    async def run():
+        await svc.speak("Warm up.", "af_heart")
+        clock.extra = 0.0
+        # The first sentence hangs (in hand); three wait behind it.
+        tasks = [asyncio.create_task(svc.speak(t, "af_heart")) for t in ("sleep one", "two.", "three.", "four.")]
+        await asyncio.sleep(0.2)
+        with pytest.raises(S.SpeakRefused) as fifth:
+            await svc.speak("five.", "af_heart")
+        assert fifth.value.status == 429
+        out = svc.stop()
+        assert out == {"stopped": True, "dropped": 4}
+        clock.fast = True  # let the hung one reach its deadline
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        clock.fast = False
+        return results
+
+    try:
+        results = asyncio.run(run())
+        # Every sentence in hand when Stop came is never played: 409 for the
+        # three waiting; the hung one is refused too (stopped or killed).
+        assert all(isinstance(r, S.SpeakRefused) for r in results), results
+        assert [r.status for r in results[1:]] == [409, 409, 409]
+        # After Stop the next reply is read again.
+        assert _is_wav(asyncio.run(svc.speak("Next reply.", "af_heart")))
+    finally:
+        svc.shutdown()
+
+
+def test_a_sentence_answered_after_stop_is_not_played(tmp_path, spawned):
+    svc = _service(tmp_path)
+
+    async def run():
+        await svc.speak("Warm up.", "af_heart")
+        task = asyncio.create_task(svc.speak("In flight.", "af_heart"))
+        await asyncio.sleep(0)  # it is in hand
+        svc.stop()
+        return await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        (res,) = asyncio.run(run())
+        assert isinstance(res, S.SpeakRefused) and res.status == 409
+    finally:
+        svc.shutdown()
+
+
+def test_a_sentence_over_the_limit_is_refused_before_any_worker_starts(tmp_path, spawned):
+    svc = _service(tmp_path)
+    with pytest.raises(S.SpeakRefused) as long:
+        asyncio.run(svc.speak("a" * (S.MAX_CHARS + 1), "af_heart"))
+    assert long.value.status == 413
+    assert spawned == [] and svc.started == 0
+
+
+# --------------------------------------------------------------------------- #
+# the worker's own loop and the engine
+# --------------------------------------------------------------------------- #
+class _FakeEngine:
+    def __init__(self, folder: str) -> None:
+        self.folder = folder
+
+    def speak(self, text, voice, speed):
+        if text == "boom":
+            raise RuntimeError("bad sentence")
+        return W.wav_bytes([0.0] * 10), 0.0
+
+
+def test_the_worker_loop_answers_each_line_and_lives_on_after_a_failure():
+    out: list[dict] = []
+    lines = [
+        json.dumps({"op": "ping"}),
+        "not json",
+        json.dumps({"op": "speak", "folder": "f", "text": "boom"}),
+        json.dumps({"op": "speak", "folder": "f", "text": "hi", "voice": "af_heart"}),
+    ]
+    why = W.serve(iter(lines), lambda s: out.append(json.loads(s)), make=_FakeEngine, idle_s=5)
+    assert why == "eof"
+    assert out[0] == {"ok": True}
+    assert out[1]["ok"] is False and "not understood" in out[1]["error"]
+    assert out[2] == {"ok": False, "error": "RuntimeError: bad sentence"}
+    assert out[3]["ok"] is True and _is_wav(base64.b64decode(out[3]["wav"]))
+
+
+def test_the_worker_exits_after_its_idle_time():
+    never = threading.Event()
+
+    def lines():
+        never.wait(30)
+        yield from ()
+
+    start = time.monotonic()
+    assert W.serve(lines(), lambda s: None, make=_FakeEngine, idle_s=0.2) == "idle"
+    assert time.monotonic() - start < 5
+    never.set()
+    assert W.IDLE_S == 300.0  # the plan's five minutes
+
+
+class _FakeInput:
+    def __init__(self, name):
+        self.name = name
+
+
+class _FakeSession:
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def get_inputs(self):
+        return [_FakeInput("input_ids"), _FakeInput("style"), _FakeInput("speed")]
+
+    def run(self, _outputs, feed):
+        import numpy as np
+
+        self.calls.append(feed)
+        return [np.full((1, 2400), 0.5, dtype=np.float32)]
+
+
+def test_the_engine_pads_the_ids_picks_the_style_row_by_their_count_and_writes_24khz(tmp_path):
+    import numpy as np
+
+    table = np.arange(510 * 256, dtype=np.float32).reshape(510, 1, 256)
+    table.tofile(tmp_path / "af_heart.bin")
+    lex = G.Lexicon({"hello": "həlˈO", "world": "wˈɜɹld"})
+    sess = _FakeSession()
+    eng = W.KokoroEngine(tmp_path, session=sess, lexicons={"us": lex}, check=False)
+    wav, seconds = eng.speak("Hello world.", "af_heart", 1.25)
+    ids = sess.calls[0]["input_ids"]
+    expect = [G.VOCAB[c] for c in "həlˈO wˈɜɹld."]
+    assert ids.tolist() == [[0, *expect, 0]]
+    assert ids.dtype == np.int64
+    # The style row is the one for this many symbols (the publisher's rule).
+    assert sess.calls[0]["style"].tolist() == [table[len(expect)][0].tolist()]
+    assert sess.calls[0]["speed"].tolist() == [1.25]
+    with wave.open(io.BytesIO(wav)) as w:
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (24000, 1, 2)
+        assert w.getnframes() == 2400
+    assert seconds == 0.1
+
+
+def test_the_engine_refuses_files_that_do_not_match_before_loading_anything(tmp_path):
+    with pytest.raises(RuntimeError, match="missing or damaged"):
+        W.KokoroEngine(tmp_path)
+
+
+# --------------------------------------------------------------------------- #
+# words to sounds
+# --------------------------------------------------------------------------- #
+LEX = G.Lexicon(
+    {
+        "hello": "həlˈO", "cat": "kˈæt", "walk": "wˈɔk", "box": "bˈɑks", "dog": "dˈɔɡ", "want": "wˈɑnt",
+        "one": "wˈʌn", "two": "tˈu", "five": "fˈIv", "thousand": "θˈWzᵊnd", "hundred": "hˈʌndɹᵊd",
+        "fifty": "fˈɪfti", "point": "pˈYnt", "percent": "pəɹsˈɛnt", "dollars": "dˈɑləɹz",
+        "read": {"DEFAULT": "ɹˈid", "VBD": "ɹˈɛd"}, "sun": "sˈʌn", "flower": "flˈWəɹ", "jump": "ʤˈʌmp",
+    },
+    {"Paris": "pˈɛɹɪs"},
+)
+
+
+def test_listed_words_forms_of_listed_words_and_numbers():
+    assert G.phonemes("Hello, cat!", LEX) == "həlˈO, kˈæt!"
+    assert G.phonemes("cats dogs boxes", LEX) == "kˈæts dˈɔɡz bˈɑksᵻz"
+    assert G.phonemes("walked wanted jumping", LEX) == "wˈɔkt wˈɑntᵻd ʤˈʌmpɪŋ"
+    assert G.phonemes("the cat's", LEX).endswith("kˈæts")
+    assert G.phonemes("Read paris", LEX) == "ɹˈid pˈɛɹɪs"  # a tagged entry, the silver list
+    assert G.phonemes("sunflower", LEX) == "sˈʌnflˈWəɹ"  # joined listed parts
+    assert G.phonemes("1,250", LEX) == "wˈʌn θˈWzᵊnd tˈu hˈʌndɹᵊd fˈɪfti"
+    assert G.phonemes("5%", LEX) == "fˈIv pəɹsˈɛnt"
+    assert G.phonemes("$5", LEX) == "fˈIv dˈɑləɹz"
+    assert G.phonemes("2.5", LEX) == "tˈu pˈYnt fˈIv"
+    assert G.number_words(1_000_005) == "one million five"
+
+
+def test_a_word_no_list_holds_is_spelled_never_sent_anywhere():
+    assert G.phonemes("Xq", LEX) == "ˈɛks kjˈu"
+    assert G.phonemes("NASA", LEX) == "ˈɛn ˈA ˈɛs ˈA"
+    assert G.Lexicon({}, british=True).spell("z") == "zˈɛd"
+
+
+def test_every_symbol_sent_to_the_model_is_one_it_knows_and_long_text_is_cut_in_pieces():
+    ph = G.phonemes("hello " * 200, LEX)
+    parts = G.pieces(ph)
+    assert len(parts) > 1 and all(len(p) <= G.PIECE_IDS for p in parts)
+    assert all(len(G.ids(p)) <= G.MAX_IDS for p in parts)
+    assert set("".join(parts)) <= set(G.VOCAB)
+    assert G.VOCAB["$"] == 0 and len(G.VOCAB) == 115
+
+
+# --------------------------------------------------------------------------- #
+# the files
+# --------------------------------------------------------------------------- #
+def test_every_file_is_pinned_to_one_revision_with_its_size_and_hash():
+    for name, spec in M.SOURCE.items():
+        url = spec["url"]
+        assert (M.KOKORO_REVISION in url) or (M.MISAKI_REVISION in url), name
+        assert int(spec["size"]) > 0
+        if "huggingface.co" in url and name.endswith((".onnx", ".bin")):
+            assert len(spec["sha256"]) == 64, name
+        else:
+            assert len(spec.get("sha256") or spec.get("git_sha1")) in (40, 64), name
+    assert set(f"{v}.bin" for v in M.VOICES) <= set(M.SOURCE)
+    assert {"us_gold.json", "us_silver.json", "gb_gold.json", "gb_silver.json"} <= set(M.SOURCE)
+    assert M.size_words() == "about 108 MB"
+
+
+def _source_for(tmp_path, payloads: dict[str, bytes], git: bool = False) -> dict:
+    out = {}
+    for name, data in payloads.items():
+        spec = {"url": f"http://stand-in/{name}", "size": len(data)}
+        if git:
+            spec["git_sha1"] = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+        else:
+            spec["sha256"] = hashlib.sha256(data).hexdigest()
+        out[name] = spec
+    return out
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def _opener(payloads: dict[str, bytes], gate: "threading.Event | None" = None):
+    def open_(url, timeout):
+        if gate is not None:
+            gate.wait(10)
+        return _Resp(payloads[url.rsplit("/", 1)[1]])
+
+    return open_
+
+
+def _roomy(_path):
+    return SimpleNamespace(total=1000 * 10**9, free=900 * 10**9)
+
+
+def test_a_download_keeps_only_files_that_match_and_verify_checks_both_kinds_of_hash(tmp_path):
+    data = {"a.bin": b"x" * 1000, "b.json": b'{"k": "v"}'}
+    src = {**_source_for(tmp_path, {"a.bin": data["a.bin"]}), **_source_for(tmp_path, {"b.json": data["b.json"]}, git=True)}
+    dl = M.Download(tmp_path, source=src, opener=_opener(data), disk_usage=_roomy)
+    assert dl.start()["state"] == M.DOWNLOADING
+    dl.wait()
+    view = dl.view()
+    assert view["state"] == M.READY and view["percent"] == 100
+    assert M.verify(dl.where, src)
+    # A file that differs from its pin is never kept.
+    src2 = _source_for(tmp_path, {"c.bin": b"z" * 10})
+    dl2 = M.Download(tmp_path / "other", source=src2, opener=_opener({"c.bin": b"w" * 10}), disk_usage=_roomy)
+    dl2.start()
+    dl2.wait()
+    v2 = dl2.view()
+    assert v2["state"] == M.FAILED and "did not match" in v2["words"]
+    assert not any(p.name.startswith("c.bin") for p in dl2.where.iterdir())
+
+
+def test_a_download_refuses_a_full_drive_cancels_and_remove_waits_for_it(tmp_path):
+    data = {"a.bin": b"x" * 1000}
+    src = _source_for(tmp_path, data)
+    full = M.Download(tmp_path, source=src, opener=_opener(data),
+                      disk_usage=lambda _p: SimpleNamespace(total=1000, free=100))
+    with pytest.raises(M.DownloadRefused, match="less than a tenth of the drive free"):
+        full.start()
+    gate = threading.Event()
+    dl = M.Download(tmp_path / "h", source=src, opener=_opener(data, gate), disk_usage=_roomy)
+    dl.start()
+    # One download at a time: a second press answers with the running one.
+    assert dl.start()["state"] == M.DOWNLOADING
+    with pytest.raises(M.DownloadRefused, match="Cancel the download first"):
+        dl.remove()
+    dl.cancel()
+    gate.set()
+    dl.wait()
+    assert dl.view()["state"] == M.CANCELLED
+    assert not M.present(dl.where, src)
+    dl.remove()
+    assert not dl.where.exists()
+
+
+# --------------------------------------------------------------------------- #
+# the frozen build
+# --------------------------------------------------------------------------- #
+def test_the_frozen_exe_serves_the_worker_without_the_cli(monkeypatch):
+    monkeypatch.setattr(S.sys, "frozen", True, raising=False)
+    assert S.worker_argv() == [sys.executable, "tts-worker"]
+    monkeypatch.delattr(S.sys, "frozen")
+    assert S.worker_argv() == [sys.executable, "-m", "iron_jarvis.tts_worker"]
+    entry = (Path(__file__).parents[1] / "packaging" / "ironjarvis_entry.py").read_text(encoding="utf-8")
+    entry = entry.replace("\r\n", "\n")
+    assert 'TTS_WORKER_SUBCOMMAND = "tts-worker"' in entry
+    assert "if argv == [TTS_WORKER_SUBCOMMAND]:\n" in entry
+    assert "from iron_jarvis.tts_worker import main as tts_main" in entry
