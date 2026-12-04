@@ -125,6 +125,8 @@ async def test_three_actions_give_three_steps_in_order_with_their_words(tmp_path
         "Clicked “Add to cart”",
     ]
     assert [s["where"] for s in steps["items"]] == ["localhost:5173", "localhost:5173", "localhost:5173/cart"]
+    # No browser is started for the steps: the agent's one browser made them.
+    assert len(fake.made) == 1
     # Each step's picture is the browser's own JPEG made after THAT action.
     home = tmp_path / "home"
     pics = [E.picture_file(home, SID, "turn-1", f"step-{n:02d}") for n in (1, 2, 3)]

@@ -129,6 +129,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## What the agent checked in its browser, step by step, under the reply
+
+When a reply in a coding session (Chat › Code) has the agent check a page in
+its own invisible browser (opening it, clicking, typing into a field,
+reading it), the reply ends with one line such as **Checked in the browser:
+6 steps**. Press it to page through the steps: each picture is the page
+right after that step, named with what was done, for example "Step 3 of 6 ·
+Clicked “Save”", with the page's address and the time. Left and Right move
+between the steps.
+
+- **Nothing to turn on.** The pictures are the ones the agent's browser
+  already makes for the session's Browser, so keeping them starts no other
+  browser and asks nothing. They are kept with the reply, so you can look
+  through them again the next day.
+- **Iron Jarvis's own words.** What a step says comes from what the agent
+  asked its browser to do, not from the page's text. What it typed is not
+  shown, only the field it typed into.
+- **Up to 30 pictures a reply.** A reply with more steps keeps the pictures
+  of the first 30 and says how many came after them. A step the browser
+  gave no picture for is counted and the reply says so; no other picture is
+  shown in its place.
+- A helper the reply started works in the same browser, and its steps join
+  the same reply.
+- A reply that changed no screen file shows only this line, with no Show
+  me. One that did can also carry its before and after pictures (below).
+- A reply you stop, or one that fails, shows no steps.
+- The pictures go to you only; they are never sent to a model. They are
+  kept beside the before and after pictures (the newest 40 replies of a
+  session, in `reply-evidence` in Iron Jarvis's data folder) and go to Iron
+  Jarvis's trash when you delete the session. A branched session's copy of
+  the reply says how many steps there were and that the pictures stay with
+  the session it was branched from.
+- They play as still pictures; no video is made.
+
+---
+
 ## Ask about earlier work from your phone (v1.663.0)
 
 Text "what did we finish this week?" from your phone (Telegram, Slack or

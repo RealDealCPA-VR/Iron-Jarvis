@@ -53,6 +53,7 @@ import type { RewindExtras } from "@/lib/buildRewind";
 import { decodeComments } from "@/lib/codeComments";
 import { SentComments } from "@/components/harness/CommentChips";
 import { ReplyPictures } from "@/components/harness/ReplyPictures";
+import { ReplySteps } from "@/components/harness/ReplySteps";
 import { PrCommentsLine } from "@/components/harness/PrCommentsLine";
 import { accountMoveLine, decodeAccountLimit, decodeAccountMove, decodeForecastLine, limitCardWords } from "@/lib/buildAccounts";
 import {
@@ -629,6 +630,9 @@ function HarnessMessageRowImpl({
             newest={newest && !readOnly}
           />
         ) : null}
+        {/* R4.31 (27-b): what the agent did in its own browser during the
+            reply, step by step ("Checked in the browser: 6 steps"). */}
+        {m.turnId && m.evidence ? <ReplySteps raw={m.evidence} threadId={threadId} turnId={m.turnId} /> : null}
         {/* v1.414.0: a repeated correction, offered as a standing
             preference — the chat's own quiet Keep · Edit · Not this
             line (components/chat/PreferenceSuggestion). Its answer

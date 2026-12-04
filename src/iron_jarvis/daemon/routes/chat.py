@@ -9696,7 +9696,8 @@ async def chat_stream(
         # R2.15 (27-a): the reply's after picture (up to AFTER_WAIT_S) is
         # taken HERE, before the unread notes are read as owed below: a Stop
         # while it is taken then hands them back on its error frame. Its key
-        # is still added last (below).
+        # is still added last (below). R4.31 (27-b): the agent's steps in its
+        # browser are closed here and ride the same record.
         from ...harness.evidence import at_end as _evidence_at_end
 
         _evidence_rec = await _evidence_at_end(made_docs)

@@ -17636,8 +17636,9 @@ async def run_chat_turn(
     if _team_rec is not None:
         out["team"] = _team_rec
     # R2.15 (27-a): a coding reply that changed a screen file — its before and
-    # after pictures, or the Show me mark. LAST, and present ONLY then. Never
-    # in the model's context. MIRROR NOTE (lock-step): the stream done-frame.
+    # after pictures, or the Show me mark — and (R4.31, 27-b) the agent's
+    # steps in its browser. LAST, and present ONLY then. Never in the model's
+    # context. MIRROR NOTE (lock-step): the stream done-frame.
     from ..harness.evidence import at_end as _evidence_at_end
 
     _evidence_rec = await _evidence_at_end(made_docs)
