@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.658.0
+
+**Use the models on your other computer.** When two computers are paired (**Settings › Connections › Your other computers**), one can let the other use the models on its own model servers.
+
 ## v1.657.0
 
 **Browse ready-made palettes for a theme of your own.** **Settings → Appearance** now has **Browse palettes** beside **Make your own**: a shelf of 56 ready-made palettes to start a theme of your own from, so you never have to begin with a blank colour box.
@@ -28,7 +32,7 @@
 
 ## v1.653.0
 
-**Use the models on your other computer.** When two computers are paired (**Settings › Connections › Your other computers**), one can let the other use the models on its own model servers. **A fix to Iron Jarvis is a suggestion with its evidence.** When a tool keeps failing because of Iron Jarvis's **own** code (the PDF reader failing on rotated pages five times this week, say), Improvements now shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times this week", with the evidence lines (how often and where, the error as Iron Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two answers, **Fix it tonight** and **Not now**.
+**A fix to Iron Jarvis is a suggestion with its evidence.** When a tool keeps failing because of Iron Jarvis's **own** code (the PDF reader failing on rotated pages five times this week, say), Improvements now shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times this week", with the evidence lines (how often and where, the error as Iron Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two answers, **Fix it tonight** and **Not now**.
 
 ## v1.652.0
 
@@ -77,7 +81,3 @@
 ## v1.643.0
 
 **Connect Claude desktop blames Claude desktop only when it is running.** **Connect Claude desktop** used to say "Claude desktop is using its settings file" whenever Windows refused the change, even with Claude desktop quit.
-
-## v1.642.0
-
-**That's wrong works for every kind of memory.** The **From memory** box beside a reply lists what Iron Jarvis was given from memory for it.

@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.657.0 (2026-11-19).*
+holds itself to. Current as of v1.658.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Use the models on your other computer (v1.653.0)
+## Use the models on your other computer (v1.658.0)
 
 When two computers are paired (**Settings › Connections › Your other
 computers**), one can let the other use the models on its own model servers.
