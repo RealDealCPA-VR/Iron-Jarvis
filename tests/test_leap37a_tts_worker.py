@@ -276,6 +276,33 @@ def test_a_sentence_answered_after_stop_is_not_played(tmp_path, spawned):
         svc.shutdown()
 
 
+def test_a_stop_that_names_a_reading_never_stops_a_new_one_sent_at_the_same_moment(tmp_path, spawned):
+    """Esc or a new reply cancels the old reading and starts a new one at
+    once: the old one's Stop may reach the daemon AFTER the new reading's
+    first sentence. Only the named reading is dropped."""
+    svc = _service(tmp_path)
+
+    async def run():
+        await svc.speak("Warm up.", "af_heart")
+        old = asyncio.create_task(svc.speak("Old reply.", "af_heart", reply="old"))
+        new = asyncio.create_task(svc.speak("New reply.", "af_heart", reply="new"))
+        await asyncio.sleep(0)  # both are in hand
+        out = svc.stop("old")
+        res = await asyncio.gather(old, new, return_exceptions=True)
+        late = await asyncio.gather(svc.speak("Late old.", "af_heart", reply="old"), return_exceptions=True)
+        return out, res, late
+
+    try:
+        out, (old, new), (late,) = asyncio.run(run())
+        assert out == {"stopped": True, "dropped": 1}
+        assert isinstance(old, S.SpeakRefused) and old.status == 409
+        assert _is_wav(new)
+        # A sentence of the stopped reading that arrives later is refused too.
+        assert isinstance(late, S.SpeakRefused) and late.status == 409
+    finally:
+        svc.shutdown()
+
+
 def test_a_sentence_over_the_limit_is_refused_before_any_worker_starts(tmp_path, spawned):
     svc = _service(tmp_path)
     with pytest.raises(S.SpeakRefused) as long:

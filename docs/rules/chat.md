@@ -130,6 +130,40 @@ How to use this file: read the contents list, then read only the entries your ch
 
 ## Rules
 
+- **The natural voice is made on this PC by ONE child program started through `core/procs`, which holds at most four sentences and gives each 10 seconds; a Stop names its reading, and a voice that cannot start falls back to this computer's own voice with one line, never to a cloud voice** (v1.663.0, next leaps 37-a; `voice_speak.py`, its docstring is the contract).
+  - **The worker.** `tts_worker.py` (frozen: `ironjarvis.exe tts-worker`, the fast path in
+    `packaging/ironjarvis_entry.py`; source: `python -m iron_jarvis.tts_worker`) reads one JSON
+    line per sentence and answers a 24 kHz WAV in base64; it ends itself after 5 idle minutes.
+    Kokoro-82M (Apache-2.0) on onnxruntime, two threads. Pronunciation comes from misaki's word
+    lists (Apache-2.0) in `voice_g2p.py`, never espeak-ng (GPL): a word in neither list is
+    spelled out. A worker past its deadline is killed as a tree and the next sentence starts a
+    fresh one (`test_a_hung_worker_is_killed_at_its_deadline_and_the_next_sentence_starts_a_new_one`);
+    the call runs in `asyncio.to_thread` (`test_nothing_blocks_the_loop_while_a_worker_sleeps`).
+  - **The files.** `voice_model.py` pins every file to one revision by size and sha256 (Hugging
+    Face) or git blob SHA-1 (GitHub) (`test_every_file_is_pinned_to_one_revision_with_its_size_and_hash`);
+    a file is kept only when both match; a drive with under a tenth free is refused; Remove is
+    refused while a download runs and ends the worker first (`test_remove_ends_the_worker_first`).
+    The engine checks the files before it loads anything.
+  - **The routes.** `POST /voice/speak` refuses over 400 characters (413) before any worker
+    starts, a fifth sentence in hand (429) and a stopped one (409), and answers 503 in words when
+    the voice is not downloaded or not chosen. `POST /voice/speak/stop` with `reply` drops only
+    that reading's sentences (`test_a_stop_that_names_a_reading_never_stops_a_new_one_sent_at_the_same_moment`).
+    The two settings rows `voice_speak_backend` and `voice_speak_voice` go through the settings
+    writer, so chat can change them and each change has Undo.
+  - **The page.** `lib/naturalVoice.ts` (one AudioContext, at most `PREFETCH` = 2 sentences
+    fetched ahead; `cancel()` stops the sound, aborts every fetch still out and posts Stop for
+    that reading), `lib/useTTS.ts` (the line shows only for words that start "The natural voice
+    could not start"; a reply stopped while it streams stays stopped until `resetStream()`),
+    `lib/useTalkOver.ts` (talking over it works only in Voice Chat with the natural voice: this
+    computer's own voice plays outside the page, where echo cancelling cannot hear it, so the
+    mic is held then). Settings › Voice draws `components/settings/NaturalVoiceLine.tsx` through
+    `SECTION_LINES`; it reads once a second only while a download runs and is on screen.
+  - **Pins:** `tests/test_leap37a_tts_worker.py`, `tests/test_leap37a_speak_route.py`,
+    `dashboard/__tests__/leap-37a-tts-engine.test.tsx`; `tests/test_north_star_voice_v1502.py`
+    stays green.
+  - **NOT verified:** the real model never runs in a test (a stand-in worker answers); the frozen
+    build and Linux were not tried by the doer.
+
 - **The intent yardstick's sealed half is opened only to score a release: build against the practice half, and check a fix found in sealed misses on newly written rows** (v1.661.1).
   `tests/fixtures/intent_yardstick_v1/` holds 60 made-up everyday jobs, each
   in two phrasings (short, and inside a longer message with several parts),

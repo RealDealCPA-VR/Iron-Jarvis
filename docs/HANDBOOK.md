@@ -129,6 +129,40 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Replies read aloud in a natural voice made on this PC, that you can talk over (v1.663.0)
+
+Iron Jarvis can read its replies aloud in a **natural voice** that is made
+right here on this PC. To make it, nothing you say or read is sent anywhere.
+
+- **Download it once.** Settings › Voice has **Download the natural voice
+  (about 108 MB)**. It comes from its publisher, and each file is checked
+  against the publisher's fingerprint before it is kept. The line shows how
+  far it has got, with **Cancel**. The download is refused when the drive has
+  less than a tenth free. Once it is here the line offers **Hear a sample**
+  and **Remove**. Remove waits until a download is cancelled.
+- **Until it is downloaded**, or with **Voice: how replies are read** set to
+  **This computer's own voice**, replies are read by this computer's own
+  voice, as before. **Voice: the natural voice to use** picks one of six
+  voices. You can change both from chat too ("read replies in the natural
+  voice"), and each change has Undo.
+- **Stop it.** Esc stops a reply being read aloud, and so does the stop
+  press. A reply stopped while it is still being written stays stopped.
+- **Talk over it.** In Voice Chat the microphone stays open while the natural
+  voice reads. Say two words and it stops; what you go on to say is sent on
+  your pause, as usual. What the microphone heard while the voice read by
+  itself is dropped. With this computer's own voice the microphone waits
+  until it has finished, as before.
+- **If it cannot start**, this computer's own voice reads the reply and one
+  line above the chat box says why. A cloud voice is never used. The app's
+  setup check names a natural voice that cannot start, with the fix.
+- **Light on the PC.** The voice runs in its own small program that starts
+  with the first sentence read and ends after 5 idle minutes. It holds at
+  most four sentences at a time, and each has 10 seconds: one that takes
+  longer ends that program, and the next sentence starts a fresh one. A
+  sentence longer than 400 characters is read in pieces.
+
+---
+
 ## Your other computer can ask you a question (v1.667.0)
 
 A paired computer working on a task you sent it can now ask you a short

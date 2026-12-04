@@ -1,0 +1,254 @@
+/**
+ * The natural voice on this PC (next leaps 37-a, build-out plan R4.8, idea
+ * 37): the page's side.
+ *
+ * `NaturalVoicePlayer` reads finished sentences in order through ONE
+ * AudioContext. Each sentence is fetched from `POST /voice/speak` (the
+ * daemon's voice worker answers a WAV file), at most `PREFETCH` ahead of the
+ * one playing, so the daemon never holds more than its four. `cancel()` stops
+ * the sound now, aborts every fetch still out and tells the daemon to drop
+ * what it holds (`POST /voice/speak/stop`): Esc, the stop button and talking
+ * over it in Voice Chat all end here.
+ *
+ * When a sentence cannot be read (the voice could not start), the player
+ * hands that sentence and every one after it back (`onFailed`), with the
+ * daemon's words: the hook reads them with this computer's own voice and
+ * shows the one line (D-37.4). A cloud voice is never used.
+ *
+ * Pure of React and of the page: the fetch, the stop and the AudioContext are
+ * passed in, so the tests drive it with stand-ins.
+ */
+
+/** How many sentences are fetched ahead of the one playing. */
+export const PREFETCH = 2;
+/** The longest sentence the daemon reads (`voice_speak.MAX_CHARS`). */
+export const MAX_SENTENCE = 400;
+/** Talking over the voice in Voice Chat: this many heard words stop it. */
+export const BARGE_IN_WORDS = 2;
+
+/** A live dictation guess of two or more words while the voice reads. */
+export function isBargeIn(partial: string): boolean {
+  return (partial || "").trim().split(/\s+/).filter(Boolean).length >= BARGE_IN_WORDS;
+}
+
+/** A sentence longer than the daemon reads, cut at a comma or a space so
+ *  every piece is at most `max` characters (never dropped). Pure. */
+export function capSentence(sentence: string, max = MAX_SENTENCE): string[] {
+  const out: string[] = [];
+  let rest = (sentence || "").trim();
+  while (rest.length > max) {
+    let cut = -1;
+    for (const ch of [";", ",", ":", " "]) {
+      cut = Math.max(cut, rest.lastIndexOf(ch, max - 1));
+    }
+    if (cut <= 0) cut = max - 1;
+    out.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
+  }
+  if (rest) out.push(rest);
+  return out.filter(Boolean);
+}
+
+/** A refusal from `POST /voice/speak`, with the daemon's words. */
+export class SpeakError extends Error {
+  status: number;
+  constructor(status: number, words: string) {
+    super(words);
+    this.status = status;
+  }
+}
+
+export interface SourceLike {
+  buffer: unknown;
+  onended: (() => void) | null;
+  connect: (dest: unknown) => void;
+  start: () => void;
+  stop: () => void;
+}
+
+export interface AudioCtxLike {
+  state?: string;
+  resume?: () => Promise<void>;
+  destination: unknown;
+  decodeAudioData: (data: ArrayBuffer) => Promise<unknown>;
+  createBufferSource: () => SourceLike;
+}
+
+export interface NaturalVoiceDeps {
+  /** POST one sentence of reading `reply`; resolves the WAV bytes or throws
+   *  `SpeakError`. */
+  fetchWav: (text: string, signal: AbortSignal, reply: string) => Promise<ArrayBuffer>;
+  /** POST /voice/speak/stop for `reply` (fire and forget): the daemon drops
+   *  that reading's sentences only, so a NEW reading sent at the same moment
+   *  is never stopped by it. */
+  stop: (reply: string) => void;
+  /** The one AudioContext (made on first use). */
+  audio: () => AudioCtxLike | null;
+}
+
+export interface Handed {
+  text: string;
+  onDone?: () => void;
+}
+
+export interface NaturalVoiceEvents {
+  onSpeaking: (on: boolean) => void;
+  /** The voice could not read `items[0]`; read these another way. */
+  onFailed: (items: Handed[], words: string, status: number) => void;
+}
+
+interface Item extends Handed {
+  ctrl: AbortController;
+  wav: Promise<ArrayBuffer> | null;
+  reply: string;
+}
+
+let readings = 0;
+function readingId(): string {
+  readings += 1;
+  return `r${Date.now().toString(36)}-${readings}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export class NaturalVoicePlayer {
+  private queue: Item[] = [];
+  private playing: SourceLike | null = null;
+  private gen = 0;
+  private pumping = false;
+  private speaking = false;
+  /** This reading's id: every sentence carries it; Stop names it. */
+  private reply = readingId();
+
+  constructor(
+    private deps: NaturalVoiceDeps,
+    private events: NaturalVoiceEvents,
+  ) {}
+
+  /** Anything playing or waiting. */
+  get busy(): boolean {
+    return this.playing !== null || this.queue.length > 0;
+  }
+
+  /** Read `text` after everything already queued (cut to the daemon's
+   *  sentence limit; `onDone` runs after its last piece). */
+  enqueue(text: string, onDone?: () => void): void {
+    const pieces = capSentence(text);
+    pieces.forEach((piece, i) =>
+      this.queue.push({
+        text: piece,
+        onDone: i === pieces.length - 1 ? onDone : undefined,
+        ctrl: new AbortController(),
+        wav: null,
+        reply: this.reply,
+      }),
+    );
+    this.prefetch();
+    void this.pump();
+  }
+
+  /** Stop now: the sound, every fetch still out, and what the daemon holds. */
+  cancel(): void {
+    const hadWork = this.busy;
+    const stopped = this.reply;
+    this.reply = readingId();
+    this.gen += 1;
+    for (const item of this.queue) item.ctrl.abort();
+    this.queue = [];
+    const src = this.playing;
+    this.playing = null;
+    if (src) {
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        /* already ended */
+      }
+    }
+    this.pumping = false;
+    if (hadWork) {
+      try {
+        this.deps.stop(stopped);
+      } catch {
+        /* the daemon drops them anyway when they come back stopped */
+      }
+    }
+    this.setSpeaking(false);
+  }
+
+  private setSpeaking(on: boolean): void {
+    if (this.speaking === on) return;
+    this.speaking = on;
+    this.events.onSpeaking(on);
+  }
+
+  private prefetch(): void {
+    // The one playing has left the queue: fetch the next PREFETCH + 1.
+    const ahead = this.playing ? PREFETCH : PREFETCH + 1;
+    for (const item of this.queue.slice(0, ahead)) {
+      if (!item.wav) {
+        item.wav = this.deps.fetchWav(item.text, item.ctrl.signal, item.reply);
+        item.wav.catch(() => undefined); // handled where it is awaited
+      }
+    }
+  }
+
+  private async pump(): Promise<void> {
+    if (this.pumping || this.playing) return;
+    const head = this.queue[0];
+    if (!head) {
+      this.setSpeaking(false);
+      return;
+    }
+    this.pumping = true;
+    const gen = this.gen;
+    this.setSpeaking(true);
+    this.prefetch();
+    let decoded: unknown;
+    try {
+      const bytes = await head.wav!;
+      if (gen !== this.gen) return;
+      const ctx = this.deps.audio();
+      if (!ctx) throw new SpeakError(0, "this browser cannot play sound");
+      if (ctx.state === "suspended" && ctx.resume) {
+        try {
+          await ctx.resume();
+        } catch {
+          /* it plays when the page is allowed to */
+        }
+      }
+      decoded = await ctx.decodeAudioData(bytes.slice(0));
+      if (gen !== this.gen) return;
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(ctx.destination);
+      this.queue.shift();
+      this.playing = src;
+      this.pumping = false;
+      src.onended = () => {
+        if (gen !== this.gen || this.playing !== src) return;
+        this.playing = null;
+        head.onDone?.();
+        this.prefetch();
+        void this.pump();
+      };
+      src.start();
+      this.prefetch();
+    } catch (err) {
+      if (gen !== this.gen) return;
+      this.pumping = false;
+      const status = err instanceof SpeakError ? err.status : 0;
+      if (status === 409 || (err as { name?: string })?.name === "AbortError") {
+        // Stopped by the daemon (another window's Stop): nothing is read.
+        this.cancel();
+        return;
+      }
+      const words = err instanceof Error && err.message ? err.message : "the voice did not answer";
+      const handed: Handed[] = this.queue.map(({ text, onDone }) => ({ text, onDone }));
+      for (const item of this.queue) item.ctrl.abort();
+      this.queue = [];
+      this.gen += 1;
+      this.reply = readingId();
+      this.setSpeaking(false);
+      this.events.onFailed(handed, words, status);
+    }
+  }
+}

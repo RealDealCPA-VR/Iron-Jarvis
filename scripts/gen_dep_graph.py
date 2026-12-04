@@ -76,6 +76,18 @@ BASE = {"core", "maintenance", "__init__"}
 #: The composition roots: they import every area, so the picture leaves them out.
 GLUE = {"daemon", "platform"}
 
+#: Files the app downloads only when the user asks (next leaps 37-a: the
+#: natural voice). What, licence, where from, and where it is pinned.
+DOWNLOADED_ON_ASK: list[tuple[str, str, str, str]] = [
+    ("Kokoro-82M, the natural voice's model (`model_quantized.onnx`) and six voices",
+     "Apache-2.0", "Hugging Face, `onnx-community/Kokoro-82M-v1.0-ONNX`",
+     "`src/iron_jarvis/voice_model.py` (sha256 per file)"),
+    ("misaki's word lists, the natural voice's pronunciation (`us_gold`, `us_silver`, "
+     "`gb_gold`, `gb_silver`). No espeak-ng (GPL-3.0): a word in neither list is spelled out",
+     "Apache-2.0", "GitHub, `hexgrad/misaki`",
+     "`src/iron_jarvis/voice_model.py` (git blob SHA-1 per file)"),
+]
+
 #: Distributions that are only ever pulled in through another one (never imported).
 INDIRECT = {"starlette", "tzdata"}
 
@@ -612,6 +624,18 @@ def render(g: Graph) -> str:
         else:
             where = _names(users) if users else "not imported directly"
         lines.append(f"| {dist} | {req} | {where} |")
+    lines.append("")
+    lines += [
+        "### Downloaded when the user asks for them",
+        "",
+        "Not in `pyproject.toml`: files the app downloads on this PC only when the",
+        "user presses for them, each pinned to one revision with its size and hash.",
+        "",
+        "| What | Licence | From | Pinned in |",
+        "|---|---|---|---|",
+    ]
+    for what, licence, source, pinned in DOWNLOADED_ON_ASK:
+        lines.append(f"| {what} | {licence} | {source} | {pinned} |")
     lines.append("")
 
     # -- Routes ------------------------------------------------------------

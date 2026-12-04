@@ -9,6 +9,13 @@ import {
   writeDeviceSetting,
 } from "@/lib/deviceSettings";
 import { withoutPlaceLinks } from "@/lib/sourceLink";
+import { API_BASE, get, ijToken } from "@/lib/api";
+import {
+  NaturalVoicePlayer,
+  SpeakError,
+  type AudioCtxLike,
+  type Handed,
+} from "@/lib/naturalVoice";
 
 /* -------------------------------------------------------------------------- */
 /*  Voice output (Web Speech Synthesis) — hear Iron Jarvis reply               */
@@ -98,6 +105,74 @@ export function speakableText(md: string): string {
 }
 
 /* -------------------------------------------------------------------------- */
+/*  The natural voice (next leaps 37-a)                                        */
+/* -------------------------------------------------------------------------- */
+
+/** `GET /voice/speak/status`, as much as the page reads of it. */
+export interface NaturalVoiceStatus {
+  available?: boolean;
+  engine?: "this_pc" | "system";
+  why?: string;
+  words?: string;
+}
+
+/** Settings' presses (the download, Remove, the two rows) send this so every
+ *  open page asks the daemon which voice reads again. */
+export const NATURAL_VOICE_CHANGED = "ij:natural-voice-changed";
+/** A status older than this is asked again when a reply starts reading. */
+export const STATUS_STALE_MS = 15_000;
+
+/** The words the daemon puts on a sentence its voice could not read (the
+ *  start of `voice_speak.FELL_BACK`): only these are shown as the one line. */
+export const COULD_NOT_START = "The natural voice could not start";
+
+async function fetchWav(text: string, signal: AbortSignal, reply: string): Promise<ArrayBuffer> {
+  const tok = ijToken();
+  const res = await fetch(`${API_BASE}/voice/speak`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+    body: JSON.stringify({ text, reply }),
+    signal,
+  });
+  if (!res.ok) {
+    let words = "";
+    try {
+      const body = (await res.json()) as { detail?: unknown };
+      words = typeof body?.detail === "string" ? body.detail : "";
+    } catch {
+      /* no words */
+    }
+    throw new SpeakError(res.status, words);
+  }
+  return res.arrayBuffer();
+}
+
+function postStop(reply: string): void {
+  const tok = ijToken();
+  void fetch(`${API_BASE}/voice/speak/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+    body: JSON.stringify({ reply }),
+  }).catch(() => undefined);
+}
+
+let sharedCtx: AudioCtxLike | null = null;
+function audioContext(): AudioCtxLike | null {
+  if (sharedCtx) return sharedCtx;
+  if (typeof window === "undefined") return null;
+  const Ctor =
+    (window as unknown as { AudioContext?: new () => AudioCtxLike }).AudioContext ??
+    (window as unknown as { webkitAudioContext?: new () => AudioCtxLike }).webkitAudioContext;
+  if (!Ctor) return null;
+  try {
+    sharedCtx = new Ctor();
+  } catch {
+    return null;
+  }
+  return sharedCtx;
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Hook                                                                        */
 /* -------------------------------------------------------------------------- */
 
@@ -117,8 +192,17 @@ function pickVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null 
 }
 
 export interface UseTTS {
-  /** Whether the browser exposes the Speech Synthesis API at all. */
+  /** Whether replies can be read aloud here at all (the browser's speech or
+   *  the natural voice on this PC). */
   supported: boolean;
+  /** 37-a: which voice reads now: the natural voice on this PC, or this
+   *  computer's own (the browser's speech). */
+  engine: "this_pc" | "system";
+  /** 37-a: one line when the natural voice could not read a reply and this
+   *  computer's own voice read it instead (D-37.4); null otherwise. */
+  note: string | null;
+  /** Hide that line. */
+  clearNote: () => void;
   /** Whether voice output is currently turned on (persisted preference). */
   enabled: boolean;
   /** Whether something is being spoken right now. */
@@ -168,9 +252,17 @@ export interface UseTTS {
  * missing or voice is off, so callers just call `speak()` with the latest text.
  */
 export function useTTS(): UseTTS {
-  const [supported, setSupported] = useState(false);
+  const [browserSpeech, setBrowserSpeech] = useState(false);
   const [enabled, setEnabled] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
+  const [speaking, setSystemSpeaking] = useState(false);
+  // 37-a: the natural voice. `engineRef` is the truth for a call (a speak
+  // must not wait for a render); the state draws the page.
+  const [engine, setEngine] = useState<"this_pc" | "system">("system");
+  const engineRef = useRef<"this_pc" | "system">("system");
+  const statusAtRef = useRef(0);
+  const [naturalSpeaking, setNaturalSpeaking] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const playerRef = useRef<NaturalVoicePlayer | null>(null);
   // v1.323.0: the reply being read aloud. The ref is the truth for the
   // toggle (a press must not wait for a render); the token retires the
   // callbacks of a read that was cancelled or replaced, so its late
@@ -186,15 +278,76 @@ export function useTTS(): UseTTS {
   // by resetStream() at the start of each turn so incremental speech never
   // repeats a sentence.
   const streamConsumedRef = useRef(0);
+  // 37-a: a reply stopped while it is still streaming (Esc, talking over it)
+  // stays stopped: its later sentences are counted, never read, until the
+  // next turn's resetStream(). Before, the counter went back to 0 and the
+  // next delta read the reply again from its start.
+  const hushedRef = useRef(false);
+
+  // 37-a: ask the daemon which voice reads (on mount, when Settings says it
+  // changed, when the window comes back, and before a reply when the answer
+  // is old). Never throws: no answer = this computer's own voice.
+  const refreshStatus = useCallback(async () => {
+    statusAtRef.current = Date.now();
+    let next: "this_pc" | "system" = "system";
+    try {
+      const st = await get<NaturalVoiceStatus>("/voice/speak/status");
+      if (st && st.available === true && st.engine === "this_pc") next = "this_pc";
+    } catch {
+      /* an older daemon, or none: this computer's own voice */
+    }
+    if (next !== "this_pc") playerRef.current?.cancel();
+    engineRef.current = next;
+    setEngine(next);
+  }, []);
+
+  const player = useCallback((): NaturalVoicePlayer => {
+    if (!playerRef.current) {
+      playerRef.current = new NaturalVoicePlayer(
+        { fetchWav, stop: postStop, audio: audioContext },
+        {
+          onSpeaking: (on) => setNaturalSpeaking(on),
+          onFailed: (items, words) => fallBackRef.current(items, words),
+        },
+      );
+    }
+    return playerRef.current;
+  }, []);
+  // Set below, once the system voice's queue exists.
+  const fallBackRef = useRef<(items: Handed[], words: string) => void>(() => undefined);
+
+  useEffect(() => {
+    void refreshStatus();
+    const again = () => void refreshStatus();
+    const onFocus = () => {
+      if (Date.now() - statusAtRef.current > STATUS_STALE_MS) void refreshStatus();
+    };
+    window.addEventListener(NATURAL_VOICE_CHANGED, again);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener(NATURAL_VOICE_CHANGED, again);
+      window.removeEventListener("focus", onFocus);
+      playerRef.current?.cancel();
+    };
+  }, [refreshStatus]);
 
   // Detect support + restore the saved preference (guarded for SSR).
   useEffect(() => {
     const s = synth();
     if (!s) {
-      setSupported(false);
+      setBrowserSpeech(false);
+      // The preference is still read: the natural voice may read replies.
+      try {
+        if (window.localStorage.getItem(PREF_KEY) === "1") {
+          setEnabled(true);
+          enabledRef.current = true;
+        }
+      } catch {
+        /* default off */
+      }
       return;
     }
-    setSupported(true);
+    setBrowserSpeech(true);
 
     const loadVoices = () => {
       voiceRef.current = pickVoice(s.getVoices());
@@ -222,16 +375,20 @@ export function useTTS(): UseTTS {
   }, []);
 
   const cancel = useCallback(() => {
+    // 37-a: the natural voice stops at once too (the sound, the fetches still
+    // out, and what the daemon holds).
+    playerRef.current?.cancel();
     const s = synth();
-    if (!s) return;
-    try {
-      s.cancel();
-    } catch {
-      /* ignore */
+    if (s) {
+      try {
+        s.cancel();
+      } catch {
+        /* ignore */
+      }
     }
-    setSpeaking(false);
+    setSystemSpeaking(false);
     lastSpokenRef.current = "";
-    streamConsumedRef.current = 0;
+    hushedRef.current = true;
     readTokenRef.current += 1;
     readingKeyRef.current = null;
     setReadingKey(null);
@@ -246,7 +403,7 @@ export function useTTS(): UseTTS {
   }, []);
 
   const enable = useCallback(() => {
-    if (!synth()) return;
+    if (!synth() && engineRef.current !== "this_pc") return;
     enabledRef.current = true;
     setEnabled(true);
     persist(true);
@@ -269,7 +426,7 @@ export function useTTS(): UseTTS {
   useEffect(
     () =>
       onDeviceSetting(DEVICE_READ_ALOUD_KEY, (on) => {
-        if (on && !synth()) return;
+        if (on && !synth() && engineRef.current !== "this_pc") return;
         enabledRef.current = on;
         setEnabled(on);
         if (!on) cancel();
@@ -285,21 +442,24 @@ export function useTTS(): UseTTS {
   // The per-utterance body shared by speak() (whole reply) and speakMore()
   // (streaming). `speaking` tracks the queue: true on any utterance start, false
   // once the queue drains (`pending` is false when this is the last one).
-  const enqueueUtterance = useCallback((sentence: string, onDone?: () => void) => {
+  const enqueueSystem = useCallback((sentence: string, onDone?: () => void) => {
     const s = synth();
-    if (!s) return;
+    if (!s) {
+      onDone?.();
+      return;
+    }
     const u = new SpeechSynthesisUtterance(sentence);
     if (voiceRef.current) u.voice = voiceRef.current;
     u.rate = VOICE_PERSONA.rate;
     u.pitch = VOICE_PERSONA.pitch;
     u.volume = VOICE_PERSONA.volume;
-    u.onstart = () => setSpeaking(true);
+    u.onstart = () => setSystemSpeaking(true);
     u.onend = () => {
-      setSpeaking(s.pending);
+      setSystemSpeaking(s.pending);
       onDone?.();
     };
     u.onerror = () => {
-      setSpeaking(s.pending);
+      setSystemSpeaking(s.pending);
       onDone?.();
     };
     try {
@@ -309,20 +469,46 @@ export function useTTS(): UseTTS {
     }
   }, []);
 
+  // 37-a: the natural voice could not read: this computer's own voice reads
+  // the rest of the reply, and the one line says why (D-37.4). A refusal that
+  // is not about the voice starting (the setting changed meanwhile) reads on
+  // the same way with no line, and the page asks again which voice reads.
+  fallBackRef.current = (items: Handed[], words: string) => {
+    if (words.startsWith(COULD_NOT_START)) setNote(words);
+    void refreshStatus();
+    items.forEach((it) => enqueueSystem(it.text, it.onDone));
+  };
+
+  // One sentence, by whichever voice reads now.
+  const enqueueUtterance = useCallback(
+    (sentence: string, onDone?: () => void) => {
+      if (engineRef.current === "this_pc") player().enqueue(sentence, onDone);
+      else enqueueSystem(sentence, onDone);
+    },
+    [enqueueSystem, player],
+  );
+
+  /** A new reply starts reading: an old answer about the voice is asked again. */
+  const freshen = useCallback(() => {
+    if (Date.now() - statusAtRef.current > STATUS_STALE_MS) void refreshStatus();
+  }, [refreshStatus]);
+
   const speak = useCallback(
     (text: string) => {
       const s = synth();
-      if (!s || !enabledRef.current) return;
+      if ((!s && engineRef.current !== "this_pc") || !enabledRef.current) return;
       // Idea 30-a: a figure's link is never read out (its words are).
       const clean = withoutPlaceLinks(text || "").trim();
       if (!clean || clean === lastSpokenRef.current) return;
       lastSpokenRef.current = clean;
 
       try {
-        s.cancel(); // replace any in-flight speech with the newest output
+        s?.cancel(); // replace any in-flight speech with the newest output
       } catch {
         /* ignore */
       }
+      playerRef.current?.cancel();
+      freshen();
       // v1.323.0: that cancel ended any read-aloud too — its key goes with it.
       if (readingKeyRef.current !== null) {
         readTokenRef.current += 1;
@@ -334,17 +520,19 @@ export function useTTS(): UseTTS {
       if (!sentences.length) return;
       sentences.forEach((sentence) => enqueueUtterance(sentence));
     },
-    [enqueueUtterance],
+    [enqueueUtterance, freshen],
   );
 
   const resetStream = useCallback(() => {
     streamConsumedRef.current = 0;
-  }, []);
+    hushedRef.current = false;
+    freshen();
+  }, [freshen]);
 
   const speakMore = useCallback(
     (fullText: string, flush = false) => {
       const s = synth();
-      if (!s || !enabledRef.current) return;
+      if ((!s && engineRef.current !== "this_pc") || !enabledRef.current) return;
       // Idea 30-a: the stream carries the model's plain words and the end of
       // the turn its words with the figures linked. The counter counts the
       // words, so both are fed without the links: the last flush starts where
@@ -355,7 +543,7 @@ export function useTTS(): UseTTS {
         flush,
       );
       streamConsumedRef.current = consumed;
-      if (!sentences.length) return;
+      if (!sentences.length || hushedRef.current) return;
       // No s.cancel() (never interrupt in-flight speech) and no whole-reply
       // dedupe — the consumed counter alone guards against re-speaking.
       sentences.forEach((sentence) => enqueueUtterance(sentence));
@@ -366,7 +554,7 @@ export function useTTS(): UseTTS {
   const readAloud = useCallback(
     (text: string, key: string) => {
       const s = synth();
-      if (!s) return;
+      if (!s && engineRef.current !== "this_pc") return;
       // The same reply pressed again while it is being read: stop (toggle).
       if (readingKeyRef.current !== null && readingKeyRef.current === key) {
         cancel();
@@ -375,10 +563,12 @@ export function useTTS(): UseTTS {
       const sentences = splitSentences(speakableText(text));
       if (!sentences.length) return;
       try {
-        s.cancel(); // an explicit press replaces whatever is speaking
+        s?.cancel(); // an explicit press replaces whatever is speaking
       } catch {
         /* ignore */
       }
+      playerRef.current?.cancel();
+      freshen();
       // A later auto-speak of the same reply is not a duplicate of this.
       lastSpokenRef.current = "";
       const token = ++readTokenRef.current;
@@ -398,13 +588,18 @@ export function useTTS(): UseTTS {
         ),
       );
     },
-    [cancel, enqueueUtterance],
+    [cancel, enqueueUtterance, freshen],
   );
 
+  const clearNote = useCallback(() => setNote(null), []);
+
   return {
-    supported,
+    supported: browserSpeech || engine === "this_pc",
+    engine,
+    note,
+    clearNote,
     enabled,
-    speaking,
+    speaking: speaking || naturalSpeaking,
     enable,
     disable,
     toggle,

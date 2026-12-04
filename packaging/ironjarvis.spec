@@ -203,7 +203,7 @@ if sys.platform == "win32":
 for pkg in (
     "markitdown",
     "magika",          # ships an onnx model as package data
-    "onnxruntime",     # native runtime for magika
+    "onnxruntime",     # native runtime for magika, and the natural voice (37-a, tts_worker.py)
     "pdfminer",        # pdfminer.six — markitdown's PDF text backend
     "pdfplumber",
     "pypdfium2",

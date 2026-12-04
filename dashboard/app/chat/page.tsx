@@ -478,6 +478,7 @@ import { CHAT_EVENT_TYPES } from "@/components/chat/chatEventTypes";
 import { fillWords, trimmedWords, windowKnownOf } from "@/lib/contextWords";
 import { useDictation } from "@/lib/useDictation";
 import { useTTS } from "@/lib/useTTS";
+import { useTalkOver } from "@/lib/useTalkOver";
 import {
   useChatStream,
   StreamError,
@@ -9624,8 +9625,28 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   // ------------------------------------------------------------------- voice
 
+  // Voice Chat's mic while a reply is read aloud, talking over the natural
+  // voice, and Esc (next leaps 37-a: lib/useTalkOver). It also holds the mic
+  // while a reply is being written or this computer's own voice reads, and
+  // (re)starts it on entering voice chat, as this page did before.
+  const talkOver = useTalkOver({
+    voiceMode,
+    busy,
+    tts,
+    dictation,
+    onHeardReset: () => {
+      dictEmittedRef.current = 0;
+    },
+  });
+
   // Flush each newly-FINALIZED dictation chunk into the composer.
   useEffect(() => {
+    // 37-a: what the mic heard while the natural voice read, with nobody
+    // talking over it, is the voice itself: never put in the box.
+    if (talkOver.dropHeard()) {
+      dictEmittedRef.current = dictation.transcript.length;
+      return;
+    }
     if (dictation.transcript.length > dictEmittedRef.current) {
       const delta = dictation.transcript.slice(dictEmittedRef.current);
       dictEmittedRef.current = dictation.transcript.length;
@@ -9670,21 +9691,6 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     tts.enable();
     setVoiceMode(true); // the hold/resume effect below starts the mic
   }
-
-  // Voice Chat mic scheduling: hold the mic while a reply is being generated
-  // or spoken (so it never transcribes Iron Jarvis's own voice), listen
-  // otherwise. Also (re)starts the mic on entering voice chat.
-  useEffect(() => {
-    if (!voiceMode) return;
-    if (busy || tts.speaking) {
-      dictation.stop();
-    } else {
-      dictation.reset();
-      dictEmittedRef.current = 0;
-      dictation.start();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voiceMode, busy, tts.speaking]);
 
   // Voice Chat auto-send moved into <VoiceAutoSend> (v1.250.0, S-05): the
   // effect needs every dictated character, the page does not. Everything the
@@ -16472,6 +16478,21 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                             end voice chat
                           </button>
                         )}
+                      </div>
+                    )}
+                    {/* Next leaps 37-a (D-37.4): the natural voice could not
+                        read a reply, so this computer's own voice read it: one
+                        line saying why, until it is closed. */}
+                    {tts.note && (
+                      <div className="flex items-start gap-2 px-4 pt-2.5 text-xs text-zinc-400" role="status">
+                        <span className="min-w-0 flex-1">{tts.note}</span>
+                        <button
+                          type="button"
+                          onClick={tts.clearNote}
+                          className="shrink-0 text-zinc-500 transition-colors hover:text-zinc-300"
+                        >
+                          Close
+                        </button>
                       </div>
                     )}
                     <input

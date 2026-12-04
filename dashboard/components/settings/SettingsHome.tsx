@@ -43,6 +43,7 @@ import { LedgerPanel } from "@/components/settings/LedgerPanel";
 import { AccessSummary } from "@/components/settings/AccessSummary";
 import { ConnectionsHome } from "@/components/settings/ConnectionsHome";
 import { SealedRoomLine } from "@/components/settings/SealedRoomLine";
+import { NaturalVoiceLine } from "@/components/settings/NaturalVoiceLine";
 import { settingsRowLabel } from "@/lib/settingsRows";
 import { SETTINGS_HASH, SETTINGS_OPEN_EVENT, type SettingsTarget } from "@/lib/settingsOpen";
 
@@ -231,6 +232,9 @@ const SUBSECTIONS: Record<string, Sub[]> = Object.fromEntries(
  *  master plan's calm note). Drawn only while that fold is open. */
 export const SECTION_LINES: Record<string, ComponentType> = {
   "Night shift": SealedRoomLine,
+  // Next leaps 37-a: the natural voice's download, sample and Remove sit in
+  // the existing Voice section, beside its two rows.
+  Voice: NaturalVoiceLine,
 };
 
 /** The Appearance group's own Theme card (not a folded section). */
@@ -747,9 +751,13 @@ export function SettingsHome() {
           ) : (
             sections.map((sec) => {
               const rows = shown.filter((d) => (q ? (groups?.find((g) => g.id === d.group)?.label ?? d.group) : d.section) === sec);
+              // 37-a: a section's line is drawn where its everyday rows are
+              // (the folded copy below is then left out, so never twice).
+              const Line = !q && sec ? SECTION_LINES[sec] : undefined;
               return (
                 <section key={sec || "_"} className="rounded-2xl border border-white/[0.06] bg-white/[0.015]">
                   {sec && <h3 className="px-3 pt-3 text-[13px] font-medium text-zinc-400">{sec}</h3>}
+                  {Line ? <Line /> : null}
                   <div className="divide-y divide-white/[0.04]">{rows.map(row)}</div>
                 </section>
               );
@@ -787,7 +795,7 @@ export function SettingsHome() {
               {foldOpen && (
                 <div id={`settings-more-${active}`} className="border-t border-white/[0.06]">
                   {foldedSections.map((sec) => {
-                    const Line = sec ? SECTION_LINES[sec] : undefined;
+                    const Line = sec && !sections.includes(sec) ? SECTION_LINES[sec] : undefined;
                     return (
                     <div key={sec || "_"}>
                       {sec && <h3 className="px-3 pt-3 text-[13px] font-medium text-zinc-400">{sec}</h3>}

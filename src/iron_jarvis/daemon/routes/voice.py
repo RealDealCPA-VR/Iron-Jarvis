@@ -42,6 +42,12 @@ class _SpeakBody(BaseModel):
     speed: float = 1.0
     thread_id: str = ""
     local_only: bool = False
+    #: The page's reading this sentence belongs to (Stop names it).
+    reply: str = Field(default="", max_length=80)
+
+
+class _SpeakStopBody(BaseModel):
+    reply: str = Field(default="", max_length=80)
 
 
 def voice_capability(d) -> dict[str, Any]:
@@ -328,16 +334,15 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(503, cap["words"])
         voice = body.voice if body.voice in _vm.VOICES else cap["voice"]
         try:
-            wav = await _vs.service_for(_home()).speak(text, voice, body.speed)
+            wav = await _vs.service_for(_home()).speak(text, voice, body.speed, body.reply)
         except _vs.SpeakRefused as exc:
             raise HTTPException(exc.status, exc.words) from None
         return Response(content=wav, media_type="audio/wav")
 
     @app.post("/voice/speak/stop")
-    async def voice_speak_stop() -> dict[str, Any]:
-        """Drop every sentence in hand (on the loop: the count it changes is
-        only touched there)."""
-        return _vs.service_for(_home()).stop()
+    async def voice_speak_stop(body: _SpeakStopBody | None = None) -> dict[str, Any]:
+        """Drop the sentences in hand: the named reading's, or every one."""
+        return _vs.service_for(_home()).stop((body.reply if body else "") or "")
 
     @app.post("/voice/speak/download")
     def voice_speak_download() -> dict[str, Any]:

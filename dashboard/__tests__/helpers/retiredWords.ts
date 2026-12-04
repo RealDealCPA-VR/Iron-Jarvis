@@ -190,7 +190,27 @@ export const RETIRED_ON_SURFACES: readonly Retired[] = [
   // Scoped to the night's surfaces and the sealed room's own: the advanced
   // "Sandbox runtime" row elsewhere in Settings names another thing.
   onSurfaces("sandbox", /\bsandbox(?:es|ed)?\b|\bcontainers?\b/i, "sealed room", isSealedRoomSurface),
+  // 37-a (R4.8, VOCABULARY.md "natural voice"): the voice that reads replies
+  // on this PC is the NATURAL VOICE; the one built into the computer is
+  // "this computer's own voice". Never the engine's or the model's name.
+  onSurfaces(
+    "text-to-speech",
+    /\btext[- ]to[- ]speech\b|\bTTS\b|\bkokoro\b|\bonnx(?:runtime)?\b|\bspeech synthesis\b|\bSAPI\b/i,
+    "natural voice, or this computer's own voice",
+    isNaturalVoiceSurface,
+  ),
 ];
+
+/** 37-a: the surfaces that show the natural voice. */
+export function isNaturalVoiceSurface(file: string): boolean {
+  return (
+    file === "components/settings/NaturalVoiceLine.tsx" ||
+    file === "lib/naturalVoice.ts" ||
+    file === "lib/useTTS.ts" ||
+    file === "lib/useTalkOver.ts" ||
+    file === "app/chat/page.tsx"
+  );
+}
 
 /** 29-a: the surfaces that show the sealed room or a night task's record. */
 export function isSealedRoomSurface(file: string): boolean {

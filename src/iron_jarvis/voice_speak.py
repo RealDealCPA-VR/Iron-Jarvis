@@ -10,8 +10,10 @@ tree). ``POST /voice/speak`` hands it one sentence at a time:
 * each sentence has :data:`SENTENCE_S` (10 s) to come back (:data:`START_S`
   more when the worker has to start and load the voice first); a worker that
   misses it is killed as a tree and the NEXT sentence starts a new one;
-* ``POST /voice/speak/stop`` drops the queue: every sentence in hand when it
-  is pressed answers 409 and is never played;
+* ``POST /voice/speak/stop`` drops the queue: every sentence of the page's
+  reading it names (or, naming none, every sentence) in hand when it is
+  pressed answers 409 and is never played; a new reading sent at the same
+  moment carries another name and is read;
 * the pipe is read on a worker thread (``asyncio.to_thread``) with a reader
   thread per child, so nothing waits on the event loop;
 * the child exits by itself after five idle minutes (``tts_worker.IDLE_S``);
@@ -46,6 +48,9 @@ from . import voice_model as M
 #: sentences; a longer one is refused, never cut).
 MAX_CHARS = 400
 QUEUE_MAX = 4
+#: How many stopped readings are remembered (a late sentence of one is
+#: still refused).
+STOPPED_KEPT = 64
 SENTENCE_S = 10.0
 START_S = 20.0
 WORKER_SUBCOMMAND = "tts-worker"
@@ -116,8 +121,13 @@ class SpeakService:
         self._clock = clock
         self._lock = threading.Lock()  # the worker and its pipe: one sentence at a time
         self._worker: _Worker | None = None
-        self._gen = 0  # raised by stop(); read and written on the event loop only
-        self._in_hand = 0  # sentences in hand; event loop only
+        # What is in hand and what was stopped: read and written only under
+        # this lock, never held across an await.
+        self._state = threading.Lock()
+        self._gen = 0  # raised by a Stop of everything
+        self._in_hand = 0
+        self._by_reply: dict[str, int] = {}
+        self._stopped: "dict[str, None]" = {}  # readings stopped, newest last
         self._turns: "dict[int, asyncio.Lock]" = {}
         self.last_problem = ""
         self.started = 0  # workers started (the tests read it)
@@ -130,35 +140,60 @@ class SpeakService:
             lock = self._turns[id(loop)] = asyncio.Lock()
         return lock
 
-    async def speak(self, text: str, voice: str = "", speed: float = 1.0) -> bytes:
-        """One sentence as WAV bytes. Raises :class:`SpeakRefused`."""
+    async def speak(self, text: str, voice: str = "", speed: float = 1.0, reply: str = "") -> bytes:
+        """One sentence as WAV bytes. ``reply`` names the page's reading it
+        belongs to (a Stop of that reading drops it; a new reading is not
+        touched). Raises :class:`SpeakRefused`."""
         text = str(text or "").strip()
         if len(text) > MAX_CHARS:
             raise SpeakRefused(413, f"A sentence to read aloud may be at most {MAX_CHARS} characters.")
         if not text:
             raise SpeakRefused(422, "There is nothing to read aloud.")
-        # Checked and counted with no await between: the loop runs one
-        # request at a time up to here.
-        if self._in_hand >= QUEUE_MAX:
-            raise SpeakRefused(429, "The natural voice already has four sentences in hand.")
-        gen = self._gen
-        self._in_hand += 1
+        reply = str(reply or "")[:80]
+        with self._state:  # checked and counted under one lock
+            if self._in_hand >= QUEUE_MAX:
+                raise SpeakRefused(429, "The natural voice already has four sentences in hand.")
+            if reply and reply in self._stopped:
+                raise SpeakRefused(409, "Stopped.")
+            gen = self._gen
+            self._in_hand += 1
+            self._by_reply[reply] = self._by_reply.get(reply, 0) + 1
+
+        def dropped() -> bool:
+            with self._state:
+                return gen != self._gen or (bool(reply) and reply in self._stopped)
+
         try:
             async with self._turn():
-                if gen != self._gen:
+                if dropped():
                     raise SpeakRefused(409, "Stopped.")
                 wav = await asyncio.to_thread(self._speak_blocking, text, voice, speed)
-            if gen != self._gen:
+            if dropped():
                 raise SpeakRefused(409, "Stopped.")
             return wav
         finally:
-            self._in_hand -= 1
+            with self._state:
+                self._in_hand -= 1
+                left = self._by_reply.get(reply, 1) - 1
+                if left > 0:
+                    self._by_reply[reply] = left
+                else:
+                    self._by_reply.pop(reply, None)
 
-    def stop(self) -> dict[str, Any]:
-        """Drop every sentence in hand (Esc, the stop button, talking over
-        it). The worker is kept: it is ready for the next reply."""
-        dropped = self._in_hand
-        self._gen += 1
+    def stop(self, reply: str = "") -> dict[str, Any]:
+        """Drop the sentences in hand (Esc, the stop button, talking over
+        it): those of the reading ``reply`` names, or every one when it names
+        none. The worker is kept: it is ready for the next reply."""
+        reply = str(reply or "")[:80]
+        with self._state:
+            if reply:
+                dropped = self._by_reply.get(reply, 0)
+                self._stopped[reply] = None
+                while len(self._stopped) > STOPPED_KEPT:
+                    self._stopped.pop(next(iter(self._stopped)))
+            else:
+                dropped = self._in_hand
+                self._gen += 1
         return {"stopped": True, "dropped": dropped}
 
     # -- the worker thread side --------------------------------------------
