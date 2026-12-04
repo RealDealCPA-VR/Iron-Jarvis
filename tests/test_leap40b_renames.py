@@ -20,7 +20,8 @@ client     ``client_update`` ``rename``               its id (and the store refu
                                                       a name another client holds)
 =========  =========================================  ============================
 
-For each: the three outcomes (put back, already as it was before, refused)
+For each: the three outcomes (put back, already as it was before, refused;
+a client keeps its own older check, with no "already" yet, a later release)
 with the old and the new name checked, through the real stream lane (a
 scripted model, never the demo), the pages' own routes and the real Undo
 (``POST /undo/{id}`` and Undo all, ``POST /changes/undo``).
@@ -311,3 +312,86 @@ def test_a_persona_a_reply_retitled_under_both_names(tmp_path, since):
     if other:
         assert _persona(client, other)["title"] == "Plain editor"
         assert _persona(client, other)["prompt"] == "Another one.", "the persona made since is its own"
+
+
+def _client_rename(app, tmp_path):
+    """A client made on this PC, then renamed by ``client_update`` through
+    the real registry (its own record of the call, as a reply's), inside the
+    turn's wall and the owner's words. Returns ``(client id, action id)``."""
+    import asyncio
+
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ToolInvocation
+    from iron_jarvis.settings import records_clients as RC
+    from iron_jarvis.tools.base import ToolContext
+    from iron_jarvis.workmap import clients as C
+    from iron_jarvis.workmap.clients import store as S
+    from iron_jarvis.workmap.clients import wall as W
+
+    p = app.state.platform
+    folder = tmp_path / "Harbor Bakery"
+    folder.mkdir()
+    cid = S.create(p, folder=str(folder), name="Harbor Bakery")["client"]["id"]
+    ctx = ToolContext(workspace=p.config.home, session_id="chat", agent_run_id="chat", config=p.config,
+                      event_bus=p.event_bus, engine=p.engine, thread_id="chat_t1")
+
+    async def go():
+        with W.turn_scope(C.NO_CLIENT), RC.owner_words_scope("rename the client Harbor Bakery to Harbor Bakes"):
+            return await p.registry.invoke(
+                "client_update", {"client": "Harbor Bakery", "rename": "Harbor Bakes"}, ctx, p.permissions,
+                agent_overrides={"client_update": "allow"}, session_allow={"client_update"},
+            )
+
+    res = asyncio.run(go())
+    assert res.ok is True, res.error
+    with session_scope(p.engine) as db:
+        (aid,) = [i.id for i in db.exec(select(ToolInvocation).where(ToolInvocation.tool == "client_update"))]
+    return cid, aid
+
+
+@pytest.mark.parametrize("since", ["untouched", "renamed_back", "renamed_again", "old_name_taken"])
+def test_a_client_a_reply_renamed_under_both_names(tmp_path, since):
+    """A client is keyed by its id, and the store refuses a name another
+    client holds. Its Undo keeps its own older check (a later release brings
+    it to the three outcomes): put back when untouched; anything changed
+    since, a rename back included, is refused and nothing is written (no
+    "already as it was before" for this kind yet); the old name stays this
+    client's own, so no other client can hold it."""
+    from iron_jarvis.workmap.clients import store as S
+
+    app, p, _ws = _app(tmp_path)
+    client = TestClient(app)
+    cid, aid = _client_rename(app, tmp_path)
+
+    from iron_jarvis.settings.records_clients import snap_client
+
+    def name(c=cid):
+        return snap_client(p, c)["name"]
+
+    assert name() == "Harbor Bakes"
+    other = ""
+    if since == "renamed_back":
+        assert client.patch(f"/clients/{cid}", json={"name": "Harbor Bakery"}).status_code == 200
+    elif since == "renamed_again":
+        assert client.patch(f"/clients/{cid}", json={"name": "Harbor Breads"}).status_code == 200
+    elif since == "old_name_taken":
+        there = tmp_path / "Second Harbor"
+        there.mkdir()
+        other = S.create(p, folder=str(there), name="Harbor Bakery")["client"]["id"]
+    r = client.post(f"/undo/{aid}")
+    if since == "untouched":
+        assert r.status_code == 200, r.text
+        assert name() == "Harbor Bakery"
+        return
+    if since in ("renamed_back", "renamed_again"):
+        assert r.status_code == 409, r.text
+        assert name() == ("Harbor Bakery" if since == "renamed_back" else "Harbor Breads"), "nothing written"
+        return
+    # The old name cannot go to another client: the store keeps it as this
+    # client's own (a client made under it is this one again, with a second
+    # folder), so the Undo is refused and nothing is written.
+    assert other == cid, (other, cid)
+    assert r.status_code == 409, r.text
+    assert name() == "Harbor Bakes", "nothing written"
