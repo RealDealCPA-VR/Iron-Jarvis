@@ -574,7 +574,7 @@ A client your goal names is read exactly as before.
 
 ---
 
-## Undo under the reply that made the change (v1.657.0)
+## Undo under the reply that made the change (v1.663.0)
 
 Under a chat reply that changed something, one quiet line now says what it
 changed: **Changed 3 things: 2 files, 1 setting**. It covers
