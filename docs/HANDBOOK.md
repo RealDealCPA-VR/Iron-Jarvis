@@ -728,6 +728,11 @@ a bug button: **Copy as a fix request**.
   looked up what it can do, the report says what it looked up and what it
   found. Anything Iron Jarvis did not record is said in a line, never made
   up.
+- **What Iron Jarvis understood.** A part headed "What Iron Jarvis took the
+  request to need" lists the features Iron Jarvis itself picked for your
+  request and what happened to each: ready to use, asks you first, or no
+  place in that reply and why (or that it did not look the request up in
+  time). It keeps the features' names only, never your words.
 - **What you add.** The report ends with **What I expected instead:**.
   Write a sentence there, then paste the whole report to the coding agent
   that works on Iron Jarvis.

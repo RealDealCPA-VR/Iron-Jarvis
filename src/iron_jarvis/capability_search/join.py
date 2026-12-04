@@ -309,6 +309,31 @@ class _Found:
             got = (entry or {}).get("answers") or []
             return dict(got[-1]) if got else None
 
+    def note_fate(self, key: str, name: Any, got: str, why: str = "") -> None:
+        """Intent-first release 2: what became of tool *name* in this turn's
+        join (``got``: :data:`GOT_READY`, :data:`GOT_ASKS` or :data:`GOT_NONE`
+        with a code of :data:`WHY_CODES`). The first outcome stands, except
+        that a place found later replaces "no place". Names and codes only;
+        at most :data:`MAX_FATES` names a turn."""
+        name = str(name or "").strip()
+        if not key or not name:
+            return
+        with self._lock:
+            fates = self._entry(key).setdefault("fates", {})
+            had = fates.get(name)
+            if had is None and len(fates) >= MAX_FATES:
+                return
+            if had is None or (had[0] == GOT_NONE and got != GOT_NONE):
+                fates[name] = (str(got), str(why or ""))
+
+    def fates(self, key: str) -> "dict[str, tuple[str, str]]":
+        """``{tool name: (got, why code)}`` noted for this turn."""
+        if not key:
+            return {}
+        with self._lock:
+            entry = self._by.get(key)
+            return dict((entry or {}).get("fates") or {})
+
     def take(self, key: str) -> list[list[dict[str, Any]]]:
         """The lookups not yet joined, handed over once."""
         if not key:
@@ -513,6 +538,75 @@ WHY_NOT_ASKED = (
     "itself); answer in words, and you may say what Iron Jarvis could do and "
     "offer it: when the user asks for it, it joins"
 )
+#: Intent-first release 2: the reasons the join ALREADY acts on but used to
+#: leave unsaid (a ``continue`` with no note). Said only for what Iron Jarvis's
+#: own routing call picked (a row marked :data:`ROUTED`): a pick that gets no
+#: place is never dropped in silence. The model's own lookups keep their note.
+WHY_PLACES = f"this lookup's {MAX_JOINED_PER_LOOKUP} places went to closer matches"
+WHY_UNKNOWN = "no tool of that name is on this computer"
+WHY_SURFACE = "it is not among the tools this chat may use"
+WHY_LOOKUPS_USED = f"{MAX_JOINING_LOOKUPS} lookups have already brought their tools"
+WHY_LOW_TRUST = "this reply takes no new tools at low trust"
+WHY_AUTO_OFF = "Auto tools is off for this chat"
+WHY_ALREADY = "it is already among the reply's tools"
+WHY_FAILED = "the join could not be made"
+WHY_SETTING_OFF = "Feature lookup is off"
+#: When the lookup tool itself is not among the reply's tools, nothing a
+#: lookup found can join (``route._lines_and_rows``).
+WHY_LOOKUP_DENIED = "the feature lookup is set to Never run"
+WHY_NO_LOOKUP = "the feature lookup is not among this reply's tools"
+#: A page step this PC no longer needs (``tool._not_needed``).
+WHY_NOT_NEEDED = "this PC no longer needs this step"
+#: The reply ended before the join that would have taken it was reached.
+WHY_NOT_REACHED = "the reply ended before it could join"
+
+#: Intent-first release 2: every reason a pick can get no place, by the short
+#: code the reply's record keeps (``capability_search/understood``; never the
+#: sentence, never the user's words). Each one is a reason the join or the
+#: routing step really acts on.
+WHY_CODES: dict[str, str] = {
+    "never": WHY_NEVER,
+    "denied": WHY_DENIED,
+    "held": WHY_HELD,
+    "local": WHY_LOCAL,
+    "budget": WHY_BUDGET,
+    "cannot_ask": WHY_CANNOT_ASK,
+    "ask_rule": WHY_ASK_RULE,
+    "shared": WHY_SHARED,
+    "not_asked": WHY_NOT_ASKED,
+    "places": WHY_PLACES,
+    "unknown": WHY_UNKNOWN,
+    "surface": WHY_SURFACE,
+    "lookups_used": WHY_LOOKUPS_USED,
+    "low_trust": WHY_LOW_TRUST,
+    "auto_off": WHY_AUTO_OFF,
+    "already": WHY_ALREADY,
+    "failed": WHY_FAILED,
+    "setting_off": WHY_SETTING_OFF,
+    "lookup_denied": WHY_LOOKUP_DENIED,
+    "no_lookup": WHY_NO_LOOKUP,
+    "not_needed": WHY_NOT_NEEDED,
+    "not_reached": WHY_NOT_REACHED,
+}
+_CODE_OF = {sentence: code for code, sentence in WHY_CODES.items()}
+
+
+def why_code(sentence: Any) -> str:
+    """The record's code for a reason sentence ("other" for one this table
+    does not hold: an extension's own reasons)."""
+    return _CODE_OF.get(str(sentence or ""), "other")
+
+
+#: The mark on a join row that Iron Jarvis's own routing call picked
+#: (``route._lines_and_rows``): its silent reasons are said.
+ROUTED = "routed"
+#: A pick's outcome in the reply's record: a place, ready to use; asks first
+#: (an approval card); or no place (with a code of :data:`WHY_CODES`).
+GOT_READY = "ready"
+GOT_ASKS = "asks"
+GOT_NONE = "none"
+#: Per turn, at most this many tool names keep their outcome.
+MAX_FATES = 64
 
 #: Readers that can send the model's words to a memory base that is not on
 #: this PC (a Notion base, a memory server): treated as reaching outside
@@ -779,29 +873,42 @@ def join_found(
         list(tool_specs), dict(overrides), set(armed_grant),
         set(found_asks) if found_asks is not None else None,
     )
+    # Intent-first release 2: what Iron Jarvis's own routing call picked (its
+    # rows carry ROUTED) is never dropped in silence: each pick's outcome is
+    # kept for the reply's record (``FOUND.note_fate``) and a pick that gets
+    # no place is named in the note, whatever the reason.
+    routed = _routed_primaries(lookups)
+    #: Names a silent ``continue`` passed over, by reason code.
+    silent: dict[str, str] = {}
     try:
         # The setting is the switch: off, nothing joins, however the lookup
         # came to be among the reply's tools (a body that named it).
         if not getattr(getattr(d.platform, "config", None), "capability_search", False):
+            _unjoined(key, msgs, lookups, routed, "setting_off")
             return []
         if low_trust:
             _say(msgs, DOOR_LOW_NOTE if tainted is False else LOW_TRUST_NOTE)
+            _unjoined(key, msgs, lookups, routed, "low_trust")
             return []
         if not getattr(body, "auto_tools", False):
             _say(msgs, AUTO_OFF_NOTE)
+            _unjoined(key, msgs, lookups, routed, "auto_off")
             return []
         granted = {str(g or "").strip() for g in (getattr(body, "granted_tools", None) or ())}
         granted -= _never_lifted()
         registry = d.platform.registry
         perms = getattr(d.platform, "permissions", None)
         if perms is None:
-            return []  # no permission table: nothing can be judged, nothing joins
+            # no permission table: nothing can be judged, nothing joins
+            _unjoined(key, msgs, lookups, routed, "failed")
+            return []
         try:
             from ..providers import egress
 
             local_only = bool(egress.current_scope().on)
             internet = frozenset(egress.INTERNET_TOOLS)
         except Exception:  # noqa: BLE001 — Local only cannot be read: nothing joins
+            _unjoined(key, msgs, lookups, routed, "failed")
             return []
         not_asked = FOUND.not_asked(key)
         # v1.490.2: what the routing call's SECOND LOOK said the user did
@@ -822,6 +929,8 @@ def join_found(
         for rows in lookups:
             if room <= 0:
                 capped = True
+                for name in _wanted(rows):
+                    silent.setdefault(name, "lookups_used")
                 continue
             taken = 0
             settings_counted = False
@@ -854,6 +963,7 @@ def join_found(
                             already.append(name)
                         taken += 0 if free else 1
                         settings_counted = settings_counted or name in SETTINGS_FAMILY
+                    silent.setdefault(name, "already")
                     continue
                 # The settings tools count as ONE of a lookup's places
                 # together (several setting matches all map to the same two
@@ -863,6 +973,7 @@ def join_found(
                 # taken it slipped in and then let a changer in after it).
                 free = (name in SETTINGS_FAMILY and settings_counted) or companion
                 if taken >= MAX_JOINED_PER_LOOKUP and not free:
+                    silent.setdefault(name, "places")
                     continue
                 if _ext.is_extension_name(name):
                     # Next leaps 20-b: an extension's tool joins by the same
@@ -894,8 +1005,11 @@ def join_found(
                 if tool is None or name not in can:
                     if tool is not None:
                         skipped[name] = WHY_NEVER
+                    else:
+                        silent.setdefault(name, "unknown")
                     continue
                 if tool_ceiling is not None and name not in tool_ceiling:
+                    silent.setdefault(name, "surface")
                     continue
                 perm_key = getattr(tool, "perm_key", None)
                 pkey = perm_key() if callable(perm_key) else name
@@ -968,8 +1082,11 @@ def join_found(
             tool_specs[:] = _order(
                 registry.specs([*armed, *(asks_list or ())]) + extras, [_name(s) for s in tool_specs],
             )
-        _say(msgs, _note(joined, asks, skipped, capped, already,
-                         asks_itself=_asks_itself(registry, [*already, *joined]), uses=uses))
+        fates = _fates_of(joined, asks, uses, skipped, silent)
+        note = _note(joined, asks, skipped, capped, already,
+                     asks_itself=_asks_itself(registry, [*already, *joined]), uses=uses)
+        _say(msgs, _with_untold(note, routed, fates))
+        _keep_fates(key, fates)
         # Names only (never a query or an argument): which lookups brought
         # what. The plan's Phase 5 reads this to see what the word tables miss.
         log.info(
@@ -979,6 +1096,10 @@ def join_found(
         return joined
     except Exception:  # noqa: BLE001 — a join never fails a turn, and never half-happens
         log.debug("capability join failed", exc_info=True)
+        try:
+            _unjoined(key, msgs, lookups, routed, "failed")
+        except Exception:  # noqa: BLE001
+            pass
         armed[:] = before[0]
         auto_armed[:] = before[1]
         if asks_list is not None and before[2] is not None:
@@ -992,6 +1113,83 @@ def join_found(
             found_asks.clear()
             found_asks.update(before[6])
         return []
+
+
+def _routed_primaries(lookups: Any) -> list[str]:
+    """The tool each row of Iron Jarvis's own routing call stands for (a
+    tool's own name, a setting's change tool), in order, each once; never the
+    reader or maker a row brings along. Never raises."""
+    out: list[str] = []
+    try:
+        for rows in lookups or ():
+            for row in rows or ():
+                if not isinstance(row, dict) or not row.get(ROUTED):
+                    continue
+                names = _wanted([row])
+                if names and names[0] not in out:
+                    out.append(names[0])
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _fates_of(joined: list, asks: list, uses: list, skipped: dict, silent: dict) -> dict[str, tuple[str, str]]:
+    """``{name: (got, why code)}`` for one join, from what it decided."""
+    fates: dict[str, tuple[str, str]] = {}
+    for name in joined:
+        fates[name] = (GOT_ASKS, "") if (name in asks or name in uses) else (GOT_READY, "")
+    for name, why in skipped.items():
+        fates.setdefault(name, (GOT_NONE, why_code(why)))
+    for name, code in silent.items():
+        fates.setdefault(name, (GOT_NONE, code))
+    return fates
+
+
+def _keep_fates(key: str, fates: dict) -> None:
+    for name, (got, why) in fates.items():
+        FOUND.note_fate(key, name, got, why)
+
+
+def untold_line(names: list, fates: dict) -> str:
+    """ONE short line naming each pick that got no place and why, grouped by
+    reason ("" when there is none): the join's own wording ("`x` did not
+    join: why."), and "Already among your tools" for one the reply holds."""
+    by_why: dict[str, list[str]] = {}
+    for name in names:
+        got, why = fates.get(name, (GOT_NONE, "failed"))
+        if got != GOT_NONE:
+            continue
+        by_why.setdefault(why or "failed", []).append(name)
+    parts: list[str] = []
+    for why, group in by_why.items():
+        shown = ", ".join(f"`{n}`" for n in group)
+        if why == "already":
+            parts.append(f"Already among your tools in this reply: {shown}.")
+        else:
+            parts.append(f"{shown} did not join: {WHY_CODES.get(why, WHY_FAILED)}.")
+    return " ".join(parts)
+
+
+def _with_untold(note: str, routed: list, fates: dict) -> str:
+    """*note* with a line for every routed pick that got no place and that
+    the note does not name yet."""
+    untold = [n for n in routed if fates.get(n, (GOT_NONE,))[0] == GOT_NONE and f"`{n}`" not in note]
+    if not untold:
+        return note
+    line = untold_line(untold, {n: fates.get(n, (GOT_NONE, "failed")) for n in untold})
+    if not line:
+        return note
+    return f"{note}\n\n({line})" if note else f"({line})"
+
+
+def _unjoined(key: str, msgs: list, lookups: Any, routed: list, code: str) -> None:
+    """Nothing of this round's lookups joins (*code*): every name keeps that
+    outcome, and the routing call's picks are named to the model."""
+    names = _wanted([r for rows in lookups or () for r in rows or () if isinstance(r, dict)])
+    fates = {n: (GOT_NONE, code) for n in names}
+    _keep_fates(key, fates)
+    if routed:
+        _say(msgs, _with_untold("", routed, fates))
 
 
 def _asks_itself(registry: Any, names: list[str]) -> dict[str, str]:

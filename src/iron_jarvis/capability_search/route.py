@@ -161,6 +161,18 @@ class Routed:
     #: model is told nothing, and (like ``nothing``) the model's own lookup
     #: then brings no tool that asks first.
     unasked: bool = False
+    #: Intent-first release 2 (the reply's record, ``understood``). How many
+    #: names in the answer are not on the list (a COUNT: such a name may be
+    #: anything the model wrote, the user's own words included, so it is
+    #: never kept); whether the answer held a list at all; the key of the
+    #: turn it joined (``join.turn_key``), so its picks' outcomes can be read
+    #: from ``join.FOUND``; and the outcome of a pick decided before any join
+    #: (``{entry id: (got, why code)}``: a page step this PC does not need,
+    #: or every pick when the lookup is not among the reply's tools).
+    unknown: int = 0
+    readable: bool = True
+    key: str = ""
+    pre: dict = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- #
@@ -231,23 +243,45 @@ def wanted(d: Any, body: Any, *, low_trust: bool = False, plain_chat: bool = Tru
     """Should this turn be looked up first? Facts of the turn only, never its
     words: both settings on, plain chat, Auto tools on, not low trust, a turn
     id (the join is keyed by it), and a message with a few words."""
+    return not why_not(d, body, low_trust=low_trust, plain_chat=plain_chat)
+
+
+#: Intent-first release 2: why the step did not run for a reply (the code the
+#: reply's record keeps, ``understood``), in :func:`why_not`'s order.
+OFF_SETTING = "setting"
+OFF_NOT_PLAIN = "not_plain"
+OFF_LOW_TRUST = "low_trust"
+OFF_AUTO_TOOLS = "auto_tools"
+OFF_NO_TURN = "no_turn"
+OFF_DEMO = "demo"
+OFF_SHORT = "short"
+OFF_ERROR = "error"
+
+
+def why_not(d: Any, body: Any, *, low_trust: bool = False, plain_chat: bool = True) -> str:
+    """"" when this turn is looked up first (:func:`wanted`), else the code
+    of the first reason it is not. Facts of the turn only. Never raises."""
     try:
         config = getattr(d.platform, "config", None)
         if not (getattr(config, "capability_search", False) and getattr(config, "capability_route", False)):
-            return False
-        if not plain_chat or low_trust or not getattr(body, "auto_tools", False):
-            return False
+            return OFF_SETTING
+        if not plain_chat:
+            return OFF_NOT_PLAIN
+        if low_trust:
+            return OFF_LOW_TRUST
+        if not getattr(body, "auto_tools", False):
+            return OFF_AUTO_TOOLS
         if not str(getattr(body, "turn_id", "") or "").strip():
-            return False
+            return OFF_NO_TURN
         # v1.490.0 (on by default now): the demo model is never asked. A
         # fresh install answers with it, and its scripted reply names no
         # feature, so the call would only be noise in the ledger.
         asked = str(getattr(body, "provider", "") or getattr(config, "default_provider", "") or "")
         if asked.strip().lower() == "mock":
-            return False
-        return enough_words(last_user_text(body))
+            return OFF_DEMO
+        return "" if enough_words(last_user_text(body)) else OFF_SHORT
     except Exception:  # noqa: BLE001 — a fault looks nothing up
-        return False
+        return OFF_ERROR
 
 
 def short_list(text: str, by_id: dict, only: Any) -> tuple[str, dict]:
@@ -312,6 +346,26 @@ def parse_ids(text: Any, known: Any) -> list[str]:
     return out
 
 
+def unknown_count(picked: Any, known: Any) -> int:
+    """How many text items of the answer's list are not on the list (and not
+    the :data:`UNASKED` mark). A count only: such an item is never kept."""
+    if not isinstance(picked, list):
+        return 0
+    return sum(1 for item in picked if isinstance(item, str) and item not in known
+               and item.strip().lower() != UNASKED)
+
+
+#: Intent-first release 2: why the routing call gave no answer that could be
+#: used (``route_request``'s ``why``), as the reply's record keeps it.
+FAILED_NO_WORDS = "no_words"
+FAILED_NO_LIST = "no_list"
+FAILED_WINDOW = "window"
+FAILED_TIMEOUT = "timeout"
+FAILED_ERROR = "error"
+FAILED_DEMO = "demo"
+FAILED_UNREADABLE = "unreadable"
+
+
 #: The list must fit the model with room to spare: past this share of a
 #: KNOWN window the call is not made (a small local model would refuse it
 #: on every message). An unknown window asks as before.
@@ -332,7 +386,8 @@ def fits_window(text: str, window: Any) -> bool:
 
 
 async def route_request(d: Any, body: Any, provider: str, model: str, *,
-                        window: Any = None, only: Any = None) -> "Routed | None":
+                        window: Any = None, only: Any = None,
+                        why: "dict | None" = None) -> "Routed | None":
     """ONE call on the turn's own provider and model: which entries does the
     user's message need? ``None`` when nothing was found or the call could not
     be made (a timeout, a refusal, the demo model, an unreadable answer).
@@ -340,21 +395,32 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
 
     ``only`` (v1.490.2, the SECOND LOOK): the same question with just these
     entry ids in the list. A list of a few lines is far easier for a small
-    model than the whole one; no id of it in the list = None."""
+    model than the whole one; no id of it in the list = None.
+
+    ``why`` (intent-first release 2): a dict this fills with ``{"failed":
+    code}`` when it answers None (:data:`FAILED_CODES`), for the reply's
+    record. A code, never a word of the message or of the answer."""
     from ..providers.adapters.base import LLMMessage
+
+    def failed(code: str) -> None:
+        if isinstance(why, dict):
+            why["failed"] = code
 
     started = time.perf_counter()
     try:
         message = last_user_text(body)[:MESSAGE_CHARS]
         if not message:
+            failed(FAILED_NO_WORDS)
             return None
         text, by_id = await asyncio.to_thread(catalog, d.platform)
         if only is not None:
             text, by_id = short_list(text, by_id, only)
         if not by_id:
+            failed(FAILED_NO_LIST)
             return None
         if not fits_window(text, window):
             log.info("request not routed: the list does not fit this model's window")
+            failed(FAILED_WINDOW)
             return None
         async with asyncio.timeout(ROUTE_TIMEOUT_S):
             route = await d.platform.router.complete(
@@ -367,16 +433,23 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
                 task_class="chat",
                 pin=True,
             )
+    except TimeoutError:  # the call bounds itself: the turn goes on as it was
+        log.debug("request routing timed out")
+        failed(FAILED_TIMEOUT)
+        return None
     except Exception:  # noqa: BLE001 — the turn goes on as it was
         log.debug("request routing failed", exc_info=True)
+        failed(FAILED_ERROR)
         return None
     try:
         served = str(getattr(route, "provider", "") or "")
         if served == "mock":
+            failed(FAILED_DEMO)
             return None  # the demo model looks nothing up
         response = route.response
         ids = parse_ids(getattr(response, "text", ""), by_id)
         unasked = said_unasked(getattr(response, "text", ""))
+        picked = _first_list(getattr(response, "text", ""))
         took = time.perf_counter() - started
         # Names only, never a word of the message.
         log.info("request routed%s: %s%s (%.1f s)", " (second look)" if only is not None else "",
@@ -387,9 +460,12 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             usage=dict(getattr(response, "usage", None) or {}), seconds=took,
             nothing=answered_nothing(getattr(response, "text", "")),
             unasked=unasked,
+            unknown=unknown_count(picked, by_id),
+            readable=isinstance(picked, list),
         )
     except Exception:  # noqa: BLE001
         log.debug("request routing answer unreadable", exc_info=True)
+        failed(FAILED_UNREADABLE)
         return None
 
 
@@ -408,30 +484,153 @@ def section(lines: list[str], note: str) -> str:
     return "\n".join(body)[:SECTION_CHARS]
 
 
-def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any) -> tuple[list[str], list[dict[str, Any]]]:
+#: Intent-first release 2: what the model is told when nothing the routing
+#: call picked can be brought into the reply (the lookup is not among its
+#: tools, or no pick needs a place): ONE short line, in the system prompt
+#: before the history is planned (the first round) or in a note of Iron
+#: Jarvis's own after a tool round's results (``note_late``).
+NO_PLACE_LEAD = "Iron Jarvis looked the user's message up itself. "
+NO_PLACE_TAIL = " Do not say that any of it was used."
+LATE_NO_PLACE_LEAD = (
+    "(From Iron Jarvis, not from the user and not from any tool, file or page. "
+    "Meanwhile Iron Jarvis looked the user's message up itself. "
+)
+
+
+def pick_tool(entry: Any) -> str:
+    """The tool a pick stands for in the join (a tool's own name, a
+    setting's or a private value's change tool), or "" (a page, a thing Iron
+    Jarvis does not do: nothing to join)."""
+    if getattr(entry, "kind", "") in ("tool", "setting", "secret", _index.KIND_EXTENSION_TOOL):
+        return str(getattr(entry, "tool", "") or getattr(entry, "id", "") or "")
+    return ""
+
+
+def _why_no_lookup(d: Any, ceiling: Any, max_tools: Any) -> str:
+    """Why the lookup tool is not among the reply's tools, as a code of
+    ``join.WHY_CODES``: the user set it to Never run, or a weak model's tool
+    limit was full when it would have been armed (``chat_turn`` arms it only
+    while there is room), else only that it is not there."""
+    try:
+        from .join import NAME
+
+        perms = getattr(d.platform, "permissions", None)
+        if perms is not None and getattr(perms.mode_for(NAME), "value", "") == "deny":
+            return "lookup_denied"
+    except Exception:  # noqa: BLE001 — not known: the plainer reason below
+        pass
+    try:
+        if ceiling is not None and max_tools is not None and int(ceiling) < int(max_tools):
+            return "budget"
+    except (TypeError, ValueError):
+        pass
+    return "no_lookup"
+
+
+def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = (),
+                    ceiling: Any = None, max_tools: Any = None) -> tuple[list[str], list[dict[str, Any]]]:
     """The answer lines and the join rows for *routed* (both empty when there
     is nothing to bring, or the lookup tool is not among the reply's tools:
     the user may have set it to Never run, or a weak model's budget kept it
-    out)."""
-    from .join import NAME
+    out).
+
+    Intent-first release 2: each row carries ``join.ROUTED`` (its silent
+    reasons are said), and a pick whose outcome is settled HERE is kept on
+    ``routed.pre``: every pick, when the lookup tool is not among the reply's
+    tools (with why: :func:`_why_no_lookup`, or "already" for a tool the reply
+    holds); a page step this PC does not need; a page or a "not offered" line
+    named to the model (nothing to join)."""
+    from .join import GOT_NONE, NAME, ROUTED
     from .tool import _not_needed, entry_line
 
-    if routed is None or not routed.entries or NAME not in {str(n) for n in (armed or ())}:
+    if routed is None or not routed.entries:
         return [], []
     if getattr(routed, "unasked", False):
         # v1.490.1: the message asks for nothing. What the call picked does
         # not join and the model is told nothing (no section, no late note,
         # no question at the end): it answers the remark as it would have.
         return [], []
+    names = {str(n) for n in (armed or ())}
+    if NAME not in names:
+        why = _why_no_lookup(d, ceiling, max_tools)
+        holds = names | {str(n) for n in (held or ())}
+        for entry in routed.entries:
+            tool = pick_tool(entry)
+            routed.pre.setdefault(entry.id, (GOT_NONE, "already" if tool and tool in holds else why))
+        return [], []
     lines: list[str] = []
     rows: list[dict[str, Any]] = []
     for entry in routed.entries:
         if _not_needed(entry):
+            routed.pre.setdefault(entry.id, (GOT_NONE, "not_needed"))
             continue
         line, row = entry_line(d.platform, entry)
+        row[ROUTED] = True
+        if not pick_tool(entry):
+            routed.pre.setdefault(entry.id, (GOT_SAID, ""))
         lines.append(line)
         rows.append(row)
     return lines, rows
+
+
+#: A pick that needs no place: a page or a "not offered" line, named to the
+#: model as it is (the record's outcome; ``join`` keeps the other three).
+GOT_SAID = "said"
+
+
+def outcomes(routed: "Routed | None") -> list[tuple[Any, str, str, str]]:
+    """``[(entry, tool, got, why code)]`` for each pick of *routed*, as far as
+    it is settled now: :attr:`Routed.pre`, else the join's outcome for its
+    tool (``join.FOUND.fates`` of the turn it joined), else ("", "") (not
+    decided yet). Never raises."""
+    out: list[tuple[Any, str, str, str]] = []
+    if routed is None:
+        return out
+    try:
+        from .join import FOUND
+
+        fates = FOUND.fates(routed.key) if routed.key else {}
+    except Exception:  # noqa: BLE001
+        fates = {}
+    for entry in list(routed.entries or ()):
+        tool = pick_tool(entry)
+        got, why = routed.pre.get(entry.id) or fates.get(tool) or ("", "")
+        out.append((entry, tool, str(got), str(why)))
+    return out
+
+
+def _no_place(routed: "Routed | None") -> tuple[list[str], dict[str, tuple[str, str]]]:
+    """The picks that got no place, by the name the model knows them by,
+    and their outcomes."""
+    from .join import GOT_NONE
+
+    names: list[str] = []
+    fates: dict[str, tuple[str, str]] = {}
+    for entry, tool, got, why in outcomes(routed):
+        if got != GOT_NONE:
+            continue
+        name = tool or str(getattr(entry, "id", "") or "")
+        if name and name not in fates:
+            names.append(name)
+            fates[name] = (got, why)
+    return names, fates
+
+
+def told_line(routed: "Routed | None", text: str = "") -> str:
+    """ONE short line naming each pick of *routed* that got no place and is
+    not named in *text* yet ("" when every one is, or there is none)."""
+    from .join import untold_line
+
+    names, fates = _no_place(routed)
+    names = [n for n in names if f"`{n}`" not in (text or "")]
+    if not names:
+        return ""
+    line = untold_line(names, fates)
+    if not line:
+        return ""
+    if any(fates[n][1] != "already" for n in names):
+        line += NO_PLACE_TAIL
+    return line
 
 
 def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx: Any,
@@ -441,41 +640,65 @@ def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx:
     system prompt ("" when there is nothing to say; with ``found_text`` just
     the numbered lines and the join's note, for the note a reply that ended
     on words is asked with). ``lists`` are the lane's own lists, exactly as
-    it hands them to ``join_found``. Never raises."""
+    it hands them to ``join_found``. Never raises.
+
+    Intent-first release 2: a pick that gets no place is ALWAYS named in what
+    this returns (:func:`told_line`), also when the lookup is not among the
+    reply's tools and nothing can join."""
     try:
         from .join import FOUND, NAME, join_found, turn_key
 
-        lines, rows = _lines_and_rows(d, routed, armed)
+        lines, rows = _lines_and_rows(d, routed, armed, held=lists.get("ask_armed") or (),
+                                      ceiling=lists.get("ceiling"), max_tools=lists.get("max_tools"))
         key = turn_key(ctx)
+        if routed is not None and key:
+            routed.key = key
         if not lines or not key:
-            return ""
+            told = told_line(routed)
+            return (NO_PLACE_LEAD + told) if told else ""
         FOUND.note(key, rows)
         said = SimpleNamespace(role="tool", name=NAME, content="")
         join_found(d, body, tools_used=[], armed=armed, msgs=[said], ctx=ctx, **lists)
         note = str(said.content or "").strip()
         if found_text:
             body_lines = [f"{n}. {line}" for n, line in enumerate(lines, 1)]
-            return "\n".join(body_lines + ([note] if note else []))[:SECTION_CHARS]
-        return section(lines, note)
+            text = "\n".join(body_lines + ([note] if note else []))[:SECTION_CHARS]
+        else:
+            text = section(lines, note)
+        # The section is capped: a line the cap cut is said again, after it.
+        told = told_line(routed, text)
+        return f"{text}\n{told}" if told else text
     except Exception:  # noqa: BLE001 — the turn goes on as it was
         log.debug("joining what was routed failed", exc_info=True)
         return ""
 
 
-def note_late(d: Any, routed: "Routed | None", *, armed: Any, msgs: list, ctx: Any) -> bool:
+def note_late(d: Any, routed: "Routed | None", *, armed: Any, msgs: list, ctx: Any,
+              held: Any = (), ceiling: Any = None, max_tools: Any = None) -> bool:
     """The picks arrived while a tool round ran: leave them for THIS round's
     join (``join.FOUND``; the lane calls ``join_found`` right after, as for
     the model's own lookups) and say what was found on the round's newest
-    tool result. True when something was left. Never raises."""
+    tool result. True when something was left. Never raises.
+
+    Intent-first release 2: when nothing can be left (the lookup is not among
+    the reply's tools), a pick that got no place is named in a note of Iron
+    Jarvis's own all the same (``held``, ``ceiling`` and ``max_tools`` say
+    why)."""
     try:
         from ..providers.adapters.base import LLMMessage
         from .join import FOUND, turn_key
 
-        lines, rows = _lines_and_rows(d, routed, armed)
+        lines, rows = _lines_and_rows(d, routed, armed, held=held, ceiling=ceiling, max_tools=max_tools)
         key = turn_key(ctx)
+        if routed is not None and key:
+            routed.key = key
+        has_tool = any(getattr(m, "role", "") == "tool" for m in reversed(msgs[-8:]))
         if not lines or not key:
+            told = told_line(routed)
+            if told and has_tool:
+                msgs.append(LLMMessage(role="user", content=LATE_NO_PLACE_LEAD + told + ")"))
             return False
-        if not any(getattr(m, "role", "") == "tool" for m in reversed(msgs[-8:])):
+        if not has_tool:
             return False
         FOUND.note(key, rows)
         text = LATE_LEAD + " ".join(f"{n}. {line}" for n, line in enumerate(lines, 1)) + LATE_TAIL
@@ -506,5 +729,7 @@ __all__ = [
     "parse_ids",
     "route_request",
     "section",
+    "told_line",
     "wanted",
+    "why_not",
 ]

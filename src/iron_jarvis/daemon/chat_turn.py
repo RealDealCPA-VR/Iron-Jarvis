@@ -752,6 +752,17 @@ def _sent_fields(tally) -> "dict[str, Any]":
         log.debug("could not read what a reply was sent", exc_info=True)
         return {}
     out.update(_used_fields(tally))
+    # Intent-first release 2: what the understanding step took the request
+    # to need (`capability_search/understood`): feature names and codes only.
+    # Its own guard, so a fault here never costs the columns above.
+    try:
+        understood = getattr(tally, "understood", None)
+        if understood is not None:
+            got = understood.to_json()
+            if got:
+                out["understood_json"] = got
+    except Exception:  # noqa: BLE001 — accounting never breaks a reply
+        log.debug("could not read what the reply understood", exc_info=True)
     return out
 
 
@@ -4007,9 +4018,16 @@ class RouteFirst:
         #: that call's usage, added to the turn at the next billing point.
         self.again: Any = None
         self._owed: list = []
+        #: Intent-first release 2 (the reply's record,
+        #: ``capability_search/understood``): where its answer reached the
+        #: reply (``first``, ``round`` or ``end``), and why the call gave none
+        #: (``route.route_request``'s ``why``).
+        self.when = ""
+        self.why: dict = {}
 
-    def _take(self) -> Any:
+    def _take(self, when: str = "") -> Any:
         self.used = True
+        self.when = when
         try:
             self.routed = self.task.result()
         except BaseException:  # noqa: BLE001 — cancelled or failed: nothing found
@@ -4024,13 +4042,13 @@ class RouteFirst:
         if self.used:
             return None
         done, _pending = await asyncio.wait({self.task}, timeout=HEAD_START_S)
-        return self._take() if done else None
+        return self._take("first") if done else None
 
     def late(self) -> Any:
         """The answer if it came in meanwhile and was not used yet."""
         if self.used or not self.task.done():
             return None
-        return self._take()
+        return self._take("round")
 
     def nothing_asked(self) -> "bool | None":
         """True when the routing call ANSWERED that the message needs none
@@ -4059,6 +4077,7 @@ class RouteFirst:
         if self.used:
             return None
         self.used = True
+        self.when = "end"
         try:
             self.routed = await self.task
         except asyncio.CancelledError:
@@ -4104,32 +4123,46 @@ class RouteFirst:
 
 
 def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *,
-                      low_trust: bool, plain_chat: bool) -> "RouteFirst | None":
+                      low_trust: bool, plain_chat: bool, record: Any = None) -> "RouteFirst | None":
     """IRON JARVIS LOOKS THE MESSAGE UP ITSELF (v1.489.0,
     ``capability_search/route``): when the setting is on and this is a plain,
     full-trust chat turn with Auto tools on, the routing call STARTS here,
     beside the turn's other preparation (``_PrepGroup``: cancelled with the
     turn). Returns the turn's :class:`RouteFirst`, or None when nothing is
     looked up. Both lanes call it at the same place — MIRROR NOTE
-    (lock-step). Never raises."""
+    (lock-step). Never raises.
+
+    ``record`` (intent-first release 2): the reply's
+    ``capability_search/understood.Understood``; it is handed the routing
+    call, or why none was made (``route.why_not``), for the reply's usage
+    row."""
+    off = "error"
     try:
         from ..capability_search import route as _route
 
-        if _route.wanted(d, body, low_trust=low_trust, plain_chat=plain_chat):
+        off = _route.why_not(d, body, low_trust=low_trust, plain_chat=plain_chat)
+        if not off:
+            off = "error"
             # A model whose KNOWN window cannot hold the list is not asked
             # (v1.490.0; unknown = asked as before).
             try:
                 window = _context_window(d, provider, model)
             except Exception:  # noqa: BLE001
                 window = None
+            why: dict = {}
             prep.start("route", _none_on_error(
-                _route.route_request(d, body, provider, model, window=window)))
+                _route.route_request(d, body, provider, model, window=window, why=why)))
             first = RouteFirst(prep.take("route"))
+            first.why = why
             first.again = lambda only: _route.route_request(
                 d, body, provider, model, window=window, only=only)
+            if record is not None:
+                record.route = first
             return first
     except Exception:  # noqa: BLE001 — nothing is looked up; the turn goes on
         log.debug("route-first start failed", exc_info=True)
+    if record is not None:
+        record.off = off
     return None
 
 
@@ -4230,11 +4263,15 @@ async def _second_look(route: "RouteFirst", ids: list, stopped: Any) -> set:
 
 
 def note_route_late(route: "RouteFirst | None", d: Any, *, armed: Any, msgs: list, ctx: Any,
-                    tally: Any) -> tuple[int, int, int]:
+                    tally: Any, ask_armed: Any = (), ceiling: Any = None) -> tuple[int, int, int]:
     """AT THE END OF A TOOL ROUND: if the routing call answered meanwhile,
     what it found is left for this round's join (the lane calls
     ``join_found_tools`` right after) and said on the round's newest tool
-    result. Returns the usage to add. MIRROR NOTE (lock-step). Never raises."""
+    result. Returns the usage to add. MIRROR NOTE (lock-step). Never raises.
+
+    Intent-first release 2: ``ask_armed`` and ``ceiling`` (the lane's own)
+    say why a pick got no place when the lookup is not among the reply's
+    tools; such a pick is named in a note of Iron Jarvis's own."""
     try:
         if route is None:
             return (0, 0, 0)
@@ -4246,7 +4283,8 @@ def note_route_late(route: "RouteFirst | None", d: Any, *, armed: Any, msgs: lis
             return owed
         from ..capability_search import route as _route
 
-        _route.note_late(d, routed, armed=armed, msgs=msgs, ctx=ctx)
+        _route.note_late(d, routed, armed=armed, msgs=msgs, ctx=ctx, held=ask_armed or (),
+                         ceiling=ceiling, max_tools=_MAX_ARMED_TOOLS)
         used = route.bill(tally)
         return (owed[0] + used[0], owed[1] + used[1], owed[2] + used[2])
     except Exception:  # noqa: BLE001
@@ -15083,10 +15121,16 @@ async def run_chat_turn(
         ))
     # v1.489.0: Iron Jarvis looks the message up itself, beside the rest of
     # the preparation. MIRROR NOTE (lock-step): routes/chat.py.
+    # Intent-first release 2: what it understood (or why it did not run) is
+    # kept on the reply's usage row (`_understood`, read by `_sent_fields`).
+    from ..capability_search.understood import Understood as _Understood
+
+    _understood = _Understood()
     _route = start_route_first(
         _prep, d, body, provider_choice, model_choice,
         low_trust=normalize_trust(trust) == TRUST_LOW,
         plain_chat=_harness is None and not text_only_pick,
+        record=_understood,
     )
 
     images, attach_block = await _prep.take("attachments")
@@ -15704,6 +15748,7 @@ async def run_chat_turn(
         turn_id=str(getattr(body, "turn_id", "") or ""), started_at=turn_started,
     )
     _tally.facts = _facts  # release 6: the row saves them (lock-step)
+    _tally.understood = _understood  # intent-first release 2: the row saves it (lock-step)
     if _route is not None:
         # v1.489.0: the routing call is a billed call of this turn (billed
         # once, where its answer is used).
@@ -16930,7 +16975,8 @@ async def run_chat_turn(
                 # NOTE (lock-step): routes/chat.py.
                 await settle_route_for_join(_route, ctx)
                 _rf_in, _rf_out, _rf_n = note_route_late(
-                    _route, d, armed=armed, msgs=msgs, ctx=ctx, tally=_tally)
+                    _route, d, armed=armed, msgs=msgs, ctx=ctx, tally=_tally,
+                    ceiling=_arm_ceiling)
                 usage_in += _rf_in
                 usage_out += _rf_out
                 completions += _rf_n

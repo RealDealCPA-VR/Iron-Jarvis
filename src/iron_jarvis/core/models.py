@@ -352,6 +352,16 @@ class AgentRun(SQLModel, table=True):
     #: on a row older than the column: NOT KNOWN, never read as full
     #: (``agents/fix_request._chat_replies``). Additive (auto-reconciled).
     reply_trust: str | None = None
+    #: WHAT IRON JARVIS TOOK THE REQUEST TO NEED (intent-first release 2), on
+    #: a chat reply's row: what the understanding step ("Feature lookup
+    #: first") named, whether it answered in time, and what became of each
+    #: pick (a place, asks first, or no place and why). A small JSON object
+    #: (``capability_search/understood``): FEATURE NAMES, codes, counts and
+    #: a time only, never the user's words. Written by both chat lanes when
+    #: the reply ends (``chat_turn._sent_fields``); read by the copied fix
+    #: request (``agents/fix_request_reply``). None on every other row and on
+    #: a row older than the column: not recorded. Additive (auto-reconciled).
+    understood_json: str | None = None
 
 
 class OpenModelCall(SQLModel, table=True):

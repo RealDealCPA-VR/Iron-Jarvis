@@ -161,6 +161,13 @@ TOOLS_GIVEN_MODULES = (
     "src/iron_jarvis/daemon/routes/chat.py",
 )
 LOOKUP_MODULE = "src/iron_jarvis/capability_search/"
+#: Where to look for what the understanding step picked and why a pick got
+#: no place (intent-first release 2).
+UNDERSTOOD_MODULES = (
+    "src/iron_jarvis/capability_search/route.py",
+    "src/iron_jarvis/capability_search/join.py",
+    "src/iron_jarvis/capability_search/understood.py",
+)
 
 LOCAL = FR.LOCAL
 UNKNOWN = FR.UNKNOWN
@@ -218,6 +225,10 @@ class ReplyGathered:
     ended: str = ""
     #: The names given (cleaned), in order; None = not recorded.
     tools_given: "list[str] | None" = None
+    #: Intent-first release 2: what the understanding step took the request
+    #: to need, one record per usage row (``capability_search/understood``;
+    #: None in the list = that row does not say). Empty = no row was found.
+    understood: "list[dict[str, Any] | None]" = field(default_factory=list)
     #: Usage rows found (a Continue has more than one).
     parts: int = 0
     calls: list[ReplyCall] = field(default_factory=list)
@@ -490,7 +501,8 @@ def _read_reply(engine: Any, out: ReplyGathered, line: "dict[str, Any]",
         try:
             with session_scope(engine) as db:
                 q = (select(AgentRun.id, AgentRun.created_at, AgentRun.finished_at, AgentRun.provider,
-                            AgentRun.model, AgentRun.tools_sent_json, AgentRun.reply_trust)
+                            AgentRun.model, AgentRun.tools_sent_json, AgentRun.reply_trust,
+                            AgentRun.understood_json)
                      .where(AgentRun.session_id == "chat", AgentRun.thread_id == out.thread)
                      .where((AgentRun.result == "") | (AgentRun.result.is_(None)))  # type: ignore[union-attr]
                      .where(AgentRun.created_at >= (start - ROW_EARLY).replace(tzinfo=None))  # type: ignore[operator]
@@ -530,6 +542,11 @@ def _read_reply(engine: Any, out: ReplyGathered, line: "dict[str, Any]",
         out.tools_given = [FR.clean(n, NAME_CHARS) for n in given] if given is not None else None
         trusts = {str(r[6] or "").strip().lower() for r in rows}
         out.trust = LOW if LOW in trusts else (FULL if trusts == {FULL} else UNKNOWN)
+        # Intent-first release 2: feature names and codes only (it never
+        # holds the user's words); printed through ``FR.clean`` like the rest.
+        from ..capability_search.understood import parse as _understood
+
+        out.understood = [_understood(r[7]) for r in rows]
     else:
         w = model_line(route.get("provider"), route.get("model"))
         if w:
@@ -740,6 +757,25 @@ def _left_out_text(g: ReplyGathered) -> str:
             "usage record does not say), so that text is left out as if it had.")
 
 
+def _understood_section(g: ReplyGathered) -> str:
+    """Intent-first release 2: what Iron Jarvis took the request to need, and
+    what happened to each pick (one block per part of a Continue)."""
+    from ..capability_search.understood import HEADING, report_lines
+
+    def keep(value: Any) -> str:
+        return FR.clean(value, NAME_CHARS)
+
+    if not g.understood:
+        body = ["Not recorded: the reply's usage record was not found."]
+    elif len(g.understood) == 1:
+        body = report_lines(g.understood[0], keep)
+    else:
+        body = []
+        for n, rec in enumerate(g.understood, start=1):
+            body += ([""] if body else []) + [f"Part {n}:"] + report_lines(rec, keep)
+    return HEADING + "\n\n" + "\n".join(body)
+
+
 def render(g: ReplyGathered, *, max_chars: int = REPORT_CHARS) -> str:
     """The Markdown (deterministic: the same records give the same text).
     A Local only (or not known) reply is ONE line."""
@@ -796,7 +832,11 @@ def render(g: ReplyGathered, *, max_chars: int = REPORT_CHARS) -> str:
     else:
         given = f"{FR._plural(len(g.tools_given), 'tool')}, in the order first given: " + ", ".join(g.tools_given)
     sections.append("## Tools this reply was given\n\n" + given)
+    sections.append(_understood_section(g))
     where = [f"- Which tools a chat reply is given: {', '.join(TOOLS_GIVEN_MODULES)}"]
+    if any(rec is not None for rec in g.understood):
+        where.append(f"- What the understanding step picked, and why a pick got no place: "
+                     f"{', '.join(UNDERSTOOD_MODULES)}")
     seen: list[str] = []
     for c in g.calls:
         mod = FR.TOOL_MODULES.get(c.tool, "")

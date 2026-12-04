@@ -4995,10 +4995,16 @@ async def chat_stream(
         ))
     # v1.489.0: Iron Jarvis looks the message up itself, beside the rest of
     # the preparation. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
+    # Intent-first release 2: what it understood (or why it did not run) is
+    # kept on the reply's usage row (`_understood`). MIRROR NOTE (lock-step).
+    from ...capability_search.understood import Understood as _Understood
+
+    _understood = _Understood()
     _route = _chat_turn.start_route_first(
         _prep, d, body, provider_choice, model_choice,
         low_trust=normalize_trust(trust) == TRUST_LOW,
         plain_chat=_harness is None and not text_only_pick,
+        record=_understood,
     )
 
     # Attachments: text formats extracted inline (scans via OCR), images to
@@ -6080,6 +6086,7 @@ async def chat_stream(
             started_at=turn_started,
         )
         _tally.facts = _facts  # release 6: the row saves them (lock-step)
+        _tally.understood = _understood  # intent-first release 2 (lock-step)
         if _route is not None:
             # v1.489.0: the routing call is a billed call of this turn (billed
             # once, where its answer is used).
@@ -8944,7 +8951,8 @@ async def chat_stream(
                         _route, ctx,
                         stopped=(handle.wait_stopped if handle is not None else None))
                     _rf_in, _rf_o, _rf_n = _chat_turn.note_route_late(
-                        _route, d, armed=armed, msgs=msgs, ctx=ctx, tally=_tally)
+                        _route, d, armed=armed, msgs=msgs, ctx=ctx, tally=_tally,
+                        ask_armed=ask_armed, ceiling=_arm_ceiling)
                     usage_in += _rf_in
                     usage_out += _rf_o
                     completions += _rf_n
