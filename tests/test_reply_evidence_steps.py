@@ -241,6 +241,64 @@ async def test_a_failed_action_is_no_step_and_a_missing_picture_is_said(tmp_path
     assert E.picture_file(tmp_path / "home", SID, "turn-1", "step-02") is None
 
 
+@pytest.mark.parametrize("problem", [OSError("disk full"), E.PictureProblem("the reply could not be named"),
+                                     ValueError("anything else")])
+async def test_a_picture_the_browser_gave_but_that_could_not_be_kept_is_said_so(tmp_path, fake, monkeypatch,
+                                                                              problem):
+    """Review of 27-b: the browser DID give a picture; keeping it failed
+    (the disk full, the file held, the folder not named, anything). The step
+    stays on the record, numbered, with no picture, and the sentence says the
+    picture could not be kept: never "the browser gave none"."""
+    token = arm(tmp_path)
+    c = ctx(tmp_path)
+    ptoken = PV.set_preview(DEV)
+    try:
+        assert (await PA.PageOpenTool().execute({"url": DEV}, c)).ok
+
+        def broken(*a, **kw):
+            raise problem
+
+        monkeypatch.setattr(E, "_save_step", broken)
+        assert (await PA.PageReadTool().execute({}, c)).ok
+        rec = await E.at_end([])
+    finally:
+        PV.reset_preview(ptoken)
+        E.reset(token)
+    steps = rec["steps"]
+    assert [(s["n"], s["words"], bool(s["sha"])) for s in steps["items"]] == [
+        (1, "Opened localhost:5173", True), (2, "Read the page", False)]
+    assert steps["count"] == 2
+    assert steps["note"] == E.STEP_UNKEPT_ONE
+    assert "gave none" not in steps["note"]
+    assert E.picture_file(tmp_path / "home", SID, "turn-1", "step-02") is None
+
+
+async def test_steps_with_no_picture_and_unkept_pictures_are_each_said_for_what_they_are(tmp_path, monkeypatch):
+    token = arm(tmp_path)
+    try:
+        real = E._save_step
+
+        def sometimes(home, thread, turn, n, jpeg, item):
+            if jpeg == b"bad":
+                raise OSError("held")
+            return real(home, thread, turn, n, jpeg, item)
+
+        monkeypatch.setattr(E, "_save_step", sometimes)
+        for frame in (b"J1", b"", b"bad", b"", b"bad", b"bad", b"J7"):
+            await E.add_step("page_read", {}, PB.ActResult(url=DEV, frame=frame, frame_at=1.0), key=SID)
+        rec = await E.at_end([])
+    finally:
+        E.reset(token)
+    steps = rec["steps"]
+    assert steps["count"] == 7 and [s["n"] for s in steps["items"]] == list(range(1, 8))
+    assert [bool(s["sha"]) for s in steps["items"]] == [True, False, False, False, False, False, True]
+    assert steps["note"] == " ".join([E.STEP_NO_PICTURE_MANY.format(n=2), E.STEP_UNKEPT_MANY.format(n=3)])
+    # Kept on the line through the whitelist, and the internal mark never is.
+    saved = E.saved_record(rec)["steps"]
+    assert saved["note"] == steps["note"] and all("unkept" not in s for s in saved["items"])
+    assert all("unkept" not in s for s in steps["items"])
+
+
 async def test_a_step_after_the_replys_end_is_not_kept(tmp_path, fake):
     token = arm(tmp_path)
     c = ctx(tmp_path)
@@ -334,23 +392,39 @@ async def test_the_reply_end_waits_for_a_step_being_written(tmp_path, monkeypatc
     token = arm(tmp_path)
     try:
         gate = threading.Event()
+        entered = threading.Event()
+        order: list[str] = []
         real = E._save_step
+        real_close = E._close_steps
 
         def slow_save(*a, **kw):
+            entered.set()
             gate.wait(5)
-            return real(*a, **kw)
+            out = real(*a, **kw)
+            order.append("step written")
+            return out
+
+        async def close(st):
+            out = await real_close(st)
+            order.append("steps closed")
+            return out
 
         monkeypatch.setattr(E, "_save_step", slow_save)
+        monkeypatch.setattr(E, "_close_steps", close)
         step = asyncio.ensure_future(E.add_step("page_read", {}, PB.ActResult(url=DEV, frame=b"J"), key=SID))
-        await asyncio.sleep(0.01)
+        # The step holds its lock and is in its write (an event, not a time).
+        assert await asyncio.to_thread(entered.wait, 5)
         end = asyncio.ensure_future(E.at_end([]))
-        await asyncio.sleep(0.01)
+        for _ in range(5):
+            await asyncio.sleep(0)
         assert not end.done()  # held by the step being written
         gate.set()
         await step
         rec = await end
     finally:
         E.reset(token)
+    # ORDER, not seconds: the end closed the steps only after the write.
+    assert order == ["step written", "steps closed"]
     assert rec["steps"]["count"] == 1 and rec["steps"]["items"][0]["sha"]
 
 

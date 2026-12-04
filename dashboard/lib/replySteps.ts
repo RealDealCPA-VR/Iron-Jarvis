@@ -12,8 +12,8 @@
  * Each step's words are Iron Jarvis's own, from the tool call ("Clicked
  * “Save”"); its picture is the one the browser already made for the Browser
  * pane after that action. A step with no `sha` has no picture (the browser
- * gave none, or a branched copy: they stay with the session they were
- * taken in). Nothing here makes a video: the steps play as stills.
+ * gave none, it could not be kept on this PC, or a branched copy: they stay
+ * with the session they were taken in); the daemon's `note` says which. Nothing here makes a video: the steps play as stills.
  */
 
 import { API_BASE, ijToken } from "@/lib/api";

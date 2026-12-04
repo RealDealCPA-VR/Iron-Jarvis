@@ -191,6 +191,11 @@ HAS_AFTER_WORDS = "This reply already has its after picture, kept as it was take
 #: A step the browser gave no picture for (its count, said on the record).
 STEP_NO_PICTURE_ONE = "1 step has no picture: the browser gave none."
 STEP_NO_PICTURE_MANY = "{n} steps have no picture: the browser gave none."
+#: A step the browser DID give a picture for that Iron Jarvis could not keep
+#: (the disk full, the file held, the reply's folder not named): never said
+#: as "the browser gave none" (review of 27-b).
+STEP_UNKEPT_ONE = "1 step's picture could not be kept on this PC."
+STEP_UNKEPT_MANY = "{n} steps' pictures could not be kept on this PC."
 #: The steps past :data:`MAX_STEPS` (counted, never kept).
 STEPS_PAST_ONE = "Pictures are kept for the first {keep} steps; the step after them has none."
 STEPS_PAST_MANY = "Pictures are kept for the first {keep} steps; the {n} steps after them have none."
@@ -1069,8 +1074,12 @@ async def add_step(tool: str, args: Any, result: Any, *, key: str) -> None:
             if frame:
                 try:
                     item = await asyncio.to_thread(_save_step, st.home, st.thread_id, st.turn_id, n, frame, item)
-                except (OSError, PictureProblem):
+                except Exception:  # noqa: BLE001 — the step stays; its picture is said unkept
+                    # The browser gave a picture; keeping it failed. The step
+                    # is still numbered and on the record, said as unkept
+                    # (never "the browser gave none"). A Stop still cancels.
                     log.warning("a step's picture could not be kept", exc_info=True)
+                    item["unkept"] = True
             st.steps.append(item)
     except asyncio.CancelledError:
         raise
@@ -1078,13 +1087,18 @@ async def add_step(tool: str, args: Any, result: Any, *, key: str) -> None:
         log.warning("a step in the agent's browser could not be recorded", exc_info=True)
 
 
-def _steps_note(past: int, missing: int) -> str:
+def _steps_note(past: int, missing: int, unkept: int = 0) -> str:
+    """The steps' sentence: those past the cap, those the browser gave no
+    picture for (``missing``), those whose picture could not be kept
+    (``unkept``) — each said for what it is."""
     notes = []
     if past:
         notes.append(STEPS_PAST_ONE.format(keep=MAX_STEPS) if past == 1
                      else STEPS_PAST_MANY.format(keep=MAX_STEPS, n=past))
     if missing:
         notes.append(STEP_NO_PICTURE_ONE if missing == 1 else STEP_NO_PICTURE_MANY.format(n=missing))
+    if unkept:
+        notes.append(STEP_UNKEPT_ONE if unkept == 1 else STEP_UNKEPT_MANY.format(n=unkept))
     return " ".join(notes)
 
 
@@ -1094,11 +1108,13 @@ async def _close_steps(st: TurnEvidence) -> "dict[str, Any] | None":
     async with st.step_lock:
         st.steps_closed = True
         items = [{k: s.get(k, "") for k in ("n", "words", "where", "at", "sha")} for s in st.steps]
+        unkept = sum(1 for s in st.steps if s.get("unkept"))
         past = st.steps_past
     if not items and not past:
         return None
-    missing = sum(1 for s in items if not s["sha"])
-    return {"count": len(items) + past, "dropped": past, "items": items, "note": _steps_note(past, missing)}
+    missing = sum(1 for s in items if not s["sha"]) - unkept
+    return {"count": len(items) + past, "dropped": past, "items": items,
+            "note": _steps_note(past, missing, unkept)}
 
 
 def has_after(raw: Any) -> bool:

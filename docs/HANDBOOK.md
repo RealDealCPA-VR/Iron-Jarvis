@@ -148,8 +148,9 @@ between the steps.
   shown, only the field it typed into.
 - **Up to 30 pictures a reply.** A reply with more steps keeps the pictures
   of the first 30 and says how many came after them. A step the browser
-  gave no picture for is counted and the reply says so; no other picture is
-  shown in its place.
+  gave no picture for is counted and the reply says so; a step whose picture
+  could not be saved on your PC (a full disk, say) is counted too, and the
+  reply says that instead. No other picture is shown in its place.
 - A helper the reply started works in the same browser, and its steps join
   the same reply.
 - A reply that changed no screen file shows only this line, with no Show
