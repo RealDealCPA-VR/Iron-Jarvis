@@ -100,8 +100,8 @@ NEVER_YOURS = (
     "A recorded task runs only in the Jarvis browser, never in Your browser. Nothing was done."
 )
 NOT_FROM_HERE = (
-    "A recorded task runs in the Jarvis browser from its schedule. Set one up on the "
-    "Schedules page (or ask in chat), then press Run now on its row. Nothing was done."
+    "A recorded task runs in the Jarvis browser from its schedule. Ask in chat to put it on "
+    "a schedule; Run now in its row's menu on the Schedules page then runs it. Nothing was done."
 )
 CHANGED = (
     "The recording “{name}” changed since it was allowed to run with nobody there, so it "

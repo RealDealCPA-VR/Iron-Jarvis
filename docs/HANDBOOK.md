@@ -164,7 +164,8 @@ order, and each run shows where it finished.
   Where a sign-in page shows instead of your page, the run ends "Needs you:
   sign in to <site>": press **Open** on the Jarvis browser card and sign in
   yourself. If clicking in the browser is set to **Deny**, the whole recorded
-  task is refused.
+  task is refused. **Emergency stop** stops a run that is going before its
+  next step, and the schedule's row says so.
 - **Done only with proof.** A run says **Done** only when every check passed
   on the last page. If one did not, the run failed: "Could not prove it
   finished". A run that opened a page saves a picture of where it finished
