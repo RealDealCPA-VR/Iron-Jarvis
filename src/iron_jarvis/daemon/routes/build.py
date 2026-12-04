@@ -825,7 +825,7 @@ def account_patch(platform: Any, setup: dict[str, Any], account_id: "str | None"
 
     if not account_id:
         return {"account": None, "account_name": None, "account_wait": None, "account_limit": None,
-                "account_moves": None}
+                "account_moves": None, ACCOUNT_BY: None}
     svc = _svc_of(platform)
     if svc is None or not getattr(svc, "enabled", False):
         raise HTTPException(status_code=409, detail=ACCOUNT_OFF)
@@ -839,6 +839,8 @@ def account_patch(platform: Any, setup: dict[str, Any], account_id: "str | None"
     patch: dict[str, Any] = {
         "account": row["id"], "account_name": row["name"], "provider": row["provider"],
         "account_wait": None, "account_limit": None, "account_moves": None,
+        # Next leaps 46-b: a pick is the user's (or a move's), not the Default.
+        ACCOUNT_BY: None,
     }
     if model:
         patch["model"] = model
@@ -918,8 +920,74 @@ def _with_initial_account(platform: Any, setup: dict[str, Any], account_id: str)
     vendor = BA.vendor_of(platform, str(out.get("provider") or ""))
     row = BA.default_for(_svc_of(platform), vendor) if vendor else None
     if row is not None:
-        out.update({"account": row["id"], "account_name": row["name"], "provider": row["provider"]})
+        # Next leaps 46-b: marked as the Default (nobody picked it), so the
+        # first reply's look ahead may start it on another account of its
+        # group (``first_reply_forecast``).
+        out.update({"account": row["id"], "account_name": row["name"], "provider": row["provider"],
+                    ACCOUNT_BY: ACCOUNT_BY_DEFAULT})
     return out
+
+
+#: Next leaps 46-b: the setup key saying how a session's account was chosen
+#: (``ACCOUNT_BY_DEFAULT``: the vendor's Default, nobody picked it). Absent
+#: for an account the user picked, a session made before 46-b, and after any
+#: change of account (``account_patch`` clears it).
+ACCOUNT_BY = "account_by"
+ACCOUNT_BY_DEFAULT = "default"
+
+
+def first_reply_forecast(platform: Any, row: Any, thread_id: str, setup: dict[str, Any], *,
+                         now: Any = None) -> "tuple[dict[str, Any] | None, dict[str, Any] | None]":
+    """Next leaps 46-b: before a session's FIRST reply, will it run its
+    account out (``providers/forecast.look_ahead``, the need from the last
+    replies in the session's folder)? ``(setup to run with, or None to keep
+    it; the question line's ``forecast``, or None)``. Only on the Default
+    nobody picked (``setup.account_by``, or no account yet: the Default
+    :func:`turn_account` would store) may it start on another account of the
+    same group and vendor (D-46.1): that move is written to the session first
+    (through ``account_patch``, the one validation), and a move the account
+    checks refuse now says nothing. An account the user picked is never
+    moved: the line says how far it gets. Local only, a session that already
+    has a reply, nothing known, or it fits: (None, None). BLOCKING (SQLite,
+    the cached snapshot); never raises."""
+    try:
+        from ...harness import build_accounts as BA
+        from ...providers import forecast as F
+
+        from ...providers import egress as _egress
+
+        if setup.get("local_only") is True or _egress.clean_holds(setup.get(_egress.HOLDS_KEY)):
+            return None, None  # Local only (the toggle, or an app holding it): no account
+        account = str(setup.get("account") or "")
+        # The user's own pick is never moved (D-46.1).
+        picked = bool(account) and setup.get(ACCOUNT_BY) != ACCOUNT_BY_DEFAULT
+        if not account:
+            vendor = BA.vendor_of(platform, str(setup.get("provider") or ""))
+            default = BA.default_for(_svc_of(platform), vendor) if vendor else None
+            account = str((default or {}).get("id") or "")
+        if not account or any(m.get("role") == "assistant" for m in S._messages(row)):
+            return None, None
+        need = F.need(platform.engine, F.KIND_FOLDER, S.checkout_of(row))
+        look = F.look_ahead(platform, need, account, may_move=not picked, local_only=False, now=now)
+        if look is None:
+            return None, None
+        if not look.moved:
+            return None, look.line()
+        try:
+            patch = account_patch(platform, setup, str((look.move_to or {}).get("id") or ""), None)
+        except HTTPException:
+            return None, None
+        S.update(platform.engine, thread_id, setup=patch)
+        moved = dict(setup)
+        for key, value in patch.items():
+            if value is None:
+                moved.pop(key, None)
+            else:
+                moved[key] = value
+        return moved, look.line()
+    except Exception:  # noqa: BLE001 — a look ahead never stops a reply
+        log.debug("the first reply's look ahead failed", exc_info=True)
+        return None, None
 
 
 def turn_account(platform: Any, thread_id: str, setup: dict[str, Any]) -> "tuple[Any, str]":
@@ -3528,7 +3596,8 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
                            on_night_note: Any = None,
                            device_id: str = "",
                            allow_cloud_once: str = "",
-                           comments: "list[dict[str, Any]] | None" = None) -> Any:
+                           comments: "list[dict[str, Any]] | None" = None,
+                           forecast_line: "dict[str, Any] | None" = None) -> Any:
     """Start ONE named, daemon-owned build turn and return its ``TurnLog``
     (follow it with ``lg.follow()``; nobody has to). The question is written
     when the turn starts, the reply when it ends (:func:`recorded_turn`).
@@ -3903,6 +3972,17 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
                     setup.pop(key, None)
                 else:
                     setup[key] = value
+        if (forecast_line is None and resume is None and not continuation and account_move is None
+                and started_by == "person"):
+            # Next leaps 46-b: the session's FIRST reply would run its account
+            # out — on the Default the user did not pick it starts on another
+            # account of its group with room (D-46.1) — said on its question:
+            # the session's first line (or how far it gets).
+            moved_setup, forecast_line = await asyncio.to_thread(
+                first_reply_forecast, platform, row, thread_id, setup,
+            )
+            if moved_setup is not None:
+                setup = moved_setup
         pin, account_provider = await asyncio.to_thread(turn_account, platform, thread_id, setup)
         from ...projects.locate import project_for_path
 
@@ -4301,6 +4381,12 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
                 question["continuation"] = True
             if move_line:
                 question["accountMove"] = move_line
+            if forecast_line:
+                # Next leaps 46-b: which account this turn starts on and why
+                # ("… so it starts on B (same group)" / "… it will likely run
+                # out about halfway") — on the QUESTION, written before the
+                # turn starts, so it is seen at once and kept whatever the end.
+                question["forecast"] = dict(forecast_line)
             # R0.2: the turn runs under Local only (the toggle, or an app
             # holding the session local: the lane's own reading) — said on
             # its question, written BEFORE it starts, so every end keeps a

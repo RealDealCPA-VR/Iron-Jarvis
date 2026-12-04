@@ -9,6 +9,7 @@
  */
 
 import { del, get, patch, post } from "@/lib/api";
+import { localTime } from "@/lib/ironProxy";
 import { decodeIssuesPart, issueLink, type IssuesPart } from "@/lib/nightIssues";
 import { decodeNightLand, type NightLand } from "@/lib/nightLand";
 import { decodeRoomPart, type RoomPart } from "@/lib/sealedRoom";
@@ -59,6 +60,63 @@ export interface NightTask {
   issueUrl: string;
   startedAt: string | null;
   endedAt: string | null;
+  /** Next leaps 46-b: the look ahead kept on the task (null = nothing to
+   *  say; an older Iron Jarvis sends none). */
+  forecast: NightForecast | null;
+}
+
+/** Next leaps 46-b: what the look ahead said about a task's account
+ *  (harness/night.forecast_of): it would run its account out, so it started
+ *  on another account of its group (`moved`) or waits for the user's press
+ *  (`held`) — Start anyway or Wait for the reset (`choice`). */
+export interface NightForecast {
+  /** The daemon's own sentence ("<A> has 25% of its 5-hour window left
+   *  (measured 3 minutes ago); …"). */
+  words: string;
+  held: boolean;
+  moved: boolean;
+  choice: "anyway" | "wait" | "";
+  accountName: string;
+  toName: string;
+  resetsAt: string | null;
+}
+
+/** 46-b: the two presses on a held task (the owner's, never automatic). */
+export const START_ANYWAY = "Start anyway";
+export const WAIT_FOR_RESET = "Wait for the reset";
+
+export function decodeForecast(raw: unknown): NightForecast | null {
+  const r = rec(raw);
+  const words = str(r?.words, 400).trim();
+  if (!r || !words) return null;
+  const choice = r.choice === "anyway" || r.choice === "wait" ? r.choice : "";
+  return {
+    words,
+    held: r.held === true,
+    moved: r.moved === true,
+    choice,
+    accountName: str(r.account_name, 120).trim(),
+    toName: str(r.to_name, 120).trim(),
+    resetsAt: typeof r.resets_at === "string" && r.resets_at ? r.resets_at : null,
+  };
+}
+
+/** 46-b: the row's words about its account — the daemon's sentence, plus
+ *  what happens next once the user answered ("" = nothing to say). */
+export function forecastWords(f: NightForecast | null, now: Date = new Date()): string {
+  if (!f) return "";
+  if (f.held && f.choice === "wait") {
+    const name = f.accountName || "its account";
+    const at = f.resetsAt ? ` at ${localTime(f.resetsAt, now)}` : "";
+    return `${f.words} Waits for ${name}'s reset${at}, then starts by itself.`;
+  }
+  if (f.held && f.choice === "anyway") return `${f.words} Starts anyway.`;
+  return f.words;
+}
+
+/** 46-b: the presses show on a held task nobody has answered yet. */
+export function asksForecast(t: Pick<NightTask, "state" | "forecast">): boolean {
+  return t.state === "queued" && !!t.forecast?.held && !t.forecast.choice;
 }
 
 /** 12-a: the words a row started from the phone carries. */
@@ -148,6 +206,7 @@ export function decodeTask(raw: unknown): NightTask | null {
     issueUrl: r.source === "github_issue" ? issueLink(r.source_url) : "",
     startedAt: typeof r.started_at === "string" ? r.started_at : null,
     endedAt: typeof r.ended_at === "string" ? r.ended_at : null,
+    forecast: decodeForecast(r.forecast),
   };
 }
 
@@ -224,6 +283,12 @@ export function moveNight(id: string, direction: "up" | "down"): Promise<unknown
 
 export function cancelNight(id: string): Promise<unknown> {
   return post(`/build/night/${encodeURIComponent(id)}/cancel`, {});
+}
+
+/** 46-b: the user's answer on a held task ("anyway" = Start anyway, "wait" =
+ *  Wait for the reset). */
+export async function chooseForecast(id: string, choice: "anyway" | "wait"): Promise<NightTask | null> {
+  return decodeTask(await post<unknown>(`/build/night/${encodeURIComponent(id)}/forecast`, { choice }));
 }
 
 // ------------------------------------------------------------------ words

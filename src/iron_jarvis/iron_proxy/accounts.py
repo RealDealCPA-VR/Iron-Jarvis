@@ -1116,9 +1116,20 @@ def report_success(
     allow-listed ``anthropic-ratelimit-*`` response headers) and
     ``rate_limits`` (Codex's snapshot) ride only when Iron-Proxy advertises
     ``plan-usage`` — what the vendor said about the account's plan and usage.
-    Never raises. BLOCKING."""
+    Never raises. BLOCKING.
+
+    Next leaps 46-b: the windows that rode this answer are also handed to
+    ``providers.forecast.observe_call`` (in memory, plus one small row when a
+    sample is taken): how much of a window this account's tokens take is
+    learned from reads that already happened, never from a new one."""
     if lease is None:
         return
+    try:
+        from ..providers.forecast import observe_call
+
+        observe_call(getattr(lease, "profile_id", ""), usage, headers, rate_limits)
+    except Exception as exc:  # noqa: BLE001 — learning never fails a turn
+        _note("forecast", exc)
     client = _client()
     if client is None:
         return

@@ -312,6 +312,10 @@ export type BuildMessage = PaneMessage & {
    *  (raw; lib/buildAccounts decodeAccountMove) — on the hidden question and
    *  on the reply. */
   accountMove?: unknown;
+  /** Next leaps 46-b: on the question of a turn the look ahead spoke about —
+   *  which account it starts on, and why (raw; lib/buildAccounts
+   *  decodeForecastLine). */
+  forecast?: unknown;
   /** v1.397.0: the ATTEMPTS card of a "try this on several models" reply
    *  (raw; lib/buildAttempts decodeAttemptsCard). */
   attempts?: unknown;
@@ -531,6 +535,9 @@ const LINE_KEYS = [
   // v1.393.0 (long jobs, Phase 4): the reply carried on with another account
   // of the same group ({from, fromName, to, toName, group}).
   "accountMove",
+  // Next leaps 46-b: which account a turn starts on, and why (on its
+  // question; lib/buildAccounts decodeForecastLine).
+  "forecast",
   // v1.397.0: the attempts card of a "try this on several models" reply
   // (lib/buildAttempts).
   "attempts",

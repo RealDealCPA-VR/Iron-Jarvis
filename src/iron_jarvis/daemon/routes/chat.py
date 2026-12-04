@@ -1404,6 +1404,10 @@ def _clean_account_setup(raw: dict[str, Any]) -> dict[str, Any]:
         name = raw.get("account_name")
         if isinstance(name, str) and name.strip():
             out["account_name"] = " ".join(name.split())[:120]
+        # Next leaps 46-b: the account is the vendor's Default nobody picked
+        # (``routes/build._with_initial_account``); one value only.
+        if raw.get("account_by") == "default":
+            out["account_by"] = "default"
     for key, keys in (("account_limit", _ACCOUNT_LIMIT_KEYS), ("account_wait", _ACCOUNT_WAIT_KEYS)):
         value = raw.get(key)
         if not isinstance(value, dict) or not isinstance(value.get("account"), str) \

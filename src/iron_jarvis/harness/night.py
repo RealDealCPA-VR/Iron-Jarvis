@@ -233,6 +233,13 @@ class NightTaskRecord(SQLModel, table=True):
     #: ``routes/night.start_task``) whatever becomes of its chat or the
     #: default model by night. Never turned off. Additive; NULL reads off.
     local_only: bool | None = Field(default=False)
+    #: Next leaps 46-b (R3.31): what the look ahead said about the task's
+    #: account (``harness/night_forecast``): ``{words, held, moved, account,
+    #: resets_at, choice}``. ``held``: it would run its account out and no
+    #: other account of the group has room, so it waits for the user's press
+    #: (``choice``: ``anyway`` / ``wait``); ``moved``: it started on another
+    #: account of the group. Additive; NULL on an older table reads as "".
+    forecast_json: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     started_at: datetime | None = None
@@ -258,6 +265,32 @@ def _notes(row: Any) -> list[dict[str, Any]]:
     except (TypeError, ValueError):
         return []
     return [n for n in raw if isinstance(n, dict)] if isinstance(raw, list) else []
+
+
+#: Next leaps 46-b: the user's two answers to a held task.
+CHOICE_ANYWAY = "anyway"
+CHOICE_WAIT = "wait"
+FORECAST_CHOICES = (CHOICE_ANYWAY, CHOICE_WAIT)
+#: The keys a task's look ahead keeps (everything else is dropped).
+_FORECAST_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice")
+
+
+def forecast_of(row: Any) -> dict[str, Any]:
+    """A task's kept look ahead (``forecast_json``), cleaned: ``{}`` when
+    there is none. Pure."""
+    try:
+        data = json.loads(getattr(row, "forecast_json", "") or "{}")
+    except (TypeError, ValueError):
+        data = {}
+    if not isinstance(data, dict) or not str(data.get("words") or "").strip():
+        return {}
+    out: dict[str, Any] = {k: str(data[k])[:MAX_NOTE_CHARS] for k in _FORECAST_KEYS
+                           if isinstance(data.get(k), str) and data.get(k)}
+    out["held"] = data.get("held") is True
+    out["moved"] = data.get("moved") is True
+    if out.get("choice") not in FORECAST_CHOICES:
+        out.pop("choice", None)
+    return out
 
 
 def morning_of(row: Any) -> dict[str, Any]:
@@ -319,6 +352,9 @@ def view(row: Any) -> dict[str, Any]:
         **_source_view(row),
         # H-1: queued inside Local only work; its session runs Local only.
         "local_only": getattr(row, "local_only", False) is True,
+        # Next leaps 46-b: what the look ahead said (held for the user's
+        # press, or started on another account of the group); {} for none.
+        "forecast": forecast_of(row),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
         "started_at": _iso(row.started_at),
@@ -495,6 +531,9 @@ def edit_task(engine: Any, task_id: str, changes: dict[str, Any]) -> dict[str, A
         if "try_on" in changes:
             picks = list(changes["try_on"] or [])
             row.try_on_json = json.dumps(picks) if picks else ""
+        # Next leaps 46-b: an edited task is looked at again before it starts
+        # (its folder, model or account may tell another story).
+        row.forecast_json = ""
         row.updated_at = utcnow()
         db.add(row)
         db.commit()
@@ -792,6 +831,53 @@ def report_ended(engine: Any, task_id: str, *, event_bus: Any = None) -> dict[st
     except Exception:  # noqa: BLE001 — the task's own record stands
         log.warning("night task %s could not report to its chat", task_id, exc_info=True)
         return {"ok": False, "why": "could not report"}
+
+
+FORECAST_NOT_HELD = "This task is not waiting for an answer about its account."
+
+
+def set_forecast(engine: Any, task_id: str, forecast: "dict[str, Any] | None") -> bool:
+    """Keep (or, with None / ``{}``, clear) a QUEUED task's look ahead
+    (next leaps 46-b). False when the task is not queued. BLOCKING; never
+    raises."""
+    try:
+        with _RECORD_LOCK, session_scope(engine) as db:
+            row = db.get(NightTaskRecord, str(task_id or ""))
+            if row is None or row.state != QUEUED:
+                return False
+            row.forecast_json = json.dumps(forecast) if forecast else ""
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            return True
+    except Exception:  # noqa: BLE001 — the next pass looks again
+        log.warning("a night task's look ahead could not be kept", exc_info=True)
+        return False
+
+
+def choose_forecast(engine: Any, task_id: str, choice: str) -> dict[str, Any]:
+    """The user's answer to a HELD task (next leaps 46-b): ``anyway`` starts
+    it on the next pass on its account; ``wait`` starts it once its account's
+    window has reset. Only a queued task the look ahead holds. BLOCKING."""
+    if choice not in FORECAST_CHOICES:
+        raise NightRefused("Choose Start anyway or Wait for the reset.")
+    with _RECORD_LOCK, session_scope(engine) as db:
+        row = db.get(NightTaskRecord, str(task_id or ""))
+        if row is None:
+            raise NightRefused(NOT_FOUND, 404)
+        if row.state != QUEUED:
+            raise NightRefused(ENDED_EDIT if row.state != RUNNING else RUNNING_EDIT, 409)
+        kept = forecast_of(row)
+        if not kept.get("held"):
+            raise NightRefused(FORECAST_NOT_HELD, 409)
+        data = json.loads(row.forecast_json or "{}")
+        data["choice"] = choice
+        row.forecast_json = json.dumps(data)
+        row.updated_at = utcnow()
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return view(row)
 
 
 CANCELLED_BEFORE = "You cancelled it before it started."

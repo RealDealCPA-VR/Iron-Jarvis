@@ -54,7 +54,7 @@ import { decodeComments } from "@/lib/codeComments";
 import { SentComments } from "@/components/harness/CommentChips";
 import { ReplyPictures } from "@/components/harness/ReplyPictures";
 import { PrCommentsLine } from "@/components/harness/PrCommentsLine";
-import { accountMoveLine, decodeAccountLimit, decodeAccountMove, limitCardWords } from "@/lib/buildAccounts";
+import { accountMoveLine, decodeAccountLimit, decodeAccountMove, decodeForecastLine, limitCardWords } from "@/lib/buildAccounts";
 import {
   decodeFinish,
   decodeStepLimit,
@@ -368,6 +368,13 @@ function HarnessMessageRowImpl({
           <SentPicks files={m.filePaths} skill={m.skill} />
           {/* v1.544.0: the comments on changed code it carried (read only). */}
           <SentComments comments={sentComments} />
+          {/* Next leaps 46-b: which account this turn starts on, and why
+              (the look ahead's sentence, written before it started). */}
+          {decodeForecastLine(m.forecast) ? (
+            <p data-testid="harness-forecast-line" className="max-w-[88%] text-right text-[12px] text-zinc-400">
+              {decodeForecastLine(m.forecast)}
+            </p>
+          ) : null}
           {/* v1.370.0: rewind to before this message (two presses;
               a refusal is listed in words). Only a message the
               daemon wrote has a turn to rewind to. */}

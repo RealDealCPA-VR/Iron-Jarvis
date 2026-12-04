@@ -581,6 +581,16 @@ export function accountMoveLine(move: AccountMove): string {
   return `${move.fromName} reached its limit; carried on with ${move.toName} (same group).`;
 }
 
+/** Next leaps 46-b: the look ahead's line on a turn's question — the
+ *  daemon's own sentence ("<A> has 25% of its 5-hour window left (measured 3
+ *  minutes ago); this task usually takes about 40% (estimated from the last 5
+ *  replies in this folder), so it starts on <B> (same group)."), or "" for
+ *  junk (an older line has none). */
+export function decodeForecastLine(raw: unknown): string {
+  const r = rec(raw);
+  return r ? str(r.words, 400).trim() : "";
+}
+
 /** Said for an account whose usage the vendor has not reported yet — never
  *  "0%" (the numbers arrive only after a call). */
 export const USAGE_NOT_KNOWN = "usage not known yet";

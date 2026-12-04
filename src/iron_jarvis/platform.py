@@ -1952,6 +1952,12 @@ def build_platform(
     from .iron_proxy.service import IronProxyService as _IronProxyService
 
     platform.iron_proxy = _IronProxyService(config)
+    # Next leaps 46-b: where what is learned about each account's windows is
+    # kept (``providers.forecast.observe_call``, fed by the reads that already
+    # ride every finished call on an account).
+    from .providers import forecast as _forecast
+
+    _forecast.bind(engine)
     # Provider availability asks it (CACHED snapshot, never a call): a
     # signed-out default login must not hide a usable Iron-Proxy account.
     platform.providers.iron_proxy_usable = platform.iron_proxy.has_usable_account

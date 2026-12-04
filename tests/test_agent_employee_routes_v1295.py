@@ -130,7 +130,10 @@ def test_hiring_with_every_field_shows_the_whole_job_card(client):
     assert set(allowance) == {
         "month", "tokens", "usd", "spent_tokens", "spent_usd", "runs", "pct",
         "left_tokens", "left_usd", "status",
+        # Next leaps 46-b (moved on purpose): the card's look ahead day.
+        "runs_out_day",
     }
+    assert allowance["runs_out_day"] is None
 
 
 def test_a_bounded_allowance_reads_ok_with_nothing_spent(client):

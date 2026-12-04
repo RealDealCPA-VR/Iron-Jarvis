@@ -192,6 +192,10 @@ LINE_KEYS: tuple[str, ...] = (
     # reply that did: {from, fromName, to, toName, group} — "<A> reached its
     # limit; carried on with <B> (same group)".
     "accountMove",
+    # Next leaps 46-b: on the question of a turn the look ahead spoke about
+    # (``providers/forecast.Look.line``: {words, from, fromName, to?, toName?,
+    # group?, resetsAt?}) — which account it starts on, and why.
+    "forecast",
     # v1.397.0 (try one task on several models, ``harness/attempts``): on the
     # reply of a "try this with A, B and C" turn, the ATTEMPTS card — each
     # attempt's model, account, branch, tests, files, time and usage, why it

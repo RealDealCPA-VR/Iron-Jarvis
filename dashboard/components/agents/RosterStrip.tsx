@@ -82,7 +82,7 @@
 import { type ReactElement, useState } from "react";
 import { Briefcase, ChevronDown, MessageCircle, PauseCircle, WifiOff } from "lucide-react";
 import { useApi } from "@/lib/useApi";
-import { allowanceSummary, formatTokens, timeAgo } from "@/lib/format";
+import { allowancePaceWords, allowanceSummary, formatTokens, timeAgo } from "@/lib/format";
 import type { AgentAllowance, AgentHealth } from "@/lib/types";
 import { Card } from "@/components/ui";
 import { Reveal } from "@/components/motion";
@@ -238,11 +238,13 @@ export function AllowanceMeter({
   if (!allowanceShown(allowance)) return null;
   const pct = Math.max(0, Math.min(100, typeof allowance.pct === "number" ? allowance.pct : 0));
   const text = allowanceSummary(allowance);
+  // Next leaps 46-b: at this month's pace, when it uses its allowance up.
+  const pace = allowancePaceWords(allowance);
   return (
     <div
       data-testid={testId}
       data-status={allowance.status}
-      title={compact ? text : undefined}
+      title={compact ? [text, pace].filter(Boolean).join(" ") : undefined}
       className={compact ? "mt-1" : "mt-1 space-y-0.5"}
     >
       <div
@@ -271,6 +273,11 @@ export function AllowanceMeter({
           {text}
         </p>
       )}
+      {!compact && pace ? (
+        <p data-testid={`${testId}-pace`} className="text-[11px] text-zinc-500">
+          {pace}
+        </p>
+      ) : null}
     </div>
   );
 }

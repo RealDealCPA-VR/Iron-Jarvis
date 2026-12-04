@@ -34,7 +34,7 @@ import asyncio
 import calendar
 import inspect
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..core.ids import utcnow
@@ -47,6 +47,12 @@ CUSTOM_PREFIX = "custom:"
 #: Thresholds, in percent of the allowance.
 WARNING_AT = 80
 EXHAUSTED_AT = 100
+
+#: Next leaps 46-b: the card's look ahead ("at this rate it uses its
+#: allowance about the 20th") speaks only after this many runs this month
+#: and one whole day of it — with less, nothing is said.
+PACE_MIN_RUNS = 3
+PACE_MIN_SECONDS = 86_400.0
 
 
 def month_key(now: datetime | None = None) -> str:
@@ -208,7 +214,31 @@ def allowance_state(record: Any, spend: dict | None, now: datetime | None = None
         "left_tokens": max(0, tokens - spent_tokens) if tokens > 0 else None,
         "left_usd": max(0.0, usd - spent_usd) if usd > 0 else None,
         "status": status,
+        # Next leaps 46-b: the day of the month this month's pace uses it up.
+        "runs_out_day": runs_out_day(max(ratios) if ratios else 0.0, runs, now),
     }
+
+
+def runs_out_day(ratio: float, runs: int, now: datetime | None = None) -> int | None:
+    """Next leaps 46-b: at this month's pace (``ratio`` of the allowance
+    used so far, over the time gone so far — an estimate), the day of the
+    month the agent uses its allowance up. None — nothing said — for an
+    unlimited or used-up allowance, fewer than :data:`PACE_MIN_RUNS` runs or
+    less than a day of the month gone, or a pace that does not use it up
+    before the month ends. Pure (UTC, the allowance's own month)."""
+    try:
+        ratio = float(ratio)
+    except (TypeError, ValueError):
+        return None
+    if not (0.0 < ratio < 1.0) or int(runs or 0) < PACE_MIN_RUNS:
+        return None
+    start, end = _month_bounds(now)
+    moment = _naive(now) or _naive(utcnow())
+    gone = (moment - start).total_seconds()
+    if gone < PACE_MIN_SECONDS:
+        return None
+    when = start + timedelta(seconds=gone / ratio)
+    return when.day if when < end else None
 
 
 def state_for(record: Any, engine, now: datetime | None = None) -> dict:

@@ -1083,11 +1083,16 @@ def night_setup(task: dict[str, Any]) -> dict[str, Any]:
     return setup
 
 
-async def start_task(d: Any, task: dict[str, Any]) -> bool:
+async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
     """Start ONE queued task: its session on a NEW branch (the one create
     path), then its first turn (or its attempts), as Iron Jarvis's own
     (``started_by="night"``). True when it started; a refusal ends the task
-    FAILED with the reason in words. The caller holds its slot."""
+    FAILED with the reason in words. The caller holds its slot.
+
+    Next leaps 46-b: ``plan`` (``harness/night_forecast.Decision``) — a
+    ``move`` starts the session on another account of the task's group (the
+    look ahead's ``account``, validated like any account) and the session's
+    first line (its question's ``forecast``) and the Tonight row say why."""
     from .build import (
         CreateRefused,
         SessionBusy,
@@ -1135,10 +1140,29 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
                 )
                 if why:
                     raise CreateRefused(why)
-            setup = await asyncio.to_thread(_with_initial_account, platform, setup, account)
+            from ...harness import night_forecast as NF
+
+            # 46-b (D-46.1): another account of the group, never the user's
+            # own pick (``decide`` moves only a task with no account). A move
+            # the account checks refuse now (turned off since) starts it on
+            # its Default, as before, and says nothing.
+            moved = (plan is not None and getattr(plan, "kind", "") == NF.MOVE and bool(plan.account)
+                     and not account)
+            first_setup = setup
+            try:
+                setup = await asyncio.to_thread(
+                    _with_initial_account, platform, first_setup, plan.account if moved else account,
+                )
+            except HTTPException:
+                if not moved:
+                    raise
+                moved = False
+                setup = await asyncio.to_thread(_with_initial_account, platform, first_setup, "")
             row, _note = await create_session_row(
                 d, folder, title=title_of(task["words"]), setup=setup, branch=True,
             )
+            if moved and plan.keep:
+                await asyncio.to_thread(_keep_moved, engine, tid, plan.keep)
             git = B.facts_of(_setup_of(row)) or {}
             await asyncio.to_thread(
                 N.set_session, engine, tid, thread_id=row.id, branch=str(git.get("branch") or ""),
@@ -1193,6 +1217,9 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
                 await start_build_turn(
                     d, row.id, task["words"], turn_id,
                     started_by=N.BY_PHONE if task.get("from_phone") else N.BY_NIGHT,
+                    # 46-b: the session's first line says why it started on
+                    # another account of the group.
+                    forecast_line=plan.line if moved else None,
                     model_note="\n\n".join(n for n in (
                         TEAM_NOTE if task.get("team") else "",
                         SEALED_MODEL_NOTE if sealed else "",  # 29-a: where its commands run
@@ -1253,6 +1280,26 @@ async def start_task(d: Any, task: dict[str, Any]) -> bool:
         _STARTING_TASKS.discard(tid)
 
 
+def _keep_moved(engine: Any, task_id: str, keep: dict[str, Any]) -> None:
+    """Next leaps 46-b: a task that started on another account of its group
+    keeps the sentence on its Tonight row (written while it is running, so not
+    through ``N.set_forecast``, which keeps a QUEUED task's). Never raises."""
+    import json as _json
+
+    from ...core.db import session_scope
+
+    try:
+        with N._RECORD_LOCK, session_scope(engine) as db:
+            row = db.get(N.NightTaskRecord, str(task_id or ""))
+            if row is None:
+                return
+            row.forecast_json = _json.dumps(keep)
+            db.add(row)
+            db.commit()
+    except Exception:  # noqa: BLE001 — the session's first line still says it
+        log.warning("a night task's account move could not be kept on its row", exc_info=True)
+
+
 def _pass_lock(platform: Any) -> asyncio.Lock:
     """ONE pass at a time per platform (v1.398.0 review): two passes that
     overlapped (the loop's and another caller's) each counted the room before
@@ -1274,6 +1321,8 @@ async def night_pass(d: Any) -> dict[str, list[str]]:
 
 
 async def _night_pass(d: Any) -> dict[str, list[str]]:
+    from ...harness import night_forecast as NF
+
     out: dict[str, list[str]] = {"settled": [], "started": [], "summaries": []}
     out["settled"] = await settle_running(d)
     # v1.399.0 (N2): a night whose last task just ended, or whose window has
@@ -1311,9 +1360,21 @@ async def _night_pass(d: Any) -> dict[str, list[str]]:
             continue  # one per folder: it waits for the folder's task to end
         if weight > room:
             break  # it waits for room (the tasks after it keep their order)
+        # Next leaps 46-b: will it run its account out? Held for the user's
+        # press (Start anyway / Wait for the reset) — skipped, the tasks after
+        # it go on — or started on another account of its group.
+        plan = await asyncio.to_thread(NF.decide, platform, task, N.now_local())
+        if plan.kind in (NF.HOLD, NF.SKIP):
+            if plan.keep is not None:
+                await asyncio.to_thread(N.set_forecast, engine, task["id"], plan.keep or None)
+            continue
         if not _hold(d, task["id"]):
             break  # every "Runs at once" slot is busy: nothing more this pass
-        started = await start_task(d, task)
+        if plan.keep is not None and plan.kind != NF.MOVE:
+            # Cleared only once it really starts: a press that met a full
+            # pass is kept for the next one.
+            await asyncio.to_thread(N.set_forecast, engine, task["id"], plan.keep or None)
+        started = await start_task(d, task, plan)
         if started:
             busy.add(key)
             room -= weight
@@ -1381,6 +1442,14 @@ class NightTaskPatch(BaseModel):
     team: bool | None = None
     try_on: list[TryOnBody] | None = Field(default=None, max_length=10)
     account: str | None = Field(default=None, max_length=120)
+
+
+class ForecastChoiceBody(BaseModel):
+    """Next leaps 46-b: the user's answer to a task held because it would
+    run its account out: ``anyway`` (Start anyway) or ``wait`` (Wait for the
+    reset)."""
+
+    choice: str = Field(default="", max_length=20)
 
 
 class MoveBody(BaseModel):
@@ -1691,6 +1760,20 @@ def register(app: FastAPI, d: Any) -> None:
         except N.NightRefused as exc:
             raise _refused(exc) from None
         return {"queued": queued}
+
+    @app.post("/build/night/{task_id}/forecast")
+    def night_forecast_choice(task_id: str, body: ForecastChoiceBody) -> dict[str, Any]:
+        """Next leaps 46-b: Start anyway / Wait for the reset on a task the
+        look ahead held (it would run its account out and no other account of
+        its group has room). The night loop is woken: Start anyway starts it on
+        the next pass (inside the window), Wait for the reset once its
+        account's window has reset."""
+        try:
+            task = N.choose_forecast(d.platform.engine, task_id, body.choice.strip().lower())
+        except N.NightRefused as exc:
+            raise _refused(exc) from None
+        wake_night_loop()
+        return task
 
     @app.post("/build/night/{task_id}/cancel")
     def night_cancel(task_id: str) -> dict[str, Any]:

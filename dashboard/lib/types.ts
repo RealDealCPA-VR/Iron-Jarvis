@@ -1061,6 +1061,9 @@ export interface AgentAllowance {
   left_tokens: number | null;
   left_usd: number | null;
   status: "unlimited" | "ok" | "warning" | "exhausted";
+  /** Next leaps 46-b: at this month's pace, the day of the month it uses its
+   *  allowance up (an estimate); null / absent = nothing to say. */
+  runs_out_day?: number | null;
 }
 
 /** Why and when a custom agent was paused (v1.295.0); null = working. */

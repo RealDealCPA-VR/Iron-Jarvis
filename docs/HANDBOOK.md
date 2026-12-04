@@ -129,6 +129,47 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Know which account a long task will run out, before it starts (v1.658.0)
+
+Before some work starts on one of your Claude Code or Codex accounts, Iron
+Jarvis now looks ahead: will this task use more of the account's usage
+window than it has left? There is nothing to set up. It learns from the work
+you already do, and says nothing until it knows enough.
+
+- **What it says.** One sentence, where you see the work start: *This task
+  needs about 40% of a 5-hour window (estimated from the last 6 night tasks
+  in this folder). Account A has 25% left (measured 3 minutes ago). Starting
+  on Account B.* What a task needs is an estimate from the last similar tasks
+  in the same folder (up to 10); what is left is the account's own measured
+  figure, with how long ago it was read. When nothing else has room it says
+  how far the task will likely get, and when the account resets.
+- **Where.** Under the first message of a new coding session (Chat › Code),
+  and on the task's row on Coding sessions › Tonight. A custom agent's card
+  also says, once its month has a pace: *At this rate it uses its allowance
+  about the 20th (estimated from this month so far).*
+- **When it starts the work on another account.** Only when the account it
+  would start on is the default one that nobody picked, and another account
+  in the same account group, for the same tool, has room for it. It is not
+  moved to an account in another group, to another tool's account, to an
+  account signed in to the same Claude login, or to an account billed per
+  use. An account you picked for the session or the task is not moved.
+- **A Tonight task that would run out waits for you.** When nothing in its
+  group has room, its row says why and offers **Start anyway** (it starts on
+  its own account) and **Wait for the reset** (it starts by itself once the
+  account's window has reset, and the row says when). The tasks after it go
+  on. A coding session you start yourself is not held: it starts, and the
+  sentence says how far it will likely get.
+- **When it says nothing.** With fewer than 3 earlier tasks in the folder,
+  no recent reading of the account's window, or not yet enough work seen to
+  know how fast that window fills, nothing is said and the work starts as
+  before. Local only work does not run on these accounts, so it is not
+  looked at.
+- **What it reads.** The usage figures that already come back with each
+  finished request on an account. It does not ask the account's usage page
+  for anything more.
+
+---
+
 ## Your own models get the tools a job needs (v1.660.1)
 
 A model on a server of your own is no longer held to three tools a reply

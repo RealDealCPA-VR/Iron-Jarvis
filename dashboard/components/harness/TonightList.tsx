@@ -43,10 +43,15 @@ import {
   EMERGENCY_LINE,
   FROM_PHONE_WORDS,
   NIGHT_POLL_MS,
+  START_ANYWAY,
+  WAIT_FOR_RESET,
   addNight,
+  asksForecast,
   cancelNight,
+  chooseForecast,
   editNight,
   folderName,
+  forecastWords,
   howItRunsWords,
   listNight,
   mainChangedWords,
@@ -455,6 +460,13 @@ function TaskRow({
           <span className="min-w-0">{mainChangedWords(task)}</span>
         </p>
       ) : null}
+      {/* Next leaps 46-b: which account it starts on, and why — never
+          folded; a held task waits for one of the two presses below. */}
+      {forecastWords(task.forecast) ? (
+        <p data-testid={`tonight-forecast-${task.id}`} className="break-words text-[12px] text-zinc-400">
+          {forecastWords(task.forecast)}
+        </p>
+      ) : null}
       {/* 29-a: the sealed sentence (read from the record), and the changed
           files that run by themselves once the work is taken — never folded. */}
       {sealedWords(task.notes) ? (
@@ -483,6 +495,26 @@ function TaskRow({
         </details>
       ) : null}
       <div className="flex flex-wrap items-center gap-1">
+        {asksForecast(task) ? (
+          <>
+            <button
+              type="button"
+              data-testid={`tonight-start-anyway-${task.id}`}
+              onClick={() => void act(() => chooseForecast(task.id, "anyway"))}
+              className={QUIET_BUTTON}
+            >
+              {START_ANYWAY}
+            </button>
+            <button
+              type="button"
+              data-testid={`tonight-wait-reset-${task.id}`}
+              onClick={() => void act(() => chooseForecast(task.id, "wait"))}
+              className={QUIET_BUTTON}
+            >
+              {WAIT_FOR_RESET}
+            </button>
+          </>
+        ) : null}
         {task.state === "queued" ? (
           <>
             <button

@@ -298,6 +298,7 @@ _LATE_MODEL_MODULES = (
     "..documents.versions",   # DocVersion — a version of a document changed on the canvas (next leaps 34-a)
     "..memory.excluded",      # MemoryExcluded — what not to bring up again (next leaps 15-b)
     "..browser.jarvis_sites",  # JarvisBrowserSite — the sites the Jarvis browser may open (next leaps 07-a)
+    "..providers.forecast",   # AccountRate — how much of a window an account's tokens take (next leaps 46-b)
 )
 
 

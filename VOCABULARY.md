@@ -154,6 +154,7 @@ PR that ships it.
 | The value that changes each time the job runs | **Which file?** (the question, in the user's words) | input, parameter, variable |
 | A workflow's earlier saved steps | **Earlier versions** (the press on the Workflows page), **earlier version**, **Put back** | revision, rollback, restore, version history, snapshot |
 | Works with no internet connection | **works offline** | air-gapped, no egress |
+| Before a long task starts, whether its account would run out, and where it starts instead (next leaps 46-b: a coding session's first message, a row on Tonight, a custom agent's card) | the sentence reads **This task needs about 40% of a 5-hour window (estimated from the last 6 night tasks in this folder). Account A has 25% left (measured 3 minutes ago). Starting on Account B.**, or **…, so it will likely run out about halfway. It resets at 3:40 PM.**; a Tonight task that waits offers **Start anyway** and **Wait for the reset**, and after the second reads **Waits for Account A's reset at 3:40 PM, then starts by itself.**; an agent's card reads **At this rate it uses its allowance about the 20th (estimated from this month so far).** | forecast, projection, quota, burn rate (never shown) |
 
 Two-way is a per-destination *upgrade*, not a new noun (decided in the
 messaging plan, shipped v1.136.0): the toggle that creates one reads

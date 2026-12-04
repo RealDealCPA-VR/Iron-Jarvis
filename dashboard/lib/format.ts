@@ -121,6 +121,24 @@ export function allowanceSummary(a: AgentAllowance): string {
   return parts.join(" · ");
 }
 
+/** "1st", "2nd", "3rd", "11th", "20th", "22nd". */
+export function ordinalDay(n: number): string {
+  const v = Math.trunc(n);
+  const teen = v % 100 >= 11 && v % 100 <= 13;
+  const tail = teen ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[v % 10] ?? "th";
+  return `${v}${tail}`;
+}
+
+/** Next leaps 46-b: the card's look ahead — "At this rate it uses its
+ *  allowance about the 20th (estimated from this month so far)." — or ""
+ *  when the daemon has nothing to say (too few runs, too early in the month,
+ *  or the pace does not use it up this month). */
+export function allowancePaceWords(a: AgentAllowance | null | undefined): string {
+  const day = a?.runs_out_day;
+  if (a?.status === "exhausted" || typeof day !== "number" || !Number.isInteger(day) || day < 1 || day > 31) return "";
+  return `At this rate it uses its allowance about the ${ordinalDay(day)} (estimated from this month so far).`;
+}
+
 /* ---- v1.316.0: big numbers at a glance, money in one format ------------- */
 
 /** "1.52B", "3.15M", "12.4K" — a count read at a glance (Intl compact, at most
