@@ -24,6 +24,10 @@ The rules, each pinned by a test:
   asked right before every trial: a refusal is final for that model; "not
   known yet" (a model server whose routing nobody has read) waits.
 * **Never picks a model for you.** It measures; choosing stays the user's.
+* **One more look for a card whose native check never ran.** A model marked
+  done whose card says its native tool check errored inside Iron Jarvis
+  (:func:`native_check_unread`) is queued once more after the fix; the look
+  replaces that note, so it is never queued for it again.
 
 State is ``<home>/envelopes/trials.json`` (names and states only), written off
 the loop. Every reading here is a plain callable, injected; time is an
@@ -86,6 +90,27 @@ PENDING = "pending"
 DONE = "done"
 LEFT = "left"
 
+#: What a card's native note says when the native check never reached the
+#: model: before the probe transport converted the battery's tool spec
+#: (``routes/envelope.adapter_tools``), the adapter raised this inside Iron
+#: Jarvis before any request. The converter always names the tool, so no
+#: battery writes it any more.
+_UNREAD_NATIVE = "native errored (KeyError: 'name')"
+
+
+def native_check_unread(profile: Any) -> bool:
+    """Does this saved card say its native tool check never reached the
+    model (the note above, and native not measured)? Such a card gets ONE
+    more look from the idle trial: the look replaces the note (a score, or
+    the server's own refusal), so it is never asked again. Never raises."""
+    try:
+        if profile is None or profile.field_measured("tool_protocols.native"):
+            return False
+        note = str((profile.probe_notes or {}).get("tool_protocols.native") or "")
+        return _UNREAD_NATIVE in note
+    except Exception:  # noqa: BLE001
+        return False
+
 
 @dataclass
 class Readings:
@@ -138,6 +163,12 @@ class AutoTrials:
     #: it changes, a model LEFT alone (refused, cut short, failed) is looked
     #: at again, its count starting afresh.
     fingerprint: Callable[[str, str], str] = lambda provider, model: ""
+    #: ``(provider, model) -> bool``: does a model already tried deserve ONE
+    #: more look, its saved card's native check never having reached the
+    #: model (:func:`native_check_unread`)? BLOCKING-cheap (one card read).
+    #: Asked of the models marked done, once a start (such a card was only
+    #: ever written by a build before the fix).
+    one_more_look: Callable[[str, str], bool] = lambda provider, model: False
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep
     #: Wall-clock seconds (saved across restarts); a test injects its own.
     clock: Callable[[], float] = time.time
@@ -150,6 +181,8 @@ class AutoTrials:
     _failed_this_idle: set = field(default_factory=set)
     _dirty: bool = False
     _loaded: bool = False
+    #: The models marked done were asked :attr:`one_more_look` this start.
+    _done_looked: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
     #: The (provider, model) being tried right now, or None.
     running: "tuple[str, str] | None" = None
@@ -298,11 +331,28 @@ class AutoTrials:
     def _look_again(self) -> None:
         """BLOCKING-cheap: a model LEFT alone, or waiting with cuts counted,
         whose address or proxy routing changed since its verdict is looked
-        at again, its count afresh."""
+        at again, its count afresh. Once a start, a model marked done whose
+        saved card asks for :attr:`one_more_look` is looked at again too."""
         try:
             now_s = float(self.clock())
         except Exception:  # noqa: BLE001
             now_s = 0.0
+        if not self._done_looked:
+            self._done_looked = True
+            with self._lock:
+                done = [k for k, e in self._models.items() if e.state == DONE]
+            for key in done:
+                provider, model = key.split("\u0000", 1)
+                try:
+                    again = bool(self.one_more_look(provider, model))
+                except Exception:  # noqa: BLE001
+                    again = False
+                if again:
+                    with self._lock:
+                        entry = self._models.get(key)
+                        if entry is not None and entry.state == DONE:
+                            entry.state, entry.cuts, entry.why, entry.left_at = PENDING, 0, "looked at again", 0.0
+                            self._dirty = True
         with self._lock:
             for key, e in self._models.items():
                 # An asleep server's model, left after its trials measured

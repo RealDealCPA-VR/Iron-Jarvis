@@ -44,7 +44,9 @@ Design decisions, recorded here because each one had a wrong alternative:
   adapter path records NOTHING: chat history, the ToolInvocation ledger, and
   Usage accounting all live in the layers this deliberately bypasses, so
   probe traffic cannot masquerade as user conversation or billable turns.
-  Probes may pass ``response_format`` (the strict_json rung). Since Wave C
+  The battery's ``tools`` are in the OpenAI wire shape; the transport hands
+  the adapter the app's flat shape (``adapter_tools``), the one every
+  adapter reads. Probes may pass ``response_format`` (the strict_json rung). Since Wave C
   (v1.203.0) the transport FORWARDS ``response_format`` / ``tool_choice`` /
   ``extra_body`` to ``adapter.complete`` — the additive guided-decoding
   kwargs — but only when the adapter's signature can accept them (checked
@@ -110,11 +112,43 @@ def _accepted_guided_kwargs(adapter: Any) -> frozenset[str]:
     return frozenset(name for name in _GUIDED_KWARGS if name in params)
 
 
+def adapter_tools(tools: Any) -> list[Any]:
+    """The battery's tool specs in the shape every Iron Jarvis adapter reads,
+    the app's FLAT one: ``{"name", "description", "input_schema"}`` (the
+    registry's own shape; ``OpenAIAdapter._to_openai_tools`` and
+    ``fleet.anthropic_compat.to_tools`` read ``name`` at the top).
+
+    The battery keeps the OpenAI wire shape it was ported with
+    (``envelope/probes._TOOL_SPEC``: ``{"type": "function", "function":
+    {"name", "description", "parameters"}}``). Handed on as it was, the
+    OpenAI-shaped adapter raised ``KeyError: 'name'`` before any request and
+    the Anthropic-shaped fleet adapter dropped the tool, so the native check
+    never reached a model (every measured card read "native errored
+    (KeyError: 'name')"). A nested function spec is converted; anything else
+    (already flat, or a shape this does not know) passes through unchanged.
+    THE one converter: every transport that hands a probe's ``tools`` to an
+    adapter calls it."""
+    out: list[Any] = []
+    for spec in tools or []:
+        fn = spec.get("function") if isinstance(spec, dict) else None
+        if isinstance(fn, dict) and fn.get("name"):
+            params = fn.get("parameters")
+            out.append({
+                "name": str(fn["name"]),
+                "description": str(fn.get("description") or ""),
+                "input_schema": params if isinstance(params, dict) else {},
+            })
+        else:
+            out.append(spec)
+    return out
+
+
 def probe_transport(adapter: Any):
     """An async ``complete(messages, **kw) -> ProbeReply`` over ONE resolved
     adapter — the battery's transport seam. The adapter is resolved by the
     caller (``manager.get(provider, model)``), so the pin is total: no
-    failover, no mock fallback, no router.
+    failover, no mock fallback, no router. A probe's ``tools`` reach the
+    adapter in the app's flat shape (:func:`adapter_tools`).
 
     Guided-decoding kwargs (Wave C): ``response_format`` / ``tool_choice`` /
     ``extra_body`` are FORWARDED to ``adapter.complete`` so the strict_json
@@ -145,7 +179,7 @@ def probe_transport(adapter: Any):
         resp = await adapter.complete(
             system="\n\n".join(system_parts),
             messages=msgs,
-            tools=list(kw.get("tools") or []),
+            tools=adapter_tools(kw.get("tools")),
             **guided,
         )
         return ProbeReply(
@@ -484,8 +518,19 @@ def register(app: FastAPI, d) -> None:
         await _run_probe(key, provider, model, base_url, home, stored, auto=True)
 
     def _measured(provider: str, model: str) -> bool:
+        # A card whose native check never reached the model (saved before the
+        # probe transport converted the tool spec) is not a measurement the
+        # idle trial may skip: its look is not done until that check ran.
         profile = load_profile(Path(d.platform.config.home), provider, model)
-        return profile is not None and profile.is_measured()
+        return (
+            profile is not None and profile.is_measured()
+            and not _autotrial.native_check_unread(profile)
+        )
+
+    def _one_more_look(provider: str, model: str) -> bool:
+        return _autotrial.native_check_unread(
+            load_profile(Path(d.platform.config.home), provider, model)
+        )
 
     def _stopped() -> bool:
         from ...agents.orchestrator import emergency_stop_on
@@ -501,6 +546,7 @@ def register(app: FastAPI, d) -> None:
         # and any other name that is not a local server, never).
         is_trusted=lambda provider: not d.platform.providers.is_own_model_provider(provider),
         measured=_measured,
+        one_more_look=_one_more_look,
         refusal=lambda provider, model: trial_refusal(d, provider, model),
         run=_auto_run,
         idle_seconds=input_idle_seconds,
