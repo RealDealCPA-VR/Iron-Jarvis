@@ -170,6 +170,12 @@ class SpendCheck:
     #: this" comes from the tool's own contract (``tools/reversible``), so a
     #: deletion's card promised an Undo right beside "this cannot be undone".
     irreversible: bool = False
+    #: The owner, 2026-12-04 ("if it is on auto mode it should simply do the
+    #: work"): Auto drops this verdict, so the call is decided like any other
+    #: under Auto's own rules. Only the git guard sets it, and only for
+    #: everyday git and GitHub work (``harness/git_guard.auto_runs``); what
+    #: cannot be put back keeps False and cards in every level.
+    auto_skips: bool = False
 
 
 @dataclass
@@ -537,9 +543,14 @@ async def spend_checks_for(
     v1.407.2: a FILE EDIT with no check of its own gets Ask first's guard
     (:func:`guarded_edit_check`, off the loop). ``approval_mode`` is the
     turn's posture: under ``yolo`` ("Don't ask") a verdict marked
-    ``dont_ask_skips`` is dropped, so that call runs exactly as before."""
+    ``dont_ask_skips`` is dropped, so that call runs exactly as before.
+    Under ``auto`` a verdict marked ``auto_skips`` is dropped the same way
+    (everyday git and GitHub work in a coding session): the lane then decides
+    the call as it decides any other command under Auto."""
     out: dict[int, SpendCheck] = {}
-    dont_ask = str(approval_mode or "").strip().lower() == "yolo"
+    mode = str(approval_mode or "").strip().lower()
+    dont_ask = mode == "yolo"
+    auto = mode == "auto"
     for tc in calls or []:
         name = str(getattr(tc, "name", "") or "")
         if names is not None and name not in names:
@@ -565,6 +576,8 @@ async def spend_checks_for(
             except Exception:  # noqa: BLE001 — the guard never stops a turn
                 verdict = None
         if verdict is not None and dont_ask and getattr(verdict, "dont_ask_skips", False):
+            continue
+        if verdict is not None and auto and getattr(verdict, "auto_skips", False) is True:
             continue
         if verdict is not None:
             out[id(tc)] = verdict

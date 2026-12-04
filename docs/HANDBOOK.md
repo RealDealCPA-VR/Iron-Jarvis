@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.659.0 (2026-11-19).*
+holds itself to. Current as of v1.660.0 (2026-11-19).*
 
 ---
 
@@ -128,6 +128,42 @@ job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
 
 ---
+
+## Auto no longer asks about everyday git and GitHub work (v1.660.0)
+
+In **Chat › Code** and **Build › Code**, with the approval level on **Auto**,
+a commit, a push, a pull request, a change on GitHub (running a workflow
+again, turning on Pages, closing an issue) and taking work out of git's stash
+now go ahead without a card. Before, each of these asked every time in every
+level, Auto included, so a reply could wait for hours on a card nobody saw.
+There is nothing to set up: a chat that is already on Auto simply stops asking
+about these.
+
+- **What still asks under Auto, every time.** Anything that cannot be put
+  back: a force push, a push that deletes a branch on your remote, a history
+  rewrite (an amend, a rebase, a reset to another commit), throwing away work
+  that is not committed, deleting a branch or a tag, and changing git's extra
+  copies of the repository. Anything that changes where your work goes or who
+  can see it: a git setting such as where `origin` points, creating a
+  repository on GitHub, changing who can see one, deleting anything on GitHub,
+  and GitHub sign-in, secrets and keys. And git that is not typed plainly:
+  through a git alias, with a `-c` setting on the line, or inside another
+  command's quoted line.
+- **What is added to a push is still read.** `git push && rm -rf build` still
+  asks. A line that only adds something that reads, such as `| head -5`, goes
+  ahead.
+- **The other levels are as before.** Outside Auto, a push and a GitHub change
+  in a coding session still ask every time, with **Don't ask** on too.
+- **A reply Iron Jarvis starts by itself** (the night shift, a reply picked up
+  again after a restart) does not run as Auto, so these still ask there or are
+  left for you, as before.
+- **A session on its own branch** still refuses what it refused: a force push,
+  a history rewrite, deleting a branch.
+- **Outside a coding session** nothing changes: in a plain chat under Auto a
+  `git push` still asks.
+
+Every command is still in the reply's list of what ran. Say so if you want the
+list of what still asks to be longer or shorter.
 
 ## The Jarvis browser: Iron Jarvis's own browser, with your own sign-ins (v1.659.0)
 
@@ -15475,15 +15511,18 @@ first:
   step list, skills and notes, reading or stopping a program the session
   started, and handing work to a helper all go ahead. Some things **always
   ask**, and no rule or model can wave them through: a protected setting,
-  anything that asks once every time (a commit or push on a session's
-  branch, a project's or plugin's command lines, a plan to approve), anything
+  anything that asks once every time (in a coding session, git that cannot be
+  put back, such as a force push or throwing away work; a project's or
+  plugin's command lines; a plan to approve), anything
   that costs money, anything that reaches outside this PC in a Local only
   chat, a new tool in an app, a chat that read something it does not trust,
   a command the folder itself wrote, anything that acts in your browser, on
   your desktop, in a terminal or in a running program, an app's tool that may
   change things, anything that may send, post or pay, and anything that may
-  delete or overwrite (`rm`, `del`, `git push`, `git reset`, `npm publish`,
-  `DROP TABLE` …). What the rules leave undecided (an ordinary command such
+  delete or overwrite (`rm`, `del`, `git reset`, `npm publish`,
+  `DROP TABLE` …, and `git push` outside a coding session). In a coding
+  session, everyday git and GitHub work (a commit, a push, a pull request, a
+  change on GitHub) goes ahead (v1.660.0). What the rules leave undecided (an ordinary command such
   as `ls`, an app's read-only tool) gets ONE quick check by the same model
   that is answering you, on the same account, under Local only when that is
   on, and billed to the reply. It sees only your request and the call (never

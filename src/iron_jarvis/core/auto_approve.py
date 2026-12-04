@@ -83,6 +83,11 @@ PASS_RULES: dict[str, str] = {
     "test_command": "it runs the project's tests",
     "own_programs": "it reads or stops a program this session started",
     "helpers": "it hands work to a helper",
+    # The owner, 2026-12-04: in a coding session, everyday git and GitHub work
+    # (a commit, a push, a pull request, a GitHub change, taking work from the
+    # stash) runs under Auto. What cannot be put back keeps the git guard's
+    # own card in every level (``harness/git_guard.auto_runs``).
+    "git_go_ahead": "it is everyday git or GitHub work for this folder",
 }
 
 #: THE ALWAYS-ASK RULES — never passed, never sent to the model. Checked
@@ -360,9 +365,10 @@ _SENDS_NAME = frozenset({
 })
 
 #: Commands that delete, overwrite, move, change permissions, stop programs,
-#: run as another user, publish, or rewrite history — word-bounded.
-_CMD_DESTRUCTIVE = re.compile(
-    r"""(?ix)
+#: run as another user, publish, or rewrite history — word-bounded. ``<<GIT>>``
+#: and ``<<GH>>`` are filled in below: the whole list, and the list for a line the
+#: git guard has already read as everyday work (:data:`_CMD_DESTRUCTIVE_PAST_GIT`).
+_CMD_DESTRUCTIVE_PATTERN = r"""(?ix)
     (?:^|[\s;&|(`$'"])
     (?:rm|rmdir|del|erase|rd|shred|mkfs(?:\.\w+)?|format|dd|wipefs|diskpart|fdisk|
        kill|pkill|killall|taskkill|shutdown|reboot|halt|poweroff|chmod|chown|icacls|
@@ -373,17 +379,32 @@ _CMD_DESTRUCTIVE = re.compile(
     (?=$|[\s;&|)`'"])
     |\bdrop\s+(?:table|database|schema|index|view|user)\b
     |\btruncate\s+table\b|\bdelete\s+from\b
-    |\bgit\s+(?:-\S+\s+)*(?:push|reset|clean|rebase|restore|commit|merge|filter-branch|
-       update-ref|rm|mv|stash\s+(?:drop|clear)|checkout\s+--|branch\s+-[dDmM]|tag\s+-d|
-       worktree\s+(?:remove|prune))\b
+    |\bgit\s+(?:-\S+\s+)*(?:<<GIT>>)\b
     |\b(?:npm|pnpm|yarn|bun)\s+(?:publish|unpublish|deprecate)\b
     |\btwine\s+upload\b|\bcargo\s+publish\b|\bgem\s+push\b
-    |\bgh\s+\S+\s+(?:create|delete|merge|close|edit|comment|review)\b
+    <<GH>>
     |\bdocker\s+(?:rm|rmi|system\s+prune|volume\s+rm|push)\b
     |\bkubectl\s+(?:delete|apply|scale|drain)\b|\bterraform\s+(?:apply|destroy)\b
     |\|\s*(?:sh|bash|zsh|pwsh|powershell|cmd|iex|invoke-expression)\b
     |\b(?:iex|invoke-expression)\b
     """
+#: git's subcommands on the list, without the two the git guard reads as
+#: everyday work (a push, a commit).
+_GIT_DESTRUCTIVE_REST = (
+    r"reset|clean|rebase|restore|merge|filter-branch|update-ref|rm|mv|stash\s+(?:drop|clear)|"
+    r"checkout\s+--|branch\s+-[dDmM]|tag\s+-d|worktree\s+(?:remove|prune)"
+)
+_GH_DESTRUCTIVE = r"|\bgh\s+\S+\s+(?:create|delete|merge|close|edit|comment|review)\b"
+_CMD_DESTRUCTIVE = re.compile(
+    _CMD_DESTRUCTIVE_PATTERN.replace("<<GIT>>", "push|commit|" + _GIT_DESTRUCTIVE_REST).replace("<<GH>>", _GH_DESTRUCTIVE)
+)
+#: The same list for a line the git guard read as everyday work only
+#: (:func:`git_go_ahead`): its push, its commit and its gh command were read
+#: by the guard, word by word, so they are not counted again here. Every other
+#: entry stands, git's own included (``git push && git clean -f`` never
+#: reaches here: the guard reads the clean and keeps its card).
+_CMD_DESTRUCTIVE_PAST_GIT = re.compile(
+    _CMD_DESTRUCTIVE_PATTERN.replace("<<GIT>>", _GIT_DESTRUCTIVE_REST).replace("<<GH>>", "")
 )
 
 #: Commands that send something somewhere (a write request, mail, a copy to
@@ -519,8 +540,56 @@ def command_of(args: Any) -> str:
     return ""
 
 
-def command_destructive(command: str) -> bool:
-    return bool(_CMD_DESTRUCTIVE.search(str(command or "")))
+def command_destructive(command: str, *, past_git: bool = False) -> bool:
+    """Is ``command`` on the destructive list? ``past_git``: the git guard
+    already read the line's git and gh as everyday work (:func:`git_go_ahead`),
+    so only the rest of the list is checked."""
+    rx = _CMD_DESTRUCTIVE_PAST_GIT if past_git else _CMD_DESTRUCTIVE
+    return bool(rx.search(str(command or "")))
+
+
+def git_go_ahead(command: Any) -> bool:
+    """Is this a coding session's command whose git and GitHub actions are all
+    everyday ones the owner lets Auto run (2026-12-04)? Read from the git
+    guard itself (``harness/git_guard.auto_go_ahead``; the turn's branch and
+    folder come with the context), so the rule and the guard's card can never
+    disagree. False outside a coding session, for a command with no git
+    action in it, and whenever the guard cannot tell. Never raises."""
+    try:
+        from ..harness.git_guard import auto_go_ahead
+
+        return auto_go_ahead(command) is True
+    except Exception:  # noqa: BLE001 — cannot tell: not a go-ahead
+        return False
+
+
+def _git_line_alone(command: str, workspace: "Path | None") -> bool:
+    """Is the line git and gh only, apart from commands that only read
+    (``| head -5``, ``; echo "EXIT:$?"``)? Anything else glued to it is the
+    quick check's to read."""
+    try:
+        from ..harness.git_guard import other_commands
+
+        others = other_commands(command)
+    except Exception:  # noqa: BLE001 — cannot tell: judged
+        return False
+    if others is None:
+        return False
+    # cmd.exe runs a ``git.bat`` / ``gh.cmd`` sitting in the current folder
+    # before the real program: a line that would run one is never passed.
+    for prog in ("git", "gh"):
+        for ext in _planted_exts():
+            try:
+                if workspace is not None and (Path(workspace) / f"{prog}{ext}").exists():
+                    return False
+            except OSError:
+                return False
+    folders = (workspace,) if workspace else ()
+    # ``$?`` is the last command's exit code and nothing else; every other
+    # ``$`` keeps the line for the quick check.
+    return all(
+        read_only_command(piece.replace("$?", "0"), folders=folders, git_ok=False) for piece in others
+    )
 
 
 def command_sends(command: str) -> bool:
@@ -1372,10 +1441,18 @@ def _classify(name, args, *, mode, tool, workspace, forced, low_trust, quarantin
         cmd = command_of(args)
         if not cmd.strip():
             return Verdict(ASK, "destructive")
-        if command_destructive(cmd):
+        # The owner, 2026-12-04: everyday git and GitHub work in a coding
+        # session runs under Auto. The git guard read the line (and dropped
+        # its own card for Auto); the rest of the line is still checked here.
+        git_ok = git_go_ahead(cmd)
+        if command_destructive(cmd, past_git=git_ok):
             return Verdict(ASK, "destructive")
         if command_sends(cmd):
             return Verdict(ASK, "sends")
+        if git_ok:
+            if _git_line_alone(cmd, workspace):
+                return Verdict(PASS, "git_go_ahead")
+            return Verdict(JUDGE, JUDGE_RULE)
         if is_test_command(cmd, posix=posix):
             # v1.406.0 part 2 follow-ups: a test run after this turn changed
             # a file it executes as setup (conftest.py, package.json, a

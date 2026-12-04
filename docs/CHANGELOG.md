@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.660.0
+
+**Auto no longer asks about everyday git and GitHub work.** In **Chat › Code** and **Build › Code**, with the approval level on **Auto**, a commit, a push, a pull request, a change on GitHub (running a workflow again, turning on Pages, closing an issue) and taking work out of git's stash now go ahead without a card.
+
 ## v1.659.0
 
 **The Jarvis browser: Iron Jarvis's own browser, with your own sign-ins.** **Settings → Connections → Your browser** has a new card, **Jarvis browser**: Iron Jarvis's own Microsoft Edge on this PC.
@@ -77,7 +81,3 @@
 ## v1.645.0
 
 **Connect Claude desktop says how to fix it.** When **Connect Claude desktop** or **Remove** cannot change Claude desktop's settings, the message now ends with one plain step that fixes it:
-
-## v1.644.0
-
-**Search by meaning works from day one, with the search model that comes with Iron Jarvis.** Iron Jarvis now comes with its own small **search model**, so **search by meaning** works offline on a fresh install, with nothing else set up: no Ollama, no model server, nothing to download.

@@ -87,7 +87,7 @@ from __future__ import annotations
 
 import re
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable
 
 #: Where a session keeps its recorded commands (``setup``).
@@ -408,11 +408,19 @@ def command_check(command: Any) -> Any:
 def tool_check(command: Any) -> Any:
     """The ONE spend check every command tool answers: the git guard's
     verdict first (a refusal it makes must stay a refusal, and its words say
-    what the git command does), else :func:`command_check`."""
+    what the git command does), else :func:`command_check`.
+
+    A git verdict Auto would drop (``auto_skips``) keeps its card when the
+    line is ALSO one a project's own command file wrote: that card is asked
+    in every level, and dropping the git verdict must not drop it too."""
     from .git_guard import guard_check
 
     git = guard_check(command)
-    return git if git is not None else command_check(command)
+    if git is None:
+        return command_check(command)
+    if getattr(git, "auto_skips", False) and command_check(command) is not None:
+        git = replace(git, auto_skips=False)
+    return git
 
 
 __all__ = [

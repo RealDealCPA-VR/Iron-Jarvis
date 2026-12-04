@@ -60,6 +60,25 @@ ON A SESSION'S OWN BRANCH, while a turn works on a branch
 Everything else stays under the harness guardrail line "only when the user
 asks for them" (``components.DEFAULT_GUARDRAILS``).
 
+UNDER AUTO (the owner, 2026-12-04: "if it is on auto mode it should simply do
+the work"; a GitHub change had waited ten hours for an answer overnight). In
+BOTH kinds of session the everyday actions no longer ask when the turn's
+approval level is Auto (:data:`AUTO_RUNS_KINDS`: a commit, a push, a pull
+request, a GitHub change, taking work from the stash): their verdict is marked
+``auto_skips`` and ``tools/base.spend_checks_for`` (the one helper all three
+lanes call) drops it, so the call is decided like any other command (the
+rules of ``core/auto_approve`` pass it: ``git_go_ahead``). What cannot be put
+back STILL ASKS EVERY TIME under Auto, as in every other level: a force push,
+a push that deletes a remote branch, a history rewrite, deleting or
+force-moving a branch or a tag, the worktrees, throwing away work that is not
+committed, a git setting or a remote's address, and every action marked
+``careful`` (:class:`GitAct`): a GitHub delete, a repository's visibility or
+settings, GitHub sign-in and secrets, and git reached through an alias, with
+a ``-c`` setting on the line, behind a variable or inside another shell's
+quoted line (:func:`other_commands`). A session's own branch keeps its refusals.
+A turn nobody started (the night, a restart resume) never runs as Auto
+(``auto_approve.unwatched_mode``), so there it asks or is declined as before.
+
 NOBODY TO ASK (the POST lane, the night shift, a check fix): a once-only card
 is refused there, or declined after the night's wait — in both kinds of
 session, exactly as for every once-only card.
@@ -102,7 +121,7 @@ from __future__ import annotations
 import os
 import re
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -132,15 +151,33 @@ class GitAct:
     folder): ``force`` (a force push) | ``delete_remote`` (a
     push that deletes a remote branch) | ``rewrite`` (a history rewrite) |
     ``delete_branch`` (deleting or force-moving a branch or tag) |
-    ``worktree`` (``worktree remove|prune|move``) | ``delete_repo``."""
+    ``worktree`` (``worktree remove|prune|move``) | ``delete_repo``.
+
+    ``careful``: this one asks even under Auto, whatever its kind (a GitHub
+    delete, a repository's visibility or settings, sign-in and secrets, git
+    reached through an alias or a ``-c`` setting). Left out of equality, so
+    two readings of one command are still one action."""
 
     kind: str
     remote: str = ""
+    careful: bool = field(default=False, compare=False)
 
 
 #: The kinds the tool refuses outright (the plan: no force push, no history
 #: rewrite, no deleting a branch).
 REFUSED_KINDS = frozenset({"force", "delete_remote", "rewrite", "delete_branch", "worktree", "delete_repo"})
+
+#: The kinds that run without their card when the approval level is Auto (the
+#: owner, 2026-12-04). Everything else this guard reads cannot be put back, or
+#: changes where work goes, and asks in every level.
+AUTO_RUNS_KINDS = frozenset({"commit", "push", "pr", "gh", "stash"})
+
+
+def auto_runs(acts: "list[GitAct]") -> bool:
+    """Does Auto run this command without the guard's card? Only when every
+    action read in it is an everyday one (:data:`AUTO_RUNS_KINDS`) and none is
+    marked ``careful``. False for no actions."""
+    return bool(acts) and all(a.kind in AUTO_RUNS_KINDS and not a.careful for a in acts)
 
 #: Characters a quoted command line leaves around a word (``cmd /c "git
 #: push"`` reads ``push"``; ``bash -lc 'git push'`` reads ``push'``).
@@ -712,6 +749,30 @@ _GH_READS: "dict[str, set[str] | None]" = {
 _GH_API_WRITE_RX = re.compile(r"^(?:-X.*|-[fF]|--method(?:=.*)?|--(?:raw-)?field(?:=.*)?|--input(?:=.*)?)$")
 
 
+#: gh's groups whose changes are everyday work Auto may run (a workflow run,
+#: an issue, a release, a label…). Any other group asks even under Auto:
+#: sign-in (``gh auth token`` prints the token), secrets, keys, extensions and
+#: gh's own aliases (either can run another program).
+_GH_AUTO_GROUPS = frozenset({"api", "pr", "issue", "run", "workflow", "repo", "release", "label",
+                             "variable", "cache", "gist", "project"})
+#: ``gh repo`` verbs Auto may run. The rest change what a repository is or who
+#: can see it (``create``, ``edit --visibility``, ``archive``, ``rename``,
+#: ``deploy-key``).
+_GH_REPO_AUTO_VERBS = frozenset({"clone", "fork", "sync", "set-default"})
+#: A word in a gh command that keeps its card under Auto: it deletes, or it
+#: changes who can see a repository.
+_GH_CAREFUL_RX = re.compile(r"(?i)delete|destroy|remove|visibility|private\s*=|archive|transfer")
+
+
+def _gh_careful(group: str, verb: str, toks: list[str]) -> bool:
+    """Does this gh change ask even under Auto (:class:`GitAct` ``careful``)?"""
+    if group not in _GH_AUTO_GROUPS:
+        return True
+    if group == "repo" and verb not in _GH_REPO_AUTO_VERBS:
+        return True
+    return any(_GH_CAREFUL_RX.search(t) for t in toks[1:])
+
+
 def _gh_act(toks: list[str]) -> "GitAct | None":
     words = [t.lower() for t in toks]
     if not words or words[0].startswith("-") or words[0] in ("help", "version", "completion"):
@@ -720,13 +781,49 @@ def _gh_act(toks: list[str]) -> "GitAct | None":
     if (group, verb) == ("repo", "delete"):
         return GitAct("delete_repo")
     if (group, verb) in (("pr", "create"), ("pr", "merge")):
-        return GitAct("pr")
+        return GitAct("pr", careful=_gh_careful(group, verb, toks))
     if group == "api":
-        return GitAct("gh") if any(_GH_API_WRITE_RX.match(t) for t in toks[1:]) else None
+        if not any(_GH_API_WRITE_RX.match(t) for t in toks[1:]):
+            return None
+        return GitAct("gh", careful=_gh_careful(group, verb, toks))
     reads = _GH_READS.get(group, set())
     if reads is None or verb in reads:
         return None
-    return GitAct("gh")
+    return GitAct("gh", careful=_gh_careful(group, verb, toks))
+
+
+#: git's global options that may stand before the subcommand of a command Auto
+#: runs: they change where git works or how it prints, nothing else.
+_PLAIN_GLOBALS = frozenset({"--no-pager", "--no-optional-locks"})
+
+
+def _typed_directly(toks: list[str]) -> bool:
+    """Is the line's subcommand one of git's OWN, typed as itself? False for
+    an alias (the user's, or one given with ``-c alias.x=…``) and for any
+    ``-c`` setting on the line (``-c core.sshCommand=…`` runs a program of
+    its choosing on a push): what such a line runs is not what it reads as."""
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        if tok == "-C" and i + 1 < len(toks):
+            i += 2
+            continue
+        if tok in _PLAIN_GLOBALS:
+            i += 1
+            continue
+        return tok.lower() in _GIT_COMMANDS
+    return False
+
+
+def _keep(found: "list[GitAct]", acts: "list[GitAct]") -> None:
+    """Add ``acts`` to ``found``, one of each (``careful`` is left out of
+    equality): a careful reading of an action replaces a plain one, so the
+    stricter reading always wins."""
+    for act in acts:
+        if act not in found:
+            found.append(act)
+        elif act.careful:
+            found[found.index(act)] = act
 
 
 def classify(command: Any, _depth: int = 0) -> list[GitAct]:
@@ -763,9 +860,79 @@ def classify(command: Any, _depth: int = 0) -> list[GitAct]:
                             if _depth < _ALIAS_DEPTH else [])
                 else:
                     acts = [a for a in (_git_act(sub, args),) if a is not None]
-            found.extend(a for a in acts if a not in found)
+                if not _typed_directly(toks):
+                    acts = [replace(a, careful=True) for a in acts]
+            _keep(found, acts)
         out.extend(found)
     return out
+
+
+#: A git or gh program written as a quoted path at the start of a command
+#: (``"C:/Program Files/Git/cmd/git.exe" push``, with either slash).
+_QUOTED_PROG_RX = re.compile(
+    r"""^(?P<q>["'])(?:[^"'`;&|()<>]*[\\/])?(?P<prog>git|gh)(?:\.exe)?(?P=q)(?=\s|$)""", re.IGNORECASE
+)
+
+
+def _leading_program(piece: str) -> "tuple[str, str] | None":
+    """``(program, the words after it)`` when ``piece`` STARTS with git or gh
+    (bare, by path, or as a quoted path); None for anything else."""
+    m = _QUOTED_PROG_RX.match(piece)
+    if m is None:
+        m = _PROG_RX.match(piece)
+        if m is None or any(ch in ";&|(`\"'" for ch in piece[: m.start("prog")]):
+            return None
+    return m.group("prog").lower(), piece[m.end():]
+
+
+def other_commands(command: Any) -> "list[str] | None":
+    """The commands on the line that are NOT git or gh, in order ([] when the
+    line is git and gh only). None when the line cannot be cut for sure: a
+    quote that never closes, the two shells cutting it differently, a git
+    command not typed as itself (an alias, a ``-c`` setting: what it runs is
+    not what it reads as), or git reached some other way (a variable set in
+    front of it, ``cmd /c "git push"``, ``bash -lc 'git push'``). Auto runs
+    only git typed plainly. ``core/auto_approve`` passes a line by rule only
+    when every command here only reads; any other line goes to its quick
+    check."""
+    text = _CONTINUATION_RX.sub(" ", str(command or "")).strip()
+    others: list[str] = []
+    i = 0
+    while i < len(text):
+        ends = {_scan_end(text[i:], esc) for esc in ("\\", "`")}
+        if len(ends) != 1 or None in ends:
+            return None
+        end = i + int(next(iter(ends)) or 0)
+        piece = text[i:end].strip()
+        if piece:
+            lead = _leading_program(piece)
+            if lead is None:
+                if _PROG_RX.search(piece) is not None:
+                    return None
+                others.append(piece)
+            elif lead[0] == "git" and not _typed_directly(_tokens(lead[1])):
+                return None
+        sep = _END_RX.match(text, end)
+        i = end + (len(sep.group()) if sep else 1)
+    return others
+
+
+def auto_go_ahead(command: Any) -> bool:
+    """Is this a coding session's command (either kind) whose every git and
+    GitHub action is an everyday one Auto runs (:func:`auto_runs`)? A commit
+    counts in the user's own folder too, where it never had a card of this
+    guard. False outside a coding session and for a line with no action."""
+    from .branches import current
+
+    if current() is None and not _users_folder():
+        return False
+    return _auto_skips(command, classify(command))
+
+
+def _auto_skips(command: Any, acts: "list[GitAct]") -> bool:
+    """:func:`auto_runs`, and the line's git is typed plainly
+    (:func:`other_commands` can cut it)."""
+    return auto_runs(acts) and other_commands(command) is not None
 
 
 def _scan_end(rest: str, esc: str) -> "int | None":
@@ -1021,7 +1188,11 @@ def guard_check(command: Any) -> Any:
     that is not in a repository and for any caller that is not a coding
     session (nothing armed), exactly as before. Whether the folder is in a
     repository is never looked up here: it was found when the turn was armed
-    (off the event loop)."""
+    (off the event loop).
+
+    The owner, 2026-12-04: an asking verdict whose every action is an
+    everyday one (:func:`auto_runs`) is marked ``auto_skips``, so under Auto
+    the call runs without this card; every other one asks in every level."""
     from ..tools.base import SpendCheck
     from .branches import current
 
@@ -1032,7 +1203,7 @@ def guard_check(command: Any) -> Any:
         if not acts:
             return None
         return SpendCheck(ask=True, words=folder_card_words(acts), cost_note="asks every time",
-                          once_only=True, reason="git")
+                          once_only=True, reason="git", auto_skips=_auto_skips(command, acts))
     acts = classify(command)
     if not acts:
         return None
@@ -1040,12 +1211,12 @@ def guard_check(command: Any) -> Any:
         return SpendCheck(ask=False, words=refusal(command), cost_note="refused before it ran",
                           reason="git")
     return SpendCheck(ask=True, words=card_words(acts), cost_note="asks every time",
-                      once_only=True, reason="git")
+                      once_only=True, reason="git", auto_skips=_auto_skips(command, acts))
 
 
 __all__ = [
-    "CHECK_TIMEOUT_S", "FORCE_REFUSAL", "GitAct", "REFUSED_KINDS", "SLOW_CHECK_REFUSAL", "SLOW_CHECK_WORDS",
-    "TURN_FOLDER", "TurnFolder", "card_words", "classify", "folder_card_words", "folder_facts",
-    "force_refusal", "guard_check", "refusal", "refusal_off_loop", "reset_turn_folder", "set_turn_folder",
-    "spend_check_off_loop", "user_aliases",
+    "AUTO_RUNS_KINDS", "CHECK_TIMEOUT_S", "FORCE_REFUSAL", "GitAct", "REFUSED_KINDS", "SLOW_CHECK_REFUSAL",
+    "SLOW_CHECK_WORDS", "TURN_FOLDER", "TurnFolder", "auto_go_ahead", "auto_runs", "card_words", "classify",
+    "folder_card_words", "folder_facts", "force_refusal", "guard_check", "other_commands", "refusal",
+    "refusal_off_loop", "reset_turn_folder", "set_turn_folder", "spend_check_off_loop", "user_aliases",
 ]
