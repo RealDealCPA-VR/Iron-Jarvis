@@ -41,6 +41,9 @@ AUDIO_WORKER_SUBCOMMAND = "audio-worker"
 #: (iron_jarvis/meaning_model.py): it loads the model, reads 16 fixed
 #: passages and says what memory that took, in its own short-lived process.
 MEANING_PROBE_SUBCOMMAND = "meaning-probe"
+#: Next leaps 37-a: the natural voice (iron_jarvis/tts_worker.py): it loads
+#: the voice once and reads sentences until five idle minutes pass.
+TTS_WORKER_SUBCOMMAND = "tts-worker"
 
 #: v1.333.0: the two other self-re-exec children take the same door. Through
 #: the Typer app each one imported the whole daemon (platform, orchestrator,
@@ -92,6 +95,11 @@ def _fast_path(argv: list[str]) -> int | None:
         from iron_jarvis.audio_worker import main as audio_main
 
         return audio_main()
+    if argv == [TTS_WORKER_SUBCOMMAND]:
+        # Next leaps 37-a: the natural voice reads replies in its own process.
+        from iron_jarvis.tts_worker import main as tts_main
+
+        return tts_main()
     if argv == [SEARCH_WORKER_SUBCOMMAND]:
         # v1.516.0: one search with a pattern that can backtrack, killed at
         # its limit (`re` holds the interpreter lock while it matches).

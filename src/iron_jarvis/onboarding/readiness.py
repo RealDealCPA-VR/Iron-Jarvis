@@ -49,6 +49,8 @@ CHECK_LABELS: dict[str, str] = {
     "browser_addon": "The browser add-on",
     # Next leaps 43-a: what the model library reads to say which models fit.
     "graphics_memory": "Graphics memory for the model library",
+    # Next leaps 37-a.
+    "natural_voice": "The natural voice that reads replies",
 }
 
 #: The providers the ONE "use this for answers" press accepts (W2-1): the two

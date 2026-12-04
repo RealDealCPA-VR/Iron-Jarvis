@@ -1182,6 +1182,13 @@ class Config(BaseModel):
     # owner set below. "openai": OpenAI's audio service, with the OpenAI key.
     # An OpenAI key added for CHAT used to send every dictated clip to OpenAI.
     voice_backend: str = "this_pc"
+    #: Next leaps 37-a: how replies are READ ALOUD. "this_pc" (the default):
+    #: the natural voice on this PC (``voice_speak``), once its files are
+    #: downloaded (Settings, Voice); until then, and when it cannot start, the
+    #: Windows voice. "system": always the Windows voice. Never a cloud voice.
+    voice_speak_backend: str = "this_pc"
+    #: Which natural voice reads (``voice_model.VOICES``).
+    voice_speak_voice: str = "af_heart"
     voice_transcribe_base_url: str = ""  # OpenAI-compatible /v1 base for STT
     voice_transcribe_model: str = ""  # exact model id the STT server serves
     # BUNDLED OFFLINE speech-to-text (Vosk) — a fully local, real-time dictation

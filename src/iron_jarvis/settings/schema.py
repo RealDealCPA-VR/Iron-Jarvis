@@ -573,6 +573,22 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="ask", section="Voice",
       options=(("this_pc", "On this PC (default)"), ("openai", "OpenAI")),
       aliases=("dictation", "speech to text", "voice typing", "whisper")),
+    # Next leaps 37-a: how replies are read aloud. Both stay on this PC (no
+    # cost, nothing sent): allow tier, a ledger row with Undo like every row.
+    S("voice_speak_backend", "Voice: how replies are read", "models", "enum",
+      "The natural voice runs on this PC and reads replies once it is downloaded (Settings, Voice: Download "
+      "the natural voice); until then this computer's own voice reads them, and if the natural voice cannot "
+      "start, this computer's own voice reads that reply and says why. No words are sent anywhere to be read.",
+      tier="allow", section="Voice",
+      options=(("this_pc", "Natural voice on this PC (default)"), ("system", "This computer's own voice")),
+      aliases=("natural voice", "read aloud voice", "spoken replies voice", "text to speech", "tts")),
+    S("voice_speak_voice", "Voice: the natural voice to use", "models", "enum",
+      "Which natural voice reads replies when they are read on this PC.",
+      tier="allow", section="Voice",
+      options=(("af_heart", "Heart, American (default)"), ("af_bella", "Bella, American"),
+               ("am_michael", "Michael, American"), ("am_fenrir", "Fenrir, American"),
+               ("bf_emma", "Emma, British"), ("bm_george", "George, British")),
+      aliases=("which voice reads", "reading voice", "voice for replies")),
     S("voice_transcribe_base_url", "Voice: speech-to-text server address", "models", "string",
       "Optional dedicated whisper server for dictation. Its key is set under Connections.",
       tier="ask", section="Voice", advanced=True, aliases=("speech-to-text endpoint",),

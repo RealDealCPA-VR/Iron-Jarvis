@@ -1132,8 +1132,10 @@ NOT_OFFERED: tuple[NotOffered, ...] = (
         "Talking to Jarvis is a press on the chat page, not a setting, and Iron Jarvis cannot press it for the "
         "user: the microphone button in the message box dictates one message into the box, and \"Voice chat\" "
         "in the ⋯ menu at the top of the chat listens hands-free, sends what the user says when they pause and "
-        "reads each reply aloud. Reading replies aloud on its own is the setting \"Read replies aloud\". Say so "
-        "plainly.",
+        "reads each reply aloud. Reading replies aloud on its own is the setting \"Read replies aloud\". The "
+        "natural voice that reads replies on this PC is downloaded once by the press \"Download the natural "
+        "voice\" in Settings, Voice (Iron Jarvis cannot press it); which voice reads is the setting \"Voice: "
+        "how replies are read\". Say so plainly.",
     ),
     NotOffered(
         # daemon/auth: /webhooks/<slug> is not token-exempt; desktop/main.js

@@ -172,6 +172,21 @@ def audio_worker() -> None:
     audio_main()
 
 
+@app.command("tts-worker", hidden=True)
+def tts_worker() -> None:
+    """Read sentences aloud in the natural voice on stdin/stdout (next leaps
+    37-a, internal).
+
+    ``voice_speak`` starts this through ``core/procs`` and kills it at a
+    sentence's deadline; it loads the voice once and exits after five idle
+    minutes. The frozen exe serves it from
+    ``packaging/ironjarvis_entry._fast_path`` without importing this CLI;
+    keep the two identical (same module, same ``main()``)."""
+    from ..tts_worker import main as tts_main
+
+    tts_main()
+
+
 @app.command("search-worker", hidden=True)
 def search_worker() -> None:
     """Answer ONE search request on stdin/stdout (v1.516.0, internal).

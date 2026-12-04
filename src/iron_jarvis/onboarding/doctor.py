@@ -1242,6 +1242,14 @@ def _runtime_checks(platform, *, probe: bool) -> list[dict]:
             _result("connector_bridge", False, f"bridge check failed: {exc}", level=RECOMMENDED)
         )
 
+    # Next leaps 37-a: the natural voice, once its files are here.
+    try:
+        checks.append(check_natural_voice(platform, probe=probe))
+    except Exception as exc:  # noqa: BLE001
+        checks.append(
+            _result("natural_voice", False, f"natural voice check failed: {exc}", level=RECOMMENDED)
+        )
+
     # The second copy of the backups (v1.249.0, R-05): only when one is set up.
     # An unplugged drive is named here — and on Settings → Maintenance — instead
     # of each backup quietly skipping the copy it was asked to make.
@@ -1334,6 +1342,59 @@ def _runtime_checks(platform, *, probe: bool) -> list[dict]:
         )
 
     return checks
+
+
+#: The natural voice's last answer: ``{"key": (files' sizes and times), "ok",
+#: "detail", "at"}``. A pass is kept until the files change; a miss is asked
+#: again after _NATURAL_VOICE_MISS_S.
+_NATURAL_VOICE: dict = {}
+_NATURAL_VOICE_MISS_S = 300.0
+
+
+def check_natural_voice(platform, *, probe: bool = True) -> dict:
+    """The natural voice starts and speaks one word on this PC (next leaps
+    37-a). RECOMMENDED, and not a fault before it is downloaded: replies are
+    then read by this computer's own voice. With its files here it runs the
+    REAL worker child (``voice_speak.SpeakService.check_blocking``: the
+    frozen exe's own ``tts-worker``, through ``core/procs``, bounded) on one
+    word, after the files' hashes are checked: "the files are there" is the
+    claim a frozen build can satisfy while the runtime is missing (the
+    pikepdf lesson). ``probe=False`` starts no process."""
+    import time as _time
+
+    from .. import voice_model as _vm
+    from .. import voice_speak as _vs
+
+    name = "natural_voice"
+    home = platform.config.home
+    where = _vm.folder(home)
+    if not _vm.present(where):
+        return _result(name, True, "The natural voice is not downloaded; this computer's own voice reads "
+                       "replies (Settings, Voice).", level=RECOMMENDED)
+    if not probe:
+        return _result(name, True, "The natural voice is downloaded.", level=RECOMMENDED)
+    try:
+        key = tuple((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(where.iterdir()))
+    except OSError:
+        key = ()
+    last = _NATURAL_VOICE
+    if last.get("key") == key and (last.get("ok") or _time.monotonic() - last.get("at", 0.0) < _NATURAL_VOICE_MISS_S):
+        ok, detail = bool(last["ok"]), str(last["detail"])
+    else:
+        if not _vm.verify(where):
+            ok, detail = False, "the files do not match the ones their publisher released"
+        else:
+            ok, detail = _vs.service_for(home).check_blocking()
+        _NATURAL_VOICE.clear()
+        _NATURAL_VOICE.update({"key": key, "ok": ok, "detail": detail, "at": _time.monotonic()})
+    if ok:
+        return _result(name, True, "The natural voice reads replies on this PC.", level=RECOMMENDED)
+    return _result(
+        name, False,
+        f"The natural voice could not start ({detail[:200]}); this computer's own voice reads replies.",
+        fix="Remove the natural voice in Settings, Voice, and download it again.",
+        level=RECOMMENDED,
+    )
 
 
 def check_connector_bridge(home) -> dict:

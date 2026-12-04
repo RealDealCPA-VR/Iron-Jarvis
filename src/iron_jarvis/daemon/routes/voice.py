@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 from typing import Any
 
 from ...core.failures import plain_failure
@@ -27,6 +28,20 @@ class _TranscribeBody(TranscribeBody):
 
     local_only: bool = False
     thread_id: str = ""
+
+
+class _SpeakBody(BaseModel):
+    """One sentence to read in the natural voice (next leaps 37-a). The
+    page splits a reply into sentences; ``text`` over
+    ``voice_speak.MAX_CHARS`` is refused (413), never cut. ``thread_id`` and
+    ``local_only`` are the chat's, as dictation sends them: this PC's voice
+    keeps every word here, so they change nothing yet (37-d reads them)."""
+
+    text: str = Field(default="", max_length=20000)
+    voice: str = ""
+    speed: float = 1.0
+    thread_id: str = ""
+    local_only: bool = False
 
 
 def voice_capability(d) -> dict[str, Any]:
@@ -286,6 +301,66 @@ def register(app: FastAPI, d) -> None:
         """Whether server-side dictation works right now (and via what), so the
         dashboard can offer or grey the mic honestly instead of failing late."""
         return voice_capability(d)
+
+    # ---- the natural voice (next leaps 37-a) ------------------------------
+    from ... import voice_model as _vm
+    from ... import voice_speak as _vs
+
+    def _home():
+        return d.platform.config.home
+
+    @app.get("/voice/speak/status")
+    def voice_speak_status() -> dict[str, Any]:
+        """Which voice reads replies now, the voices, and the download."""
+        return _vs.speak_capability(d.platform)
+
+    @app.post("/voice/speak")
+    async def voice_speak(body: _SpeakBody) -> Response:
+        """One sentence in the natural voice, as a WAV file. 413 over the
+        limit, 429 with four in hand, 409 once stopped, 503 in words when this
+        PC's voice is not chosen, not downloaded or could not start (the page
+        then reads with the Windows voice and says why, D-37.4)."""
+        text = str(body.text or "")
+        if len(text.strip()) > _vs.MAX_CHARS:
+            raise HTTPException(413, f"A sentence to read aloud may be at most {_vs.MAX_CHARS} characters.")
+        cap = await asyncio.to_thread(_vs.speak_capability, d.platform)
+        if not cap["available"]:
+            raise HTTPException(503, cap["words"])
+        voice = body.voice if body.voice in _vm.VOICES else cap["voice"]
+        try:
+            wav = await _vs.service_for(_home()).speak(text, voice, body.speed)
+        except _vs.SpeakRefused as exc:
+            raise HTTPException(exc.status, exc.words) from None
+        return Response(content=wav, media_type="audio/wav")
+
+    @app.post("/voice/speak/stop")
+    async def voice_speak_stop() -> dict[str, Any]:
+        """Drop every sentence in hand (on the loop: the count it changes is
+        only touched there)."""
+        return _vs.service_for(_home()).stop()
+
+    @app.post("/voice/speak/download")
+    def voice_speak_download() -> dict[str, Any]:
+        """Settings' press: download the natural voice (D-37.1)."""
+        try:
+            return _vm.download_for(_home()).start()
+        except _vm.DownloadRefused as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post("/voice/speak/download/cancel")
+    def voice_speak_download_cancel() -> dict[str, Any]:
+        return _vm.download_for(_home()).cancel()
+
+    @app.delete("/voice/speak/download")
+    def voice_speak_remove() -> dict[str, Any]:
+        """Remove the natural voice's files (they can be downloaded again).
+        The worker is stopped first: it holds the model file open."""
+        try:
+            return _vs.service_for(_home()).with_worker_stopped(_vm.download_for(_home()).remove)
+        except _vm.DownloadRefused as exc:
+            raise HTTPException(409, str(exc)) from None
+        except OSError as exc:
+            raise HTTPException(409, f"The natural voice's files could not be removed ({exc.strerror or exc}).") from None
 
     @app.post("/voice/transcribe")
     async def voice_transcribe(body: _TranscribeBody) -> dict[str, Any]:
