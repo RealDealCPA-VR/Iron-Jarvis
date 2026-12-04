@@ -1203,13 +1203,34 @@ def restore_workflow(platform: Any, name: str, prior: dict[str, Any] | None, now
     if prior is None:
         store.remove(now)
         return f"undo: removed the workflow '{now}'"
-    if now != name and store.get(now) is not None and store.get(name) is None:
+    if now != name and store.get(name) is not None:
+        # 40-b review 7: a rename's Undo moves the workflow back to its old
+        # name, and a workflow saved under that name since is never written
+        # over (``save`` upserts by name). Refused here too, for a row that
+        # kept no ``left`` (before 40-b, or a fill that failed).
+        raise RecordRefused(renamed_taken_words(name), renamed_taken_reason(name))
+    if now != name and store.get(now) is not None:
         store.patch(now, new_name=name)
     # H-1 review 2: Local only comes back with it (only ever on: ``save``
     # never turns it off).
     store.save(name, prior.get("steps") or [], prior.get("description") or "", project_id=prior.get("project_id") or "",
                local_only=prior.get("local_only") is True)
     return f"undo: restored the workflow '{name}'"
+
+
+def renamed_taken_words(old: str) -> str:
+    """40-b review 7: the refusal of a rename's Undo while a workflow holds
+    the old name again. One sentence; it claims nothing Iron Jarvis cannot
+    know (never who saved it, never whether it is the same one). Pure."""
+    return (
+        f"A workflow named “{old}” is there now, so putting this one back under that name would write "
+        "over it: it is left as it is."
+    )
+
+
+def renamed_taken_reason(old: str) -> str:
+    """The same refusal, as Undo all's "Not put back" line says it. Pure."""
+    return f"a workflow named “{old}” is there now, and putting this one back would write over it"
 
 
 def _describe_workflow(w: dict[str, Any] | None) -> str | None:
@@ -2502,9 +2523,20 @@ def _left_kept(record: str) -> bool:
 def _left_key(meta: dict[str, Any]) -> str:
     """The record's key as the change left it: a renamed workflow's new name."""
     name = str(meta.get("name") or "")
-    if meta.get("record") == "workflow":
+    if _rename_moves_key(str(meta.get("record") or "")):
         return str(meta.get("now") or "") or name
     return name
+
+
+def _rename_moves_key(record: str) -> bool:
+    """Whether a rename of *record* moves its key. A workflow only: it is
+    keyed by its name (``workflow_update`` ``new_name``). Every other kind a
+    reply can rename is keyed by an id and keeps it: a project
+    (``project_update`` ``new_name``), a client (``client_update``
+    ``rename``), a goal (``goal_update`` ``text``) and a persona
+    (``persona_update`` ``title``). Pinned by
+    ``tests/test_leap40b_renames.py``. Pure."""
+    return record == "workflow"
 
 
 def _left_view(record: str, snap: Any, prior: Any) -> Any:
@@ -2686,8 +2718,16 @@ def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> str:
     key = _left_key(desc)
     prior = desc.get("prior")
     noun = _LEFT_NOUNS.get(record, "record")
+    # 40-b review 7: a RENAME is the only change that moves a record's key
+    # (a workflow is keyed by its name; every other kind a reply can rename
+    # is keyed by an id: see _rename_moves_key). Its Undo writes the OLD
+    # name, so the record is judged under BOTH names: the new one (as this
+    # change left it) and the old one (what the Undo would write to).
+    old = str(desc.get("name") or "") if _rename_moves_key(record) else ""
+    renamed = bool(old) and old != key
     try:
         now = _SNAP[record](platform, key)
+        then = _SNAP[record](platform, old) if renamed else None
     except Exception:  # noqa: BLE001 — outcome 3: unknown now, so nothing is written
         log.debug("a record could not be read for its Undo", exc_info=True)
         label = _row_label(record, key, prior, made=desc.get(LEFT_NAME_KEY))
@@ -2695,14 +2735,25 @@ def _refuse_changed_since(platform: Any, desc: dict[str, Any]) -> str:
             f"The {noun} “{label}” could not be read now, so it is left as it is.",
             "it could not be read now, so it is left as it is",
         ) from None
+    if renamed and then is not None:
+        # Something holds the old name now. Outcome 2 only when the new name
+        # is gone and the old one holds exactly what it held before this
+        # change (renamed back, as it was); anything else is outcome 3:
+        # the Undo would write over what is under the old name.
+        if now is None and _left_sha(record, then, prior) == _left_sha(record, prior, prior):
+            label = _row_label(record, old, then, prior)
+            return Already(f"undo: the {noun} “{label}” {ALREADY_WORDS}, so nothing was written")
+        raise RecordRefused(renamed_taken_words(old), renamed_taken_reason(old))
     # Outcome 1: exactly as this change left it (the late link allowed).
     if _left_sha(record, now, prior) == left:
         return ""
     if _only_the_link(record, now, prior, left, str(desc.get(TURN_CHAT_KEY) or "")):
         return ""
     label = _row_label(record, key, now, prior)
-    # Outcome 2: there, and exactly as it was before this change.
-    if isinstance(prior, dict) and isinstance(now, dict) and (
+    # Outcome 2: there, and exactly as it was before this change; for a
+    # rename that is under the OLD name only (above): a record still under
+    # the reply's new name is never as it was before.
+    if not renamed and isinstance(prior, dict) and isinstance(now, dict) and (
         _left_sha(record, now, prior) == _left_sha(record, prior, prior)
     ):
         return Already(f"undo: the {noun} “{label}” {ALREADY_WORDS}, so nothing was written")

@@ -612,7 +612,10 @@ on has it.
   whole or not at all. A record that is already exactly as it was before
   (a pause that ended on its day, or one you set back) says so ("Already as it was before, so nothing
   needed writing"), never "put back". A workflow you renamed since is "no
-  longer there by that name". Something the reply made that is gone since
+  longer there by that name". A workflow the reply renamed goes back to its
+  old name only while no workflow has that name: if one does, both are left
+  as they are and the Undo says so; one you renamed back yourself, as it
+  was, is already as it was before. Something the reply made that is gone since
   has "nothing to take away"; if you removed it on its page, undo that
   removal and the reply's Undo works again.
 - A reply that made more than 100 changes offers no **Undo all** (it would
