@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.660.1
+
+**Your own models get the tools a job needs.** A model on a server of your own is no longer held to three tools a reply because of a check that never ran.
+
 ## v1.660.0
 
 **Auto no longer asks about everyday git and GitHub work.** In **Chat › Code** and **Build › Code**, with the approval level on **Auto**, a commit, a push, a pull request, a change on GitHub (running a workflow again, turning on Pages, closing an issue) and taking work out of git's stash now go ahead without a card.
@@ -77,7 +81,3 @@
 ## v1.646.0
 
 **The night review's morning line reaches you where you are.** When the night review made suggestions and its row rang in the bell, the next chat reply you get carries one quiet line under it.
-
-## v1.645.0
-
-**Connect Claude desktop says how to fix it.** When **Connect Claude desktop** or **Remove** cannot change Claude desktop's settings, the message now ends with one plain step that fixes it:
