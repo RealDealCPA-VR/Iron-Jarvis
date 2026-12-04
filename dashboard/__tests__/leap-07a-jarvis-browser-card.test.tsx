@@ -259,6 +259,8 @@ describe("Jarvis browser card (07-a)", () => {
     // Only a site that has the yes shows it; there is no press that gives it.
     expect(screen.queryByTestId("jarvis-browser-unattended-portal.example")).toBeNull();
     const stop = screen.getByTestId("jarvis-browser-unattended-reports.example");
+    // The master plan's word for this yes (G8).
+    expect(stop.textContent).toBe("May run with nobody there");
     fireEvent.click(stop);
     await screen.findByText("Stop that?");
     expect(H.patches).toEqual([]);

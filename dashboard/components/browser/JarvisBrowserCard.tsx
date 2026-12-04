@@ -281,7 +281,7 @@ export function JarvisBrowserCard() {
                             there" yes; here it can be taken back, never given. */}
                         {site.unattended && (
                           <ConfirmButton
-                            label="Runs with nobody there"
+                            label="May run with nobody there"
                             confirmLabel="Stop that?"
                             title={`Recorded tasks may run on ${site.host} with nobody there. Press twice to stop; a schedule's Allow asks again.`}
                             disabled={Boolean(busy)}

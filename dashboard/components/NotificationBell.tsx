@@ -2493,8 +2493,9 @@ export function pickShown(
 }
 
 /** One informational row — the same markup for the live list and the
- *  replayed one (v1.351.0: lifted out of the list so both share it). */
-function ActivityRow({
+ *  replayed one (v1.351.0: lifted out of the list so both share it).
+ *  Exported for its test (07-b: the Picture link beside the row). */
+export function ActivityRow({
   item,
   onOpen,
   testId,

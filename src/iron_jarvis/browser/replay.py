@@ -328,10 +328,16 @@ async def run_steps(
     allowed_hosts: Iterable[str] = (),
     pause: Pause | None = None,
     session_id: str | None = None,
+    stopped: Callable[[], bool] | None = None,
 ) -> ReplayResult:
     """Run ``recording``'s steps in the Jarvis browser ``runtime``, then its
     checks, and save the picture. Never raises: a step that raises is a
-    failed step, with its number."""
+    failed step, with its number.
+
+    ``stopped`` (a schedule's run: :func:`stop_check`) is read before every
+    step, while a page step waits for its page, and before the checks: once
+    it says so (Emergency stop), the run ends there and nothing more is done
+    to the page."""
     from .risk import browser_risk_decision, own_app_refusal, request_text_of, tab_is_flagged
 
     wait = pause or asyncio.sleep
@@ -343,6 +349,15 @@ async def run_steps(
     tab_id: int | None = None
     done = 0
     result: ReplayResult | None = None
+    reading_checks = False
+
+    def halted() -> bool:
+        if stopped is None:
+            return False
+        try:
+            return bool(stopped())
+        except Exception:  # noqa: BLE001 — an unreadable switch reads as off, as the scheduler reads it
+            return False
 
     async def tab_row() -> dict[str, Any]:
         rows = (await runtime.command(P.METHOD_LIST_TABS)).get("tabs") or []
@@ -353,6 +368,9 @@ async def run_steps(
 
     def stop(status: str, n: int, words: str, site: str = "") -> ReplayResult:
         return ReplayResult(status=status, words=words, step=n, steps_done=done, total=total, site=site)
+
+    def switched_off(n: int, before: str) -> ReplayResult:
+        return stop(FAILED, n, STOPPED_BY_SWITCH.format(before=before, done=done, total=total))
 
     async def where_am_i(n: int, recorded_host: str) -> ReplayResult | None:
         """After a page change: a sign-in page or a site the task may not use
@@ -400,8 +418,32 @@ async def run_steps(
             "there. Nothing was done there.",
         )
 
+    async def read_here(n: int, *, at_end: bool = False) -> tuple[Any, ReplayResult | None]:
+        """Read the page for step ``n`` (or for the checks), on a site this
+        task may use. The tab's address is read first from the tab list (no
+        page read), so a site the Jarvis browser has no row for gets the same
+        sign-in or other-site sentence as any other site: the page read
+        itself refuses such a site in words written for a model."""
+        url = str((await tab_row()).get("url") or "")
+        if url and own_app_refusal(url) is not None:
+            return None, stop(FAILED, n, f"Step {n} led to Iron Jarvis's own page, so the run stopped.")
+        away = off_site(n, url, (), at_end=at_end)
+        if away is not None:
+            return None, away
+        try:
+            snap = await runtime.read_page_snapshot(tab_id)
+        except BrowserError as exc:
+            if str(getattr(exc, "code", "")) != "PERMISSION_DENIED":
+                raise
+            # The page moved on between the two reads: read where it is now.
+            away = off_site(n, str((await tab_row()).get("url") or ""), (), at_end=at_end)
+            if away is not None:
+                return None, away
+            raise
+        return snap, off_site(n, str(snap.url or ""), snap.elements, at_end=at_end)
+
     async def steps_then_checks() -> ReplayResult:
-        nonlocal tab_id, done, last_host
+        nonlocal tab_id, done, last_host, reading_checks
         if total == 0:
             return stop(FAILED, 0, "This recording has no steps.")
         first = steps[0]
@@ -410,6 +452,8 @@ async def run_steps(
         opened = await runtime.command(P.METHOD_CREATE_TAB, dict(P.create_tab_params(None)))
         tab_id = opened.get("tab_id")
         for n, step in enumerate(steps, start=1):
+            if halted():
+                return switched_off(n, f"step {n}")
             kind = str(step.get("kind") or "")
             if kind in ("navigate", "arrive"):
                 recorded = str(step.get("url") or "")
@@ -418,6 +462,8 @@ async def run_steps(
                 if kind == "arrive" and n > 1:
                     seen = ""
                     for _ in range(ARRIVE_TRIES):
+                        if halted():
+                            return switched_off(n, f"step {n}")
                         seen = str((await tab_row()).get("url") or "")
                         if _same_page(seen, recorded):
                             break
@@ -478,8 +524,7 @@ async def run_steps(
                     "Nothing was typed.",
                 )
             target = step.get("target") if isinstance(step.get("target"), Mapping) else None
-            snap = await runtime.read_page_snapshot(tab_id)
-            away = off_site(n, str(snap.url or ""), snap.elements)
+            snap, away = await read_here(n)
             if away is not None:
                 return away
             if kind == "key" and not target:
@@ -576,8 +621,10 @@ async def run_steps(
             done += 1
 
         # The checks, on one read of the page (on a site this task may use).
-        snap = await runtime.read_page_snapshot(tab_id)
-        away = off_site(total, str(snap.url or ""), snap.elements, at_end=True)
+        if halted():
+            return switched_off(total, "its checks")
+        reading_checks = True
+        snap, away = await read_here(total, at_end=True)
         if away is not None:
             return away
         checks = endstate.run_checks(proof, url=str(snap.url or ""), text=str(snap.text or ""), elements=snap.elements)
@@ -599,12 +646,20 @@ async def run_steps(
     try:
         result = await steps_then_checks()
     except BrowserError as exc:
-        n = max(1, min(done + 1, total))
-        result = stop(FAILED, n, f"Step {n} could not be done: {_flat(getattr(exc, 'message', '') or exc, 200)}")
+        why = _flat(getattr(exc, "message", "") or exc, 200)
+        if reading_checks:
+            # Every step was done: the CHECKS could not be read, never a step.
+            result = stop(FAILED, 0, f"Every step was done, but its checks could not be read: {why}")
+        else:
+            n = max(1, min(done + 1, total))
+            result = stop(FAILED, n, f"Step {n} could not be done: {why}")
     except Exception as exc:  # noqa: BLE001 — a step that raises is a failed step
         log.warning("a recorded task's step raised", exc_info=True)
-        n = max(1, min(done + 1, total))
-        result = stop(FAILED, n, f"Step {n} could not be done ({type(exc).__name__}).")
+        if reading_checks:
+            result = stop(FAILED, 0, f"Every step was done, but its checks could not be read ({type(exc).__name__}).")
+        else:
+            n = max(1, min(done + 1, total))
+            result = stop(FAILED, n, f"Step {n} could not be done ({type(exc).__name__}).")
     if tab_id is not None:
         # A picture of where it ended, whatever the outcome (its words say
         # so when none could be saved); then the tab it opened is closed.
@@ -634,7 +689,10 @@ async def take_picture(runtime: Any, result: ReplayResult, tab_id_hint: Any = No
         result.picture_name = str(saved.name)
     except Exception:  # noqa: BLE001 — the run's outcome stands
         log.info("a recorded task's picture could not be saved", exc_info=True)
-        result.words = (result.words + " No picture could be saved.").strip()
+        said = result.words.strip()
+        if said and said[-1] not in ".!?":
+            said += "."
+        result.words = (said + " No picture could be saved.").strip()
 
 
 def replay_args(skill: str, sha: str) -> dict[str, str]:
@@ -870,6 +928,53 @@ LOCAL_ONLY_REFUSAL = (
     "Local only yet. Nothing was opened."
 )
 STOPPED = "The recorded task was stopped before it finished."
+#: Emergency stop's words for a run it stopped between steps (:func:`stop_all`).
+STOPPED_BY_SWITCH = (
+    "Emergency stop was turned on, so the recorded task stopped before {before}. "
+    "{done} of {total} steps were done; nothing more was done to the page."
+)
+
+
+class _Live:
+    """One schedule's run in flight: its stop flag, and the settings
+    Emergency stop is read from live."""
+
+    __slots__ = ("flag", "config")
+
+    def __init__(self, config: Any) -> None:
+        self.flag = threading.Event()
+        self.config = config
+
+    def stopped(self) -> bool:
+        if self.flag.is_set():
+            return True
+        from ..agents.orchestrator import emergency_stop_on
+
+        return bool(emergency_stop_on(self.config))
+
+
+_LIVE_LOCK = threading.Lock()
+#: The runs in flight, by their ledger session (``replay:<run id>``).
+_LIVE: dict[str, _Live] = {}
+
+
+def stop_check(session_id: str) -> Callable[[], bool] | None:
+    """What a run in flight reads before each step (:func:`run_steps`'s
+    ``stopped``), or None for a session that is no schedule's run."""
+    with _LIVE_LOCK:
+        live = _LIVE.get(str(session_id or ""))
+    return live.stopped if live is not None else None
+
+
+def stop_all(platform: Any = None) -> list[str]:
+    """Emergency stop's part (``Orchestrator.stop_unattended``): every
+    recorded task in flight stops before its next step, its run row still
+    written. Returns their ledger sessions. Thread-safe; never raises."""
+    with _LIVE_LOCK:
+        items = list(_LIVE.items())
+    for _sid, live in items:
+        live.flag.set()
+    return [sid for sid, _live in items]
 #: A step tool set to Deny refuses the whole replay (``acts_through``): which
 #: one, in words.
 STEP_DENIED = (
@@ -955,22 +1060,31 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
                     engine=platform.engine,
                     cannot_ask=True,
                 )
+                # Emergency stop reaches the run while it goes (stop_all, and
+                # the switch read before every step).
+                live = _Live(getattr(platform, "config", None))
+                with _LIVE_LOCK:
+                    _LIVE[ctx.session_id] = live
                 # Local only work never reaches the Jarvis browser (07-a's
                 # own refusal reads this scope too).
-                with local_only_scope(payload.get("local_only") is True):
-                    answer = await platform.registry.invoke(
-                        REPLAY_TOOL,
-                        replay_args(rec.name, rec.sha),
-                        ctx,
-                        platform.permissions,
-                        # The run's own ask: no setting lifts it, only the
-                        # schedule's standing OK for these exact arguments;
-                        # a Deny stays a Deny.
-                        {REPLAY_TOOL: PermissionMode.DENY.value if base_denied else PermissionMode.ASK.value},
-                        grants=getattr(platform, "grants", None),
-                        scopes=[("schedule", schedule)],
-                        deadline_s=REPLAY_DEADLINE_S,
-                    )
+                try:
+                    with local_only_scope(payload.get("local_only") is True):
+                        answer = await platform.registry.invoke(
+                            REPLAY_TOOL,
+                            replay_args(rec.name, rec.sha),
+                            ctx,
+                            platform.permissions,
+                            # The run's own ask: no setting lifts it, only the
+                            # schedule's standing OK for these exact
+                            # arguments; a Deny stays a Deny.
+                            {REPLAY_TOOL: PermissionMode.DENY.value if base_denied else PermissionMode.ASK.value},
+                            grants=getattr(platform, "grants", None),
+                            scopes=[("schedule", schedule)],
+                            deadline_s=REPLAY_DEADLINE_S,
+                        )
+                finally:
+                    with _LIVE_LOCK:
+                        _LIVE.pop(ctx.session_id, None)
                 status, words, data = _from_tool(answer)
                 if not status and base_denied:
                     status, words = FAILED, DENIED.format(name=rec.name)

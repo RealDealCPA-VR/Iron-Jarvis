@@ -151,7 +151,7 @@ order, and each run shows where it finished.
   stops with "Needs you" and opens nothing. The yes for the recording lasts
   30 days; then the row asks again (each site's yes stays until you take it
   back). If the recording's steps change, it asks again. On the Jarvis
-  browser card a site with that yes shows **Runs with nobody there**; two
+  browser card a site with that yes shows **May run with nobody there**; two
   presses take the yes back. There is no press there that gives it. With
   running a recorded task set to **Deny** in Settings › Permissions, no run
   starts.

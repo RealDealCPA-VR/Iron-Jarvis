@@ -25,7 +25,7 @@ from iron_jarvis.browser import replay as RP
 
 from ._fakes.jarvis_page_host import button, textbox
 from ._fakes.jarvis_replay import (
-    EXPORT, ORDERS, default_pages, default_steps, fire, ops, setup, target,
+    EXPORT, ORDERS, SCHEDULE, default_pages, default_steps, fire, ops, setup, target,
 )
 
 
@@ -175,8 +175,9 @@ def test_a_click_that_leads_to_iron_jarvis_own_page_stops_there(jarvis):
     host = setup(jarvis, steps=steps, pages=pages)
     host.click_goes = {"e1": own}
     status, words, row = fire(jarvis)
-    # The page read itself refuses Iron Jarvis's own page (07-a, B10).
-    assert status == RP.FAILED and words.startswith("Step 3 could not be done: That page is Iron Jarvis's own app")
+    # Read from the tab's address before any page read (which refuses Iron
+    # Jarvis's own page too, 07-a B10), in words for a person.
+    assert status == RP.FAILED and words.startswith("Step 3 led to Iron Jarvis's own page, so the run stopped.")
     assert [c[1]["target"] for c in ops(host, "click")] == [{"element_id": "e1"}]
 
 
@@ -192,3 +193,112 @@ def test_a_recorded_password_step_parks_in_its_own_words(jarvis):
         "Needs you: step 2 is a password, payment or file field, which only you fill in. Nothing was typed."
     )
     assert ops(host, "type_text") == []
+
+
+# -- A site the Jarvis browser has no row for (07-b review) ------------------
+
+
+def _no_row(jarvis, *, last_step: bool = False, to: str = ELSEWHERE):
+    """A click that leads to a site with NO Jarvis browser row (the page read
+    itself would refuse it in words written for a model)."""
+    from iron_jarvis.browser.jarvis_sites import host_of
+
+    steps = default_steps()[:2]
+    if not last_step:
+        steps.append({"kind": "click", "target": target("button", "Open report")})
+    pages = default_pages()
+    pages[to] = ("Report", "Saved", [button("e7", "Open report"), button("e4", "Download")])
+    host = setup(jarvis, steps=steps, pages=pages)
+    host.click_goes = {"e1": to}
+    assert jarvis.jarvis_browser.sites.get(host_of(to)) is None
+    return host
+
+
+def test_a_click_to_a_site_with_no_row_stops_in_plain_words(jarvis):
+    host = _no_row(jarvis)
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED
+    assert words.startswith(
+        "Step 3 was on elsewhere.example, a site this task was not allowed to use, so the run "
+        "stopped there. Nothing was done there."
+    ), words
+    assert "Ask to open" not in words
+    assert row["step"] == 3
+    assert [c[1]["target"] for c in ops(host, "click")] == [{"element_id": "e1"}]
+
+
+def test_the_checks_on_a_site_with_no_row_never_blame_a_step_that_was_done(jarvis):
+    _no_row(jarvis, last_step=True)
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED
+    assert words.startswith(
+        "The last step led to elsewhere.example, a site this task was not allowed to use, so its "
+        "checks were not read there."
+    ), words
+    assert "Step 2" not in words
+    assert row["checks"] == [] and row["steps_done"] == 2
+
+
+def test_a_sign_in_page_on_another_site_with_no_row_needs_you(jarvis):
+    host = _no_row(jarvis, to="https://login.idp.example/u/start")
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU and words.startswith("Needs you: sign in to reports.example."), words
+    assert [c[1]["target"] for c in ops(host, "click")] == [{"element_id": "e1"}]
+    assert ops(host, "type_text") == []
+
+
+def test_checks_that_cannot_be_read_are_named_never_a_step(jarvis, monkeypatch):
+    from iron_jarvis.browser.errors import BrowserError
+
+    host = setup(jarvis)
+    runtime = jarvis.jarvis_browser
+    real = runtime.read_page_snapshot
+
+    async def read(tab_id=None, *a, **kw):
+        if len(ops(host, "click")) == 2:  # every step done: this is the checks' read
+            raise BrowserError("PAGE_NOT_READY", message="The page did not answer.")
+        return await real(tab_id, *a, **kw)
+
+    monkeypatch.setattr(runtime, "read_page_snapshot", read)
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED
+    assert words == "Every step was done, but its checks could not be read: The page did not answer."
+    assert row["step"] == 0 and row["steps_done"] == 5
+
+
+# -- Emergency stop reaches a run in flight (07-b review) --------------------
+
+
+def _after_first_click(host, then) -> None:
+    real = host.page_call
+
+    async def call(page, op, params):
+        out = await real(page, op, params)
+        if op == "click" and len(ops(host, "click")) == 1:
+            then()
+        return out
+
+    host.page_call = call
+
+
+def test_emergency_stop_turned_on_mid_run_stops_before_the_next_step(jarvis):
+    host = setup(jarvis)
+    _after_first_click(host, lambda: setattr(jarvis.config, "autonomy_kill_switch", True))
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED
+    assert words == RP.STOPPED_BY_SWITCH.format(before="step 3", done=2, total=5)
+    assert len(ops(host, "click")) == 1 and ops(host, "type_text") == []
+    assert RP.last_runs(jarvis.engine, [SCHEDULE])[SCHEDULE]["words"] == words
+    assert RP._LIVE == {}
+
+
+def test_emergency_stops_own_sweep_reaches_a_run_in_flight(jarvis, orchestrator):
+    """``Orchestrator.stop_unattended`` (what engaging the switch runs) finds
+    the run, which has no Session row; the switch itself is left off here."""
+    host = setup(jarvis)
+    swept: list[str] = []
+    _after_first_click(host, lambda: swept.extend(orchestrator.stop_unattended()))
+    status, words, _row = fire(jarvis)
+    assert status == RP.FAILED and words.startswith("Emergency stop was turned on"), words
+    assert [s for s in swept if s.startswith(RP.SESSION_PREFIX)]
+    assert len(ops(host, "click")) == 1 and ops(host, "type_text") == []

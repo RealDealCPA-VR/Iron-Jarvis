@@ -57,7 +57,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { RecordedTaskRow, pictureHref } from "@/components/schedules/RecordedTaskRow";
-import { BELL_ACTIVITY_TYPES, toActivity } from "@/components/NotificationBell";
+import { ActivityRow, BELL_ACTIVITY_TYPES, toActivity } from "@/components/NotificationBell";
 import type { IJEvent } from "@/lib/types";
 
 const STATE = "/browser/jarvis/replays/weekly-export";
@@ -85,6 +85,10 @@ describe("a recorded task on a schedule's row", () => {
     const link = screen.getByTestId("recorded-task-picture-weekly-export") as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("http://api.test/creative/file/browser/weekly.png?token=tok");
     await waitFor(() => expect(screen.getByTestId("recorded-task-allowed-weekly-export").textContent).toContain("reports.example"));
+    // The master plan's word for this yes (G8: one word for each thing).
+    expect(screen.getByTestId("recorded-task-allowed-weekly-export").textContent).toBe(
+      "May run with nobody there on reports.example",
+    );
     expect(screen.queryByTestId("recorded-task-allow-weekly-export")).toBeNull();
   });
 
@@ -164,6 +168,21 @@ describe("the bell's row for a recorded task's run", () => {
       expect(row.body).toBe("Step 2 did not match");
       expect(row.picture).toBeUndefined();
     }
+  });
+
+  it("the bell's row shows Picture, linked to the daemon's file route with the token", () => {
+    const item = toActivity(ev({
+      schedule: "weekly-export", status: "not_proved", words: "Could not prove it finished",
+      picture_url: "/creative/file/browser/weekly.png",
+    }))!;
+    render(<ul><ActivityRow item={item} onOpen={() => {}} testId="bell-replay" /></ul>);
+    const link = screen.getByTestId("bell-replay-picture") as HTMLAnchorElement;
+    expect(link.textContent).toBe("Picture");
+    expect(link.getAttribute("href")).toBe("http://api.test/creative/file/browser/weekly.png?token=tok");
+    cleanup();
+    const none = toActivity(ev({ schedule: "weekly-export", status: "failed", words: "", picture_url: "" }))!;
+    render(<ul><ActivityRow item={none} onOpen={() => {}} testId="bell-replay" /></ul>);
+    expect(screen.queryByTestId("bell-replay-picture")).toBeNull();
   });
 
   it("never links a picture outside the daemon's file route", () => {

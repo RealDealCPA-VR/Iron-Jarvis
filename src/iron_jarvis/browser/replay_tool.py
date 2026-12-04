@@ -124,6 +124,8 @@ class BrowserReplayTool(Tool):
             allowed.append(host)
         result = await R.run_steps(
             runtime, rec, unattended=True, allowed_hosts=allowed, pause=self._pause, session_id=session,
+            # Emergency stop, read before every step (``replay.stop_check``).
+            stopped=R.stop_check(session),
         )
         data = result.data()
         data["status"] = result.status

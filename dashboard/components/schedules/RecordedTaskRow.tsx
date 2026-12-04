@@ -153,12 +153,12 @@ export function RecordedTaskRow({
             confirmLabel={`Allow on ${siteWords}?`}
             disabled={busy !== null}
             testId={`recorded-task-allow-${name}`}
-            title={`Let it run with nobody there on ${siteWords}. A changed recording asks again.`}
+            title={`Once allowed, it may run with nobody there on ${siteWords}. A changed recording asks again.`}
           />
         ) : null}
         {consent?.allowed ? (
           <span className="text-zinc-500" data-testid={`recorded-task-allowed-${name}`}>
-            Allowed with nobody there on {siteWords}
+            May run with nobody there on {siteWords}
           </span>
         ) : null}
         <button

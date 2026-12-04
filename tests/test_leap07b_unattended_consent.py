@@ -118,6 +118,11 @@ def test_the_card_turns_nobody_there_off_never_on(tmp_path, monkeypatch):
         assert on.status_code == 400
         off = c.patch("/browser/jarvis/sites/reports.example", json={"access": "act", "unattended": False}, headers=h)
         assert off.status_code == 200 and off.json()["unattended"] is False
+        # Switched off and on again, the old yes does not come back by itself.
+        sites.set_unattended("reports.example", True)
+        assert c.patch("/browser/jarvis/sites/reports.example", json={"access": "off"}, headers=h).json()["unattended"] is False
+        again = c.patch("/browser/jarvis/sites/reports.example", json={"access": "act"}, headers=h)
+        assert again.status_code == 200 and again.json()["unattended"] is False
         app.state.platform.jarvis_browser.backend.shutdown()
 
 
@@ -269,3 +274,16 @@ def test_a_stopped_run_still_writes_its_result(jarvis, monkeypatch):
         fire(jarvis)
     run = RP.last_runs(jarvis.engine, [SCHEDULE])[SCHEDULE]
     assert run["status"] == RP.FAILED and run["words"] == RP.STOPPED
+
+
+def test_a_site_switched_off_and_on_again_asks_again(jarvis):
+    host = setup(jarvis)
+    sites = jarvis.jarvis_browser.sites
+    assert sites.unattended_ok("reports.example")
+    sites.set_access("reports.example", "off")
+    sites.set_access("reports.example", "act")
+    assert sites.get("reports.example")["unattended"] is False
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU
+    assert "reports.example" in words and "nobody there" in words
+    assert host.calls == []
