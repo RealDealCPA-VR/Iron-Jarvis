@@ -139,6 +139,9 @@ class CapabilityTools:
 
     prefix: str = ""
     names: frozenset[str] = frozenset()
+    #: Names a PREFIX family never admits (07-b: the schedule's own replay
+    #: tool is a ``browser_`` name that only a schedule's run may call).
+    excluded: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if bool(self.prefix) == bool(self.names):
@@ -147,7 +150,7 @@ class CapabilityTools:
     def admits(self, tool_name: str) -> bool:
         """Whether ``tool_name`` belongs to this capability's family."""
         if self.prefix:
-            return tool_name.startswith(self.prefix)
+            return tool_name.startswith(self.prefix) and tool_name not in self.excluded
         return tool_name in self.names
 
 
@@ -179,7 +182,9 @@ from .app_work import TOOL_NAMES as _WORK_TOOLS  # noqa: E402 — imports tools.
 _APP_BOXES = (CAPABILITY_RECORD, CAPABILITY_WORK)
 
 CAPABILITY_TOOLS: dict[str, CapabilityTools] = {
-    CAPABILITY_BROWSER: CapabilityTools(prefix="browser_"),
+    # 07-b: ``browser/replay.REPLAY_TOOL`` runs only from a schedule's run
+    # (its own door refuses every other), so it is never offered over MCP.
+    CAPABILITY_BROWSER: CapabilityTools(prefix="browser_", excluded=frozenset({"browser_replay"})),
     CAPABILITY_MEMORY: CapabilityTools(names=MEMORY_READ_TOOLS),
     CAPABILITY_HANDOFF: CapabilityTools(names=_HANDOFF_TOOLS),
     CAPABILITY_RECORD: CapabilityTools(names=_RECORD_TOOLS),

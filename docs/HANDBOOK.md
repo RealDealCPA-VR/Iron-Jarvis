@@ -129,6 +129,53 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Recorded tasks run on a schedule in the Jarvis browser, with proof (v1.662.0)
+
+A skill you recorded in the browser sidebar can now run on a schedule in the
+**Jarvis browser**, with nobody there. It runs the steps you recorded, in
+order, and each run shows where it finished.
+
+- **Say what shows it worked.** When you save a recording, the sidebar's
+  review asks **What shows it worked?** Press **Add a check** (up to five):
+  **The address contains**, **The page says** or **The page shows a button
+  named**, then the words. The checks are kept with the recording's steps. A
+  check whose words read like instructions to the AI is refused.
+- **Put it on a schedule from chat**, for example "every Monday at 7, run my
+  Export my weekly report recording in the Jarvis browser". A schedule runs a
+  recorded task in the Jarvis browser only, never in Your browser. It is
+  refused while the Jarvis browser is off, and for a recording with no check
+  or one that asks for a value each time it runs.
+- **Allow it once.** On **Schedules** its row says which recording it runs
+  and has **Allow**. The first press names every site the recording opens;
+  the second says yes for those sites and for this recording. Until then a
+  run stops with "Needs you" and opens nothing. If the recording's steps
+  change, it asks again. On the Jarvis browser card a site with that yes
+  shows **Runs with nobody there**; two presses take the yes back. There is
+  no press there that gives it.
+- **It stops rather than guess.** Each step finds its button or field again
+  by its kind and name. If it is not there, or two match, the run stops at
+  that step and says which. A step that would pay, delete or the like stops
+  the run with "Needs you" and nothing done to the page. It never types into
+  a password field. Where a sign-in page shows instead of your page, the run
+  ends "Needs you: sign in to <site>": press **Open** on the Jarvis browser
+  card and sign in yourself. If clicking in the browser is set to **Deny**,
+  the whole recorded task is refused.
+- **Done only with proof.** A run says **Done** only when every check passed
+  on the last page. If one did not, the run failed: "Could not prove it
+  finished". A run that opened a page saves a picture of where it finished:
+  **Picture** on the schedule's row and on the bell's line, and the picture's
+  place on this PC in the schedule's notice. A done run is a quiet line on
+  the bell; any other is counted on the bell.
+- **Check it** on the row opens the recording's first page and says whether
+  you are signed in and the page has what the first step needs. It clicks
+  nothing and types nothing.
+- **Downloads.** A file the Jarvis browser downloads joins the same downloads
+  list as Your browser's. Its card names the folder they are saved in.
+- **Where it runs.** A recorded task runs this way only from its schedule. A
+  chat or an agent run cannot start one in this version.
+
+---
+
 ## A fixed set of everyday requests now measures whether a reply gets the tools it needs (v1.661.1)
 
 Nothing changes on screen in this release: it adds the measure the next

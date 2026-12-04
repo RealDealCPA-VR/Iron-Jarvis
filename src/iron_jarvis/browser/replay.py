@@ -657,7 +657,6 @@ def allow_schedule(platform: Any, schedule: str, sites: Iterable[str]) -> dict[s
     standing OK for the exact arguments (:func:`replay_args`). The check and
     both writes happen under one lock; a write that fails takes the other
     back. BLOCKING."""
-    from ..core.grants import grant_label
     from .jarvis_sites import clean_host
     from .recording import load_recording
 
@@ -679,7 +678,7 @@ def allow_schedule(platform: Any, schedule: str, sites: Iterable[str]) -> dict[s
 
         grant = store.create(
             "schedule", schedule, REPLAY_TOOL, args_hash(REPLAY_TOOL, args),
-            grant_label(REPLAY_TOOL, {"skill": rec.name}),
+            _flat(f"Run the recorded task “{rec.name}” in the Jarvis browser with nobody there", 160),
         )
         sites_store = platform.jarvis_browser.sites
         before = {h: sites_store.get(h) for h in wanted}

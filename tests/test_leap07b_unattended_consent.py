@@ -85,6 +85,8 @@ def test_the_standing_ok_is_for_the_exact_name_and_hash(jarvis):
     rec = R.load_recording(jarvis, NAME)
     held = _grants(jarvis)
     assert len(held) == 1 and held[0].tool == RP.REPLAY_TOOL
+    # Its row lists it in plain words, never the tool's name and arguments.
+    assert held[0].label == f"Run the recorded task “{NAME}” in the Jarvis browser with nobody there"
     assert held[0].args_hash == args_hash(RP.REPLAY_TOOL, {"skill": NAME, "steps": rec.sha})
 
 
