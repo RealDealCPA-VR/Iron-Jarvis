@@ -212,8 +212,8 @@ const WORDS: Record<string, string> = {
   // 26-a (R2.16): "Stop telling me about comments here" from chat.
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
-  // Next leaps 46-b (R3.31): the Tonight row's two presses from chat.
-  night_task_answer: "start a night task that waits for its account anyway, or wait for that account's reset",
+  // Next leaps 46-b (R3.31): the two presses on a task held for its account (Tonight, an agent's inbox), from chat.
+  night_task_answer: "start a task that waits for its account anyway, or wait for that account's reset",
 };
 
 // The 15 built-in browser tools, by EXACT name (src/iron_jarvis/browser/

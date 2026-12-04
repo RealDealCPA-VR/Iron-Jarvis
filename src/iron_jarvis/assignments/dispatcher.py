@@ -61,6 +61,11 @@ HELD_BUSY = "{name} is busy with another queued task"
 HELD_SLOTS = "every session slot is busy — waiting for one to free"
 HELD_GONE = "{name} no longer exists — cancel this task or re-create the agent"
 HELD_NO_ORCH = "the agent orchestrator is not ready yet"
+#: Next leaps 46-b (review): an agent takes its queued tasks one at a time,
+#: so while its first task is held for its account (Start anyway / Wait for
+#: the reset) the tasks after it wait too, and their rows say so.
+HELD_BEHIND = "Waits behind {title}, which waits for its account."
+_BEHIND_HEAD = HELD_BEHIND.split("{", 1)[0]
 
 TickHook = Callable[[str, bool, BaseException | None], None]
 
@@ -103,6 +108,9 @@ class AssignmentDispatcher:
         #: Next leaps 46-b: a queued task the look ahead moves to another
         #: account of its group, by assignment id: that account's row.
         self._moves: dict[str, dict[str, Any]] = {}
+        #: Next leaps 46-b (review): the ids whose LAST look ahead held them
+        #: for their account (the agent's later tasks wait behind them).
+        self._forecast_held: set[str] = set()
 
     # -- seams ------------------------------------------------------------- #
 
@@ -230,11 +238,18 @@ class AssignmentDispatcher:
         #: Agents handled THIS pass — one start per agent per tick, and the
         #: rest of its queue holds behind it.
         seen: set[str] = set()
+        #: Next leaps 46-b (review): agent -> the words its later tasks wait
+        #: in, while its first task is held for its account ("" otherwise).
+        behind: dict[str, str] = {}
         for row in queued:
             if row.assignee in seen:
+                await self._behind(row, behind.get(row.assignee, ""))
                 continue
             seen.add(row.assignee)
+            self._forecast_held.discard(row.id)
             reason = await self._hold_reason(row)
+            if reason and row.id in self._forecast_held:
+                behind[row.assignee] = HELD_BEHIND.format(title=_quoted_title(row))
             if reason:
                 await asyncio.to_thread(store.hold, row.id, reason)
                 result["held"] += 1
@@ -243,6 +258,20 @@ class AssignmentDispatcher:
             if started:
                 result["started"].append(started)
         return result
+
+    async def _behind(self, row: AssignmentRecord, words: str) -> None:
+        """Next leaps 46-b (review): a later task of an agent whose first task
+        is held for its account says it waits behind it; once that hold is
+        over, the words go (only these words: another held reason stays).
+        Never raises."""
+        try:
+            now = str(row.held_reason or "")
+            if words and now != words:
+                await asyncio.to_thread(self.store.hold, row.id, words)
+            elif not words and now.startswith(_BEHIND_HEAD):
+                await asyncio.to_thread(self.store.hold, row.id, "")
+        except Exception:  # noqa: BLE001 — words on a row never stop the queue
+            log.debug("assignment waits-behind words failed", exc_info=True)
 
     async def sweep(self) -> int:
         """Finish rows whose session already ended without the hook; hand a
@@ -409,7 +438,10 @@ class AssignmentDispatcher:
             if plan.kind in (F.HOLD, F.SKIP):
                 self._moves.pop(row.id, None)
                 kept = plan.keep if plan.keep else forecast_of(row)
-                return " ".join(p for p in (str(kept.get("words") or ""), F.held_words(kept)) if p)
+                words = " ".join(p for p in (str(kept.get("words") or ""), F.held_words(kept)) if p)
+                if words:
+                    self._forecast_held.add(row.id)
+                return words
             if plan.kind == F.MOVE and plan.move_to:
                 self._moves[row.id] = dict(plan.move_to)
             else:
@@ -651,6 +683,12 @@ def _moved_pin(to: dict[str, Any]) -> Any:
 
     return AccountPin(profile_id=str(to.get("id") or ""), ij_provider=str(to.get("provider") or ""),
                       title=str(to.get("name") or ""))
+
+
+def _quoted_title(row: Any) -> str:
+    """A queued task's title in quotes, cut to 60 characters."""
+    words = " ".join(str(getattr(row, "title", "") or getattr(row, "task", "") or "").split())
+    return "“" + (words if len(words) <= 60 else words[:59] + "…") + "”"
 
 
 def _agent_scope(row: Any) -> str:

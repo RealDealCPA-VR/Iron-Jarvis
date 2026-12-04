@@ -5,8 +5,10 @@
  * - Coding sessions › Tonight: a task that started on another account of its
  *   group says so on its row; a task HELD because its account would run out
  *   says why and offers the owner's two presses, Start anyway and Wait for
- *   the reset (lib/nightShift, components/harness/TonightList). After Wait
- *   for the reset the row says it starts by itself after the reset.
+ *   the reset (lib/nightShift, components/harness/TonightList). The row says
+ *   what happens with no answer (it starts by itself when a read shows room,
+ *   or after the reset unless a read then still finds it short), and what an
+ *   answer changes: the words of the daemon's twin, held_words (review).
  * - A coding session: the first message's line says which account it starts
  *   on, and why (lib/buildAccounts decodeForecastLine, HarnessMessageRow).
  * A row or a line with nothing to say shows nothing; an older Iron Jarvis
@@ -126,6 +128,11 @@ function listOf(tasks: unknown[]) {
 }
 
 const HELD = { words: HELD_WORDS, held: true, moved: false, account: "acct-a", account_name: "Account A", resets_at: RESET };
+/** 46-b review: what a held row says happens with nobody's answer: what the
+ *  night pass does (providers/forecast.decide_queued), never "waits for your
+ *  press". The daemon's twin (held_words) says the same words. */
+const NO_ANSWER = (at: string) =>
+  `It starts by itself when a read shows room, or after Account A's reset at ${at} unless a read then still finds it short.`;
 
 beforeEach(() => {
   api.gets = { "/build/night": listOf([]) };
@@ -142,7 +149,8 @@ describe("Tonight: which account a task starts on", () => {
     api.gets["/build/night"] = listOf([task("h1", { forecast: HELD }), task("t2")]);
     render(<TonightList folders={["C:\\code\\website"]} onOpenSession={vi.fn()} />);
     const line = await screen.findByTestId("tonight-forecast-h1");
-    expect(line.textContent).toBe(HELD_WORDS);
+    // Review: the row says what happens if nobody answers, not only why.
+    expect(line.textContent).toBe(`${HELD_WORDS} ${NO_ANSWER(localTime(RESET))}`);
     expect(line.closest("details")).toBeNull();
     const row = screen.getByTestId("tonight-task-h1");
     expect(within(row).getByTestId("tonight-start-anyway-h1").textContent).toBe(START_ANYWAY);
@@ -164,7 +172,9 @@ describe("Tonight: which account a task starts on", () => {
     api.gets["/build/night"] = listOf([task("h1", { forecast: { ...HELD, choice: "wait" } })]);
     render(<TonightList folders={["C:\\code\\website"]} onOpenSession={vi.fn()} />);
     const line = await screen.findByTestId("tonight-forecast-h1");
-    expect(line.textContent).toBe(`${HELD_WORDS} Waits for Account A's reset at ${localTime(RESET)}, then starts by itself.`);
+    expect(line.textContent).toBe(
+      `${HELD_WORDS} You chose Wait for the reset: it starts by itself after Account A's reset at ${localTime(RESET)}, or sooner when a read shows room.`,
+    );
     expect(screen.queryByTestId("tonight-start-anyway-h1")).toBeNull();
     expect(screen.queryByTestId("tonight-wait-reset-h1")).toBeNull();
   });
@@ -173,7 +183,9 @@ describe("Tonight: which account a task starts on", () => {
     const noReset = { ...HELD, resets_at: undefined };
     api.gets["/build/night"] = listOf([task("h2", { forecast: noReset })]);
     render(<TonightList folders={["C:\\code\\website"]} onOpenSession={vi.fn()} />);
-    await screen.findByTestId("tonight-forecast-h2");
+    expect((await screen.findByTestId("tonight-forecast-h2")).textContent).toBe(
+      `${HELD_WORDS} Waits for your Start anyway, or for a new read that shows room.`,
+    );
     expect(screen.getByTestId("tonight-start-anyway-h2").textContent).toBe(START_ANYWAY);
     expect(screen.queryByTestId("tonight-wait-reset-h2")).toBeNull();
     const decoded = decodeTask(task("h2", { forecast: noReset }))!;
@@ -209,7 +221,11 @@ describe("Tonight: which account a task starts on", () => {
     // Only a queued task asks.
     expect(asksForecast({ ...held, state: "running" })).toBe(false);
     expect(forecastWords(null)).toBe("");
-    expect(forecastWords({ ...held.forecast!, choice: "anyway" })).toBe(`${HELD_WORDS} Starts anyway.`);
+    expect(forecastWords({ ...held.forecast!, choice: "anyway" })).toBe(
+      `${HELD_WORDS} Starts on its account at the next chance (you chose Start anyway).`,
+    );
+    // A task that is not held says only the daemon's sentence.
+    expect(forecastWords({ ...held.forecast!, held: false })).toBe(HELD_WORDS);
   });
 });
 
@@ -246,7 +262,7 @@ function queued(id: string, over: Partial<Assignment> = {}): Assignment {
 }
 
 describe("an agent's inbox: a queued task held for its account", () => {
-  const HELD_REASON = `${HELD_WORDS} Waits for your Start anyway or Wait for the reset.`;
+  const HELD_REASON = `${HELD_WORDS} ${NO_ANSWER("3:40 PM")}`;
 
   it("says why on its row and offers the owner's two presses", async () => {
     const onChanged = vi.fn();

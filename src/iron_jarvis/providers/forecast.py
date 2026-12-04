@@ -1002,23 +1002,33 @@ def decide_queued(kept: "Mapping[str, Any] | None", look: Any, now: datetime) ->
 
 
 def held_words(kept: "Mapping[str, Any] | None") -> str:
-    """What a held piece of work says it waits for, after its sentence:
-    "Waits for your Start anyway or Wait for the reset." — or, once Wait for
-    the reset was pressed, "Waits for <account>'s reset at 3:40 PM, then
-    starts by itself." ("" for work that is not held). With no reset time
-    known, only Start anyway is offered. Pure."""
+    """What happens next to a held piece of work, after its sentence: what
+    :func:`decide_queued` really does, so the row never says it waits for a
+    press it does not wait for ("" for work that is not held). Pure.
+
+    * nobody answered, reset time known: it starts by itself when a read
+      shows room, or once its reset time has passed unless a read then still
+      finds it short (then it is held again, in new words);
+    * nobody answered, no reset time: a read that shows room, or Start anyway;
+    * Wait for the reset: it starts once the reset time has passed, whatever
+      a read then says, or sooner when a read shows room;
+    * Start anyway: at the next chance, on its own account.
+
+    The dashboard's twin is ``lib/nightShift.forecastWords``."""
     kept = kept or {}
     if kept.get("held") is not True:
         return ""
     resets = _parse(kept.get("resets_at"))
+    name = str(kept.get("account_name") or "its account")
     if kept.get("choice") == CHOICE_WAIT and resets is not None:
-        name = str(kept.get("account_name") or "its account")
-        return f"Waits for {name}'s reset at {clock_words(resets, now_local())}, then starts by itself."
+        return (f"You chose Wait for the reset: it starts by itself after {name}'s reset at "
+                f"{clock_words(resets, now_local())}, or sooner when a read shows room.")
     if kept.get("choice") == CHOICE_ANYWAY:
         return "Starts on its account at the next chance (you chose Start anyway)."
     if resets is None:
         return "Waits for your Start anyway, or for a new read that shows room."
-    return "Waits for your Start anyway or Wait for the reset."
+    return (f"It starts by itself when a read shows room, or after {name}'s reset at "
+            f"{clock_words(resets, now_local())} unless a read then still finds it short.")
 
 
 __all__ = [

@@ -159,19 +159,23 @@ you already do, and says nothing until it knows enough.
   use. An account you picked (for the session, for the task, or as an
   agent's own account) is not moved, and neither is the account the work
   that hands a piece out is already running on.
-- **A queued task that would run out waits for you.** On Tonight and in an
-  agent's inbox, when nothing in its group has room or you picked its
-  account, its row says why and offers **Start anyway** (it starts on its
-  own account) and, when the reset time is known, **Wait for the reset** (it
-  starts by itself once that time has passed, and the row says when). The
-  tasks after it go on. While it waits, it starts when a new reading shows
-  room, when its reset time passes, or when you press; a reading that goes
-  missing does not start it. A Tonight task can also be answered from chat
-  ("start the README task anyway", "wait for the reset"): a card asks first,
-  and its Undo makes the task wait for your answer again while it has not
-  started. A coding session you start yourself, or a piece of work an agent
-  hands out, is not held: it starts, and the sentence says how far it will
-  likely get.
+- **A queued task that would run out waits.** On Tonight and in an agent's
+  inbox, when nothing in its group has room or you picked its account, its
+  row says why and what happens next. If you do nothing, it starts by itself
+  when a new reading shows room, or, when its account's reset time is
+  known, after that time unless a reading then still finds it short (then
+  its row says why again); a reading that goes missing does not start it. **Start anyway** starts it
+  on its own account at the next chance. **Wait for the
+  reset**, offered when the reset time is known, starts it once that time
+  has passed even if a reading then still finds it short, or sooner when a
+  reading shows room. On Tonight the tasks after it go on. An agent takes
+  its tasks one at a time, so its later tasks wait behind the held one, and
+  their rows say which. Both can be answered from chat ("start the README
+  task anyway", "wait for the reset on the summary task"): a card asks
+  first, and its Undo makes the task wait for your answer again while it
+  has not started. A coding session you start yourself, or a piece of work
+  an agent hands out, is not held: it starts, and the sentence says how far
+  it will likely get.
 - **When it says nothing.** With fewer than 3 earlier tasks like it, no
   recent reading of the account's window, or not yet enough work seen to
   know how fast that window fills, nothing is said and the work starts as

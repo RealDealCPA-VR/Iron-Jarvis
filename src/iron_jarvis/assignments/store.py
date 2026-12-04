@@ -86,6 +86,11 @@ CUSTOM_PREFIX = "custom:"
 REMOTE_PREFIX = "remote:"
 
 
+#: The longest held reason kept (next leaps 46-b: the look ahead's sentence,
+#: about 250 characters, plus what happens next, about 150).
+HELD_MAX = 600
+
+
 def _one_line(text_: Any, limit: int) -> str:
     return " ".join(str(text_ or "").split())[:limit]
 
@@ -154,6 +159,11 @@ def as_dict(record: AssignmentRecord) -> dict[str, Any]:
         "finished_at": _iso(record.finished_at),
         "updated_at": _iso(record.updated_at),
     }
+
+
+class ForecastRefused(ValueError):
+    """Next leaps 46-b: an answer about a held task's account refused in
+    words (the route shows these words; they are always our own sentence)."""
 
 
 class AssignmentStore:
@@ -565,8 +575,10 @@ class AssignmentStore:
         return row
 
     def hold(self, id_: str, reason: str) -> AssignmentRecord | None:
-        """Say why a QUEUED job is not starting right now (informational)."""
-        words = _one_line(reason, 300)
+        """Say why a QUEUED job is not starting right now (informational).
+        Next leaps 46-b (review): up to :data:`HELD_MAX` characters, so the
+        look ahead's sentence and what happens next are never cut."""
+        words = _one_line(reason, HELD_MAX)
 
         def fn(row: AssignmentRecord) -> bool:
             if row.status != QUEUED or row.held_reason == words:
@@ -595,21 +607,21 @@ class AssignmentStore:
         run its account out: ``anyway`` (Start anyway: it starts on its
         account when the agent is free) or ``wait`` (Wait for the reset: it
         starts by itself once that time has passed; only when it is known).
-        ``ValueError`` (one sentence) for anything else; ``LookupError`` for a
-        job that does not exist."""
+        ``ForecastRefused`` (one sentence of our own) for anything else;
+        ``LookupError`` for a job that does not exist."""
         from ..providers.forecast import CHOICES, CHOICE_WAIT, clean_kept
 
         if choice not in CHOICES:
-            raise ValueError("Choose Start anyway or Wait for the reset.")
+            raise ForecastRefused("Choose Start anyway or Wait for the reset.")
         with session_scope(self.engine) as db:
             row = db.get(AssignmentRecord, id_)
             if row is None:
                 raise LookupError(id_)
             kept = clean_kept(decode_payload(row.forecast_json))
             if row.status != QUEUED or not kept.get("held"):
-                raise ValueError("This task is not waiting for an answer about its account.")
+                raise ForecastRefused("This task is not waiting for an answer about its account.")
             if choice == CHOICE_WAIT and not kept.get("resets_at"):
-                raise ValueError(
+                raise ForecastRefused(
                     "Its account's reset time is not known, so there is no reset to wait for. Press Start "
                     "anyway, or leave it: it starts by itself once a new read shows room."
                 )
@@ -622,6 +634,27 @@ class AssignmentStore:
             db.refresh(row)
             db.expunge(row)
             return row
+
+    def put_back_forecast(self, id_: str, before: "dict[str, Any] | None", *, choice: str, words: str) -> str:
+        """Next leaps 46-b (review): Undo of an answer given from chat — the
+        job waits for an answer again (``before``: its kept look ahead before
+        the answer). Only while it is still queued, still held and still
+        carries THIS answer (``choice``, ``words``). Answers ``""`` when put
+        back, else why not: ``"gone"``, ``"started"`` or ``"changed"``."""
+        with session_scope(self.engine) as db:
+            row = db.get(AssignmentRecord, id_)
+            if row is None:
+                return "gone"
+            if row.status != QUEUED:
+                return "started"
+            kept = forecast_of(row)
+            if not kept.get("held") or kept.get("choice") != choice or kept.get("words") != words:
+                return "changed"
+            row.forecast_json = json.dumps(before) if before else ""
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            return ""
 
     def requeue_lost(self, live_session_ids: Iterable[str]) -> list[AssignmentRecord]:
         """claimed/running rows whose session is not live → queued again."""

@@ -359,11 +359,36 @@ def snap_night_order(platform: Any, _name: str) -> list[str]:
     return _queued_ids(platform)
 
 
+#: Next leaps 46-b (review): the Undo record's name for an agent's queued
+#: task answered from chat is ``agent:<its id>`` (a night task: its own id).
+AGENT_ANSWER = "agent:"
+
+
+def _agents_store(platform: Any) -> Any:
+    return getattr(platform, "assignments", None)
+
+
+def _agent_task_label(row: Any) -> str:
+    """“Write the summary” for writer: an agent's queued task, in words."""
+    who = str(getattr(row, "assignee", "") or "")
+    name = who[len("custom:"):] if who.casefold().startswith("custom:") else who
+    return f"{_q(getattr(row, 'title', '') or getattr(row, 'task', ''), 60)} for {name or 'its agent'}"
+
+
 def snap_night_answer(platform: Any, task_id: str) -> "dict[str, Any] | None":
     """Next leaps 46-b: a held task's kept look ahead (its sentence and the
-    user's answer, if any), or None when the task is gone."""
+    user's answer, if any), or None when the task is gone. ``agent:<id>``
+    (review): an agent's queued task."""
     from ..harness import night as N
 
+    if task_id.startswith(AGENT_ANSWER):
+        from ..assignments.store import forecast_of
+
+        store = _agents_store(platform)
+        row = store.get(task_id[len(AGENT_ANSWER):]) if store is not None else None
+        if row is None:
+            return None
+        return {"state": row.status, "forecast": forecast_of(row)}
     task = N.get_task(_engine(platform), task_id)
     if task is None:
         return None
@@ -382,6 +407,8 @@ def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | N
     from ..harness import night as N
 
     after = desc.get("after") if isinstance(desc.get("after"), dict) else {}
+    if task_id.startswith(AGENT_ANSWER):
+        return _restore_agent_answer(platform, task_id[len(AGENT_ANSWER):], prior, after)
     current = N.get_task(_engine(platform), task_id)
     words = _q((current or {}).get("words"))
     if current is None:
@@ -404,6 +431,29 @@ def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | N
         db.add(row)
         db.commit()
     return f"undo: {words} waits for your answer about its account again"
+
+
+def _restore_agent_answer(platform: Any, assignment_id: str, prior: "dict[str, Any] | None",
+                          after: dict[str, Any]) -> str:
+    """Next leaps 46-b (review): Undo of an answer to an agent's held queued
+    task: it waits for an answer again, by the same rule as a night task
+    (``AssignmentStore.put_back_forecast``). Blocking."""
+    store = _agents_store(platform)
+    row = store.get(assignment_id) if store is not None else None
+    if row is None:
+        raise R.RecordError("The task was removed after it was answered, so there is nothing to put back.")
+    label = _agent_task_label(row)
+    why = store.put_back_forecast(
+        assignment_id, dict((prior or {}).get("forecast") or {}),
+        choice=str(after.get("choice") or ""), words=str(after.get("words") or ""),
+    )
+    if why == "gone":
+        raise R.RecordError("The task was removed after it was answered, so there is nothing to put back.")
+    if why == "started":
+        raise R.RecordError(f"The task {label} has already started, so Undo cannot make it wait again.")
+    if why:
+        raise R.RecordError(f"The task {label} was answered or changed again since, so Undo leaves it as it is.")
+    return f"undo: {label} waits for your answer about its account again"
 
 
 def _put_back_queued(platform: Any, task_id: str, prior: dict[str, Any]) -> None:
@@ -1366,19 +1416,98 @@ class NightTaskMoveTool(_BuildTool):
 
 #: Next leaps 46-b: the answers, in the words the Tonight row's two presses use.
 _ANSWER_WORDS = {"start_anyway": "Start anyway", "wait_for_reset": "Wait for the reset"}
+NIGHT, AGENT = "night", "agent"
+
+
+def _held_agent_tasks(platform: Any) -> list[Any]:
+    """Next leaps 46-b (review): agents' queued tasks the look ahead holds
+    for their account, in dispatch order. Blocking; never raises ([])."""
+    from ..assignments.store import forecast_of
+
+    store = _agents_store(platform)
+    if store is None:
+        return []
+    try:
+        return [r for r in store.queued() if forecast_of(r).get("held")]
+    except Exception:  # noqa: BLE001 — no agents' queue: nothing held there
+        return []
+
+
+def resolve_answer_task(platform: Any, ref: str) -> tuple[str, str, str]:
+    """``(NIGHT or AGENT, id, "")`` for the held task an answer names, else
+    ``("", "", one plain sentence)``. By its id (a night task's, or an
+    agent's queued task's); else by words from it among the tasks the look
+    ahead HOLDS, night and agents' alike (one match: that task; more: say
+    which); else as :func:`resolve_night_task` says, which also names the
+    agents' held tasks when nothing matched. Blocking."""
+    from ..harness import night as N
+
+    ref = " ".join(str(ref or "").split())
+    if not ref:
+        return "", "", "Say which task (its words or its id)."
+    engine = _engine(platform)
+    if N.get_task(engine, ref) is not None:
+        tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,))
+        return (NIGHT if tid else ""), tid, problem
+    store = _agents_store(platform)
+    row = store.get(ref) if store is not None else None
+    if row is not None:
+        if row.status != "queued":
+            return "", "", f"The task {_agent_task_label(row)} is not queued any more."
+        return AGENT, row.id, ""
+    words = ref.casefold().strip("“”\"'")
+    held_agents = _held_agent_tasks(platform)
+    agent_hits = [r for r in held_agents
+                  if words in " ".join(f"{r.title or ''} {r.task or ''}".split()).casefold()]
+    night_hits = [t for t in N.list_tasks(engine)
+                  if t.get("state") == N.QUEUED and (t.get("forecast") or {}).get("held")
+                  and words in " ".join(str(t.get("words") or "").split()).casefold()]
+    if len(night_hits) + len(agent_hits) == 1:
+        return (NIGHT, night_hits[0]["id"], "") if night_hits else (AGENT, agent_hits[0].id, "")
+    if night_hits or agent_hits:
+        names = [f"{_q(t.get('words'), 40)} (tonight)" for t in night_hits[:3]]
+        names += [_agent_task_label(r) for r in agent_hits[:3]]
+        return "", "", f"More than one task that waits for its account matches {_q(ref)}: {', '.join(names)}. Say which one."
+    tid, problem = resolve_night_task(platform, ref, states=(N.QUEUED,))
+    if tid:
+        return NIGHT, tid, ""
+    if held_agents:
+        names = ", ".join(_agent_task_label(r) for r in held_agents[:6])
+        problem = f"{problem} Agents' queued tasks that wait for their account: {names}."
+    return "", "", problem
+
+
+async def _wake_agents(platform: Any) -> None:
+    """Nudge the agents' queue after an answer (absent or failing is fine:
+    it passes on its own clock)."""
+    import inspect
+
+    wake = getattr(getattr(platform, "assignment_dispatcher", None), "wake", None)
+    if not callable(wake):
+        return
+    try:
+        result = wake()
+        if inspect.isawaitable(result):
+            await result
+    except Exception:  # noqa: BLE001 — a wake never fails the answer
+        log.debug("agents' queue wake failed", exc_info=True)
 
 
 class NightTaskAnswerTool(_BuildTool):
-    """Next leaps 46-b: the Tonight row's two presses from chat."""
+    """Next leaps 46-b: the two presses on a task held for its account, from
+    chat: a night task on Tonight, or (review) an agent's queued task."""
 
     name = "night_task_answer"
     RECORD = "night_answer"
     description = (
-        "Answer a night task that waits because it would likely run its account out (night_task_list says "
-        "\"held\" and why): `task` = its id or words from it; `answer` = \"start_anyway\" (it starts on its "
-        "account at the next chance inside the night window) or \"wait_for_reset\" (it starts by itself once "
-        "that account's usage window has reset; only when the reset time is known). The user approves on a "
-        "card; Undo makes it wait for an answer again while it has not started."
+        "Answer a task that waits because it would likely run its account out: a night task "
+        "(night_task_list says \"held\" and why) or a task queued for an agent (its row in the agent's inbox "
+        "says why): `task` = its id or words from it; `answer` = \"start_anyway\" (it starts on its own "
+        "account at the next chance; a night task inside the night window) or \"wait_for_reset\" (it starts "
+        "by itself once that account's reset time has passed, or sooner when a read shows room; only when "
+        "the reset time is known). With no answer, a held task whose reset time is known starts by itself "
+        "after that reset unless a read then still finds it short. The user approves on a card; Undo makes "
+        "it wait for an answer again while it has not started."
     )
     input_schema = {
         "type": "object",
@@ -1390,21 +1519,20 @@ class NightTaskAnswerTool(_BuildTool):
     }
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
-        from ..harness import night as N
-
         await self._begin()
         try:
-            task_id, _problem = await asyncio.to_thread(
-                resolve_night_task, self.platform, str(args.get("task") or ""), states=(N.QUEUED,)
+            kind, task_id, _problem = await asyncio.to_thread(
+                resolve_answer_task, self.platform, str(args.get("task") or "")
             )
             if not task_id:
                 return None
-            prior = await asyncio.to_thread(snap_night_answer, self.platform, task_id)
+            name = f"{AGENT_ANSWER}{task_id}" if kind == AGENT else task_id
+            prior = await asyncio.to_thread(snap_night_answer, self.platform, name)
         except Exception:  # noqa: BLE001 — no snapshot, no undo row
             return None
         if prior is None:
             return None
-        return _capture(self.RECORD, task_id, prior)
+        return _capture(self.RECORD, name, prior)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..daemon.routes.night import wake_night_loop
@@ -1414,11 +1542,13 @@ class NightTaskAnswerTool(_BuildTool):
         choice = {"start_anyway": N.CHOICE_ANYWAY, "wait_for_reset": N.CHOICE_WAIT}.get(answer)
         if choice is None:
             return ToolResult(ok=False, error="Say the answer: start_anyway or wait_for_reset.")
-        task_id, problem = await asyncio.to_thread(
-            resolve_night_task, self.platform, str(args.get("task") or ""), states=(N.QUEUED,)
+        kind, task_id, problem = await asyncio.to_thread(
+            resolve_answer_task, self.platform, str(args.get("task") or "")
         )
         if not task_id:
             return ToolResult(ok=False, error=problem)
+        if kind == AGENT:
+            return await self._answer_agent(task_id, choice, answer)
         try:
             task = await asyncio.to_thread(N.choose_forecast, _engine(self.platform), task_id, choice)
         except N.NightRefused as exc:
@@ -1436,6 +1566,31 @@ class NightTaskAnswerTool(_BuildTool):
         output = f"{said} for {words}. {held_words(kept)}".strip()
         data = {"record_change": self._card(
             "Night task answered", f"Night task {words}", "waits for your answer", said, f"night.{task_id}.answer",
+        )}
+        return ToolResult(ok=True, output=output, data=data)
+
+    async def _answer_agent(self, assignment_id: str, choice: str, answer: str) -> ToolResult:
+        """Next leaps 46-b (review): the inbox row's two presses on an
+        agent's queued task held for its account (``AssignmentStore.
+        choose_forecast``, the route's own rule)."""
+        from ..assignments.store import ForecastRefused, forecast_of
+        from ..providers.forecast import held_words
+
+        store = _agents_store(self.platform)
+        try:
+            row = await asyncio.to_thread(store.choose_forecast, assignment_id, choice)
+        except ForecastRefused as exc:
+            return ToolResult(ok=False, error=_refusal_words(exc))
+        except LookupError:
+            return ToolResult(ok=False, error="That task is no longer queued.")
+        kept = forecast_of(row)
+        _note(after={"choice": kept.get("choice"), "words": kept.get("words")})
+        await _wake_agents(self.platform)
+        label = _agent_task_label(row)
+        said = _ANSWER_WORDS[answer]
+        output = f"{said} for {label}. {held_words(kept)}".strip()
+        data = {"record_change": self._card(
+            "Queued task answered", f"Task {label}", "waits for your answer", said, f"agents.{assignment_id}.answer",
         )}
         return ToolResult(ok=True, output=output, data=data)
 

@@ -11,9 +11,10 @@
   account of its group (said on the row), or — with no room in the group, or
   on the agent's own account — is HELD with the sentence as its held reason,
   never struck, until the owner presses Start anyway or Wait for the reset
-  (``POST /assignments/{id}/forecast``); a hold is let go only when a read
-  shows room, the reset time passes, or the owner presses — never because a
-  read went missing.
+  (``POST /assignments/{id}/forecast``); a hold is let go when a read shows
+  room, the reset time passes, or the owner presses, and not because a read
+  went missing. The agent's later tasks wait behind a held one, and their
+  rows say so (review). Local only work is not looked at (review).
 
 Every account is a seeded stand-in (``tests/_fakes/team_world_v1395``: the
 account manager's CACHED snapshot only, recording model doubles): nothing
@@ -202,7 +203,10 @@ async def test_a_queued_task_on_its_own_account_is_held_in_words_until_start_any
     row = w.p.assignments.get(rec.id)
     assert row.status == "queued" and int(row.failure_count or 0) == 0
     assert row.held_reason.startswith(f"{NEED_HEAD}, so it will likely run out about halfway. It resets at ")
-    assert row.held_reason.endswith(" Waits for your Start anyway or Wait for the reset.")
+    # Review: the row says what happens if nobody answers (it is not a wait
+    # for a press: the reset passing lets it go too).
+    assert row.held_reason.endswith(" unless a read then still finds it short."), row.held_reason
+    assert " It starts by itself when a read shows room, or after Work Max's reset at " in row.held_reason
     kept = _row(w, rec.id)["forecast"]
     assert kept["held"] is True and kept["account"] == "c-work" and kept["resets_at"]
     # The next pass leaves it waiting, in the same words; nothing ran.
@@ -237,14 +241,72 @@ async def test_a_held_task_stays_held_when_its_read_goes_missing_and_wait_starts
     out = await d.tick()
     assert out["held"] == 1, out
     waits = w.p.assignments.get(rec.id).held_reason
-    assert waits.endswith(", then starts by itself.") and "Waits for Work Max's reset at " in waits
+    assert waits.endswith(", or sooner when a read shows room."), waits
+    assert " You chose Wait for the reset: it starts by itself after Work Max's reset at " in waits
     monkeypatch.setattr(F, "CLOCK", lambda: (reset + timedelta(minutes=1)).astimezone())
     out = await d.tick()
     await d.drain()
     assert out["started"] == [rec.id], (out, w.p.assignments.get(rec.id).held_reason)
 
 
-async def test_local_only_and_nothing_known_start_as_before_and_say_nothing(w):
+async def test_a_held_task_with_no_answer_starts_by_itself_after_its_reset(w, monkeypatch):
+    """Review: the row's words say it starts by itself after the reset with
+    nobody's press, and it does."""
+    member(w.p, "claude-code", "claude-cli", "subscription", roles=("code",), account="c-work")
+    seed(w, groups=WORK)
+    d = _dispatcher(w)
+    rec, _ = w.p.assignments.create("custom:claude-code", "Write it.")
+    out = await d.tick()
+    assert out["held"] == 1 and not out["started"], out
+    reset = datetime.fromisoformat(forecast_of(w.p.assignments.get(rec.id))["resets_at"].replace("Z", "+00:00"))
+    monkeypatch.setattr(F, "CLOCK", lambda: (reset + timedelta(minutes=1)).astimezone())
+    out = await d.tick()
+    await d.drain()
+    assert out["started"] == [rec.id], (out, w.p.assignments.get(rec.id).held_reason)
+
+
+async def test_an_agents_later_tasks_wait_behind_a_held_one_and_say_so(w):
+    """Review: an agent takes its queued tasks one at a time, so the task after
+    a held one waits too: its row says behind which, never a silent
+    "Queued"; once the held one starts, those words go."""
+    member(w.p, "claude-code", "claude-cli", "subscription", roles=("code",), account="c-work")
+    seed(w, groups=WORK)
+    d = _dispatcher(w)
+    first, _ = w.p.assignments.create("custom:claude-code", "Write it.")
+    second, _ = w.p.assignments.create("custom:claude-code", "Second thing.")
+    for _ in range(2):
+        out = await d.tick()
+        assert out["held"] == 1 and not out["started"], out
+        assert w.p.assignments.get(second.id).held_reason == "Waits behind “Write it.”, which waits for its account."
+    assert not [c for c in w.log if c["task"].startswith(("Write it", "Second thing"))]
+    w.p.assignments.choose_forecast(first.id, F.CHOICE_ANYWAY)
+    out = await d.tick()
+    await d.drain()
+    assert out["started"] == [first.id], out
+    assert "Waits behind" not in (w.p.assignments.get(second.id).held_reason or "")
+
+
+async def test_local_only_work_is_not_looked_at_and_starts_as_before(w):
+    """Review: Local only work runs on no subscription account, so its look
+    ahead is never asked; an agent off the team with an account of its own
+    reaches the look ahead with no Local only check before it, so this is
+    the guard (the control below, the same task without the mark, is held)."""
+    member(w.p, "scout", "claude-cli", "subscription", roles=(), account="c-work")
+    seed(w, groups=WORK, agent="custom:scout")
+    d = _dispatcher(w)
+    control, _ = w.p.assignments.create("custom:scout", "Plain task.")
+    out = await d.tick()
+    assert out["held"] == 1 and w.p.assignments.get(control.id).held_reason.startswith(NEED_HEAD), out
+    w.p.assignments.cancel(control.id)
+    rec, _ = w.p.assignments.create("custom:scout", "Local task.", payload={"local_only": True})
+    await d.tick()
+    await d.drain()
+    row = w.p.assignments.get(rec.id)
+    assert _row(w, rec.id)["forecast"] == {}
+    assert "This task needs about" not in (row.held_reason or "") and "Waits for" not in (row.held_reason or "")
+
+
+async def test_nothing_known_starts_as_before_and_says_nothing(w):
     member(w.p, "claude-code", "claude-cli", "subscription", roles=("code",))
     seed(w, groups=WORK, runs=2)
     d = _dispatcher(w)

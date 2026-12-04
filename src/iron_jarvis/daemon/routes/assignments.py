@@ -288,13 +288,15 @@ def register(app: FastAPI, d) -> None:
         """Next leaps 46-b: Start anyway / Wait for the reset on a queued task
         the look ahead holds (it would run its account out and no other
         account of its group has room). 409 in words when it does not apply."""
+        from ...assignments.store import ForecastRefused
+
         store = _store(d)
         _get_or_404(store, assignment_id)
         try:
             record = await asyncio.to_thread(store.choose_forecast, assignment_id, body.choice.strip().lower())
         except LookupError:
             raise HTTPException(status_code=404, detail=f"no queued task {assignment_id!r}") from None
-        except ValueError as exc:
+        except ForecastRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         await _wake(d)
         return {"assignment": _row(store, record)}

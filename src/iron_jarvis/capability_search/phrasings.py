@@ -2679,6 +2679,7 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         "let tonight's waiting task run on its account",
         'hold the overnight job until my usage resets',
         'run the paused night task now anyway',
+        "start my agent's task that waits for its account anyway",
     ),
     'night_sealed': (
         'keep overnight tasks walled off',

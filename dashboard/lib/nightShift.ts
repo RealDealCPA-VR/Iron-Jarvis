@@ -101,17 +101,21 @@ export function decodeForecast(raw: unknown): NightForecast | null {
   };
 }
 
-/** 46-b: the row's words about its account — the daemon's sentence, plus
- *  what happens next once the user answered ("" = nothing to say). */
+/** 46-b: the row's words about its account — the daemon's sentence, plus,
+ *  on a held task, what happens next: what the night pass really does, with
+ *  or without an answer ("" = nothing to say). The daemon's twin is
+ *  `providers/forecast.held_words` (the agents' inbox and chat read it). */
 export function forecastWords(f: NightForecast | null, now: Date = new Date()): string {
   if (!f) return "";
-  if (f.held && f.choice === "wait") {
-    const name = f.accountName || "its account";
-    const at = f.resetsAt ? ` at ${localTime(f.resetsAt, now)}` : "";
-    return `${f.words} Waits for ${name}'s reset${at}, then starts by itself.`;
+  if (!f.held) return f.words;
+  const name = f.accountName || "its account";
+  const at = f.resetsAt ? localTime(f.resetsAt, now) : "";
+  if (f.choice === "wait" && at) {
+    return `${f.words} You chose Wait for the reset: it starts by itself after ${name}'s reset at ${at}, or sooner when a read shows room.`;
   }
-  if (f.held && f.choice === "anyway") return `${f.words} Starts anyway.`;
-  return f.words;
+  if (f.choice === "anyway") return `${f.words} Starts on its account at the next chance (you chose Start anyway).`;
+  if (!at) return `${f.words} Waits for your Start anyway, or for a new read that shows room.`;
+  return `${f.words} It starts by itself when a read shows room, or after ${name}'s reset at ${at} unless a read then still finds it short.`;
 }
 
 /** 46-b: the presses show on a held task nobody has answered yet. */

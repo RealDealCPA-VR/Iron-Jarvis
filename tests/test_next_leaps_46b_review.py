@@ -10,6 +10,10 @@
   missing (the snapshot, the account or its window read gone).
 * Wait for the reset is offered, and kept, only when the reset time is
   known; with none, only Start anyway (and a new read with room) starts it.
+* Second review: a held row's words say what the rule does with no answer
+  (it starts by itself after the reset unless a read then still finds it
+  short) and what Wait for the reset changes (it starts after the reset
+  whatever a read says, or sooner on room).
 
 Every account is a seeded stand-in; nothing reads or changes a real account.
 """
@@ -144,6 +148,45 @@ def test_a_held_task_found_short_again_after_its_reset_is_held_with_the_new_word
     again = NF.decide(p, task(account="acct-a", forecast=held), NOW + timedelta(minutes=161))
     assert again.kind == NF.HOLD and again.keep["resets_at"] == at(400)
     assert "Account A has 20% left" in again.keep["words"]
+
+
+def test_wait_for_the_reset_starts_after_it_even_when_still_short_and_sooner_on_room(seeded):
+    """Second review: what Wait for the reset changes, so its words are true.
+    With no answer a task found short again after its reset is held again
+    (above); after Wait for the reset it starts. And a read with room lets
+    it go before the reset."""
+    p, svc, held = _held(seeded)
+    waiting = {**held, "choice": F.CHOICE_WAIT}
+    svc.states["acct-a"] = {"status": "ready", "windows": [
+        {"kind": "5h", "usedPercent": 80.0, "windowMins": 300, "resetsAt": at(400), "at": at(160),
+         "source": "headers"}]}
+    after = NF.decide(p, task(account="acct-a", forecast=waiting), NOW + timedelta(minutes=161))
+    assert after.kind == NF.START and after.keep == {}
+    p, svc, held = _held(seeded)
+    svc.states["acct-a"] = {"status": "ready", "windows": [
+        {"kind": "5h", "usedPercent": 10.0, "windowMins": 300, "resetsAt": at(160), "at": at(1),
+         "source": "headers"}]}
+    for kept in (held, {**held, "choice": F.CHOICE_WAIT}):
+        sooner = NF.decide(p, task(account="acct-a", forecast=kept), NOW + timedelta(minutes=2))
+        assert sooner.kind == NF.START and sooner.keep == {}
+
+
+def test_a_held_rows_words_say_what_the_rule_does(seeded, monkeypatch):
+    """Second review: the row never says it waits for a press it does not
+    wait for. Each answer's words, through the injected clock."""
+    monkeypatch.setattr(F, "CLOCK", lambda: NOW)
+    p, _svc, held = _held(seeded)
+    when = F.clock_words(datetime.fromisoformat(held["resets_at"].replace("Z", "+00:00")), NOW)
+    assert F.held_words(held) == (
+        f"It starts by itself when a read shows room, or after Account A's reset at {when} unless a read "
+        "then still finds it short.")
+    assert F.held_words({**held, "choice": F.CHOICE_WAIT}) == (
+        f"You chose Wait for the reset: it starts by itself after Account A's reset at {when}, or sooner "
+        "when a read shows room.")
+    assert F.held_words({**held, "choice": F.CHOICE_ANYWAY}) == (
+        "Starts on its account at the next chance (you chose Start anyway).")
+    assert F.held_words({**held, "held": False}) == ""
+    assert "Waits for your Start anyway or Wait for the reset" not in F.held_words(held)
 
 
 def test_wait_for_the_reset_is_offered_only_when_the_reset_is_known(seeded):

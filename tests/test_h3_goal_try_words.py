@@ -312,6 +312,11 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("agents/runtime.py", "run_story"): (_MODEL,),
     ("agents/runtime.py", "run_story_wall"): (_MATCH + " (the client wall)",),
     ("assignments/dispatcher.py", "_start"): (_NOT_A_RUN,),
+    # Next leaps 46-b review: an agent's QUEUED task (not a run) named on the
+    # row of the task behind it, and in chat's answer to a held task.
+    ("assignments/dispatcher.py", "_quoted_title"): (_NOT_A_RUN,),
+    ("settings/records_build.py", "_agent_task_label"): (_NOT_A_RUN,),
+    ("settings/records_build.py", "resolve_answer_task"): (_NOT_A_RUN + " (matched against the user's words)",),
     ("assignments/store.py", "as_dict"): (_NOT_A_RUN,),
     ("assignments/store.py", "retry"): (_NOT_A_RUN,),
     ("capability/store.py", "proposal_view"): (_NOT_A_RUN + " (the model's own words on its request)",),

@@ -760,8 +760,8 @@
     {
       "tool": "night_task_answer",
       "kind": "table",
-      "card": "start a night task that waits for its account anyway, or wait for that account's reset",
-      "desktop": "start a night task that waits for its account anyway, or wait for that account's reset"
+      "card": "start a task that waits for its account anyway, or wait for that account's reset",
+      "desktop": "start a task that waits for its account anyway, or wait for that account's reset"
     },
     {
       "tool": "code_start",
