@@ -1371,8 +1371,10 @@ async def _night_pass(d: Any) -> dict[str, list[str]]:
         read = task.get("forecast") if isinstance(task.get("forecast"), dict) else {}
         if plan.kind in (NF.HOLD, NF.SKIP):
             if plan.keep is not None:
-                await asyncio.to_thread(
-                    functools.partial(N.set_forecast, engine, task["id"], plan.keep or None, expect=read))
+                # Review 5: and only while it is still the task it read (an
+                # edit before a FRESH hold leaves ``read`` as it was: {}).
+                await asyncio.to_thread(functools.partial(
+                    N.set_forecast, engine, task["id"], plan.keep or None, expect=read, task=task))
             continue
         if not _hold(d, task["id"]):
             break  # every "Runs at once" slot is busy: nothing more this pass

@@ -419,6 +419,92 @@ async def test_a_press_made_while_the_night_pass_runs_is_not_turned_into_a_move(
     assert out["started"] == [held["id"]] and pressing.started[-1] == (held["id"], NF.START), out
 
 
+async def test_an_edit_made_while_the_night_pass_decides_never_keeps_the_old_accounts_words(pressing, monkeypatch):
+    """Review 5: a task that kept nothing is read on Account A and found
+    short; its account is edited to Account B before the pass writes the
+    hold. ``expect`` alone sees {} both times (the edit clears an empty look
+    ahead), so A's words would be kept on a task that now runs on B. The
+    write is refused: nothing is said about A, and the next pass decides on
+    B."""
+    app = pressing.app
+    engine = app.state.platform.engine
+    task = await _queue(app, make_repo(pressing.tmp / "site"), "EDITED: tidy the site")
+    seed_night_tasks(engine, [20_000] * 6, folder=task["folder"])
+    seed_rate(engine, "acct-a", 2.0)
+    with session_scope(engine) as db:
+        row = db.get(N.NightTaskRecord, task["id"])
+        row.account = "acct-a"
+        db.add(row)
+        db.commit()
+    orig = NF.decide
+    plans: list = []
+
+    def decide_then_edit(platform, t, now=None):
+        plan = orig(platform, t, now)
+        plans.append(plan)
+        if t["id"] == task["id"] and len(plans) == 1:
+            N.edit_task(engine, t["id"], {"account": "acct-b"})  # the user's edit lands now
+        return plan
+
+    monkeypatch.setattr(NF, "decide", decide_then_edit)
+    out = await night_routes.night_pass(app.state.d)
+    assert plans[0].kind == NF.HOLD and "Account A" in plans[0].keep["words"], plans[0]
+    assert out["started"] == [], out
+    row = _task(app, task["id"])
+    assert row["account"] == "acct-b" and row["forecast"] == {}, row
+
+
+def test_an_edit_never_lands_between_the_passes_check_and_its_write(engine, monkeypatch):
+    """Review 5: ``edit_task`` takes the night store's lock, so an edit made
+    while the pass writes a hold waits until the write is done and then
+    clears it (an edit is looked at again). Without the lock the edit landed
+    between the check and the write, and A's words stayed on a task on B.
+    The edit runs in its own thread; the test waits only until it is at the
+    lock or done (a bounded wait, no sleep)."""
+    import threading
+
+    t = N.add_task(engine, folder=FOLDER, words="tidy the site")
+    N.edit_task(engine, t["id"], {"account": "acct-a"})
+    read = N.get_task(engine, t["id"])  # what the pass read: Account A, nothing kept
+    real = N._RECORD_LOCK  # noqa: SLF001
+    reached = threading.Event()
+    editor: list[threading.Thread] = []
+
+    class Lock:
+        def __enter__(self):
+            if threading.current_thread() in editor:
+                reached.set()  # the edit is at the lock: it waits there while the pass holds it
+            real.acquire()
+            return True
+
+        def __exit__(self, *exc):
+            real.release()
+            return False
+
+    def edit() -> None:
+        N.edit_task(engine, t["id"], {"account": "acct-b"})
+        reached.set()
+
+    runs_as = N._runs_as  # noqa: SLF001
+
+    def check_then_edit(x):
+        if not editor and isinstance(x, dict):  # the pass's check, inside set_forecast
+            editor.append(threading.Thread(target=edit))
+            editor[0].start()
+            assert reached.wait(60), "the edit neither landed nor reached the lock"
+        return runs_as(x)
+
+    monkeypatch.setattr(N, "_RECORD_LOCK", Lock())
+    monkeypatch.setattr(N, "_runs_as", check_then_edit)
+    hold = {"words": "Account A has 25% left.", "held": True, "account": "acct-a", "account_name": "Account A",
+            "held_at": "2030-01-01T18:00:00Z"}
+    N.set_forecast(engine, t["id"], hold, expect={}, task=read)
+    editor[0].join(60)
+    assert not editor[0].is_alive()
+    row = N.get_task(engine, t["id"])
+    assert row["account"] == "acct-b" and row["forecast"] == {}, row
+
+
 def _raw(engine, task_id: str):
     with session_scope(engine) as db:
         row = db.get(N.NightTaskRecord, task_id)

@@ -504,8 +504,10 @@ def rows_in(engine: Any, state: str) -> list[dict[str, Any]]:
 
 def edit_task(engine: Any, task_id: str, changes: dict[str, Any]) -> dict[str, Any]:
     """PARTIAL edit of a QUEUED task (``folder``, ``words``, ``provider``,
-    ``model``, ``team``, ``try_on``, ``account``). BLOCKING."""
-    with session_scope(engine) as db:
+    ``model``, ``team``, ``try_on``, ``account``). Under the record lock
+    (46-b review 5): never between the night pass's check and its write of
+    a look ahead (``set_forecast``). BLOCKING."""
+    with _RECORD_LOCK, session_scope(engine) as db:
         row = db.get(NightTaskRecord, str(task_id or ""))
         if row is None:
             raise NightRefused(NOT_FOUND, 404)
@@ -843,14 +845,26 @@ FORECAST_NO_RESET = (
 )
 
 
+def _runs_as(task: Any) -> tuple[str, ...]:
+    """What a task's look ahead is decided on: its folder, provider, model
+    and account (a stored row or the view the night pass read)."""
+    get = task.get if isinstance(task, dict) else (lambda k: getattr(task, k, ""))
+    return tuple(str(get(k) or "") for k in ("folder", "provider", "model", "account"))
+
+
 def set_forecast(engine: Any, task_id: str, forecast: "dict[str, Any] | None", *,
-                 expect: "dict[str, Any] | None" = None) -> bool:
+                 expect: "dict[str, Any] | None" = None, task: "dict[str, Any] | None" = None) -> bool:
     """Keep (or, with None / ``{}``, clear) a QUEUED task's look ahead
     (next leaps 46-b). False when the task is not queued. ``expect`` (review
     4): the look ahead the night pass READ — written only while the stored
     one is still that hold (``providers/forecast.same_hold``), so a Start
     anyway, a Wait for the reset or an Undo that landed since is never
-    written over (False, nothing written). BLOCKING; never raises."""
+    written over (False, nothing written). ``task`` (review 5): the task as
+    the pass READ it — written only while its folder, provider, model and
+    account are still those (``edit_task`` clears a look ahead that was
+    already empty, so ``expect`` alone misses an edit before a FRESH hold:
+    one account's words are never kept on a task that now runs on another).
+    BLOCKING; never raises."""
     from ..providers.forecast import same_hold
 
     try:
@@ -859,6 +873,8 @@ def set_forecast(engine: Any, task_id: str, forecast: "dict[str, Any] | None", *
             if row is None or row.state != QUEUED:
                 return False
             if expect is not None and not same_hold(forecast_of(row), expect):
+                return False
+            if task is not None and _runs_as(row) != _runs_as(task):
                 return False
             row.forecast_json = json.dumps(forecast) if forecast else ""
             row.updated_at = utcnow()
