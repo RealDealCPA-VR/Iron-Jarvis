@@ -162,3 +162,23 @@ def test_a_schedule_asked_for_in_chat_takes_the_same_checks_and_still_asks(jarvi
     status, words, _row = fire(jarvis, "from-chat")
     assert status == RP.NEEDS_YOU and words == RP.CONSENT_NEEDED.format(name="from-chat")
     assert host.calls == []
+
+
+def test_the_tool_itself_refuses_a_hash_that_is_not_the_recordings(jarvis, tmp_path):
+    """Even with the step lifted for this one call, the replay runs only the
+    exact recording the OK names: an old hash asks again, nothing opened."""
+    import asyncio
+
+    from iron_jarvis.tools.base import ToolContext
+
+    host = setup(jarvis)
+    ctx = ToolContext(
+        workspace=tmp_path, session_id=RP.SESSION_PREFIX + "t", agent_run_id="r", cannot_ask=True,
+        config=jarvis.config, event_bus=jarvis.event_bus, engine=jarvis.engine,
+    )
+    out = asyncio.run(jarvis.registry.invoke(
+        RP.REPLAY_TOOL, RP.replay_args(NAME, "0" * 64), ctx, jarvis.permissions, session_allow=[RP.REPLAY_TOOL],
+    ))
+    assert not out.ok and "changed since it was allowed" in (out.error or "") and NAME in (out.error or "")
+    assert (out.data or {}).get("status") == RP.NEEDS_YOU
+    assert host.calls == [] and host.started == 0

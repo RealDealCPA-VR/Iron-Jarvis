@@ -743,7 +743,7 @@ def check_schedule_knob(platform: Any, payload: Mapping[str, Any]) -> None:
     if not rec.proof:
         raise KnobError(
             f"“{rec.name}” has no check of what shows it worked, so a run could never say Done. "
-            "Record it again and tick what shows it worked."
+            "Record it again and add a check under “What shows it worked?”."
         )
 
 

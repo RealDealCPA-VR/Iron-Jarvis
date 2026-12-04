@@ -2,7 +2,8 @@
 
 * The steps run in order on a site that stands in for a real one; each
   element is found again by its role and name.
-* A renamed button stops the run at that step, and says which.
+* A renamed button stops the run at that step, and says which; so do two
+  buttons with the recorded name (it never guesses which).
 * A "Pay" button parks the run as "Needs you": the risk door flags it and
   nothing is clicked.
 * A password field the recording types into is never typed into.
@@ -54,6 +55,15 @@ def test_a_renamed_button_stops_at_that_step_and_says_which(jarvis):
     assert status == RP.FAILED
     assert "Step 2 did not match" in words and "Export" in words
     assert row["step"] == 2
+    assert ops(host, "click") == []
+
+
+def test_two_elements_with_the_recorded_name_stop_the_run(jarvis):
+    pages = default_pages()
+    pages[ORDERS] = ("Orders", "Your weekly report.", [button("e1", "Export"), button("e5", "Export")])
+    host = setup(jarvis, pages=pages)
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED and words.startswith("Step 2 did not match: more than one button")
     assert ops(host, "click") == []
 
 
