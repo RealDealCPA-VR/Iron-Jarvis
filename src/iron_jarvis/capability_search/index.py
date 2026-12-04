@@ -70,6 +70,9 @@ from typing import Any
 #: ``config_secret``'s secure card in its place).
 NOT_FOR_CHAT = frozenset({
     "find_capability", "app_tools_find", "ask_user", "exit_plan_mode", "plan_update", "notebook",
+    # Next leaps 41-b: only a task another computer sent asks it a question
+    # (armed by the runtime for that run alone, ``agents/remote_ask``).
+    "ask_sender",
     "worklist_add", "worklist_done", "worklist_next", "worklist_status",
     "blackboard_post", "blackboard_read", "message_agent", "consult", "ask_lead", "tell_team",
     "capability_propose", "memory_propose", "secret_set",

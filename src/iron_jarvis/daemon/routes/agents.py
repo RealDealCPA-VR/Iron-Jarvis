@@ -3733,6 +3733,42 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(
                 status_code=403, detail="this remote agent is not a participant of that conversation"
             )
+        # NEXT LEAPS 41-b: a QUESTION from a paired computer about a task this
+        # one sent it (``peers/ask_back``). Its switch here ("Ask me questions
+        # about tasks I send it") is read again now, for every question: off
+        # is a 403 in words and nothing is written (the other computer's run
+        # decides by itself). It needs a chat to wait in (409 in words when
+        # the task was not sent from one). A remote agent that is not a
+        # pairing posts a question as before: a line, no card.
+        peer_question: dict[str, Any] | None = None
+        if kind == "question":
+            from ...peers import allows as _A
+            from ...peers import ask_back as _AB
+            from ...peers.store import store_for as _peer_store
+
+            try:
+                _asker = await asyncio.to_thread(lambda: _peer_store(d.platform).get(name))
+            except Exception:  # noqa: BLE001 — cannot tell: refused, in words
+                raise HTTPException(status_code=503, detail="This computer could not read its paired computers just now.")
+            if _asker is not None:
+                if not _A.may(_asker, _A.ASK_BACK):
+                    try:
+                        _here = await asyncio.to_thread(lambda: _peer_store(d.platform).this_name())
+                    except Exception:  # noqa: BLE001 — the refusal stands; only the name is missing
+                        _here = ""
+                    raise HTTPException(
+                        status_code=403, detail=_A.switch_off_words(_A.ASK_BACK, _here, name)
+                    )
+                peer_question = _AB.question_of(body, name)
+                if peer_question is None:
+                    raise HTTPException(status_code=400, detail=_AB.BAD_QUESTION)
+                _asked_in = str(getattr(room, "chat_thread_id", "") or "") or str(
+                    getattr(room, "home_chat_id", "") or ""
+                ).strip()
+                if not _asked_in:
+                    _asked_in = await asyncio.to_thread(_home_from_turn, d, threads, room)
+                if not _asked_in:
+                    raise HTTPException(status_code=409, detail=_AB.NO_CHAT)
         # v1.510.0 (second review F3): another Iron Jarvis tries an answer
         # again until it hears a 2xx, so a try whose 2xx was lost arrives
         # twice. An answer this room already holds (same remote, same
@@ -3886,6 +3922,9 @@ def register(app: FastAPI, d) -> None:
                 line["panelAt"] = panel_at
             if documents:
                 line["documents"] = list(documents)
+            if peer_question is not None:
+                # Next leaps 41-b: the question card's facts (ask_back.clean).
+                line["peerQuestion"] = peer_question
             homed_out = await asyncio.to_thread(
                 append_to_chat_thread,
                 d.platform.engine,
@@ -3902,7 +3941,9 @@ def register(app: FastAPI, d) -> None:
                     chat_thread_id,
                     "assistant",
                     text,
-                    extra={"panelWho": who, "panelKind": kind, "documents": documents or None},
+                    extra={"panelWho": who, "panelKind": kind, "documents": documents or None,
+                           # Next leaps 41-b: the question card's facts.
+                           "peerQuestion": peer_question},
                 )
             except Exception:  # noqa: BLE001 — the room already has it
                 log.warning("remote inbound: comm thread append failed", exc_info=True)
@@ -3921,7 +3962,12 @@ def register(app: FastAPI, d) -> None:
                     try:
                         phoned = bool(
                             await poller.send_chunked(
-                                ch, text, chat_id=sender_id, prefix=f"{name}: "
+                                ch,
+                                # Next leaps 41-b: a question says its choices
+                                # and where it is answered.
+                                _AB.phone_text(text, peer_question) if peer_question else text,
+                                chat_id=sender_id,
+                                prefix=f"{name}: ",
                             )
                         )
                     except Exception:  # noqa: BLE001
@@ -4196,6 +4242,12 @@ def register(app: FastAPI, d) -> None:
                 address=peer.address if peer is not None else "",
                 came_from=source if peer is not None else "",
             )
+            # Next leaps 41-b: the sender lets this run ask it a question while
+            # it works (its own switch for this computer). Only a PAIRED
+            # computer's task with an answer address and key: the question
+            # goes the answer's way (``task_door.post_to_sender``).
+            if peer is not None and reply_token and body.get(td.ASK_BACK_FIELD) is True:
+                options[td.ASK_BACK_OPTION] = True
         # LOCAL ONLY (v1.332.0) crosses the wire: the sender's chat is local
         # only, so this run is too — ``create_session`` refuses it when the
         # model here leaves this network, and the runtime scopes every call.

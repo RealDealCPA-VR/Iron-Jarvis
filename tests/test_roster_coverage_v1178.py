@@ -392,6 +392,11 @@ _OFF_ROSTER_BY_DESIGN = {
     # only for a worker on a coding session's team (harness/helpers.
     # helper_definition); tests/test_ask_lead_v1604.py pins that.
     "ask_lead",
+    # Next leaps 41-b: a task another computer sent asks that computer's
+    # person a question. Armed only for that task's own run whose sender
+    # allows it (agents/runtime, remote_ask.may_ask); pinned by
+    # tests/test_next_leaps_41b_ask_back.py.
+    "ask_sender",
     # v1.606.0: a worker's note for its team; the same arming
     # (tests/test_team_talk_v1606.py pins that).
     "tell_team",

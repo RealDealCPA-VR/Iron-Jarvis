@@ -271,6 +271,10 @@ def default_permissions() -> dict[str, str]:
         # answered in words by the lead's own model with no tools; armed only
         # for a worker on a coding session's team (harness/ask_lead).
         "ask_lead": "allow",
+        # Next leaps 41-b: a task another computer sent asks that computer's
+        # person a question; armed only for that task's own run, when its
+        # sender allows it (agents/remote_ask).
+        "ask_sender": "allow",
         # v1.606.0: a worker's short note for the rest of its team; kept in
         # memory for the reply, calls no model (harness/team_talk).
         "tell_team": "allow",

@@ -80,6 +80,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   consult: { did: "Asked a teammate for advice", noun: "request for advice", nouns: "requests for advice" },
   // v1.604.0 (the team talks): a worker's question to its team lead.
   ask_lead: { did: "Asked the team lead a question", noun: "question to the team lead", nouns: "questions to the team lead" },
+  // Next leaps 41-b: a task another computer sent asks that computer's person.
+  ask_sender: { did: "Asked the computer that sent the task a question", noun: "question to the computer that sent the task", nouns: "questions to the computer that sent the task" },
   // v1.606.0: a worker's note for the rest of its team.
   tell_team: { did: "Added a note for the team", noun: "note for the team", nouns: "notes for the team" },
   delegate: { did: "Handed work to a teammate", noun: "hand-off" },

@@ -338,8 +338,8 @@ def deny_names(tainted: bool, remote: bool = False) -> frozenset[str]:
 #: else is refused with :func:`remote_run_refusal`. Next leaps 41-a added the
 #: per-computer switches (``peers/allows``): they decide whether a paired
 #: computer's task gets in at all; a later phase whose switch lets a run do
-#: more (41-b's question back) adds its tool only through
-#: :func:`remote_run_keeps`, for a run whose computer allows it. Pinned by
+#: more (41-b's question back, :data:`REMOTE_RUN_ASK_KEEP`) adds its tool
+#: only through :func:`remote_run_keeps`, for a run whose computer allows it. Pinned by
 #: ``tests/test_second_review_remote_run_v1509.py`` (each reader on it is
 #: driven at a path outside the run's folder and must refuse).
 REMOTE_RUN_KEEP: frozenset[str] = frozenset(
@@ -365,11 +365,20 @@ REMOTE_RUN_KEEP: frozenset[str] = frozenset(
 )
 
 
-def remote_run_keeps(tool: str) -> bool:
+#: Next leaps 41-b: kept ONLY for the task's own run whose sender lets it ask
+#: questions back (``agents/remote_ask.may_ask``, passed as ``asks``): its
+#: question to the computer that sent the task. Never on the keep list itself.
+REMOTE_RUN_ASK_KEEP: frozenset[str] = frozenset({"ask_sender"})
+
+
+def remote_run_keeps(tool: str, *, asks: bool = False) -> bool:
     """May a run another computer's task started call ``tool``? Only a tool
     on :data:`REMOTE_RUN_KEEP` that is not a cross-computer reader
-    (:data:`REMOTE_RUN_DENY` wins, so a name can never be on both)."""
-    return tool in REMOTE_RUN_KEEP and tool not in REMOTE_RUN_DENY
+    (:data:`REMOTE_RUN_DENY` wins, so a name can never be on both), and, for
+    a run whose sender lets it ask (``asks``, next leaps 41-b), its question
+    back (:data:`REMOTE_RUN_ASK_KEEP`)."""
+    kept = tool in REMOTE_RUN_KEEP or (asks and tool in REMOTE_RUN_ASK_KEEP)
+    return kept and tool not in REMOTE_RUN_DENY
 
 
 def remote_run_refusal(tool: str) -> str:

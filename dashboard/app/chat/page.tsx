@@ -249,6 +249,13 @@ import { ReviewLine } from "@/components/chat/ReviewLine";
 import { decodeReviewLine } from "@/lib/reviewLine";
 // 03-b: a suggestion Iron Jarvis noticed in this folder's work, under one reply.
 import { WorkNotice } from "@/components/chat/WorkNotice";
+import { PeerQuestion } from "@/components/chat/PeerQuestion";
+import {
+  applySettledPeerQuestions,
+  decodePeerQuestion,
+  type ChatPeerQuestion,
+  type SettledPeerQuestions,
+} from "@/lib/peerQuestion";
 import {
   applySettledNotices,
   decodeWorkNotice,
@@ -856,6 +863,12 @@ interface ChatMessage {
    *  decodes it). `state` records the owner's answer, so a reopened chat
    *  shows the answer, never the question again. */
   workNotice?: unknown;
+  /** Next leaps 41-b: a paired computer's question about a task this one
+   *  sent it ({peer, id, session, state, choices, until?, answer?, words?};
+   *  lib/peerQuestion decodes it). The daemon writes it and settles it;
+   *  `state` records the answer, so a reopened chat shows the answer, never
+   *  the box again. */
+  peerQuestion?: unknown;
   /** Next leaps 15-a: what the reply was given from memory (the daemon's
    *  `used`, lib/memoryUsed) — the "From memory: N" line and its pop-up. */
   used?: MemoryUsedItem[];
@@ -3332,6 +3345,10 @@ export interface RowHandlers {
   /** 03-b: the owner answered the suggestion line under reply `index` —
    *  store the answer on that message and save it. */
   settleWorkNotice: (index: number, next: ChatWorkNotice) => void;
+  /** Next leaps 41-b: the owner answered a paired computer's question on
+   *  line `index` (or it can no longer be answered) — store it on that
+   *  message and save it. */
+  settlePeerQuestion: (index: number, next: ChatPeerQuestion) => void;
   /** Next leaps 15-a: reply `index`'s "From memory" pop-up was shown — mark
    *  it on the message (saved) so its items never bring it back by itself. */
   memoryShown: (index: number) => void;
@@ -3793,6 +3810,9 @@ const MessageRow = memo(function MessageRow({
   const reviewLine = decodeReviewLine(m.reviewLine);
   // 03-b: decoded again too. The daemon never puts it beside another line.
   const workNotice = decodeWorkNotice(m.workNotice);
+  // Next leaps 41-b: decoded again (a reopened thread hands back whatever the
+  // disk held). Only on another computer's line.
+  const peerQuestion = m.role === "assistant" && m.panelWho ? decodePeerQuestion(m.peerQuestion) : null;
   // v1.351.0 (G15): an app card's `connected` (what its save did) rides
   // beside the whitelist decoder, which does not know it.
   const configCards = withAppConnected(decodeConfigCards(m.configCards), m.configCards);
@@ -4099,6 +4119,17 @@ const MessageRow = memo(function MessageRow({
           this folder's work, with Yes, No and Stop suggesting this kind
           (components/chat/WorkNotice), once, under one reply. Its answer is
           stored on the message; on screen it is its bell row read. */}
+      {/* A PAIRED COMPUTER'S QUESTION (next leaps 41-b): the box to answer
+          it, under its line, in the chat that sent the task
+          (components/chat/PeerQuestion). Its answer is stored on the
+          message; the daemon settles the line too. */}
+      {peerQuestion && !readOnly && (
+        <PeerQuestion
+          question={peerQuestion}
+          chatThreadId={() => h.chatScope().threadId}
+          onSettle={(next) => h.settlePeerQuestion(i, next)}
+        />
+      )}
       {workNotice && !readOnly && (
         <WorkNotice
           notice={workNotice}
@@ -5590,6 +5621,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   const settledClientQuestionsRef = useRef<SettledClientQuestions>(new Map());
   // 03-b: every suggestion line answered in this window (same reason).
   const settledWorkNoticesRef = useRef<SettledWorkNotices>(new Map());
+  // Next leaps 41-b: a paired computer's question answered here, for every
+  // later save of this chat (lib/peerQuestion).
+  const settledPeerQuestionsRef = useRef<SettledPeerQuestions>(new Map());
   // Redesign S3/S4: settings cards settled in this window (same reason).
   const settledCardsRef = useRef<Map<string, ConfigCard>>(new Map());
   // Redesign S4 (AUDIT Q9): a message held because it looks like a key or
@@ -7246,6 +7280,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     msgs = applySettled(msgs, settledSuggestionsRef.current);
     msgs = applySettledQuestions(msgs, settledClientQuestionsRef.current);
     msgs = applySettledNotices(msgs, settledWorkNoticesRef.current);
+    msgs = applySettledPeerQuestions(msgs, settledPeerQuestionsRef.current);
     msgs = applySettledCards(msgs, settledCardsRef.current);
     // MESSAGING threads (owner === "daemon") are the server's to write: the
     // daemon has already persisted every message, and PUT would 409. The next
@@ -13502,6 +13537,19 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       setMessages(updated);
       if (!busy) queueSave(updated);
     },
+    settlePeerQuestion: (index, next) => {
+      // Next leaps 41-b: exactly like settleWorkNotice — remembered for every
+      // later save (by the question's id), stored on its message, saved now
+      // unless a turn is running. The daemon wrote the same state already.
+      const cur = messagesRef.current;
+      const target = cur[index];
+      if (decodePeerQuestion(target?.peerQuestion)?.id !== next.id) return;
+      settledPeerQuestionsRef.current.set(next.id, next);
+      const updated = cur.map((m, j) => (j === index ? { ...m, peerQuestion: next } : m));
+      messagesRef.current = updated;
+      setMessages(updated);
+      if (!busy) queueSave(updated);
+    },
     memoryShown: (index) => {
       // Next leaps 15-a: "never twice for the same items in one chat". The
       // items are remembered for this chat at once (a turn that began before
@@ -13802,6 +13850,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       settleClientQuestion: (index, next) =>
         rowImplRef.current.settleClientQuestion(index, next),
       settleWorkNotice: (index, next) => rowImplRef.current.settleWorkNotice(index, next),
+      settlePeerQuestion: (index, next) => rowImplRef.current.settlePeerQuestion(index, next),
       memoryShown: (index) => rowImplRef.current.memoryShown(index),
       memoryPopDone: () => rowImplRef.current.memoryPopDone(),
       rateReply: (index, rating) => rowImplRef.current.rateReply(index, rating),

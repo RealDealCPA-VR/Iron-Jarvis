@@ -2195,6 +2195,28 @@ class AgentThreads:
             return ""
 
     @staticmethod
+    async def _ask_back_for(record: Any, d: Any) -> bool:
+        """Next leaps 41-b: may the paired computer behind ``record`` ask this
+        one questions about the task it is sent? Its switch here, "Ask me
+        questions about tasks I send it" (``peers/allows.ASK_BACK``), read
+        fresh off the loop, and only for another Iron Jarvis's task door.
+        Read when the task is SENT; the message-back door reads the switch
+        again when a question arrives. Any miss is False (nothing is sent)."""
+        from .task_door import is_task_door_url
+
+        if not is_task_door_url(getattr(record, "base_url", "")):
+            return False
+        try:
+            from ..peers.allows import ASK_BACK, may
+            from ..peers.store import store_for
+
+            name = str(getattr(record, "name", "") or "")
+            peer = await asyncio.to_thread(lambda: store_for(d.platform).get(name))
+            return may(peer, ASK_BACK)
+        except Exception:  # noqa: BLE001 — cannot tell: no questions back
+            return False
+
+    @staticmethod
     def _local_only_for_door(record: Any) -> bool:
         """A LOCAL-ONLY chat that @-mentions another Iron Jarvis (v1.357.0,
         G61) tells that computer so: it is on this network (the seat check
@@ -2253,6 +2275,10 @@ class AgentThreads:
                 brief += " " + PROJECT_ROOM_PRIVATE_NOTE
             task = f"{brief}\n\n{message or transcript or '(no message)'}"
             reply_to = self._inbound_url(record)
+            reply_token = await self._reply_token_for(record, d) if reply_to else ""
+            # Next leaps 41-b: questions back, when this computer's switch
+            # for that paired computer allows them (only beside the key).
+            ask_back = bool(reply_token) and await self._ask_back_for(record, d)
             out = await registry.run(
                 record,
                 task,
@@ -2260,11 +2286,10 @@ class AgentThreads:
                 history=history,
                 conversation_id=conversation_id,
                 reply_to=reply_to,
-                reply_token=(
-                    await self._reply_token_for(record, d) if reply_to else ""
-                ),
+                reply_token=reply_token,
                 local_only=self._local_only_for_door(record),
                 **({"history_earlier": history_earlier} if history_earlier else {}),
+                **({"ask_back": True} if ask_back else {}),
             )
         else:
             task = (

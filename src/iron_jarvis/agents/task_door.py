@@ -832,6 +832,15 @@ def pinned_reply_to(peer: Any, reply_to: str) -> str:
     return address + path
 
 
+#: Next leaps 41-b: the task's body says the sender lets this run ask it
+#: questions while it works (``"ask_back": true``; the sender's own switch
+#: "Ask me questions about tasks I send it" for THIS computer). Kept on the
+#: run as :data:`ASK_BACK_OPTION`, only for a paired computer's task with an
+#: answer address and key (``agents/remote_ask.may_ask``).
+ASK_BACK_FIELD = "ask_back"
+ASK_BACK_OPTION = "remote_ask_back"
+
+
 #: Which door a task came in by, kept in its reply spec (v1.509.0, F5): a
 #: paired computer's ("peer", with the pairing's id) or the hand-made door's
 #: ("hand"). A spec from before has neither ("").
@@ -1388,11 +1397,80 @@ def _let_go_words(caller: str) -> str:
     )
 
 
+async def _bounded_post(
+    target: str, body: dict[str, Any], token: str
+) -> tuple[int, str, BaseException | None, bool]:
+    """ONE bounded POST of ``body`` to the other computer's message-back door
+    with the key it gave: ``(status, text, exc, timed_out)``. The answer's
+    call (:func:`send_reply`) and, since next leaps 41-b, a question back
+    (``agents/remote_ask``) both go through it. Never raises."""
+    import httpx
+
+    status = 0
+    text = ""
+    exc: BaseException | None = None
+    timed_out = False
+    headers = {"Authorization": f"Bearer {token}"}
+    # A TOTAL deadline (the v1.288.0 rule): httpx's timeout is per phase,
+    # so a peer trickling bytes would never trip it. Only this scope
+    # expiring earns the deadline wording; a TimeoutError raised inside
+    # keeps its own words.
+    deadline = asyncio.timeout(REPLY_TIMEOUT_S)
+    try:
+        async with deadline:
+            async with httpx.AsyncClient(timeout=REPLY_TIMEOUT_S, follow_redirects=False) as client:
+                resp = await client.post(target, json=body, headers=headers)
+        status = int(getattr(resp, "status_code", 0) or 0)
+        try:
+            text = str(resp.text or "")[:500]
+        except Exception:  # noqa: BLE001
+            text = ""
+    except TimeoutError as err:
+        exc = err
+        timed_out = deadline.expired()
+    except Exception as err:  # noqa: BLE001 — connection / DNS / anything
+        exc = err
+    return status, text, exc, timed_out
+
+
+async def post_to_sender(platform: Any, session: Any, body: dict[str, Any]) -> dict[str, Any]:
+    """Next leaps 41-b: send ``body`` (a question) to the PAIRED computer that
+    sent ``session``'s task, through the answer's own call
+    (:func:`_bounded_post`): only at the address that pairing keeps
+    (:func:`_paired_reply_to`, by the pairing's id: a removed pairing or a task
+    from another address sends nothing), with the answer key the sender gave,
+    which stays kept for the answer. A task from the hand-made door has no
+    pairing and sends nothing. Returns ``{ok, status, detail}`` (``detail`` in
+    plain words, never the key). Never raises."""
+    spec = reply_spec_of(session)
+    sid = str(getattr(session, "id", "") or "")
+    if spec is None or not sid or spec.get("door") != DOOR_PEER:
+        return {"ok": False, "status": 0, "detail": "no paired computer waits on this task"}
+    if not spec.get("conversation_id"):
+        return {"ok": False, "status": 0, "detail": "the other computer sent no conversation to ask into"}
+    try:
+        token = await asyncio.to_thread(_read_reply_token, platform.secrets, sid)
+    except Exception:  # noqa: BLE001
+        token = ""
+    if not token:
+        return {"ok": False, "status": 0, "detail": "no answer key for this task is held here"}
+    try:
+        _paired, target, why = await asyncio.to_thread(_paired_reply_to, platform, spec)
+    except Exception:  # noqa: BLE001 — unreadable: nothing is sent
+        target, why = "", PAIRINGS_UNREADABLE
+    if not target:
+        return {"ok": False, "status": 0, "detail": why or "that computer's address is not known here"}
+    body = {**body, "conversation_id": spec["conversation_id"]}
+    status, text, exc, timed_out = await _bounded_post(target, body, token)
+    if exc is None and status // 100 == 2:
+        return {"ok": True, "status": status, "detail": ""}
+    return {"ok": False, "status": status,
+            "detail": _plain_reply_failure(exc, status, text, timed_out=timed_out)}
+
+
 async def _send_once(
     platform: Any, session: Any, spec: dict[str, str], sid: str, *, force: bool
 ) -> dict[str, Any]:
-    import httpx
-
     engine = platform.engine
     caller = spec["caller"]
     now = now_for(platform)
@@ -1489,26 +1567,7 @@ async def _send_once(
         }
         if files:
             body["files"] = files
-        headers = {"Authorization": f"Bearer {token}"}
-        # A TOTAL deadline (the v1.288.0 rule): httpx's timeout is per phase,
-        # so a peer trickling bytes would never trip it. Only this scope
-        # expiring earns the deadline wording; a TimeoutError raised inside
-        # keeps its own words.
-        deadline = asyncio.timeout(REPLY_TIMEOUT_S)
-        try:
-            async with deadline:
-                async with httpx.AsyncClient(timeout=REPLY_TIMEOUT_S, follow_redirects=False) as client:
-                    resp = await client.post(target, json=body, headers=headers)
-            status = int(getattr(resp, "status_code", 0) or 0)
-            try:
-                text = str(resp.text or "")[:500]
-            except Exception:  # noqa: BLE001
-                text = ""
-        except TimeoutError as err:
-            exc = err
-            timed_out = deadline.expired()
-        except Exception as err:  # noqa: BLE001 — connection / DNS / anything
-            exc = err
+        status, text, exc, timed_out = await _bounded_post(target, body, token)
         if exc is None and status // 100 == 2:
             await asyncio.to_thread(_forget_reply_token, platform.secrets, sid)
             await asyncio.to_thread(_write_reply_state, engine, sid, state=REPLY_SENT, next_at=None)

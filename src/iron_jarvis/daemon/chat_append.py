@@ -161,6 +161,10 @@ LINE_KEYS: tuple[str, ...] = (
     # this chat's folder), claimed once for that reply. Kept only in its own
     # shape (``motivation/notices.clean_line``, :func:`_clean_line`).
     "workNotice",
+    # Next leaps 41-b: a question a paired computer asked about a task this
+    # one sent it, with its answer once given. Kept only in its own shape
+    # (``peers/ask_back.clean``, :func:`_clean_line`).
+    "peerQuestion",
 )
 
 #: Idea 39 (39-a): how many replaced report keys a folded line keeps.
@@ -504,6 +508,13 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         work_notice = _clean_work_notice(line.pop("workNotice"))
         if work_notice is not None:
             line["workNotice"] = work_notice
+    if "peerQuestion" in line:
+        # Next leaps 41-b: only the question's own shape, never as it comes.
+        from ..peers.ask_back import clean as _clean_peer_question
+
+        peer_question = _clean_peer_question(line.pop("peerQuestion"))
+        if peer_question is not None:
+            line["peerQuestion"] = peer_question
     line["role"] = role
     line["content"] = str(line.get("content") or "")
     # The server is the writer here: no client time to defer to (the v1.142.0

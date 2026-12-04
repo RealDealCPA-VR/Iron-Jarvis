@@ -159,6 +159,17 @@ def tasks_off_stop_summary(name: str) -> str:
 ALLOWS_MAX_BODY_BYTES = 4 * 1024
 #: The peer door could not keep what the other computer said (it can try again).
 ALLOWS_NOT_KEPT = "This computer could not note that just now. Try again."
+
+#: Next leaps 41-b: the answer to a question a task asked (``POST
+#: /peer/v1/answer``): a small body, read no further than this.
+ANSWER_MAX_BODY_BYTES = 16 * 1024
+#: One answer for every question that is not waiting for THIS computer's
+#: answer (the task ended, the wait ran out, it was answered, or it is not
+#: a task this computer sent): a caller cannot learn which questions exist.
+QUESTION_GONE = (
+    "That question is no longer waiting for an answer: the task ended, the wait ran out, "
+    "or it was already answered."
+)
 NO_SUCH_PEER = "No paired computer has that name."
 
 #: The name every tell to the other computer runs under, so a drain finds the
@@ -388,6 +399,17 @@ class AllowsBody(BaseModel):
     record_folders: list[str] | None = None
     code_folders: list[str] | None = None
     seen_note: StrictBool | None = None
+
+
+class AnswerBody(BaseModel):
+    """``POST /peers/{name}/answer`` (next leaps 41-b): the person's answer to
+    a question that paired computer asked in the chat ``thread_id``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: str
+    question_id: str
+    text: str
 
 
 def _ip(text: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -892,6 +914,70 @@ def register(app: FastAPI, d: Any) -> None:
         # Next leaps 42-a: what it shares with this computer is read again
         # (or dropped, when "Use my models" went off there).
         MR.sync_later(d, peer.name)
+        return {"ok": True}
+
+    @app.post("/peers/{name}/answer")
+    async def answer_peer_question(name: str, body: AnswerBody) -> dict[str, Any]:
+        """Next leaps 41-b: the question card's Send (install bearer: the
+        chat page is its caller). The question is claimed on its chat line
+        under the conversation lock, sent to that computer, and settled
+        (``peers/ask_back.answer``): answered, gone (409, its words) or open
+        again (502, why). One answer per question, whoever presses."""
+        from ...peers import ask_back as AB
+
+        out = await AB.answer(d.platform, name, body.thread_id, body.question_id, body.text)
+        if out["ok"]:
+            return out
+        status = 409 if out["state"] in (AB.GONE, "") else 502
+        if out["said"] in (AB.NO_SUCH_PEER, AB.NO_SUCH_QUESTION):
+            status = 404
+        elif out["said"] in (AB.EMPTY, AB.TOO_LONG):
+            status = 400
+        raise HTTPException(status_code=status, detail=out["said"])
+
+    from ..auth import PEER_ANSWER_PATH
+
+    @app.post(PEER_ANSWER_PATH)
+    async def peer_answers_question(request: Request) -> dict[str, Any]:
+        """Next leaps 41-b: the OTHER computer's person answers a question a
+        task it sent asked while it runs here (``agents/remote_ask``). Its
+        own token only, behind "Send me tasks" for it (``peer_for``); then
+        the question must be waiting, be that run's, and that run's task must
+        have come from THIS caller (``remote_ask.take_answer``, checked and
+        written under one lock: the first answer is the answer). Anything
+        else is one 404 in words. The answer is data for the run, never an
+        OK for anything that needs one here."""
+        from ...agents import remote_ask as RA
+        from ...peers.door import _source, peer_for
+
+        peer = await peer_for(d.platform, request, A.SEND_TASKS)
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > ANSWER_MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="That answer is too long to take.")
+        try:
+            body = json.loads(bytes(raw) or b"{}")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="body must be JSON") from None
+        if not isinstance(body, dict) or body.get("protocol") != L.PROTOCOL:
+            raise HTTPException(status_code=400, detail=OLD_VERSION)
+        sid, qid, text = body.get("session_id"), body.get("question_id"), body.get("text")
+        if not RA.valid_id(sid) or not RA.valid_id(qid) or not isinstance(text, str):
+            raise HTTPException(status_code=400, detail=OLD_VERSION)
+        text = text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Write an answer first.")
+        if len(text) > RA.ANSWER_CHARS:
+            raise HTTPException(
+                status_code=413, detail=f"An answer can be up to {RA.ANSWER_CHARS} characters."
+            )
+        if RA.take_answer(str(peer.id), sid, qid, text) != RA.TAKEN:
+            raise HTTPException(status_code=404, detail=QUESTION_GONE)
+        try:
+            await asyncio.to_thread(lambda: _store().note_heard(peer.id, _source(request)))
+        except Exception:  # noqa: BLE001 — bookkeeping only
+            pass
         return {"ok": True}
 
     # Next leaps 42-a: "Use my models" — the list this computer shares and

@@ -25,7 +25,10 @@ log = get_logger(__name__)
 #: The pairing protocol's version, sent both ways.
 PROTOCOL = 1
 
-__all__ = ["PAIR_PATH", "UNPAIR_PATH", "PROTOCOL", "LinkFailed", "pair", "check", "they_allow", "tell_allows", "unpair"]
+__all__ = [
+    "PAIR_PATH", "UNPAIR_PATH", "PROTOCOL", "LinkFailed", "pair", "check", "they_allow", "tell_allows",
+    "answer", "unpair",
+]
 
 #: What the Host guard answers for an address this computer does not answer
 #: to (``daemon/auth``: ``_reject(..., "host not allowed")``).
@@ -36,6 +39,7 @@ PAIR_TIMEOUT_S = 15.0
 CHECK_TIMEOUT_S = 6.0
 UNPAIR_TIMEOUT_S = 8.0
 TELL_TIMEOUT_S = 6.0
+ANSWER_TIMEOUT_S = 10.0
 
 #: The most of an answer read.
 MAX_ANSWER_BYTES = 64 * 1024
@@ -249,6 +253,21 @@ async def tell_allows(address: str, token: str, allows: list[str]) -> bool:
     except LinkFailed:
         return False
     return status // 100 == 2
+
+
+async def answer(address: str, token: str, session_id: str, question_id: str, text: str) -> tuple[int, str]:
+    """Next leaps 41-b: send the person's answer to a question a task asked on
+    the paired computer at ``address`` (its ``POST /peer/v1/answer``, with the
+    token it made for this one). ``(status, its own sentence)``; raises
+    LinkFailed (in words) when nothing answered."""
+    from ..daemon.auth import PEER_ANSWER_PATH
+
+    status, text_back = await _request(
+        "POST", address.rstrip("/") + PEER_ANSWER_PATH, address=address, token=token,
+        body={"protocol": PROTOCOL, "session_id": session_id, "question_id": question_id, "text": text},
+        seconds=ANSWER_TIMEOUT_S,
+    )
+    return status, _detail(text_back)
 
 
 async def unpair(address: str, token: str) -> bool:

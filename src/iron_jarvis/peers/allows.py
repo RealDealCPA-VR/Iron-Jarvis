@@ -8,7 +8,7 @@ on. Chat can show them and turn them OFF, never on (D-41.2).
 
 One table, :data:`SWITCHES`, says each switch's column, its words and whether
 what it allows exists in this version (``ready``). A switch whose thing comes
-in a later version (asking back, 41-b; handing over a chat, 41-c; coding work,
+in a later version (handing over a chat, 41-c; coding work,
 12-c; the models, 42 and 43; the work record from another computer) can be
 turned off but never on, so it can never be on before the thing it allows
 exists. A later phase flips its ``ready``.
@@ -59,7 +59,9 @@ CODE_FOLDERS = "code_folders"
 SWITCHES: tuple[Switch, ...] = (
     Switch(SEND_TASKS, "Send me tasks", "send tasks", True),
     Switch(READ_RECORD, "Look up my work record", "look up your work record", False, RECORD_FOLDERS),
-    Switch(ASK_BACK, "Ask me questions about tasks I send it", "ask you questions", False),
+    # Next leaps 41-b: a question back while it works on a task this
+    # computer sent it (``agents/remote_ask``, ``peers/ask_back``).
+    Switch(ASK_BACK, "Ask me questions about tasks I send it", "ask you questions", True),
     Switch(HAND_OVER, "Hand me a whole chat", "hand you a whole chat", False),
     Switch(CODE, "Start coding work here", "start coding work", False, CODE_FOLDERS),
     # Next leaps 42-a: the models are here (``peers/model_relay``).

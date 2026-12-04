@@ -58,7 +58,9 @@ _MAX_CONTENT = 12000
 #: 10-a: ``attachmentNames`` / ``attachmentPaths`` on the user's line, the
 #: desk chat's own fields, so the phone chat on the PC shows the files from
 #: the phone as chips (and carries them to a later turn).
-_EXTRA_KEYS = ("panelWho", "panelKind", "documents", "attachmentNames", "attachmentPaths")
+#: Next leaps 41-b: ``peerQuestion``, a paired computer's question (its own
+#: shape only, ``peers/ask_back.clean``; the desktop draws its card).
+_EXTRA_KEYS = ("panelWho", "panelKind", "documents", "attachmentNames", "attachmentPaths", "peerQuestion")
 
 #: The ``setup_json`` key the phone lane keeps its sticky addressee under
 #: (v1.285.0): "remote:hermes" while the conversation is with hermes, "" or
@@ -239,6 +241,12 @@ class CommThreadStore:
         for key in _EXTRA_KEYS:
             if extra and extra.get(key):
                 entry[key] = extra[key]
+        if "peerQuestion" in entry:
+            from ..peers.ask_back import clean as _clean_peer_question
+
+            peer_question = _clean_peer_question(entry.pop("peerQuestion"))
+            if peer_question is not None:
+                entry["peerQuestion"] = peer_question
         # 48-b: BEFORE the transaction: a CREATE inside it would wait on the
         # write's own slot.
         older_ok = _older.ensure_older_table(self.engine)

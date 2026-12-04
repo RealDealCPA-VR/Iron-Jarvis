@@ -538,8 +538,17 @@ class RemoteAgentRegistry:
         reply_token: str = "",
         local_only: bool = False,
         history_earlier: int = 0,
+        ask_back: bool = False,
     ) -> dict[str, Any]:
         """Hand ``task`` to a remote agent and relay its reply.
+
+        ``ask_back`` (next leaps 41-b): this computer lets the paired computer
+        ask it questions about the task while it works (its switch "Ask me
+        questions about tasks I send it", read by the caller,
+        ``AgentThreads._ask_back_for``). Sent as ``"ask_back": true`` to
+        another Iron Jarvis's task door ONLY, only beside a ``reply_to`` and
+        its ``reply_token`` (the question comes back the answer's way); every
+        other remote's body is unchanged.
 
         ``history_earlier`` (build-out R0.1 review): rows of the conversation
         OLDER than ``history`` that the caller never passed here (the chat
@@ -638,6 +647,10 @@ class RemoteAgentRegistry:
                 payload["reply_to"] = reply_to
                 if reply_token:
                     payload["reply_token"] = reply_token
+                    if ask_back and is_task_door_url(record.base_url or ""):
+                        from .task_door import ASK_BACK_FIELD
+
+                        payload[ASK_BACK_FIELD] = True
             if local_only:
                 payload["local_only"] = True
 
@@ -910,6 +923,10 @@ async def open_handoff_room(
             kwargs["reply_token"] = token
         if AgentThreads._local_only_for_door(record):
             kwargs["local_only"] = True
+        # Next leaps 41-b: questions back, when this computer's switch for
+        # that paired computer allows them (only beside the answer key).
+        if token and await AgentThreads._ask_back_for(record, d):
+            kwargs["ask_back"] = True
         return {"room_id": room.id, "kwargs": kwargs}
     except Exception:  # noqa: BLE001 — a job without a room is the old behaviour
         import logging

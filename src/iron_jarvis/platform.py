@@ -2030,6 +2030,17 @@ def build_platform(
     platform.registry.register(AskLeadTool(platform))
     platform.permissions._base.setdefault(ASK_LEAD, "allow")
     platform.config.permissions.setdefault(ASK_LEAD, "allow")
+    # NEXT LEAPS 41-b: a task another computer sent asks that computer's
+    # person a question (agents/remote_ask). Armed ONLY for the task's own run
+    # whose sender allows it (runtime, remote_ask.may_ask), never in chat.
+    # "allow" like ask_lead: the run has nobody here to card, and the answer
+    # is words, never an OK.
+    from .agents.remote_ask import ASK_SENDER, ask_tools
+
+    for _ask_tool in ask_tools(platform):
+        platform.registry.register(_ask_tool)
+    platform.permissions._base.setdefault(ASK_SENDER, "allow")
+    platform.config.permissions.setdefault(ASK_SENDER, "allow")
     # Release 2 (v1.606.0): a worker's note for the rest of its team
     # (harness/team_talk). The same arming and the same tier: it changes
     # nothing and calls no model.

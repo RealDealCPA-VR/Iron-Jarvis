@@ -353,7 +353,11 @@ PEER_UNPAIR_PATH = "/peers/unpair"
 #: later phase adds its route HERE. ``POST /peer/v1/allows``: the other
 #: computer says what it now lets this one do (its card's switches changed).
 PEER_ALLOWS_PATH = "/peer/v1/allows"
-PEER_DOOR_PATHS = frozenset({PEER_ALLOWS_PATH})
+#: Next leaps 41-b: the answer to a question a task from the other computer
+#: asked it (``agents/remote_ask``), behind "Send me tasks" for that computer
+#: and only for a task it sent.
+PEER_ANSWER_PATH = "/peer/v1/answer"
+PEER_DOOR_PATHS = frozenset({PEER_ALLOWS_PATH, PEER_ANSWER_PATH})
 #: Next leaps 42-a ("Use my models", ``peers/model_relay``): the models this
 #: computer shares with a paired one. A GET, and the only peer door that is:
 #: EXACT MATCH, GET only (``_exempt_for``).

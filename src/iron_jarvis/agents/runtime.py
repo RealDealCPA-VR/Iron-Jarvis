@@ -59,6 +59,7 @@ from ..tools.reversible import call_reversible_flag
 from ..eval import reply_facts as _reply_facts
 from . import chat_delivery as _chat_delivery
 from . import decompose as _decompose
+from . import remote_ask as _remote_ask
 from . import run_facts as _run_facts
 from . import transcript as _transcript
 from .types import AgentDefinition
@@ -2161,7 +2162,9 @@ class AgentRuntime:
     # TRUST (v1.298.0) — the posture a call runs under, and how it lowers
     # ------------------------------------------------------------------ #
 
-    def _low_trust_keys(self, tainted: bool = False, remote: bool = False) -> frozenset[str]:
+    def _low_trust_keys(
+        self, tainted: bool = False, remote: bool = False, asks: bool = False
+    ) -> frozenset[str]:
         """``LOW_TRUST_DENY`` (plus the web tools once the run is TAINTED,
         and the cross-computer readers for a run another computer's task
         started, ``core.trust.deny_names``) and each listed tool's permission
@@ -2185,12 +2188,14 @@ class AgentRuntime:
             except Exception:  # noqa: BLE001 — the call-time refusal still holds
                 registered = []
             kept_keys = set()
+            # Next leaps 41-b: ``asks`` keeps the question back too, for the
+            # task's own run whose sender allows it (``remote_ask.may_ask``).
             for name in registered:
-                if remote_run_keeps(name):
+                if remote_run_keeps(name, asks=asks):
                     tool = self.p.registry.get(name)
                     kept_keys.add(tool.perm_key() if tool is not None else name)
             for name in registered:
-                if not remote_run_keeps(name) and name not in kept_keys:
+                if not remote_run_keeps(name, asks=asks) and name not in kept_keys:
                     keys.add(name)
         return frozenset(keys)
 
@@ -2422,7 +2427,8 @@ class AgentRuntime:
         if self._effective_trust(session) != TRUST_LOW and not remote:
             return base
         return low_trust_overrides(
-            base, self._low_trust_keys(self._has_read_flagged(session), remote)
+            base,
+            self._low_trust_keys(self._has_read_flagged(session), remote, _remote_ask.may_ask(session)),
         )
 
     def _low_trust_refusal_for(self, session: Session, name: str) -> str:
@@ -2432,7 +2438,8 @@ class AgentRuntime:
         tool = self.p.registry.get(name)
         perm = tool.perm_key() if tool is not None else name
         if run_is_remote(session) and (
-            not remote_run_keeps(name) or name in REMOTE_RUN_DENY or perm in REMOTE_RUN_DENY
+            not remote_run_keeps(name, asks=_remote_ask.may_ask(session))
+            or name in REMOTE_RUN_DENY or perm in REMOTE_RUN_DENY
         ):
             # v1.509.0 (lead review of F1): everything off the keep list,
             # an app pack's tools and a tool added tomorrow included.
@@ -3521,6 +3528,13 @@ class AgentRuntime:
                         armed_names.append("tool_script")
                 except Exception:  # noqa: BLE001
                     pass
+        # NEXT LEAPS 41-b: the question back to the computer that sent this
+        # task rides ONLY the task's own run whose sender allows it
+        # (``remote_ask.may_ask``); every other run never holds it, whatever
+        # picked it.
+        armed_names = [n for n in armed_names if n != _remote_ask.ASK_SENDER]
+        if _remote_ask.may_ask(session) and self.p.registry.get(_remote_ask.ASK_SENDER) is not None:
+            armed_names.append(_remote_ask.ASK_SENDER)
         tool_specs = self.p.registry.specs(armed_names)
         # v1.377.0 (IJ harness part 2 Phase 6): a HELPER of a Build session
         # runs its commands with the user's own PATH and home folder
@@ -3677,6 +3691,13 @@ class AgentRuntime:
             except Exception:  # noqa: BLE001 — a skill must never break a run
                 pass
         _sent_parts.claim("skills", system_prompt)
+        # NEXT LEAPS 41-b: a task another computer sent, someone waiting on
+        # its answer: may it ask that computer a question, or decide by
+        # itself? One sentence either way (``remote_ask.prompt_note``).
+        _ask_note = _remote_ask.prompt_note(session)
+        if _ask_note:
+            system_prompt += chr(10) * 2 + _ask_note
+            _sent_parts.skip(system_prompt)
         # THE NOTEBOOK (v1.297.0): a custom agent's own NOTES.md, head+tail
         # trimmed to NOTEBOOK_INJECT_CHARS by `AgentFiles.notebook_block`.
         # A small file read, but a read: off the loop like the budget read.

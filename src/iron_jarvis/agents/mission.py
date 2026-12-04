@@ -249,6 +249,8 @@ _TOOL_WORDS: dict[str, tuple[str, str]] = {
     "consult": ("asked {a} for advice", "could not reach {a} for advice"),
     # v1.604.0 (the team talks): a worker's question to its team lead.
     "ask_lead": ("asked the team lead a question", "got no answer from the team lead"),
+    # Next leaps 41-b: a task another computer sent asks that computer's person.
+    "ask_sender": ("asked the computer that sent the task a question", "could not ask the computer that sent the task"),
     "tell_team": ("added a note for the team", "could not add a note for the team"),
     "blackboard_post": ("posted a note for the team", "could not post a note"),
     "message_agent": ("messaged a teammate", "could not message a teammate"),
@@ -514,6 +516,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "compare_documents": ("compared documents", "document compare"),
     "consult": ("asked a teammate for advice", "request for advice"),
     "ask_lead": ("asked the team lead a question", "question to the team lead"),
+    # Next leaps 41-b: twin lib/runWords.ts AGENT_TOOLS.
+    "ask_sender": ("asked the computer that sent the task a question", "question to the computer that sent the task"),
     "tell_team": ("added a note for the team", "note for the team"),
     "delegate": ("handed work to a teammate", "hand-off"),
     "spawn_agent": ("started a helper agent", "helper agent start"),
