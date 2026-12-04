@@ -1,0 +1,356 @@
+"""Next leaps 35-a, D-35.1: the windows Jarvis never reads.
+
+Each class on the fixed list is refused by ``desktop_look`` BEFORE the child
+is asked to read anything (the child is only ever asked for the list of open
+windows) and before any question is put to the user; the child checks the
+list again on the window itself; a password field's value is never asked
+for, so it can never appear in an answer; the user may add to the list and
+never take anything off it.
+
+The child here is a pretend one (``tests/_fakes/desktop_host.FakeChild``):
+these tests never look into a window on the PC they run on.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from iron_jarvis.desktop import client as desktop_client
+from iron_jarvis.desktop import tools as desktop_tools
+from iron_jarvis.desktop.never import CLASS_WORDS, LISTED, never_hit, sensitive_field
+from iron_jarvis.desktop.programs import DesktopPrograms
+
+from ._fakes import desktop_host as H
+from ._fakes.jarvis_page_host import close_chat_turn, open_chat_turn
+
+OWN_PID = 777
+
+
+@pytest.fixture(autouse=True)
+def _fresh_locks(monkeypatch: pytest.MonkeyPatch) -> None:
+    desktop_tools._LOCKS.clear()
+    monkeypatch.setattr(desktop_tools, "own_pids", lambda: {OWN_PID})
+
+
+#: One window per class on the fixed list, found the way Windows shows it.
+NEVER_WINDOWS: list[tuple[str, dict[str, Any]]] = [
+    ("passwords", H.window(201, r"C:\Programs\KeePass\KeePass.exe", title="Database - KeePass")),
+    ("passwords", H.window(202, r"C:\Programs\Vault\vaultapp.exe", publisher="AgileBits Inc.", product="Vault")),
+    ("passwords", H.window(203, r"C:\Programs\Safe\safe.exe", product="Example Password Manager")),
+    ("sign_in", H.window(204, r"C:\Windows\System32\consent.exe", title="User Account Control")),
+    ("sign_in", H.window(205, r"C:\Programs\Some\host.exe", cls="Credential Dialog Xaml Host")),
+    ("security", H.window(206, r"C:\Windows\System32\SecHealthUI.exe", title="Windows Security")),
+    ("settings", H.window(207, r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe", title="Settings")),
+    ("credentials", H.window(208, r"C:\Windows\explorer.exe", title="Credential Manager")),
+    ("credentials", H.window(209, r"C:\Windows\System32\control.exe", title="Control Panel")),
+    ("admin", H.window(210, r"C:\Windows\regedit.exe", title="Registry Editor")),
+    ("admin", H.window(211, r"C:\Windows\explorer.exe", title="User Accounts")),
+    ("terminals", H.window(212, r"C:\Programs\Terminal\WindowsTerminal.exe", title="Windows PowerShell")),
+    ("terminals", H.window(213, r"C:\Programs\Other\shellhost.exe", cls="ConsoleWindowClass")),
+    ("terminals", H.window(214, r"C:\Programs\Other\termapp.exe", product="Fancy Terminal")),
+    ("browsers", H.window(215, r"C:\Programs\Chrome\chrome.exe", title="Example Domain - Chrome")),
+    ("browsers", H.window(216, r"C:\Programs\Fox\foxy.exe", cls="MozillaWindowClass")),
+    ("iron_jarvis", H.window(217, r"C:\Programs\Iron Jarvis\Iron Jarvis.exe", title="Iron Jarvis")),
+    ("iron_jarvis", H.window(218, r"C:\Programs\node\electron.exe", title="Iron Jarvis - Chat")),
+    ("iron_jarvis", H.window(219, r"C:\Programs\Notes\notes.exe", title="Notes", pid=OWN_PID)),
+    ("unknown", H.window(220, r"C:\Windows\System32\ApplicationFrameHost.exe", title="Calculator")),
+    ("unknown", H.window(221, r"C:\Programs\Store\storeapp.exe", unresolved=True)),
+]
+
+
+def test_every_listed_class_has_a_window_here() -> None:
+    covered = {key for key, _ in NEVER_WINDOWS}
+    assert set(LISTED) <= covered, set(LISTED) - covered
+
+
+@pytest.mark.parametrize(("key", "win"), NEVER_WINDOWS, ids=[f"{k}-{w['id']}" for k, w in NEVER_WINDOWS])
+async def test_a_never_window_is_refused_before_the_child_reads(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, key: str, win: dict[str, Any]
+) -> None:
+    child = H.FakeChild([win, H.NOTES])
+    monkeypatch.setattr(desktop_client, "ask", child)
+    answers = H.Answers("allow")
+    store = H.store(tmp_path)
+    bus = H.Bus()
+    tool = desktop_tools.DesktopLookTool(store, bus)
+    turn = open_chat_turn(answers)
+    try:
+        res = await tool.execute({"program": win["id"]}, H.ctx(tmp_path, turn))
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False
+    assert res.data.get("never") == key
+    assert res.output == f"Jarvis never reads {CLASS_WORDS[key]}. Nothing was read."
+    # The child was asked for the list of windows and NOTHING else.
+    assert child.ops() == ["windows"]
+    # No question was put to the user, nothing was written, no border drawn.
+    assert answers.asked == []
+    assert store.all() == []
+    assert bus.events == []
+
+
+async def test_a_never_window_named_by_its_program_is_refused_too(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keepass = H.window(230, r"C:\Programs\KeePass\KeePass.exe", product="KeePass")
+    child = H.FakeChild([keepass])
+    monkeypatch.setattr(desktop_client, "ask", child)
+    answers = H.Answers("allow")
+    tool = desktop_tools.DesktopLookTool(H.store(tmp_path), H.Bus())
+    turn = open_chat_turn(answers)
+    try:
+        res = await tool.execute({"program": "KeePass"}, H.ctx(tmp_path, turn))
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False and res.data.get("never") == "passwords"
+    assert child.ops() == ["windows"] and answers.asked == []
+
+
+async def test_desktop_windows_names_a_never_program_without_its_titles(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret_title = "Bank login - Example Bank - Chrome"
+    child = H.FakeChild([H.window(240, r"C:\Programs\Chrome\chrome.exe", title=secret_title, product="Chrome"),
+                         H.NOTES])
+    monkeypatch.setattr(desktop_client, "ask", child)
+    tool = desktop_tools.DesktopWindowsTool(H.store(tmp_path), H.Bus())
+    turn = open_chat_turn(H.Answers())
+    try:
+        res = await tool.execute({}, H.ctx(tmp_path, turn))
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is True
+    assert "- Chrome: never touched (1 window)." in res.output
+    assert secret_title not in res.output
+    # A program not asked about yet is named by program only (no title).
+    assert "- Notes: not asked yet (1 window)." in res.output
+    assert "Shopping list" not in res.output
+    assert child.ops() == ["windows"]
+
+
+# ---------------------------------------------------------------- yours --
+
+
+async def test_a_program_the_user_added_is_never_read(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = H.store(tmp_path)
+    assert store.never_add("Notes.EXE") == ("notes.exe", True)
+    child = H.FakeChild([H.NOTES])
+    monkeypatch.setattr(desktop_client, "ask", child)
+    answers = H.Answers("allow")
+    tool = desktop_tools.DesktopLookTool(store, H.Bus())
+    turn = open_chat_turn(answers)
+    try:
+        res = await tool.execute({"program": "Notes"}, H.ctx(tmp_path, turn))
+    finally:
+        close_chat_turn(turn)
+    assert res.ok is False and res.data.get("never") == "yours"
+    assert child.ops() == ["windows"] and answers.asked == []
+
+
+def test_adding_a_program_switches_its_row_off_and_it_cannot_be_switched_on(tmp_path: Any) -> None:
+    store = H.store(tmp_path)
+    path = H.NOTES["path"]
+    assert store.answer(path, name="Notes", publisher="Example Software", access="read", expect=None)
+    store.never_add("Notes")
+    assert store.get(path)["access"] == "off"
+    with pytest.raises(PermissionError):
+        store.switch(path, "read")
+    assert store.get(path)["access"] == "off"
+    # Adding the same name again changes nothing.
+    assert store.never_add("notes") == ("notes", False)
+
+
+def test_the_never_list_has_no_way_to_take_a_program_off(tmp_path: Any) -> None:
+    store = H.store(tmp_path)
+    store.never_add("notes.exe")
+    removers = [n for n in dir(DesktopPrograms) if "never" in n and any(
+        w in n for w in ("remove", "delete", "drop", "clear", "pop", "unset", "off"))]
+    assert removers == []
+    app = FastAPI()
+    from iron_jarvis.daemon.routes import desktop as routes
+
+    routes.register(app, SimpleNamespace(platform=SimpleNamespace(desktop_programs=store)))
+    methods = {(m, r.path) for r in app.routes if getattr(r, "path", "").startswith("/desktop/never")
+               for m in getattr(r, "methods", set())}
+    assert methods == {("POST", "/desktop/never")}
+    with TestClient(app) as c:
+        assert c.delete("/desktop/never", params={"name": "notes.exe"}).status_code == 405
+        got = c.get("/desktop/programs").json()
+    assert got["never_yours"] == ["notes.exe"]
+    assert [w["key"] for w in got["never"]] == list(LISTED)
+
+
+def test_settings_cannot_switch_on_a_program_on_the_never_list(tmp_path: Any) -> None:
+    store = H.store(tmp_path)
+    keepass = r"C:\Programs\KeePass\KeePass.exe"
+    # A row that predates the list (written straight, as an older answer).
+    store.answer(keepass, name="KeePass", publisher="", access="off", expect=None)
+    app = FastAPI()
+    from iron_jarvis.daemon.routes import desktop as routes
+
+    routes.register(app, SimpleNamespace(platform=SimpleNamespace(desktop_programs=store)))
+    with TestClient(app) as c:
+        r = c.patch("/desktop/programs", json={"path": keepass, "access": "read"})
+        assert r.status_code == 409, r.text
+        assert "never touches" in r.json()["detail"]
+        # Acting is not a switch 35-a offers.
+        assert c.patch("/desktop/programs", json={"path": keepass, "access": "act"}).status_code == 400
+        assert c.post("/desktop/never", json={"name": "   "}).status_code == 400
+    assert store.get(keepass)["access"] == "off"
+
+
+# ------------------------------------------------- the child checks again --
+
+
+@pytest.fixture
+def worker(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from iron_jarvis import desktop_worker
+
+    return desktop_worker
+
+
+def _facts(win: dict[str, Any]) -> dict[str, Any]:
+    return {**win}
+
+
+def test_the_child_refuses_a_never_window_before_it_starts_reading(worker: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    win = H.window(250, r"C:\Programs\KeePass\KeePass.exe")
+    monkeypatch.setattr(worker, "_window_facts", lambda hwnd: _facts(win))
+    started: list[int] = []
+    monkeypatch.setattr(worker, "_automation", lambda: started.append(1) or (_ for _ in ()).throw(AssertionError))
+    out = worker.op_look({"op": "look", "window": "w250", "pid": win["pid"], "path": win["path"]})
+    assert out["ok"] is False and out["code"] == "never" and out["never"] == "passwords"
+    assert started == []
+
+
+def test_the_child_honours_the_users_additions_and_iron_jarvis_pids(worker: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "_window_facts", lambda hwnd: _facts(H.NOTES))
+    monkeypatch.setattr(worker, "_automation", lambda: (_ for _ in ()).throw(AssertionError("read")))
+    base = {"op": "look", "window": H.NOTES["id"], "pid": H.NOTES["pid"], "path": H.NOTES["path"]}
+    out = worker.op_look({**base, "never": ["notes"]})
+    assert out["code"] == "never" and out["never"] == "yours"
+    out = worker.op_look({**base, "own_pids": [H.NOTES["pid"]]})
+    assert out["code"] == "never" and out["never"] == "iron_jarvis"
+
+
+def test_the_child_refuses_a_window_that_changed_program(worker: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "_window_facts", lambda hwnd: _facts(H.NOTES))
+    monkeypatch.setattr(worker, "_automation", lambda: (_ for _ in ()).throw(AssertionError("read")))
+    out = worker.op_look({"op": "look", "window": H.NOTES["id"], "pid": 1, "path": H.NOTES["path"]})
+    assert out["code"] == "changed"
+    out = worker.op_look({"op": "look", "window": H.NOTES["id"], "pid": H.NOTES["pid"], "path": r"C:\other.exe"})
+    assert out["code"] == "changed"
+
+
+# ------------------------------------------------ a password is never read --
+
+SECRET = "not-a-real-secret-35a"
+
+
+class _El:
+    """A UI Automation element for the child: records whether its value was
+    ever asked for."""
+
+    def __init__(self, ctype: int, name: str, *, value: str = "", auto_id: str = "", password: bool = False,
+                 kids: "list[_El] | None" = None) -> None:
+        self.CurrentControlType = ctype
+        self.CurrentName = name
+        self.CurrentAutomationId = auto_id
+        self.CurrentIsPassword = password
+        self.CurrentIsEnabled = True
+        self._value = value
+        self.kids = kids or []
+        self.value_asked = 0
+        self.parent: "_El | None" = None
+        for k in self.kids:
+            k.parent = self
+
+    def GetCurrentPropertyValue(self, prop: int) -> Any:
+        self.value_asked += 1
+        return self._value
+
+    def GetCurrentPattern(self, pid: int) -> Any:
+        self.value_asked += 1
+        return None
+
+    def GetRuntimeId(self) -> list[int]:
+        return [42, id(self) % 1000]
+
+
+class _Walker:
+    def GetFirstChildElement(self, el: _El) -> Any:
+        return el.kids[0] if el.kids else None
+
+    def GetNextSiblingElement(self, el: _El) -> Any:
+        sibs = el.parent.kids if el.parent else []
+        i = sibs.index(el)
+        return sibs[i + 1] if i + 1 < len(sibs) else None
+
+
+class _Uia:
+    def __init__(self, root: _El) -> None:
+        self.root = root
+        self.ControlViewWalker = _Walker()
+
+    def ElementFromHandle(self, hwnd: int) -> _El:
+        return self.root
+
+
+EDIT, WINDOW, BUTTON = 50004, 50032, 50000
+
+
+def test_a_password_value_is_never_asked_for_and_never_in_the_answer(worker: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    pw = _El(EDIT, "Master password", value=SECRET, password=True)
+    by_name = _El(EDIT, "Card number", value=SECRET + "-card")
+    by_id = _El(EDIT, "Code", value=SECRET + "-otp", auto_id="otpInput")
+    plain = _El(EDIT, "Note", value="milk, eggs")
+    root = _El(WINDOW, "Shopping list - Notes", kids=[pw, by_name, by_id, plain, _El(BUTTON, "Export")])
+    monkeypatch.setattr(worker, "_window_facts", lambda hwnd: _facts(H.NOTES))
+    monkeypatch.setattr(worker, "_automation", lambda: (SimpleNamespace(UIA_ValueValuePropertyId=30045,
+                                                                         UIA_TextPatternId=10014), _Uia(root)))
+    out = worker.op_look({"op": "look", "window": H.NOTES["id"], "pid": H.NOTES["pid"], "path": H.NOTES["path"]})
+    assert out["ok"] is True, out
+    text = json.dumps(out)
+    assert SECRET not in text
+    assert (pw.value_asked, by_name.value_asked, by_id.value_asked) == (0, 0, 0)
+    assert plain.value_asked >= 1
+    values = {n["name"]: n.get("value") for n in out["nodes"]}
+    assert values["Master password"] == worker.NOT_READ
+    assert values["Card number"] == worker.NOT_READ
+    assert values["Code"] == worker.NOT_READ
+    assert values["Note"] == "milk, eggs"
+    assert out["hidden_values"] == 3
+    # And the daemon's words for it say the value was not read.
+    rendered = desktop_tools.render("Notes", out)
+    assert SECRET not in rendered
+    assert "their contents were not read" in rendered
+
+
+@pytest.mark.parametrize(
+    ("name", "auto_id", "hidden"),
+    [
+        ("Password", "", True), ("PIN", "", True), ("Card number", "", True), ("CVV", "", True),
+        ("IBAN", "", True), ("Routing number", "", True), ("Account number", "", True),
+        ("", "passwordBox", True), ("One-time code", "", True), ("Recovery phrase", "", True),
+        ("Seed phrase", "", True), ("API key", "", True), ("Search", "", False), ("Note", "", False),
+        ("Pinned items", "", False), ("Shopping list", "", False),
+    ],
+)
+def test_sensitive_field_words(name: str, auto_id: str, hidden: bool) -> None:
+    assert sensitive_field(name, auto_id, False) is hidden
+
+
+def test_a_check_that_fails_is_a_refusal() -> None:
+    class Bad(dict):
+        def get(self, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+            raise RuntimeError("broken facts")
+
+    hit = never_hit(Bad())
+    assert hit is not None and hit.key == "unknown"
+    assert never_hit(H.NOTES) is None

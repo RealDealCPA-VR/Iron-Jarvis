@@ -3741,6 +3741,7 @@ _DESKTOP_OPEN_RX = re.compile(
     r"|(?:programs?|apps?|applications?|windows)\s+(?:that\s+are\s+|i\s+have\s+)?open\s+on\s+(?:my|this|the)\s+(?:pc|computer|screen|desktop)"
     r"|what(?:'s|\s+is)\s+open\s+on\s+(?:my|this|the)\s+(?:pc|computer|screen|desktop)"
     r"|(?:read|look\s+at|check|see)\s+(?:the\s+|my\s+)?(?:open\s+)?(?:window|screen|dialog(?:\s+box)?)\s+(?:of|in|from)\s+(?:the\s+|my\s+)?\S+"
+    r"|what(?:'s|\s+is|\s+does)\s+(?:in|on|showing\s+in|shown\s+in)\s+(?:the\s+|my\s+)\S+(?:\s+\S+)?\s+(?:window|dialog(?:\s+box)?)"
     r")"
 )
 _DESKTOP_THING_RX = re.compile(

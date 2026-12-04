@@ -318,10 +318,10 @@ def _uia() -> Any:
 
 
 def _automation() -> "tuple[Any, Any]":
-    import comtypes  # noqa: PLC0415
+    # Importing comtypes starts COM on this thread itself (single-threaded:
+    # the child has one thread). Starting it again in another mode fails.
     import comtypes.client  # noqa: PLC0415
 
-    comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
     UIA = _uia()
     return UIA, comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
 
