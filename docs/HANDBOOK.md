@@ -143,29 +143,36 @@ order, and each run shows where it finished.
 - **Put it on a schedule from chat**, for example "every Monday at 7, run my
   Export my weekly report recording in the Jarvis browser". A schedule runs a
   recorded task in the Jarvis browser only, never in Your browser. It is
-  refused while the Jarvis browser is off, and for a recording with no check
-  or one that asks for a value each time it runs.
-- **Allow it once.** On **Schedules** its row says which recording it runs
-  and has **Allow**. The first press names every site the recording opens;
-  the second says yes for those sites and for this recording. Until then a
-  run stops with "Needs you" and opens nothing. If the recording's steps
-  change, it asks again. On the Jarvis browser card a site with that yes
-  shows **Runs with nobody there**; two presses take the yes back. There is
-  no press there that gives it.
+  refused while the Jarvis browser is off, for a Local only schedule, and for
+  a recording with no check or one that asks for a value each time it runs.
+- **Allow it.** On **Schedules** its row says which recording it runs and
+  has **Allow**. The first press names every site the recording opens; the
+  second says yes for those sites and for this recording. Until then a run
+  stops with "Needs you" and opens nothing. The yes for the recording lasts
+  30 days; then the row asks again (each site's yes stays until you take it
+  back). If the recording's steps change, it asks again. On the Jarvis
+  browser card a site with that yes shows **Runs with nobody there**; two
+  presses take the yes back. There is no press there that gives it. With
+  running a recorded task set to **Deny** in Settings › Permissions, no run
+  starts.
 - **It stops rather than guess.** Each step finds its button or field again
   by its kind and name. If it is not there, or two match, the run stops at
   that step and says which. A step that would pay, delete or the like stops
   the run with "Needs you" and nothing done to the page. It never types into
-  a password field. Where a sign-in page shows instead of your page, the run
-  ends "Needs you: sign in to <site>": press **Open** on the Jarvis browser
-  card and sign in yourself. If clicking in the browser is set to **Deny**,
-  the whole recorded task is refused.
+  a password field. It works only on the sites the recording opens: if a
+  click leads to another site, the run stops there and does nothing on it.
+  Where a sign-in page shows instead of your page, the run ends "Needs you:
+  sign in to <site>": press **Open** on the Jarvis browser card and sign in
+  yourself. If clicking in the browser is set to **Deny**, the whole recorded
+  task is refused.
 - **Done only with proof.** A run says **Done** only when every check passed
   on the last page. If one did not, the run failed: "Could not prove it
-  finished". A run that opened a page saves a picture of where it finished:
-  **Picture** on the schedule's row and on the bell's line, and the picture's
-  place on this PC in the schedule's notice. A done run is a quiet line on
-  the bell; any other is counted on the bell.
+  finished". A run that opened a page saves a picture of where it finished
+  (its words say so when none could be saved): **Picture** on the schedule's
+  row and on the bell's line, and the picture's place on this PC in the
+  schedule's notice. A done run is a quiet line on the bell. Any other is
+  counted on the bell and said once on this PC: by the bell with the window
+  open, by the tray icon with it closed.
 - **Check it** on the row opens the recording's first page and says whether
   you are signed in and the page has what the first step needs. It clicks
   nothing and types nothing.

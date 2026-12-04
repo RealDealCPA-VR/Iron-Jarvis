@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.662.0
+
+**Recorded tasks run on a schedule in the Jarvis browser, with proof.** A skill you recorded in the browser sidebar can now run on a schedule in the **Jarvis browser**, with nobody there.
+
 ## v1.661.1
 
 **A fixed set of everyday requests now measures whether a reply gets the tools it needs.** Nothing changes on screen in this release: it adds the measure the next changes to how a reply's tools are picked are checked against.
@@ -77,7 +81,3 @@
 ## v1.647.2
 
 **On Linux, search by meaning turns itself on, as on Windows.** On Linux, search by meaning now turns itself on with **the search model that comes with Iron Jarvis** when its cost is small, as it does on Windows: one quiet line in the bell, with **Turn off**.
-
-## v1.647.1
-
-**What Local only work sets up stays Local only.** A schedule, rule, saved workflow, goal, watcher, night task or queued task made by **Local only** work now stays **Local only** itself, whatever becomes of the chat it reports to: it runs only on a model on your PC or network (any other model is refused by name), and when it reports into a chat that is not Local only it says how it went, never what it was asked or what it found.
