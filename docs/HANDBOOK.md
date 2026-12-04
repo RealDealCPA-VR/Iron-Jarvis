@@ -129,6 +129,45 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Ask about earlier work from your phone (v1.663.0)
+
+Text "what did we finish this week?" from your phone (Telegram, Slack or
+email, whichever you set up) and the answer lists the week's work from Iron
+Jarvis's own record, one plain line per piece: its title, its day and how it
+stands.
+
+- Homepage copy · Dec 3, 2026 · still open
+- Resize the product photos · Dec 2, 2026 · finished
+
+Nothing to turn on: the words of your message are enough, as in the app.
+
+- **What a line holds.** The title, the day (your own day on this PC's
+  clock) and how the piece stands: finished, failed, stopped, needs you,
+  part failed, or still open when its checked recap has something still
+  open. What is open stays in the app.
+- **At most eight pieces** in one answer. It says how many more there are,
+  so you can ask for a shorter range or with a few more words.
+- **No folders, files or links.** A title that holds a full path is sent
+  with the path cut to its last part ("Tidy old images"). The folders, the
+  files, the decisions and the rows you press are in the app.
+- **A client's name only when you sent it.** A piece of work is sent only
+  when every client it belongs to, and every client its title names
+  (written in any case), is one your own message named. "What did we finish
+  for Hartleys?" lists Hartleys' work; the same question without the name
+  leaves it out and says how many pieces were left out, never whose. A name
+  still waiting for your answer on the Clients page is never sent. In a
+  phone chat that belongs to a client's project, Jarvis names that client
+  only when your message does.
+- **Never Local only work**, even though the reply is written on this PC.
+
+Good to know: this covers what comes from Iron Jarvis's record of earlier
+work. What Iron Jarvis finds in your memory (your files, notes and past
+chats) can still reach an answer on your phone, a file's folder and name
+included. The reply is written by the chat's model from these lines, so its
+wording can differ.
+
+---
+
 ## Recorded tasks run on a schedule in the Jarvis browser, with proof (v1.662.0)
 
 A skill you recorded in the browser sidebar can now run on a schedule in the

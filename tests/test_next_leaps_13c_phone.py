@@ -56,6 +56,7 @@ S_ID = "client_00000000000b"  # Smith
 J_ID = "client_00000000000c"  # Jones (waiting for the owner's answer)
 
 H = r"D:\Clients\Hartleys"
+H_OTHER = r"D:\Work\B-1234"  # Hartleys' too: a folder that does not carry the name
 S = r"D:\Clients\Smith"
 JONES = r"D:\Work\Jones"
 SITE = r"C:\Users\Owner\Projects\Website"
@@ -67,7 +68,7 @@ def _k(folder: str) -> str:
 
 
 def make_map() -> store.ClientMap:
-    confirmed = [(H_ID, "Hartleys", [H]), (S_ID, "Smith", [S])]
+    confirmed = [(H_ID, "Hartleys", [H, H_OTHER]), (S_ID, "Smith", [S])]
     roots = tuple(ClientRoot(cid, name, _k(f), f) for cid, name, folders in confirmed for f in folders)
     return store.ClientMap(
         version=1, confirmed=roots, waiting=(Waiting(J_ID, "Jones", (_k(JONES),)),),
@@ -185,6 +186,23 @@ async def test_the_phone_gets_plain_lines_title_day_and_how_it_stands(scene):
     assert SITE in app.output and "index.html" in app.output and "footer text" in app.output
 
 
+def test_the_reader_itself_counts_open_for_the_phone_and_nothing_more(scene):
+    """The one reader, below the tool's words: for the phone it counts the
+    Open lines and carries neither the lines nor where the decisions are
+    read; for the app it carries both (the control)."""
+    from iron_jarvis.workmap import lookup as L
+
+    tid = _chat(scene, "Homepage copy", SITE, hours_ago=2)
+    _recap(scene, tid, "DECIDED: blue header\nOPEN: the footer text waits on the owner")
+    scene.wm.refresh(force=True)
+    turn = wall.turn_wall(scene.engine, SITE, "what did we do here?")
+    phone = L.lookup(scene.platform, turn=turn, folder=SITE, phone=True)
+    (row,) = phone.rows
+    assert row["open"] == 1 and "recap" not in row and "decisions" not in row
+    app = L.lookup(scene.platform, turn=turn, folder=SITE)
+    assert app.rows[0]["open"] == 1 and app.rows[0]["recap"] and app.rows[0]["decisions"]
+
+
 async def test_the_phone_lists_at_most_eight_and_says_how_many_more(scene):
     for i in range(10):
         _chat(scene, f"Product page {i}", SITE, hours_ago=i + 1)
@@ -221,6 +239,30 @@ async def test_a_title_holding_a_path_reaches_the_phone_without_it(scene):
     # The control: in the app the title is the owner's own words, path and all.
     app = _block(scene, folder=SITE, words="what did we do here?", phone=False)
     assert r"Tidy C:\Users\Owner\Projects\Website\old images" in app
+
+
+#: Each part of the block a phone turn is given unasked, reached alone:
+#: (turn folder, the owner's words, the row's title, its folder).
+PARTS = {
+    # Matched elsewhere by the message's words ("Elsewhere on record").
+    "there": (DOCS, "tidy the website images", r"Tidy C:\Users\Owner\Projects\Website\images", SITE),
+    # A client the owner named, in its folder that does not carry its name.
+    "named": ("", "anything new for Hartleys?", r"Merge D:\Work\B-1234\drafts into one", H_OTHER),
+    # A chat in the client's folder: that client's other folders.
+    "others": (H, "anything new for Hartleys?", r"Merge D:\Work\B-1234\drafts into one", H_OTHER),
+}
+
+
+@pytest.mark.parametrize("part", sorted(PARTS))
+def test_every_part_of_the_phones_block_cuts_paths_from_titles(scene, part):
+    folder, said, title, where = PARTS[part]
+    _chat(scene, title, where, hours_ago=2)
+    phone = _block(scene, folder=folder, words=said)
+    app = _block(scene, folder=folder, words=said, phone=False)
+    assert title in app, app  # the control: the part is reached, and in the app tells the title whole
+    short = B.phone_title(title)
+    assert short and short in phone and title not in phone, phone
+    assert "\\" not in phone and B.PHONE_NOTE in phone
 
 
 # --------------------------------------------------------------------------- #
@@ -291,6 +333,21 @@ async def test_on_the_phone_the_chats_own_client_is_not_named_unless_the_owner_d
     app = await _ask(scene, folder=H, words="what did we do this week?", args={"client": "Hartleys"},
                      phone=False)
     assert _titles(app) == ["Hartleys price list"]
+
+
+def test_the_block_of_a_clients_phone_chat_names_the_client_only_when_the_owner_did(scene):
+    """The block a phone chat in a client's folder (a chat tagged into that
+    client's project) is given unasked: none of the client's work, and so no
+    "In Hartleys' other folders" line, until the owner's message names it."""
+    _chat(scene, "Price draft", H + r"\Prices", hours_ago=2)
+    _chat(scene, "Bank feed fix", H_OTHER, hours_ago=3)
+    quiet = _block(scene, folder=H + r"\Prices", words="what is left to do?")
+    assert "Hartleys" not in quiet and "Price draft" not in quiet and "Bank feed fix" not in quiet
+    named = _block(scene, folder=H + r"\Prices", words="what is left to do for Hartleys?")
+    assert "Price draft" in named and "Bank feed fix" in named and "Hartleys" in named
+    # The control: in the app the chat's own client is told without the name.
+    app = _block(scene, folder=H + r"\Prices", words="what is left to do?", phone=False)
+    assert "Price draft" in app and "Bank feed fix" in app and "Hartleys" in app
 
 
 # --------------------------------------------------------------------------- #
