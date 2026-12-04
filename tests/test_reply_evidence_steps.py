@@ -586,3 +586,68 @@ async def test_a_checked_flow_is_on_the_reply_and_replays_after_a_restart(tmp_pa
         assert status == 200 and kind == "image/jpeg" and body == want.encode()
     status, kind, body = await _get_with_type(again, f"/build/sessions/{sid}/evidence/t-flow/step-04")
     assert status == 404
+
+
+def test_a_step_and_a_picture_saved_at_once_both_stay_in_the_record(tmp_path, monkeypatch):
+    """evidence.json is read, changed and written under ONE lock: a step
+    being saved in one worker while the before picture is saved in another
+    never loses either one's row."""
+    home = tmp_path / "home"
+    real_read = E._read_json
+    reading = threading.Event()
+    go_on = threading.Event()
+    held = {"first": True}
+
+    def slow_read(folder):
+        data = real_read(folder)
+        if held["first"]:
+            held["first"] = False
+            reading.set()
+            go_on.wait(5)
+        return data
+
+    monkeypatch.setattr(E, "_read_json", slow_read)
+    item = {"n": 1, "words": "Read the page", "where": "", "at": "", "sha": ""}
+    a = threading.Thread(target=E._save_step, args=(home, SID, "turn-1", 1, b"J", item))
+    a.start()
+    assert reading.wait(5)
+    b = threading.Thread(target=E._save, args=(home, SID, "turn-1", "before", b"P", DEV),
+                         kwargs={"at": "2026-12-04T10:00:00+00:00"})
+    b.start()
+    b.join(0.5)  # with the lock it waits for the step; without, it writes first
+    go_on.set()
+    a.join(5)
+    b.join(5)
+    data = json.loads((E.reply_folder(home, SID, "turn-1") / "evidence.json").read_text(encoding="utf-8"))
+    assert [s["n"] for s in data["steps"]] == [1]
+    assert [i["id"] for i in data["items"]] == ["before"]
+
+
+async def test_a_stopped_action_is_no_step(tmp_path, fake):
+    from iron_jarvis.core.turns import TURNS
+
+    token = arm(tmp_path)
+    c = ctx(tmp_path)
+    ptoken = PV.set_preview(DEV)
+    handle = TURNS.register("t-stop-27b")
+    try:
+        assert (await PA.PageOpenTool().execute({"url": DEV}, c)).ok
+        backend = fake.made[0]
+        backend.hang = asyncio.Event()  # never set: the click would wait forever
+        stopped = SimpleNamespace(session_id=SID, turn_id="t-stop-27b", workspace=tmp_path,
+                                  config=SimpleNamespace(home=tmp_path / "home"))
+        call = asyncio.ensure_future(PA.PageClickTool().execute({"target": "Add to cart"}, stopped))
+        for _ in range(500):
+            if backend.active:
+                break
+            await asyncio.sleep(0.01)
+        assert backend.active == 1
+        handle.stop()
+        res = await asyncio.wait_for(call, 10)
+        assert res.ok is False and res.error == PB.STOPPED
+        rec = await E.at_end([])
+    finally:
+        TURNS.release("t-stop-27b", handle)
+        PV.reset_preview(ptoken)
+        E.reset(token)
+    assert [s["words"] for s in rec["steps"]["items"]] == ["Opened localhost:5173"]
