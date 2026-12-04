@@ -431,7 +431,7 @@ def catch_up_hours(config: Any, at: datetime) -> bool:
     if N.window_open(config, at):
         return False
     next_open = _opened(config, at) + timedelta(days=1)
-    return (next_open - at).total_seconds() >= CATCH_UP_BEFORE_OPEN_S
+    return (next_open - at).total_seconds() > CATCH_UP_BEFORE_OPEN_S
 
 
 def _missed(engine: Any, night: str) -> bool:
@@ -883,17 +883,25 @@ def _parse_utc(text: Any) -> "datetime | None":
     return _utc(got)
 
 
-def memory_review_due(platform: Any, steward: Any, now: datetime) -> bool:
-    """Is a memory tidy-up due (none in the last :data:`MEMORY_REVIEW_DAYS`
-    days)? One the night review STARTED counts, whatever its run did; so does
-    one that finished well from the Memory page or a schedule (the steward's
-    own record). ``now`` is naive UTC. BLOCKING; RAISES when the night's
-    record cannot be read."""
+def memory_review_due(platform: Any, steward: Any, now: datetime, night: str) -> bool:
+    """Is a memory tidy-up due for night ``night`` (none in the last
+    :data:`MEMORY_REVIEW_DAYS` nights)? One the night review RAN to its end
+    in one of those nights counts, whatever it found (its entry says
+    ``asked``; one stopped midway recorded nothing, so it may run again);
+    so does one that
+    finished well from the Memory page or a schedule in the
+    :data:`MEMORY_REVIEW_DAYS` days before ``now`` (the steward's own record;
+    ``now`` naive UTC). BLOCKING; RAISES when the night's record cannot be
+    read."""
     since = _naive(now) - timedelta(days=MEMORY_REVIEW_DAYS)
+    try:
+        first = (datetime.fromisoformat(str(night)) - timedelta(days=MEMORY_REVIEW_DAYS - 1)).date().isoformat()
+    except ValueError:
+        return False
     with session_scope(platform.engine) as db:
         rows = list(db.exec(
             select(NightReviewRecord.ran_json)
-            .where(NightReviewRecord.started_at >= since)  # type: ignore[operator]
+            .where(NightReviewRecord.night >= first, NightReviewRecord.night <= str(night))
         ))
     for text in rows:
         for r in _loads(text):
@@ -957,7 +965,7 @@ def _memory_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str
     from ..daemon.routes import memory_review as MR
 
     steward = MR.steward_of(platform)
-    if steward is None or not memory_review_due(platform, steward, end):
+    if steward is None or not memory_review_due(platform, steward, end, night or night_of(platform.config, now_local())):
         return []
     plan = MR.plan_of(steward)
     if not plan or not str(plan.get("task") or "").strip():
@@ -2315,9 +2323,10 @@ async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> 
 
     ids, status = await asyncio.to_thread(filed)
     made = [{"kind": "memory", "ref": i, "why": job["why"]} for i in ids]
+    # ``asked``: the run was started (what makes the tidy-up weekly).
     if made:
-        return _entry(job, MADE), made
-    return _entry(job, NOTHING, "" if status == "completed" else WHY_FAILED), []
+        return {**_entry(job, MADE), "asked": True}, made
+    return {**_entry(job, NOTHING, "" if status == "completed" else WHY_FAILED), "asked": True}, []
 
 
 async def _arm_account(platform: Any, job: dict[str, Any]) -> Any:
