@@ -102,17 +102,22 @@ class FakePageHost:
         self.calls.append(("screenshot", jpeg))
         return JPEG_MARK if jpeg else PNG_1X1
 
-    async def clear_cookies(self, host: str) -> None:
+    async def clear_site(self, host: str) -> None:
         self.cleared.append(host)
 
     # -- the page reader ---------------------------------------------------
     def _element(self, page: FakePage, params: dict[str, Any]) -> dict[str, Any]:
         target = params.get("target") or {}
-        wanted = str(target.get("element_id") or "") if isinstance(target, dict) else ""
+        target = target if isinstance(target, dict) else {}
+        wanted = str(target.get("element_id") or "")
+        css = str(target.get("css") or "")
+        role, name = str(target.get("role") or ""), str(target.get("name") or "")
         for row in page.elements:
-            if row.get("id") == wanted:
+            if (wanted and row.get("id") == wanted) or (css and row.get("css") == css):
                 return row
-        raise AssertionError(f"no element {wanted!r} on {page.url}")
+            if not wanted and not css and name and row.get("name") == name and row.get("role") == role:
+                return row
+        raise AssertionError(f"no element {wanted or css or name!r} on {page.url}")
 
     async def page_call(self, page: FakePage, op: str, params: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((op, dict(params)))
@@ -200,6 +205,28 @@ class FakeWindow:
     def wait(self, timeout: float | None = None) -> int:
         self._gone.wait(timeout)
         return 0
+
+
+#: The chat-page turn the Jarvis browser's tests call from. The stream lane
+#: registers a resolver for each named turn (``core/risk_door.register_turn``);
+#: the Jarvis browser is used only from such a turn (07-a review).
+CHAT_TURN = "t-07a-chat"
+
+
+def open_chat_turn(resolver: Any, turn_id: str = CHAT_TURN) -> str:
+    """Register ``resolver`` as a chat-page turn's, as the stream lane does.
+    Returns the turn id for ``ToolContext.turn_id``; :func:`close_chat_turn`
+    after."""
+    from iron_jarvis.core import risk_door
+
+    risk_door.register_turn(turn_id, resolver)
+    return turn_id
+
+
+def close_chat_turn(turn_id: str = CHAT_TURN) -> None:
+    from iron_jarvis.core import risk_door
+
+    risk_door.unregister_turn(turn_id)
 
 
 def install(backend: Any, host: FakePageHost) -> list[FakeWindow]:

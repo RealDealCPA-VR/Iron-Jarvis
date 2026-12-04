@@ -9,7 +9,8 @@
   ``read`` kept for later phases). Running with nobody there is never turned on
   in 07-a: a body asking for it is refused.
 * ``DELETE /browser/jarvis/sites/{host}`` forget a site: its row, and its
-  cookies in the kept profile (the sign-in there).
+  cookies and saved data in the kept profile (on the site, its sub-domains and
+  its parent domains). Answers ``{host, removed, cleared}``.
 * ``GET  /browser/jarvis/view``          the latest picture of the tab in front
   and its SITE only (scheme and host). The card asks for it only while it is
   on screen; it never starts Edge and never counts as use.
@@ -102,14 +103,15 @@ def register(app: FastAPI, d: Any) -> None:
         name = clean_host(host)
         if not name:
             raise HTTPException(status_code=400, detail="A site needs a name, like example.com.")
-        # The cookies first: a row removed while its sign-in stayed would read
-        # as forgotten when it is not.
+        # The site's cookies and saved data first (managed_backend.clear_site:
+        # the site, its sub-domains and its parent domains): a row removed
+        # while they stayed would read as forgotten when it is not.
         try:
             cleared = bool(await runtime.backend.clear_site(name))
         except BrowserError as exc:
             raise HTTPException(status_code=409, detail=exc.message) from exc
         removed = await asyncio.to_thread(sites.delete, name)
-        return {"host": name, "removed": bool(removed), "signed_out": cleared}
+        return {"host": name, "removed": bool(removed), "cleared": cleared}
 
     @app.get("/browser/jarvis/view")
     async def jarvis_browser_view() -> dict[str, Any]:

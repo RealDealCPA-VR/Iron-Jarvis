@@ -16402,6 +16402,23 @@ async def run_chat_turn(
                     "deny_reason": _auto.post_lane_refusal(_auto.Verdict(_auto.ASK, _h_rule)),
                     "deny_label": "needs your OK",
                 }
+            # Next leaps 07-a (review): a change in the Jarvis browser (a click,
+            # typing, a key, a form, a page opened) asks on a card of its own
+            # every time, and no conversation answer covers it. The stream lane
+            # cards it once-only; this lane cannot, so it is REFUSED in words
+            # through the registry's recorded deny path, whatever
+            # `granted_tools` says. MIRROR NOTE (lock-step): routes/chat.py
+            # `_jarvis_once`.
+            from ..browser.tools import jarvis_asks_every_time as _jarvis_asks
+
+            _jarvis_refuse: dict[int, dict[str, str]] = {}
+            for _ji, _jtc in enumerate(calls):
+                if _refused[_ji] or _jtc.name not in _gate_now or not _jarvis_asks(_jtc.name, _jtc.arguments):
+                    continue
+                _jarvis_refuse[_ji] = {
+                    "deny_reason": _auto.post_lane_refusal(_auto.Verdict(_auto.ASK, "jarvis_browser")),
+                    "deny_label": "needs your OK",
+                }
             _batched = [
                 not _refused[i] and _batchable_call(tc.name, tc.arguments)
                 for i, tc in enumerate(calls)
@@ -16448,6 +16465,10 @@ async def run_chat_turn(
                         # PG1: a held-back app tool would card, and this
                         # lane cannot show one.
                         _deny_kw = _held_refuse[i]
+                    if not _deny_kw and i in _jarvis_refuse:
+                        # 07-a review: a change in the Jarvis browser cards
+                        # every time, and this lane cannot show one.
+                        _deny_kw = _jarvis_refuse[i]
                     if not _deny_kw and i in _auto_refuse:
                         # v1.406.0 part 2: Accept edits / Auto keeps a card
                         # for this call, and this lane cannot show one.

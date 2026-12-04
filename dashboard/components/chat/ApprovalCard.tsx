@@ -264,7 +264,14 @@ export function ApprovalCard({
   // once-only words, which a priced card does not get.
   const onlyOnce = answersOnlyOnce(approval);
   const priced = onlyOnce && !onceOnly;
-  const browserAction = isBuiltinBrowserTool(approval.tool) && !onlyOnce;
+  // Next leaps 07-a (review): never for the Jarvis browser — the daemon keeps
+  // no tab grant there (each change in it asks every time), so "Allow for this
+  // tab" would promise what it never records.
+  const inJarvisBrowser = String((approval.args ?? {})["browser"] ?? "")
+    .trim()
+    .toLowerCase()
+    .startsWith("jarvis");
+  const browserAction = isBuiltinBrowserTool(approval.tool) && !onlyOnce && !inJarvisBrowser;
   // v1.299.0: offered by the daemon, never inferred here — a batch has no
   // single argument set to key a grant on, and the daemon says so by omission.
   const canAlways = approval.canAlways === true && !onlyOnce;

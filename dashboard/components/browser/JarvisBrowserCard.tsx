@@ -13,7 +13,8 @@
  *    has its Undo beside one made in chat.
  *  - Open shows it in a normal Edge window for the user (POST
  *    /browser/jarvis/open); while it is open Jarvis does nothing in it.
- *  - Each site it may open has a switch, and Forget (which signs it out).
+ *  - Each site it may open has a switch, and Forget (which clears the site's
+ *    cookies and saved data in the Jarvis browser, its parent domain too).
  *  - The live view is fetched only while this card is on screen; Edge
  *    itself starts when a task needs it and closes after a few idle minutes.
  */
@@ -267,7 +268,7 @@ export function JarvisBrowserCard() {
                             void act(
                               `forget:${site.host}`,
                               () => del(`/browser/jarvis/sites/${encodeURIComponent(site.host)}`),
-                              `${site.host} is forgotten, and signed out in the Jarvis browser.`,
+                              `${site.host} is forgotten, and its cookies and saved data in the Jarvis browser are cleared.`,
                               "Couldn't forget that site. Try again.",
                             )
                           }

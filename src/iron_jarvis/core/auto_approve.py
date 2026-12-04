@@ -109,6 +109,9 @@ ASK_RULES: dict[str, str] = {
         "“Allow for this chat” turns that extension on here, as the chat's Tools menu › "
         "Connections does"
     ),
+    # Next leaps 07-a (review): a change in the Jarvis browser, where the user
+    # is signed in: a card of its own every time, in every approval setting.
+    "jarvis_browser": "it acts in the Jarvis browser, where you are signed in, so it asks every time",
     "low_trust": "the chat read something it does not trust",
     "folder_command": "it runs a command the folder wrote",
     "acts_for_you": "it acts in your browser, on your desktop, in a terminal or in a running program",

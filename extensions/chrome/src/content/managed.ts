@@ -23,12 +23,34 @@ import {
   METHOD_TYPE_TEXT,
 } from "../protocol";
 import { BridgeError } from "../bridge/errors";
-import { click, pressKey, scroll, typeText } from "./actions";
+import { click, pressKey, requireSameOrigin, resolveTarget, scroll, typeText } from "./actions";
 import { registry } from "./elements";
+import { isSensitiveField } from "./scrub";
 import { getElements, readPage } from "./snapshot";
 
 /** The one global the daemon calls, on the isolated world only. */
 const ENTRY = "__ironJarvisManaged";
+
+/** The mark the daemon reads on a refused password or payment field
+ *  (`managed_backend.SENSITIVE_FIELD_MARK`). */
+const SENSITIVE_FIELD_MARK = "sensitive_field";
+
+/**
+ * 07-a review: the Jarvis browser never types into a password or payment field,
+ * whatever target named it. A css selector resolves to no row the daemon read, so
+ * the daemon cannot always tell; the field itself is looked at here, before
+ * anything is typed. Nothing else changes: `typeText` resolves the same target.
+ */
+function refuseSensitiveField(params: Record<string, unknown>): void {
+  requireSameOrigin(params);
+  const resolved = resolveTarget(
+    params["target"] as Record<string, unknown> | undefined,
+    (params["snapshot_id"] as string | undefined) ?? null,
+  );
+  if (isSensitiveField(resolved.node)) {
+    throw new BridgeError("PERMISSION_DENIED", { [SENSITIVE_FIELD_MARK]: true });
+  }
+}
 
 type Failure = { code: string; fmt: Record<string, unknown> };
 type Reply = { ok: true; result: Record<string, unknown> } | { ok: false; failure: Failure };
@@ -43,6 +65,7 @@ function run(op: string, raw: unknown): Record<string, unknown> {
     case METHOD_CLICK:
       return { ...click(params) };
     case METHOD_TYPE_TEXT:
+      refuseSensitiveField(params);
       return { ...typeText(params) };
     case METHOD_PRESS_KEY:
       return { ...pressKey(params) };

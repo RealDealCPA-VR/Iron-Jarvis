@@ -139,31 +139,42 @@ start until a task needs it.
 
 - **Sign in.** Press **Open**: the Jarvis browser opens in a normal Edge
   window. Sign in to your sites there, then close the window. While the window
-  is open Jarvis does nothing in the Jarvis browser; a task that tries is told
-  "You have the Jarvis browser open." Jarvis does not type into a password or
-  payment field there: if a site wants you to sign in, it says so and you do.
+  is open Jarvis does nothing in the Jarvis browser and asks you nothing about
+  it; a task that tries is told "You have the Jarvis browser open." Jarvis does
+  not type into a password or payment field there, and it types only into a
+  field it has read on the page: if a site wants you to sign in, it says so
+  and you do.
 - **Choose what Jarvis may do.** **Off**, **Read pages only**, or **Read and
   act (each action asks)**, on the card or in chat ("let Jarvis act in the
   Jarvis browser").
+- **Each change asks you.** In the Jarvis browser a click, typing, a key
+  press, a form fill and a page opened each ask on a card in the chat, with
+  **Allow once** and **Deny**. An earlier OK does not cover the next one: not
+  an OK for this conversation, not one given in Your browser, and not **Don't
+  ask** or **Auto**.
 - **Each site is asked about once, by name.** The first time a task opens a
   site, a card asks "Let the Jarvis browser open example.com?". **Yes** puts
   the site on the card with a switch; **No** keeps nothing, and the next task
   that wants it asks again. The same checks as in Your browser stop and ask
   before paying, deleting and similar steps. **Forget** on a site takes it off
-  the card and signs you out of it in the Jarvis browser.
+  the card and clears that site's cookies and saved data in the Jarvis
+  browser, on the site itself and on the larger site it belongs to (for
+  www.example.com, also example.com). A site that signs you in through another
+  company's sign-in page may still let you back in: Forget that one too.
 - **Your browser is separate.** The Jarvis browser has its own sign-ins and
   its own setting. Your own Chrome or Edge, its add-on and your tabs are not
-  touched by it, and an OK you give in one browser is not used in the other.
+  touched by it.
 - **Your sign-ins stay on this PC.** They are kept in Iron Jarvis's own data
   folder. Jarvis's file tools cannot read them, backups leave them out, and no
   file from them is sent to another computer. After you restore a backup,
   sign in again.
 - **Light on the PC.** Edge starts when a task needs it and closes after a few
-  idle minutes. The card's live view is fetched only while the card is on
-  screen.
-- **Where it works.** From a chat in Iron Jarvis on this PC. A coding tool
-  connected to Iron Jarvis cannot use it, and in a **Local only** chat it
-  opens nothing in this version.
+  idle minutes. The card's live view is fetched while the card is on screen.
+- **Where it works.** From a chat on the chat page in Iron Jarvis on this PC,
+  where its cards can ask you. A coding tool connected to Iron Jarvis cannot
+  use it, nor can work with no card to ask you on (an agent run, a message
+  sent without the chat page), and in a **Local only** chat it opens nothing
+  in this version.
 
 ---
 

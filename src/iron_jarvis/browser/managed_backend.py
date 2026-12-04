@@ -60,7 +60,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from ..core.logging import get_logger
 from . import edge_host as EH
@@ -144,6 +144,16 @@ NO_JOB = (
     "processes so that they end when Iron Jarvis does. Restart Iron Jarvis and try again."
 )
 BUSY = "The Jarvis browser is still busy with another action. Try again in a moment."
+#: Typing into a password or payment field is refused in these words, by the
+#: tools (``browser/tools._jarvis_site_gate``) and by the page reader itself
+#: (``content/managed.ts``, mapped in :meth:`ManagedBackend._dispatch`).
+NO_PASSWORDS = (
+    "This is a password or payment field. Jarvis never types into one in the Jarvis "
+    "browser. Nothing was typed. If the site wants you to sign in, open the Jarvis "
+    "browser from its card on the Browser page and sign in yourself, then ask again."
+)
+#: The page reader's mark on that refusal (``content/managed.ts``).
+SENSITIVE_FIELD_MARK = "sensitive_field"
 
 
 def folder_of(home: "str | Path") -> Path:
@@ -170,6 +180,48 @@ def reader_path() -> "Path | None":
         return None
     path = Path(folder) / READER_FILE
     return path if path.is_file() else None
+
+
+def site_domains(host: str) -> list[str]:
+    """``host`` and its parent domains of two labels or more, most specific
+    first (``www.example.com`` -> ``www.example.com``, ``example.com``). An
+    address (127.0.0.1) or a one-label name is only itself."""
+    name = str(host or "").strip().lower().strip(".")
+    if not name:
+        return []
+    if re.fullmatch(r"[0-9.]+", name) or ":" in name:
+        return [name]
+    labels = name.split(".")
+    if len(labels) < 2:
+        return [name]
+    return [".".join(labels[i:]) for i in range(len(labels) - 1)]
+
+
+def cookie_domain_pattern(host: str) -> "re.Pattern[str]":
+    """The cookie domains Forget clears for ``host``: the host and its
+    sub-domains, and its parent domains (with or without the leading dot)."""
+    domains = site_domains(host)
+    first = re.escape(domains[0]) if domains else "$^"
+    parents = "".join("|" + re.escape(d) for d in domains[1:])
+    return re.compile(r"^\.?(?:(?:[a-z0-9_-]+\.)*" + first + parents + r")$")
+
+
+def site_origins(host: str) -> list[str]:
+    """The http and https addresses of ``host`` and of its parent domains."""
+    return [f"{scheme}://{d}" for d in site_domains(host) for scheme in ("https", "http")]
+
+
+def host_of_origin(origin: str) -> str:
+    """The host of an origin (``https://a.example:8443`` -> ``a.example``)."""
+    rest = str(origin or "").split("://", 1)[-1]
+    return rest.rsplit(":", 1)[0] if rest.count(":") == 1 else rest
+
+
+def _host_in(name: str, host: str) -> bool:
+    """Whether ``name`` is ``host``, one of its sub-domains or one of its
+    parent domains."""
+    name = str(name or "").strip().lower()
+    return bool(name) and (name in site_domains(host) or name.endswith("." + str(host).lower()))
 
 
 def _refuse(words: str) -> BrowserError:
@@ -242,10 +294,29 @@ class EdgePageHost:
         self._ctx.on("close", lambda *_a: setattr(self, "_closed", True))
         self._px.remember(self._px.members())
 
-    async def clear_cookies(self, host: str) -> None:
-        """Clear the cookies of ``host`` and its sub-domains."""
-        pattern = re.compile(r"(^|\.)" + re.escape(host) + r"$")
-        await self._ctx.clear_cookies(domain=pattern)
+    async def clear_site(self, host: str) -> None:
+        """Forget what the kept profile holds for ``host``: the cookies set on
+        it, on its sub-domains and on its parent domains (a sign-in cookie is
+        often set on ``.example.com`` for ``www.example.com``), and the saved
+        site data (local storage, IndexedDB, caches, service workers) of its
+        addresses and of any open tab on it."""
+        await self._ctx.clear_cookies(domain=cookie_domain_pattern(host))
+        pages = list(self._ctx.pages)
+        page = pages[0] if pages else await self._ctx.new_page()
+        origins = set(site_origins(host))
+        for open_page in pages:
+            here = P.page_origin(self.page_url(open_page))
+            if here and _host_in(host_of_origin(here), host):
+                origins.add(here)
+        session = await self._ctx.new_cdp_session(page)
+        try:
+            for origin in sorted(origins):
+                await session.send(
+                    "Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"}
+                )
+        finally:
+            with contextlib.suppress(Exception):
+                await session.detach()
 
     async def close(self) -> None:
         with contextlib.suppress(Exception):
@@ -391,8 +462,11 @@ class ManagedBackend:
     the risk door and site consent are decided before a command reaches it.
 
     ``host_factory`` builds the page host (tests pass a fake); ``clock`` is
-    read for the idle close; ``window_starter`` / ``window_ender`` start and
-    end the sign-in window (tests pass fakes)."""
+    read for the idle close; ``idle_wait`` is what the idle watcher awaits
+    between two looks (``asyncio.sleep``; a test passes a waiter it releases,
+    so the watcher itself is proved with no real time passing);
+    ``window_starter`` / ``window_ender`` start and end the sign-in window
+    (tests pass fakes)."""
 
     #: Not a socket: there is never a pairing connection to release.
     connection = None
@@ -404,6 +478,7 @@ class ManagedBackend:
         host_factory: "Callable[..., Any] | None" = None,
         clock: Callable[[], float] = time.monotonic,
         idle_s: float = IDLE_CLOSE_S,
+        idle_wait: "Callable[[float], Awaitable[Any]] | None" = None,
         window_starter: "Callable[[str, Path], Any] | None" = None,
         window_ender: "Callable[[Any], None] | None" = None,
         edge_finder: "Callable[[], str] | None" = None,
@@ -414,6 +489,7 @@ class ManagedBackend:
         self._factory = host_factory
         self._clock = clock
         self.idle_s = float(idle_s)
+        self._idle_wait: "Callable[[float], Awaitable[Any]]" = idle_wait or asyncio.sleep
         self._window_starter = window_starter or _start_window
         self._window_ender = window_ender or _end_window
         self._edge_finder = edge_finder or EH.edge_executable
@@ -477,6 +553,18 @@ class ManagedBackend:
         with self._state:
             return self._last_used
 
+    def refusal_now(self) -> str:
+        """The words that refuse every command right now, or "": the sign-in
+        window is open (:data:`WINDOW_OPEN`), or the work in flight is Local
+        only (:data:`LOCAL_ONLY`). The tools read this BEFORE any card or
+        site question (``browser/tools._bound_execute``); :meth:`command`
+        reads it again."""
+        if self.window_open():
+            return WINDOW_OPEN
+        if _local_only_now():
+            return LOCAL_ONLY
+        return ""
+
     # -- the transport ---------------------------------------------------------
 
     async def command(
@@ -492,10 +580,9 @@ class ManagedBackend:
             # What the card and browser_get_status read: never starts Edge,
             # and answers while the window is open or in a Local only chat.
             return self.status()
-        if self.window_open():
-            raise _refuse(WINDOW_OPEN)
-        if _local_only_now():
-            raise _refuse(LOCAL_ONLY)
+        words = self.refusal_now()
+        if words:
+            raise _refuse(words)
         limit = float(timeout_s or (OPEN_TIMEOUT_S if method in (P.METHOD_NAVIGATE, P.METHOD_CREATE_TAB) else ACTION_TIMEOUT_S))
         try:
             return await asyncio.wait_for(
@@ -627,7 +714,7 @@ class ManagedBackend:
         """While Edge runs, and only then: close it after :attr:`idle_s`."""
         try:
             while self._host is not None:
-                await asyncio.sleep(min(IDLE_CHECK_S, max(1.0, self.idle_s / 4)))
+                await self._idle_wait(min(IDLE_CHECK_S, max(1.0, self.idle_s / 4)))
                 if self._lock is not None and self._lock.locked():
                     continue
                 if self.close_if_idle():
@@ -890,6 +977,10 @@ class ManagedBackend:
             if not reply.get("ok"):
                 failure = dict(reply.get("failure") or {})
                 fmt = {k: v for k, v in dict(failure.get("fmt") or {}).items() if isinstance(k, str)}
+                if fmt.get(SENSITIVE_FIELD_MARK):
+                    # The page reader refused to type into a password or
+                    # payment field (content/managed.ts): nothing was typed.
+                    raise _refuse(NO_PASSWORDS)
                 code = str(failure.get("code") or BrowserErrorCode.EXTENSION_ERROR.value)
                 try:
                     known = BrowserErrorCode(code)
@@ -921,10 +1012,11 @@ class ManagedBackend:
     # -- the profile -----------------------------------------------------------
 
     async def clear_site(self, host: str) -> bool:
-        """Forget one site's cookies in the kept profile (its sign-in there),
-        for the card's Remove. Starts Edge (closed again after the idle
-        minutes) when it is not running; refused while the sign-in window is
-        open, because that window holds the profile. Returns True when done."""
+        """Forget one site's cookies and saved site data in the kept profile
+        (:meth:`EdgePageHost.clear_site`), for the card's Forget. Starts Edge
+        (closed again after the idle minutes) when it is not running; refused
+        while the sign-in window is open, because that window holds the
+        profile. Returns True when done."""
         name = str(host or "").strip().lower().lstrip(".")
         if not name:
             return False
@@ -948,7 +1040,7 @@ class ManagedBackend:
             raise _refuse(BUSY) from None
         try:
             await self._ensure_started()
-            await self._host.clear_cookies(host)
+            await self._host.clear_site(host)
             self._touch()
             return True
         finally:

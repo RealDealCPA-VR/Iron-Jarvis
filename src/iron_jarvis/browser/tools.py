@@ -112,8 +112,11 @@ from .errors import (
     BrowserErrorCode,
     browser_error,
 )
+from .errors import remedy as _default_remedy
+from .managed_backend import NO_PASSWORDS as _JARVIS_NO_PASSWORDS
 from .protocol import METHOD_ACTIVE_TAB, METHOD_LIST_TABS
 from .risk import (
+    BASE_RISK,
     browser_risk_decision,
     own_app_refusal,
     request_text_of,
@@ -174,6 +177,16 @@ JARVIS_NOT_HERE = (
     "its cards. Nothing was done."
 )
 
+#: 07-a review: the calls that CHANGE something in the Jarvis browser, where
+#: the user is signed in. Each one is asked about on its own card, in every
+#: approval setting, and no earlier answer covers it: not "for this
+#: conversation", not "Don't ask", not a tab or a standing OK. The stream lane
+#: cards them once-only and the POST lane refuses them
+#: (:func:`jarvis_asks_every_time`, MIRROR NOTE: both chat lanes).
+JARVIS_ASKS_EVERY_TIME: frozenset[str] = frozenset(
+    {"browser_navigate", "browser_click", "browser_type", "browser_press_key", "browser_fill_form"}
+)
+
 
 def browser_of(args: Any) -> str | None:
     """``"yours"`` or ``"jarvis"`` for a call's arguments; None when the
@@ -181,6 +194,64 @@ def browser_of(args: Any) -> str | None:
     raw = args.get(BROWSER_ARG) if isinstance(args, Mapping) else None
     word = str(raw or "").strip().lower()
     return _BROWSER_WORDS.get(word)
+
+
+def jarvis_asks_every_time(name: Any, args: Any) -> bool:
+    """07-a review: is this a call that changes something in the Jarvis
+    browser (a click, typing, a key, a form, a page opened), which asks on a
+    card of its own every time? ``browser_create_tab`` counts when it opens an
+    address. Never raises."""
+    try:
+        if browser_of(args) != JARVIS:
+            return False
+        tool = str(name or "")
+        if tool in JARVIS_ASKS_EVERY_TIME:
+            return True
+        return tool == "browser_create_tab" and bool(str((args or {}).get("url") or "").strip())
+    except Exception:  # noqa: BLE001 — cannot tell: it asks
+        return True
+
+
+def jarvis_refusal_for(runtime: Any, name: Any, args: Any, *, chat_page: bool = True) -> str:
+    """07-a review: for a lane deciding whether to show a card, the words
+    that refuse this Jarvis browser call right now whatever the answer (the
+    turn is not a chat-page turn, its sign-in window is open, or the chat is
+    Local only), or "". A call in Your browser, and ``browser_get_status``,
+    is never refused here."""
+    try:
+        if browser_of(args) != JARVIS or str(name or "") == "browser_get_status":
+            return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    if str(name or "") not in BASE_RISK:
+        return ""
+    if not chat_page:
+        return JARVIS_NOT_HERE
+    return _jarvis_refusal_now(runtime)
+
+
+def _from_a_chat_page(ctx: Any) -> bool:
+    """07-a review: a call made in a chat-page turn, where a card can be shown
+    and answered (the stream lane registers the turn's resolver with the risk
+    door). Not an agent run, a helper, a schedule, the sidebar or the POST
+    lane: the Jarvis browser is not used there in this version."""
+    if getattr(ctx, "cannot_ask", False):
+        return False
+    return _risk_door.has_turn(str(getattr(ctx, "turn_id", "") or ""))
+
+
+def _jarvis_refusal_now(runtime: Any) -> str:
+    """07-a review: the words that refuse EVERY Jarvis browser call right now
+    (the sign-in window is open, or the work is Local only), read before any
+    card or site question; "" when none."""
+    backend = getattr(runtime, "backend", None)
+    check = getattr(backend, "refusal_now", None)
+    if not callable(check):
+        return ""
+    try:
+        return str(check() or "")
+    except Exception:  # noqa: BLE001 — cannot tell: refuse
+        return JARVIS_NOT_HERE
 
 
 def _with_browser_arg(schema: Any) -> Any:
@@ -219,11 +290,22 @@ def _bound_execute(inner: Any) -> Any:
         bound = copy.copy(self)
         bound._bound_to = which
         if which == JARVIS:
-            if _from_outside(ctx):
+            # 07-a review: only from a chat-page turn, where its cards can be
+            # answered (07-c brings agents and schedules), and never from a
+            # coding tool over the outward connection or another computer.
+            if _from_outside(ctx) or not _from_a_chat_page(ctx):
                 return ToolResult(
                     ok=False, error=JARVIS_NOT_HERE, output=JARVIS_NOT_HERE, data={"status": "refused"}
                 )
             bound.browser = getattr(self, "jarvis", None)
+            if getattr(self, "name", "") != "browser_get_status":
+                # 07-a review: the sign-in window and Local only refuse BEFORE
+                # anything else, so no site question or card is shown (and no
+                # site row written) for a call that cannot run. Status still
+                # answers.
+                words = _jarvis_refusal_now(bound.browser)
+                if words:
+                    return ToolResult(ok=False, error=words, output=words, data={"status": "refused"})
         return await inner(bound, args, ctx)
 
     execute._ij_bound = True  # type: ignore[attr-defined]
@@ -542,6 +624,10 @@ class _BrowserTool(Tool):
         never answer with an opaque failure when a recovery action is known.
         """
         envelope = browser_error(code, **fmt)
+        if self._bound_to == JARVIS:
+            # 07-a review: the Jarvis browser's own words (its card and its
+            # own setting; it has no add-on), never Your browser's remedy.
+            envelope["message"] = jarvis_remedy(envelope["code"], envelope["message"], **fmt)
         text = f"{envelope['code']}: {envelope['message']}"
         return ToolResult(ok=False, error=text, output=text, data=dict(envelope))
 
@@ -555,6 +641,8 @@ class _BrowserTool(Tool):
         success nobody saw.
         """
         envelope = exc.envelope()
+        if self._bound_to == JARVIS:
+            envelope["message"] = jarvis_remedy(envelope["code"], envelope["message"], **exc.fmt)
         if not outcome_unknown:
             text = f"{envelope['code']}: {envelope['message']}"
             return ToolResult(ok=False, error=text, output=text, data=dict(envelope))
@@ -1612,12 +1700,65 @@ JARVIS_WEB_ONLY = (
     "The Jarvis browser opens web pages only (addresses starting with http or https). "
     "Nothing was done."
 )
-JARVIS_NO_PASSWORDS = (
-    "This is a password or payment field. Jarvis never types into one in the Jarvis "
-    "browser. Nothing was typed. If the site wants you to sign in, open the Jarvis "
-    "browser from its card on the Browser page and sign in yourself, then ask again."
+JARVIS_NO_PASSWORDS = _JARVIS_NO_PASSWORDS
+#: 07-a review: typing needs a field the page reader resolved (an element_id
+#: from a read, or a role and name it matched), because only a resolved field
+#: says whether it is a password or payment field. A css target, or a role and
+#: name that matched nothing the read saw, is refused in words.
+JARVIS_TYPE_UNREAD = (
+    "In the Jarvis browser, Jarvis types only into a field it has read on the page, so "
+    "it can tell a password or payment field from the others. Call browser_read_page "
+    "and name the field by its element_id. Nothing was typed."
 )
 JARVIS_ASK_SITE = "Let the Jarvis browser open {host}?"
+
+#: 07-a review: the Jarvis browser's own remedy words for the codes whose
+#: default names Your browser's setting or its add-on. A call bound to the
+#: Jarvis browser reads these instead (:func:`jarvis_remedy`).
+JARVIS_REMEDIES: dict[str, str] = {
+    BrowserErrorCode.BROWSER_ACCESS_OFF.value: (
+        "The Jarvis browser is off. Ask the user to switch it to Read pages only or Read "
+        "and act on the Jarvis browser card on the Browser page in Iron Jarvis, then retry."
+    ),
+    BrowserErrorCode.READ_ONLY_MODE.value: (
+        "The Jarvis browser is set to Read pages only, so this tool cannot change the page. "
+        "The reading tools still work; ask the user to set the Jarvis browser to Read and "
+        "act on its card on the Browser page if you should act there."
+    ),
+    BrowserErrorCode.EXTENSION_ERROR.value: (
+        "The Jarvis browser reported an error: {detail}. Call jarvis_browser_status; if it "
+        "persists, tell the user the Jarvis browser could not do it."
+    ),
+    BrowserErrorCode.BROWSER_NOT_CONNECTED.value: (
+        "The Jarvis browser is not running. Call jarvis_browser_status, then retry once."
+    ),
+    BrowserErrorCode.ACTION_TIMEOUT.value: (
+        "The Jarvis browser did not answer in time. Call jarvis_browser_status, then retry "
+        "the call once."
+    ),
+    BrowserErrorCode.PERMISSION_DENIED.value: (
+        "The Jarvis browser did not allow this. Nothing was done."
+    ),
+    BrowserErrorCode.UNSUPPORTED_PAGE.value: (
+        "{scheme} pages cannot be read in the Jarvis browser. Open a web page there first "
+        "(browser_navigate with browser 'jarvis')."
+    ),
+    BrowserErrorCode.DOWNLOAD_FAILED.value: (
+        "The Jarvis browser does not download files in this version."
+    ),
+}
+
+
+def jarvis_remedy(code: str, message: str, **fmt: Any) -> str:
+    """The Jarvis browser's words for ``code`` when ``message`` is the code's
+    default remedy (Your browser's); an explicit message is kept as is."""
+    words = JARVIS_REMEDIES.get(str(code or ""))
+    if not words or message != _default_remedy(code, **fmt):
+        return message
+    try:
+        return words.format(**fmt) if fmt else words
+    except (KeyError, IndexError, ValueError):
+        return words
 
 #: The acting methods that change a page, and so need the site's ``act``.
 _JARVIS_PAGE_METHODS = frozenset(
@@ -1670,6 +1811,12 @@ async def _jarvis_site_gate(
     if method in _JARVIS_PAGE_METHODS:
         if method == P.METHOD_TYPE_TEXT and _sensitive_field(plan.element):
             return _jarvis_refusal(JARVIS_NO_PASSWORDS)
+        if method == P.METHOD_TYPE_TEXT and not isinstance(plan.element, Mapping):
+            # 07-a review: a css target (or a role and name the read did not
+            # match) resolves to no row, so nothing here can tell a password
+            # field from a name field. The page reader refuses one too
+            # (content/managed.ts); this refusal comes first, in words.
+            return _jarvis_refusal(JARVIS_TYPE_UNREAD)
         host = host_of(plan.page_url)
         if not host:
             return _jarvis_refusal(JARVIS_WEB_ONLY)

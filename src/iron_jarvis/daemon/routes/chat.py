@@ -5806,6 +5806,11 @@ async def chat_stream(
     # v1.367.0: the once-only tools (exit_plan_mode) card whatever a grant
     # says — both card predicates below force it.
     from ...harness.mode import ONCE_ONLY_TOOLS as _ONCE_ONLY
+    # Next leaps 07-a (review): a change in the Jarvis browser cards once-only
+    # whatever a grant says, and a Jarvis browser call that cannot run right
+    # now is refused in words, never carded (`_jarvis_once`, `_jarvis_blocked`).
+    from ...browser.tools import jarvis_asks_every_time as _jarvis_asks
+    from ...browser.tools import jarvis_refusal_for as _jarvis_refusal_for
 
     _conv_grants = {
         g for g in _conversation_grants(
@@ -7080,16 +7085,41 @@ async def chat_stream(
                     _s = _spend.get(id(_c))
                     return bool(_s is not None and _s.ask and getattr(_s, "once_only", False))
 
+                def _jarvis_once(_c) -> bool:
+                    # Next leaps 07-a (review): a call that changes something
+                    # in the Jarvis browser, where the user is signed in (a
+                    # click, typing, a key, a form, a page opened), is carded
+                    # ONCE-ONLY in every posture ("Don't ask" too): no answer
+                    # given for this conversation, for a tab or "always" — in
+                    # Your browser or in this one — covers it. MIRROR NOTE
+                    # (lock-step): chat_turn's POST lane refuses it.
+                    return _jarvis_asks(_c.name, _c.arguments)
+
+                def _jarvis_blocked(_c) -> str:
+                    # Next leaps 07-a (review): a Jarvis browser call while its
+                    # sign-in window is open, or in a Local only chat, or in a
+                    # turn that registered no resolver (the sidebar: the tool
+                    # refuses it there), cannot run whatever the answer: never
+                    # carded (no question while the user signs in, no Allow
+                    # that could not run), refused in the tool's words through
+                    # the registry's recorded deny path below.
+                    return _jarvis_refusal_for(
+                        getattr(d.platform, "jarvis_browser", None), _c.name, _c.arguments,
+                        chat_page=bool(_risk_turn),
+                    )
+
                 def _would_card(_c) -> str:
                     # A PROTECTED setting is carded even in Auto-approve
                     # (redesign S3, ALWAYS_CARD_TOOLS). MIRROR NOTE: the
                     # per-call branch below repeats this rule.
                     if _c.name not in _turn_tools:
                         return ""
+                    if _jarvis_blocked(_c):
+                        return ""
                     if _plan_now and not _plan_now_allows(_c.name):
                         # Third plan G20 (RB3): refused below, never carded.
                         return ""
-                    if _c.name in _ONCE_ONLY or _spend_once(_c):
+                    if _c.name in _ONCE_ONLY or _spend_once(_c) or _jarvis_once(_c):
                         # v1.367.0: the plan door cards in EVERY posture, by
                         # itself (never batched with another call). The
                         # per-call branch below is what DECIDES (pinned); this
@@ -7259,6 +7289,8 @@ async def chat_stream(
                         _sc0 = _spend.get(id(_c))
                         _forced = (
                             "once_only" if (_c.name in _ONCE_ONLY or _spend_once(_c))
+                            # 07-a review: never passed by Accept edits / Auto.
+                            else "jarvis_browser" if _jarvis_once(_c)
                             else "local_only" if _ask_first(_c)
                             # 20-b: its extension waits for the user's yes.
                             else "use_extension" if _chat_turn.use_card_for(d.platform, ctx, _c.name)
@@ -7443,6 +7475,16 @@ async def chat_stream(
                     if _lk_refusal:
                         _plan["refused"] = _lk_refusal
                         continue
+                    # Next leaps 07-a (review): the Jarvis browser's sign-in
+                    # window is open, or this chat is Local only: refused in
+                    # those words and recorded, never carded (`_jarvis_blocked`;
+                    # `_would_card` reads it the same). Only for a call armed
+                    # this turn: anything else is refused as "not armed".
+                    _jw = _jarvis_blocked(tc) if tc.name in _turn_tools else ""
+                    if _jw:
+                        _plan["card_deny"] = _jw
+                        _plan["card_deny_label"] = "not run"
+                        continue
                     _grant_extra: set[str] = set()
                     _perm_name = _t.perm_key() if _t is not None else tc.name
                     _mode = d.platform.permissions.mode_for(_perm_name, overrides)
@@ -7508,7 +7550,7 @@ async def chat_stream(
                     # the v1.350.0 approve_plan rules. MIRROR NOTE:
                     # `_would_card` reads it the same way.
                     _once_only = (
-                        not _unarmed and (tc.name in _ONCE_ONLY or _spend_once(tc))
+                        not _unarmed and (tc.name in _ONCE_ONLY or _spend_once(tc) or _jarvis_once(tc))
                         and _mode is not PermissionMode.DENY
                     )
                     # PG1 (third fix plan): a HELD-BACK app tool (`_held_back`
@@ -7768,6 +7810,8 @@ async def chat_stream(
                                 ),
                                 forced=(
                                     "local_only" if _local_ask
+                                    # 07-a review: a change in the Jarvis browser.
+                                    else "jarvis_browser" if _jarvis_once(tc)
                                     # 20-b: "use this extension in this chat?"
                                     else "use_extension" if _use_ext is not None
                                     else "looked_up" if (_night_card and tc.name in _looked_up)

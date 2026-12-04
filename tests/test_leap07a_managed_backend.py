@@ -8,24 +8,34 @@
 * The ``browser`` argument is part of an approval's signature: an OK given in
   one browser is never spent in the other.
 * The idle close and the live view through an injected clock, never a sleep:
-  the view never starts Edge, and Edge is closed after the idle minutes.
+  the view never starts Edge, and Edge is closed after the idle minutes. The
+  idle WATCHER itself (07-a review B3) runs with an injected waiter the test
+  releases: it closes Edge by itself, with no ``idle_check`` call.
+* The page reader's own refusal to type into a password or payment field
+  (``content/managed.ts``, 07-a review B1) reaches the model as the password
+  words; the Jarvis browser's refusals use its own remedy words (review S6).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
 
 from iron_jarvis.browser import protocol as P
 from iron_jarvis.browser import tools as T
 from iron_jarvis.browser.errors import BrowserError
-from iron_jarvis.browser.managed_backend import IDLE_CLOSE_S, ManagedBackend
+from iron_jarvis.browser.managed_backend import (
+    IDLE_CHECK_S, IDLE_CLOSE_S, NO_PASSWORDS, SENSITIVE_FIELD_MARK, ManagedBackend,
+)
 from iron_jarvis.tools.base import ToolContext
 from iron_jarvis.tools.permissions import DENY_FLOOR_TOOLS
 
-from ._fakes.jarvis_page_host import FakePageHost, button, install, textbox
+from ._fakes.jarvis_page_host import (
+    CHAT_TURN, FakePageHost, button, close_chat_turn, install, open_chat_turn, textbox,
+)
 
 SITE = "https://portal.example/account"
 SITES = {SITE: ("Account", "Manage your account.", [button("e1", "Save"), textbox("e2", "Name")])}
@@ -39,18 +49,21 @@ class Clock:
         return self.now
 
 
-def _backend(tmp_path, clock=None) -> tuple[ManagedBackend, FakePageHost]:
+def _backend(tmp_path, clock=None, **kw) -> tuple[ManagedBackend, FakePageHost]:
     host = FakePageHost(SITES)
-    backend = ManagedBackend(home=tmp_path, clock=clock or Clock())
+    backend = ManagedBackend(home=tmp_path, clock=clock or Clock(), **kw)
     install(backend, host)
     return backend, host
 
 
-def _ctx(platform, tmp_path, *, session_id: str = "s-jarvis", run_id: str = "r-jarvis") -> ToolContext:
+def _ctx(
+    platform, tmp_path, *, session_id: str = "s-jarvis", run_id: str = "r-jarvis", turn_id: str = CHAT_TURN,
+    cannot_ask: bool = False,
+) -> ToolContext:
     ws = tmp_path / "ws"
     ws.mkdir(parents=True, exist_ok=True)
     return ToolContext(
-        workspace=ws, session_id=session_id, agent_run_id=run_id,
+        workspace=ws, session_id=session_id, agent_run_id=run_id, turn_id=turn_id, cannot_ask=cannot_ask,
         config=platform.config, event_bus=platform.event_bus, engine=platform.engine,
     )
 
@@ -162,6 +175,59 @@ def test_edge_closes_after_the_idle_minutes_and_not_before(tmp_path):
     assert host.closed == 1
 
 
+class Waiter:
+    """What the idle watcher awaits between two looks (``idle_wait``): each
+    wait is counted and holds until the test releases it, so the REAL watcher
+    runs with no real time passing."""
+
+    def __init__(self) -> None:
+        self.asked: list[float] = []
+        self.entered = threading.Semaphore(0)
+        self.gate = threading.Semaphore(0)
+
+    async def __call__(self, seconds: float) -> None:
+        self.asked.append(seconds)
+        self.entered.release()
+        await asyncio.to_thread(self.gate.acquire)
+
+    def look(self) -> bool:
+        """The watcher is waiting again (it finished its last look)."""
+        return self.entered.acquire(timeout=10)
+
+
+def test_the_idle_watcher_closes_edge_by_itself_after_the_idle_minutes(tmp_path):
+    """07-a review B3: the watcher the backend starts with Edge, not a test's
+    ``idle_check`` call, closes it; a look before the idle minutes leaves it."""
+    clock = Clock()
+    wait = Waiter()
+    backend, host = _backend(tmp_path, clock, idle_wait=wait)
+
+    async def _until_done(task):
+        await asyncio.wait_for(asyncio.shield(task), 10)
+
+    async def go():
+        try:
+            await backend.command(P.METHOD_CREATE_TAB, {"url": SITE})
+            assert wait.look(), "Edge started and no idle watcher waited"
+            clock.now += IDLE_CLOSE_S - 1
+            wait.gate.release()
+            assert wait.look(), "the watcher stopped looking before the idle minutes were up"
+            early = (backend.connected, host.closed)
+            clock.now += 2
+            wait.gate.release()
+            await backend._thread.run(_until_done(backend._watcher))
+            return early, backend.connected, host.closed
+        finally:
+            for _ in range(4):
+                wait.gate.release()
+            backend.shutdown()
+
+    early, connected, closed = asyncio.run(go())
+    assert early == (True, 0), "the watcher closed Edge before the idle minutes"
+    assert (connected, closed) == (False, 1), "the watcher did not close Edge after the idle minutes"
+    assert wait.asked[0] == min(IDLE_CHECK_S, max(1.0, IDLE_CLOSE_S / 4))
+
+
 def test_the_live_view_never_starts_edge_and_never_counts_as_use(tmp_path):
     clock = Clock()
     backend, host = _backend(tmp_path, clock)
@@ -204,6 +270,7 @@ def jarvis(platform, tmp_path, monkeypatch):
         return True
 
     runtime.approval_resolver = resolver
+    open_chat_turn(resolver)
     door: list = []
     real = T.browser_risk_decision
 
@@ -213,6 +280,7 @@ def jarvis(platform, tmp_path, monkeypatch):
 
     monkeypatch.setattr(T, "browser_risk_decision", spy)
     yield platform, host, door, asked
+    close_chat_turn()
     runtime.backend.shutdown()
 
 
@@ -357,3 +425,114 @@ def test_a_lost_answer_is_an_unknown_outcome_never_a_retry(jarvis, tmp_path):
     assert res.ok is False
     assert isinstance(res.data, dict) and res.data.get("outcome") == "unknown"
     assert T.UNKNOWN_OUTCOME_MESSAGE in (res.output or "")
+
+
+# --------------------------------------------------------------------------- #
+# 07-a review: only from a chat-page turn; the Jarvis browser's own words
+# --------------------------------------------------------------------------- #
+
+
+def test_a_call_with_no_chat_turn_is_refused_before_anything_runs(jarvis, tmp_path):
+    """The Jarvis browser is used only from a chat-page turn, where its cards
+    can be answered: not from an agent run (its own resolver is no chat
+    turn), not from a turn nobody registered, not from the POST lane."""
+    from iron_jarvis.core import risk_door
+
+    platform, host, door, asked = jarvis
+
+    async def run_resolver(req, ctx, *, name, args):
+        return True
+
+    async def go():
+        out = {}
+        out["no turn"] = await platform.registry.invoke(
+            "browser_read_page", {"browser": "jarvis"}, _ctx(platform, tmp_path, turn_id=""),
+            platform.permissions, session_allow=["browser_read_page"],
+        )
+        previous = risk_door.register_session("s-agent", run_resolver)
+        try:
+            out["agent run"] = await platform.registry.invoke(
+                "browser_navigate", {"url": SITE, "browser": "jarvis"},
+                _ctx(platform, tmp_path, session_id="s-agent", turn_id=""),
+                platform.permissions, session_allow=["browser_navigate"],
+            )
+        finally:
+            risk_door.unregister_session("s-agent", run_resolver, restore=previous)
+        out["post lane"] = await platform.registry.invoke(
+            "browser_navigate", {"url": SITE, "browser": "jarvis"},
+            _ctx(platform, tmp_path, cannot_ask=True), platform.permissions, session_allow=["browser_navigate"],
+        )
+        return out
+
+    out = asyncio.run(go())
+    for where, res in out.items():
+        assert res.ok is False and res.output == T.JARVIS_NOT_HERE, (where, res.output)
+    assert host.started == 0 and door == [] and asked == []
+
+
+def test_the_page_readers_own_password_refusal_reaches_the_model_in_words(jarvis, tmp_path):
+    """07-a review B1: the page reader refuses to type into a password or
+    payment field it resolved itself (``content/managed.ts`` marks the
+    failure); the model reads the password words, never a bare code."""
+    platform, host, door, asked = jarvis
+    real = host.page_call
+
+    async def page_refuses(page, op, params):
+        if op == "type_text":
+            host.calls.append((op, dict(params)))
+            return {"ok": False, "failure": {"code": "PERMISSION_DENIED", "fmt": {SENSITIVE_FIELD_MARK: True}}}
+        return await real(page, op, params)
+
+    host.page_call = page_refuses
+
+    async def go():
+        await _invoke(platform, tmp_path, "browser_navigate", {"url": SITE, "browser": "jarvis"})
+        await _invoke(platform, tmp_path, "browser_read_page", {"browser": "jarvis"})
+        return await _invoke(
+            platform, tmp_path, "browser_type", {"target": {"element_id": "e2"}, "text": "Ada", "browser": "jarvis"}
+        )
+
+    res = asyncio.run(go())
+    assert res.ok is False
+    assert NO_PASSWORDS in (res.output or ""), res.output
+
+
+@pytest.mark.parametrize(
+    "setting, call, code, words",
+    [
+        ("off", ("browser_navigate", {"url": SITE}), "BROWSER_ACCESS_OFF", "The Jarvis browser is off."),
+        ("read_only", ("browser_click", {"target": {"element_id": "e1"}}), "READ_ONLY_MODE",
+         "The Jarvis browser is set to Read pages only"),
+    ],
+)
+def test_a_refusal_in_the_jarvis_browser_names_its_own_card(jarvis, tmp_path, setting, call, code, words):
+    """07-a review S6: never Your browser's add-on or its Browser access."""
+    platform, host, door, asked = jarvis
+    platform.config.jarvis_browser_access = setting
+    name, args = call
+
+    async def go():
+        return await _invoke(platform, tmp_path, name, {**args, "browser": "jarvis"})
+
+    res = asyncio.run(go())
+    assert res.ok is False and (res.error or "").startswith(f"{code}: {words}"), res.error
+    for theirs in ("add-on", "Browser access", "chrome://extensions", "Interactive"):
+        assert theirs not in (res.error or ""), (theirs, res.error)
+
+
+def test_a_page_reader_error_in_the_jarvis_browser_names_its_own_status(jarvis, tmp_path):
+    platform, host, door, asked = jarvis
+
+    async def broken(page, op, params):
+        return {"ok": False, "failure": {"code": "EXTENSION_ERROR", "fmt": {"detail": "reader gone"}}}
+
+    async def go():
+        await _invoke(platform, tmp_path, "browser_navigate", {"url": SITE, "browser": "jarvis"})
+        host.page_call = broken
+        return await _invoke(platform, tmp_path, "browser_read_page", {"browser": "jarvis"})
+
+    res = asyncio.run(go())
+    assert res.ok is False
+    assert "The Jarvis browser reported an error: reader gone" in (res.error or ""), res.error
+    assert "jarvis_browser_status" in (res.error or "")
+    assert "chrome://extensions" not in (res.error or "") and "add-on" not in (res.error or "")

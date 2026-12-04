@@ -5,11 +5,14 @@
   no writes nothing (the next try asks again).
 * A site switched off is refused in words, with no card.
 * A password or payment field is refused in words; nothing is typed and the
-  typed text is in no row and no event.
+  typed text is in no row and no event. Typing needs a field the read saw: a
+  css target, or a role and name that matched nothing, is refused in words
+  (07-a review B1).
 * A page reached without a yes (a redirect, the sign-in window) is not read.
 * Iron Jarvis's own pages are refused; in a Local only chat nothing is opened.
-* The card's routes: running with nobody there is refused; Remove forgets the
-  row and the site's cookies.
+* The card's routes: running with nobody there is refused; Forget forgets the
+  row and clears the site's cookies and saved data (07-a review S5: the site,
+  its sub-domains and its parent domains).
 """
 
 from __future__ import annotations
@@ -21,15 +24,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from iron_jarvis.browser import tools as T
 from iron_jarvis.browser.jarvis_sites import JarvisSites
-from iron_jarvis.browser.managed_backend import LOCAL_ONLY
+from iron_jarvis.browser.managed_backend import LOCAL_ONLY, cookie_domain_pattern, site_domains, site_origins
 from iron_jarvis.core.config import Config
 from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import ToolInvocation
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.tools.base import ToolContext
 
-from ._fakes.jarvis_page_host import FakePageHost, button, install, textbox
+from ._fakes.jarvis_page_host import CHAT_TURN, FakePageHost, button, close_chat_turn, install, open_chat_turn, textbox
 
 SITE = "https://portal.example/account"
 OTHER = "https://login.other.example/signin"
@@ -40,7 +44,8 @@ TYPED = "typed-text-07a-never-kept"
 def jarvis(platform):
     runtime = platform.jarvis_browser
     host = FakePageHost({
-        SITE: ("Account", "Hello.", [button("e1", "Save"), textbox("e2", "Password", field_type="password"),
+        SITE: ("Account", "Hello.", [button("e1", "Save"),
+                                    {**textbox("e2", "Password", field_type="password"), "css": "#pw"},
                                     textbox("e3", "Card", autocomplete="cc-number"), textbox("e4", "Name")]),
         OTHER: ("Sign in", "Sign in.", [button("e9", "Next")]),
     })
@@ -54,7 +59,9 @@ def jarvis(platform):
         return answers.pop(0) if answers else True
 
     runtime.approval_resolver = resolver
+    open_chat_turn(resolver)
     yield platform, host, asked, answers
+    close_chat_turn()
     runtime.backend.shutdown()
 
 
@@ -62,7 +69,7 @@ def _ctx(platform, tmp_path) -> ToolContext:
     ws = tmp_path / "ws"
     ws.mkdir(parents=True, exist_ok=True)
     return ToolContext(
-        workspace=ws, session_id="s-site", agent_run_id="r-site",
+        workspace=ws, session_id="s-site", agent_run_id="r-site", turn_id=CHAT_TURN,
         config=platform.config, event_bus=platform.event_bus, engine=platform.engine,
     )
 
@@ -163,6 +170,36 @@ def test_a_password_or_payment_field_is_refused_and_nothing_is_typed(jarvis, tmp
     assert TYPED not in json.dumps([e.payload for e in platform.event_bus.history], default=str)
 
 
+def test_typing_into_a_field_the_read_did_not_see_is_refused(jarvis, tmp_path):
+    """07-a review B1: a css target names no row the read saw, so nothing can
+    tell a password field from a name field: refused in words, nothing typed.
+    The same for a role and name that matched nothing; a role and name that
+    matched the password field is the password refusal."""
+    platform, host, asked, answers = jarvis
+
+    async def go():
+        await _invoke(platform, tmp_path, "browser_navigate", {"url": SITE, "browser": "jarvis"})
+        await _invoke(platform, tmp_path, "browser_read_page", {"browser": "jarvis"})
+        out = {}
+        for key, target in (
+            ("css", {"css": "#pw"}),
+            ("unmatched", {"role": "textbox", "name": "Nothing by this name"}),
+            ("named password", {"role": "textbox", "name": "Password"}),
+        ):
+            out[key] = await _invoke(platform, tmp_path, "browser_type",
+                                     {"target": target, "text": TYPED, "browser": "jarvis"})
+        return out
+
+    out = asyncio.run(go())
+    assert out["css"].ok is False and out["css"].output == T.JARVIS_TYPE_UNREAD, out["css"].output
+    assert out["unmatched"].ok is False and out["unmatched"].output == T.JARVIS_TYPE_UNREAD
+    assert out["named password"].ok is False and "never types into one" in (out["named password"].output or "")
+    assert [c for c in host.calls if c[0] == "type_text"] == [], "something was typed"
+    with session_scope(platform.engine) as db:
+        rows = list(db.exec(select(ToolInvocation)))
+    assert TYPED not in json.dumps([[r.args_json, r.output] for r in rows])
+
+
 def test_a_page_reached_without_a_yes_is_not_read(jarvis, tmp_path):
     platform, host, asked, answers = jarvis
 
@@ -221,7 +258,25 @@ def test_the_card_never_turns_on_running_with_nobody_there(tmp_path):
     assert [(r["host"], r["access"], r["unattended"]) for r in rows] == [("portal.example", "act", False)]
 
 
-def test_remove_forgets_the_row_and_signs_the_site_out(tmp_path):
+def test_forget_reaches_the_parent_domains_and_no_sibling():
+    """07-a review S5: a sign-in cookie is often set on the parent domain
+    (``.example.com`` for ``www.example.com``); Forget clears it, and the
+    site's own sub-domains, and leaves a sibling site's own cookies."""
+    assert site_domains("www.portal.example") == ["www.portal.example", "portal.example"]
+    assert site_domains("127.0.0.1") == ["127.0.0.1"] and site_domains("intranet") == ["intranet"]
+    pattern = cookie_domain_pattern("www.portal.example")
+    for cleared in ("www.portal.example", ".www.portal.example", "a.www.portal.example",
+                    "portal.example", ".portal.example"):
+        assert pattern.match(cleared), cleared
+    for kept in ("other.portal.example", "example", ".example", "evilportal.example",
+                 "www.portal.example.evil", "xwww.portal.example"):
+        assert not pattern.match(kept), kept
+    assert set(site_origins("www.portal.example")) == {
+        "https://www.portal.example", "http://www.portal.example", "https://portal.example", "http://portal.example",
+    }
+
+
+def test_remove_forgets_the_row_and_clears_the_site(tmp_path):
     app = create_app(str(tmp_path))
     with TestClient(app) as c:
         runtime = app.state.platform.jarvis_browser
@@ -233,5 +288,5 @@ def test_remove_forgets_the_row_and_signs_the_site_out(tmp_path):
             rows = c.get("/browser/jarvis").json()["sites"]
         finally:
             runtime.backend.shutdown()
-    assert gone.status_code == 200 and gone.json() == {"host": "portal.example", "removed": True, "signed_out": True}
+    assert gone.status_code == 200 and gone.json() == {"host": "portal.example", "removed": True, "cleared": True}
     assert host.cleared == ["portal.example"] and rows == []

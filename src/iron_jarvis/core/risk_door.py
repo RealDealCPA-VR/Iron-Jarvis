@@ -130,6 +130,14 @@ def resolver_for(ctx: Any, fallback: Callable[..., Any] | None = None) -> Callab
     return fallback
 
 
+def has_turn(turn_id: str) -> bool:
+    """Whether ``turn_id`` is a chat-page turn with a resolver right now (the
+    stream lane registers one per named turn; the sidebar and the POST lane
+    do not). Next leaps 07-a: the Jarvis browser is used only there."""
+    tid = str(turn_id or "").strip()
+    return bool(tid) and tid in _TURNS
+
+
 def registered_turns() -> list[str]:
     """For tests: the turn ids with a resolver right now."""
     return sorted(_TURNS)
@@ -179,6 +187,6 @@ def refusal_words(reason: str, *, resolver: Any, tail: str = "") -> str:
 
 __all__ = [
     "DECLINED_TAIL", "NO_RESOLVER_TAIL", "NOT_ALLOWED_TAIL", "REASON", "STOPPED_TAIL", "Verdict",
-    "consult", "refusal_words", "register_session", "register_turn", "registered_sessions",
+    "consult", "has_turn", "refusal_words", "register_session", "register_turn", "registered_sessions",
     "registered_turns", "resolver_for", "unregister_session", "unregister_turn",
 ]
