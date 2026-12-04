@@ -131,9 +131,11 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ## Your other computer can ask you a question (v1.663.0)
 
-When your laptop sends a task to your desk (in a chat, write **@desk** and the
-task), the desk works on it with nobody in front of it. Before this version, a
-choice the task did not settle was guessed. Now the desk can ask you.
+A paired computer working on a task you sent it can now ask you a short
+question about it, in the chat you sent it from, and carry on with your answer.
+Say you write **@desk** and a task in a chat on your laptop: the desk works on
+it with nobody in front of it, and before this version a choice the task did
+not settle was guessed.
 
 **On the laptop.** Press the line under the desk (**Settings › Connections ›
 Your other computers**) and turn on **Ask me questions about tasks I send it**.

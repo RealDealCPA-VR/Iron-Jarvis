@@ -19,6 +19,7 @@
     "apply_changes",
     "apply_patch",
     "ask_lead",
+    "ask_sender",
     "ask_user",
     "assign_work",
     "backup_now",
@@ -311,6 +312,7 @@
     "apply_changes": "make a batch of file changes",
     "apply_patch": "change files with a patch",
     "ask_lead": "ask the team lead a question",
+    "ask_sender": "ask the computer that sent the task a question",
     "ask_user": "ask you a question",
     "assign_work": "queue a task for a teammate",
     "backup_now": "back up Iron Jarvis",
@@ -656,6 +658,10 @@
     "ask_lead": [
       "Asked the team lead a question",
       "Asking the team lead a question"
+    ],
+    "ask_sender": [
+      "Asked the computer that sent the task a question",
+      "Asking the computer that sent the task a question"
     ],
     "ask_user": [
       "Asked you a question",
@@ -1545,6 +1551,7 @@
     "apply_changes": "",
     "apply_patch": "",
     "ask_lead": "",
+    "ask_sender": "",
     "ask_user": "",
     "assign_work": "",
     "backup_now": "",

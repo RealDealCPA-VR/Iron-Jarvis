@@ -13890,6 +13890,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       settleSuggestion: none,
       settleClientQuestion: none,
       settleWorkNotice: none,
+      // 41-b: the daemon settles the question's line itself.
+      settlePeerQuestion: none,
       memoryShown: none,
       memoryPopDone: none,
       rateReply: none,

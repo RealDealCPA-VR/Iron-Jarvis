@@ -612,3 +612,50 @@ def test_a_question_without_a_question_or_with_a_bad_id_is_refused():
 def test_the_phone_hears_the_choices_and_where_to_answer():
     text = AB.phone_text(QUESTION, {"peer": "desk", "choices": CHOICES})
     assert QUESTION in text and all(c in text for c in CHOICES)
+
+
+def _session(origin: str, **options: Any) -> Any:
+    from types import SimpleNamespace
+
+    spec = {"to": f"http://{A_HOST}/agents/remote/desk/inbound", "conversation_id": "athr_1",
+            "caller": "laptop", "door": td.DOOR_PEER, "peer_id": "p1"}
+    return SimpleNamespace(id="s1", origin=origin,
+                           options_json=json.dumps({td.REPLY_OPTION: spec, **options}))
+
+
+def test_only_the_tasks_own_run_may_ask_never_a_helper_inside_it():
+    """A helper the task's run starts has no ``remote:`` origin (a child's is
+    ``inherited_origin``'s) and never inherits the run's options: it cannot
+    ask, whatever it carries."""
+    assert RA.may_ask(_session("remote:laptop", **{td.ASK_BACK_OPTION: True})) is True
+    assert RA.may_ask(_session("remote:laptop")) is False, "the sender did not allow it"
+    for origin in ("", "job:mission-member", "chat", "agent:helper"):
+        assert RA.may_ask(_session(origin, **{td.ASK_BACK_OPTION: True})) is False, origin
+    # A task from the hand-made door (no pairing in its reply) cannot either.
+    hand = _session("remote:phone", **{td.ASK_BACK_OPTION: True})
+    raw = json.loads(hand.options_json)
+    raw[td.REPLY_OPTION].pop("door")
+    hand.options_json = json.dumps(raw)
+    assert RA.may_ask(hand) is False
+    assert RA.prompt_note(_session("chat")) == ""
+
+
+async def test_a_delegated_job_to_a_paired_computer_says_it_may_ask_only_while_the_switch_is_on(tmp_path, lan):
+    """The other caller that sends an answer key (an agent run's job handed
+    to the desk, ``open_handoff_room``) reads the same switch, every time."""
+    from iron_jarvis.agents.remote import RemoteAgentRegistry, open_handoff_room
+
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb, ask_back=False)
+        rec = RemoteAgentRegistry(a.state.platform.engine).get("desk")
+        off = await open_handoff_room(a.state.platform, rec, "write the summary", "", "")
+        assert off["kwargs"].get("reply_token") and "ask_back" not in off["kwargs"]
+        assert (await ca.patch("/peers/desk/allows", json={A.ASK_BACK: True})).status_code == 200
+        on = await open_handoff_room(a.state.platform, rec, "write the summary", "", "")
+        assert on["kwargs"].get("ask_back") is True
+        assert (await ca.patch("/peers/desk/allows", json={A.ASK_BACK: False})).status_code == 200
+        again = await open_handoff_room(a.state.platform, rec, "write the summary", "", "")
+        assert "ask_back" not in again["kwargs"]
+        await R.drain_tells()
