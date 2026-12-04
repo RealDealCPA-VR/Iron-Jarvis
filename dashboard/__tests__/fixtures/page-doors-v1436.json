@@ -185,6 +185,13 @@
       },
       {
         "door": {
+          "href": "/settings?section=connections-phone",
+          "label": "Open Your phone"
+        },
+        "id": "pair_phone"
+      },
+      {
+        "door": {
           "href": "/settings?section=system-maintenance",
           "label": "Open Maintenance in Settings"
         },

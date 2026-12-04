@@ -187,7 +187,7 @@ def test_the_qr_code_holds_only_the_pairing_address(setup, monkeypatch):
     assert code not in seen[0]
 
 
-async def test_a_phone_unused_for_thirty_days_pairs_again(setup):
+async def test_a_phone_unused_for_thirty_days_pairs_again(setup, monkeypatch):
     app, door = setup
     now = [utcnow()]
     platform = app.state.platform

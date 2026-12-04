@@ -134,6 +134,19 @@ async def test_the_real_install_token_without_a_cookie_is_refused(setup):
         assert wrong.status_code == 200
 
 
+async def test_a_forged_key_for_a_real_phone_is_refused(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        cookie = await pair(door, c)
+        phone_id, key = cookie.split(".", 1)
+        forged = f"{phone_id}.{'x' * len(key)}"
+        c.cookies.clear()
+        r = await c.get("/api/health", headers={"Cookie": f"{D.COOKIE}={forged}"})
+        assert r.status_code == 401
+        ok = await c.get("/api/health", headers={"Cookie": f"{D.COOKIE}={cookie}"})
+        assert ok.status_code == 200
+
+
 async def test_a_switched_off_phone_is_refused_on_its_next_request(setup):
     _app, door = setup
     async with phone_client(door) as c:

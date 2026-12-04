@@ -234,13 +234,23 @@ async def test_a_chats_local_only_is_not_turned_off_from_the_phone(setup):
                            headers=SAME)
         assert made.status_code == 200, made.text
         tid = made.json()["id"]
-        off = await c.put(f"/api/chat/threads/{tid}", json={"setup": {}}, headers=SAME)
+        off = await c.put(f"/api/chat/threads/{tid}", json={"messages": [], "setup": {}}, headers=SAME)
         assert off.status_code == 403 and "Local only is turned off on your PC" in off.json()["detail"]
-        still = await c.put(f"/api/chat/threads/{tid}", json={"setup": {"local_only": True}, "title": "t"},
-                            headers=SAME)
+        still = await c.put(f"/api/chat/threads/{tid}",
+                            json={"messages": [], "setup": {"local_only": True}, "title": "t"}, headers=SAME)
         assert still.status_code == 200, still.text
         autosave = await c.put(f"/api/chat/threads/{tid}", json={"messages": []}, headers=SAME)
         assert autosave.status_code == 200, autosave.text
+
+
+async def test_a_coding_sessions_local_only_is_not_turned_off_from_the_phone(setup):
+    _app, door = setup
+    c = await paired(door)
+    async with aclosing(c):
+        off = await c.patch("/api/build/sessions/no-such-session", json={"local_only": False}, headers=SAME)
+        assert off.status_code == 403 and "Local only is turned off on your PC" in off.json()["detail"]
+        on = await c.patch("/api/build/sessions/no-such-session", json={"local_only": True}, headers=SAME)
+        assert on.status_code != 403, on.text  # turning it on reaches the session's own answer
 
 
 # --------------------------------------------------------------------------- #

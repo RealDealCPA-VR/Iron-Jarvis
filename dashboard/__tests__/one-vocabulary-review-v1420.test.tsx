@@ -88,6 +88,8 @@ describe("the daemon's scans never read the on-screen-only words (review 2)", ()
       // v1.506.0 (north-star 8.4, moved on purpose): the daemon's routes and
       // the Autonomy door's sentence still say "proposal".
       "proposal",
+      // v1.663.0 (next leaps 11-a, moved on purpose): one name, "paired phone".
+      "phone app",
     ]);
   });
 });
