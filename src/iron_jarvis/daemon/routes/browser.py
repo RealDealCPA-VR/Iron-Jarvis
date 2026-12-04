@@ -1569,6 +1569,13 @@ def register(app: FastAPI, d) -> None:
         _jarvis_browser_routes.register(app, d)
     except Exception:  # noqa: BLE001 — registration must never fail Your browser's routes
         logger.warning("the Jarvis browser's routes could not be registered", exc_info=True)
+    # Next leaps 35-a: the Programs section's routes (``routes/desktop.py``).
+    try:
+        from . import desktop as _desktop_routes
+
+        _desktop_routes.register(app, d)
+    except Exception:  # noqa: BLE001 — registration must never fail Your browser's routes
+        logger.warning("the Programs routes could not be registered", exc_info=True)
 
     global _SERVED
     live = {str(getattr(route, "path", "")) for route in app.routes}

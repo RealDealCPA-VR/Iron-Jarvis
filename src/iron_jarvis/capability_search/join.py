@@ -124,6 +124,11 @@ OWN_PLACE = frozenset({
     # (settings/records_app_tasks), armed by its words through
     # chat_turn.settings_ask_tools.
     "app_tasks",
+    # Next leaps 35-a: other programs' windows (desktop/tools), armed by
+    # `autoselect.wants_desktop` in `chat_turn._resolve_armed_tools`, and which
+    # programs Jarvis may read (settings/records_desktop), armed by its words
+    # through chat_turn.settings_ask_tools. Each look asks once per program.
+    "desktop_windows", "desktop_look", "desktop_programs",
     # Next leaps 43-a: the model library (settings/records_library), armed by its
     # words through chat_turn.settings_ask_tools.
     "model_library", "model_download",
@@ -726,6 +731,8 @@ READER_FOR = {
     # Next leaps 44-a: an app's switch is turned off by its name, which the
     # list gives.
     "app_tasks_off": "app_tasks",
+    # Next leaps 35-a: a program is switched off by the name the list gives.
+    "desktop_program_off": "desktop_programs",
     # Next leaps 43-a: a model is downloaded BY a name the library lists.
     "model_download": "model_library",
     # Next leaps 43-b: a model is loaded, unloaded or removed BY a name the

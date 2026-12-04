@@ -158,6 +158,20 @@ def office_worker() -> None:
     office_main()
 
 
+@app.command("desktop-worker", hidden=True)
+def desktop_worker() -> None:
+    """Answer ONE desktop request on stdin/stdout (next leaps 35-a, internal).
+
+    ``desktop/client`` starts this as a short-lived child and kills it at its
+    deadline: Windows UI Automation is COM, and a call into another program's
+    window can wait inside Windows. The frozen exe serves it from
+    ``packaging/ironjarvis_entry._fast_path`` without importing this CLI;
+    keep the two identical (same module, same ``main()``)."""
+    from ..desktop_worker import main as desktop_main
+
+    desktop_main()
+
+
 @app.command("audio-worker", hidden=True)
 def audio_worker() -> None:
     """Decode or hear ONE phone voice note on stdin/stdout (10-a, internal).

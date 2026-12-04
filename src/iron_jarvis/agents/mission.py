@@ -757,6 +757,11 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # lib/runWords.ts AGENT_TOOLS.
     "app_tasks": ("listed which other apps may hand Jarvis tasks", "other apps list"),
     "app_tasks_off": ("stopped an app handing Jarvis tasks", "other app switch"),
+    # Next leaps 35-a: other programs' windows on this PC.
+    "desktop_windows": ("listed the programs with a window open", "open programs list"),
+    "desktop_look": ("read a program's window", "program window read"),
+    "desktop_programs": ("listed which programs Jarvis may read", "programs list"),
+    "desktop_program_off": ("stopped Jarvis reading a program", "program switch"),
     # Next leaps 43-a: the model library. Twin: lib/runWords.ts AGENT_TOOLS.
     "model_library": ("looked at which models fit this PC", "model library"),
     "model_download": ("started downloading a model", "model download"),

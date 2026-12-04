@@ -31,6 +31,9 @@ EXCEL_WORKER_SUBCOMMAND = "excel-worker"
 #: Idea 32-a: the live-Office child (iron_jarvis/office_worker.py): Word, and
 #: the "In front" names of Excel, Word and PowerPoint.
 OFFICE_WORKER_SUBCOMMAND = "office-worker"
+#: Next leaps 35-a: the desktop child (iron_jarvis/desktop_worker.py): reads
+#: other programs' windows through Windows UI Automation.
+DESKTOP_WORKER_SUBCOMMAND = "desktop-worker"
 #: v1.516.0: the search child (iron_jarvis/harness/search.py): a pattern that
 #: can backtrack is matched there and killed at the time limit.
 SEARCH_WORKER_SUBCOMMAND = "search-worker"
@@ -90,6 +93,12 @@ def _fast_path(argv: list[str]) -> int | None:
         from iron_jarvis.office_worker import main as office_main
 
         return office_main()
+    if argv == [DESKTOP_WORKER_SUBCOMMAND]:
+        # Next leaps 35-a: every read of another program's window is one
+        # short-lived child (UI Automation is COM and can wait inside Windows).
+        from iron_jarvis.desktop_worker import main as desktop_main
+
+        return desktop_main()
     if argv == [AUDIO_WORKER_SUBCOMMAND]:
         # 10-a: one phone voice note, decoded and heard in its own process.
         from iron_jarvis.audio_worker import main as audio_main

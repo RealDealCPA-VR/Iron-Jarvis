@@ -1043,10 +1043,16 @@ NOT_OFFERED: tuple[NotOffered, ...] = (
         # excel_live_edit): "type the totals in the Excel app" matches the
         # desktop rules, so the line must say that way in, or the model would
         # refuse a tool it holds. Idea 32-a: and the document open in Word
-        # (word_live_look / word_live_edit), through Word itself.
+        # (word_live_look / word_live_edit), through Word itself. Next leaps
+        # 35-a: it READS another program's window through Windows
+        # (desktop_look), once the user allowed that program; acting there is
+        # still not offered.
         "Iron Jarvis has no way of its own to control the Windows desktop: it cannot move the mouse, type "
         "on the keyboard, watch the screen, or click and type in desktop programs (only an app the user "
-        "connected could, through its own tools in your list). It works in a web browser (through its "
+        "connected could, through its own tools in your list). It can READ the window of a program the user "
+        "allows, through Windows (desktop_windows and desktop_look, when they are in your list; it asks the "
+        "user once per program and never touches password managers, terminals, browsers, Windows security or "
+        "Settings), but it does not press or type there. It works in a web browser (through its "
         "browser add-on or its own browser), with the user's files (it can read and write documents such as "
         "Word and Excel files), in a workbook that is open in Excel (it reads and changes cells through Excel "
         "itself when the tools for the open workbook are in your list, never by clicking or typing in Excel's "

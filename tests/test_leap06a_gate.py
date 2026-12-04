@@ -235,6 +235,12 @@ LETS_RUN: dict[str, str] = {
         "lists which other apps may hand Jarvis tasks (44-a); turns no switch on or off "
         "(app_tasks_off is a write, so it is held)"
     ),
+    # Next leaps 35-a: other programs' windows. Each reads only, and only in a
+    # chat-page turn (a rehearsal is never one: refused in words before the
+    # child or the program's question).
+    "desktop_look": "reads another program's window through Windows, only in a chat-page turn; presses and types nothing",
+    "desktop_programs": "lists which programs Jarvis may read and the never list; switches nothing",
+    "desktop_windows": "lists the programs with a window open, only in a chat-page turn; reads no window's contents",
     "app_tools_find": "reads the names and descriptions of the tools already loaded for the extensions in the reply; calls none of them (v1.577.0)",
     "ask_lead": (
         "one question to the team lead's own model, answered in words with no tools; armed only "

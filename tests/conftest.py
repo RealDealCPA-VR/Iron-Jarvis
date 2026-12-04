@@ -894,14 +894,20 @@ def _excel_never_seen_running():
     open, so the answer is forced to "not running" for the session (and for a
     daemon a test starts in another process). A test of that rule sets the
     variable itself."""
+    from iron_jarvis.desktop import client as _dk
     from iron_jarvis.documents import excel_live as _xl
     from iron_jarvis.documents import office_live as _ol
 
-    old = {k: os.environ.get(k) for k in (_xl.SEEN_ENV, _xl.OFF_ENV, _ol.SEEN_ENV, _ol.OFF_ENV)}
+    old = {k: os.environ.get(k) for k in (_xl.SEEN_ENV, _xl.OFF_ENV, _ol.SEEN_ENV, _ol.OFF_ENV, _dk.OFF_ENV)}
     os.environ[_xl.SEEN_ENV] = "0"
     # Idea 32-a: the same for Word and PowerPoint (the Office child).
     os.environ[_ol.SEEN_ENV] = "0"
     os.environ[_ol.OFF_ENV] = "off"
+    # Next leaps 35-a: nothing in the suite may read the developer's own
+    # program windows: the desktop child is never started (the real-window
+    # test, tests/test_leap35a_desktop_real.py, takes this away for the
+    # window it starts itself).
+    os.environ[_dk.OFF_ENV] = "off"
     # ...and nothing in the suite may look into the developer's own Excel: the
     # child that talks to Excel is never started (the tests of the real Excel,
     # tests/test_excel_live_real_v1466.py, take this away for themselves).

@@ -221,6 +221,11 @@ PAGES: tuple[Page, ...] = (
     Page("page_standing_grants", "Standing grants", _section("permissions-grants"),
          "Approvals you gave that stay in place; revoke any of them.",
          in_settings=True),
+    # Next leaps 35-a: the programs on this PC Jarvis may read.
+    Page("page_programs", "Programs", _section("permissions-programs"),
+         "Which programs on this PC Jarvis may read, asked once per program, and the programs it never "
+         "touches (you can add to that list).",
+         in_settings=True),
     Page("page_maintenance", "Maintenance", _section("system-maintenance"),
          "Back up Iron Jarvis now, restore it from a backup, and restart it.",
          in_settings=True),

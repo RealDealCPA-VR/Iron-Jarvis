@@ -191,6 +191,22 @@ if sys.platform == "win32":
         "win32com.client.gencache", "win32timezone", "win32gui", "win32process", "win32api",
     ]
 
+# comtypes + Windows UI Automation (next leaps 35-a) -- iron_jarvis/
+# desktop_worker.py reads other programs' windows through UIAutomationCore.
+# comtypes writes Python code for a type library the first time it is asked
+# for it (comtypes.gen.*); a packaged app must never do that at run time, so
+# it is made HERE, at build time, and bundled. The child answers "no_library"
+# when it is missing, and the doctor's "desktop_read" check says so.
+if sys.platform == "win32":
+    import comtypes.client as _ct_client
+
+    _ct_client.GetModule("UIAutomationCore.dll")
+    import comtypes.gen.UIAutomationClient  # noqa: F401 -- proves it was made
+
+    _collect("comtypes")
+    hiddenimports += collect_submodules("comtypes")
+    hiddenimports += collect_submodules("comtypes.gen")
+
 # --- markitdown: structure-preserving PDF/office -> Markdown -----------------
 # Lazily imported inside iron_jarvis.documents.pdf_markdown (only when a PDF is
 # ingested into memory), so the daemon still BOOTS without any of these. But

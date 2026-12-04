@@ -1,9 +1,13 @@
 # Iron Jarvis — Computer Use (opt-in, safe by construction)
 
-Computer Use lets agents drive a real browser **of the app's own** (and, behind
-the strongest gates, a desktop) to do work no API exposes. It is **OFF by
-default** and built to a strict safety spec — every best practice below is
-enforced in code, not just documented.
+Computer Use lets agents drive a real browser **of the app's own** to do work
+no API exposes. It does not drive the Windows desktop: there is no such code.
+Reading another program's window on this PC is a separate, read-only feature
+(next leaps 35-a, `src/iron_jarvis/desktop/`): asked once per program, never
+for password managers, terminals, browsers, Windows security, sign-in or
+Settings, and it never presses or types. Computer Use is **OFF by default**
+and built to a strict safety spec — every best practice below is enforced in
+code, not just documented.
 
 This is **not** the feature that reads the tabs in the Chrome you use every day;
 that is **Your browser**, and the next section tells the two apart.

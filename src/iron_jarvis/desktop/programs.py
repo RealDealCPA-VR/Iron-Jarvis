@@ -195,6 +195,34 @@ class DesktopPrograms:
             db.refresh(rec)
             return before, _row(rec)
 
+    def switch(self, path: Any, access: str, *, expect: str | None = None) -> dict[str, Any]:
+        """A person's switch (Settings, an Undo press): set an EXISTING row's
+        access, checked and written in ONE transaction. Raises ``KeyError``
+        (no row), ``PermissionError`` (switching on a program the never list
+        names, the user's additions read in the same transaction) or
+        ``LookupError`` (``expect`` given and the row's access is not it)."""
+        key = clean_path(path)
+        if access not in SETTABLE:
+            raise ValueError("access must be off or read")
+        from .never import never_hit  # noqa: PLC0415
+
+        with Session(self._engine) as db:
+            rec = db.get(DesktopApp, key) if key else None
+            if rec is None:
+                raise KeyError(key)
+            if expect is not None and rec.access != expect:
+                raise LookupError(rec.access)
+            if access != ACCESS_OFF:
+                extra = [r.name for r in db.exec(select(DesktopNever)).all()]
+                if never_hit({"path": rec.program_path, "product": rec.name}, extra) is not None:
+                    raise PermissionError(rec.program_path)
+            rec.access = access
+            rec.unattended = False
+            db.add(rec)
+            db.commit()
+            db.refresh(rec)
+            return _row(rec)
+
     def touch(self, path: Any) -> None:
         """Stamp ``last_used_at``. Never raises."""
         key = clean_path(path)

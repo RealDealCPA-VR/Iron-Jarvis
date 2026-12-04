@@ -230,6 +230,12 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
     words: "downloaded files",
     tools: ["download_manage"],
   },
+  // Next leaps 35-a: other programs' windows on this PC — flagged content
+  // must not look into them, nor change which programs Jarvis may read.
+  {
+    words: "other programs' windows",
+    tools: ["desktop_windows", "desktop_look", "desktop_program_off"],
+  },
   {
     words: "spending",
     tools: ["generate_media"],

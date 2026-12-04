@@ -73,19 +73,22 @@ def restore_kind(platform: Any, path: str, prior: dict[str, Any] | None, desc: d
     name = str(prior.get("name") or path)
     if store is None:
         raise R.RecordError("This install cannot keep which programs Jarvis may read, so nothing was put back.")
-    row = store.get(path)
-    if row is None:
-        raise R.RecordError(f"{name} is no longer in the list of programs, so nothing was put back.")
     before = str(prior.get("access") or "")
     if before not in ("read", "act"):
         return f"undo: nothing to put back for {name}"
-    if row["access"] != "off":
-        raise R.RecordError(f"What Jarvis may do in {name} was changed since, so nothing was put back.")
-    from ..desktop.never import never_hit  # noqa: PLC0415
-
-    if never_hit({"path": path, "product": name}, store.never_names()) is not None:
-        raise R.RecordError(f"{name} is on the list of programs Jarvis never touches, so nothing was put back.")
-    store.set_access(path, before)
+    # Checked and written in ONE transaction: still off, and not on the never
+    # list. Acting is a later release's own answer, so an Undo gives back
+    # reading.
+    try:
+        store.switch(path, "read", expect="off")
+    except KeyError:
+        raise R.RecordError(f"{name} is no longer in the list of programs, so nothing was put back.") from None
+    except LookupError:
+        raise R.RecordError(f"What Jarvis may do in {name} was changed since, so nothing was put back.") from None
+    except PermissionError:
+        raise R.RecordError(
+            f"{name} is on the list of programs Jarvis never touches, so nothing was put back."
+        ) from None
     return f"undo: Jarvis may read {name} again"
 
 

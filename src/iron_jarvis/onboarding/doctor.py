@@ -753,6 +753,43 @@ def check_live_word() -> dict:
     )
 
 
+_DESKTOP_READ_OK: dict = {}
+
+
+def check_desktop_read() -> dict:
+    """Jarvis can read other programs' windows on this PC (next leaps 35-a).
+
+    RECOMMENDED. It really asks the desktop child (``desktop/client``) to load
+    Windows UI Automation, which proves the packaged app carries the code
+    comtypes makes for it at BUILD time (``packaging/ironjarvis.spec``). It
+    reads no window. A good answer is remembered for the process."""
+    import sys as _sys
+
+    name = "desktop_read"
+    if _sys.platform != "win32":
+        return _result(name, True, "Reading other programs' windows is for Windows only.", level=RECOMMENDED)
+    if _DESKTOP_READ_OK.get("ok"):
+        return _result(name, True, _DESKTOP_READ_OK["words"], level=RECOMMENDED)
+    import os as _os
+
+    from ..desktop.client import OFF_ENV, READY_S, ask_blocking
+
+    if _os.environ.get(OFF_ENV) == "off":
+        return _result(name, True, "Reading other programs' windows is turned off here.", level=RECOMMENDED)
+    out = ask_blocking({"op": "ready"}, READY_S)
+    if out.get("ok"):
+        words = "Jarvis can read the windows of programs you allow."
+        _DESKTOP_READ_OK.update(ok=True, words=words)
+        return _result(name, True, words, level=RECOMMENDED)
+    return _result(
+        name, False,
+        f"Jarvis cannot read other programs' windows on this PC ({out.get('error') or 'no answer'}).",
+        fix="If this is the packaged app and it keeps failing, its Windows UI Automation code is missing "
+        "from the build.",
+        level=RECOMMENDED,
+    )
+
+
 def check_local_ocr() -> dict:
     """Scanned pages can be read ON THIS PC (C-05).
 
@@ -1024,6 +1061,7 @@ CHECKS = [
     check_search_model,
     check_live_excel,
     check_live_word,
+    check_desktop_read,
     check_legacy_office,
     check_guide_docs,
     check_browser_addon,

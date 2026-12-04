@@ -433,6 +433,11 @@ _OFF_ROSTER_BY_DESIGN = {
     # agent run has no business changing what another app may do. Pinned by
     # tests/test_next_leaps_44a_app_tasks.py.
     "app_tasks", "app_tasks_off",
+    # Next leaps 35-a: other programs' windows on this PC, read only from a
+    # chat-page turn where the owner answers each program's question; chat
+    # arms them (autoselect.wants_desktop, settings.records_desktop). An
+    # agent run's roster never carries them. Pinned by tests/test_leap35a_*.
+    "desktop_windows", "desktop_look", "desktop_programs", "desktop_program_off",
     # Next leaps 43-a: the model library from chat, where the owner is
     # present (a download asks on its own once-only card, every time); chat
     # arms them (settings.records_library.library_tools_for). Pinned by

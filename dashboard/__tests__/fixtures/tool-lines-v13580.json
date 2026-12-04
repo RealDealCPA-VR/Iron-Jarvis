@@ -356,6 +356,22 @@
       "ok": "handed work to another computer",
       "failed": "tried a hand-off to another computer and it failed"
     },
+    "desktop_look": {
+      "ok": "read a program's window",
+      "failed": "tried a program window read and it failed"
+    },
+    "desktop_program_off": {
+      "ok": "stopped Jarvis reading a program",
+      "failed": "tried a program switch and it failed"
+    },
+    "desktop_programs": {
+      "ok": "listed which programs Jarvis may read",
+      "failed": "tried a programs list and it failed"
+    },
+    "desktop_windows": {
+      "ok": "listed the programs with a window open",
+      "failed": "tried an open programs list and it failed"
+    },
     "document_versions": {
       "ok": "listed a document's earlier versions",
       "failed": "tried a document versions listing and it failed"

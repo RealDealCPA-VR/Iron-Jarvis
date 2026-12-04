@@ -310,6 +310,11 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Next leaps 44-a: which other apps may hand Jarvis tasks.
   app_tasks: { did: "Listed which other apps may hand Jarvis tasks", noun: "other apps list" },
   app_tasks_off: { did: "Stopped an app handing Jarvis tasks", noun: "other app switch" },
+  // Next leaps 35-a: other programs' windows on this PC.
+  desktop_windows: { did: "Listed the programs with a window open", noun: "open programs list" },
+  desktop_look: { did: "Read a program's window", noun: "program window read" },
+  desktop_programs: { did: "Listed which programs Jarvis may read", noun: "programs list" },
+  desktop_program_off: { did: "Stopped Jarvis reading a program", noun: "program switch" },
   // Next leaps 43-a: the model library.
   model_library: { did: "Looked at which models fit this PC", noun: "model library" },
   model_download: { did: "Started downloading a model", noun: "model download" },

@@ -96,6 +96,10 @@
     "create_agent",
     "delegate",
     "delegate_remote",
+    "desktop_look",
+    "desktop_program_off",
+    "desktop_programs",
+    "desktop_windows",
     "document_versions",
     "docx_edit",
     "download_manage",
@@ -392,6 +396,10 @@
     "create_agent": "create a new agent",
     "delegate": "hand part of the work to a helper agent",
     "delegate_remote": "hand work to another computer",
+    "desktop_look": "read a program's window",
+    "desktop_program_off": "stop Jarvis reading a program",
+    "desktop_programs": "list which programs Jarvis may read",
+    "desktop_windows": "list the programs with a window open",
     "document_versions": "list a document's earlier versions",
     "docx_edit": "change a file",
     "download_manage": "rename, move or copy a file your browser downloaded",
@@ -908,6 +916,22 @@
     "delegate_remote": [
       "Handed work to another computer",
       "Handing work to another computer"
+    ],
+    "desktop_look": [
+      "Read a program's window",
+      "Reading a program's window"
+    ],
+    "desktop_program_off": [
+      "Stopped Jarvis reading a program",
+      "Stopping Jarvis reading a program"
+    ],
+    "desktop_programs": [
+      "Listed which programs Jarvis may read",
+      "Listing which programs Jarvis may read"
+    ],
+    "desktop_windows": [
+      "Listed the programs with a window open",
+      "Listing the programs with a window open"
     ],
     "document_versions": [
       "Listed a document's earlier versions",
@@ -1646,6 +1670,10 @@
     "create_agent": "",
     "delegate": "",
     "delegate_remote": "",
+    "desktop_look": "",
+    "desktop_program_off": "",
+    "desktop_programs": "",
+    "desktop_windows": "",
     "document_versions": "",
     "docx_edit": "change",
     "download_manage": "",
