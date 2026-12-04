@@ -950,6 +950,13 @@
       <input id="review-name" type="text" placeholder="Name, e.g. Enter a new invoice" aria-label="Name of the task" autocomplete="off" />
       <input id="review-description" type="text" placeholder="What it is for (optional)" aria-label="What the task is for" autocomplete="off" maxlength="300" />
       <ol id="review-steps"></ol>
+      <!-- 07-b: what shows it worked. A schedule's run says Done only when
+           every one of these is true on the last page. -->
+      <fieldset id="review-proof">
+        <legend>What shows it worked?</legend>
+        <div id="review-proof-rows"></div>
+        <button class="ghost" id="review-proof-add" type="button" title="Add something the last page shows when the task worked. A run says Done only when each one is true.">Add a check</button>
+      </fieldset>
       <p class="note" id="review-note" role="status"></p>
       <div class="row">
         <button class="primary" id="review-save" type="button" title="Saves the task as a skill you can use from the / list here and in chat.">Save skill</button>

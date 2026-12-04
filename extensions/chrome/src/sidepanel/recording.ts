@@ -119,6 +119,39 @@ export function reviewRows(steps: RecordedStepIn[]): ReviewRow[] {
   }));
 }
 
+// --- 07-b: what shows it worked ---------------------------------------------
+
+/** The three kinds of check, in the order the list offers them. */
+export const PROOF_KINDS = [
+  { kind: "address_contains", label: "The address contains" },
+  { kind: "text_present", label: "The page says" },
+  { kind: "element_present", label: "The page shows a button named" },
+] as const;
+/** At most this many checks, each at most this long (the daemon's own caps). */
+export const PROOF_MAX = 5;
+export const PROOF_VALUE_CHARS = 200;
+
+export interface ProofRow {
+  kind: string;
+  value: string;
+}
+
+/** The checks as Iron Jarvis takes them (`record_save`'s `proof`): a blank
+ *  one is left out, a button check names its role, and no more than
+ *  PROOF_MAX are sent. */
+export function proofChecks(rows: ProofRow[]): Record<string, string>[] {
+  const out: Record<string, string>[] = [];
+  for (const row of rows) {
+    const value = row.value.replace(/\s+/g, " ").trim().slice(0, PROOF_VALUE_CHARS);
+    if (!value || !PROOF_KINDS.some((k) => k.kind === row.kind)) continue;
+    const check: Record<string, string> = { kind: row.kind, value };
+    if (row.kind === "element_present") check["role"] = "button";
+    out.push(check);
+    if (out.length >= PROOF_MAX) break;
+  }
+  return out;
+}
+
 /** The steps as Iron Jarvis takes them (`record_save`). */
 export function saveSteps(rows: ReviewRow[]): Record<string, unknown>[] {
   return rows.map((row) => {
@@ -177,6 +210,7 @@ const $ = (id: string): HTMLElement | null => document.getElementById(id);
 
 export class RecordingPanel {
   private rows: ReviewRow[] = [];
+  private proof: ProofRow[] = [];
   private saving = false;
 
   constructor(private readonly deps: RecordingDeps) {
@@ -190,6 +224,59 @@ export class RecordingPanel {
     $("record-stop")?.addEventListener("click", () => void this.stop());
     $("review-save")?.addEventListener("click", () => void this.save());
     $("review-discard")?.addEventListener("click", () => this.closeReview());
+    $("review-proof-add")?.addEventListener("click", () => this.addCheck());
+  }
+
+  /** 07-b: one more "What shows it worked?" row (at most PROOF_MAX). */
+  addCheck(): void {
+    if (this.proof.length >= PROOF_MAX) return;
+    this.proof.push({ kind: "text_present", value: "" });
+    this.paintProof();
+  }
+
+  private paintProof(): void {
+    const box = $("review-proof-rows");
+    if (!box) return;
+    box.textContent = "";
+    this.proof.forEach((row, index) => {
+      const line = document.createElement("div");
+      line.className = "proof-row";
+      const kind = document.createElement("select");
+      kind.setAttribute("aria-label", `Check ${index + 1}: what to look for`);
+      for (const k of PROOF_KINDS) {
+        const option = document.createElement("option");
+        option.value = k.kind;
+        option.textContent = k.label;
+        option.selected = k.kind === row.kind;
+        kind.append(option);
+      }
+      kind.addEventListener("change", () => {
+        row.kind = kind.value;
+      });
+      const value = document.createElement("input");
+      value.type = "text";
+      value.maxLength = PROOF_VALUE_CHARS;
+      value.autocomplete = "off";
+      value.value = row.value;
+      value.placeholder = "e.g. Saved";
+      value.setAttribute("aria-label", `Check ${index + 1}: the words`);
+      value.addEventListener("input", () => {
+        row.value = value.value;
+      });
+      const drop = document.createElement("button");
+      drop.type = "button";
+      drop.className = "ghost";
+      drop.textContent = "Remove";
+      drop.title = "Remove this check";
+      drop.addEventListener("click", () => {
+        this.proof.splice(index, 1);
+        this.paintProof();
+      });
+      line.append(kind, value, drop);
+      box.append(line);
+    });
+    const add = $("review-proof-add") as HTMLButtonElement | null;
+    if (add) add.disabled = this.proof.length >= PROOF_MAX;
   }
 
   /** On open: a recording running in this browser shows its strip again; one
@@ -311,6 +398,8 @@ export class RecordingPanel {
     if (desc) desc.value = "";
     this.note("");
     this.paintRows();
+    this.proof = [];
+    this.paintProof();
   }
 
   closeReview(): void {
@@ -424,6 +513,7 @@ export class RecordingPanel {
       name,
       description,
       steps: saveSteps(this.rows),
+      proof: proofChecks(this.proof),
     });
     if (!sent) {
       this.saving = false;

@@ -227,6 +227,11 @@ _OFF_ROSTER_BY_DESIGN = {
     # (capability_search/phrasings.py), pinned by
     # tests/test_leap07a_open_lock.py.
     "jarvis_browser_status", "jarvis_browser_open",
+    # Next leaps 07-b: a recorded task's replay runs only through its
+    # schedule's door (browser/replay.fire, with nobody there and both
+    # yeses), never from a roster; any other caller is refused in words
+    # (tests/test_leap07b_never_yours.py).
+    "browser_replay",
     # SETTINGS FROM CHAT (calm UI redesign S3/S4) — the same reasoning as the
     # browser: they change the user's own configuration and ask for their
     # credentials, so they belong to the surface where the user is present to
