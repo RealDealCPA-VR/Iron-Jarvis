@@ -271,8 +271,11 @@ class EdgePageHost:
         self._px = EH.EdgeProcesses(background=False)
         self._ctx: Any = None
         self._closed = False
-        #: page -> (cdp session, frame id, loader id, execution context id)
-        self._worlds: dict[int, tuple[Any, str, str, int]] = {}
+        #: id(page) -> (the page itself, cdp session, frame id, loader id,
+        #: execution context id). The entry holds the page, so its id is not
+        #: handed to another page while the entry stands, and an entry whose
+        #: page is no longer open is dropped (see :meth:`_forget_closed_worlds`).
+        self._worlds: dict[int, tuple[Any, Any, str, str, int]] = {}
 
     async def start(self) -> None:
         work = self._profile.parent
@@ -375,17 +378,27 @@ class EdgePageHost:
             return await page.screenshot(type="jpeg", quality=70, timeout=10_000)
         return await page.screenshot(type="png", timeout=10_000)
 
+    def _forget_closed_worlds(self) -> None:
+        """Drop the kept world of every page that is no longer open (a pop-up
+        or a page that closed itself never passes through :meth:`close_page`),
+        matched by the page object itself, never by its id alone."""
+        open_pages = {id(p): p for p in self.pages()}
+        for key, entry in list(self._worlds.items()):
+            if open_pages.get(key) is not entry[0]:
+                self._worlds.pop(key, None)
+
     async def _world(self, page: Any, *, fresh: bool = False) -> tuple[Any, int]:
         """The page's isolated world with the reader installed: one per
         document (a new document, a new world; the reader's element ids live
         as long as the document)."""
+        self._forget_closed_worlds()
         known = self._worlds.get(id(page))
-        session = known[0] if known else await self._ctx.new_cdp_session(page)
+        session = known[1] if known else await self._ctx.new_cdp_session(page)
         tree = await session.send("Page.getFrameTree")
         frame = dict(tree.get("frameTree", {}).get("frame", {}))
         frame_id, loader = str(frame.get("id") or ""), str(frame.get("loaderId") or "")
-        if known and not fresh and known[1] == frame_id and known[2] == loader:
-            return session, known[3]
+        if known and not fresh and known[2] == frame_id and known[3] == loader:
+            return session, known[4]
         made = await session.send(
             "Page.createIsolatedWorld",
             {"frameId": frame_id, "worldName": WORLD_NAME, "grantUniveralAccess": False},
@@ -396,7 +409,7 @@ class EdgePageHost:
         )
         if installed.get("exceptionDetails"):
             raise BrowserError(BrowserErrorCode.EXTENSION_ERROR, detail="the page reader did not start")
-        self._worlds[id(page)] = (session, frame_id, loader, context_id)
+        self._worlds[id(page)] = (page, session, frame_id, loader, context_id)
         return session, context_id
 
     async def page_call(self, page: Any, op: str, params: dict[str, Any]) -> dict[str, Any]:

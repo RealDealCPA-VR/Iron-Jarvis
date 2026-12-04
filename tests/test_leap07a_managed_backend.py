@@ -536,3 +536,101 @@ def test_a_page_reader_error_in_the_jarvis_browser_names_its_own_status(jarvis, 
     assert "The Jarvis browser reported an error: reader gone" in (res.error or ""), res.error
     assert "jarvis_browser_status" in (res.error or "")
     assert "chrome://extensions" not in (res.error or "") and "add-on" not in (res.error or "")
+
+
+# --------------------------------------------------------------------------- #
+# the real EdgePageHost's kept page worlds (07-a, the reviewer's round-5 note)
+# --------------------------------------------------------------------------- #
+
+
+class _WorldSession:
+    """One CDP session of one page; it raises once its page is closed."""
+
+    def __init__(self, page) -> None:
+        self.page = page
+
+    async def send(self, method, params=None):
+        if self.page.closed:
+            raise RuntimeError(f"Target page, context or browser has been closed ({self.page.name})")
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "F", "loaderId": "L"}}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 7}
+        if method == "Runtime.evaluate" and (params or {}).get("returnByValue"):
+            return {"result": {"value": {"ok": True, "result": {"from": self.page.name}}}}
+        return {}
+
+
+class _WorldPage:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.closed = False
+
+
+class _WorldContext:
+    def __init__(self) -> None:
+        self.pages: list[_WorldPage] = []
+        self.sessions = 0
+
+    async def new_cdp_session(self, page):
+        self.sessions += 1
+        return _WorldSession(page)
+
+
+def _edge_host(tmp_path):
+    from iron_jarvis.browser.managed_backend import EdgePageHost
+
+    host = EdgePageHost(edge="", profile=tmp_path / "profile", reader="0")
+    host._ctx = _WorldContext()
+    return host
+
+
+def test_a_page_that_closed_itself_leaves_no_kept_world(tmp_path):
+    """A pop-up or a page that closed itself never passes through close_page:
+    its kept world is dropped at the next read, so the next page never reuses
+    its dead session."""
+    host = _edge_host(tmp_path)
+    popup, tab = _WorldPage("popup"), _WorldPage("tab")
+    host._ctx.pages[:] = [popup, tab]
+
+    async def go():
+        first = await host.page_call(popup, "read_page", {})
+        popup.closed = True
+        host._ctx.pages.remove(popup)  # it closed itself: close_page never ran
+        second = await host.page_call(tab, "read_page", {})
+        return first, second
+
+    first, second = asyncio.run(go())
+    assert first["result"] == {"from": "popup"} and second["result"] == {"from": "tab"}
+    assert [entry[0] for entry in host._worlds.values()] == [tab]
+
+
+def test_a_kept_world_is_matched_by_its_page_never_by_its_id_alone(tmp_path):
+    """The id of a closed page can be handed to a new page object: a kept
+    world filed under that id but made for another page is never used."""
+    host = _edge_host(tmp_path)
+    gone, fresh = _WorldPage("gone"), _WorldPage("fresh")
+    gone.closed = True
+    host._ctx.pages[:] = [fresh]
+    # the state an id reuse leaves behind: the dead page's world under the new page's id
+    host._worlds[id(fresh)] = (gone, _WorldSession(gone), "F", "L", 7)
+
+    async def go():
+        return await host.page_call(fresh, "read_page", {})
+
+    reply = asyncio.run(go())
+    assert reply["result"] == {"from": "fresh"}
+    assert host._worlds[id(fresh)][0] is fresh and host._ctx.sessions == 1
+
+
+def test_an_open_page_keeps_its_world_between_reads(tmp_path):
+    host = _edge_host(tmp_path)
+    tab = _WorldPage("tab")
+    host._ctx.pages[:] = [tab]
+
+    async def go():
+        await host.page_call(tab, "read_page", {})
+        await host.page_call(tab, "read_page", {})
+
+    asyncio.run(go())
+    assert host._ctx.sessions == 1 and len(host._worlds) == 1
