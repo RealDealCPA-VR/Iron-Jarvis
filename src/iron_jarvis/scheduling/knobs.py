@@ -54,6 +54,9 @@ KNOB_KEYS: tuple[str, ...] = (
     "context_from",
     "script",
     "skip_memory",
+    # Next leaps 07-b: a recorded task run in the Jarvis browser.
+    "browser",
+    "replay",
 )
 #: A pre-run script may run this long at most (seconds).
 SCRIPT_TIMEOUT_MAX = 120
@@ -158,6 +161,9 @@ def decode_knobs(payload: Any) -> dict[str, Any]:
         "context_from": _str_or_empty(p.get("context_from")),
         "script": script.as_payload() if script is not None else None,
         "skip_memory": p.get("skip_memory") is True,
+        # 07-b: "jarvis" and the recorded task's name, or "" (never coerced).
+        "browser": _str_or_empty(p.get("browser")),
+        "replay": _str_or_empty(p.get("replay")),
     }
 
 
@@ -260,6 +266,18 @@ def validate_knobs(
                 raise KnobError("script cwd must be 'workspace' or 'home'")
     if "skip_memory" in payload and not isinstance(payload.get("skip_memory"), bool):
         raise KnobError("skip_memory must be true or false")
+    if "browser" in payload or "replay" in payload:
+        # 07-b: a recorded task runs in the Jarvis browser, never in Your
+        # browser; the rest (the browser on, a recording with a check) is
+        # read by ``browser/replay.check_schedule_knob``.
+        if payload.get("browser") != "jarvis":
+            raise KnobError(
+                "A schedule runs a recorded task only in the Jarvis browser (browser: \"jarvis\"), "
+                "never in Your browser."
+            )
+        raw_replay = payload.get("replay")
+        if not isinstance(raw_replay, str) or not raw_replay.strip():
+            raise KnobError("replay must name the recorded task to run in the Jarvis browser")
 
 
 def merge_payload(current: Any, payload_set: Any, payload_unset: Any) -> dict[str, Any]:

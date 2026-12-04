@@ -334,12 +334,16 @@ class ComputerUseHarness:
         kind = cp.verify.get("kind")
         arg = cp.verify.get("arg")
 
+        # 07-b: the three checks are ONE set of pure functions
+        # (``browser/endstate.py``), shared with a recorded task's proof.
+        from ..browser import endstate as _endstate
+
         if kind == "url_contains":
-            ok = bool(arg) and str(arg) in page.url
+            ok = bool(arg) and _endstate.address_contains(page.url, arg)
             return ok, f"url={page.url!r} contains {arg!r}: {ok}"
 
         if kind == "text_present":
-            ok = bool(arg) and str(arg) in page.text
+            ok = bool(arg) and _endstate.text_present(page.text, arg)
             return ok, f"text_present {arg!r}: {ok}"
 
         if kind == "dom_has":
@@ -350,18 +354,9 @@ class ComputerUseHarness:
 
     @staticmethod
     def _dom_has(page: Page, arg: Any) -> bool:
-        for el in page.a11y_tree:
-            if isinstance(arg, dict):
-                role_ok = "role" not in arg or str(el.get("role", "")).lower() == str(arg["role"]).lower()
-                name_ok = "name" not in arg or str(arg["name"]).lower() in str(el.get("name", "")).lower()
-                if role_ok and name_ok:
-                    return True
-            else:
-                needle = str(arg).lower()
-                hay = f"{el.get('role', '')} {el.get('name', '')}".lower()
-                if needle in hay:
-                    return True
-        return False
+        from ..browser.endstate import element_present
+
+        return element_present(page.a11y_tree, arg)
 
     # ------------------------------------------------------------------ #
     # Persistence

@@ -464,6 +464,17 @@ def save_recording(
 
     if scan_context(name, source="recording name", cap=None).blocked:
         raise RecordingRefused("That name looks like instructions to an AI. Use another name.")
+    # 07-b: what shows it worked (the review's "What shows it worked?"),
+    # bounded and scanned like every other page word.
+    from .endstate import clean_proof
+
+    proof = clean_proof(body_in.get("proof"))
+    for i, check in enumerate(proof, start=1):
+        if scan_context(check["value"], source=f"recorded check {i}", cap=None).blocked:
+            raise RecordingRefused(
+                f"Check {i}'s words look like instructions to an AI, so this recording was"
+                " not saved. Delete that check and save again."
+            )
     description = _flat(body_in.get("description"), P.RECORDING_DESCRIPTION_CHARS)
     if description and scan_context(description, source="recording description", cap=None).blocked:
         raise RecordingRefused("That description looks like instructions to an AI. Write another.")
@@ -512,12 +523,97 @@ def save_recording(
         meta["argument-hint"] = " ".join(f"[{v}]" for v in values)
     body = compose_body(name, steps, recorded_on=when.date().isoformat())
     path = write_skill_md(skill_dir, meta, body)
+    # 07-b: the steps a schedule replays BY CODE, beside SKILL.md: the cleaned
+    # steps (never a value the user typed: ``clean_steps`` keeps only the
+    # review's "Always type" text) and the proof checks. Its hash is part of
+    # the standing OK a schedule runs it under, so an edited recording asks
+    # again (``browser/replay.py``).
+    write_steps(skill_dir, name, steps, proof)
     if reg is not None:
         try:
             reg.repopulate(home, getattr(config, "extra_skill_paths", None))
         except Exception:  # noqa: BLE001 — the file is saved; the next boot reads it
             pass
     return Saved(name=name, path=path, steps=len(steps), values=values, hosts=hosts)
+
+
+#: The file a recording's steps are kept in, beside ``SKILL.md`` (07-b).
+STEPS_FILE = "steps.json"
+STEPS_VERSION = 1
+
+
+def write_steps(skill_dir: Path, name: str, steps: list[dict[str, Any]], proof: list[dict[str, str]]) -> Path:
+    """Write ``steps.json`` (BLOCKING). Only the cleaned steps and checks."""
+    doc = {"version": STEPS_VERSION, "name": name, "steps": steps, "proof": proof}
+    path = Path(skill_dir) / STEPS_FILE
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def steps_hash(data: bytes) -> str:
+    """The hash a schedule's standing OK names: sha256 of the file's bytes."""
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclass
+class Recording:
+    """A recorded task as a schedule replays it (07-b)."""
+
+    name: str
+    steps: list[dict[str, Any]]
+    proof: list[dict[str, str]]
+    sha: str
+    path: Path
+
+    @property
+    def hosts(self) -> list[str]:
+        return hosts_of(self.steps)
+
+    @property
+    def values(self) -> list[str]:
+        return values_of(self.steps)
+
+
+def load_recording(platform: Any, name: str) -> Recording:
+    """The recorded skill ``name``'s ``steps.json``, checked AGAIN as a save
+    checks it (``clean_steps``, the page-word scan, the proof's bounds), with
+    the hash of the bytes read. BLOCKING. Raises :class:`RecordingRefused`."""
+    from .endstate import clean_proof
+
+    name = str(name or "").strip()
+    reg = getattr(platform, "skills", None)
+    try:
+        sk = reg.get(name) if reg is not None and name else None
+    except Exception:  # noqa: BLE001
+        sk = None
+    if sk is None or str(getattr(sk, "created_by", "") or "") != CREATED_BY:
+        raise RecordingRefused(f"There is no recorded task called “{_flat(name, 80)}”.")
+    path = Path(getattr(sk, "dir", "") or "") / STEPS_FILE
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise RecordingRefused(
+            f"“{sk.name}” was recorded before tasks could run on a schedule. Record it again."
+        ) from None
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise RecordingRefused(f"The steps of “{sk.name}” could not be read. Record it again.") from None
+    if not isinstance(doc, dict):
+        raise RecordingRefused(f"The steps of “{sk.name}” could not be read. Record it again.")
+    steps = clean_steps(doc.get("steps"))
+    _scan_steps(steps)
+    proof = clean_proof(doc.get("proof"))
+    from ..core.promptguard import scan_context
+
+    for i, check in enumerate(proof, start=1):
+        if scan_context(check["value"], source=f"recorded check {i}", cap=None).blocked:
+            raise RecordingRefused(
+                f"Check {i} of “{sk.name}” looks like instructions to an AI. Record it again."
+            )
+    return Recording(name=sk.name, steps=steps, proof=proof, sha=steps_hash(data), path=path)
 
 
 def recorded_skill(platform: Any, name: str) -> bool:

@@ -159,6 +159,31 @@ NO_PASSWORDS = (
 SENSITIVE_FIELD_MARK = "sensitive_field"
 
 
+def downloads_folder() -> Path:
+    """07-b: where the Jarvis browser saves a download: a folder of its own
+    in the user's Downloads folder (never inside the profile, a protected
+    folder the file tools cannot read)."""
+    return Path.home() / "Downloads" / "Jarvis browser"
+
+
+def free_name(folder: Path, name: str) -> Path:
+    """``folder/name``, or ``folder/name (2)`` and so on when taken. BLOCKING."""
+    base = Path(name).stem or "download"
+    ext = Path(name).suffix
+    target = folder / f"{base}{ext}"
+    n = 2
+    while target.exists() and n < 1000:
+        target = folder / f"{base} ({n}){ext}"
+        n += 1
+    return target
+
+
+async def _maybe_await(value: Any) -> Any:
+    if asyncio.iscoroutine(value) or isinstance(value, asyncio.Future):
+        return await value
+    return value
+
+
 def folder_of(home: "str | Path") -> Path:
     """``<home>/jarvis-browser``: the protected root."""
     return Path(home) / FOLDER
@@ -263,11 +288,18 @@ class EdgePageHost:
     """The Jarvis browser's Edge, driven by Playwright's async API on the
     browser thread. :meth:`kill` is the one method another thread may call."""
 
-    def __init__(self, *, edge: str, profile: Path, reader: str, node: str = "") -> None:
+    def __init__(
+        self, *, edge: str, profile: Path, reader: str, node: str = "",
+        downloads: "Path | None" = None, on_download: "Callable[[dict[str, Any]], Any] | None" = None,
+    ) -> None:
         self._edge = edge
         self._profile = profile
         self._reader = reader
         self._node = node
+        #: 07-b: where a download is saved (the folder the card names), and
+        #: who is told of it (``ManagedBackend.note_download``).
+        self._downloads = downloads
+        self._on_download = on_download
         self._px = EH.EdgeProcesses(background=False)
         self._ctx: Any = None
         self._closed = False
@@ -290,7 +322,10 @@ class EdgePageHost:
             executable_path=self._edge,
             headless=True,
             viewport=dict(VIEWPORT),
-            accept_downloads=False,
+            # 07-b: a download is accepted and saved into the folder the card
+            # names, then goes through the same verified list as Your
+            # browser's (``ManagedBackend.note_download``).
+            accept_downloads=self._downloads is not None,
             handle_sigint=False,
             handle_sigterm=False,
             handle_sighup=False,
@@ -298,7 +333,31 @@ class EdgePageHost:
             timeout=START_TIMEOUT_S * 1000,
         )
         self._ctx.on("close", lambda *_a: setattr(self, "_closed", True))
+        if self._downloads is not None:
+            for page in list(self._ctx.pages):
+                page.on("download", self._saved_download)
+            self._ctx.on("page", lambda page: page.on("download", self._saved_download))
         self._px.remember(self._px.members())
+
+    async def _saved_download(self, download: Any) -> None:
+        """07-b: save one download into the card's folder under a name not
+        taken yet, and report it. Never raises (a failed save is logged)."""
+        try:
+            folder = Path(self._downloads or ".")
+            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+            name = Path(str(download.suggested_filename or "download")).name or "download"
+            target = await asyncio.to_thread(free_name, folder, name)
+            await download.save_as(str(target))
+            size = await asyncio.to_thread(lambda: target.stat().st_size)
+            if self._on_download is not None:
+                await _maybe_await(self._on_download({
+                    "filename": str(target.resolve()),
+                    "source_url": str(getattr(download, "url", "") or ""),
+                    "final_url": str(getattr(download, "url", "") or ""),
+                    "bytes": int(size),
+                }))
+        except Exception:  # noqa: BLE001
+            logger.warning("a download in the Jarvis browser could not be saved", exc_info=True)
 
     async def clear_site(self, host: str) -> None:
         """Forget what the kept profile holds for ``host``: the cookies set on
@@ -510,6 +569,11 @@ class ManagedBackend:
         self._window_ender = window_ender or _end_window
         self._edge_finder = edge_finder or EH.edge_executable
         self._thread = EH.Host("ij-jarvis-browser")
+        #: 07-b: the folder the Jarvis browser saves downloads into (the card
+        #: names it), and the bus its verified downloads are published on
+        #: (the platform sets it), so ``download_manage`` sees them.
+        self.downloads_dir: Path = downloads_folder()
+        self.event_bus: Any = None
         # The runtime's hooks (``BrowserRuntime.__init__`` installs them).
         self.access_reader: "Callable[[], str] | None" = None
         self.on_tab_removed: "Callable[[Any], None] | None" = None
@@ -568,6 +632,25 @@ class ManagedBackend:
     def last_used(self) -> float:
         with self._state:
             return self._last_used
+
+    async def note_download(self, report: dict[str, Any]) -> dict[str, Any] | None:
+        """07-b: one finished download, checked as Your browser's are
+        (``extension_backend.download_bus_payload``: an absolute path, or no
+        path at all) and published as ``browser.download_completed`` with the
+        same scrub, so the downloads list records it. Returns the payload, or
+        None when nothing was published."""
+        from .extension_backend import bus_payload, download_bus_payload
+
+        payload, problem = download_bus_payload(dict(report or {}))
+        if problem:
+            logger.warning("a Jarvis browser download had no usable path: %s", problem)
+            return None
+        bus = self.event_bus
+        if bus is None:
+            return None
+        published = bus_payload(P.EVENT_DOWNLOAD_COMPLETED, payload)
+        await _maybe_await(bus.publish("browser.download_completed", published))
+        return published
 
     def refusal_now(self) -> str:
         """The words that refuse every command right now, or "": the sign-in
@@ -694,7 +777,10 @@ class ManagedBackend:
             raise _refuse(NO_READER)
         reader = await asyncio.to_thread(found.read_text, encoding="utf-8")
         await asyncio.to_thread(seed_profile, self.profile)
-        return EdgePageHost(edge=edge, profile=self.profile, reader=reader, node=node)
+        return EdgePageHost(
+            edge=edge, profile=self.profile, reader=reader, node=node,
+            downloads=self.downloads_dir, on_download=self.note_download,
+        )
 
     async def _drop_host(self) -> None:
         host, self._host = self._host, None

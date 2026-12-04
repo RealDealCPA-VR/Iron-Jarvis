@@ -7,9 +7,11 @@ One row per site (its host, lower case, no port), the table
   open and read it, never act on it) or ``act`` (it may also act on it, each
   action through the risk door as in Your browser). The switch on the card is
   ``act`` when on and ``off`` when off; ``read`` is kept for the later phases.
-* ``unattended``: whether it may run there with nobody present (07-b). It is
-  ALWAYS False in 07-a: nothing in this phase runs unattended, and the route
-  that changes a row refuses to turn it on.
+* ``unattended``: whether a recorded task may run there with nobody present
+  (07-b). Turned on ONLY by :meth:`JarvisSites.set_unattended`, which the
+  user's press on a schedule's "Let it run with nobody there" calls, once per
+  site, by name (``browser/replay.allow_schedule``); the card's switch can
+  turn it off, never on. A site switched off or to read loses it.
 
 A site with NO row is asked about once, by name, the first time a task wants
 to open it ("Let the Jarvis browser open example.com?"); a yes writes the row
@@ -112,7 +114,7 @@ class JarvisSites:
 
     def set_access(self, host: str, access: str) -> dict[str, Any]:
         """Write the row's access (made when missing). ``unattended`` is
-        never turned on here (07-a)."""
+        never turned on here, and is turned off with anything but ``act``."""
         key = clean_host(host)
         if not key:
             raise ValueError("a site needs a host name, like example.com")
@@ -124,10 +126,42 @@ class JarvisSites:
                 rec = JarvisBrowserSite(host=key, access=access)
             else:
                 rec.access = access
+            if access != ACCESS_ACT:
+                # 07-b: running with nobody there needs the site switched on.
+                rec.unattended = False
             db.add(rec)
             db.commit()
             db.refresh(rec)
             return _row(rec)
+
+    def set_unattended(self, host: str, on: bool) -> dict[str, Any]:
+        """07-b: whether a recorded task may run on ``host`` with nobody
+        there. Turning it on switches the site on (``act``) too; the row is
+        made when missing. BLOCKING."""
+        key = clean_host(host)
+        if not key:
+            raise ValueError("a site needs a host name, like example.com")
+        with Session(self._engine) as db:
+            rec = db.get(JarvisBrowserSite, key)
+            if rec is None:
+                if not on:
+                    return {"host": key, "access": None, "unattended": False}
+                rec = JarvisBrowserSite(host=key, access=ACCESS_ACT)
+            if on:
+                rec.access = ACCESS_ACT
+            rec.unattended = bool(on)
+            db.add(rec)
+            db.commit()
+            db.refresh(rec)
+            return _row(rec)
+
+    def unattended_ok(self, host: str) -> bool:
+        """``act`` AND ``unattended`` on ``host``. Never raises."""
+        try:
+            row = self.get(host)
+        except Exception:  # noqa: BLE001 — unreadable: no
+            return False
+        return bool(row) and row.get("access") == ACCESS_ACT and bool(row.get("unattended"))
 
     def touch(self, host: str) -> None:
         """Stamp ``last_used_at`` on an existing row. Never raises."""

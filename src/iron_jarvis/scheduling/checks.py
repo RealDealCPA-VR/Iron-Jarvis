@@ -321,3 +321,12 @@ def check_payload(platform: Any, name: str, kind: str, payload: dict, *, from_us
         )
     except knobs.KnobError as exc:
         raise ScheduleRefused(status_code=exc.status, detail=exc.detail) from None
+    if isinstance(payload, dict) and ("browser" in payload or "replay" in payload):
+        # 07-b: the Jarvis browser on, a recording with a check, no value
+        # asked each time (``browser/replay.check_schedule_knob``).
+        from ..browser.replay import check_schedule_knob
+
+        try:
+            check_schedule_knob(platform, payload)
+        except knobs.KnobError as exc:
+            raise ScheduleRefused(status_code=exc.status, detail=exc.detail) from None

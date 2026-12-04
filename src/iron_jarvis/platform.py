@@ -1322,8 +1322,15 @@ def build_platform(
         access_setting="jarvis_browser_access",
         sites=JarvisSites(engine),
     )
+    # 07-b: its downloads reach the same verified list as Your browser's.
+    jarvis_browser.backend.event_bus = event_bus
     for tool in browser_tools(browser, jarvis=jarvis_browser):
         registry.register(tool)
+    # 07-b: a recorded task, run in the Jarvis browser by code (its schedule's
+    # door, ``browser/replay.fire``); never in Your browser.
+    from .browser.tools import BrowserReplayTool
+
+    registry.register(BrowserReplayTool(jarvis_browser, skills=skills))
     from .browser.jarvis_tools import jarvis_browser_tools
 
     for tool in jarvis_browser_tools(jarvis_browser):
@@ -2210,7 +2217,7 @@ def build_platform(
 
     def _deliver_outcome(
         task, payload: dict, status: str, detail: str, *, bell_says: bool = False,
-        asked: str = "",
+        asked: str = "", picture: str = "",
     ) -> None:
         # A schedule is explicit intent, so the default audience is EVERY
         # destination ("This PC" included) — the pre-v1.119 default (default
@@ -2234,6 +2241,9 @@ def build_platform(
 
         named = LOCAL_ONLY_SCHEDULE_TITLE if payload.get("local_only") is True else f"Schedule “{task.name}”"
         message = f"{named}: {head}" + (f" — {excerpt}" if excerpt else "")
+        if picture:
+            # 07-b: a recorded task's run names its picture's place on this PC.
+            message += f" Picture: {picture}"
         try:
             targets = list(payload.get("notify_channels") or platform.notifier.channels())
             if bell_says:
@@ -2509,6 +2519,26 @@ def build_platform(
         so every call that would change something is held, the pre-run
         script NOT run (one rehearsed row says it would), no memory review
         recorded. Only a task schedule is rehearsed (``_rehearse_scheduled``)."""
+        if task.kind == "task" and ("browser" in payload or "replay" in payload):
+            # Next leaps 07-b: a RECORDED task run in the Jarvis browser by code
+            # (``browser/replay.fire``), never a model and never Your browser.
+            # It runs only with each site's "nobody there" yes and the
+            # schedule's standing OK for the recording as it is now; its row
+            # says Done only from a passed check, with the picture's link.
+            from .browser import replay as _replay
+
+            if rehearsal_id:
+                raise _ScheduleRefused(
+                    "a recorded task is checked with its pre-check, not rehearsed: press Check it on its row"
+                )
+            r_status, r_words, r_row = await _replay.fire(platform, task.name, payload)
+            fired["replay"] = r_row
+            if r_status == _replay.DONE:
+                return r_words
+            if r_status == _replay.NEEDS_YOU:
+                fired["outcome"] = _run_outcome.STATUS_NEEDS_YOU
+                return r_words
+            raise _ScheduledRunFailed(r_words)
         if task.kind == "task":
             prompt = str(payload.get("task") or "").strip()
             review = _memory_review_plan(task, payload)
@@ -3167,6 +3197,7 @@ def build_platform(
                 _deliver_outcome(
                     task, payload, "error", _phone_words(kept_home, fired, detail),
                     bell_says=_bell_says(fired, "error"),
+                    picture=str((fired.get("replay") or {}).get("picture_path") or ""),
                 )
                 await _schedule_report(task, "error", detail, fired, fire_key)
                 return
@@ -3178,6 +3209,7 @@ def build_platform(
                     task, payload, status, _phone_words(kept_home, fired, detail),
                     bell_says=_bell_says(fired, status),
                     asked=str(fired.get("asked") or ""),
+                    picture=str((fired.get("replay") or {}).get("picture_path") or ""),
                 )
                 await _schedule_report(task, status, detail, fired, fire_key)
 

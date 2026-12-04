@@ -11,6 +11,14 @@
 * ``DELETE /browser/jarvis/sites/{host}`` forget a site: its row, and its
   cookies and saved data in the kept profile (on the site, its sub-domains and
   its parent domains). Answers ``{host, removed, cleared}``.
+* ``POST /browser/jarvis/precheck``      07-b: a recorded task's pre-check:
+  open its first page, say whether it is signed in and whether that page's
+  recorded elements are there. Changes nothing on the page.
+* ``GET  /browser/jarvis/replays/{schedule}`` 07-b: what running a schedule's
+  recorded task with nobody there still needs: each site by name, and whether
+  its standing OK for the recording as it is now is live.
+* ``POST /browser/jarvis/replays/{schedule}/allow`` 07-b: the person's yes,
+  naming every site (``browser/replay.allow_schedule``).
 * ``GET  /browser/jarvis/view``          the latest picture of the tab in front
   and its SITE only (scheme and host). The card asks for it only while it is
   on screen; it never starts Edge and never counts as use.
@@ -35,9 +43,21 @@ logger = logging.getLogger(__name__)
 
 NO_BROWSER = "This install has no Jarvis browser."
 NEVER_UNATTENDED = (
-    "Running with nobody there is not part of this version of the Jarvis browser. "
+    "Running with nobody there is allowed from a schedule's row, once per site, by name. "
     "Nothing was changed."
 )
+
+
+class PrecheckBody(BaseModel):
+    """``POST /browser/jarvis/precheck``."""
+
+    skill: str
+
+
+class AllowBody(BaseModel):
+    """``POST /browser/jarvis/replays/{schedule}/allow``: every site named."""
+
+    sites: list[str]
 
 
 class JarvisSiteBody(BaseModel):
@@ -92,7 +112,37 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=400, detail="A site needs a name, like example.com.")
         if body.access not in SITE_ACCESS:
             raise HTTPException(status_code=400, detail="A site is switched on or off.")
-        return await asyncio.to_thread(sites.set_access, name, body.access)
+        row = await asyncio.to_thread(sites.set_access, name, body.access)
+        if body.unattended is False:
+            # 07-b: the card turns running with nobody there OFF, never on.
+            row = await asyncio.to_thread(sites.set_unattended, name, False)
+        return row
+
+    @app.post("/browser/jarvis/precheck")
+    async def jarvis_browser_precheck(body: PrecheckBody) -> dict[str, Any]:
+        from ...browser.replay import precheck
+
+        return await precheck(d.platform, body.skill)
+
+    @app.get("/browser/jarvis/replays/{schedule}")
+    async def jarvis_browser_replay_state(schedule: str) -> dict[str, Any]:
+        from ...browser.recording import RecordingRefused
+        from ...browser.replay import ReplayRefused, consent_state
+
+        try:
+            return await asyncio.to_thread(consent_state, d.platform, schedule)
+        except (ReplayRefused, RecordingRefused) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/browser/jarvis/replays/{schedule}/allow")
+    async def jarvis_browser_replay_allow(schedule: str, body: AllowBody) -> dict[str, Any]:
+        from ...browser.recording import RecordingRefused
+        from ...browser.replay import ReplayRefused, allow_schedule
+
+        try:
+            return await asyncio.to_thread(allow_schedule, d.platform, schedule, body.sites)
+        except (ReplayRefused, RecordingRefused, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
 
     @app.delete("/browser/jarvis/sites/{host}")
     async def jarvis_browser_forget_site(host: str) -> dict[str, Any]:

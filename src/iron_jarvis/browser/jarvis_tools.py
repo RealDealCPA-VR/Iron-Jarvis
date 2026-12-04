@@ -68,6 +68,8 @@ async def jarvis_status(runtime: Any) -> dict[str, Any]:
         "window_open": bool(view.get("window_open")),
         "tab_count": int(view.get("tab_count") or 0),
         "sites": sites,
+        # 07-b: the folder its downloads are saved in (the card names it).
+        "downloads": str(getattr(backend, "downloads_dir", "") or ""),
     }
 
 

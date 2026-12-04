@@ -765,6 +765,16 @@ def register(app: FastAPI, d) -> None:
             row.update(_knobs.decode_knobs(payload))
             row["standing_grants"] = held.get(t.name, [])
             rows.append(row)
+        # Next leaps 07-b: a recorded task's last run in the Jarvis browser,
+        # with its picture's link, on its row. One read.
+        replayed = [r["name"] for r in rows if r.get("browser") == "jarvis"]
+        if replayed:
+            from ...browser.replay import last_runs
+
+            proofs = last_runs(d.platform.engine, replayed)
+            for r in rows:
+                if r.get("browser") == "jarvis":
+                    r["proof"] = proofs.get(r["name"])
         return {"schedules": rows}
 
     def _check_schedule_payload(name: str, kind: str, payload: dict) -> None:
