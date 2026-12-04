@@ -39,6 +39,14 @@ and the note are fixed through the real daemon, the recap fix is stubbed;
 then the Memory page's "Not brought up again" card with Use again.
 `IJ_MEMFIX_OUT=<folder>` writes a screenshot per step and the console errors.
 
+`e2e/jarvis-browser-card-fit.spec.ts` (next leaps 07-a) opens the Jarvis
+browser's card on Settings › Connections › Your browser at 390 × 844 and
+1280 × 800: Off with no sites (what someone who does nothing sees), then
+Read and act with two sites kept by the daemon's own route (one a long
+name), then Forget's first press. No sideways pan, every part of the card
+inside the window, no page or console error, and Edge is not started.
+`IJ_JB_FIT_OUT=<folder>` writes the measurements and a screenshot per case.
+
 `e2e/extension-lookup-fit.spec.ts` (next leaps 20-b) opens, at 390 × 844
 and 1280 × 800: a missing request on Improvements naming two Directory
 extensions (kept into the fresh database by the real `misses.keep`), the
