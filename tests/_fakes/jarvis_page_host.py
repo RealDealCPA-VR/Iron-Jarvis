@@ -48,6 +48,9 @@ class FakePageHost:
         self._pages: list[FakePage] = []
         self._alive = False
         self._snap = 0
+        #: 07-b: clicking the element with this id opens this address (a
+        #: button that leads to the next page of a recorded task).
+        self.click_goes: dict[str, str] = {}
 
     # -- life --------------------------------------------------------------
     async def start(self) -> None:
@@ -153,9 +156,12 @@ class FakePageHost:
         if op == "click":
             row = self._element(page, params)
             page.version += 1
+            goes = self.click_goes.get(str(row.get("id") or ""))
+            if goes:
+                await self.goto(page, goes, 5.0)
             return {"ok": True, "result": {
                 "clicked": {"element_id": row["id"], "role": row.get("role"), "name": row.get("name")},
-                "url": page.url, "page_version": page.version, "navigated": False,
+                "url": page.url, "page_version": page.version, "navigated": bool(goes),
             }}
         if op == "type_text":
             row = self._element(page, params)
