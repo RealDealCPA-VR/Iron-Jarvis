@@ -6443,6 +6443,11 @@ def settings_ask_tools(
         from ..settings.records_desktop import tools_for as _desktop_for
 
         names += _desktop_for(text, _desktop_names(d.platform))
+        # Next leaps 11-a: the paired phones, shown and switched OFF from
+        # chat (adding one is the card's press). Pure words; no read.
+        from ..settings.records_phone import tools_for as _phone_tools_for
+
+        names += _phone_tools_for(text)
         # Next leaps 43-a: the model library ("which models fit my PC",
         # "download the newest coding model that fits"). Pure words; the
         # download asks on its own once-only card.

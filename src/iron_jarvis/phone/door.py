@@ -465,7 +465,9 @@ class PhoneDoor:
             return
         phone_id, why, renew = await asyncio.to_thread(_check_and_touch, self.store(), cookie, address)
         if not phone_id:
-            await self._no_cookie(scope, receive, send, path, why, bool(cookie))
+            # A cookie this PC does not know is cleared; a switched-off or idle
+            # phone keeps its cookie, so each later visit still says why.
+            await self._no_cookie(scope, receive, send, path, why, bool(cookie) and why == D.NONE)
             return
         if method not in ("GET", "HEAD", "OPTIONS") and not origin_ok(scope, headers):
             await _json(send, 403, {"detail": OTHER_ORIGIN, "code": A.CODE})
@@ -529,11 +531,11 @@ class PhoneDoor:
         except Exception:  # noqa: BLE001 — the pairing stands either way
             log.debug("could not publish %s", kind, exc_info=True)
 
-    async def _no_cookie(self, scope, receive, send, path, why, had_cookie) -> None:  # noqa: ANN001
+    async def _no_cookie(self, scope, receive, send, path, why, clear) -> None:  # noqa: ANN001
         words = why_words(why)
         if path == "/api" or path.startswith("/api/"):
             await _json(send, 401, {"detail": words, "code": "phone_signed_out"},
-                        extra=[clear_cookie_header()] if had_cookie else [])
+                        extra=[clear_cookie_header()] if clear else [])
             return
         if A.is_asset(path):
             await _plain(send, 401, words)
@@ -542,7 +544,7 @@ class PhoneDoor:
             "type": "http.response.start", "status": 303,
             "headers": [(b"location", b"/pair" + (f"?why={why}".encode() if why in (D.OFF, D.IDLE) else b"")),
                         (b"cache-control", b"no-store"), (b"content-length", b"0"),
-                        *([clear_cookie_header()] if had_cookie else [])],
+                        *([clear_cookie_header()] if clear else [])],
         })
         await send({"type": "http.response.body", "body": b""})
 

@@ -183,6 +183,8 @@ const WORDS: Record<string, string> = {
   peer_allow_off: "turn off something a paired computer may do here",
   // Next leaps 44-a: an app's "hand Jarvis tasks" switch, turned off from chat.
   app_tasks_off: "stop an app handing Jarvis tasks",
+  // Next leaps 11-a: a paired phone, switched off from chat.
+  phone_switch_off: "switch off a paired phone",
   // Next leaps 43-a: a model downloaded into a model server.
   model_download: "download a model into your model server",
   // Next leaps 43-b: a model removed from a model server.

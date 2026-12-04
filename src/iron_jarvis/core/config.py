@@ -554,6 +554,11 @@ def default_permissions() -> dict[str, str]:
         # Next leaps 35-a (settings/records_desktop): a program switched OFF
         # from chat; it only narrows what Jarvis reads. Its Undo is a press.
         "desktop_program_off": "allow",
+        # Next leaps 11-a (settings/records_phone): the paired phones. Listing
+        # reads only; switching one OFF only narrows (its Undo is the user's
+        # press on this PC). Adding a phone is never a tool (the card's code).
+        "phone_status": "allow",
+        "phone_switch_off": "allow",
         # Next leaps 43-a (settings/records_library): the model library. What fits
         # reads only; a download asks every time (its card is once-only and
         # names the size and the free space after).

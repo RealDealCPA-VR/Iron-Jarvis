@@ -1,0 +1,213 @@
+"""Your phone (next leaps 11-a): the phone's door in front of the REAL app.
+
+Driven through the real door (``phone/door.PhoneDoor``) in front of a real
+``create_app``: its real middleware (Host guard, install bearer), its real
+routes. The one stand-in is the network: an httpx ASGI transport that hands
+each request to the door FROM a Tailscale address TO the PC's Tailscale
+address (the door reads both ends off the socket, never a header).
+
+  A1 no cookie is refused: ``/api`` in words (401), a page goes to ``/pair``.
+  A2 a paired phone's cookie reaches ``/api/health``.
+  A3 the install token is in no response body, header, cookie or redirect,
+     and a response that did carry it is masked.
+  A4 the real install token without a cookie is refused at the door, in a
+     header and in a URL alike.
+  A5 a switched-off phone is refused on its very next request, and its
+     ``/events`` socket is closed at once.
+  A6 a POST or a socket with another Origin is refused; a GET is not.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from iron_jarvis.daemon.app import create_app
+from iron_jarvis.phone import devices as D
+from iron_jarvis.phone import door as PD
+from iron_jarvis.phone.door import PhoneDoor
+
+#: A made-up install token for these tests (not shaped like any real key).
+INSTALL = "install-word-for-the-phone-tests"
+PC = "100.100.1.1"
+PHONE = "100.64.0.5"
+ORIGIN = f"http://{PC}:8789"
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("IRONJARVIS_TOKEN", INSTALL)
+    app = create_app(str(tmp_path / "pc"))
+    platform = app.state.platform
+    door = PhoneDoor(platform, app)
+    platform.phone_door = door
+    return app, door
+
+
+def phone_client(door: PhoneDoor, *, from_ip: str = PHONE, to_ip: str = PC) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=door, client=(from_ip, 51000))
+    return httpx.AsyncClient(transport=transport, base_url=f"http://{to_ip}:8789", follow_redirects=False)
+
+
+async def pair(door: PhoneDoor, client: httpx.AsyncClient, name: str = "Pocket") -> str:
+    """Pair through the door's own form; returns the cookie value."""
+    code, _ = door.codes.make()
+    r = await client.post("/pair", data={"code": code, "name": name}, headers={"Origin": ORIGIN})
+    assert r.status_code == 303, r.text
+    assert r.headers["location"] == "/chat"
+    value = r.cookies.get(D.COOKIE)
+    assert value
+    return value
+
+
+def _everything(r: httpx.Response) -> str:
+    return json.dumps(
+        {"body": r.text, "headers": list(r.headers.multi_items()), "cookies": dict(r.cookies)}, default=str
+    )
+
+
+async def test_no_cookie_is_refused_in_words_and_a_page_goes_to_pair(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        r = await c.get("/api/health")
+        assert r.status_code == 401
+        assert "not paired" in r.json()["detail"]
+        page = await c.get("/chat")
+        assert page.status_code == 303 and page.headers["location"] == "/pair"
+        form = await c.get("/pair")
+        assert form.status_code == 200 and "Code from your PC" in form.text
+        assert "<script" not in form.text.lower()
+
+
+async def test_a_paired_phone_reaches_the_api_with_its_cookie_alone(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        await pair(door, c)
+        r = await c.get("/api/health")
+        assert r.status_code == 200, r.text
+        assert r.json()
+
+
+async def test_the_install_token_never_reaches_the_phone(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        code, _ = door.codes.make()
+        paired = await c.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": ORIGIN})
+        seen = [_everything(paired)]
+        for path in ("/api/health", "/api/settings", "/api/chat/approvals/pending", "/pair", "/chat",
+                     "/api/secrets", "/api/peers"):
+            seen.append(_everything(await c.get(path)))
+        assert all(INSTALL not in s for s in seen)
+
+
+async def test_a_response_that_carries_the_install_token_is_masked(setup, monkeypatch):
+    app, door = setup
+
+    async def leaky(scope, receive, send):  # a route that would hand the token out
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"x-leak", INSTALL.encode()), (b"set-cookie", b"a=b")]})
+        await send({"type": "http.response.body", "body": f"token={INSTALL}".encode()})
+
+    async with phone_client(door) as c:
+        await pair(door, c)
+        door.app = leaky
+        monkeypatch.setattr(PD.A, "verdict", lambda *a, **k: ("ok", None))
+        r = await c.get("/api/anything")
+        assert INSTALL not in _everything(r)
+        assert r.text == "token=" + "*" * len(INSTALL)
+        assert "a=b" not in r.headers.get("set-cookie", "")
+
+
+async def test_the_real_install_token_without_a_cookie_is_refused(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        by_header = await c.get("/api/health", headers={"Authorization": f"Bearer {INSTALL}"})
+        by_url = await c.get(f"/api/health?token={INSTALL}")
+        assert by_header.status_code == 401 and by_url.status_code == 401
+        # and a paired phone's ?token= is dropped before the app sees it
+        await pair(door, c)
+        wrong = await c.get("/api/health?token=not-the-token")
+        assert wrong.status_code == 200
+
+
+async def test_a_switched_off_phone_is_refused_on_its_next_request(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        cookie = await pair(door, c)
+        assert (await c.get("/api/health")).status_code == 200
+        phone_id = cookie.split(".", 1)[0]
+        await door.switch_off(phone_id)
+        r = await c.get("/api/health")
+        assert r.status_code == 401
+        assert "switched off" in r.json()["detail"]
+        page = await c.get("/chat")
+        assert page.status_code == 303 and page.headers["location"] == "/pair?why=off"
+
+
+async def _open_socket(door: PhoneDoor, cookie: str, *, origin: str = ORIGIN, path: str = "/api/events",
+                       query: str = ""):
+    """Drive the door's socket by hand (httpx has no sockets): returns the
+    queue the phone's side reads, the task and the inbox the door reads."""
+    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    await inbox.put({"type": "websocket.connect"})
+    scope = {
+        "type": "websocket", "path": path, "raw_path": path.encode(), "query_string": query.encode(),
+        "headers": [(b"host", f"{PC}:8789".encode()), (b"origin", origin.encode()),
+                    (b"cookie", f"{D.COOKIE}={cookie}".encode())],
+        "server": (PC, 8789), "client": (PHONE, 51000), "scheme": "ws", "subprotocols": [],
+        "asgi": {"version": "3.0"}, "root_path": "",
+    }
+    task = asyncio.ensure_future(door(scope, inbox.get, outbox.put))
+    return outbox, task, inbox
+
+
+async def _next(outbox: asyncio.Queue[dict[str, Any]], timeout: float = 10.0) -> dict[str, Any]:
+    return await asyncio.wait_for(outbox.get(), timeout)
+
+
+async def test_switching_a_phone_off_closes_its_events_socket_at_once(setup):
+    app, door = setup
+    async with phone_client(door) as c:
+        cookie = await pair(door, c)
+    # the socket is live: an event published since ``mark`` reaches the phone
+    # (the socket's own replay, so no race with its subscribing)
+    bus = app.state.platform.event_bus
+    mark = await bus.publish("phone.changed", {"phone_id": "x", "what": "mark"})
+    await bus.publish("phone.changed", {"phone_id": "x", "what": "renamed"})
+    outbox, task, _inbox = await _open_socket(door, cookie, query=f"since={mark.id}")
+    first = await _next(outbox)
+    assert first["type"] == "websocket.accept", first
+    got = await _next(outbox)
+    assert got["type"] == "websocket.send" and "renamed" in got["text"]
+    await door.switch_off(cookie.split(".", 1)[0])
+    closed = await _next(outbox)
+    assert closed == {"type": "websocket.close", "code": 1008}
+    await asyncio.wait_for(task, 10.0)
+    # and it cannot open again
+    outbox2, task2, _ = await _open_socket(door, cookie)
+    assert (await _next(outbox2))["type"] == "websocket.close"
+    await asyncio.wait_for(task2, 10.0)
+
+
+async def test_another_origin_is_refused_for_a_change_and_a_socket(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        cookie = await pair(door, c)
+        evil = {"Origin": "http://elsewhere.example"}
+        r = await c.post("/api/chat/approvals/x", json={"decision": "deny"}, headers=evil)
+        assert r.status_code == 403 and "did not come from this page" in r.json()["detail"]
+        none = await c.post("/api/chat/approvals/x", json={"decision": "deny"})
+        assert none.status_code == 403
+        same = await c.post("/api/chat/approvals/x", json={"decision": "deny"}, headers={"Origin": ORIGIN})
+        assert same.status_code == 404  # reached the app: no such card
+        assert (await c.get("/api/health", headers=evil)).status_code == 200
+        form = await c.post("/pair", data={"code": "123456"}, headers=evil)
+        assert form.status_code == 403
+    outbox, task, _ = await _open_socket(door, cookie, origin="http://elsewhere.example")
+    assert (await _next(outbox)) == {"type": "websocket.close", "code": 1008}
+    await asyncio.wait_for(task, 10.0)

@@ -279,16 +279,15 @@ class PhoneDevices:
                 raise PhoneError(
                     f"This PC already has {MAX_PHONES} paired phones. Switch one off or remove one first."
                 )
-            rec = PhoneDevice(
-                id=pid, name=clean_name(name), key_hash=key_hash(key), created_at=now, last_seen_at=now,
-                last_address=str(address or "")[:64], user_agent=clean_agent(user_agent),
-            )
+            row = _Row(id=pid, name=clean_name(name), key_hash=key_hash(key), created_at=now, last_seen_at=now,
+                       last_address=str(address or "")[:64], switched_off_at=None,
+                       user_agent=clean_agent(user_agent), written_at=now)
             with session_scope(self.engine) as db:
-                db.add(rec)
+                db.add(PhoneDevice(
+                    id=pid, name=row.name, key_hash=row.key_hash, created_at=now, last_seen_at=now,
+                    last_address=row.last_address, user_agent=row.user_agent,
+                ))
                 db.commit()
-            row = _Row(id=pid, name=rec.name, key_hash=rec.key_hash, created_at=now, last_seen_at=now,
-                       last_address=rec.last_address, switched_off_at=None, user_agent=rec.user_agent,
-                       written_at=now)
             rows[pid] = row
             return row.view(now), f"{pid}.{key}"
 

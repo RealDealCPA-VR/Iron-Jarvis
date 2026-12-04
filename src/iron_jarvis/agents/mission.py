@@ -419,6 +419,8 @@ ASK_WORDS: dict[str, str] = {
     "peer_allow_off": "turn off something a paired computer may do here",
     # Next leaps 44-a: an app's "hand Jarvis tasks" switch, turned off from chat.
     "app_tasks_off": "stop an app handing Jarvis tasks",
+    # Next leaps 11-a: a paired phone switched off from chat.
+    "phone_switch_off": "switch off a paired phone",
     # Next leaps 43-a: a model downloaded into a model server.
     "model_download": "download a model into your model server",
     # Next leaps 43-b: a model removed from a model server.
@@ -762,6 +764,9 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "desktop_look": ("read a program's window", "program window read"),
     "desktop_programs": ("listed which programs Jarvis may read", "programs list"),
     "desktop_program_off": ("stopped Jarvis reading a program", "program switch"),
+    # Next leaps 11-a: the paired phones. Twin: lib/runWords.ts AGENT_TOOLS.
+    "phone_status": ("looked at your paired phones", "paired phones list"),
+    "phone_switch_off": ("switched off a paired phone", "paired phone switch"),
     # Next leaps 43-a: the model library. Twin: lib/runWords.ts AGENT_TOOLS.
     "model_library": ("looked at which models fit this PC", "model library"),
     "model_download": ("started downloading a model", "model download"),

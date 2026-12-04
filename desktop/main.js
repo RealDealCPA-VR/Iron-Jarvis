@@ -4994,6 +4994,9 @@ const TOOL_WORDS = {
   // (lib/toolWords.ts, pinned equal).
   peer_allow_off: "turn off something a paired computer may do here",
   app_tasks_off: "stop an app handing Jarvis tasks",
+  // Next leaps 11-a: a paired phone, switched off from chat
+  // (lib/toolWords.ts, pinned equal).
+  phone_switch_off: "switch off a paired phone",
   // Next leaps 43-a: a model downloaded into a model server (lib/toolWords.ts,
   // pinned equal).
   model_download: "download a model into your model server",
@@ -5278,6 +5281,8 @@ const TOOL_WORDS_BUILTIN = {
   persona_create: "make a chat persona",
   persona_delete: "remove or reset a chat persona",
   persona_update: "change a chat persona",
+  phone_status: "look at your paired phones",
+  phone_switch_off: "switch off a paired phone",
   pixio_generate: "make an image, video or sound",
   pixio_models: "list the media models",
   pixio_params: "check a media model's options",

@@ -315,6 +315,9 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   desktop_look: { did: "Read a program's window", noun: "program window read" },
   desktop_programs: { did: "Listed which programs Jarvis may read", noun: "programs list" },
   desktop_program_off: { did: "Stopped Jarvis reading a program", noun: "program switch" },
+  // Next leaps 11-a: your paired phones (mission.py is the twin).
+  phone_status: { did: "Looked at your paired phones", noun: "paired phones list" },
+  phone_switch_off: { did: "Switched off a paired phone", noun: "paired phone switch" },
   // Next leaps 43-a: the model library.
   model_library: { did: "Looked at which models fit this PC", noun: "model library" },
   model_download: { did: "Started downloading a model", noun: "model download" },

@@ -924,6 +924,19 @@ STEPS: tuple[PageStep, ...] = (
         "Jarvis cannot turn it on from chat. It can list the switches with app_tasks and turn one off with "
         "app_tasks_off, when they are offered in this reply. Say so plainly and point there.",
     ),
+    # Next leaps 11-a: a paired phone opens the real app. Turning "Let a
+    # paired phone reach this PC" on and adding a phone (the code it shows)
+    # are the user's presses on that card; chat lists the phones
+    # (phone_status) and switches one off (phone_switch_off), never adds one.
+    PageStep(
+        "pair_phone", "/settings?section=connections-phone", "Open Your phone",
+        "A phone opens Iron Jarvis through Tailscale, on the card Settings › Connections › Your phone: the "
+        "user turns on \"Let a paired phone reach this PC\", presses Add your phone, opens the address shown "
+        "(or scans the code) on the phone and types the six digits. Tailscale must run on both, signed in to "
+        "the same account. Iron Jarvis cannot pair a phone from chat. It can say whether a phone can reach it "
+        "with phone_status and switch one off with phone_switch_off, when they are offered in this reply. Say "
+        "so plainly and point there.",
+    ),
     # v1.506.0 (6.3): restoring REPLACES the database and settings, so it is
     # never a tool (routes/settings POST /maintenance/restore, the Maintenance
     # card's "Restore from backup…", which confirms by name).
@@ -982,6 +995,12 @@ def _peer_switch_on(text: str) -> bool:
     return switch_on_asked(text)
 
 
+def _pair_phone(text: str) -> bool:
+    from ..settings.records_phone import add_asked
+
+    return add_asked(text)
+
+
 def _app_tasks_on(text: str) -> bool:
     from ..settings.records_app_tasks import switch_on_asked
 
@@ -1023,6 +1042,8 @@ _STEP_RULES: dict[str, Callable[[str], bool]] = {
     "peer_switches": _peer_switch_on,
     # Next leaps 44-a: "let Claude desktop hand you tasks" (settings/records_app_tasks).
     "app_tasks_on": _app_tasks_on,
+    # Next leaps 11-a: "pair my phone", "use Iron Jarvis on my phone".
+    "pair_phone": _pair_phone,
     "restore_backup": W.restore_asked,
     "updates": W.update_asked,
     # v1.506.0 (6.6).
