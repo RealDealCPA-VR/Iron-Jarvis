@@ -2552,6 +2552,12 @@ def build_platform(
             if r_status == _replay.NEEDS_YOU:
                 fired["outcome"] = _run_outcome.STATUS_NEEDS_YOU
                 return r_words
+            if r_status == _replay.CANCELLED:
+                # 07-b review: stopped by Emergency stop, the person's own
+                # stop (v1.351.0): the row reads Stopped in the run's words,
+                # nothing is delivered and the rules hear no failure.
+                fired["outcome"] = _run_outcome.STATUS_CANCELLED
+                return r_words
             raise _ScheduledRunFailed(r_words)
         if task.kind == "task":
             prompt = str(payload.get("task") or "").strip()

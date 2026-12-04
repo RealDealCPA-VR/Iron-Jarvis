@@ -1000,6 +1000,29 @@
       "title": "Recorded task done: weekly-export",
       "body": "Done: the page says “Saved”.",
       "href": "/schedules"
+    },
+    {
+      "case": "recorded-task-stopped-by-emergency-stop",
+      "event": {
+        "id": "evt_replay_stopped",
+        "type": "browser.replay_finished",
+        "session_id": null,
+        "ts": "2026-12-04T07:00:30",
+        "payload": {
+          "schedule": "weekly-export",
+          "status": "cancelled",
+          "words": "Emergency stop was turned on, so the recorded task stopped before step 3. 2 of 5 steps were done; nothing more was done to the page.",
+          "picture_url": "",
+          "run_id": "replay_3"
+        }
+      },
+      "pings": false,
+      "attention": false,
+      "phone": false,
+      "this_pc": false,
+      "title": "Recorded task stopped: weekly-export",
+      "body": "Emergency stop was turned on, so the recorded task stopped before step 3. 2 of 5 steps were done; nothing more was done to the page.",
+      "href": "/schedules"
     }
   ]
 }

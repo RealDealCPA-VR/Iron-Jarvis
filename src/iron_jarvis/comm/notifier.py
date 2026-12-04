@@ -986,7 +986,8 @@ def bell_pings(event: Any) -> bool:
       from the tray. Not a default alert, so "This PC" never repeats it.
 
     * ``browser.replay_finished`` (next leaps 07-b): a schedule's recorded
-      task that did not end Done — counted, said from the tray. Not a
+      task that did not end Done and was not stopped by Emergency stop —
+      counted, said from the tray. Not a
       default alert; the schedule's own delivery keeps "This PC" quiet.
 
     * ``chat.turn_finished`` (v1.420.0, C6.10) is NOT one: a long chat reply
@@ -1006,8 +1007,10 @@ def bell_pings(event: Any) -> bool:
             # Next leaps 07-b: a schedule's recorded task in the Jarvis
             # browser. Done is the bell's quiet row; any other end rings
             # (counted, said from the tray), so the schedule's own delivery
-            # keeps "This PC" quiet for it (``platform._bell_says``).
-            return _text(payload.get("status")) != "done"
+            # keeps "This PC" quiet for it (``platform._bell_says``). A run
+            # Emergency stop stopped (``cancelled``) is the person's own stop:
+            # a quiet row too (07-b review).
+            return _text(payload.get("status")) not in ("done", "cancelled")
         if etype == EventType.BUILD_NIGHT_SUMMARY:
             return bool(_text(payload.get("night")))
         if etype == EventType.IMPROVEMENT_NIGHT_REVIEW:

@@ -25,7 +25,7 @@ from iron_jarvis.browser import replay as RP
 
 from ._fakes.jarvis_page_host import button, textbox
 from ._fakes.jarvis_replay import (
-    EXPORT, ORDERS, SCHEDULE, default_pages, default_steps, fire, ops, setup, target,
+    EXPORT, ORDERS, SCHEDULE, default_pages, default_steps, fire, fire_schedule, ops, setup, target,
 )
 
 
@@ -285,7 +285,7 @@ def test_emergency_stop_turned_on_mid_run_stops_before_the_next_step(jarvis):
     host = setup(jarvis)
     _after_first_click(host, lambda: setattr(jarvis.config, "autonomy_kill_switch", True))
     status, words, row = fire(jarvis)
-    assert status == RP.FAILED
+    assert status == RP.CANCELLED
     assert words == RP.STOPPED_BY_SWITCH.format(before="step 3", done=2, total=5)
     assert len(ops(host, "click")) == 1 and ops(host, "type_text") == []
     assert RP.last_runs(jarvis.engine, [SCHEDULE])[SCHEDULE]["words"] == words
@@ -299,6 +299,43 @@ def test_emergency_stops_own_sweep_reaches_a_run_in_flight(jarvis, orchestrator)
     swept: list[str] = []
     _after_first_click(host, lambda: swept.extend(orchestrator.stop_unattended()))
     status, words, _row = fire(jarvis)
-    assert status == RP.FAILED and words.startswith("Emergency stop was turned on"), words
+    assert status == RP.CANCELLED and words.startswith("Emergency stop was turned on"), words
     assert [s for s in swept if s.startswith(RP.SESSION_PREFIX)]
+    assert len(ops(host, "click")) == 1 and ops(host, "type_text") == []
+
+
+def test_emergency_stop_through_the_schedule_reads_stopped_and_sends_nothing(jarvis, monkeypatch):
+    """07-b review: a run Emergency stop stopped is the person's own stop, as
+    everywhere else (v1.351.0): through the real schedule door the row reads
+    Stopped with the run's words, nothing is delivered (no notice, no phone),
+    the bell's row is quiet and the rules hear no failure. The run's own row
+    is still written, with its words."""
+    from iron_jarvis.comm.notifier import bell_attention, bell_pings
+
+    host = setup(jarvis)
+    sent: list[str] = []
+    monkeypatch.setattr(jarvis.notifier, "notify", lambda message, targets=None, **kw: sent.append(message) or {})
+    ended: list[str] = []
+    monkeypatch.setattr(jarvis, "schedule_ended", lambda _task, status, *a: ended.append(status), raising=False)
+    events: list[tuple[str, dict]] = []
+    real = jarvis.event_bus.publish
+
+    def spy(etype, payload=None, *a, **kw):
+        events.append((str(etype), dict(payload or {})))
+        return real(etype, payload, *a, **kw)
+
+    monkeypatch.setattr(jarvis.event_bus, "publish", spy)
+    _after_first_click(host, lambda: setattr(jarvis.config, "autonomy_kill_switch", True))
+    task = fire_schedule(jarvis)
+    words = RP.STOPPED_BY_SWITCH.format(before="step 3", done=2, total=5)
+    assert task.last_status == "cancelled", (task.last_status, task.last_detail)
+    assert words in task.last_detail
+    assert sent == []
+    assert "error" not in ended
+    bell = [p for t, p in events if t == RP.EVENT_FINISHED]
+    assert len(bell) == 1 and bell[0]["status"] == RP.CANCELLED
+    ev = {"type": RP.EVENT_FINISHED, "session_id": None, "payload": bell[0]}
+    assert bell_pings(ev) is False and bell_attention(ev) is False
+    row = RP.last_runs(jarvis.engine, [SCHEDULE])[SCHEDULE]
+    assert row["status"] == RP.CANCELLED and row["words"] == words
     assert len(ops(host, "click")) == 1 and ops(host, "type_text") == []

@@ -875,6 +875,8 @@ export function toActivity(e: IJEvent): ActivityItem | null {
     // picture when there is one (the daemon's file route), else Schedules.
     const name = typeof p.schedule === "string" && p.schedule.trim() ? p.schedule.trim() : "a schedule";
     const done = p.status === "done";
+    // Stopped by Emergency stop: the person's own stop, a quiet row (07-b review).
+    const stopped = p.status === "cancelled";
     const pic = typeof p.picture_url === "string" && p.picture_url.startsWith("/creative/file/") ? p.picture_url : "";
     return {
       id: e.id,
@@ -882,9 +884,13 @@ export function toActivity(e: IJEvent): ActivityItem | null {
       href: "/schedules",
       ...(pic ? { picture: pic } : {}),
       icon: CalendarClock,
-      title: done ? `Recorded task done: ${name}` : `Recorded task needs a look: ${name}`,
+      title: done
+        ? `Recorded task done: ${name}`
+        : stopped
+          ? `Recorded task stopped: ${name}`
+          : `Recorded task needs a look: ${name}`,
       body: clip(typeof p.words === "string" ? p.words : ""),
-      ...(done ? { quiet: true } : { attention: true }),
+      ...(done || stopped ? { quiet: true } : { attention: true }),
     };
   }
   if (e.type === "memory.meaning_on") {

@@ -5629,8 +5629,9 @@ function runOutcomeNotice(entry) {
   if (entry.type === "browser.replay_finished") {
     // Next leaps 07-b: a schedule's recorded task in the Jarvis browser that
     // did not end Done — the bell's attention row, word for word
-    // (NotificationBell; comm/notifier.bell_pings). Done is its quiet row.
-    if (p.status === "done") return null;
+    // (NotificationBell; comm/notifier.bell_pings). Done is its quiet row, and
+    // so is a run Emergency stop stopped (the person's own stop).
+    if (p.status === "done" || p.status === "cancelled") return null;
     const name = typeof p.schedule === "string" && p.schedule.trim() ? p.schedule.trim() : "a schedule";
     return {
       id,

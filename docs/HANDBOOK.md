@@ -165,15 +165,17 @@ order, and each run shows where it finished.
   sign in to <site>": press **Open** on the Jarvis browser card and sign in
   yourself. If clicking in the browser is set to **Deny**, the whole recorded
   task is refused. **Emergency stop** stops a run that is going before its
-  next step, and the schedule's row says so.
+  next step. The schedule's row then reads **Stopped** and says so, and no
+  notice is sent: you turned the switch on.
 - **Done only with proof.** A run says **Done** only when every check passed
   on the last page. If one did not, the run failed: "Could not prove it
   finished". A run that opened a page saves a picture of where it finished
   (its words say so when none could be saved): **Picture** on the schedule's
   row and on the bell's line, and the picture's place on this PC in the
-  schedule's notice and in the chat that set it up. A done run is a quiet line on the bell. Any other is
-  counted on the bell and said once on this PC: by the bell with the window
-  open, by the tray icon with it closed.
+  schedule's notice and in the chat that set it up. A done run is a quiet line on the bell, and so is
+  one Emergency stop stopped. Any other is counted on the bell and said once
+  on this PC: by the bell with the window open, by the tray icon with it
+  closed.
 - **Check it** on the row opens the recording's first page and says whether
   you are signed in and the page has what the first step needs. It clicks
   nothing and types nothing.

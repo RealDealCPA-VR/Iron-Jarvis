@@ -87,7 +87,11 @@ DONE = "done"
 NOT_PROVED = "not_proved"
 NEEDS_YOU = "needs_you"
 FAILED = "failed"
-OUTCOMES: tuple[str, ...] = (DONE, NOT_PROVED, NEEDS_YOU, FAILED)
+#: Stopped by Emergency stop (the person's own stop): the schedule's row
+#: reads Stopped and nothing is delivered (``scheduling/run_outcome.
+#: STATUS_CANCELLED``, the same word).
+CANCELLED = "cancelled"
+OUTCOMES: tuple[str, ...] = (DONE, NOT_PROVED, NEEDS_YOU, FAILED, CANCELLED)
 
 #: How often, and how long apart, an ``arrive`` step looks for its page.
 ARRIVE_TRIES = 6
@@ -370,7 +374,8 @@ async def run_steps(
         return ReplayResult(status=status, words=words, step=n, steps_done=done, total=total, site=site)
 
     def switched_off(n: int, before: str) -> ReplayResult:
-        return stop(FAILED, n, STOPPED_BY_SWITCH.format(before=before, done=done, total=total))
+        # The person's own stop: ``cancelled``, never a failure (07-b review).
+        return stop(CANCELLED, n, STOPPED_BY_SWITCH.format(before=before, done=done, total=total))
 
     async def where_am_i(n: int, recorded_host: str) -> ReplayResult | None:
         """After a page change: a sign-in page or a site the task may not use
