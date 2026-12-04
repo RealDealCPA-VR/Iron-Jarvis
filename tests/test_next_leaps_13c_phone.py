@@ -211,6 +211,25 @@ async def test_the_phone_lists_at_most_eight_and_says_how_many_more(scene):
     assert "(and 2 more on record" in got.output
 
 
+def test_the_answer_itself_stops_at_eight_lines_on_the_phone():
+    """The second guard, below the tool's limit: ``answer`` handed ten rows
+    sends eight on the phone and counts the rest; in the app (the control)
+    it sends all ten."""
+    at = utcnow() - timedelta(hours=1)
+    rows = [{"id": f"r{i}", "kind": "chat", "ref": f"t{i}", "title": f"Product page {i}",
+             "updated": at, "outcome": "", "times": 1, "open": 0, "folder": "", "files": []}
+            for i in range(10)]
+    found = SimpleNamespace(unreadable=False, client_refused=False, wall_ok=True, rows=rows,
+                            partial=False, matched=10, held_back=0, building=False,
+                            in_client=False, client_names=())
+    now = utcnow().replace(tzinfo=None)  # as the tool passes it
+    got = WT.answer(found, phone=True, now=now)
+    assert len(_lines(got)) == WT.PHONE_MAX == 8 and got.data["count"] == 8, got.output
+    assert "(and 2 more on record" in got.output
+    app = WT.answer(found, phone=False, now=now)
+    assert len(_lines(app)) == 10 and app.data["count"] == 10
+
+
 # --------------------------------------------------------------------------- #
 # 2. no folder path beyond its last part, in the tool and in the block
 # --------------------------------------------------------------------------- #
