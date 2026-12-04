@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Know which account a long task will run out, before it starts (v1.659.0)
+## Know which account a long task will run out, before it starts (v1.661.0)
 
 Before some work starts on one of your Claude Code or Codex accounts, Iron
 Jarvis now looks ahead: will this task use more of the account's usage

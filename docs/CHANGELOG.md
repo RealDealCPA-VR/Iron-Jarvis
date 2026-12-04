@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.661.0
+
+**Know which account a long task will run out, before it starts.** Before some work starts on one of your Claude Code or Codex accounts, Iron Jarvis now looks ahead: will this task use more of the account's usage window than it has left?
+
 ## v1.660.1
 
 **Your own models get the tools a job needs.** A model on a server of your own is no longer held to three tools a reply because of a check that never ran.
@@ -77,7 +81,3 @@
 ## v1.647.0
 
 **Have Jarvis do it from Claude desktop, Claude Code or Codex.** In Claude desktop, Claude Code or Codex you can now say "have Jarvis tidy the downloads folder", and the task runs here, on your own PC, where you can see it.
-
-## v1.646.0
-
-**The night review's morning line reaches you where you are.** When the night review made suggestions and its row rang in the bell, the next chat reply you get carries one quiet line under it.
