@@ -570,6 +570,9 @@ function probeDaemonActivity() { return Promise.resolve(answer); }
 let refreshes = 0;
 function refreshTrayMenu() { refreshes += 1; }
 function desktopLog() {}
+// 17-c, MOVED ON PURPOSE: the tick also sends the PC's idle time while a
+// missed night's review waits (tests/test_next_leaps_17c_catch_up.py).
+function maybeReportIdle() {}
 const powerSaveBlocker = blocker;
 const keepAwakeState = { id: null, misses: 0 };
 """,

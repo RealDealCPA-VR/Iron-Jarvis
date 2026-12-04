@@ -290,6 +290,9 @@ def test_system_activity_counts_live_sessions_and_runs(tmp_path):
     # — a Build › Code session whose tool runs a program it started (a dev
     # server): `busy` only, never `working`
     # (tests/test_build_app_programs_review_v14220.py).
+    # 17-c, MOVED ON PURPOSE: `idle_wanted` — a missed night's review waits
+    # for the PC to be idle, so the desktop reports its idle time
+    # (tests/test_next_leaps_17c_catch_up.py).
     assert idle == {
         "active_sessions": 0,
         "running_workflow_runs": 0,
@@ -305,6 +308,7 @@ def test_system_activity_counts_live_sessions_and_runs(tmp_path):
         "code_tools": [],
         "code_serving": 0,
         "code_serving_tools": [],
+        "idle_wanted": False,
     }
     with session_scope(app.state.platform.engine) as db:
         s = Session(task="t", status=SessionStatus.ACTIVE)
