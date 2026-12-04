@@ -264,23 +264,48 @@ class CapabilityProfile:
 
         Trusted and UNMEASURED profiles return ``None`` — the envelope only
         ever narrows on evidence, so default/seeded profiles leave today's
-        behavior byte-identical. Measured profiles scale from the native
-        tool-form score. The bands are v1 heuristics the outcome tuner may
-        lower later; they are documented, not sacred:
+        behavior byte-identical. Measured profiles scale from a tool-form
+        score. The bands are v1 heuristics the outcome tuner may lower later;
+        they are documented, not sacred:
 
-            native >= 0.95 -> None (full menu — the model earned it)
-            native >= 0.90 -> 6
-            native >= 0.75 -> 4
-            else           -> 3
+            score >= 0.95 -> None (full menu — the model earned it)
+            score >= 0.90 -> 6
+            score >= 0.75 -> 4
+            else          -> 3
+
+        WHICH score, in this order (a limit never reads a score nothing
+        measured — the same rule as :meth:`verify_every_step`):
+
+        * native was measured, or the card predates per-field provenance
+          (``measured_fields`` empty: we cannot tell) -> the native score;
+        * the card says, per field, that native was NOT measured (a floored
+          rung: its 0.0 is absence of evidence) -> the strict_json score when
+          that rung was measured, read through the same bands except that a
+          strict_json score under ITS OWN bar (0.90) is the narrowest band:
+          no tool form holds then (the ladder answers ``"none"``, keep the
+          tool surface minimal), and a model guided at that rung (the tuner
+          lowers it to 0.85) stays where it was;
+        * no tool-form rung measured -> ``None``.
+
+        A model the live ledger guided at its OWN tool calls carries that
+        record as its native evidence (``outcomes.apply_tuning``), so it is
+        read by the first rule.
         """
         if self.is_trusted() or not self.is_measured():
             return None
-        native = self.tool_protocols.get("native", 0.0)
-        if native >= 0.95:
+        rung = "native"
+        if self.measured_fields and not self.field_measured("tool_protocols.native"):
+            if not self.field_measured("tool_protocols.strict_json"):
+                return None
+            rung = "strict_json"
+        score = self.tool_protocols.get(rung, 0.0)
+        if rung == "strict_json" and score < TOOL_PROTOCOL_THRESHOLDS["strict_json"]:
+            return 3
+        if score >= 0.95:
             return None
-        if native >= 0.90:
+        if score >= 0.90:
             return 6
-        if native >= 0.75:
+        if score >= 0.75:
             return 4
         return 3
 

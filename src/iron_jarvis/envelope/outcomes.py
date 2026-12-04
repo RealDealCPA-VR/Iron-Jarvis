@@ -858,8 +858,17 @@ def apply_tuning(
         rung = ledger.guided_rung
         bar = TOOL_PROTOCOL_THRESHOLDS[rung]
         stored = tuned.tool_protocols.get(rung, 0.0)
-        if stored >= bar:
-            tuned.tool_protocols[rung] = round(bar - 0.05, 2)
+        # A rung the card says (per field) the battery did NOT measure: the
+        # live stumble is its only evidence, so the copy carries it as
+        # measured (its value lowered only, never raised). Without it a model
+        # guided at its own tool calls, whose native check never ran, would
+        # have its tool limit read from the strict_json score (max_tools).
+        path = f"tool_protocols.{rung}"
+        unmeasured = bool(tuned.measured_fields) and not tuned.field_measured(path)
+        if stored >= bar or unmeasured:
+            tuned.tool_protocols[rung] = min(stored, round(bar - 0.05, 2))
+            if unmeasured:
+                tuned.measured_fields = sorted({*tuned.measured_fields, path})
             adjustments.append(
                 f"tool protocol {rung}: {STUMBLE_RUN} unusable replies running - "
                 f"guided until {RECOVER_RUN} usable replies running"

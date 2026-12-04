@@ -42,7 +42,9 @@ class ProbeReply:
 
 #: ``complete(messages, **kw) -> ProbeReply`` — the one seam between the
 #: battery and a real provider. Keyword args a probe may pass: ``tools``
-#: (native trials) and ``response_format`` (strict_json trials — since Wave C
+#: (native trials, in the OpenAI wire shape of :data:`_TOOL_SPEC`; a
+#: transport over an Iron Jarvis adapter hands it the app's flat shape,
+#: ``routes/envelope.adapter_tools``) and ``response_format`` (strict_json trials — since Wave C
 #: the daemon's probe transport FORWARDS it to the adapter, so the trial runs
 #: under real constrained decoding); a transport that cannot honor a kwarg
 #: simply ignores it and is scored on what it emits — the profile's
