@@ -58,7 +58,8 @@
             "steps": 0,
             "thread_id": null,
             "tool_spec_tokens": null,
-            "tools_sent_json": null
+            "tools_sent_json": null,
+            "understood_json": null
           }
         ],
         "tools": []
@@ -159,7 +160,8 @@
             "steps": 0,
             "thread_id": null,
             "tool_spec_tokens": null,
-            "tools_sent_json": null
+            "tools_sent_json": null,
+            "understood_json": null
           }
         ],
         "tools": []
