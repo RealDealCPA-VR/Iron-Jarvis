@@ -135,6 +135,11 @@ def mode_of(kind: str, row: Any) -> str:
     if row is None:
         return LIVE
     if kind == "schedule":
+        # Only a TASK schedule has a mode: a workflow's or an event's payload
+        # is its own (a key named "mode" there is not ours).
+        task_kind = row.get("kind") if isinstance(row, dict) else getattr(row, "kind", None)
+        if task_kind not in (None, "", "task"):
+            return LIVE
         raw = row.get("payload_json") if isinstance(row, dict) else getattr(row, "payload_json", "")
         if isinstance(row, dict) and isinstance(row.get("payload"), dict):
             return norm(row["payload"].get("mode"))
@@ -537,6 +542,21 @@ def row_view(kind: str, row: Any, kept: "set[str] | None" = None) -> dict[str, A
     rid = str(getattr(row, "id", "") or "")
     changed = bool(kept) and rid in (kept or set()) and getattr(row, "rehearsed_at", None) is None
     return {"mode": mode, "words": waiting_words(kind, mode), "changed": changed}
+
+
+def card_view(kind: str, subject_id: str, name: str, mode: str) -> dict[str, Any]:
+    """The chat card's Ready-to-rehearse section for a record Jarvis just
+    made that waits (``{"kind", "id", "name", "mode", "title", "words"}``):
+    Rehearse is its main button, Keep it without rehearsing and Undo are
+    text buttons (``ConfigCards.tsx``). Pure."""
+    return {
+        "kind": kind,
+        "id": str(subject_id),
+        "name": str(name or "")[:120],
+        "mode": mode,
+        "title": READY_WORDS,
+        "words": waiting_words(kind, mode),
+    }
 
 
 #: A schedule's payload keys that are NOT what it does: where its result

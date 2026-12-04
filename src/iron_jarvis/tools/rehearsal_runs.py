@@ -222,12 +222,7 @@ async def start(platform: Any, kind: str, ident: str) -> dict[str, Any]:
         rec = await asyncio.to_thread(
             lambda: store.create(kind="rule", subject_id=subject.id, name=subject.name or subject.id, sample=sample)
         )
-        if str(getattr(subject, "action", "") or "") == "session":
-            # A side door: an outgoing webhook would hear the task finish.
-            # Written BEFORE the run starts, so a report never grows after
-            # it says ready (a rule that starts no run of its own, a remote
-            # agent's, finishes no task here: no webhook hears it).
-            await asyncio.to_thread(_record_webhooks, platform, rec.id)
+        await asyncio.to_thread(record_side_doors, platform, "rule", subject, rec.id)
         res = await router.rehearse(subject, sample, rehearsal=rec.id)
         await asyncio.to_thread(_settle_start, store, rec.id, res)
     else:
@@ -241,23 +236,33 @@ async def start(platform: Any, kind: str, ident: str) -> dict[str, Any]:
                                      summary={"error": "Schedules are not running in this copy of Iron Jarvis."})
             )
         else:
-            try:
-                payload = json.loads(subject.payload_json or "{}")
-            except (TypeError, ValueError):
-                payload = {}
-            where = _destinations_words(platform, payload if isinstance(payload, dict) else {})
-            if where and subject.kind == "task":
-                # A side door: the schedule's delivery line sends nothing.
-                await asyncio.to_thread(
-                    lambda: R.record_side_door(
-                        platform.engine, session_id=rec.id, door="schedule_delivery", words=where,
-                    )
-                )
-            if subject.kind == "task":
-                # A side door: an outgoing webhook would hear the task finish.
-                await asyncio.to_thread(_record_webhooks, platform, rec.id)
+            await asyncio.to_thread(record_side_doors, platform, "schedule", subject, rec.id)
             _DRIVERS[rec.id] = asyncio.ensure_future(_drive_schedule(platform, store, rec.id, subject))
     return await asyncio.to_thread(report, platform, rec.id)
+
+
+def record_side_doors(platform: Any, kind: str, subject: Any, rid: str) -> None:
+    """The side doors of a rule's or a schedule's rehearsal, written BEFORE
+    its run starts (so a report never grows after it says ready): a TASK
+    schedule's delivery line sends nothing, and an outgoing webhook would
+    hear a session's task finish (a rule that hands work to another
+    computer finishes no task here: no webhook hears it). One helper for
+    every rehearsal of them: the person's (:func:`start`) and one on a
+    real one (leap 06-c: the router, the scheduler's fire gate). BLOCKING."""
+    if kind == "rule":
+        if str(getattr(subject, "action", "") or "") == "session":
+            _record_webhooks(platform, rid)
+        return
+    if str(getattr(subject, "kind", "") or "") != "task":
+        return
+    try:
+        payload = json.loads(subject.payload_json or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    where = _destinations_words(platform, payload if isinstance(payload, dict) else {})
+    if where:
+        R.record_side_door(platform.engine, session_id=rid, door="schedule_delivery", words=where)
+    _record_webhooks(platform, rid)
 
 
 #: The events a rule's or a schedule's run sends an outgoing webhook when its
@@ -735,7 +740,20 @@ async def keep(platform: Any, rehearsal_id: str) -> dict[str, Any]:
 
         await asyncio.to_thread(_limits.keep, platform, rec, rec.subject_id)
     await asyncio.to_thread(lambda: store.update(rec.id, kept_at=when))
-    return await asyncio.to_thread(report, platform, rec.id)
+    live_words = ""
+    if rec.subject_kind in ("rule", "schedule", "goal"):
+        # Leap 06-c: Keep it is the yes. A rule, schedule or goal Jarvis made
+        # in chat that waited to be kept runs for real from now on (a goal's
+        # first try starts; a one-time schedule whose time went by runs now).
+        from . import rehearse_first as RF
+
+        went = await RF.go_live(platform, rec.subject_kind, rec.subject_id)
+        if went.get("ok") and went.get("previous") not in (None, RF.LIVE):
+            live_words = " ".join(w for w in (RF.RUNS_FOR_REAL_WORDS + ".", str(went.get("words") or "")) if w)
+    view = await asyncio.to_thread(report, platform, rec.id)
+    if live_words:
+        view["live_words"] = live_words
+    return view
 
 
 #: A finished report not kept yet is offered again on its page for this
@@ -763,6 +781,14 @@ def open_reports(platform: Any, kind: str) -> list[dict[str, Any]]:
             continue
         seen.add(rec.subject_id)
         ended = rec.finished_at.replace(tzinfo=None) if rec.finished_at else None
+        # Leap 06-c: a rehearsal on a real one whose subject still waits to
+        # be kept is offered however old it is (its Keep it is the yes).
+        waits = (
+            getattr(rec, "origin", "") == "next" and rec.status == "ready" and not rec.kept_at
+            and _still_waits(platform, k, rec.subject_id)
+        )
+        if waits:
+            ended = None
         if rec.status != "running" and (
             rec.status != "ready" or rec.kept_at or (ended is not None and ended < since)
         ):
@@ -777,6 +803,19 @@ def open_reports(platform: Any, kind: str) -> list[dict[str, Any]]:
         if len(out) >= REOPEN_MAX:
             break
     return out
+
+
+def _still_waits(platform: Any, kind: str, subject_id: str) -> bool:
+    """Leap 06-c: does this rule or schedule still wait to be kept? BLOCKING;
+    never raises (unsure: no)."""
+    if kind not in ("rule", "schedule"):
+        return False
+    try:
+        from . import rehearse_first as RF
+
+        return RF.stored_mode(platform.engine, kind, subject_id) not in (None, RF.LIVE)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # --------------------------------------------------------------------------- #

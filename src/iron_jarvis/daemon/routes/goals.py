@@ -678,7 +678,7 @@ def register(app: FastAPI, d) -> None:
         refusals are ``{ok: false, refused: true, reason}`` at 200 — an honest
         refusal is a result, not an error — and an unknown id answers the
         engine's own ``{ok: false, reason: "unknown goal …"}`` shape."""
-        return await _engine().run_iteration(goal_id)
+        return await _engine().run_iteration(goal_id, by_person=True)
 
     @app.post("/goals/{goal_id}/pause")
     def pause_goal_contract(goal_id: str) -> dict[str, Any]:

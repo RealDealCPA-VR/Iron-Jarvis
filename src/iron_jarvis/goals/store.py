@@ -233,6 +233,7 @@ class GoalStore:
         agent_name: str = "",
         done_when: str = "",
         local_only: bool = False,
+        mode: str = "live",
     ) -> GoalContractRecord:
         """Validate + persist one goal (raises ``ValueError`` with the reason).
         ``chat_thread_id`` (idea 39, 39-a): the chat it was set up from, where
@@ -273,6 +274,8 @@ class GoalStore:
             agent_name=" ".join(str(agent_name or "").split())[:80],
             done_when=" ".join(str(done_when or "").split())[:400],
             local_only=local_only is True,
+            # Leap 06-c: a goal from chat waits to be kept (rehearse_first).
+            mode="rehearse_first" if str(mode or "live") == "rehearse_first" else "live",
         )
         with session_scope(self.engine) as db:
             db.add(record)

@@ -4716,7 +4716,9 @@ class ReflexCreateTool(_ReflexTool):
         "work), `folder` (where the work runs), `max_fires_per_hour` (1-120, default 12: then the "
         "rule pauses and says so). Made in a chat, each run reports in that chat. The user approves "
         "on a card that says When, Do, Where it works and Limits; Undo removes the rule and its "
-        "watcher."
+        "watcher. A rule that starts a session or an agent is rehearsed on its NEXT real signal "
+        "(nothing changes; the report comes to this chat) and runs for real only once the user "
+        "keeps it, unless the user said to make it live now (rehearse_first false)."
     )
     input_schema = {
         "type": "object",
@@ -4742,6 +4744,14 @@ class ReflexCreateTool(_ReflexTool):
             "agent": {"type": "string"},
             "folder": {"type": "string"},
             "max_fires_per_hour": {"type": "integer", "minimum": 1, "maximum": 120},
+            "rehearse_first": {
+                "type": "boolean",
+                "description": (
+                    "Default true: its next real signal runs as a rehearsal (nothing changes) and it "
+                    "runs for real only once the user keeps it. false ONLY when the user said to make "
+                    "it live now without a rehearsal."
+                ),
+            },
         },
         "required": ["source", "action"],
     }
@@ -4811,9 +4821,16 @@ class ReflexCreateTool(_ReflexTool):
         from ..providers.egress import local_only_now
 
         local_only = local_only_now()
+        # Leap 06-c (D-06.1): rehearse first unless the user said not to.
+        from types import SimpleNamespace
+
+        from ..tools import rehearse_first as RF
+
+        mode = RF.create_mode("rule", SimpleNamespace(action=action), args.get("rehearse_first"))
         rule = await asyncio.to_thread(
             lambda: self.platform.reflex.add(
                 local_only=local_only,
+                mode=mode,
                 name=str(args.get("name") or ""),
                 source=source,
                 match=match,
@@ -4859,10 +4876,15 @@ class ReflexCreateTool(_ReflexTool):
                 "where": words.get("where_words", ""),
                 "limits": words.get("limits_words", ""),
             }
+            if mode != RF.LIVE:
+                card["rehearse"] = RF.card_view("rule", rule.id, rule.name, mode)
             data["record_change"] = card
+        data["mode"] = mode
         said = " ".join(w for w in (words.get("when_words"), words.get("does_words"),
                                     words.get("where_words"), words.get("limits_words")) if w)
         output = f"Made the rule '{rule.name}'. {said}".strip()
+        if mode != RF.LIVE:
+            output += f" {RF.READY_WORDS}: {RF.waiting_words('rule', mode)}"
         if reports:
             output += " Each run reports in this chat (Stop reporting is on its row and on each report)."
         return ToolResult(ok=True, output=output, data=data)

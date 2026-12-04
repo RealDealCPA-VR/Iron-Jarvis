@@ -2529,7 +2529,9 @@ def build_platform(
         except Exception:  # noqa: BLE001 — the row is the record
             _log.warning("schedule %r could not report to its chat", task.name, exc_info=True)
 
-    async def _dispatch_scheduled(task, payload: dict, fired: dict, rehearsal_id: str = "") -> str:
+    async def _dispatch_scheduled(
+        task, payload: dict, fired: dict, rehearsal_id: str = "", by_person: bool = True
+    ) -> str:
         """Run one fire; returns the human detail. ``fired['session_id']`` is
         set as soon as a task-kind session exists so a mid-run failure still
         records WHICH session to look at.
@@ -2755,7 +2757,9 @@ def build_platform(
                 # v1.505.0: passed ONLY for a custom agent, so a builtin's
                 # fire (and a test double's create_session) is byte-identical.
                 **({"agent_name": fire_agent_name} if fire_agent_name else {}),
-                **({"started_by_person": True} if rehearsal_id else {}),
+                # Leap 06-c: a rehearsal on a REAL fire (the schedule waits
+                # to be kept) is unattended: Emergency stop refuses it.
+                **({"started_by_person": True} if rehearsal_id and by_person else {}),
             )
             fired["session_id"] = session.id
             # THE PROMPT EXTRAS (v1.299.0): an earlier job's result and the
@@ -3356,7 +3360,7 @@ def build_platform(
 
     platform.scheduler = Scheduler(engine, _run_scheduled)
 
-    async def _rehearse_scheduled(task, rehearsal_id: str) -> dict:
+    async def _rehearse_scheduled(task, rehearsal_id: str, by_person: bool = True) -> dict:
         """Leap 06-a: run ``task``'s fire as a REHEARSAL through its own door
         (``_dispatch_scheduled`` with the rehearsal), never through ``_fire``:
         the schedule's row, its delivery and its next run are left alone.
@@ -3376,7 +3380,9 @@ def build_platform(
             payload = json.loads(task.payload_json or "{}")
             if not isinstance(payload, dict):
                 payload = {}
-            detail = await _dispatch_scheduled(task, payload, fired, rehearsal_id=rehearsal_id)
+            detail = await _dispatch_scheduled(
+                task, payload, fired, rehearsal_id=rehearsal_id, by_person=by_person
+            )
             return {"ok": True, "session_id": fired["session_id"], "detail": str(detail or "")}
         except asyncio.CancelledError:
             raise
@@ -3392,6 +3398,46 @@ def build_platform(
             return {"ok": False, "session_id": fired["session_id"], "error": words}
 
     platform.rehearse_scheduled = _rehearse_scheduled
+
+    def _schedule_fire_gate(task) -> "str | None":
+        """Leap 06-c: a schedule Jarvis made in chat that waits to be kept
+        does not run for real at its time (``Scheduler._fire``, the
+        unattended door; Run now is the person's). None = it runs; else the
+        row's words: its time ran as a REHEARSAL instead (``rehearse_next``,
+        its report to its chat and the bell), or nothing ran. Runs in the
+        scheduler's worker thread, like the fire itself."""
+        from .tools import rehearse_first as _RF
+
+        if _RF.mode_of("schedule", task) == _RF.LIVE:
+            return None
+        got = _RF.claim(platform, "schedule", task.id, name=task.name)
+        if got.mode == _RF.LIVE:
+            return None
+        if got.rehearsal is None:
+            return got.words
+        from .tools import rehearsal_runs as _RR
+
+        rid = got.rehearsal.id
+        store = _RR.RehearsalStore(platform.engine)
+        try:
+            _RR.record_side_doors(platform, "schedule", task, rid)
+        except Exception:  # noqa: BLE001 — a rehearsal that cannot list its side doors does not run
+            _log.warning("schedule %r: its rehearsal could not start", task.name, exc_info=True)
+            from .core.ids import utcnow as _now_utc
+
+            store.update(rid, status="failed", finished_at=_now_utc(),
+                         summary={"error": "The rehearsal could not start."})
+            asyncio.run(_RF.after_run_async(platform, rid))
+            return "Not run: its rehearsal on a real one could not start."
+
+        async def _rehearse_now() -> None:
+            await _RR._drive(store, rid, _rehearse_scheduled(task, rid, by_person=False))
+            await _RF.after_run_async(platform, rid)
+
+        asyncio.run(_rehearse_now())
+        return _RF.REHEARSED_WORDS
+
+    platform.scheduler.fire_gate = _schedule_fire_gate
     # v1.505.0 (north-star 5.2): a REMOVED schedule or saved workflow drops
     # the standing OKs kept on it, so one made later under the same name
     # starts with none. Set here, once both the scheduler and the grant

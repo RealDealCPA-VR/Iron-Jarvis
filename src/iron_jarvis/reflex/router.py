@@ -728,6 +728,7 @@ class ReflexRouter:
         rid = ""
         if got.rehearsal is not None:
             rid = got.rehearsal.id
+            await _off_loop(functools.partial(RR.record_side_doors, self.p, "rule", rule, rid))
             res = await self.rehearse(rule, context, rehearsal=rid, by_person=False)
             store = RR.RehearsalStore(self.p.engine)
             await _off_loop(functools.partial(RR._settle_start, store, rid, res))

@@ -143,6 +143,8 @@ class GoalStartTool(Tool):
         "tries to prove it is not done (one small model call per try, counted in the budget); with "
         "no model chosen, only the user can mark it done. It pauses once its `budget` (in dollars, "
         "default 2; checked before each try, so the try that reaches it may go past it) is reached. "
+        "It starts as 'Ready to rehearse' (no try runs for real until the user rehearses it or "
+        "keeps it) unless the user said to start it for real now (rehearse_first false). "
         "Asks first; Undo removes the goal. For an intent Jarvis should only "
         "keep in mind (never work on), use goal_add."
     )
@@ -162,6 +164,14 @@ class GoalStartTool(Tool):
             "agent": {"type": "string", "description": "One of the user's own agents, by name; empty = Iron Jarvis."},
             "schedule": {"type": "string", "description": "A cron line for the next tries; empty = only when asked."},
             "budget": {"type": "number", "exclusiveMinimum": 0, "description": "Its budget in dollars, checked before each try."},
+            "rehearse_first": {
+                "type": "boolean",
+                "description": (
+                    "Default true: the goal waits as 'Ready to rehearse' and no try runs for real until the "
+                    "user rehearses it or keeps it. false ONLY when the user said to start it for real now "
+                    "without a rehearsal."
+                ),
+            },
         },
         "required": ["text"],
     }
@@ -224,6 +234,10 @@ class GoalStartTool(Tool):
 
         # H-1: made inside Local only work, it is Local only on every try.
         local_only = local_only_now()
+        # Leap 06-c (D-06.1): rehearse first unless the user said not to.
+        from ..tools import rehearse_first as RF
+
+        mode = RF.create_mode("goal", None, args.get("rehearse_first"))
 
         def _plan() -> tuple[dict[str, Any], str, str]:
             if local_only:
@@ -254,6 +268,7 @@ class GoalStartTool(Tool):
                 chat_thread_id=report_chat,
                 done_when=done_when,
                 local_only=local_only,
+                mode=mode,
             )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
@@ -289,13 +304,21 @@ class GoalStartTool(Tool):
             )
         except Exception:  # noqa: BLE001 — a card never fails the tool
             card = None
+        waits = mode != RF.LIVE
         if card:
+            if waits:
+                # Leap 06-c: the card's Ready-to-rehearse section (Rehearse,
+                # Keep it without rehearsing, Undo).
+                card["rehearse"] = RF.card_view("goal", record.id, record.name, mode)
             data["record_change"] = card
+        data["mode"] = mode
         # Review: Emergency stop refuses every try, so the answer never says
         # a try "starts now" that its first gate would refuse.
-        held = self._emergency_stop(engine, record.id)
-        started = False if held else self._start_first_try(engine, record.id)
-        if held:
+        held = "" if waits else self._emergency_stop(engine, record.id)
+        started = False if (held or waits) else self._start_first_try(engine, record.id)
+        if waits:
+            timing = f"{RF.READY_WORDS}: {RF.GOAL_FIRST_WORDS.rstrip('.')}"
+        elif held:
             timing = (
                 f"Its first try did not start: {held.rstrip('.')}. Once Emergency stop is off, "
                 + (f"its schedule ({schedule}) brings the tries, or press Run now on Autonomy" if schedule
@@ -329,25 +352,41 @@ class GoalStartTool(Tool):
             return ""
 
     def _start_first_try(self, engine: Any, goal_id: str) -> bool:
-        """The goal's FIRST try, now, in the background (the card's yes was
-        the consent: approve once, then it carries on). Through the
-        daemon's managed launcher when there is one (registered for cancel
-        and a clean shutdown), else a bare task. Every gate of a try still
-        applies inside (``run_iteration``: Emergency stop, the budget, the
-        agent). True when it was launched; never raises."""
-        try:
-            coro = engine.run_iteration(goal_id)
-            orch = getattr(self.platform, "orchestrator", None)
-            spawn = getattr(orch, "spawn_managed", None)
-            if callable(spawn):
-                return spawn(f"goal-start:{goal_id}", coro) is not None
-            task = asyncio.ensure_future(coro)
-            _FIRST_TRIES.add(task)
-            task.add_done_callback(_FIRST_TRIES.discard)
-            return True
-        except Exception:  # noqa: BLE001 — the goal is made; Run now still works
-            log.warning("goal %s: its first try did not start", goal_id, exc_info=True)
-            return False
+        return _launch_first_try(self.platform, engine, goal_id)
+
+
+def _launch_first_try(platform: Any, engine: Any, goal_id: str) -> bool:
+    """The goal's FIRST try, now, in the background (the card's yes was
+    the consent: approve once, then it carries on). Through the
+    daemon's managed launcher when there is one (registered for cancel
+    and a clean shutdown), else a bare task. Every gate of a try still
+    applies inside (``run_iteration``: Emergency stop, the budget, the
+    agent). True when it was launched; never raises."""
+    try:
+        coro = engine.run_iteration(goal_id)
+        orch = getattr(platform, "orchestrator", None)
+        spawn = getattr(orch, "spawn_managed", None)
+        if callable(spawn):
+            return spawn(f"goal-start:{goal_id}", coro) is not None
+        task = asyncio.ensure_future(coro)
+        _FIRST_TRIES.add(task)
+        task.add_done_callback(_FIRST_TRIES.discard)
+        return True
+    except Exception:  # noqa: BLE001 — the goal is made; Run now still works
+        log.warning("goal %s: its first try did not start", goal_id, exc_info=True)
+        return False
+
+
+async def start_first_try(platform: Any, engine: Any, goal_id: str) -> str:
+    """Leap 06-c: a goal that waited to be kept is kept: its first try
+    starts now (the same launcher ``goal_start`` uses; every gate of a try
+    is inside). Returns the sentence for the answer. Never raises."""
+    held = GoalStartTool._emergency_stop(engine, goal_id)
+    if held:
+        return f"Its first try did not start: {held.rstrip('.')}."
+    if _launch_first_try(platform, engine, goal_id):
+        return "Its first try was asked to start now."
+    return "Its first try could not start now; press Run now on Autonomy."
 
 
 #: Strong refs to first tries started with no managed launcher (bare

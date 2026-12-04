@@ -29,8 +29,10 @@ class ScheduleCreateTool(Tool):
         "`task` plus `payload` {\"browser\": \"jarvis\", \"replay\": <the "
         "recording's name>}; the user then presses Allow on its row. Otherwise "
         "`kind` is 'workflow' (default — `payload` is a workflow definition) or "
-        "'event' (`payload` carries the event to publish). Returns the created "
-        "task name and its next run time."
+        "'event' (`payload` carries the event to publish). A task schedule is rehearsed on its "
+        "NEXT fire (nothing changes; the report comes to this chat) and runs for real only once "
+        "the user keeps it, unless the user said to make it live now (rehearse_first false). "
+        "Returns the created task name and its next run time."
     )
     permission_key = "schedule_create"
     # Calm UI redesign S5: a schedule made from chat has an Undo (it removes
@@ -46,6 +48,14 @@ class ScheduleCreateTool(Tool):
             "task": {"type": "string"},
             "kind": {"type": "string", "enum": ["task", "workflow", "event"]},
             "payload": {"type": "object"},
+            "rehearse_first": {
+                "type": "boolean",
+                "description": (
+                    "Default true: a task schedule's next fire runs as a rehearsal (nothing changes) "
+                    "and it runs for real only once the user keeps it. false ONLY when the user said "
+                    "to make it live now without a rehearsal."
+                ),
+            },
         },
         "required": ["name"],
     }
@@ -84,6 +94,20 @@ class ScheduleCreateTool(Tool):
             if not str(payload.get("task") or "").strip():
                 return ToolResult(ok=False, error=(
                     "a task schedule needs `task`: what to do each time, in the user's own words"))
+            # Leap 06-c: the mode is set by code (D-06.1: rehearse first
+            # unless the user said not to), never by the model's payload.
+            import json as _json
+            from types import SimpleNamespace
+
+            from ..tools import rehearse_first as RF
+
+            payload.pop("mode", None)
+            mode = RF.create_mode(
+                "schedule", SimpleNamespace(kind="task", payload_json=_json.dumps(payload, default=str)),
+                args.get("rehearse_first"),
+            )
+            if mode != RF.LIVE:
+                payload["mode"] = mode
         elif task:
             return ToolResult(ok=False, error=(
                 f"`task` makes a task schedule; leave `kind` out, or set it to 'task' (not {kind!r})"))
@@ -155,6 +179,12 @@ class ScheduleCreateTool(Tool):
             "next_run": next_run,
         }
         card = _created_card(rec.name)
+        from ..tools import rehearse_first as RF
+
+        mode = RF.mode_of("schedule", rec)
+        data["mode"] = mode
+        if card and mode != RF.LIVE:
+            card["rehearse"] = RF.card_view("schedule", rec.id, rec.name, mode)
         reports = bool(getattr(rec, "chat_thread_id", ""))
         if not reports:
             # Review: the page names a new chat a moment after its first
@@ -169,7 +199,8 @@ class ScheduleCreateTool(Tool):
         return ToolResult(
             ok=True,
             output=f"scheduled task '{rec.name}' (next run: {next_run})"
-            + (f"; {REPORTS_HERE_WORDS}" if reports else ""),
+            + (f"; {REPORTS_HERE_WORDS}" if reports else "")
+            + (f". {RF.READY_WORDS}: {RF.waiting_words('schedule', mode)}" if mode != RF.LIVE else ""),
             data=data,
         )
 

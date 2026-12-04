@@ -720,8 +720,15 @@ class GoalEngine:
             return {"options": options}
         return kw
 
-    async def run_iteration(self, goal_id: str, rehearsal: str = "") -> dict[str, Any]:
+    async def run_iteration(
+        self, goal_id: str, rehearsal: str = "", *, by_person: bool = False
+    ) -> dict[str, Any]:
         """ONE iteration: gate → spawn → account → verify → checkpoint.
+
+        ``by_person`` (leap 06-c): the person pressed Run now. A goal Jarvis
+        made in chat that waits to be kept (``mode`` not ``live``) runs only
+        as a rehearsal or by the person's own Run now; every other door (its
+        schedule, a fire on its way) is refused QUIETLY in words.
 
         ``rehearsal`` (leap 06-b): a REHEARSAL's id. The try runs once as a
         rehearsal (:meth:`_rehearse_try`): every change it would make is
@@ -773,6 +780,23 @@ class GoalEngine:
                 # user's own choice and says nothing).
                 return await self._refuse(goal, reason, report=True)
             return await self._refuse(goal, reason)
+
+        if not by_person:
+            from ..tools import rehearse_first as RF
+
+            if RF.mode_of("goal", goal) != RF.LIVE:
+                # Leap 06-c (D-06.1): it waits to be kept. Quiet (no event,
+                # no phone line, no chat report): its card and its row
+                # already say it waits; the fire's row says it too.
+                return {
+                    "ok": False,
+                    "refused": True,
+                    "quiet": True,
+                    "waiting": True,
+                    "goal_id": goal.id,
+                    "state": goal.state,
+                    "reason": RF.GOAL_HELD_WORDS,
+                }
 
         # Deny-floor re-check at spawn time (one rule set, two call sites —
         # the capability-store pattern): a row from an older build or a hand
