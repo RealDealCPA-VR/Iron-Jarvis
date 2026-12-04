@@ -32,8 +32,19 @@ ORIGIN = {"Origin": "http://127.0.0.1:8788"}
 
 
 @pytest.fixture()
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
     BD.forget_cache()
+
+    # The daemon's start-up backfill (scoreboard.backfill_at_start) runs off
+    # the loop and notes, ONCE, every reply already on record. On a slow
+    # runner it ran after a test had written its chat and took the test's
+    # own ref first, so the test's SB.note answered False (tests.yml
+    # 47303598424, backend (6): passed only on its retry). This file pins the
+    # board route; the backfill has its own tests (test_scoreboard_backfill.py).
+    async def no_backfill(platform):
+        return 0
+
+    monkeypatch.setattr(SB, "backfill_at_start", no_backfill)
     with TestClient(create_app(str(tmp_path / "home"))) as c:
         yield c
 
