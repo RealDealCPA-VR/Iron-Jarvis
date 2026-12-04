@@ -9,6 +9,8 @@
   recording's sites changes nothing.
 * The card can turn a site's "nobody there" yes off, never on.
 * A recording that asks for values, or has no check, cannot be scheduled.
+* Asked for in chat (``schedule_create``), the schedule goes through the same
+  checks, Your browser is refused, and its first run still asks for Allow.
 """
 
 from __future__ import annotations
@@ -132,3 +134,31 @@ def test_a_schedule_with_the_jarvis_browser_off_is_refused(jarvis):
     with pytest.raises(ScheduleRefused) as err:
         check_payload(jarvis, "s3", "task", {"task": "x", "browser": "jarvis", "replay": NAME})
     assert "Jarvis browser is off" in err.value.detail
+
+
+def test_a_schedule_asked_for_in_chat_takes_the_same_checks_and_still_asks(jarvis, tmp_path):
+    import asyncio
+
+    from iron_jarvis.tools.base import ToolContext
+
+    host = setup(jarvis, allow=False, schedule="unused")
+    ctx = ToolContext(
+        workspace=tmp_path, session_id="chat-1", agent_run_id="r",
+        config=jarvis.config, event_bus=jarvis.event_bus, engine=jarvis.engine,
+    )
+
+    def make(name: str, browser: str):
+        args = {"name": name, "cron": "0 7 * * 1", "task": "Export my weekly report",
+                "payload": {"browser": browser, "replay": NAME}}
+        return asyncio.run(jarvis.registry.invoke(
+            "schedule_create", args, ctx, jarvis.permissions, session_allow=["schedule_create"],
+        ))
+
+    yours = make("from-chat-yours", "yours")
+    assert not yours.ok and "never in Your browser" in (yours.error or "")
+    assert jarvis.scheduler.get("from-chat-yours") is None
+    made = make("from-chat", "jarvis")
+    assert made.ok, made.error
+    status, words, _row = fire(jarvis, "from-chat")
+    assert status == RP.NEEDS_YOU and words == RP.CONSENT_NEEDED.format(name="from-chat")
+    assert host.calls == []
