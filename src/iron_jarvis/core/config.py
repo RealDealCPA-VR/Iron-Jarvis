@@ -688,6 +688,11 @@ def default_permissions() -> dict[str, str]:
         # the user a window on their own PC (nothing is done in it).
         "jarvis_browser_status": "allow",
         "jarvis_browser_open": "allow",
+        # 07-b: a recorded task run in the Jarvis browser from its schedule.
+        # It runs only under the schedule's standing OK for the recording as
+        # it is (``browser/replay.fire`` lowers any other setting to ask);
+        # Deny here refuses every run.
+        "browser_replay": "ask",
     }
 
 

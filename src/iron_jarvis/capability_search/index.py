@@ -81,6 +81,9 @@ NOT_FOR_CHAT = frozenset({
     # chat by a handle only that turn was given (``tools/kept_results``). A
     # lane arms it when a result is kept; nobody asks for it in words.
     "kept_result_read",
+    # Next leaps 07-b: a recorded task runs only from its schedule's run
+    # (``browser/replay.fire``); a chat asks for a schedule instead.
+    "browser_replay",
 })
 
 #: Tools that read and change nothing although they do not declare themselves

@@ -1328,7 +1328,7 @@ def build_platform(
         registry.register(tool)
     # 07-b: a recorded task, run in the Jarvis browser by code (its schedule's
     # door, ``browser/replay.fire``); never in Your browser.
-    from .browser.tools import BrowserReplayTool
+    from .browser.replay_tool import BrowserReplayTool
 
     registry.register(BrowserReplayTool(jarvis_browser, skills=skills))
     from .browser.jarvis_tools import jarvis_browser_tools
@@ -2286,6 +2286,10 @@ def build_platform(
         change) reads ``ok`` on the row while the bell rings "Your goal's run
         needs you", so ``fired["rings"]`` carries the bell's OWN rule
         (``notifier.bell_pings``) on the run's real end."""
+        if fired.get("replay") is not None:
+            # 07-b: a recorded task's run publishes its own bell event
+            # (``browser/replay.EVENT_FINISHED``); the bell's rule on it.
+            return bool(fired.get("replay_rings"))
         return bool(fired.get("run")) and (
             status in _run_outcome.SHORT_STATUSES or bool(fired.get("rings"))
         )
@@ -2533,6 +2537,11 @@ def build_platform(
                 )
             r_status, r_words, r_row = await _replay.fire(platform, task.name, payload)
             fired["replay"] = r_row
+            # The bell rings this run's event unless it ended Done (one
+            # notice per outcome: "This PC" then stays quiet, G03).
+            fired["replay_rings"] = _bell_pings(
+                {"type": _replay.EVENT_FINISHED, "payload": {"status": r_status}}
+            )
             if r_status == _replay.DONE:
                 return r_words
             if r_status == _replay.NEEDS_YOU:

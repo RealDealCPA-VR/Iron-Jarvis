@@ -373,8 +373,35 @@ async def run_steps(
             )
         return None
 
+    last_host = ""
+
+    def off_site(n: int, url: str, elements: Any, *, at_end: bool = False) -> ReplayResult | None:
+        """Before every element step and before the checks: the page must be
+        on a site this task may use (``hosts``: the sites with the nobody-
+        there yes). A click can lead anywhere, so this is read from the page
+        itself, not from the steps. (Iron Jarvis's own page is refused by the
+        page read itself, before this: ``runtime.read_page_snapshot``.)"""
+        here = host_of(url)
+        if here and here in hosts:
+            return None
+        if sign_in_page(url, elements):
+            site = last_host or here
+            return stop(NEEDS_YOU, n, f"Needs you: sign in to {site}", site=site)
+        where = here or "a page with no site"
+        if at_end:
+            return stop(
+                FAILED, n,
+                f"The last step led to {where}, a site this task was not allowed to use, so its "
+                "checks were not read there.",
+            )
+        return stop(
+            FAILED, n,
+            f"Step {n} was on {where}, a site this task was not allowed to use, so the run stopped "
+            "there. Nothing was done there.",
+        )
+
     async def steps_then_checks() -> ReplayResult:
-        nonlocal tab_id, done
+        nonlocal tab_id, done, last_host
         if total == 0:
             return stop(FAILED, 0, "This recording has no steps.")
         first = steps[0]
@@ -387,6 +414,7 @@ async def run_steps(
             if kind in ("navigate", "arrive"):
                 recorded = str(step.get("url") or "")
                 recorded_host = host_of(recorded)
+                last_host = recorded_host or last_host
                 if kind == "arrive" and n > 1:
                     seen = ""
                     for _ in range(ARRIVE_TRIES):
@@ -450,9 +478,12 @@ async def run_steps(
                     "Nothing was typed.",
                 )
             target = step.get("target") if isinstance(step.get("target"), Mapping) else None
+            snap = await runtime.read_page_snapshot(tab_id)
+            away = off_site(n, str(snap.url or ""), snap.elements)
+            if away is not None:
+                return away
             if kind == "key" and not target:
                 found_row: dict[str, Any] | None = None
-                snap = await runtime.read_page_snapshot(tab_id)
             else:
                 role = str((target or {}).get("role") or "")
                 name = str((target or {}).get("name") or "")
@@ -462,7 +493,6 @@ async def run_steps(
                         f"Step {n} ({_step_words(step)}) names no element by its role and name, so it "
                         "cannot be found again by itself.",
                     )
-                snap = await runtime.read_page_snapshot(tab_id)
                 rows = _find(snap.elements, role, name)
                 if not rows:
                     here = str(snap.url or "")
@@ -545,8 +575,11 @@ async def run_steps(
             runtime.invalidate_snapshot(tab_id)
             done += 1
 
-        # The checks, on one read of the page.
+        # The checks, on one read of the page (on a site this task may use).
         snap = await runtime.read_page_snapshot(tab_id)
+        away = off_site(total, str(snap.url or ""), snap.elements, at_end=True)
+        if away is not None:
+            return away
         checks = endstate.run_checks(proof, url=str(snap.url or ""), text=str(snap.text or ""), elements=snap.elements)
         if not checks:
             result = ReplayResult(NOT_PROVED, NO_CHECKS, 0, done, total, checks)
@@ -573,8 +606,13 @@ async def run_steps(
         n = max(1, min(done + 1, total))
         result = stop(FAILED, n, f"Step {n} could not be done ({type(exc).__name__}).")
     if tab_id is not None:
-        # The picture of where it ended, whatever the outcome.
+        # A picture of where it ended, whatever the outcome (its words say
+        # so when none could be saved); then the tab it opened is closed.
         await take_picture(runtime, result, tab_id, session_id=session_id)
+        try:
+            await runtime.command(P.METHOD_CLOSE_TAB, {"tab_id": tab_id})
+        except Exception:  # noqa: BLE001 — the outcome stands
+            log.debug("a recorded task's tab was not closed", exc_info=True)
     return result
 
 
@@ -697,6 +735,11 @@ def allow_schedule(platform: Any, schedule: str, sites: Iterable[str]) -> dict[s
                     log.warning("could not put a site's row back", exc_info=True)
             store.revoke(grant.id)
             raise
+        # An OK for an older version of the recording runs nothing (the hash
+        # differs); it is taken back so the row lists one.
+        for old in store.list("schedule", schedule):
+            if old.tool == REPLAY_TOOL and old.id != grant.id:
+                store.revoke(old.id)
     return {"schedule": schedule, "skill": rec.name, "sites": wanted, "grant_id": grant.id}
 
 
@@ -721,6 +764,8 @@ def check_schedule_knob(platform: Any, payload: Mapping[str, Any]) -> None:
 
     if "browser" not in payload and "replay" not in payload:
         return
+    if payload.get("local_only") is True:
+        raise KnobError(LOCAL_ONLY_REFUSAL)
     runtime = getattr(platform, "jarvis_browser", None)
     access = ""
     if runtime is not None:
@@ -816,6 +861,40 @@ REPLAY_DEADLINE_S = 15 * 60
 #: The bell's event for a finished run (a quiet row with the picture's link).
 EVENT_FINISHED = "browser.replay_finished"
 
+DENIED = (
+    "Running recorded tasks is set to Deny in Settings › Permissions, so “{name}” did not run. "
+    "Nothing was opened."
+)
+LOCAL_ONLY_REFUSAL = (
+    "A Local only schedule cannot run a recorded task: the Jarvis browser is not used with "
+    "Local only yet. Nothing was opened."
+)
+STOPPED = "The recorded task was stopped before it finished."
+#: A step tool set to Deny refuses the whole replay (``acts_through``): which
+#: one, in words.
+STEP_DENIED = (
+    "{what} in the browser is set to Deny in Settings › Permissions, so “{name}” did not run. "
+    "Nothing was opened."
+)
+_STEP_DENIED_WHAT: dict[str, str] = {
+    "browser_navigate": "Opening a page",
+    "browser_click": "Clicking",
+    "browser_type": "Typing",
+    "browser_press_key": "Pressing a key",
+}
+
+
+def _step_denied_words(platform: Any, name: str) -> str:
+    from ..tools.permissions import PermissionMode
+
+    for tool in ACTS_THROUGH:
+        try:
+            if platform.permissions.mode_for(tool) is PermissionMode.DENY:
+                return STEP_DENIED.format(what=_STEP_DENIED_WHAT[tool], name=name)
+        except Exception:  # noqa: BLE001
+            continue
+    return STEP_DENIED.format(what="A step of it", name=name)
+
 CONSENT_NEEDED = (
     "Needs you: let “{name}” run in the Jarvis browser with nobody there. Press Allow on "
     "its row; it names each site first."
@@ -845,7 +924,11 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
     from ..tools.base import ToolContext
     from .recording import RecordingRefused, load_recording
 
+    from ..providers.egress import local_only_scope
+    from ..tools.permissions import PermissionMode
+
     run_id = new_id("replay")
+    cancelled = False
     skill = str(payload.get("replay") or "") if isinstance(payload, Mapping) else ""
     sha = ""
     result = ReplayResult(FAILED, "The recorded task did not run.")
@@ -860,6 +943,9 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
                 result = ReplayResult(FAILED, str(getattr(exc, "detail", "") or exc))
             else:
                 sha = rec.sha
+                # A Deny on the tool itself is never lifted: the run's own
+                # override only LOWERS another setting to ask (below).
+                base_denied = platform.permissions.mode_for(REPLAY_TOOL) is PermissionMode.DENY
                 ctx = ToolContext(
                     workspace=Path(platform.config.home),
                     session_id=SESSION_PREFIX + run_id,
@@ -869,22 +955,28 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
                     engine=platform.engine,
                     cannot_ask=True,
                 )
-                answer = await platform.registry.invoke(
-                    REPLAY_TOOL,
-                    replay_args(rec.name, rec.sha),
-                    ctx,
-                    platform.permissions,
-                    # The run's own ask: no setting lifts it, only the
-                    # schedule's standing OK for these exact arguments.
-                    {REPLAY_TOOL: "ask"},
-                    grants=getattr(platform, "grants", None),
-                    scopes=[("schedule", schedule)],
-                    deadline_s=REPLAY_DEADLINE_S,
-                )
+                # Local only work never reaches the Jarvis browser (07-a's
+                # own refusal reads this scope too).
+                with local_only_scope(payload.get("local_only") is True):
+                    answer = await platform.registry.invoke(
+                        REPLAY_TOOL,
+                        replay_args(rec.name, rec.sha),
+                        ctx,
+                        platform.permissions,
+                        # The run's own ask: no setting lifts it, only the
+                        # schedule's standing OK for these exact arguments;
+                        # a Deny stays a Deny.
+                        {REPLAY_TOOL: PermissionMode.DENY.value if base_denied else PermissionMode.ASK.value},
+                        grants=getattr(platform, "grants", None),
+                        scopes=[("schedule", schedule)],
+                        deadline_s=REPLAY_DEADLINE_S,
+                    )
                 status, words, data = _from_tool(answer)
+                if not status and base_denied:
+                    status, words = FAILED, DENIED.format(name=rec.name)
                 if not status:
                     if "set to Deny" in words:
-                        status = FAILED
+                        status, words = FAILED, _step_denied_words(platform, rec.name)
                     elif str(getattr(answer, "error", "") or "").startswith("permission denied"):
                         status, words = NEEDS_YOU, CONSENT_NEEDED.format(name=schedule)
                     else:
@@ -898,6 +990,11 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
                     picture_name=str(data.get("picture_name") or ""),
                     site=str(data.get("site") or ""),
                 )
+    except asyncio.CancelledError:
+        # Stopped (the daemon closing, or its deadline): the run still
+        # writes its result, then the stop goes on.
+        cancelled = True
+        result = ReplayResult(FAILED, STOPPED)
     except Exception as exc:  # noqa: BLE001 — every run writes a result
         log.warning("a recorded task's run raised", exc_info=True)
         result = ReplayResult(FAILED, f"The recorded task could not run ({type(exc).__name__}).")
@@ -921,4 +1018,6 @@ async def fire(platform: Any, schedule: str, payload: Mapping[str, Any]) -> tupl
                 await maybe
     except Exception:  # noqa: BLE001
         log.debug("the replay's bell event was not published", exc_info=True)
+    if cancelled:
+        raise asyncio.CancelledError
     return result.status, result.words, row

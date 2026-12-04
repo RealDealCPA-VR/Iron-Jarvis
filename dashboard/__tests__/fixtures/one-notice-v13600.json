@@ -954,6 +954,52 @@
       "title": "1 change you accepted may be making things worse",
       "body": "Undo it or keep it on Improvements.",
       "href": "/improvements"
+    },
+    {
+      "case": "recorded-task-needs-you",
+      "event": {
+        "id": "evt_replay_needs",
+        "type": "browser.replay_finished",
+        "session_id": null,
+        "ts": "2026-12-04T07:00:30",
+        "payload": {
+          "schedule": "weekly-export",
+          "status": "needs_you",
+          "words": "Needs you: sign in to reports.example",
+          "picture_url": "",
+          "run_id": "replay_1"
+        }
+      },
+      "pings": true,
+      "attention": true,
+      "phone": false,
+      "this_pc": false,
+      "title": "Recorded task needs a look: weekly-export",
+      "body": "Needs you: sign in to reports.example",
+      "href": "/schedules"
+    },
+    {
+      "case": "recorded-task-done",
+      "event": {
+        "id": "evt_replay_done",
+        "type": "browser.replay_finished",
+        "session_id": null,
+        "ts": "2026-12-04T07:00:30",
+        "payload": {
+          "schedule": "weekly-export",
+          "status": "done",
+          "words": "Done: the page says “Saved”.",
+          "picture_url": "",
+          "run_id": "replay_2"
+        }
+      },
+      "pings": false,
+      "attention": false,
+      "phone": false,
+      "this_pc": false,
+      "title": "Recorded task done: weekly-export",
+      "body": "Done: the page says “Saved”.",
+      "href": "/schedules"
     }
   ]
 }

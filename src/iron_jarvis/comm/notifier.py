@@ -938,6 +938,10 @@ def is_rehearsal_run(payload: Any) -> bool:
     return _text(payload.get("outcome")) == "rehearsed" or payload.get("rehearsal") is True
 
 
+#: Next leaps 07-b: ``browser/replay.EVENT_FINISHED`` (a recorded task's run).
+REPLAY_FINISHED = "browser.replay_finished"
+
+
 def bell_pings(event: Any) -> bool:
     """Does the dashboard bell raise a desktop ping for this event while a
     window is open? The Python twin of ``NotificationBell.toActivity`` for the
@@ -980,6 +984,10 @@ def bell_pings(event: Any) -> bool:
       message or question (never its ``progress`` lines) — counted, said
       from the tray. Not a default alert, so "This PC" never repeats it.
 
+    * ``browser.replay_finished`` (next leaps 07-b): a schedule's recorded
+      task that did not end Done — counted, said from the tray. Not a
+      default alert; the schedule's own delivery keeps "This PC" quiet.
+
     * ``chat.turn_finished`` (v1.420.0, C6.10) is NOT one: a long chat reply
       that ended is said from the TRAY only (desktop/main.js
       ``runOutcomeNotice``) — with a window open the chat shows its own
@@ -993,6 +1001,12 @@ def bell_pings(event: Any) -> bool:
             return False
         if etype == EventType.CHAT_TURN_FINISHED:
             return False
+        if etype == REPLAY_FINISHED:
+            # Next leaps 07-b: a schedule's recorded task in the Jarvis
+            # browser. Done is the bell's quiet row; any other end rings
+            # (counted, said from the tray), so the schedule's own delivery
+            # keeps "This PC" quiet for it (``platform._bell_says``).
+            return _text(payload.get("status")) != "done"
         if etype == EventType.BUILD_NIGHT_SUMMARY:
             return bool(_text(payload.get("night")))
         if etype == EventType.IMPROVEMENT_NIGHT_REVIEW:

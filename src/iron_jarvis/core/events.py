@@ -487,6 +487,9 @@ OTHER_PUBLISHED_TYPES: frozenset[str] = frozenset(
         "media.completed",
         "media.failed",
         "document.version",
+        # Next leaps 07-b: a recorded task's run in the Jarvis browser ended
+        # (``browser/replay.EVENT_FINISHED``: the bell's row and its picture).
+        "browser.replay_finished",
     }
 )
 

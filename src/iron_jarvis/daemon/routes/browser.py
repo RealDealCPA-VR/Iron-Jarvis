@@ -252,6 +252,8 @@ class RecordingBody(BaseModel):
     name: str = ""
     description: str = ""
     steps: list[Any] = []
+    #: 07-b: the checks of what shows it worked, kept in ``steps.json``.
+    proof: list[Any] = []
     replace: bool = False
 
 

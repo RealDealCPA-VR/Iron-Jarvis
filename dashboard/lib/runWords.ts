@@ -225,6 +225,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Next leaps 07-a: the Jarvis browser's two chat tools.
   jarvis_browser_status: { did: "Checked the Jarvis browser", noun: "Jarvis browser check" },
   jarvis_browser_open: { did: "Opened the Jarvis browser for you to sign in", noun: "Jarvis browser window" },
+  // Next leaps 07-b: a recorded task run from its schedule.
+  browser_replay: { did: "Ran a recorded task in the Jarvis browser", noun: "recorded task run" },
   webhook_add: { did: "Added a webhook", noun: "webhook addition" },
   webhook_delete: { did: "Removed a webhook", noun: "webhook removal" },
   webhook_update: { did: "Changed a webhook", noun: "webhook change" },

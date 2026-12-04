@@ -244,6 +244,13 @@ SITES: dict[tuple[str, str], Site] = {
         # holds such a tool back, and the gate is told so too.
         cards=(CARD,),
     ),
+    # Next leaps 07-b: a schedule's recorded task (`browser/replay.fire`):
+    # the one tool browser_replay (proved below); no session_allow, only the
+    # schedule's standing OK lifts its ask.
+    ("browser/replay.py", "fire"): Site(
+        (CANNOT_REACH,), why="the one tool name browser_replay (replay.REPLAY_TOOL), which has no check of its own",
+        cards=(NO_GRANT,),
+    ),
     # A workflow's tool step (PG2): the refusal is recorded through the deny
     # seam, then the real call runs only when the check did not ask.
     ("workflows/engine.py", "WorkflowEngine._run_tool_step"): Site(
@@ -468,6 +475,20 @@ def test_the_plugin_check_runner_reads_the_carriers_check_and_its_follow_ups_hav
     order = [n.func.id for n in ast.walk(run) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
     assert order.index("asks_first") < order.index("via_shell")
     assert order.index("asks_first") < order.index("via_process")
+
+
+def test_a_schedules_recorded_task_reaches_only_browser_replay_and_it_has_no_check(platform):
+    """07-b: ``replay.fire`` calls the gate with ``REPLAY_TOOL`` only, and
+    that tool (the real registry's) has no check of its own."""
+    from iron_jarvis.browser import replay as RP
+
+    tree = _tree("browser/replay.py")
+    firsts = [
+        ast.unparse(c.args[0]) for f, c, r in _invoke_calls(tree) if f == "fire" and _is_registry(r)
+    ]
+    assert firsts == ["REPLAY_TOOL"] and RP.REPLAY_TOOL == "browser_replay"
+    assert platform.registry.get(RP.REPLAY_TOOL) is not None
+    assert _can_ask(platform.registry, RP.REPLAY_TOOL) == ""
 
 
 def test_a_tool_script_cannot_reach_a_file_edit_the_guard_reads(platform):

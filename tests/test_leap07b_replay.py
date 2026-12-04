@@ -107,7 +107,7 @@ def test_a_denied_browser_click_refuses_the_whole_replay_through_the_registry(ja
     jarvis.permissions._base["browser_click"] = "deny"
     status, words, row = fire(jarvis)
     assert status == RP.FAILED
-    assert "browser_click" in words and "Deny" in words
+    assert words.startswith("Clicking in the browser is set to Deny") and "browser_" not in words
     assert host.calls == [] and host.started == 0
 
 
@@ -125,3 +125,68 @@ def test_a_step_that_raises_is_a_failed_step_and_the_run_writes_its_result(jarvi
     assert status == RP.FAILED and words.startswith("Step 4 could not be done")
     runs = RP.last_runs(jarvis.engine, ["weekly-export"])
     assert runs["weekly-export"]["status"] == RP.FAILED and runs["weekly-export"]["step"] == 4
+
+
+ELSEWHERE = "https://elsewhere.example/report"
+
+
+def _two_sites(jarvis, *, last_step: bool = False, unattended: bool = False):
+    """A click that leads to a site the recording never opens, then an
+    element step there (or, ``last_step``, the checks)."""
+    steps = default_steps()[:2]
+    if not last_step:
+        steps.append({"kind": "click", "target": target("button", "Open report")})
+    pages = default_pages()
+    pages[ELSEWHERE] = ("Report", "Saved", [button("e7", "Open report"), button("e4", "Download")])
+    host = setup(jarvis, steps=steps, pages=pages)
+    host.click_goes = {"e1": ELSEWHERE}
+    # The other site may be acted on in the Jarvis browser, even with its own
+    # nobody-there yes: this recording never named it, so it is not used.
+    jarvis.jarvis_browser.sites.set_access("elsewhere.example", "act")
+    jarvis.jarvis_browser.sites.set_unattended("elsewhere.example", unattended)
+    return host
+
+
+@pytest.mark.parametrize("unattended", [False, True])
+def test_a_click_that_leads_to_another_site_acts_on_nothing_there(jarvis, unattended):
+    host = _two_sites(jarvis, unattended=unattended)
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED, words
+    assert words.startswith("Step 3 was on elsewhere.example, a site this task was not allowed to use")
+    assert [c[1]["target"] for c in ops(host, "click")] == [{"element_id": "e1"}]
+    assert row["step"] == 3
+
+
+def test_the_checks_are_not_read_on_a_site_the_task_may_not_use(jarvis):
+    host = _two_sites(jarvis, last_step=True)
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED, words
+    assert "checks were not read" in words and row["checks"] == []
+    assert [c[1]["target"] for c in ops(host, "click")] == [{"element_id": "e1"}]
+
+
+def test_a_click_that_leads_to_iron_jarvis_own_page_stops_there(jarvis):
+    own = "http://127.0.0.1:8788/settings"
+    steps = default_steps()[:2] + [{"kind": "click", "target": target("button", "Save")}]
+    pages = default_pages()
+    pages[own] = ("Settings", "", [button("e3", "Save")])
+    host = setup(jarvis, steps=steps, pages=pages)
+    host.click_goes = {"e1": own}
+    status, words, row = fire(jarvis)
+    # The page read itself refuses Iron Jarvis's own page (07-a, B10).
+    assert status == RP.FAILED and words.startswith("Step 3 could not be done: That page is Iron Jarvis's own app")
+    assert [c[1]["target"] for c in ops(host, "click")] == [{"element_id": "e1"}]
+
+
+def test_a_recorded_password_step_parks_in_its_own_words(jarvis):
+    steps = default_steps()[:1] + [
+        {"kind": "type", "target": target("textbox", "Code", tag="input"), "placeholder": "code", "sensitive": True},
+    ]
+    pages = {ORDERS: ("Orders", "Hi.", [textbox("e7", "Code")])}
+    host = setup(jarvis, steps=steps, pages=pages)
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU
+    assert words == (
+        "Needs you: step 2 is a password, payment or file field, which only you fill in. Nothing was typed."
+    )
+    assert ops(host, "type_text") == []

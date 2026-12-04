@@ -579,6 +579,8 @@ def test_the_watcher_reads_the_bells_events_and_the_notice_opens_the_run():
         # Readiness 0j.5 item 10 (moved on purpose): and a remote agent's
         # report-back.
         # 17-a (moved on purpose): and last night's review's suggestions.
-        'build.ci_done,chat.turn_finished,reflex.failed,remote.message,improvement.night_review";'
+        # 07-b (moved on purpose): and a recorded task's run that fell short.
+        'build.ci_done,chat.turn_finished,reflex.failed,remote.message,improvement.night_review,'
+        'browser.replay_finished";'
         in src
     )

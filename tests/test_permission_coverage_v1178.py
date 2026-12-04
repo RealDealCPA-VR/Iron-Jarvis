@@ -73,6 +73,9 @@ _MUST_NEVER_BE_ALLOW = DENY_FLOOR_TOOLS | {"tool_create", "tool_delete", "create
     # that names the client.
     "client_answer", "client_update", "client_preference_add", "client_preference_change",
     "client_preference_forget",
+    # Next leaps 07-b: a recorded task run with nobody there; only the
+    # schedule's standing OK for the recording as it is lifts its ask.
+    "browser_replay",
 }
 
 

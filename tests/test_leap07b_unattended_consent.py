@@ -184,3 +184,85 @@ def test_the_tool_itself_refuses_a_hash_that_is_not_the_recordings(jarvis, tmp_p
     assert not out.ok and "changed since it was allowed" in (out.error or "") and NAME in (out.error or "")
     assert (out.data or {}).get("status") == RP.NEEDS_YOU
     assert host.calls == [] and host.started == 0
+
+
+def test_a_deny_on_the_recorded_task_itself_is_never_lifted(jarvis):
+    """Settings › Permissions at Deny for browser_replay refuses every run,
+    the schedule's standing OK and each site's yes notwithstanding; the
+    refusal is the REAL registry's (its ledger row), and nothing is opened."""
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.core.models import ToolInvocation
+
+    host = setup(jarvis)
+    jarvis.config.permissions[RP.REPLAY_TOOL] = "deny"
+    jarvis.permissions._base[RP.REPLAY_TOOL] = "deny"  # as settings/writer sets it
+    status, words, row = fire(jarvis)
+    assert status == RP.FAILED and words == RP.DENIED.format(name=NAME)
+    assert host.started == 0 and host.calls == []
+    with session_scope(jarvis.engine) as db:
+        rows = db.exec(select(ToolInvocation).where(ToolInvocation.tool == RP.REPLAY_TOOL)).all()
+        assert len(rows) == 1 and rows[0].ok is False
+    # An Allow there is lowered to ask: only the standing OK lifts it.
+    jarvis.permissions._base[RP.REPLAY_TOOL] = "allow"
+    for g in _grants(jarvis):
+        jarvis.grants.revoke(g.id)
+    status, words, _row = fire(jarvis)
+    assert status == RP.NEEDS_YOU and words == RP.CONSENT_NEEDED.format(name=SCHEDULE)
+    assert host.calls == []
+
+
+def test_a_local_only_schedule_never_runs_a_recorded_task(jarvis):
+    import asyncio
+
+    host = setup(jarvis)
+    payload = {**jarvis.scheduler.get(SCHEDULE).decoded_payload(), "local_only": True}
+    with pytest.raises(ScheduleRefused) as err:
+        check_payload(jarvis, "local", "task", payload)
+    assert err.value.detail == RP.LOCAL_ONLY_REFUSAL
+    status, words, _row = asyncio.run(RP.fire(jarvis, SCHEDULE, payload))
+    assert status == RP.FAILED and words == RP.LOCAL_ONLY_REFUSAL
+    assert host.started == 0 and host.calls == []
+
+
+def test_a_local_only_run_is_refused_by_the_jarvis_browser_too(jarvis, monkeypatch):
+    """The second wall: with the schedule's check out of the way, the run's
+    Local only scope still reaches 07-a's own refusal; nothing is opened."""
+    import asyncio
+
+    from iron_jarvis.browser.managed_backend import LOCAL_ONLY
+
+    host = setup(jarvis)
+    monkeypatch.setattr(RP, "check_schedule_knob", lambda platform, payload: None)
+    payload = {**jarvis.scheduler.get(SCHEDULE).decoded_payload(), "local_only": True}
+    status, words, _row = asyncio.run(RP.fire(jarvis, SCHEDULE, payload))
+    assert status == RP.FAILED and words == LOCAL_ONLY
+    assert host.started == 0 and host.calls == []
+
+
+def test_allowing_an_edited_recording_takes_the_old_ok_back(jarvis):
+    setup(jarvis)
+    rec = R.load_recording(jarvis, NAME)
+    doc = json.loads(rec.path.read_text(encoding="utf-8"))
+    doc["steps"][3]["fixed"] = "monthly"
+    rec.path.write_text(json.dumps(doc), encoding="utf-8")
+    RP.allow_schedule(jarvis, SCHEDULE, rec.hosts)
+    held = _grants(jarvis)
+    new = R.load_recording(jarvis, NAME)
+    assert [g.args_hash for g in held] == [args_hash(RP.REPLAY_TOOL, RP.replay_args(NAME, new.sha))]
+
+
+def test_a_stopped_run_still_writes_its_result(jarvis, monkeypatch):
+    import asyncio
+
+    setup(jarvis)
+
+    async def stopped(*_a, **_kw):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(jarvis.registry, "invoke", stopped)
+    with pytest.raises(asyncio.CancelledError):
+        fire(jarvis)
+    run = RP.last_runs(jarvis.engine, [SCHEDULE])[SCHEDULE]
+    assert run["status"] == RP.FAILED and run["words"] == RP.STOPPED

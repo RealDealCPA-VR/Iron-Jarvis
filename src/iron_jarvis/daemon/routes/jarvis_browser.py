@@ -48,6 +48,10 @@ NEVER_UNATTENDED = (
 )
 
 
+#: 07-b: the yes could not be written; nothing of it was kept.
+ALLOW_FAILED = "Running with nobody there could not be allowed just now. Nothing was changed."
+
+
 class PrecheckBody(BaseModel):
     """``POST /browser/jarvis/precheck``."""
 
@@ -141,8 +145,11 @@ def register(app: FastAPI, d: Any) -> None:
 
         try:
             return await asyncio.to_thread(allow_schedule, d.platform, schedule, body.sites)
-        except (ReplayRefused, RecordingRefused, ValueError) as exc:
+        except (ReplayRefused, RecordingRefused) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ValueError:
+            # A site's row could not be written (both writes were taken back).
+            raise HTTPException(status_code=409, detail=ALLOW_FAILED) from None
 
     @app.delete("/browser/jarvis/sites/{host}")
     async def jarvis_browser_forget_site(host: str) -> dict[str, Any]:

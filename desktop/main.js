@@ -5527,7 +5527,7 @@ function planPaneNotifications(seen, panes, windowOpen) {
 // a night, only when it made something), in the daemon's words; the click
 // opens Improvements.
 const RUN_OUTCOME_AUDIT_TYPES =
-  "session.completed,workflow.completed,build.turn_finished,build.turn_stalled,build.night_summary,build.ci_done,chat.turn_finished,reflex.failed,remote.message,improvement.night_review";
+  "session.completed,workflow.completed,build.turn_finished,build.turn_stalled,build.night_summary,build.ci_done,chat.turn_finished,reflex.failed,remote.message,improvement.night_review,browser.replay_finished";
 //: Entries one read asks for (the bell's own replay reads 50).
 const RUN_OUTCOME_LIMIT = 50;
 //: How many seen ids the watcher remembers (newest kept).
@@ -5625,6 +5625,20 @@ function runOutcomeNotice(entry) {
   const id = typeof entry.id === "string" ? entry.id : "";
   const p = entry.payload && typeof entry.payload === "object" ? entry.payload : {};
   if (!id) return null;
+  if (entry.type === "browser.replay_finished") {
+    // Next leaps 07-b: a schedule's recorded task in the Jarvis browser that
+    // did not end Done — the bell's attention row, word for word
+    // (NotificationBell; comm/notifier.bell_pings). Done is its quiet row.
+    if (p.status === "done") return null;
+    const name = typeof p.schedule === "string" && p.schedule.trim() ? p.schedule.trim() : "a schedule";
+    return {
+      id,
+      ts: runOutcomeTsMs(entry.ts),
+      title: `Recorded task needs a look: ${name}`,
+      body: runOutcomeClip(p.words) || RUN_OUTCOME_NO_DETAIL,
+      href: "/schedules",
+    };
+  }
   if (entry.type === "build.night_summary") {
     // v1.399.0 (night shift N2): ONE night's summary — the daemon wrote the
     // words (harness/night_morning.notice_words: the bell's row and the

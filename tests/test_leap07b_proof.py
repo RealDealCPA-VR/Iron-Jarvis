@@ -130,3 +130,109 @@ def test_a_download_in_the_jarvis_browser_joins_the_same_list(jarvis, tmp_path):
     assert [e["path"] for e in entries] == [str(got)]
     # A path that is not absolute is never published.
     assert asyncio.run(backend.note_download({"filename": "report.csv", "source_url": "x"})) is None
+
+
+class _Download:
+    """Playwright's ``Download``: its suggested name, its address, save_as."""
+
+    suggested_filename = "report.csv"
+    url = "https://reports.example/weekly/export?token=abc"
+
+    def __init__(self) -> None:
+        self.saved: list[str] = []
+
+    async def save_as(self, path: str) -> None:
+        self.saved.append(path)
+        Path(path).write_text("a,b\n", encoding="utf-8")
+
+
+class _Emitter:
+    def __init__(self) -> None:
+        self.handlers: dict[str, list] = {}
+
+    def on(self, event: str, fn) -> None:
+        self.handlers.setdefault(event, []).append(fn)
+
+
+def test_edge_saves_a_download_into_the_folder_and_it_joins_the_list(jarvis, tmp_path):
+    """The Jarvis browser's Edge (``EdgePageHost``, Playwright stubbed at the
+    driver): downloads are accepted, every page's download is hooked, one is
+    saved under a free name in the card's folder, and reported by its
+    absolute path into the same list as Your browser's."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.browser.managed_backend import EdgePageHost
+
+    backend = jarvis.jarvis_browser.backend
+    folder = tmp_path / "Jarvis browser"
+    folder.mkdir()
+    (folder / "report.csv").write_text("older", encoding="utf-8")
+    ctx = _Emitter()
+    ctx.pages = [_Emitter()]
+    seen: dict = {}
+
+    async def launch(profile, **kw):
+        seen.update(kw)
+        return ctx
+
+    px = SimpleNamespace(
+        start_driver=lambda **kw: _done(SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch))),
+        remember=lambda members: None, members=lambda: [],
+    )
+    host = EdgePageHost(edge="edge", profile=tmp_path / "profile" / "p", reader="", downloads=folder,
+                        on_download=backend.note_download)
+    host._px = px
+    asyncio.run(host.start())
+    assert seen["accept_downloads"] is True
+    assert ctx.pages[0].handlers["download"] == [host._saved_download]
+    later = _Emitter()
+    ctx.handlers["page"][0](later)
+    assert later.handlers["download"] == [host._saved_download]
+    dl = _Download()
+    asyncio.run(host._saved_download(dl))
+    want = (folder / "report (2).csv").resolve()
+    assert dl.saved == [str(folder / "report (2).csv")]
+    assert [e["path"] for e in jarvis.browser.downloads.entries()] == [str(want)]
+    assert (folder / "report.csv").read_text(encoding="utf-8") == "older"
+
+
+async def _done(value):
+    return value
+
+
+def test_the_save_route_keeps_the_checks(tmp_path, monkeypatch):
+    """``POST /browser/recordings`` is the same save as the sidebar's: the
+    checks of what shows it worked reach ``steps.json``."""
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    from ._fakes.jarvis_replay import default_proof
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", "test-bearer-07b-save")
+    app = create_app(str(tmp_path / "home"))
+    with TestClient(app) as c:
+        r = c.post("/browser/recordings", headers={"Authorization": "Bearer test-bearer-07b-save"},
+                   json={"name": NAME, "steps": default_steps(), "proof": default_proof()})
+        assert r.status_code == 200, r.text
+        rec = R.load_recording(app.state.platform, NAME)
+        assert json.loads(rec.path.read_text(encoding="utf-8"))["proof"] == default_proof()
+        app.state.platform.jarvis_browser.backend.shutdown()
+
+
+@pytest.mark.parametrize("proof, this_pc", [(None, True), ([{"kind": "text_present", "value": "Report sent"}], False)])
+def test_one_notice_on_this_pc_per_outcome(jarvis, monkeypatch, proof, this_pc):
+    """A run the bell rings (anything but Done) keeps "This PC" quiet: the
+    bell (window open) or the tray (no window) says it; the phone still hears
+    the schedule's line. A Done run is the bell's quiet row, and "This PC"
+    gets the schedule's line."""
+    from iron_jarvis.comm.channels import DesktopChannel, MockChannel
+
+    setup(jarvis, proof=proof)
+    jarvis.notifier.add_channel("this-pc", DesktopChannel({"type": "desktop"}))
+    jarvis.notifier.add_channel("phone", MockChannel())
+    sent: list[list[str]] = []
+    monkeypatch.setattr(jarvis.notifier, "notify", lambda message, targets=None, **kw: sent.append(list(targets or [])) or {})
+    fire_schedule(jarvis)
+    assert len(sent) == 1 and "phone" in sent[0]
+    assert ("this-pc" in sent[0]) is this_pc
