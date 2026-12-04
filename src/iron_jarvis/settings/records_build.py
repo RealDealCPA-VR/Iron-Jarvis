@@ -415,24 +415,26 @@ def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | N
     after = desc.get("after") if isinstance(desc.get("after"), dict) else {}
     if task_id.startswith(AGENT_ANSWER):
         return _restore_agent_answer(platform, task_id[len(AGENT_ANSWER):], prior, after)
-    current = N.get_task(_engine(platform), task_id)
-    words = _q((current or {}).get("words"))
-    if current is None:
-        raise R.RecordError("The night task was removed after it was answered, so there is nothing to put back.")
-    if current.get("state") != N.QUEUED:
-        raise R.RecordError(_night_not_waiting(words, current.get("state"), current.get("started_at")))
-    now_kept = current.get("forecast") or {}
-    # The same hold (review 3: words a newer read rewrote are still it).
-    if not now_kept.get("held") or now_kept.get("choice") != after.get("choice") or \
-            hold_mark(now_kept) != hold_mark(after):
-        raise R.RecordError(
-            f"The night task {words} was answered or changed again since, so Undo leaves it as it is."
-        )
     before = dict((prior or {}).get("forecast") or {})
+    # Review 5: the check and the write are ONE step under the night store's
+    # lock (as ``AssignmentStore.put_back_forecast``): the night pass's
+    # compare-and-set clear (``N.set_forecast(..., expect=read)``) that lets
+    # the task start cannot land between them, so Undo never writes a hold
+    # back onto a task the pass is starting.
     with N._RECORD_LOCK, session_scope(_engine(platform)) as db:  # noqa: SLF001 — the store's own lock
         row = db.get(N.NightTaskRecord, task_id)
-        if row is None or row.state != N.QUEUED:
-            raise R.RecordError(_night_not_waiting(words, getattr(row, "state", ""), getattr(row, "started_at", None)))
+        if row is None:
+            raise R.RecordError("The night task was removed after it was answered, so there is nothing to put back.")
+        words = _q(row.words)
+        if row.state != N.QUEUED:
+            raise R.RecordError(_night_not_waiting(words, row.state, row.started_at))
+        now_kept = N.forecast_of(row)
+        # The same hold (review 3: words a newer read rewrote are still it).
+        if not now_kept.get("held") or now_kept.get("choice") != after.get("choice") or \
+                hold_mark(now_kept) != hold_mark(after):
+            raise R.RecordError(
+                f"The night task {words} was answered or changed again since, so Undo leaves it as it is."
+            )
         row.forecast_json = json.dumps(before) if before else ""
         row.updated_at = utcnow()
         db.add(row)

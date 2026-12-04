@@ -403,3 +403,56 @@ def test_the_pace_sentence_is_the_cards_own():
         "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "20th", "21st", "22nd", "23rd", "31st"]
     assert RU.PACE_WORDS.format(day="20th") == (
         "At this rate it uses its allowance about the 20th (estimated from this month so far).")
+
+
+# --- Review 5: Undo's check and its write are one step under the store's lock
+
+
+class _PassClearsFirst:
+    """Stands in for a store's lock. The FIRST time anything takes it (the
+    Undo, here) the night pass's compare-and-set clear lands first: the pass
+    read the task (Start anyway), decided START, and clears its look ahead
+    with ``expect`` = what it read; a written clear means the pass starts the
+    task. A real pass in another thread waits on the real lock the same way.
+    With Undo's check outside the lock (before review 5), the clear lands
+    between Undo's read and its write."""
+
+    def __init__(self, real, clear):
+        self.real, self.clear, self.fired, self._armed = real, clear, [], True
+
+    def __enter__(self):
+        if self._armed:
+            self._armed = False  # the clear takes this lock too
+            self.fired.append(self.clear())
+        self.real.acquire()
+        return True
+
+    def __exit__(self, *exc):
+        self.real.release()
+        return False
+
+
+@pytest.mark.asyncio
+async def test_undo_never_puts_a_hold_back_on_a_task_the_night_pass_is_starting(tmp_path, repo, monkeypatch):
+    """The reviewer's race, through the real Undo (``POST /undo``): the
+    pass's clear lands as Undo goes to read. Undo refuses in words, and the
+    task the pass starts carries no held look ahead (before review 5 Undo
+    said it waits again and the running task's row said it was held)."""
+    app = _app(tmp_path / "home", [("night_task_answer", {"task": "README", "answer": "start_anyway"})])
+    p = app.state.platform
+    a = N.add_task(p.engine, folder=str(repo), words="update the README")
+    assert N.set_forecast(p.engine, a["id"], {**held(), "held_at": "2030-01-01T18:00:00Z"})
+    frames = await _drive_stream(app, _body("start the README task anyway"), await _seen_cards(app, []))
+    card = _card(frames, "Night task answered")
+    read = N.get_task(p.engine, a["id"])["forecast"]  # what the night pass read
+    assert read["choice"] == "anyway"
+    lock = _PassClearsFirst(N._RECORD_LOCK, lambda: N.set_forecast(p.engine, a["id"], None, expect=read))  # noqa: SLF001
+    monkeypatch.setattr(N, "_RECORD_LOCK", lock)
+    refused = await _undo(app, card, status=409)
+    monkeypatch.setattr(N, "_RECORD_LOCK", lock.real)
+    assert lock.fired == [True], "the pass's clear was written: it starts the task"
+    assert refused["detail"] == ("The night task “update the README” was answered or changed again since, "
+                                 "so Undo leaves it as it is."), refused
+    assert N.mark_running(p.engine, a["id"])  # the pass starts it
+    row = N.get_task(p.engine, a["id"])
+    assert row["state"] == N.RUNNING and row["forecast"] == {}, row
