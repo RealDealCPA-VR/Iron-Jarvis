@@ -373,23 +373,21 @@ function decodeResult(raw: unknown): ActionResult {
   return { words: str(r.words, 600), advice: str(r.advice, 400) };
 }
 
-const nodePath = (node: string, what: string) => `/fleet/nodes/${encodeURIComponent(node)}/models/${what}`;
-
 export async function loadModel(node: string, model: string): Promise<ActionResult> {
-  return decodeResult(await post<unknown>(nodePath(node, "load"), { model }));
+  return decodeResult(await post<unknown>(`/fleet/nodes/${encodeURIComponent(node)}/models/load`, { model }));
 }
 
 export async function unloadModel(node: string, model: string): Promise<ActionResult> {
-  return decodeResult(await post<unknown>(nodePath(node, "unload"), { model }));
+  return decodeResult(await post<unknown>(`/fleet/nodes/${encodeURIComponent(node)}/models/unload`, { model }));
 }
 
 /** Remove's card, read BEFORE anything is removed. */
 export async function readRemoveCard(node: string, model: string): Promise<RemoveCard> {
-  const r = (await post<unknown>(nodePath(node, "remove/card"), { model })) as Record<string, unknown> | null;
+  const r = (await post<unknown>(`/fleet/nodes/${encodeURIComponent(node)}/models/remove/card`, { model })) as Record<string, unknown> | null;
   return { model: str(r?.model, 200) || model, name: str(r?.name, 120) || model, words: str(r?.words, 600) };
 }
 
 /** Remove, from the card's own press only (`confirm: true`). */
 export async function removeModel(node: string, model: string): Promise<ActionResult> {
-  return decodeResult(await post<unknown>(nodePath(node, "remove"), { model, confirm: true }));
+  return decodeResult(await post<unknown>(`/fleet/nodes/${encodeURIComponent(node)}/models/remove`, { model, confirm: true }));
 }

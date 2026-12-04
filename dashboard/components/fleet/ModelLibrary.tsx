@@ -361,12 +361,13 @@ export function ModelLibrary() {
     }
     if (!fresh.length) return;
     lastSeen.current = events[0].id ?? "";
-    let ended = false;
+    // Decided HERE, not inside the state updater: React may run an updater
+    // later (at the next render), after this line has already read the flag.
+    const ended = fresh.some((e) => e.type !== "model.download.progress");
     setDownloads((cur) => {
       let next = cur;
       for (const e of fresh.slice().reverse()) {
         if (e.type === "model.download.progress" || e.type === "model.download.ended") next = foldDownload(next, e.payload);
-        if (e.type !== "model.download.progress") ended = true;
       }
       return next;
     });

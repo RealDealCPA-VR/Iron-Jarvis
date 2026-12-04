@@ -63,6 +63,14 @@ ALLOWED: dict[str, str] = {
         "forgets a Jarvis browser site: it is asked about again by name, and the cleared cookies "
         "and saved data cannot be undone (the user signs in again); the card says so"
     ),
+    # Next leaps 43-b: Remove on an installed model. The model server deletes
+    # its own files; nothing local holds a copy to put back. Its card says
+    # "This cannot be undone. You can download it again (size)." and the route
+    # refuses without that card's confirm (tests/test_next_leaps_43b_load.py).
+    "POST /fleet/nodes/{node_id}/models/remove": (
+        "the model server deletes the model's files; no copy is kept, so its card says it cannot be "
+        "undone and that it can be downloaded again, and nothing is removed without that card"
+    ),
     # -- permanent until a record kind exists (follow-up)
     "DELETE /agents/{name}/avatar": "a picture file; no record kind yet",
     "DELETE /agents/{name}/face": "a face setting file; no record kind yet",
