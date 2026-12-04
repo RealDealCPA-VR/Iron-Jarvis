@@ -769,8 +769,14 @@ def register(app: FastAPI, d) -> None:
         from ...agents import chat_delivery as _cd
 
         titles = _cd.chat_titles(d.platform.engine, [getattr(t, "chat_thread_id", "") for t in tasks])
+        # Leap 06-c: whether each schedule waits to be kept, and "Changed
+        # since rehearsal" (one read of the kept rehearsals).
+        from ...tools import rehearse_first as _rf
+
+        kept = _rf.kept_ids(d.platform.engine, "schedule")
         for t in tasks:
             row = t.model_dump()
+            row["rehearse"] = _rf.row_view("schedule", t, kept)
             row["chat_thread_id"] = str(getattr(t, "chat_thread_id", "") or "")
             row["reports_to"] = _cd.reports_to_view(row["chat_thread_id"], titles)
             payload = t.decoded_payload()

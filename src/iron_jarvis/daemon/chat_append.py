@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -79,6 +80,10 @@ log = get_logger(__name__)
 LINE_KEYS: tuple[str, ...] = (
     "role",
     "content",
+    # Leap 06-c: a rehearsal on a real one's report line carries ITS report
+    # card (Keep it / Stop in chat); only that shape, never as it comes
+    # (:func:`_clean_rehearsal_cards`).
+    "configCards",
     "panelWho",
     "panelThreadId",
     "panelKind",
@@ -501,6 +506,10 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         review_line = _clean_review_line(line.pop("reviewLine"))
         if review_line is not None:
             line["reviewLine"] = review_line
+    if "configCards" in line:
+        cards = _clean_rehearsal_cards(line.pop("configCards"))
+        if cards:
+            line["configCards"] = cards
     if "workNotice" in line:
         # 03-b: only the suggestion line's own shape, never as it comes.
         from ..motivation.notices import clean_line as _clean_work_notice
@@ -521,6 +530,32 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
     # stamp, the PUT route's format).
     line["at"] = stamp
     return line
+
+
+_REHEARSAL_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _clean_rehearsal_cards(raw: Any) -> list[dict[str, Any]]:
+    """Leap 06-c: the ONLY cards a daemon-written line may carry: a
+    rehearsal's report card ``{kind: "rehearsal", rehearsal_id,
+    subject_kind, name}`` (at most one; the page reads the report itself
+    from ``GET /rehearsals/{id}``). Anything else is dropped. Pure."""
+    out: list[dict[str, Any]] = []
+    for card in raw if isinstance(raw, list) else []:
+        if not isinstance(card, dict) or card.get("kind") != "rehearsal":
+            continue
+        rid = str(card.get("rehearsal_id") or "").strip()
+        if not _REHEARSAL_ID.match(rid):
+            continue
+        sk = str(card.get("subject_kind") or "")
+        out.append({
+            "kind": "rehearsal",
+            "rehearsal_id": rid,
+            "subject_kind": sk if sk in ("rule", "schedule", "workflow", "goal") else "rule",
+            "name": " ".join(str(card.get("name") or "").split())[:120],
+        })
+        break
+    return out
 
 
 def _fold_index(msgs: list, line: dict[str, Any]) -> "int | None":

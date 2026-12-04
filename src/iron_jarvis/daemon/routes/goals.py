@@ -419,7 +419,12 @@ def register(app: FastAPI, d) -> None:
 
         rows = _engine().store.list(state)
         titles = _cd.chat_titles(d.platform.engine, [getattr(g, "chat_thread_id", "") for g in rows])
-        return {"goals": [_payload(g, titles=titles) for g in rows]}
+        # Leap 06-c: whether each goal waits to be kept, and "Changed since
+        # rehearsal" (one read of the kept rehearsals).
+        from ...tools import rehearse_first as _rf
+
+        kept = _rf.kept_ids(d.platform.engine, "goal")
+        return {"goals": [{**_payload(g, titles=titles), "rehearse": _rf.row_view("goal", g, kept)} for g in rows]}
 
     # ----------------------------------------------------------------------- #
     # DIGEST (G2, v1.209.0) — added by the digest agent this wave; every other

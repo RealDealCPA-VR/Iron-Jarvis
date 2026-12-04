@@ -660,6 +660,16 @@ def report_line(report: dict[str, Any], *, now: Any = None) -> "dict[str, Any] |
         docs = [str(p) for p in (receipt.get("documents") or []) if p]
     if docs:
         line["documents"] = docs
+    rh = report.get("rehearsal")
+    if isinstance(rh, dict) and str(rh.get("id") or "").strip():
+        # Leap 06-c: a rehearsal on a real one's report carries its report
+        # card, so Keep it (the yes that makes it live) is pressed in chat.
+        line["configCards"] = [{
+            "kind": "rehearsal",
+            "rehearsal_id": str(rh.get("id")).strip(),
+            "subject_kind": str(rh.get("kind") or ""),
+            "name": _one_line(rh.get("name"), 120),
+        }]
     return line
 
 

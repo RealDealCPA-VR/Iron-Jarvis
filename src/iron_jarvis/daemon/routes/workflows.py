@@ -485,8 +485,14 @@ def register(app: FastAPI, d) -> None:
             counts = wf_store.version_counts()
         except Exception:  # noqa: BLE001 - unreadable: none shown
             counts = {}
+        # Leap 06-c: "Changed since rehearsal" (steps edited after a kept
+        # rehearsal). One read of the kept rehearsals.
+        from ...tools import rehearse_first as _rf
+
+        kept = _rf.kept_ids(d.platform.engine, "workflow")
         for w in wf_store.list():
             row = w.model_dump()
+            row["rehearse"] = _rf.row_view("workflow", w, kept)
             row["standing_grants"] = held.get(workflow_grant_scope_id(w.name), [])
             row["versions"] = int(counts.get(w.id, 0))
             # Release 11 review: "uses no model" is worked out from the

@@ -121,6 +121,11 @@ class WorkflowStore:
                 new_folder = (row.folder or "") if folder is None else folder.strip()
                 if (row.steps_json, row.description, row.folder or "") != (steps_json, description, new_folder):
                     keep_version(db, row)
+                if (row.steps_json, row.folder or "") != (steps_json, new_folder):
+                    # Leap 06-c: new steps (or another folder to work in)
+                    # are not what was rehearsed: its row says "Changed
+                    # since rehearsal" until it is rehearsed again.
+                    row.rehearsed_at = None
                 row.description = description
                 row.steps_json = steps_json
                 row.folder = new_folder

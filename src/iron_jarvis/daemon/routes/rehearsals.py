@@ -7,6 +7,10 @@ page shows again (still running, or finished and not kept);
 built from the ledger every time it is read; ``POST /rehearsals/{id}/keep``
 stamps ``rehearsed_at`` on the rule or schedule; ``POST /rehearsals/{id}/stop``
 stops its runs. Chat reaches the same door through the ``rehearse`` tool.
+``POST /rehearsals/live {kind, id}`` (leap 06-c) is Keep it without
+rehearsing: a rule, schedule or goal Jarvis made in chat that waits to be
+kept runs for real from now on (chat: ``keep_without_rehearsing`` on the
+update tools, with Undo).
 """
 
 from __future__ import annotations
@@ -31,6 +35,21 @@ def register(app: FastAPI, d) -> None:
             return await _runs.start(d.platform, body.kind, body.id)
         except _runs.RehearsalRefused as exc:
             raise _http(exc) from None
+
+    @app.post("/rehearsals/live")
+    async def keep_without_rehearsing(body: RehearsalBody) -> dict[str, Any]:
+        from ...tools import rehearse_first as RF
+
+        kind = str(body.kind or "").strip().lower()
+        if kind not in RF.KINDS:
+            raise HTTPException(status_code=400, detail="Only a rule, a schedule or a goal waits to be kept.")
+        went = await RF.go_live(d.platform, kind, str(body.id or "").strip())
+        if not went.get("ok"):
+            raise HTTPException(status_code=404, detail=f"That {kind} is no longer there.")
+        if went.get("previous") == RF.LIVE:
+            raise HTTPException(status_code=409, detail=RF.ALREADY_LIVE_WORDS)
+        words = " ".join(w for w in (RF.RUNS_FOR_REAL_WORDS + ".", str(went.get("words") or "")) if w)
+        return {"ok": True, "kind": kind, "id": body.id, "mode": RF.LIVE, "words": words}
 
     @app.get("/rehearsals")
     async def open_rehearsals(kind: str = "") -> dict[str, Any]:

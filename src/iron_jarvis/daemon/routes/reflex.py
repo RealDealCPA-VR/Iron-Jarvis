@@ -128,7 +128,17 @@ def register(app: FastAPI, d) -> None:
             for w in sentinels.list():
                 if getattr(w, "mode", "") == "rule" and w.rule_id:
                     watchers[w.rule_id] = w
-        return [_view(r, titles, watchers, held) for r in rules]
+        # Leap 06-c: whether each rule waits to be kept, and "Changed since
+        # rehearsal" (one read of the kept rehearsals).
+        from ...tools import rehearse_first as _rf
+
+        kept = _rf.kept_ids(d.platform.engine, "rule")
+        out = []
+        for r in rules:
+            view = _view(r, titles, watchers, held)
+            view["rehearse"] = _rf.row_view("rule", r, kept)
+            out.append(view)
+        return out
 
     def _one(rule_id: str) -> dict[str, Any]:
         rule = d.platform.reflex.get(rule_id)

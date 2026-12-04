@@ -8499,6 +8499,15 @@ def config_cards_from_result(name: str, result: Any) -> list[dict[str, Any]]:
             rule = rc.get("rule")
             if isinstance(rule, dict):
                 card["rule"] = {k: str(rule.get(k) or "")[:400] for k in ("when", "does", "where", "limits")}
+            # Leap 06-c: a rule, schedule or goal Jarvis made that waits to be
+            # kept: the card's Ready-to-rehearse section (Rehearse, Keep it
+            # without rehearsing, Undo), composed by code (``card_view``).
+            ready = rc.get("rehearse")
+            if isinstance(ready, dict) and ready.get("kind") in ("rule", "schedule", "goal") and ready.get("id"):
+                card["rehearse"] = {
+                    k: " ".join(str(ready.get(k) or "").split())[:400]
+                    for k in ("kind", "id", "name", "mode", "title", "words")
+                }
             out.append(card)
         # v1.466.0: a change made in a workbook open in Excel ("Excel changed
         # Budget.xlsx 12 cells on Data [Undo]"); the same card, the same Undo.

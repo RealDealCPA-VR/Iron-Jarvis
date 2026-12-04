@@ -787,6 +787,8 @@ def goal_view(record: GoalContractRecord) -> dict[str, Any]:
         "agent_name": str(getattr(record, "agent_name", "") or ""),
         "done_when": str(getattr(record, "done_when", "") or ""),
         "local_only": bool(getattr(record, "local_only", False)),
+        # Leap 06-c: "live", or "rehearse_first" while it waits to be kept.
+        "mode": "live" if str(getattr(record, "mode", None) or "live") == "live" else "rehearse_first",
         "paused_reason": paused_reason,
         # Leap 08-a: the budget used, in words, per bound ("" = unlimited),
         # and who decides it is done, in words ("Only you can mark this
