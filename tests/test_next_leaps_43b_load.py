@@ -175,10 +175,14 @@ HW64 = HW.Hardware(total_ram=int(64 * GIB * 0.995), free_ram=40 * GIB, gpus=None
                    model_disk_free=412 * GIB, model_disk_total=1000 * GIB)
 
 
-def _wire(tmp_path, nodes, *, hw: HW.Hardware = HW64, monkeypatch=None):
+def _wire(tmp_path, nodes, *, hw: HW.Hardware = HW64, monkeypatch=None, persist=False):
     engine = make_engine(tmp_path / "ij.db")
     init_db(engine)  # the settings writer journals each change (Undo)
     bus = EventBus()
+    if persist:
+        from iron_jarvis.core.db import persist_event
+
+        bus.add_handler(lambda ev: persist_event(engine, ev))
     seen: list[tuple[str, dict[str, Any]]] = []
     real = bus.publish
 
@@ -600,3 +604,18 @@ async def test_under_dont_ask_the_stream_lane_still_cards_a_remove_and_deny_remo
     assert seen[0].get("once_only") is True, seen[0]
     assert "This cannot be undone" in str(seen[0].get("why") or ""), seen[0]
     assert ollama.calls("DELETE", "/api/delete") == [] and QWEN in ollama.installed
+
+
+def test_activity_has_one_line_for_each_load_unload_and_removal(tmp_path, ollama, monkeypatch):
+    from iron_jarvis.eval.observability import AuditTimeline
+
+    d, app, _ = _wire(tmp_path, [_box(ollama.url)], monkeypatch=monkeypatch, persist=True)
+    with TestClient(app) as c:
+        for path, body in (("load", {"model": QWEN}), ("load", {"model": QWEN}), ("unload", {"model": QWEN}),
+                           ("unload", {"model": QWEN}), ("remove", {"model": QWEN, "confirm": True})):
+            assert c.post(f"/fleet/nodes/box/models/{path}", json=body).status_code == 200, path
+    shown = [e["type"] for e in AuditTimeline(d.platform.engine).query(kind=None)["entries"]
+             if str(e.get("type", "")).startswith("model.")]
+    # A load of a model already loaded is still a load (kept until Unload); an
+    # unload of one that was not loaded changed nothing and is not a line.
+    assert sorted(shown) == sorted(["model.loaded", "model.loaded", "model.unloaded", "model.removed"]), shown

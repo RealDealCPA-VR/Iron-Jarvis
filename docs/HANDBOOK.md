@@ -129,6 +129,51 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Load, unload and remove your models, with the room set for you (v1.663.0)
+
+Model servers › Models now has an **Installed** card: each model your model
+server has, whether it is **Loaded** now, and the presses **Load**,
+**Unload** and **Remove**.
+
+- **Where.** Everything › Model servers, then **Models** (or Ctrl K, "model
+  library"). Pick the model server at the top when you have more than one.
+- **Load.** Press **Load** and the model is kept in memory until you press
+  **Unload** (or Ollama restarts), so the first answer does not wait for it
+  to load. Iron Jarvis then reads back how much room the server gave it, says
+  it ("Holds about 39 pages at once (32k)"), and writes that size into your
+  settings, so chat plans for exactly the room the model has. You did not
+  have to set anything; Undo on the settings change puts it back. When the
+  loaded model uses more memory than this PC had free, Load says so and names
+  the largest room that would fit, and the one setting that changes it:
+  Ollama's own **Context length**, which applies to every program that uses
+  Ollama.
+- **Why Iron Jarvis does not pick the size itself.** Iron Jarvis talks to
+  Ollama in a way that cannot send a size, and Ollama loads a model again,
+  at its own size, when a request asks for a different one. A size picked
+  here would be undone by your first message, so Load uses the size your
+  messages will get and tells you what it is.
+- **Unload.** Frees the memory. It says "Unloaded" only once the server no
+  longer lists the model as loaded.
+- **Remove.** Deletes one model from that server's drive. It first shows a
+  card: "This cannot be undone. You can download it again (5.2 GB).", and
+  what Iron Jarvis uses that model for, if anything (the default model for
+  chat, or search by meaning). Only the card's own **Remove** removes it. A
+  model that is downloading into that server is not removed; cancel the
+  download first.
+- **One thing at a time per server.** While a model is loading, unloading or
+  being removed, another press on the same server, or a new download into
+  it, says to wait until it has finished.
+- **Which servers.** Ollama, on this PC or on your network. vLLM, LiteLLM and
+  plain OpenAI-compatible servers (LM Studio and llama.cpp read this way for
+  now) show what they have with no presses, and one line says why.
+- **From chat.** "Load qwen3:8b", "unload llama3.2" and "free up the memory
+  qwen uses" do it and say what happened. "Remove the model qwen3:8b" asks
+  you on a card every time, whatever your approval setting, and a task or
+  rule that runs at a lower trust level cannot remove a model. Activity has
+  one line for each load, unload and removal.
+
+---
+
 ## What Jarvis makes in chat is rehearsed before it runs for real (v1.670.0)
 
 A rule, a schedule or a goal you ask for in chat now starts as **Ready to

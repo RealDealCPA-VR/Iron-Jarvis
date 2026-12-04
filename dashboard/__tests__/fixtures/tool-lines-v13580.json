@@ -568,9 +568,17 @@
       "ok": "looked at which models fit this PC",
       "failed": "tried a model library and it failed"
     },
+    "model_load": {
+      "ok": "loaded a model",
+      "failed": "tried a model load and it failed"
+    },
     "model_measure": {
       "ok": "started measuring one of your own models",
       "failed": "tried a model measure and it failed"
+    },
+    "model_remove": {
+      "ok": "removed a model",
+      "failed": "tried a model removal and it failed"
     },
     "model_report": {
       "ok": "looked at what your own models are good at",
@@ -587,6 +595,10 @@
     "model_server_remove": {
       "ok": "removed a model server",
       "failed": "tried a model server removal and it failed"
+    },
+    "model_unload": {
+      "ok": "unloaded a model",
+      "failed": "tried a model unload and it failed"
     },
     "multi_edit": {
       "ok": "changed 1 file",

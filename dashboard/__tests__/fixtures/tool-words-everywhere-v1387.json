@@ -160,11 +160,14 @@
     "message_agent",
     "model_download",
     "model_library",
+    "model_load",
     "model_measure",
+    "model_remove",
     "model_report",
     "model_server_add",
     "model_server_default",
     "model_server_remove",
+    "model_unload",
     "multi_edit",
     "night_issues_set",
     "night_review_run",
@@ -453,11 +456,14 @@
     "message_agent": "message a teammate",
     "model_download": "download a model into your model server",
     "model_library": "look at which models fit this PC",
+    "model_load": "load a model",
     "model_measure": "start measuring one of your own models",
+    "model_remove": "remove a model from your model server",
     "model_report": "look at what your own models are good at",
     "model_server_add": "add a model server",
     "model_server_default": "set the default model to one of a model server's",
     "model_server_remove": "remove a model server",
+    "model_unload": "unload a model",
     "multi_edit": "change a file",
     "night_issues_set": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
     "night_review_run": "run the night review now",
@@ -1103,9 +1109,17 @@
       "Looked at which models fit this PC",
       "Looking at which models fit this PC"
     ],
+    "model_load": [
+      "Loaded a model",
+      "Loading a model"
+    ],
     "model_measure": [
       "Started measuring one of your own models",
       "Starting measuring one of your own models"
+    ],
+    "model_remove": [
+      "Removed a model",
+      "Removing a model"
     ],
     "model_report": [
       "Looked at what your own models are good at",
@@ -1122,6 +1136,10 @@
     "model_server_remove": [
       "Removed a model server",
       "Removing a model server"
+    ],
+    "model_unload": [
+      "Unloaded a model",
+      "Unloading a model"
     ],
     "night_issues_set": [
       "Changed which GitHub issues are queued for tonight",
@@ -1692,11 +1710,14 @@
     "message_agent": "",
     "model_download": "",
     "model_library": "",
+    "model_load": "",
     "model_measure": "",
+    "model_remove": "",
     "model_report": "",
     "model_server_add": "",
     "model_server_default": "",
     "model_server_remove": "",
+    "model_unload": "",
     "multi_edit": "change",
     "night_issues_set": "",
     "night_review_run": "",
