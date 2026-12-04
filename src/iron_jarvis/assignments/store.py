@@ -115,6 +115,13 @@ def decode_payload(raw: str | None) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def forecast_of(record: Any) -> dict[str, Any]:
+    """Next leaps 46-b: a job's kept look ahead, cleaned ({} when none)."""
+    from ..providers.forecast import clean_kept
+
+    return clean_kept(decode_payload(getattr(record, "forecast_json", "") or ""), 400)
+
+
 def as_dict(record: AssignmentRecord) -> dict[str, Any]:
     """JSON-ready view: ISO timestamps and the decoded payload."""
     return {
@@ -139,6 +146,8 @@ def as_dict(record: AssignmentRecord) -> dict[str, Any]:
         "last_error": record.last_error or "",
         # v1.503.0 (north-star 3.4): the verdict of a done row (None: none).
         "outcome": getattr(record, "outcome", None) or None,
+        # Next leaps 46-b: what the look ahead said about its account ({}: none).
+        "forecast": forecast_of(record),
         "created_at": _iso(record.created_at),
         "claimed_at": _iso(record.claimed_at),
         "started_at": _iso(record.started_at),
@@ -566,6 +575,53 @@ class AssignmentStore:
             return True
 
         return self._mutate(id_, fn)
+
+    def set_forecast(self, id_: str, keep: "dict[str, Any] | None") -> AssignmentRecord | None:
+        """Next leaps 46-b: keep (or, with None / ``{}``, clear) what the look
+        ahead said about a QUEUED job's account, or a job that just started on
+        another account of its group (claimed). Never on a settled job."""
+        raw = json.dumps(keep) if keep else ""
+
+        def fn(row: AssignmentRecord) -> bool:
+            if row.status not in (QUEUED, CLAIMED) or (row.forecast_json or "") == raw:
+                return False
+            row.forecast_json = raw
+            return True
+
+        return self._mutate(id_, fn)
+
+    def choose_forecast(self, id_: str, choice: str) -> AssignmentRecord:
+        """Next leaps 46-b: the user's answer to a job HELD because it would
+        run its account out: ``anyway`` (Start anyway: it starts on its
+        account when the agent is free) or ``wait`` (Wait for the reset: it
+        starts by itself once that time has passed; only when it is known).
+        ``ValueError`` (one sentence) for anything else; ``LookupError`` for a
+        job that does not exist."""
+        from ..providers.forecast import CHOICES, CHOICE_WAIT, clean_kept
+
+        if choice not in CHOICES:
+            raise ValueError("Choose Start anyway or Wait for the reset.")
+        with session_scope(self.engine) as db:
+            row = db.get(AssignmentRecord, id_)
+            if row is None:
+                raise LookupError(id_)
+            kept = clean_kept(decode_payload(row.forecast_json))
+            if row.status != QUEUED or not kept.get("held"):
+                raise ValueError("This task is not waiting for an answer about its account.")
+            if choice == CHOICE_WAIT and not kept.get("resets_at"):
+                raise ValueError(
+                    "Its account's reset time is not known, so there is no reset to wait for. Press Start "
+                    "anyway, or leave it: it starts by itself once a new read shows room."
+                )
+            data = decode_payload(row.forecast_json)
+            data["choice"] = choice
+            row.forecast_json = json.dumps(data)
+            row.updated_at = utcnow()
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            db.expunge(row)
+            return row
 
     def requeue_lost(self, live_session_ids: Iterable[str]) -> list[AssignmentRecord]:
         """claimed/running rows whose session is not live → queued again."""

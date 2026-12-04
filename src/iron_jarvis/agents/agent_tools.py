@@ -556,6 +556,9 @@ class SpawnAgentTool(Tool):
         # limit — or is refused in words before any session exists
         # (``named_account``; ``delegate``'s rule, MIRROR NOTE).
         _member_pin, _member_pin_set = None, False
+        # Next leaps 46-b: the look ahead's sentence when it starts on another
+        # account of its group (said on the hand-off's start).
+        _forecast_note = ""
         if _route is None and record is not None and _model_team.runs_elsewhere(record):
             from ..iron_proxy.pin import current as _current_pin
 
@@ -567,6 +570,7 @@ class SpawnAgentTool(Tool):
             if _named.refusal:
                 return ToolResult(ok=False, output="", error=_named.refusal)
             _member_pin, _member_pin_set = _named.pin, True
+            _forecast_note = _named.note
         elif _route is not None and _route.pin_set:
             _member_pin, _member_pin_set = _route.pin, True
         # v1.394.0: a member's helper runs on ITS OWN model and account.
@@ -646,7 +650,7 @@ class SpawnAgentTool(Tool):
                 target=agent_name,
                 task=task,
                 role=_team_role if _route is not None else "",
-                reason=_route.reason if _route is not None else "",
+                reason=_route.reason if _route is not None else _forecast_note,
             )
             # v1.372.0: the harness row starts following the helper.
             _helpers.child_started(

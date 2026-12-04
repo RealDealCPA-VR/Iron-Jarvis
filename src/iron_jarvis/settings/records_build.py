@@ -145,6 +145,9 @@ BOARD_TOOLS: tuple[str, ...] = ("coding_board",)
 ROOM_TOOLS: tuple[str, ...] = ("night_room_set",)
 #: 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch.
 ISSUE_TOOLS: tuple[str, ...] = ("night_issues_set",)
+#: Next leaps 46-b (R3.31): the answer to a night task held because it would
+#: run its account out (Start anyway / Wait for the reset).
+ANSWER_TOOLS: tuple[str, ...] = ("night_task_answer",)
 #: The ones that only READ: a question still arms them.
 READERS = frozenset({"night_task_list", "build_folder_show", "coding_reply_check", "pr_comments_list",
                      "coding_board"})
@@ -168,10 +171,13 @@ TIERS: dict[str, str] = {
     "coding_board": "allow",
     "night_room_set": "ask",
     "night_issues_set": "ask",
+    # 46-b: Start anyway starts unattended work on an account the look ahead
+    # says will likely run out: the user says yes on a card (with an Undo).
+    "night_task_answer": "ask",
 }
 #: The record kinds this module's Undo serves (``records.restore``).
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
-                          "pr_comments_quiet", "night_room", "night_issues")
+                          "pr_comments_quiet", "night_room", "night_issues", "night_answer")
 
 #: A tool needs the running app (the route bodies take its deps object).
 NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
@@ -351,6 +357,53 @@ def _queued_ids(platform: Any) -> list[str]:
 
 def snap_night_order(platform: Any, _name: str) -> list[str]:
     return _queued_ids(platform)
+
+
+def snap_night_answer(platform: Any, task_id: str) -> "dict[str, Any] | None":
+    """Next leaps 46-b: a held task's kept look ahead (its sentence and the
+    user's answer, if any), or None when the task is gone."""
+    from ..harness import night as N
+
+    task = N.get_task(_engine(platform), task_id)
+    if task is None:
+        return None
+    return {"state": task.get("state"), "forecast": dict(task.get("forecast") or {})}
+
+
+def restore_night_answer(platform: Any, task_id: str, prior: "dict[str, Any] | None",
+                         desc: dict[str, Any]) -> str:
+    """``POST /undo`` for an answer given from chat (Start anyway / Wait for
+    the reset): the task waits for an answer again — only while it is still
+    queued, still held and still carries the answer THIS change gave. One
+    that started since, or was answered or edited again, is left alone, said
+    in words. Blocking."""
+    from ..core.db import session_scope
+    from ..core.ids import utcnow
+    from ..harness import night as N
+
+    after = desc.get("after") if isinstance(desc.get("after"), dict) else {}
+    current = N.get_task(_engine(platform), task_id)
+    words = _q((current or {}).get("words"))
+    if current is None:
+        raise R.RecordError("The night task was removed after it was answered, so there is nothing to put back.")
+    if current.get("state") != N.QUEUED:
+        raise R.RecordError(f"The night task {words} has already started, so Undo cannot make it wait again.")
+    now_kept = current.get("forecast") or {}
+    if not now_kept.get("held") or now_kept.get("choice") != after.get("choice") or \
+            now_kept.get("words") != after.get("words"):
+        raise R.RecordError(
+            f"The night task {words} was answered or changed again since, so Undo leaves it as it is."
+        )
+    before = dict((prior or {}).get("forecast") or {})
+    with N._RECORD_LOCK, session_scope(_engine(platform)) as db:  # noqa: SLF001 — the store's own lock
+        row = db.get(N.NightTaskRecord, task_id)
+        if row is None or row.state != N.QUEUED:
+            raise R.RecordError(f"The night task {words} has already started, so Undo cannot make it wait again.")
+        row.forecast_json = json.dumps(before) if before else ""
+        row.updated_at = utcnow()
+        db.add(row)
+        db.commit()
+    return f"undo: {words} waits for your answer about its account again"
 
 
 def _put_back_queued(platform: Any, task_id: str, prior: dict[str, Any]) -> None:
@@ -781,6 +834,7 @@ SNAP = {
     "pr_comments_quiet": snap_pr_quiet,
     "night_room": snap_night_room,
     "night_issues": snap_night_issues,
+    "night_answer": snap_night_answer,
 }
 _RESTORE = {
     "night_task": restore_night_task,
@@ -791,6 +845,7 @@ _RESTORE = {
     "pr_comments_quiet": restore_pr_quiet,
     "night_room": restore_night_room,
     "night_issues": restore_night_issues,
+    "night_answer": restore_night_answer,
 }
 
 
@@ -1088,7 +1143,9 @@ class NightTaskListTool(Tool):
             lines.append("Nothing is queued for the night shift.")
         queued = [t for t in tasks if t.get("state") == N.QUEUED]
         for n, t in enumerate(queued, start=1):
-            lines.append(f"{n}. {_q(t.get('words'))} — queued, in {t.get('folder')} (id {t.get('id')})")
+            state, why = _queued_state(t)
+            line = f"{n}. {_q(t.get('words'))} — {state}, in {t.get('folder')} (id {t.get('id')})"
+            lines.append(f"{line}. {why}" if why else line)
         # 26-c: which folders queue their labelled GitHub issues, and the
         # issues labelled by someone else that wait for the user's Queue it.
         lines.extend(await asyncio.to_thread(_issue_lines, self.platform))
@@ -1104,6 +1161,20 @@ class NightTaskListTool(Tool):
             output="\n".join(x for x in lines if x),
             data={"count": len(tasks), "queued": [t.get("id") for t in queued]},
         )
+
+
+def _queued_state(task: dict[str, Any]) -> "tuple[str, str]":
+    """A queued task's state in the list and why: ``("queued", "")``, or —
+    next leaps 46-b — ``("held", "<the look ahead's sentence> <what it waits
+    for>")`` when it would run its account out and waits for the user's
+    answer (night_task_answer)."""
+    from ..providers.forecast import held_words
+
+    kept = task.get("forecast") if isinstance(task.get("forecast"), dict) else {}
+    waits = held_words(kept)
+    if not waits:
+        return "queued", ""
+    return "held", f"{kept.get('words')} {waits}"
 
 
 def _issue_lines(platform: Any) -> list[str]:
@@ -1291,6 +1362,82 @@ class NightTaskMoveTool(_BuildTool):
             )
         }
         return ToolResult(ok=True, output=f"Moved {words} to number {place} of {len(after)} on tonight's list.", data=data)
+
+
+#: Next leaps 46-b: the answers, in the words the Tonight row's two presses use.
+_ANSWER_WORDS = {"start_anyway": "Start anyway", "wait_for_reset": "Wait for the reset"}
+
+
+class NightTaskAnswerTool(_BuildTool):
+    """Next leaps 46-b: the Tonight row's two presses from chat."""
+
+    name = "night_task_answer"
+    RECORD = "night_answer"
+    description = (
+        "Answer a night task that waits because it would likely run its account out (night_task_list says "
+        "\"held\" and why): `task` = its id or words from it; `answer` = \"start_anyway\" (it starts on its "
+        "account at the next chance inside the night window) or \"wait_for_reset\" (it starts by itself once "
+        "that account's usage window has reset; only when the reset time is known). The user approves on a "
+        "card; Undo makes it wait for an answer again while it has not started."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "task": {"type": "string"},
+            "answer": {"type": "string", "enum": ["start_anyway", "wait_for_reset"]},
+        },
+        "required": ["task", "answer"],
+    }
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        from ..harness import night as N
+
+        await self._begin()
+        try:
+            task_id, _problem = await asyncio.to_thread(
+                resolve_night_task, self.platform, str(args.get("task") or ""), states=(N.QUEUED,)
+            )
+            if not task_id:
+                return None
+            prior = await asyncio.to_thread(snap_night_answer, self.platform, task_id)
+        except Exception:  # noqa: BLE001 — no snapshot, no undo row
+            return None
+        if prior is None:
+            return None
+        return _capture(self.RECORD, task_id, prior)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..daemon.routes.night import wake_night_loop
+        from ..harness import night as N
+
+        answer = str(args.get("answer") or "").strip().lower()
+        choice = {"start_anyway": N.CHOICE_ANYWAY, "wait_for_reset": N.CHOICE_WAIT}.get(answer)
+        if choice is None:
+            return ToolResult(ok=False, error="Say the answer: start_anyway or wait_for_reset.")
+        task_id, problem = await asyncio.to_thread(
+            resolve_night_task, self.platform, str(args.get("task") or ""), states=(N.QUEUED,)
+        )
+        if not task_id:
+            return ToolResult(ok=False, error=problem)
+        try:
+            task = await asyncio.to_thread(N.choose_forecast, _engine(self.platform), task_id, choice)
+        except N.NightRefused as exc:
+            return ToolResult(ok=False, error=_refusal_words(exc))
+        kept = task.get("forecast") or {}
+        _note(after={"choice": kept.get("choice"), "words": kept.get("words")})
+        try:
+            wake_night_loop()
+        except Exception:  # noqa: BLE001 — the next pass reads it anyway
+            log.debug("night loop wake failed", exc_info=True)
+        from ..providers.forecast import held_words
+
+        words = _q(task.get("words"))
+        said = _ANSWER_WORDS[answer]
+        output = f"{said} for {words}. {held_words(kept)}".strip()
+        data = {"record_change": self._card(
+            "Night task answered", f"Night task {words}", "waits for your answer", said, f"night.{task_id}.answer",
+        )}
+        return ToolResult(ok=True, output=output, data=data)
 
 
 # --- a folder's coding settings
@@ -2578,7 +2725,7 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The seventeen tools, for ``records.record_tools``."""
+    """The eighteen tools, for ``records.record_tools``."""
     return [
         CodeStartTool(platform),
         NightTaskAddTool(platform),
@@ -2597,6 +2744,7 @@ def build_record_tools(platform: Any) -> list[Tool]:
         CodingBoardTool(platform),
         NightRoomSetTool(platform),
         NightIssuesSetTool(platform),
+        NightTaskAnswerTool(platform),
     ]
 
 
@@ -3036,6 +3184,12 @@ def _phone_code_request(text: str) -> bool:
 
 #: 29-a (R3.9): words that name the sealed room (linear: one bounded group).
 _ROOM_WORDS = re.compile(r"\bsealed\s{1,3}(?:room|box)\b", re.IGNORECASE)
+#: Next leaps 46-b (R3.31): the answer to a night task held for its account —
+#: "start it anyway", "start the README task anyway", "wait for the reset".
+_ANSWER_ASK = re.compile(
+    r"\bstart\w{0,3}\b[^\n]{0,60}?\banyway\b|\bwait\w{0,3}\s{1,3}(?:for\s{1,3})?(?:the|its|a)\s{1,3}reset\b",
+    re.IGNORECASE,
+)
 #: 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch — issues
 #: and a label, or queuing / reading / picking up issues (plural: "queue
 #: issue 12" is ONE issue, night_task_add's).
@@ -3094,6 +3248,10 @@ def build_tools_for(text: str) -> list[str]:
                 out.append("night_task_list")
             else:
                 out += ["night_issues_set", "night_task_list"]
+        # Next leaps 46-b (R3.31): the answer to a night task held for its
+        # account — an order arms it with the list (which says which is held).
+        if _ANSWER_ASK.search(t) is not None and not R.is_question(t):
+            out += ["night_task_answer", "night_task_list"]
         if not (nightish or folderish or checkish or prish):
             return out
         # "Have it…" / "Have my coding sessions…" (v1.448.0) at the head of a
@@ -3141,7 +3299,8 @@ def build_tools_for(text: str) -> list[str]:
 
 
 __all__ = [
-    "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS", "READERS",
+    "ANSWER_TOOLS", "BOARD_TOOLS", "CHECK_TOOLS", "FOLDER_TOOLS", "ISSUE_TOOLS", "KINDS", "NIGHT_TOOLS", "PHONE_TOOLS",
+    "READERS",
     "ROOM_TOOLS",
     "SNAP", "TIERS",
     "build_record_tools",

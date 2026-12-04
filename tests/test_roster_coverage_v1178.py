@@ -325,6 +325,10 @@ _OFF_ROSTER_BY_DESIGN = {
     # Undo where the user is present); chat arms it (records_build.build_tools_for);
     # pinned by tests/test_github_issues_chat.py.
     "night_issues_set",
+    # Next leaps 46-b (R3.31): the Tonight row's two presses on a task held for
+    # its account (a card + Undo where the user is present); chat arms it
+    # (records_build.build_tools_for); pinned by tests/test_next_leaps_46b_chat.py.
+    "night_task_answer",
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections):
     # a model server, its default model, an Iron-Proxy account and a memory
     # base from chat — a card + Undo where the user is present; pinned by

@@ -2672,6 +2672,14 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'work on issues I tag overnight',
         'start queuing labeled issues in my shop folder',
     ),
+    'night_task_answer': (
+        'start the held night task anyway',
+        'go ahead with the README task tonight even if the account runs low',
+        'wait for the reset before running that night task',
+        "let tonight's waiting task run on its account",
+        'hold the overnight job until my usage resets',
+        'run the paused night task now anyway',
+    ),
     'night_sealed': (
         'keep overnight tasks walled off',
         'run night jobs in a locked box',

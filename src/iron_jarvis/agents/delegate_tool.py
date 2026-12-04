@@ -616,6 +616,10 @@ class DelegateTool(Tool):
         # v1.395.0 review: the account a member's piece is pinned to, when the
         # router or ``named_account`` decided it (None is a real answer: none).
         _member_pin, _member_pin_set = None, False
+        # Next leaps 46-b: the look ahead's sentence when a member named
+        # directly starts on another account of its group (said on the
+        # hand-off's start, where the router's reason is said).
+        _forecast_note = ""
         if entry is not None and entry.kind == "dynamic":
             slug = entry.name.split(":", 1)[-1]
             registry = getattr(self.platform, "agents_registry", None)
@@ -676,6 +680,7 @@ class DelegateTool(Tool):
                 if _named.refusal:
                     return ToolResult(ok=False, output="", error=_named.refusal)
                 _member_pin, _member_pin_set = _named.pin, True
+                _forecast_note = _named.note
             elif _route is not None and _route.pin_set:
                 _member_pin, _member_pin_set = _route.pin, True
             dyn_provider = (rec.provider or None) if rec is not None else None
@@ -867,7 +872,7 @@ class DelegateTool(Tool):
                     target=target_name,
                     task=task,
                     role=_team_role if _route is not None else "",
-                    reason=_route.reason if _route is not None else "",
+                    reason=_route.reason if _route is not None else _forecast_note,
                 )
                 # v1.372.0: the harness row starts following the helper.
                 _helpers.child_started(_hp, self.platform, child_session.id, target_name, task)

@@ -593,6 +593,10 @@ def default_permissions() -> dict[str, str]:
         # turning it on lets labelled issues queue night work, so it asks
         # (with an Undo).
         "night_issues_set": "ask",
+        # Next leaps 46-b (R3.31): Start anyway / Wait for the reset on a night
+        # task the look ahead holds — Start anyway starts unattended work on an
+        # account that will likely run out, so it asks (with an Undo).
+        "night_task_answer": "ask",
         # Next leaps 12-a: coding work started from the phone — the tool only
         # asks the sender on ONE card (Start, Not now); their Start queues it.
         "code_start": "allow",

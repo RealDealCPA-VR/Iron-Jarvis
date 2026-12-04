@@ -146,7 +146,7 @@ async def test_only_tasks_the_phone_started_run_outside_the_window_one_per_folde
     monkeypatch.setattr(N, "CLOCK", lambda: _local(15, 0))
     began: list[str] = []
 
-    async def fake_start(d, task):
+    async def fake_start(d, task, plan=None):  # 46-b: the night pass hands its look ahead
         began.append(task["id"])
         return await asyncio.to_thread(N.mark_running, engine, task["id"], "")
 

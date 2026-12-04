@@ -113,6 +113,9 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         # 26-c: nor a folder's "Queue issues labelled jarvis" switch (a flagged
         # page must not start unattended work from GitHub).
         "night_issues_set",
+        # 46-b: nor the answer to a night task held for its account (a flagged
+        # page must not start unattended work on an account that runs out).
+        "night_task_answer",
         # 26-a: nor whether the user is told about a pull request's new review
         # comments (a flagged comment must not silence the others).
         "pr_comments_quiet",

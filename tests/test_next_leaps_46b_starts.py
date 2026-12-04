@@ -338,10 +338,15 @@ async def test_a_new_sessions_first_reply_starts_on_another_account_of_its_group
     assert first["forecast"]["words"].startswith(
         "This task needs about 40% of a 5-hour window (estimated from the last 3 replies in this folder).")
     assert first["forecast"]["words"].endswith("Work Max has 25% left (measured 3 minutes ago). Starting on Spare.")
-    # Only the first reply: the next one says nothing more.
+    # Only the first reply: the next one says nothing more — even with Spare
+    # now short too (review note M14: on room the next reply had nothing to
+    # say anyway, so the rule went unpinned here).
+    _windows(manager, work_used=75.0, spare_used=75.0)
+    await asyncio.to_thread(app.state.platform.iron_proxy.refresh_accounts)
     await _turn(app, sid, "and the summary", "fc-2")
     await _finish(app, "fc-2")
     assert "forecast" not in messages_of(app, sid)[2]
+    assert setup_of(app, sid)["account"] == "c-spare"
 
 
 async def test_an_account_the_user_picked_is_never_moved(tmp_path, manager, work, monkeypatch):

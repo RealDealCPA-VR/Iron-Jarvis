@@ -604,6 +604,10 @@
       "ok": "queued a coding task for tonight",
       "failed": "tried a night task and it failed"
     },
+    "night_task_answer": {
+      "ok": "answered a night task that waits for its account",
+      "failed": "tried a night task answer and it failed"
+    },
     "night_task_cancel": {
       "ok": "cancelled a task queued for tonight",
       "failed": "tried a night task cancel and it failed"

@@ -47,6 +47,7 @@ import {
   WAIT_FOR_RESET,
   addNight,
   asksForecast,
+  asksWait,
   cancelNight,
   chooseForecast,
   editNight,
@@ -505,14 +506,16 @@ function TaskRow({
             >
               {START_ANYWAY}
             </button>
-            <button
-              type="button"
-              data-testid={`tonight-wait-reset-${task.id}`}
-              onClick={() => void act(() => chooseForecast(task.id, "wait"))}
-              className={QUIET_BUTTON}
-            >
-              {WAIT_FOR_RESET}
-            </button>
+            {asksWait(task) ? (
+              <button
+                type="button"
+                data-testid={`tonight-wait-reset-${task.id}`}
+                onClick={() => void act(() => chooseForecast(task.id, "wait"))}
+                className={QUIET_BUTTON}
+              >
+                {WAIT_FOR_RESET}
+              </button>
+            ) : null}
           </>
         ) : null}
         {task.state === "queued" ? (

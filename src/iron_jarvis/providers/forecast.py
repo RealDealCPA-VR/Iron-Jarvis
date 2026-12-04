@@ -1,7 +1,8 @@
 """Before a long task, which account will run out (next leaps 46-b, R3.31).
 
-Idea 46, "Know before you run out". Before a coding session's first reply or
-a night task starts on one of the user's subscription accounts, this module
+Idea 46, "Know before you run out". Before a coding session's first reply, a
+night task, a custom agent's queued task or a piece handed to a model team
+member by name starts on one of the user's subscription accounts, this module
 says whether that account is likely to run out on the way, and, when another
 account of the SAME account group and the SAME vendor has room, names that
 account so the start goes there (D-46.1: "Yes, and say so on the first line").
@@ -10,8 +11,9 @@ Three numbers, each from a record that already exists:
 
 * :func:`need` — how many tokens a task like this one used: the MEDIAN of the
   last :data:`LAST_RUNS` finished runs of the same kind (a folder's night
-  tasks, a folder's coding replies), from the usage rows the app already
-  writes. Fewer than :data:`MIN_RUNS` runs: None (nothing is said).
+  tasks, a folder's coding replies, one custom agent's runs), from the usage
+  rows the app already writes. Fewer than :data:`MIN_RUNS` runs: None
+  (nothing is said).
 * :func:`rate` — how much of a usage window 1,000 tokens take on one account,
   learned by :func:`observe_call` from the window reads that ALREADY ride
   every finished call on an account (Claude's ``anthropic-ratelimit-unified-*``
@@ -35,9 +37,22 @@ whose own room is known and big enough; never to a pay-per-use model (the
 candidates are subscription accounts only) and never for Local only work
 (``local_only`` answers None).
 
-Times come through ``now`` (tests pass a fixed clock). Everything here is
-BLOCKING (SQLite, small file reads): callers are off the event loop. Nothing
-here raises.
+:func:`assess` is the same answer with what it KNOWS (unknown / fits /
+short), and :func:`decide_queued` is the one rule for QUEUED work (the night
+pass and the agents' queue): start, move, hold for the user's Start anyway /
+Wait for the reset, or leave a held piece waiting. A hold is let go only on a
+read that shows room, its reset time passing, or the user's press — never
+because a read went missing; Wait for the reset needs a known reset time.
+
+The rate is learned per account id, from every finished call's reads: use of
+the same account outside Iron Jarvis (or by another account on the same
+Claude login) between two reads is counted as this call's, so the estimate
+can read high. Whether a look ahead came true is not recorded.
+
+Times come through ``now``; with none, :data:`CLOCK` — the PC's own local
+time, so a reset time is said in the user's time zone (tests inject either).
+Everything here is BLOCKING (SQLite, small file reads): callers are off the
+event loop. Nothing here raises.
 """
 
 from __future__ import annotations
@@ -80,13 +95,21 @@ ROW_SLACK_S = 300.0
 
 KIND_NIGHT = "night"
 KIND_FOLDER = "folder"
-KINDS = (KIND_NIGHT, KIND_FOLDER)
+#: A custom agent's finished runs (a queued task's, a team member's piece).
+KIND_AGENT = "agent"
+KINDS = (KIND_NIGHT, KIND_FOLDER, KIND_AGENT)
 
 #: How each kind's past runs are named in the sentence.
 _RUNS_WORDS = {
     KIND_NIGHT: "the last {n} night tasks in this folder",
     KIND_FOLDER: "the last {n} replies in this folder",
+    KIND_AGENT: "this agent's last {n} runs",
 }
+
+#: What the look ahead knows about one start (:func:`assess`).
+UNKNOWN = "unknown"
+FITS = "fits"
+SHORT = "short"
 
 #: The session a chat or coding reply's usage row carries.
 _CHAT_SESSION = "chat"
@@ -140,6 +163,20 @@ def bound_engine() -> Any:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _local_now() -> datetime:
+    return datetime.now().astimezone()
+
+
+#: The LOCAL clock a sentence is said in when the caller passes no ``now``
+#: (a seam: tests set a clock they control). An aware datetime in the PC's
+#: own time zone, so "It resets at 3:40 PM" is the user's 3:40 PM, never UTC.
+CLOCK = _local_now
+
+
+def now_local() -> datetime:
+    return CLOCK()
 
 
 def _aware(moment: Any) -> "datetime | None":
@@ -494,13 +531,45 @@ def _folder_need(engine: Any, folder: str) -> "Need | None":
     return _median_need(KIND_FOLDER, [t for _at, t in rows])
 
 
+def _agent_need(engine: Any, roster_name: str) -> "Need | None":
+    """A custom agent's finished runs (``Session.agent_name``, the roster
+    name every door stamps: ``custom:<name>``), newest first: each run's own
+    token count. The demo model and runs still going are left out."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..core.models import Session, SessionStatus
+
+    name = " ".join(str(roster_name or "").split())
+    if not name:
+        return None
+    ended = (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED)
+    totals: list[int] = []
+    with session_scope(engine) as db:
+        stmt = (
+            select(Session.input_tokens, Session.output_tokens, Session.provider)
+            .where(Session.agent_name == name)
+            .where(Session.status.in_(ended))  # type: ignore[attr-defined]
+            .order_by(Session.created_at.desc())  # type: ignore[union-attr]
+            .limit(SCAN_MAX)
+        )
+        for tin, tout, provider in db.exec(stmt):
+            if str(provider or "").strip().lower() == "mock":
+                continue  # the demo model: no AI model ran
+            total = max(0, int(tin or 0)) + max(0, int(tout or 0))
+            if total > 0:
+                totals.append(total)
+    return _median_need(KIND_AGENT, totals)
+
+
 def need(engine: Any, kind: str, key: str) -> "Need | None":
     """How many tokens a task of ``kind`` keyed ``key`` is likely to use: the
     median of the newest :data:`LAST_RUNS` finished runs of the same kind
     (``night``: the night tasks that ended in folder ``key``; ``folder``: the
-    coding replies of the sessions working in folder ``key``). None with
-    fewer than :data:`MIN_RUNS`. Bounded reads (:data:`SCAN_MAX`). BLOCKING;
-    never raises."""
+    coding replies of the sessions working in folder ``key``; ``agent``: the
+    runs of the custom agent whose roster name is ``key``). None with fewer
+    than :data:`MIN_RUNS`. Bounded reads (:data:`SCAN_MAX`). BLOCKING; never
+    raises."""
     try:
         if engine is None or not str(key or "").strip():
             return None
@@ -508,6 +577,8 @@ def need(engine: Any, kind: str, key: str) -> "Need | None":
             return _night_need(engine, str(key))
         if kind == KIND_FOLDER:
             return _folder_need(engine, str(key))
+        if kind == KIND_AGENT:
+            return _agent_need(engine, str(key))
     except Exception:  # noqa: BLE001 — not known is the safe answer
         log.debug("forecast: the need could not be read", exc_info=True)
     return None
@@ -703,7 +774,10 @@ class Look:
 
 def _need_words(need_: Need, points: float, window: str) -> str:
     runs = _RUNS_WORDS.get(need_.kind, "{n} earlier runs like it").format(n=need_.runs_seen)
-    return f"This task needs about {_percent(points)} of a {window} window (estimated from {runs})."
+    # A window whose length the vendor did not send (Codex may not): no
+    # length is made up.
+    of = f"a {window} window" if window else "a usage window"
+    return f"This task needs about {_percent(points)} of {of} (estimated from {runs})."
 
 
 def _left_words(name: str, left: float, read_at: "datetime | None", now: datetime) -> str:
@@ -744,24 +818,39 @@ def look_ahead(platform: Any, need_: "Need | None", account_id: str, *, may_move
     signed in to the same Claude login, and whose own known room fits the
     task — the one with the most room left — is named in ``move_to``. Cached
     reads only (``build_accounts.snapshot``); BLOCKING (the shared-login
-    check reads two small files); never raises."""
+    check reads two small files); never raises. With no ``now``, the PC's
+    own clock (:data:`CLOCK`): its reset time is said in the user's time."""
+    return assess(platform, need_, account_id, may_move=may_move, local_only=local_only, now=now)[1]
+
+
+def assess(platform: Any, need_: "Need | None", account_id: str, *, may_move: bool,
+           local_only: bool = False, now: "datetime | None" = None) -> "tuple[str, Look | None]":
+    """:func:`look_ahead` with what it KNOWS: ``(UNKNOWN, None)`` — nothing
+    known (Local only, no need, no snapshot, the account not listed, no
+    window read with its read time, no rate); ``(FITS, None)`` — a window
+    read with a learned rate says the task fits every window known;
+    ``(SHORT, Look)`` — it would run the account out. A task held for its
+    account is let go only on ``FITS`` (or a press, or its reset passing),
+    never because something stopped being known. Never raises (UNKNOWN)."""
     try:
         if local_only or need_ is None or not account_id:
-            return None
+            return UNKNOWN, None
         from ..harness import build_accounts as BA
 
-        when = _aware(now) or _utcnow()
+        when = _aware(now) or now_local()
         engine = getattr(platform, "engine", None)
         svc = _svc(platform)
         snap = BA.snapshot(svc)
         if snap is None:
-            return None
+            return UNKNOWN, None
         own = BA.find(svc, account_id)
         if own is None:
-            return None
+            return UNKNOWN, None
         fit = _fit(engine, account_id, snap[1].get(account_id), need_, when)
-        if fit is None or fit.fits:
-            return None
+        if fit is None:
+            return UNKNOWN, None
+        if fit.fits:
+            return FITS, None
         name = str(own.get("name") or account_id)
         move_to: "dict[str, Any] | None" = None
         group_name = ""
@@ -793,7 +882,7 @@ def look_ahead(platform: Any, need_: "Need | None", account_id: str, *, may_move
                     move_to = best[2]
         sentence = sentence_for(need_, fit, name, when,
                                 move_to_name=str(move_to.get("name") or "") if move_to else "")
-        return Look(
+        return SHORT, Look(
             account_id=account_id, account_name=name, move_to=move_to, need=need_,
             need_points=fit.need_points, left=fit.room.left, window=_window_adjective(fit.room),
             read_at=fit.room.read_at, resets=fit.room.resets, sentence=sentence,
@@ -801,25 +890,171 @@ def look_ahead(platform: Any, need_: "Need | None", account_id: str, *, may_move
         )
     except Exception:  # noqa: BLE001 — not known is the safe answer: nothing said
         log.debug("forecast: the look ahead failed", exc_info=True)
-        return None
+        return UNKNOWN, None
+
+
+# --------------------------------------------------------------------------- #
+# a queued piece of work: start it, move it, or hold it for the user's press
+# --------------------------------------------------------------------------- #
+
+START = "start"
+MOVE = "move"
+HOLD = "hold"
+SKIP = "skip"
+
+#: The user's two answers to work held because it would run its account out.
+CHOICE_ANYWAY = "anyway"
+CHOICE_WAIT = "wait"
+CHOICES = (CHOICE_ANYWAY, CHOICE_WAIT)
+#: The keys a held or moved piece of work keeps (everything else is dropped).
+KEPT_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice")
+
+
+@dataclass
+class Decision:
+    """What a queue does with one piece of work before it starts."""
+
+    kind: str = START
+    #: The account it starts on when it is not its own ("" = as before).
+    account: str = ""
+    #: What to keep on the work (``{}`` clears it; None leaves it as it is).
+    keep: "dict[str, Any] | None" = None
+    #: The session's first line (:meth:`Look.line`).
+    line: "dict[str, Any] | None" = None
+    #: For a move: the account's row (``id``, ``name``, ``provider``).
+    move_to: "dict[str, Any] | None" = None
+
+
+def clean_kept(data: Any, limit: int = 2000) -> dict[str, Any]:
+    """A piece of work's kept look ahead, cleaned: ``{}`` when there is none.
+    ``held`` / ``moved`` are booleans; ``choice`` only when it is one of
+    :data:`CHOICES`. Pure."""
+    if not isinstance(data, Mapping) or not str(data.get("words") or "").strip():
+        return {}
+    out: dict[str, Any] = {k: str(data[k])[:limit] for k in KEPT_KEYS
+                           if isinstance(data.get(k), str) and data.get(k)}
+    out["held"] = data.get("held") is True
+    out["moved"] = data.get("moved") is True
+    if out.get("choice") not in CHOICES:
+        out.pop("choice", None)
+    return out
+
+
+def decide_queued(kept: "Mapping[str, Any] | None", look: Any, now: datetime) -> Decision:
+    """The one rule for a queued piece of work (a night task, an agent's
+    queued task), given what it kept (``kept``: :func:`clean_kept`'s shape)
+    and a zero-argument ``look`` that answers :func:`assess`'s ``(status,
+    Look)`` for the account it would start on:
+
+    * Start anyway pressed: it starts on its own account (``keep={}``).
+    * Wait for the reset pressed, and the reset time has passed: it starts.
+    * the look ahead says it FITS: it starts; a hold is over.
+    * nothing is known: a held piece stays held (``SKIP``) until a read shows
+      room or its reset time passes; one that was never held starts as before
+      and nothing is said.
+    * it would run the account out and another account of the group has room
+      (``Look.moved``): ``MOVE`` there, said.
+    * it would run out with no room in the group: ``HOLD`` with the sentence,
+      written once (a later pass that finds the same account still short
+      ``SKIP``s it and keeps the user's press, if any).
+
+    A piece whose reset time has passed is let go too, unless a new read
+    finds it short again (then it is held with the new words). Pure but for
+    ``look``; never raises (START, nothing kept)."""
+    try:
+        kept = dict(kept or {})
+        held = kept.get("held") is True
+        choice = str(kept.get("choice") or "") if held else ""
+        resets = _parse(kept.get("resets_at")) if held else None
+        reset_passed = resets is not None and resets <= now
+        if held and choice == CHOICE_ANYWAY:
+            return Decision(keep={})
+        if held and choice == CHOICE_WAIT and reset_passed:
+            return Decision(keep={})
+        status, found = look()
+        if status == FITS:
+            return Decision(keep={} if kept else None)
+        if status != SHORT or found is None:
+            if held and not reset_passed:
+                return Decision(kind=SKIP)  # nothing known: it waits on, as it said
+            return Decision(keep={} if kept else None)
+        if found.moved:
+            to = found.move_to or {}
+            return Decision(
+                kind=MOVE, account=str(to.get("id") or ""), line=found.line(), move_to=dict(to),
+                keep={"words": found.sentence, "moved": True, "account": found.account_id,
+                      "account_name": found.account_name, "to": str(to.get("id") or ""),
+                      "to_name": str(to.get("name") or "")},
+            )
+        if held and not reset_passed and kept.get("account") == found.account_id:
+            # Still short, still waiting for the user's answer: the words
+            # already kept stand (written once, not every pass).
+            return Decision(kind=SKIP)
+        line = found.line()
+        keep = {"words": found.sentence, "held": True, "account": found.account_id,
+                "account_name": found.account_name}
+        if line.get("resetsAt"):
+            keep["resets_at"] = str(line["resetsAt"])  # none known: nothing to wait for
+        return Decision(kind=HOLD, line=line, keep=keep)
+    except Exception:  # noqa: BLE001 — a look ahead never stops the queue
+        log.debug("forecast: a queued decision failed", exc_info=True)
+        return Decision()
+
+
+def held_words(kept: "Mapping[str, Any] | None") -> str:
+    """What a held piece of work says it waits for, after its sentence:
+    "Waits for your Start anyway or Wait for the reset." — or, once Wait for
+    the reset was pressed, "Waits for <account>'s reset at 3:40 PM, then
+    starts by itself." ("" for work that is not held). With no reset time
+    known, only Start anyway is offered. Pure."""
+    kept = kept or {}
+    if kept.get("held") is not True:
+        return ""
+    resets = _parse(kept.get("resets_at"))
+    if kept.get("choice") == CHOICE_WAIT and resets is not None:
+        name = str(kept.get("account_name") or "its account")
+        return f"Waits for {name}'s reset at {clock_words(resets, now_local())}, then starts by itself."
+    if kept.get("choice") == CHOICE_ANYWAY:
+        return "Starts on its account at the next chance (you chose Start anyway)."
+    if resets is None:
+        return "Waits for your Start anyway, or for a new read that shows room."
+    return "Waits for your Start anyway or Wait for the reset."
 
 
 __all__ = [
     "AccountRate",
+    "CHOICES",
+    "CHOICE_ANYWAY",
+    "CHOICE_WAIT",
+    "CLOCK",
+    "Decision",
+    "FITS",
+    "HOLD",
+    "KIND_AGENT",
     "KIND_FOLDER",
     "KIND_NIGHT",
     "LAST_RUNS",
     "Look",
     "MIN_RUNS",
+    "MOVE",
     "Need",
     "Rate",
     "Room",
+    "SHORT",
+    "SKIP",
+    "START",
+    "UNKNOWN",
     "age_words",
+    "assess",
     "bind",
+    "clean_kept",
     "clock_words",
+    "decide_queued",
     "fold",
+    "held_words",
     "look_ahead",
     "need",
+    "now_local",
     "observe_call",
     "rate",
     "rooms",

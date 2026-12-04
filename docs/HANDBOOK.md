@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Know which account a long task will run out, before it starts (v1.658.0)
+## Know which account a long task will run out, before it starts (v1.659.0)
 
 Before some work starts on one of your Claude Code or Codex accounts, Iron
 Jarvis now looks ahead: will this task use more of the account's usage
@@ -139,34 +139,49 @@ you already do, and says nothing until it knows enough.
 - **What it says.** One sentence, where you see the work start: *This task
   needs about 40% of a 5-hour window (estimated from the last 6 night tasks
   in this folder). Account A has 25% left (measured 3 minutes ago). Starting
-  on Account B.* What a task needs is an estimate from the last similar tasks
-  in the same folder (up to 10); what is left is the account's own measured
-  figure, with how long ago it was read. When nothing else has room it says
-  how far the task will likely get, and when the account resets.
-- **Where.** Under the first message of a new coding session (Chat › Code),
-  and on the task's row on Coding sessions › Tonight. A custom agent's card
-  also says, once its month has a pace: *At this rate it uses its allowance
-  about the 20th (estimated from this month so far).*
-- **When it starts the work on another account.** Only when the account it
-  would start on is the default one that nobody picked, and another account
-  in the same account group, for the same tool, has room for it. It is not
+  on Account B.* What a task needs is an estimate from up to 10 earlier tasks
+  like it: night tasks or replies in the same folder, or the same agent's
+  runs. What is left is the account's own measured figure, with how long ago
+  it was read. When nothing else has room it says how far the task will
+  likely get, and when the account resets, in your computer's own time.
+- **Where.** Under the first message of a new coding session (Chat › Code);
+  on the task's row on Coding sessions › Tonight; on a queued task's row in
+  an agent's inbox (Agents); and on the start of a piece of work an agent
+  hands to a team member by name. A custom agent's card also says, once its
+  month has a pace: *At this rate it uses its allowance about the 20th
+  (estimated from this month so far).*
+- **When it starts the work on another account.** When the account it would
+  start on is one Iron Jarvis chose (the default nobody picked, or the
+  account a team member gets by the team's rules), and another account in
+  the same account group, for the same tool, has room for it. It is not
   moved to an account in another group, to another tool's account, to an
   account signed in to the same Claude login, or to an account billed per
-  use. An account you picked for the session or the task is not moved.
-- **A Tonight task that would run out waits for you.** When nothing in its
-  group has room, its row says why and offers **Start anyway** (it starts on
-  its own account) and **Wait for the reset** (it starts by itself once the
-  account's window has reset, and the row says when). The tasks after it go
-  on. A coding session you start yourself is not held: it starts, and the
-  sentence says how far it will likely get.
-- **When it says nothing.** With fewer than 3 earlier tasks in the folder,
-  no recent reading of the account's window, or not yet enough work seen to
+  use. An account you picked (for the session, for the task, or as an
+  agent's own account) is not moved, and neither is the account the work
+  that hands a piece out is already running on.
+- **A queued task that would run out waits for you.** On Tonight and in an
+  agent's inbox, when nothing in its group has room or you picked its
+  account, its row says why and offers **Start anyway** (it starts on its
+  own account) and, when the reset time is known, **Wait for the reset** (it
+  starts by itself once that time has passed, and the row says when). The
+  tasks after it go on. While it waits, it starts when a new reading shows
+  room, when its reset time passes, or when you press; a reading that goes
+  missing does not start it. A Tonight task can also be answered from chat
+  ("start the README task anyway", "wait for the reset"): a card asks first,
+  and its Undo makes the task wait for your answer again while it has not
+  started. A coding session you start yourself, or a piece of work an agent
+  hands out, is not held: it starts, and the sentence says how far it will
+  likely get.
+- **When it says nothing.** With fewer than 3 earlier tasks like it, no
+  recent reading of the account's window, or not yet enough work seen to
   know how fast that window fills, nothing is said and the work starts as
   before. Local only work does not run on these accounts, so it is not
   looked at.
 - **What it reads.** The usage figures that already come back with each
   finished request on an account. It does not ask the account's usage page
-  for anything more.
+  for anything more. Use of an account outside Iron Jarvis, or by another
+  account signed in to the same Claude login, shows up in those figures as
+  Iron Jarvis's own, so what a task needs can read high.
 
 ---
 

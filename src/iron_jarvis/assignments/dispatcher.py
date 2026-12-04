@@ -100,6 +100,9 @@ class AssignmentDispatcher:
         self._tick_lock = asyncio.Lock()
         #: Background run tasks this dispatcher started (tests ``drain()``).
         self._inflight: set[asyncio.Task] = set()
+        #: Next leaps 46-b: a queued task the look ahead moves to another
+        #: account of its group, by assignment id: that account's row.
+        self._moves: dict[str, dict[str, Any]] = {}
 
     # -- seams ------------------------------------------------------------- #
 
@@ -380,6 +383,39 @@ class AssignmentDispatcher:
             limit = 0
         if limit > 0 and len(getattr(orch, "_governed", ()) or ()) >= limit:
             return HELD_SLOTS
+        if record is not None:
+            # Next leaps 46-b (R3.31): would it run its account out? Held with
+            # the sentence for the user's Start anyway / Wait for the reset, or
+            # started on another account of its group (said on its row).
+            held = await self._forecast_hold(row, record)
+            if held:
+                return held
+        return ""
+
+    async def _forecast_hold(self, row: AssignmentRecord, record: Any) -> str:
+        """Next leaps 46-b: the look ahead for a custom agent's queued task
+        (``providers/forecast.decide_queued``, the rule the night shift uses).
+        "" when it may start (a move is remembered for :meth:`_start`); else
+        the held sentence. Never raises ("")."""
+        from ..providers import forecast as F
+        from .store import forecast_of
+
+        store = self.store
+        try:
+            local_only = await self._local_only_of(row)
+            plan = await asyncio.to_thread(_forecast_plan, self.p, row, record, local_only)
+            if plan.keep is not None and store is not None:
+                await asyncio.to_thread(store.set_forecast, row.id, plan.keep)
+            if plan.kind in (F.HOLD, F.SKIP):
+                self._moves.pop(row.id, None)
+                kept = plan.keep if plan.keep else forecast_of(row)
+                return " ".join(p for p in (str(kept.get("words") or ""), F.held_words(kept)) if p)
+            if plan.kind == F.MOVE and plan.move_to:
+                self._moves[row.id] = dict(plan.move_to)
+            else:
+                self._moves.pop(row.id, None)
+        except Exception:  # noqa: BLE001 — a look ahead never stops the queue
+            log.debug("assignment look ahead failed", exc_info=True)
         return ""
 
     async def _local_only_of(self, row: AssignmentRecord) -> bool:
@@ -518,13 +554,17 @@ class AssignmentDispatcher:
             },
             session_id=session.id,
         )
+        moved = self._moves.pop(row.id, None)
         if _member is not None:
             # v1.395.0: the member's model HELD and its account pinned for the
             # whole run — entered INSIDE the run's own task, so a run the
             # governor parks and promotes later keeps it.
+            # Next leaps 46-b: on the account of its group the look ahead
+            # moved it to, when it did (said on its row).
             run = _mt.run_as_member(
                 self.p, _member, lambda: orch.run_session(session.id, definition=definition),
                 scope=_agent_scope(row),
+                **({"pin": _moved_pin(moved)} if moved else {}),
             )
         elif record is not None and _mt.has_own_account(record):
             # v1.424.0 (review): a custom agent NOT on the team that names an
@@ -579,6 +619,38 @@ def payload_local_only(row: Any) -> bool:
         return decode_payload(getattr(row, "payload_json", None)).get("local_only") is True
     except Exception:  # noqa: BLE001
         return False
+
+
+def _forecast_plan(platform: Any, row: Any, record: Any, local_only: bool) -> Any:
+    """Next leaps 46-b: ``providers/forecast.decide_queued`` for one queued
+    task of a custom agent: the account it would start on is its OWN (the
+    user's pick: never moved) or, for a model team member with none, the
+    account the team's rules give it in the work's group (may move inside
+    that group only). The need is the agent's own last runs. Local only work
+    runs on no subscription account: nothing is looked at. BLOCKING."""
+    from ..agents import model_team as _mt
+    from ..providers import forecast as F
+    from .store import forecast_of
+
+    kept = forecast_of(row)
+    if local_only:
+        return F.Decision(keep={} if kept else None)
+
+    def look() -> Any:
+        account, picked, subscription = _mt.queued_account(platform, record, _agent_scope(row))
+        if not account:
+            return (F.UNKNOWN if subscription else F.FITS), None
+        need = F.need(getattr(platform, "engine", None), F.KIND_AGENT, str(getattr(row, "assignee", "") or ""))
+        return F.assess(platform, need, account, may_move=not picked)
+
+    return F.decide_queued(kept, look, F.now_local())
+
+
+def _moved_pin(to: dict[str, Any]) -> Any:
+    from ..iron_proxy.pin import AccountPin
+
+    return AccountPin(profile_id=str(to.get("id") or ""), ij_provider=str(to.get("provider") or ""),
+                      title=str(to.get("name") or ""))
 
 
 def _agent_scope(row: Any) -> str:

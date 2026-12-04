@@ -33,6 +33,7 @@ import type {
   AgentHealth,
   AgentInboxView,
   Assignment,
+  AssignmentForecast,
   AssignmentStatus,
   Project,
 } from "@/lib/types";
@@ -130,6 +131,22 @@ export function rowActions(
   };
 }
 
+/** Next leaps 46-b: the look ahead a row carries (the daemon's
+ *  `assignments/store.as_dict`), or null — an older daemon sends none. */
+export function rowForecast(a: Assignment): AssignmentForecast | null {
+  const f = a.forecast as AssignmentForecast | null | undefined;
+  return f && typeof f.words === "string" && f.words.trim() ? f : null;
+}
+
+/** 46-b: the presses on a queued row held for its account (the owner's,
+ *  never automatic): Start anyway always; Wait for the reset only when the
+ *  reset time is known (with none there is nothing to wait for). */
+export function forecastPresses(a: Assignment): { anyway: boolean; wait: boolean } {
+  const f = rowForecast(a);
+  const asks = a.status === "queued" && !!f?.held && !f.choice;
+  return { anyway: asks, wait: asks && !!f?.resets_at };
+}
+
 /** A done row's verdict that is not "done" (statusWords' OUTCOME table). */
 function fellShort(outcome: string | null | undefined): boolean {
   return outcomeWords(outcome) !== null;
@@ -197,7 +214,7 @@ export function AssignmentRow({
   /** On a project's list the assignee is the fact that varies per row. */
   showAssignee?: boolean;
 }) {
-  const [busy, setBusy] = useState<"cancel" | "unblock" | "retry" | null>(null);
+  const [busy, setBusy] = useState<"cancel" | "unblock" | "retry" | "anyway" | "wait" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const outcome = rowOutcome(a);
   const short = a.status === "done" && fellShort(outcome);
@@ -210,6 +227,24 @@ export function AssignmentRow({
   // "Needs you" / "Part failed" / "Did nothing" — never "Done" over a job
   // that fell short.
   const state = statusWords(a.status, outcome);
+  // Next leaps 46-b: which account it starts on, and the two presses on a
+  // row held for its account.
+  const forecast = rowForecast(a);
+  const presses = forecastPresses(a);
+
+  async function answer(choice: "anyway" | "wait") {
+    if (busy) return;
+    setBusy(choice);
+    setError(null);
+    try {
+      await post(`/assignments/${encodeURIComponent(a.id)}/forecast`, { choice });
+      onChanged();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function act(kind: "cancel" | "unblock" | "retry") {
     if (busy) return;
@@ -272,6 +307,28 @@ export function AssignmentRow({
         </span>
         {/* v1.329.0: the row's actions are ghosts (no border), each in the
             tone of what it does, filling on hover. */}
+        {presses.anyway && (
+          <button
+            type="button"
+            data-testid={`inbox-start-anyway-${a.id}`}
+            onClick={() => void answer("anyway")}
+            disabled={busy !== null}
+            className={`${ROW_BTN} text-accent-soft`}
+          >
+            Start anyway
+          </button>
+        )}
+        {presses.wait && (
+          <button
+            type="button"
+            data-testid={`inbox-wait-reset-${a.id}`}
+            onClick={() => void answer("wait")}
+            disabled={busy !== null}
+            className={`${ROW_BTN} text-zinc-400`}
+          >
+            Wait for the reset
+          </button>
+        )}
         {actions.unblock && (
           <button
             type="button"
@@ -309,6 +366,11 @@ export function AssignmentRow({
       {a.held_reason && a.status === "queued" && (
         <p data-testid={`inbox-held-${a.id}`} className="mt-0.5 text-[12px] text-tone-warn">
           held: {a.held_reason}
+        </p>
+      )}
+      {forecast?.moved && (
+        <p data-testid={`inbox-forecast-${a.id}`} className="mt-0.5 break-words text-[12px] text-zinc-400">
+          {forecast.words}
         </p>
       )}
       {a.status === "blocked" && (

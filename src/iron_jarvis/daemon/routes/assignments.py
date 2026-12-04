@@ -28,9 +28,17 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Response
+from pydantic import BaseModel, Field
 
 from ...core.failures import plain_failure
 from ..schemas import AssignmentCreate
+
+
+class ForecastChoice(BaseModel):
+    """Next leaps 46-b: the user's answer to a queued task held because it
+    would run its account out: ``anyway`` or ``wait``."""
+
+    choice: str = Field(default="", max_length=20)
 
 log = logging.getLogger("iron_jarvis.assignments")
 
@@ -272,6 +280,22 @@ def register(app: FastAPI, d) -> None:
     async def unblock_assignment(assignment_id: str) -> dict[str, Any]:
         store = _store(d)
         record = await _transition(store, assignment_id, "unblock")
+        await _wake(d)
+        return {"assignment": _row(store, record)}
+
+    @app.post("/assignments/{assignment_id}/forecast")
+    async def answer_assignment_forecast(assignment_id: str, body: ForecastChoice) -> dict[str, Any]:
+        """Next leaps 46-b: Start anyway / Wait for the reset on a queued task
+        the look ahead holds (it would run its account out and no other
+        account of its group has room). 409 in words when it does not apply."""
+        store = _store(d)
+        _get_or_404(store, assignment_id)
+        try:
+            record = await asyncio.to_thread(store.choose_forecast, assignment_id, body.choice.strip().lower())
+        except LookupError:
+            raise HTTPException(status_code=404, detail=f"no queued task {assignment_id!r}") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         await _wake(d)
         return {"assignment": _row(store, record)}
 

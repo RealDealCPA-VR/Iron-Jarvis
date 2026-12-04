@@ -53,6 +53,9 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       // 26-c (R3.11): whether a folder's GitHub issues labelled jarvis are
       // queued for tonight (a flagged page must not start work from GitHub).
       "night_issues_set",
+      // 46-b (R3.31): the answer to a night task held for its account (a
+      // flagged page must not start unattended work on an account that runs out).
+      "night_task_answer",
       // v1.506.0 (north-star plan 6.2): answering a suggestion on the
       // Improvements page (an accept can change how every chat answers).
       "suggestion_answer",

@@ -65,6 +65,7 @@ vi.mock("@/components/terminal/FilesPanel", () => ({
   FilesPanel: ({ folder }: { folder: string | null }) => <div data-testid="files-panel">{folder}</div>,
 }));
 
+import { AssignmentRow, forecastPresses, rowForecast } from "@/components/agents/AgentInbox";
 import { AllowanceMeter } from "@/components/agents/RosterStrip";
 import { HarnessSession } from "@/components/harness/HarnessSession";
 import type { SessionTerminalApi } from "@/components/harness/HarnessPanes";
@@ -73,11 +74,12 @@ import { decodeForecastLine } from "@/lib/buildAccounts";
 import { decodeMessage } from "@/lib/buildSessions";
 import { allowancePaceWords, ordinalDay } from "@/lib/format";
 import { localTime } from "@/lib/ironProxy";
-import type { AgentAllowance } from "@/lib/types";
+import type { AgentAllowance, Assignment } from "@/lib/types";
 import {
   START_ANYWAY,
   WAIT_FOR_RESET,
   asksForecast,
+  asksWait,
   decodeForecast,
   decodeTask,
   forecastWords,
@@ -167,6 +169,19 @@ describe("Tonight: which account a task starts on", () => {
     expect(screen.queryByTestId("tonight-wait-reset-h1")).toBeNull();
   });
 
+  it("with no reset time known only Start anyway is offered (review: nothing to wait for)", async () => {
+    const noReset = { ...HELD, resets_at: undefined };
+    api.gets["/build/night"] = listOf([task("h2", { forecast: noReset })]);
+    render(<TonightList folders={["C:\\code\\website"]} onOpenSession={vi.fn()} />);
+    await screen.findByTestId("tonight-forecast-h2");
+    expect(screen.getByTestId("tonight-start-anyway-h2").textContent).toBe(START_ANYWAY);
+    expect(screen.queryByTestId("tonight-wait-reset-h2")).toBeNull();
+    const decoded = decodeTask(task("h2", { forecast: noReset }))!;
+    expect(asksForecast(decoded)).toBe(true);
+    expect(asksWait(decoded)).toBe(false);
+    expect(asksWait(decodeTask(task("h1", { forecast: HELD }))!)).toBe(true);
+  });
+
   it("a task that started on another account of its group says so, with no presses", async () => {
     api.gets["/build/night"] = listOf([
       task("m1", { state: "running", thread_id: "s1", forecast: { words: MOVED_WORDS, moved: true, to: "acct-b", to_name: "Account B" } }),
@@ -195,6 +210,83 @@ describe("Tonight: which account a task starts on", () => {
     expect(asksForecast({ ...held, state: "running" })).toBe(false);
     expect(forecastWords(null)).toBe("");
     expect(forecastWords({ ...held.forecast!, choice: "anyway" })).toBe(`${HELD_WORDS} Starts anyway.`);
+  });
+});
+
+/* ------------------------------------------- an agent's queued task (inbox) */
+
+function queued(id: string, over: Partial<Assignment> = {}): Assignment {
+  return {
+    id,
+    project_id: null,
+    assignee: "custom:writer",
+    task: "Write the summary",
+    title: "Write the summary",
+    priority: 0,
+    status: "queued",
+    source: "user",
+    reason: "",
+    payload: {},
+    idempotency_key: null,
+    coalesced_count: 0,
+    attempts: 0,
+    failure_count: 0,
+    blocked_reason: null,
+    held_reason: null,
+    depth: 0,
+    session_id: null,
+    last_error: null,
+    created_at: "2026-12-03T15:00:00Z",
+    claimed_at: null,
+    started_at: null,
+    finished_at: null,
+    updated_at: "2026-12-03T15:00:00Z",
+    ...over,
+  };
+}
+
+describe("an agent's inbox: a queued task held for its account", () => {
+  const HELD_REASON = `${HELD_WORDS} Waits for your Start anyway or Wait for the reset.`;
+
+  it("says why on its row and offers the owner's two presses", async () => {
+    const onChanged = vi.fn();
+    render(
+      <ul>
+        <AssignmentRow assignment={queued("q1", { held_reason: HELD_REASON, forecast: HELD })} onChanged={onChanged} />
+      </ul>,
+    );
+    expect(screen.getByTestId("inbox-held-q1").textContent).toBe(`held: ${HELD_REASON}`);
+    expect(screen.getByTestId("inbox-start-anyway-q1").textContent).toBe(START_ANYWAY);
+    expect(screen.getByTestId("inbox-wait-reset-q1").textContent).toBe(WAIT_FOR_RESET);
+    fireEvent.click(screen.getByTestId("inbox-wait-reset-q1"));
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ method: "POST", path: "/assignments/q1/forecast", body: { choice: "wait" } }),
+    );
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId("inbox-start-anyway-q1"));
+    await waitFor(() =>
+      expect(api.calls).toContainEqual({ method: "POST", path: "/assignments/q1/forecast", body: { choice: "anyway" } }),
+    );
+  });
+
+  it("offers Wait for the reset only when the reset time is known, and nothing once answered", () => {
+    expect(forecastPresses(queued("q2", { forecast: { ...HELD, resets_at: undefined } }))).toEqual({ anyway: true, wait: false });
+    expect(forecastPresses(queued("q3", { forecast: { ...HELD, choice: "anyway" } }))).toEqual({ anyway: false, wait: false });
+    expect(forecastPresses(queued("q4", { status: "running", forecast: HELD }))).toEqual({ anyway: false, wait: false });
+    // An older Iron Jarvis sends no field: nothing to say, no presses.
+    expect(rowForecast(queued("q5"))).toBeNull();
+    expect(forecastPresses(queued("q5"))).toEqual({ anyway: false, wait: false });
+  });
+
+  it("a task that started on another account of its group says so on its row", () => {
+    const moved = { words: MOVED_WORDS, held: false, moved: true, to_name: "Account B" };
+    render(
+      <ul>
+        <AssignmentRow assignment={queued("r1", { status: "running", forecast: moved })} onChanged={() => {}} />
+      </ul>,
+    );
+    expect(screen.getByTestId("inbox-forecast-r1").textContent).toBe(MOVED_WORDS);
+    expect(screen.queryByTestId("inbox-start-anyway-r1")).toBeNull();
   });
 });
 

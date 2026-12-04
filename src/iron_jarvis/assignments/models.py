@@ -104,6 +104,13 @@ class AssignmentRecord(SQLModel, table=True):
     #: "Did nothing" in the inbox (dashboard/lib/statusWords), never "Done".
     #: Additive nullable: the schema reconcile adds it to an older database.
     outcome: str | None = None
+    #: Next leaps 46-b (R3.31): what the look ahead said about the account a
+    #: custom agent's queued task would start on (``providers/forecast.
+    #: clean_kept``: ``{words, held, moved, account, account_name, to,
+    #: to_name, resets_at, choice}``): held for the user's Start anyway / Wait
+    #: for the reset, or started on another account of its group. Additive;
+    #: NULL on an older table reads as "".
+    forecast_json: str | None = ""
     created_at: datetime = Field(default_factory=utcnow, index=True)
     claimed_at: datetime | None = None
     started_at: datetime | None = None

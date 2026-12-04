@@ -443,6 +443,8 @@ ASK_WORDS: dict[str, str] = {
     "code_start": "ask on your phone before starting coding work in a folder",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
     "night_issues_set": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+    # Next leaps 46-b: the Tonight row's two presses on a task held for its account.
+    "night_task_answer": "start a night task that waits for its account anyway, or wait for that account's reset",
 }
 
 
@@ -799,6 +801,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "pr_comments_list": ("read the review comments on a pull request", "review comments lookup"),
     "pr_comments_quiet": ("switched telling you about a pull request's review comments", "review comments switch"),
     "night_issues_set": ("changed which GitHub issues are queued for tonight", "GitHub issues change"),
+    # Next leaps 46-b: the answer to a night task held for its account. Twin: lib/runWords.ts.
+    "night_task_answer": ("answered a night task that waits for its account", "night task answer"),
     # 24-a (R3.6): the board's Coding view. Twin: lib/runWords.ts.
     "coding_board": ("looked at the board's coding work", "board lookup"),
 }

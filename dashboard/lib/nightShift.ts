@@ -119,6 +119,12 @@ export function asksForecast(t: Pick<NightTask, "state" | "forecast">): boolean 
   return t.state === "queued" && !!t.forecast?.held && !t.forecast.choice;
 }
 
+/** 46-b review: Wait for the reset is offered only when the reset time is
+ *  known (with none there is nothing to wait for; Start anyway stays). */
+export function asksWait(t: Pick<NightTask, "state" | "forecast">): boolean {
+  return asksForecast(t) && !!t.forecast?.resetsAt;
+}
+
 /** 12-a: the words a row started from the phone carries. */
 export const FROM_PHONE_WORDS = "From your phone";
 

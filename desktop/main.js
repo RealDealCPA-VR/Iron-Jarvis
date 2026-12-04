@@ -4919,6 +4919,8 @@ const TOOL_WORDS = {
   pr_comments_quiet: "stop or start telling you about new review comments on a pull request",
   // 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch from chat (pinned equal).
   night_issues_set: "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",
+  // 46-b (R3.31): the Tonight row's two presses from chat (pinned equal).
+  night_task_answer: "start a night task that waits for its account anyway, or wait for that account's reset",
 };
 
 //: The batch forms ("rename or move 4 files") for the asks that come in
@@ -5129,6 +5131,7 @@ const TOOL_WORDS_BUILTIN = {
   night_review_run: "run the night review now",
   night_room_set: "answer whether a folder's night tasks use the sealed room",
   night_task_add: "queue a coding task for tonight",
+  night_task_answer: "start a night task that waits for its account anyway, or wait for that account's reset",
   night_task_cancel: "cancel a task queued for tonight",
   night_task_list: "list tonight's tasks",
   night_task_move: "change the order of tonight's tasks",

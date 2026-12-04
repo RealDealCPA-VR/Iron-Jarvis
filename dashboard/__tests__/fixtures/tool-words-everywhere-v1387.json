@@ -168,6 +168,7 @@
     "night_review_run",
     "night_room_set",
     "night_task_add",
+    "night_task_answer",
     "night_task_cancel",
     "night_task_list",
     "night_task_move",
@@ -458,6 +459,7 @@
     "night_review_run": "run the night review now",
     "night_room_set": "answer whether a folder's night tasks use the sealed room",
     "night_task_add": "queue a coding task for tonight",
+    "night_task_answer": "start a night task that waits for its account anyway, or wait for that account's reset",
     "night_task_cancel": "cancel a task queued for tonight",
     "night_task_list": "list tonight's tasks",
     "night_task_move": "change the order of tonight's tasks",
@@ -1125,6 +1127,10 @@
       "Queued a coding task for tonight",
       "Queuing a coding task for tonight"
     ],
+    "night_task_answer": [
+      "Answered a night task that waits for its account",
+      "Answering a night task that waits for its account"
+    ],
     "night_task_cancel": [
       "Cancelled a task queued for tonight",
       "Cancelling a task queued for tonight"
@@ -1682,6 +1688,7 @@
     "night_review_run": "",
     "night_room_set": "",
     "night_task_add": "",
+    "night_task_answer": "",
     "night_task_cancel": "",
     "night_task_list": "",
     "night_task_move": "",

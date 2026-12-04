@@ -174,7 +174,9 @@ _RECORD_TOOLS: dict[str, frozenset[str]] = {
     "persona": frozenset({"persona_create", "persona_update", "persona_delete"}),
     # v1.438.0 (Wave 4 group A, settings/records_build): the night shift and a
     # folder's defaults and coding team for new coding sessions.
-    "night_task": frozenset({"night_task_add", "night_task_cancel", "night_task_move"}),
+    "night_task": frozenset({"night_task_add", "night_task_cancel", "night_task_move",
+                             # 46-b: the answer to a night task held for its account.
+                             "night_task_answer"}),
     "coding_defaults": frozenset({"build_defaults_set", "build_defaults_clear"}),
     "coding_team": frozenset({"build_team_set", "build_team_clear"}),
     # 22-a (R1.9): Iron Jarvis's check after each Build › Code reply.

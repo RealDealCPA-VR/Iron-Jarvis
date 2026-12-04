@@ -349,7 +349,7 @@ async def test_na6_a_night_task_that_could_not_start_carries_no_exception_name(t
 def _stub_start(monkeypatch) -> list[str]:
     started: list[str] = []
 
-    async def start(d, task):  # noqa: ANN001
+    async def start(d, task, plan=None):  # noqa: ANN001 — 46-b: the night pass hands its look ahead
         started.append(task["id"])
         return True
 

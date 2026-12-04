@@ -761,7 +761,7 @@ class member_scope:  # noqa: N801 — a context manager read like a function
             reset_pin(self._pin)
 
 
-async def run_as_member(platform: Any, record: Any, make: Any, *, scope: str = "") -> Any:
+async def run_as_member(platform: Any, record: Any, make: Any, *, scope: str = "", pin: Any = _UNSET) -> Any:
     """Await a member's run INSIDE :class:`member_scope`, entered in the
     run's own task (v1.395.0, the Phase 5 review's open item): an ASSIGNMENT
     and a SCHEDULE FIRE start a run that may be parked by the session
@@ -776,7 +776,14 @@ async def run_as_member(platform: Any, record: Any, make: Any, *, scope: str = "
 
     v1.395.0 review: ``scope`` — the work a task an AGENT queued belongs to
     (its session): the account is worked out in that work's account group
-    (:func:`work_group`), as at the doors; never across groups."""
+    (:func:`work_group`), as at the doors; never across groups.
+
+    Next leaps 46-b: ``pin`` — the account the dispatcher's look ahead moved a
+    member's queued task to (another account of the same group with room);
+    not given = the rules above."""
+    if pin is not _UNSET and pin is not None and runs_elsewhere(record):
+        with member_scope(platform, record, pin=pin):
+            return await make()
     if scope and runs_elsewhere(record):
         import asyncio
 
@@ -1757,6 +1764,9 @@ class AccountPick:
     #: Iron-Proxy off, or ``refusal``).
     pin: Any = None
     refusal: str = ""
+    #: Next leaps 46-b: the look ahead's sentence when the piece starts on
+    #: another account of its group (:func:`forecast_move`), else "".
+    note: str = ""
 
 
 def named_account(platform: Any, record: Any, caller: Any = None, *, scope: str = "",
@@ -1784,15 +1794,77 @@ def named_account(platform: Any, record: Any, caller: Any = None, *, scope: str 
                                       recent=led.recent)
             if why:
                 return AccountPick(refusal=why)
+            # Next leaps 46-b: a piece that would run the account the rules
+            # chose out starts on another account of the same group with room.
+            pin, note = forecast_move(platform, record, pin, caller)
             floor = floor_refusal(platform, record, pin, now)
             if floor:
                 return AccountPick(refusal=floor)
             if pin is not None:
                 led.note(scope, str(getattr(pin, "profile_id", "") or ""))
-            return AccountPick(pin=pin)
+            return AccountPick(pin=pin, note=note)
     except Exception:  # noqa: BLE001 — Phase 5's answer
         log.debug("model team named account failed", exc_info=True)
         return AccountPick(pin=member_account(platform, record, caller, coding=coding)[0])
+
+
+def forecast_move(platform: Any, record: Any, pin: Any, caller: Any = None) -> "tuple[Any, str]":
+    """Next leaps 46-b (R3.31), the team router's account pick: when this
+    member's piece would likely run the account :func:`member_account`'s
+    rules chose out (``providers.forecast``: the median of the member's last
+    runs against that account's window read) and another account of the
+    SAME group and vendor has room, ``(that account's pin, the sentence)``
+    (D-46.1). Never the member's OWN account (the user's pick) and never the
+    caller's own pin (a helper's limit is the session's limit): those stay,
+    and the sentence still says how far the piece likely gets — as it does
+    when no account of the group has room (a hand-off is not held: the floor
+    rule stops it at 95%). ``(pin, "")`` when nothing is known or it fits.
+    Cached reads and a bounded SQLite read; BLOCKING; never raises (the pin
+    as it is)."""
+    if pin is None:
+        return pin, ""
+    try:
+        # Its own account (the user's pick) or the calling work's own account.
+        picked = member_pin(platform, record) is not None or (caller is not None and pin is caller)
+        from ..iron_proxy.pin import AccountPin
+        from ..providers import forecast as F
+        from .allowance import roster_name_for
+
+        need = F.need(getattr(platform, "engine", None), F.KIND_AGENT, roster_name_for(record))
+        status, look = F.assess(platform, need, str(getattr(pin, "profile_id", "") or ""), may_move=not picked)
+        if status != F.SHORT or look is None:
+            return pin, ""
+        if not look.moved:
+            return pin, look.sentence
+        to = look.move_to or {}
+        return (AccountPin(profile_id=str(to.get("id") or ""), ij_provider=str(to.get("provider") or ""),
+                           title=str(to.get("name") or "")), look.sentence)
+    except Exception:  # noqa: BLE001 — unsure: the account the rules chose
+        log.debug("model team look ahead failed", exc_info=True)
+        return pin, ""
+
+
+def queued_account(platform: Any, record: Any, scope: str = "") -> "tuple[str, bool, bool]":
+    """Next leaps 46-b: ``(account id, the user picked it, it runs on a
+    subscription account at all)`` a QUEUED task for this custom agent would
+    start on: its own account (picked); else, a member's, the account
+    :func:`member_account` gives it in the work's group (not picked); else
+    "" (an agent off the team with no account of its own runs on whichever
+    account the account manager gives it: nothing is said). Cached reads;
+    never raises."""
+    try:
+        from ..harness import build_accounts as BA
+
+        vendor = bool(BA.vendor_of(platform, str(getattr(record, "provider", "") or "")))
+        own = member_pin(platform, record)
+        if own is not None:
+            return str(getattr(own, "profile_id", "") or ""), True, vendor
+        if not runs_elsewhere(record):
+            return "", False, False
+        pin = _queued_pin(platform, record, scope)
+        return (str(getattr(pin, "profile_id", "") or "") if pin is not None else ""), False, vendor
+    except Exception:  # noqa: BLE001
+        return "", False, False
 
 
 def _reset_words(iso: Any) -> str:
@@ -2625,6 +2697,8 @@ __all__ += [
     "AccountPick", "PAY_PLACE", "PIECE_PERCENT", "PIECE_TAIL", "PLACED_RECENT_S", "QUESTION_TAIL",
     "UNKNOWN_BURST_MAX",
     "floor_refusal", "named_account", "pay_refusal", "work_group",
+    # Next leaps 46-b (R3.31): the look ahead at the account pick and the queue.
+    "forecast_move", "queued_account",
     # v1.400.0 (team-first)
     "TEAM_FIRST_LEAD", "TEAM_FIRST_LOCAL_LEAD", "TEAM_FIRST_PIECES", "TEAM_FIRST_TAIL", "TEAM_FIRST_TOOL",
     "team_first_on", "team_first_tool_sentence", "team_first_words", "team_section",

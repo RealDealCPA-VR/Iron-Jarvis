@@ -267,30 +267,23 @@ def _notes(row: Any) -> list[dict[str, Any]]:
     return [n for n in raw if isinstance(n, dict)] if isinstance(raw, list) else []
 
 
-#: Next leaps 46-b: the user's two answers to a held task.
+#: Next leaps 46-b: the user's two answers to a held task (the one rule for
+#: queued work lives in ``providers/forecast``).
 CHOICE_ANYWAY = "anyway"
 CHOICE_WAIT = "wait"
 FORECAST_CHOICES = (CHOICE_ANYWAY, CHOICE_WAIT)
-#: The keys a task's look ahead keeps (everything else is dropped).
-_FORECAST_KEYS = ("words", "account", "account_name", "to", "to_name", "resets_at", "choice")
 
 
 def forecast_of(row: Any) -> dict[str, Any]:
     """A task's kept look ahead (``forecast_json``), cleaned: ``{}`` when
     there is none. Pure."""
+    from ..providers.forecast import clean_kept
+
     try:
         data = json.loads(getattr(row, "forecast_json", "") or "{}")
     except (TypeError, ValueError):
         data = {}
-    if not isinstance(data, dict) or not str(data.get("words") or "").strip():
-        return {}
-    out: dict[str, Any] = {k: str(data[k])[:MAX_NOTE_CHARS] for k in _FORECAST_KEYS
-                           if isinstance(data.get(k), str) and data.get(k)}
-    out["held"] = data.get("held") is True
-    out["moved"] = data.get("moved") is True
-    if out.get("choice") not in FORECAST_CHOICES:
-        out.pop("choice", None)
-    return out
+    return clean_kept(data, MAX_NOTE_CHARS)
 
 
 def morning_of(row: Any) -> dict[str, Any]:
@@ -834,6 +827,11 @@ def report_ended(engine: Any, task_id: str, *, event_bus: Any = None) -> dict[st
 
 
 FORECAST_NOT_HELD = "This task is not waiting for an answer about its account."
+#: Wait for the reset needs a reset time to wait for.
+FORECAST_NO_RESET = (
+    "Its account's reset time is not known, so there is no reset to wait for. Press Start anyway, or "
+    "leave it: it starts by itself once a new read shows room."
+)
 
 
 def set_forecast(engine: Any, task_id: str, forecast: "dict[str, Any] | None") -> bool:
@@ -870,6 +868,8 @@ def choose_forecast(engine: Any, task_id: str, choice: str) -> dict[str, Any]:
         kept = forecast_of(row)
         if not kept.get("held"):
             raise NightRefused(FORECAST_NOT_HELD, 409)
+        if choice == CHOICE_WAIT and not kept.get("resets_at"):
+            raise NightRefused(FORECAST_NO_RESET, 409)
         data = json.loads(row.forecast_json or "{}")
         data["choice"] = choice
         row.forecast_json = json.dumps(data)

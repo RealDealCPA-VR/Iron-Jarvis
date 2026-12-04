@@ -1281,6 +1281,17 @@ export interface AssignmentPayload {
  * row back (the agent is paused, its allowance is spent…); `blocked_reason`
  * explains a "blocked" row, which waits for an Unblock.
  */
+/** Next leaps 46-b: a queued task's look ahead (providers/forecast.clean_kept). */
+export interface AssignmentForecast {
+  words: string;
+  held: boolean;
+  moved: boolean;
+  choice?: "anyway" | "wait";
+  account_name?: string;
+  to_name?: string;
+  resets_at?: string;
+}
+
 export interface Assignment {
   id: string;
   project_id: string | null;
@@ -1305,6 +1316,10 @@ export interface Assignment {
   /** v1.503.0: how the job REALLY ended when its run completed short of the
    *  work (needs_you, completed_with_failures, did_nothing); null = done. */
   outcome?: string | null;
+  /** Next leaps 46-b: what the look ahead said about the account it starts
+   *  on — held for Start anyway / Wait for the reset, or started on another
+   *  account of its group. Absent or {} = nothing to say. */
+  forecast?: AssignmentForecast | Record<string, never> | null;
   created_at: string | null;
   claimed_at: string | null;
   started_at: string | null;

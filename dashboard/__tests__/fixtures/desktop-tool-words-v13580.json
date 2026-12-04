@@ -758,6 +758,12 @@
       "desktop": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside"
     },
     {
+      "tool": "night_task_answer",
+      "kind": "table",
+      "card": "start a night task that waits for its account anyway, or wait for that account's reset",
+      "desktop": "start a night task that waits for its account anyway, or wait for that account's reset"
+    },
+    {
       "tool": "code_start",
       "kind": "table",
       "card": "ask on your phone before starting coding work in a folder",
