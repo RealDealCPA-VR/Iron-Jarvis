@@ -456,3 +456,69 @@ async def test_undo_never_puts_a_hold_back_on_a_task_the_night_pass_is_starting(
     assert N.mark_running(p.engine, a["id"])  # the pass starts it
     row = N.get_task(p.engine, a["id"])
     assert row["state"] == N.RUNNING and row["forecast"] == {}, row
+
+
+@pytest.mark.asyncio
+async def test_undo_never_puts_a_hold_back_on_an_agents_task_the_dispatcher_is_starting(tmp_path, monkeypatch):
+    """The same race for an agent's queued task: the dispatcher's clear
+    (``AssignmentStore.set_forecast(..., expect=read)``) lands as Undo goes
+    to read. Undo refuses; the task the agent claims carries no hold."""
+    from iron_jarvis.assignments import store as S
+
+    app = _app(tmp_path / "home", [("night_task_answer", {"task": "summary", "answer": "start_anyway"})])
+    store = app.state.platform.assignments
+    rec, _ = store.create("builder", "Write the summary")
+    assert store.set_forecast(rec.id, {**agent_held(), "held_at": "2030-01-01T18:00:00Z"}) is not None
+    frames = await _drive_stream(app, _body("start the summary task anyway"), await _seen_cards(app, []))
+    card = _card(frames, "Queued task answered")
+    read = forecast_of(store.get(rec.id))  # what the dispatcher's pass read
+    assert read["choice"] == "anyway"
+    lock = _PassClearsFirst(S._FORECAST_LOCK, lambda: store.set_forecast(rec.id, {}, expect=read) is not None)  # noqa: SLF001
+    monkeypatch.setattr(S, "_FORECAST_LOCK", lock)
+    refused = await _undo(app, card, status=409)
+    monkeypatch.setattr(S, "_FORECAST_LOCK", lock.real)
+    assert lock.fired == [True], "the dispatcher's clear was written: it starts the task"
+    assert refused["detail"] == ("The task “Write the summary” for builder was answered or changed again since, "
+                                 "so Undo leaves it as it is."), refused
+    claimed = store.claim_next("builder")
+    assert claimed is not None and claimed.id == rec.id and forecast_of(claimed) == {}
+
+
+def test_a_press_never_lands_on_a_night_task_the_pass_is_starting(tmp_path, repo, monkeypatch):
+    """A press and the pass's clear are one step each under the night
+    store's lock: a read showed room, the pass clears the hold and starts the
+    task; Start anyway pressed then is refused in words, never written onto
+    the started task."""
+    p = create_app(str(tmp_path / "home")).state.platform
+    a = N.add_task(p.engine, folder=str(repo), words="update the README")
+    assert N.set_forecast(p.engine, a["id"], {**held(), "held_at": "2030-01-01T18:00:00Z"})
+    read = N.get_task(p.engine, a["id"])["forecast"]
+    lock = _PassClearsFirst(N._RECORD_LOCK, lambda: N.set_forecast(p.engine, a["id"], None, expect=read))  # noqa: SLF001
+    monkeypatch.setattr(N, "_RECORD_LOCK", lock)
+    with pytest.raises(N.NightRefused) as refused:
+        N.choose_forecast(p.engine, a["id"], N.CHOICE_ANYWAY)
+    monkeypatch.setattr(N, "_RECORD_LOCK", lock.real)
+    assert lock.fired == [True] and str(refused.value) == N.FORECAST_NOT_HELD
+    assert N.mark_running(p.engine, a["id"])
+    assert N.get_task(p.engine, a["id"])["forecast"] == {}
+
+
+def test_a_press_never_lands_on_an_agents_task_the_dispatcher_is_starting(tmp_path, monkeypatch):
+    """The agents' twin: Start anyway pressed as the dispatcher clears the
+    hold is refused in words, never written onto the task it starts."""
+    from iron_jarvis.assignments import store as S
+    from iron_jarvis.assignments.store import ForecastRefused
+
+    store = create_app(str(tmp_path / "home")).state.platform.assignments
+    rec, _ = store.create("builder", "Write the summary")
+    assert store.set_forecast(rec.id, {**agent_held(), "held_at": "2030-01-01T18:00:00Z"}) is not None
+    read = forecast_of(store.get(rec.id))
+    lock = _PassClearsFirst(S._FORECAST_LOCK, lambda: store.set_forecast(rec.id, {}, expect=read) is not None)  # noqa: SLF001
+    monkeypatch.setattr(S, "_FORECAST_LOCK", lock)
+    with pytest.raises(ForecastRefused) as refused:
+        store.choose_forecast(rec.id, "anyway")
+    monkeypatch.setattr(S, "_FORECAST_LOCK", lock.real)
+    assert lock.fired == [True]
+    assert str(refused.value) == "This task is not waiting for an answer about its account."
+    claimed = store.claim_next("builder")
+    assert claimed is not None and forecast_of(claimed) == {}

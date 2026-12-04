@@ -291,8 +291,7 @@ def register(app: FastAPI, d) -> None:
         from ...assignments.store import ForecastRefused
 
         store = _store(d)
-        _get_or_404(store, assignment_id)
-        try:
+        try:  # review 5: no read on the loop first; the store's own lookup answers 404
             record = await asyncio.to_thread(store.choose_forecast, assignment_id, body.choice.strip().lower())
         except LookupError:
             raise HTTPException(status_code=404, detail=f"no queued task {assignment_id!r}") from None
