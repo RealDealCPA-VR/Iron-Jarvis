@@ -244,6 +244,11 @@ async def test_a_schedule_the_user_said_to_make_live_has_no_mode(desk):
     })
     assert res.ok, res.error
     assert "mode" not in json.loads(p.scheduler.get("Evening list").payload_json)
+    # An edit's payload cannot change how it runs either way.
+    upd = await _invoke(p, ws, "schedule_update", {"name": "Evening list",
+                                                    "payload": {"task": "List the open orders", "mode": "rehearse_next"}})
+    assert upd.ok, upd.error
+    assert "mode" not in json.loads(p.scheduler.get("Evening list").payload_json)
 
 
 async def test_the_page_route_keeps_it_without_rehearsing(desk):
