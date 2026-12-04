@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.663.0
+
+**Ask about earlier work from your phone.** Text "what did we finish this week?" from your phone (Telegram, Slack or email, whichever you set up) and the answer lists the week's work from Iron Jarvis's own record, one plain line per piece: its title, its day and how it stands.
+
 ## v1.662.0
 
 **Recorded tasks run on a schedule in the Jarvis browser, with proof.** A skill you recorded in the browser sidebar can now run on a schedule in the **Jarvis browser**, with nobody there.
@@ -77,7 +81,3 @@
 ## v1.648.0
 
 **A change that may be making things worse says so, and offers to undo.** When a change you accepted on Improvements (an agent's new instructions, an improved skill, a working habit) is followed by worse work, its result under **Results of changes you accepted** now says so: **This change may be making things worse: 4 of 10 without help since, 7 of 10 before.**
-
-## v1.647.2
-
-**On Linux, search by meaning turns itself on, as on Windows.** On Linux, search by meaning now turns itself on with **the search model that comes with Iron Jarvis** when its cost is small, as it does on Windows: one quiet line in the bell, with **Turn off**.

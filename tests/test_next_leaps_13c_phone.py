@@ -388,7 +388,9 @@ def test_a_message_from_the_phone_gets_this_weeks_work_back_as_text(tmp_path, mo
     copy = _chat(s, "Homepage copy", str(site), hours_ago=2, docs=[str(site / "index.html")])
     _recap(s, copy, "DONE: wrote the homepage copy\nOPEN: the footer text waits on the owner")
     _run(s, "Resize the product photos", str(site), hours_ago=5)
-    _chat(s, f"Tidy {site}", str(site), hours_ago=6)  # a title that holds a full path
+    # A title that holds a full path (short and fixed: the record keeps a
+    # title clipped, and a runner's own folder is long).
+    _chat(s, "Tidy C:" + chr(92) + "Sites" + chr(92) + "shop" + chr(92) + "old images", str(site), hours_ago=6)
     _chat(s, "Private budget", str(site), hours_ago=3, local_only=True)
     _chat(s, "Hartleys price list", str(hartleys), hours_ago=4)
     _chat(s, "Last month's banner", str(site), hours_ago=24 * 40)
@@ -427,7 +429,8 @@ def test_a_message_from_the_phone_gets_this_weeks_work_back_as_text(tmp_path, mo
     sent = fake.texts[-1]
     assert f"- Homepage copy · {B.date_words(utcnow() - timedelta(hours=2))} · still open" in sent, sent
     assert "- Resize the product photos · " in sent and "· finished" in sent
-    assert "- Tidy Website · " in sent  # the path cut to its last part, the folder's name
+    assert "- Tidy old images · " in sent  # the path cut to its last part
+    assert "Sites" not in sent and "shop" not in sent
     # Nothing from Local only work, another month, or a client the message did not name.
     for gone in ("Private budget", "banner", "Hartleys"):
         assert gone not in sent and gone not in seen["told"][-1], gone
