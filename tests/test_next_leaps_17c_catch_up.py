@@ -22,7 +22,8 @@ What is pinned, each with the way it would fail:
 * a coding session's stretch kept for later (its account at its limit)
   survives a restart, and the night review reflects on it with ONE request
   through the budget, on the session's own model, and it rings no
-  ``library.proposal`` of its own;
+  ``library.proposal`` of its own; the idle wait does not reflect on it a
+  second time, and while learning from coding sessions is off it stays kept;
 * the memory tidy-up runs at most once a week, only when the steward's plan
   has new conversations, counted as ONE request, held to the budget's model
   as background work, Local only when it reads Local only work; its
@@ -126,6 +127,9 @@ def test_a_missed_night_runs_once_after_30_idle_minutes_and_never_twice(desk):
     assert row.state == NR.DONE and row.catch_up_at is not None and row.requests == 1
     (notice,) = _notices(desk)
     assert notice["night"] == NIGHT and notice["made"] == 1
+    # The catch-up that ended stops asking for idle reports at once, not
+    # only at the next look.
+    assert NR.catch_up_wanted(desk.platform) is False
 
     # Never twice: later looks that day (and the next) do nothing.
     for later in (35, 60, 4 * 60):
@@ -460,6 +464,69 @@ async def test_a_stretch_kept_for_later_survives_a_restart_and_is_reflected_on(t
     B.reset()
     NR.reset()
 
+
+async def test_a_kept_stretch_the_night_reflects_on_is_not_reflected_on_again_by_the_idle_wait(tmp_path, monkeypatch, _library_on):
+    """Same process, no restart: the library still notes the kept stretch in
+    memory and its idle wait is re-armed. Once the night review has reflected
+    on it, that note is gone (``drop_noted``), so the idle wait's later flush
+    sends nothing: ONE reflection, never two over the same work."""
+    from iron_jarvis.daemon.app import create_app
+    from tests.test_build_sessions_v1367 import new_session, open_turn, wire
+    from tests.test_harness_library_v1370 import GOOD, WORK_MOVES, LibScript
+
+    app = create_app(str(tmp_path / "home"))
+    p = app.state.platform
+    p.providers.configure_local(ollama_base_url="http://127.0.0.1:11434")
+    p.config.ollama_base_url = "http://127.0.0.1:11434"
+    p.config.night_review = True
+    B.reset()
+    NR.reset()
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "calc.py").write_bytes(b"def add(a, b):\n    return a - b\n")
+    monkeypatch.setattr(L, "REFLECT_IDLE_S", 3600.0)
+    sid = new_session(app, work, approval_mode="yolo", provider=LOCAL_MODEL[0], model=LOCAL_MODEL[1])["id"]
+    script = wire(app, LibScript(list(WORK_MOVES), GOOD, who=LOCAL_MODEL))
+    status, raw = await open_turn(app, sid, {"text": "fix add", "turn_id": f"{sid}-a"})
+    assert status == 200, raw
+    S.update(p.engine, sid, setup={"account_limit": {"account": "acc-1", "kind": "usage"}})
+    L.flush(p, sid)
+    await L.drain()
+    assert script.reflections == []
+    (kept,) = _waiting(p.engine)
+    assert kept.thread_id == sid
+    # No restart: the stretch is still noted in memory as well.
+    assert L.status_of(sid)["turns"] == 1
+
+    S.update(p.engine, sid, setup={"account_limit": None})
+    out = await NR.review_pass(app.state.d, now=IN_WINDOW)
+    assert out["state"] == NR.DONE and out["made"] == 1, out
+    assert len(script.reflections) == 1
+    assert _waiting(p.engine) == []
+    assert L.status_of(sid)["turns"] == 0
+
+    # The idle wait comes round later: nothing is left to reflect on.
+    L.flush(p, sid)
+    await L.drain()
+    assert len(script.reflections) == 1, "the same stretch was reflected on twice"
+    assert _waiting(p.engine) == []
+    B.reset()
+    NR.reset()
+
+
+def test_a_kept_stretch_stays_kept_while_learning_from_coding_sessions_is_off(desk):
+    """While "learn from coding sessions" is off the night review makes no
+    library job, so a stretch kept for later is neither claimed nor used up:
+    it stays kept for a night when learning is on again."""
+    with session_scope(desk.engine) as db:
+        db.add(LibraryWaitRecord(thread_id="sess-kept", turn_ids_json=json.dumps(["sess-kept-a"])))
+        db.commit()
+    desk.platform.config.build_reflect = False
+    assert NR._library_jobs(desk.platform) == []
+    _look(desk, IN_WINDOW)
+    assert [r.thread_id for r in _waiting(desk.engine)] == ["sess-kept"]
+    desk.platform.config.build_reflect = True
+    assert [j["target"] for j in NR._library_jobs(desk.platform)] == ["sess-kept"]
 
 async def test_a_stretch_the_budget_refuses_is_given_back_and_nothing_is_sent(tmp_path, monkeypatch, _library_on):
     from iron_jarvis.daemon.app import create_app
