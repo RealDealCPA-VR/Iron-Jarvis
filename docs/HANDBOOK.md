@@ -164,7 +164,9 @@ requests a night, and its one line on the bell.
   note, so nothing in memory changes until you approve one of its
   suggestions, which wait on **Improvements** under **Memory tidy-up**. New
   facts in those conversations are still added by the memory review you start
-  from the Memory page (or its schedule), as before.
+  from the Memory page (or its schedule), as before. The tidy-up sends no
+  message of its own, whether it finished, failed or was stopped: the
+  night's one line says what it made.
 
 To stop all of it, turn the night review off in **Settings › Memory & you**.
 
