@@ -2044,6 +2044,7 @@ class ClaudeDriver(Driver):
             ev["cost_usd"] = round(float(cost), 6)
             if per_use:
                 ev["cost_reported_by"] = "Claude Code"
+                ev["per_use"] = True  # 28-b: billed per use (the record's money)
         from . import seen as _seen  # v1.414.0: windows + how full, as seen
 
         _seen.note_context(self, _seen.claude_context(obj))

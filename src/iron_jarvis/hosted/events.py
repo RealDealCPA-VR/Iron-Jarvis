@@ -31,7 +31,9 @@ turn id). The types (``docs/BUILD-APP-VIEW-PLAN.md`` "Normalized events"):
   allow_commands | deny | expired | answered)
 * v1.417.0: a ``notice`` "Starting Claude Code…" / "Resuming Claude Code
   after 15 minutes idle…" follows a ``user`` whose message starts a process
-* ``usage`` {input, output, cache_read, cost_usd?, list_price}
+* ``usage`` {input, output, cache_read, cost_usd?, list_price, cost_reported_by?,
+  per_use?} (28-b: ``per_use`` true only when the tool says the cost was
+  billed per use: Claude Code on a pay-per-use key)
 * ``notice`` {text}
 * ``error`` {title, fix, technical, fix_kind?, account?}
 * ``done`` {stop: completed|interrupted|failed|max_turns, result?, cut?}

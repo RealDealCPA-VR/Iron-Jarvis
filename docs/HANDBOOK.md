@@ -152,7 +152,11 @@ everything the record knows about each tool and model in this folder:
   is not free: it is counted as pay per use, or as cost not known, the same
   way **What it cost** counts it. A price that is not known is counted as
   **Cost not known**, never as $0. Money for Chat › Code work is always said as
-  estimated: its reply keeps no vendor figure.
+  estimated: its reply keeps no vendor figure. A Build › Code tool's own
+  figure counts as pay per use only when the tool says it was billed per use
+  (Claude Code on a pay-per-use key). Pi, OpenCode, Grok and Antigravity
+  price each call from their own tables and cannot tell a plan from a key, so
+  their figure is counted as **Cost not known**, never as money.
 - **One plain sentence**, only when the counts allow it, for example "Here,
   Codex's work was kept more often than Claude Code's (9 of 10 against 2 of
   10)." It needs at least eight decided pieces on each side and a gap too

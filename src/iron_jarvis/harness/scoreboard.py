@@ -492,12 +492,25 @@ def _iso(value: Any) -> "datetime | None":
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+def _billed_per_use(ev: dict[str, Any]) -> bool:
+    """True only when the tool's own event says its cost was billed per use:
+    ``per_use`` (Claude Code on a pay-per-use key), or an event stored before
+    that mark, where Claude Code set ``cost_reported_by`` on such a key only.
+    Pi and the ACP tools (OpenCode, Grok, Antigravity) price every call from
+    their own tables and cannot tell a plan from a key: never per use."""
+    if ev.get("per_use") is True:
+        return True
+    return "per_use" not in ev and str(ev.get("cost_reported_by") or "").strip() == "Claude Code"
+
+
 def hosted_usage(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """A Build › Code reply's usage from its own ``usage`` events (``input``,
-    ``output``, ``cost_usd?``, ``list_price``): the tool's plan (its dollars a
-    list-price equivalent: tokens only), the tool's OWN reported figure on a
-    key (``cost_reported_by``: measured) or a figure it gave with no mark
-    (estimated), else tokens with no price. Pure; never raises."""
+    ``output``, ``cost_usd?``, ``list_price``, ``per_use?``): the tool's plan
+    (its dollars a list-price equivalent: tokens only); PAY PER USE (money,
+    measured) only when the event says the cost was billed per use
+    (:func:`_billed_per_use`); any other figure (a tool that prices calls
+    from its own table, plan or key unknown) is tokens with no price, never
+    money. Pure; never raises."""
     parts: list[dict[str, Any]] = []
     try:
         for ev in events or ():
@@ -507,8 +520,8 @@ def hosted_usage(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
             cost = _money(ev.get("cost_usd"))
             if ev.get("list_price") is True:
                 parts.append({PLAN_TOKENS: tokens})
-            elif cost is not None:
-                parts.append({PAY_USD: cost, PAY_MEASURED: bool(str(ev.get("cost_reported_by") or "").strip())})
+            elif cost is not None and _billed_per_use(ev):
+                parts.append({PAY_USD: cost, PAY_MEASURED: True})
             else:
                 parts.append({UNPRICED_TOKENS: tokens})
     except Exception:  # noqa: BLE001
