@@ -511,6 +511,7 @@ async def test_work_not_committed_yet_is_never_fixed_over_nor_pushed(app, tmp_pa
     assert w.rec()["state"] == CI.HELD, w.rec()
     assert w.sent() == [] and w.carries() == [] and int(w.rec().get("rounds") or 0) == 0
     reads = len(fake.calls("pr", "view"))
+    assert reads == 1 and not fake.calls("run", "view"), "the fix's own reads ran for a fix that could not start"
     for _ in range(3):
         await w.step()
     await w.settle_review()
@@ -521,13 +522,57 @@ async def test_work_not_committed_yet_is_never_fixed_over_nor_pushed(app, tmp_pa
     assert len(lines) == 1, "said ONCE"
     assert APP.NOT_CLEAN_WORDS in lines[0]["text"] and "Checks failed" in lines[0]["text"]
     assert lines[0]["ci"]["offer"].startswith("Fix the failing checks") and "ask" not in lines[0]["ci"]
-    # The user commits it: the copy is clean, and the same failure is fixed.
+    # 22-c review 3: the user COMMITS it and does not push: the copy is clean
+    # but its branch carries the user's own commit past the failing head.
+    # Nothing is sent or reviewed (the reviewer would read that commit as the
+    # fix, which could never be pushed); why is said once.
     git("add", "-A", cwd=w.wt)
     git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    for _ in range(3):
+        await w.step()
+    await w.settle_review()
+    assert w.rec()["state"] == CI.HELD, w.rec()
+    assert len(fake.calls("pr", "view")) == reads, "GitHub was read again while the commit was not pushed"
+    assert w.sent() == [] and w.carries() == [] and reviewer.jobs == [] and w.pushes == []
+    lines = w.ci_lines()
+    assert len(lines) == 2 and APP.NOT_PUSHED_WORDS in lines[1]["text"], [x["text"] for x in lines]
+    # The user pushes it (the row's Push): a new head, a new streak, fixed.
+    git("push", "-q", "origin", f"{w.branch}:{w.branch}", cwd=w.wt)
+    sha1 = git("rev-parse", "HEAD", cwd=w.wt)
+    fake.set(checks_by_sha={w.sha0: [FAILED], sha1: [FAILED]})
+    store.merge_git(w.engine, w.sid, {"pushed_at": "2026-10-29T11:00:00"})
     await w.step()
-    assert w.rec()["state"] == CI.FIXING, w.rec()
+    assert w.rec()["state"] == CI.FIXING and w.rec()["base_sha"] == sha1, w.rec()
     await until(lambda: w.sent(), timeout=WAIT_S)
     assert len(w.sent()) == 1
+    await w.fix_and_reply()
+    await w.step()
+    await w.settle_review()
+    assert len(reviewer.jobs) == 1 and "mine.txt" not in reviewer.jobs[0].task, "the user's pushed work was reviewed"
+    assert w.remote_sha() != sha1 and len(w.pushes) == 1
+    await stop_all(app)
+
+
+async def test_work_written_while_the_pull_request_is_read_is_never_fixed_over(app, tmp_path, fake, monkeypatch):
+    """The copy is read again AFTER the fix is claimed: work the user wrote
+    while the pull request and its logs were read stops the fix all the
+    same."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    real, said = W.folder_ready, []
+
+    def racing(sid, facts, base, own=None):
+        got = real(sid, facts, base, own)
+        said.append(got)
+        if len(said) == 1:
+            (w.wt / "mine.txt").write_text("written meanwhile\n", encoding="utf-8")
+        return got
+
+    monkeypatch.setattr(W, "folder_ready", racing)
+    await w.step()
+    assert said == ["", W.CHANGES] and w.rec()["state"] == CI.HELD, (said, w.rec())
+    assert w.sent() == [] and w.carries() == [] and int(w.rec().get("rounds") or 0) == 0
     await stop_all(app)
 
 

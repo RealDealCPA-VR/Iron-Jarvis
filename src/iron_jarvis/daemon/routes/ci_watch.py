@@ -102,13 +102,42 @@ USER_REPLY_WORDS = (
 #: 22-c review: the session's folder held changes not committed yet when a
 #: fix was due. The push step commits the WHOLE folder (``git add -A``), so
 #: the user's own work would have been reviewed and pushed as the fix: no fix
-#: is started by itself (``folder_clean``, read after the fix is claimed).
+#: is started by itself (``folder_ready``, read before and after the fix is claimed).
 NOT_CLEAN_WORDS = (
     "This session has changes that are not committed yet, so Iron Jarvis did not fix the checks by itself: "
     "your changes would have gone out with the fix."
 )
 #: …what the user can do (Chat › Code: the next push is watched again).
 NOT_CLEAN_NEXT = "Commit and push them yourself, or ask for the fix in a message of your own."
+#: 22-c review 3: the session's branch carries commits since the failing
+#: head that Iron Jarvis did not make (the user's own, committed and not
+#: pushed): a fix over them would be reviewed WITH them as "the fix", and
+#: could never be pushed (``ci_fix.foreign_commits``).
+NOT_PUSHED_WORDS = (
+    "This session has commits that are not pushed yet, so Iron Jarvis did not fix the checks by itself: "
+    "your commits would have been reviewed as part of the fix."
+)
+NOT_PUSHED_NEXT = ("Push them yourself (the checks of that push are watched again), or ask for the fix in a "
+                   "message of your own.")
+#: …the session is not on the commit whose checks failed at all.
+NOT_THERE_WORDS = "This session is not on the commit whose checks failed, so Iron Jarvis did not fix them by itself."
+#: …git could not say (fails closed).
+NOT_KNOWN_WORDS = (
+    "Iron Jarvis could not tell whether this session holds work of yours that is not pushed yet, so it did "
+    "not fix the checks by itself."
+)
+#: What :func:`folder_ready` answers: "" = a fix may start over the copy.
+CHANGES, COMMITS, ELSEWHERE, UNKNOWN = "changes", "commits", "elsewhere", "unknown"
+#: Why, for each answer…
+REASON_WORDS = {CHANGES: NOT_CLEAN_WORDS, COMMITS: NOT_PUSHED_WORDS, ELSEWHERE: NOT_THERE_WORDS,
+                UNKNOWN: NOT_KNOWN_WORDS}
+#: …and Chat › Code's whole line (Build › Code has its own, ``ci_fix_app.HELD_WORDS``).
+READY_WORDS = {
+    CHANGES: f"{NOT_CLEAN_WORDS} {NOT_CLEAN_NEXT}",
+    COMMITS: f"{NOT_PUSHED_WORDS} {NOT_PUSHED_NEXT}",
+    ELSEWHERE: f"{NOT_THERE_WORDS} Ask for the fix in a message of your own.",
+    UNKNOWN: f"{NOT_KNOWN_WORDS} Ask for the fix in a message of your own.",
+}
 #: v1.406.0 review: the session changed while the fix was reviewed.
 GONE_WORDS = "The session was archived or removed while the fix was reviewed, so nothing was pushed."
 OFF_WORDS = ("Fixing a pull request's checks was turned off while the fix was reviewed, so nothing was "
@@ -278,16 +307,42 @@ def _release(thread_id: str) -> None:
     _STARTING.discard(thread_id)
 
 
-def folder_clean(thread_id: str, facts: dict[str, str]) -> bool:
-    """BLOCKING, under the session's git lock: nothing in the session's copy
-    of the folder waits to be committed (22-c review). A fix started over the
-    user's uncommitted work would carry it into the review and the push.
-    FAILS CLOSED: git could not say = not clean."""
+def folder_ready(thread_id: str, facts: dict[str, str], base_sha: str, own: "list[str] | None" = None) -> str:
+    """BLOCKING, ONE read under the session's git lock: may a fix start over
+    the session's copy of the folder? "" = yes. Otherwise why not (22-c
+    review): :data:`CHANGES` (work not committed yet: the push step commits
+    the WHOLE copy), :data:`COMMITS` (commits since the failing head
+    ``base_sha`` that are not Iron Jarvis's own ``own``: the user's, not
+    pushed yet — the reviewer would read them as the fix, and the push step
+    refuses them), :data:`ELSEWHERE` (HEAD does not descend from the failing
+    head). FAILS CLOSED: git could not say = :data:`UNKNOWN`."""
     try:
-        return bool(_git_locked(thread_id, lambda: _worktree_clean(facts)))
+        return str(_git_locked(thread_id, lambda: _ready(facts, base_sha, [str(x) for x in own or []])))
     except Exception:  # noqa: BLE001 — cannot tell = never fixed by itself
-        log.warning("could not tell whether the folder of %s has changes", thread_id, exc_info=True)
-        return False
+        log.warning("could not tell whether the folder of %s holds the user's work", thread_id, exc_info=True)
+        return UNKNOWN
+
+
+def _ready(facts: dict[str, str], base_sha: str, own: list[str]) -> str:
+    if not _worktree_clean(facts):
+        return CHANGES
+    wt = B._live(facts)
+    head = CI.ref_sha(wt, "HEAD")
+    if not base_sha or not head:
+        return UNKNOWN
+    if head.lower() == base_sha.lower():
+        return ""
+    if not CI.ref_sha(wt, f"{base_sha}^{{commit}}"):
+        return ELSEWHERE  # the failing head is not in this copy at all
+    under = B._g(["merge-base", "--is-ancestor", base_sha, "HEAD"], wt, reads=True)
+    if under.code == 1:
+        return ELSEWHERE
+    if not under.ok:
+        return UNKNOWN
+    foreign = CI.foreign_commits(wt, base_sha, own, "HEAD")
+    if foreign is None:
+        return UNKNOWN
+    return COMMITS if foreign else ""
 
 
 # --------------------------------------------------------------------------- #
@@ -683,6 +738,15 @@ async def _check(d: Any, thread_id: str, title: str, facts: dict[str, str], rec:
                             base_sha=pr.head_sha, failed=failed, read_fails=0, due_text="", due_note="")
 
 
+async def _end_not_ready(d: Any, thread_id: str, title: str, rec: dict[str, Any], why: str, *, rounds: int,
+                         local_only: bool) -> None:
+    """No fix starts over the user's own work (:func:`folder_ready` said
+    ``why``): the watch rests ASKING, its rounds put back."""
+    side = f" The fix so far is on the side branch {rec.get('side_branch')}." if rec.get("side_branch") else ""
+    await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, f"{READY_WORDS.get(why, READY_WORDS[UNKNOWN])}{side}",
+               rounds=rounds, local_only=local_only)
+
+
 async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], setup: dict[str, Any],
                      rec: dict[str, Any], out: dict[str, list[str]]) -> None:
     from ...harness import night as N
@@ -702,6 +766,15 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
         await _end(d, thread_id, title, CI.GAVE_UP, CI.KIND_GAVE_UP,
                    f"Iron Jarvis stopped after {CI.MAX_ROUNDS} rounds of fixes; nothing more was pushed.",
                    local_only=local_only)
+        return
+    # 22-c review: never over the user's own work (not committed, or
+    # committed and not pushed). Read FIRST (locally: nothing is read from
+    # GitHub for a fix that cannot start) and again after the claim.
+    base_sha = str(rec.get("base_sha") or "")
+    own = [str(x) for x in rec.get("own_commits") or []]
+    why = await asyncio.to_thread(folder_ready, thread_id, facts, base_sha, own)
+    if why:
+        await _end_not_ready(d, thread_id, title, rec, why, rounds=round_ - 1, local_only=local_only)
         return
     session_id = S.session_id_for(thread_id)
     bus = getattr(platform, "event_bus", None)
@@ -741,13 +814,11 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
                                       words=words)
     if not claimed:
         return
-    # 22-c review: never over the user's own work not committed yet (the push
-    # step commits the whole folder). Read AFTER the claim, right before the
-    # start (which refuses a session that got busy meanwhile).
-    if not await asyncio.to_thread(folder_clean, thread_id, facts):
-        side = f" The fix so far is on the side branch {rec.get('side_branch')}." if rec.get("side_branch") else ""
-        await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, f"{NOT_CLEAN_WORDS} {NOT_CLEAN_NEXT}{side}",
-                   rounds=round_ - 1, local_only=local_only)
+    # 22-c review: …and AFTER the claim, right before the start (which
+    # refuses a session that got busy meanwhile).
+    why = await asyncio.to_thread(folder_ready, thread_id, facts, base_sha, own)
+    if why:
+        await _end_not_ready(d, thread_id, title, rec, why, rounds=round_ - 1, local_only=local_only)
         return
     await _say(d, thread_id, title, kind, words, round_=round_)
     try:
