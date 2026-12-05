@@ -1845,7 +1845,10 @@ function Canvas() {
             fourth button and pushed Add step and Run workflow outside the
             card's overflow-hidden, where they could not be seen or tapped.
             Every label stays; Run workflow gets the wide tap target. */}
-        <div className="flex w-full flex-wrap items-center gap-1 sm:w-auto">
+        {/* `relative`: the add menu (09-b) opens at this row's right edge,
+            so on a phone, where the row is the full width, it never runs
+            off the right of the screen. */}
+        <div className="relative flex w-full flex-wrap items-center gap-1 sm:w-auto">
           {/* Load ▾ — saved & agent-authored workflows */}
           <div ref={loadRef} className="relative">
             <button
@@ -1986,7 +1989,7 @@ function Canvas() {
           </Link>
           {/* 09-b: Add step as before; the arrow beside it is the add menu,
               where "If" and "For each" are. */}
-          <div ref={addRef} className="relative flex items-center">
+          <div ref={addRef} className="flex items-center">
             <button type="button" onClick={addStep} className={WF_GHOST}>
               <Plus size={15} /> Add step
             </button>
@@ -2006,7 +2009,7 @@ function Canvas() {
                 role="menu"
                 aria-label="Add"
                 data-testid="add-menu"
-                className={`${WF_POPOVER} absolute left-0 top-[calc(100%+8px)] z-30 w-64 max-w-[calc(100vw-2rem)] origin-top-left p-1.5 sm:left-auto sm:right-0 sm:origin-top-right`}
+                className={`${WF_POPOVER} absolute right-0 top-[calc(100%+8px)] z-30 w-64 max-w-full origin-top-right p-1.5`}
               >
                 {(
                   [

@@ -42,7 +42,11 @@ import { countSteps, isBlockKind } from "@/components/workflow/blocks";
 import { STARTERS, starterKindSummary } from "@/components/workflow/starters";
 
 const FIXTURE = join(__dirname, "..", "..", "tests", "fixtures", "leap09b_dragged_steps.json");
-const fixture = JSON.parse(readFileSync(FIXTURE, "utf-8")) as { chat: CanvasStep[]; dragged: CanvasStep[] };
+const fixture = JSON.parse(readFileSync(FIXTURE, "utf-8")) as {
+  chat: CanvasStep[];
+  dragged: CanvasStep[];
+  starter: CanvasStep[];
+};
 
 const leaf = (name: string, over: Partial<CanvasStep> = {}): CanvasStep => ({
   name,
@@ -209,6 +213,11 @@ describe("one move for every door", () => {
     expect(out.position.x).toBeGreaterThanOrEqual(box.position.x + w);
     expect(z.position.x).toBeGreaterThan(out.position.x);
     expect(out.data).not.toHaveProperty("branch");
+    // One chain, no fork: Each now leads to the step, and the step to Z.
+    const top = g.edges.filter((e) => !(e.data as { inner?: boolean } | undefined)?.inner);
+    expect(top.map((e) => `${e.source}->${e.target}`).sort()).toEqual([
+      "s1->s2", "s2->s2.b3", "s2.b3->s3", "trigger->s1",
+    ]);
   });
 
   it("out to the very start, and to the very end", () => {
@@ -407,6 +416,8 @@ describe("the step count counts the steps inside a box", () => {
 describe("the starter with each block", () => {
   it("has a For each with an If inside, and goes through the canvas unchanged", () => {
     const s = STARTERS.find((x) => x.name === "look-at-every-file")!;
+    // The engine test saves and runs these very steps.
+    expect(s.steps).toEqual(fixture.starter);
     expect(s.steps[0].kind).toBe("for_each");
     expect(s.steps[0].steps![0].kind).toBe("if");
     const g = buildGraph(s.steps as CanvasStep[]);

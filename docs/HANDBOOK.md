@@ -129,6 +129,49 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Drag steps into and out of an If or a For each (v1.672.0)
+
+On the Workflows page you can now build an **If** or a **For each** on the
+canvas by hand, the same as one made in chat.
+
+- **Add one.** The small arrow beside **Add step** opens the add menu:
+  **Step**, **If** and **For each**. A new box goes where Add step would put
+  a step: at the end, or inside the box you have selected. Its panel opens
+  so you can say what it checks or works through.
+- **Drag a step into a box.** Drag any step (or a whole If or For each) over
+  a box: the list it would go into is outlined (for an If, **Then** or
+  **Otherwise**, by which half you are over). Let go and it joins that list,
+  at the place you dropped it. The steps it sat between are linked to each
+  other again.
+- **Drag a step out.** Drag a step out of its box onto the canvas: it joins
+  the workflow's own steps, in order by how far right you dropped it.
+- **Reorder inside a box.** Drag a step along its box. A box runs its steps
+  in the order shown, left to right.
+- **Without a mouse.** A step's panel (and an If's or a For each's) has
+  **Where it sits**: **Move earlier**, **Move later**, **Take it out of
+  “…”** (it goes just after the box), and **Put it inside…**, which lists
+  every box and lane it can go into.
+- **What is refused.** A box cannot go inside itself, and blocks go at most
+  three deep (an If or a For each inside another). A drop like that says
+  so in one line and the step goes back where it was.
+- **Save keeps it.** Save sends the steps exactly as the boxes show them,
+  and loading the workflow again gives the same boxes in the same places.
+  A workflow built only by dragging saves and runs the same as the one chat
+  makes from the same words.
+- **The count.** The step count on the canvas, in the Load list, in
+  Saved workflows and on the starter cards now counts the steps inside a box
+  too: a For each holding four steps is "5 steps", not "1 step".
+- **A new starter.** **Look at every file in a folder** is a For each with
+  an If inside it: it skips empty files and writes one line on each of the
+  others. Each file it reads is one model run.
+- **From chat.** "Put the Notify step inside the For each" changes the saved
+  workflow on a card you approve, with Undo, as any workflow change from
+  chat does.
+
+There is nothing to set up, no new page and no new notice.
+
+---
+
 ## Load, unload and remove your models, with the room set for you (v1.671.0)
 
 Model servers › Models now has an **Installed** card: each model your model
@@ -3302,8 +3345,9 @@ a box with its steps inside, and an If is a box with its Then lane above
 its Otherwise lane. Select a box to change it: the If's panel has three
 fields (the value, the comparison, what to compare it with), and the For
 each's panel has the folder or list and its limits. With a box selected,
-**Add step** puts the new step inside it. (Dragging steps in and out of a
-box comes in a later version.)
+**Add step** puts the new step inside it. You can also drag steps into,
+out of and along a box (see "Drag steps into and out of an If or a For
+each").
 
 **While it runs, and after.** The run strip and **Run history** say how far
 a For each got, "6 of 14 done", and open to one row per item with what

@@ -35,8 +35,14 @@ export function MoveControls({
             </button>
           )}
           {out && (
-            <button type="button" onClick={() => onMove(out.place)} className={WF_GHOST_SM}>
-              <LogOut size={13} /> Take it out of “{out.boxName}”
+            <button
+              type="button"
+              onClick={() => onMove(out.place)}
+              title={`Take it out of “${out.boxName}”`}
+              className={`${WF_GHOST_SM} min-w-0 max-w-full`}
+            >
+              <LogOut size={13} className="shrink-0" />
+              <span className="truncate">Take it out of “{out.boxName}”</span>
             </button>
           )}
         </div>

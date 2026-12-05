@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { Node } from "@xyflow/react";
+import type { Node, NodeProps } from "@xyflow/react";
 
 const { getMock, postMock, rf } = vi.hoisted(() => ({
   getMock: vi.fn(),
@@ -82,6 +82,7 @@ import WorkflowCanvas, { type CanvasStep } from "@/components/workflow/WorkflowC
 import { EachNode } from "@/components/workflow/EachNode";
 import { IfNode } from "@/components/workflow/IfNode";
 import { MOVE_TOO_DEEP, absPosition, centerOf } from "@/components/workflow/moves";
+import { savedStepCount } from "@/components/workflow/SavedWorkflows";
 import { STEP_H, STEP_W, isBlockNode } from "@/components/workflow/blocks";
 
 afterEach(() => {
@@ -269,6 +270,14 @@ describe("a workflow built only by dragging", () => {
     expect(saved).toEqual(fixture.chat);
     expect(screen.getByText("Saved “dragged”: 7 steps. It’s in the Load list.")).toBeTruthy();
 
+    // Reload under its own name: the same boxes in the same places.
+    const top = () =>
+      nodes()
+        .filter((n) => !n.parentId)
+        .map((n) => [(n.data as { name?: string; label?: string }).name ?? "start", n.position]);
+    const placed = top();
+    await load(JSON.parse(JSON.stringify(saved)), "dragged");
+    expect(top()).toEqual(placed);
     // Reload what was saved: the same nested steps, and Save sends them again.
     await load(JSON.parse(JSON.stringify(saved)), "dragged again");
     expect(screen.getByText("Loaded “dragged again”: 7 steps.")).toBeTruthy();
@@ -312,15 +321,24 @@ describe("a workflow built only by dragging", () => {
         { ...leaf("Mid", { kind: "for_each" }), over: { from: "{{item}}" }, steps: [leaf("M")] },
       ] },
       { ...leaf("Pair", { kind: "if" }), condition: { left: "{{a}}", op: "empty" }, steps: [
-        { ...leaf("Pair in", { kind: "if" }), condition: { left: "{{a}}", op: "empty" }, steps: [leaf("P")] },
+        { ...leaf("Pair in", { kind: "if" }), condition: { left: "{{a}}", op: "empty" }, steps: [
+          { ...leaf("Deepest", { kind: "if" }), condition: { left: "{{a}}", op: "empty" }, steps: [leaf("P")] },
+        ] },
       ] },
     ]);
     const before = { ...byName("Pair").position };
+    const inside = { ...byName("Pair in").position };
     const was = await saveBody();
     await drag("Pair", laneSpot("Mid", "body"));
     expect(screen.getByTestId("edge-notice").textContent).toContain(MOVE_TOO_DEEP);
     expect(byName("Pair").parentId).toBeUndefined();
     expect(byName("Pair").position).toEqual(before);
+    expect(await saveBody()).toEqual(was);
+    // A box inside a box goes back into its place in its box.
+    await drag("Pair in", laneSpot("Mid", "body"));
+    expect(screen.getByTestId("edge-notice").textContent).toContain(MOVE_TOO_DEEP);
+    expect(byName("Pair in").parentId).toBe(byName("Pair").id);
+    expect(byName("Pair in").position).toEqual(inside);
     expect(await saveBody()).toEqual(was);
   });
 
@@ -343,22 +361,35 @@ describe("a workflow built only by dragging", () => {
   });
 });
 
+describe("the count says every step, the steps inside a box too", () => {
+  it("in the Load list and in Saved workflows", async () => {
+    getMock.mockImplementation(async () => ({
+      workflows: [{ id: "w1", name: "nested", description: "", steps_json: JSON.stringify(fixture.chat) }],
+    }));
+    render(<WorkflowCanvas />);
+    fireEvent.click(screen.getByRole("button", { name: /Load/ }));
+    const row = await screen.findByRole("group", { name: "nested" });
+    expect(within(row).getByText("7 steps")).toBeTruthy();
+    expect(savedStepCount(JSON.stringify(fixture.chat))).toBe(7);
+  });
+});
+
+const asProps = (data: Record<string, unknown>) => ({ data }) as unknown as NodeProps;
+
 describe("the boxes outline the list a step would drop into", () => {
   it("a For each and an If draw the outline only for that list", () => {
     const data = { name: "Each", kind: "for_each", w: 300, h: 200, laneTops: { body: 72 }, laneHeights: { body: 112 } };
-    const { rerender } = render(<EachNode {...({ data: { ...data, dropLane: "body" } } as never)} />);
+    const { rerender } = render(<EachNode {...asProps({ ...data, dropLane: "body" })} />);
     expect(screen.getByTestId("drop-lane-body")).toBeTruthy();
-    rerender(<EachNode {...({ data } as never)} />);
+    rerender(<EachNode {...asProps(data)} />);
     expect(screen.queryByTestId("drop-lane-body")).toBeNull();
     cleanup();
     render(
       <IfNode
-        {...({
-          data: {
-            name: "If", kind: "if", w: 300, h: 300, dropLane: "else",
-            laneTops: { then: 94, else: 252 }, laneHeights: { then: 112, else: 112 }, laneCounts: { then: 1, else: 1 },
-          },
-        } as never)}
+        {...asProps({
+          name: "If", kind: "if", w: 300, h: 300, dropLane: "else",
+          laneTops: { then: 94, else: 252 }, laneHeights: { then: 112, else: 112 }, laneCounts: { then: 1, else: 1 },
+        })}
       />,
     );
     expect(screen.getByTestId("drop-lane-else")).toBeTruthy();

@@ -1,5 +1,5 @@
 {
-  "_about": "Idea 09, phase 09-b. 'chat': the steps chat makes for: list the names; for each, read its total; if it is over 5,000 flag it, otherwise file it; then tell me. 'dragged': the steps the canvas saves for the same workflow built only by adding boxes and dragging steps (dashboard/__tests__/leap-09b-roundtrip.test.ts makes them and checks this file). tests/test_leap09b_dragged_runs_same.py runs both through the real engine.",
+  "_about": "Idea 09, phase 09-b. 'chat': the steps chat makes for: list the names; for each, read its total; if it is over 5,000 flag it, otherwise file it; then tell me. 'dragged': the steps the canvas saves for the same workflow built only by adding boxes and dragging steps (dashboard/__tests__/leap-09b-roundtrip.test.ts makes them and checks this file). tests/test_leap09b_dragged_runs_same.py runs both through the real engine. 'starter': the steps of the 'look-at-every-file' starter (dashboard/components/workflow/starters.ts; the roundtrip test checks they are the same), which the engine test checks can be saved and runs out of the box.",
   "chat": [
     {
       "name": "List",
@@ -196,6 +196,54 @@
       "group": null,
       "args": {},
       "message": "Done: {{Each name}}"
+    }
+  ],
+  "starter": [
+    {
+      "name": "Each file",
+      "kind": "for_each",
+      "over": {
+        "files": {
+          "folder": ".",
+          "glob": "*"
+        }
+      },
+      "on_failure": "halt",
+      "steps": [
+        {
+          "name": "Has something in it?",
+          "kind": "if",
+          "condition": {
+            "left": "{{item.size}}",
+            "op": "over",
+            "right": "0"
+          },
+          "on_failure": "halt",
+          "steps": [
+            {
+              "name": "Read it",
+              "kind": "tool",
+              "tool": "read_document",
+              "args": {
+                "path": "{{item}}"
+              },
+              "on_failure": "halt"
+            },
+            {
+              "name": "One line on it",
+              "kind": "agent",
+              "agent": "researcher",
+              "task": "In one line, say what {{item.name}} holds, from {{Read it}}."
+            }
+          ],
+          "else_steps": []
+        }
+      ]
+    },
+    {
+      "name": "Tell me",
+      "kind": "notify",
+      "message": "Looked at every file in the folder: {{Each file}}."
     }
   ]
 }
