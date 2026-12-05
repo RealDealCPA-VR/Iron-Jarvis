@@ -171,7 +171,7 @@ function runs.
 | `phone` | messaging | 8 | **9**: agents, browser, comm, core, daemon, platform, settings, tools, triggers | core | peers |
 | `reflex` | automations | 6 | **9**: agents, daemon, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, comm, computeruse, goals, harness, providers, scheduling, tools, triggers, workflows |
 | `terminals` | build | 18 | **9**: daemon, harness_bench, hosted, mcp, onboarding, platform, profile, providers, tools | browser, core, detections, hosted, iron_proxy, providers | connectors, daemon |
-| `motivation` | automations | 7 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, triggers, workmap |
+| `motivation` | automations | 8 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, triggers, workmap |
 | `projects` | memory | 7 | **8**: agents, daemon, harness, hosted, mcp, mcpserver, scheduling, workmap | core | agents, assignments, goals, harness, hosted, memory, providers, tools, workmap |
 | `triggers` | automations | 6 | **8**: comm, daemon, guide, motivation, platform, reflex, settings, webhooks | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |
 | `connectors` | connections | 7 | **7**: capability_search, daemon, mcp, onboarding, settings, terminals, tools | core, mcp | daemon, detections, ltm, providers, tools |
@@ -367,7 +367,7 @@ path assembled from pieces, so search before you delete a route.
 | `/metrics` | `daemon/routes/system.py` | none |
 | `/missions` | `daemon/routes/sessions.py` | app/chat, components/agents |
 | `/models` | `daemon/routes/connections.py` | app/terminals, lib |
-| `/notices` | `daemon/routes/autonomy.py` | none |
+| `/notices` | `daemon/routes/autonomy.py` | lib |
 | `/oauth` | `daemon/routes/connections.py` | components/settings |
 | `/office` | `daemon/routes/documents.py` | components/chat |
 | `/onboarding` | `daemon/routes/settings.py` | app/chat, components, components/overview, components/settings, lib |

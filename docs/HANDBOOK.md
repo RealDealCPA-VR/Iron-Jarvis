@@ -129,6 +129,39 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Iron Jarvis learns which kinds of suggestion you want (v1.680.0)
+
+Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things
+about your work") now learn from your own answers. You do nothing
+differently; it calls no model and sends nothing anywhere.
+
+- **The third No in a row asks once.** When you say **No** to a third
+  suggestion of the same kind in a row, with no **Yes** in between, it asks
+  once: *That is your third No in a row to work that did not finish. Stop
+  suggesting this kind?* **Stop suggesting this kind** turns that kind off
+  (Settings › Automation turns it back on); **Keep suggesting** changes
+  nothing. The fourth No in a row does not ask again, and a **Yes** starts
+  the count over. A suggestion Iron Jarvis took off the list by itself is
+  not an answer, so it does not count. It asks where you said No: on
+  Improvements, under the reply in a chat, in chat, and on your two-way
+  destination (if you send suggestions there), which says to answer 3 on
+  the next one or to turn them off in Settings › Automation.
+- **Kinds you say Yes to come first.** When there is more to suggest than
+  the day's limit, the kinds you said Yes to more often in the last 90 days
+  are suggested first. They are also listed first on Improvements and
+  picked first for the line under a reply.
+- **Kinds you stopped.** Under the suggestions on Improvements, **Kinds you
+  stopped** lists each kind you turned off, with **Suggest again**. That is
+  a settings change, with Undo. Mail and meetings are listed only if they
+  were on once: if you said **Not now** to them, they are not offered
+  again here. When you ask in chat what suggestions are waiting, the
+  answer names the kinds you stopped too.
+- **An answer stays your answer.** A **No** pressed on a suggestion you
+  already answered (in another window, or under an older reply) changes
+  nothing and says so.
+
+---
+
 ## Queued work goes to whichever of your computers is free (v1.684.0)
 
 When you give an agent a task to do later (on its screen, **Assign work**),
