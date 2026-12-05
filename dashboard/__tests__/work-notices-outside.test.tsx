@@ -110,7 +110,7 @@ const MAIL = {
   extra: { notice_kind: "no_reply", how: "ask", door: ASK_DOOR, local_only: true },
 };
 
-function inboxOf(items: { kind: string }[]) {
+function inboxOf(items: Array<{ kind: string } & Record<string, unknown>>) {
   const kinds = [...new Set(items.map((i) => i.kind))];
   return {
     items,
