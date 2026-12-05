@@ -155,7 +155,9 @@ needs at least 5 tasks on each side ("Not enough work yet" until then).
   for that in the two weeks before and since. Iron Jarvis keeps no record of
   the moment an extension was added, so it counts from the first time it used
   one of the extension's tools, and says so. An extension already in use
-  before you first asked is not shown.
+  before you first asked is not shown. A service you sign in to or give a
+  key to (Google Drive, OneDrive, Dropbox, Pixio) has no extension tools to
+  date it by, so it shows no result.
 - **A memory tidy-up** reads **Not measured: a tidy-up changes notes, not how
   work goes.** A fix to Iron Jarvis itself reads that it is counted once a
   version that contains it is installed. Neither ever shows a number.
@@ -165,11 +167,22 @@ needs at least 5 tasks on each side ("Not enough work yet" until then).
   Memory page, and Activity › Your day lists it, with Undo. A lesson is
   forgotten as Forget does for that folder's lessons; a forgotten lesson
   can't be put back, so Undo asks twice. One you already forgot stops
-  warning. A tool's or an extension's result has no warning: a new tool has
-  no before to compare, and an extension's counts its asks only.
+  warning. A preference whose words you changed after its result was first
+  counted is not forgotten by Undo: it says so, and Forget on the Memory page
+  still takes it out. A tool's or an extension's result has no warning: a
+  new tool has no before to compare, and an extension's counts its asks only.
+- **Put back after Undo.** If you bring a change back after Undo this change
+  took it out (Undo in Activity › Your day for a preference or an agent's
+  instructions, Restore on the Skills page for a new skill), its result stops
+  saying "Undone", is counted again, and does not warn again, as if you had
+  pressed Keep it.
 - **In chat.** "Did that preference help?", "has the lesson made a
-  difference?" and "did the change help?" list every result, the new kinds
-  included, in the same words.
+  difference?", "did the tool you made help?" and "did the change help?"
+  list every result, the new kinds included, in the same words. "Undo the
+  preference I kept" or "undo the lesson, it's making things worse" answers a
+  result that warns, as its Undo does.
+- **A coding task counts as helped** when you answered a card in it, also
+  one raised by a try on another model or by a helper the session started.
 
 ---
 

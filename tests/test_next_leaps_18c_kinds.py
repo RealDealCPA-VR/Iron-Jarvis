@@ -551,6 +551,30 @@ def test_every_change_put_back_after_undo_is_counted_again_and_only_then(desk):
         assert row.undone_at is None and row.kept_at is not None
 
 
+def test_an_undo_still_running_is_never_taken_for_a_put_back(desk):
+    """A count that runs between Undo's claim and its move (the skill is
+    still in the folder, the outcome not written yet) leaves it undone."""
+    import os
+
+    from tests.test_next_leaps_18a_results import ACCEPTED_AT as ACCEPTED_18A
+    from tests.test_next_leaps_18a_results import LATER as LATER_18A
+    from tests.test_next_leaps_18b_undo import _approve, _proposal, _skill_file
+
+    e = desk.engine
+    pid = _proposal(desk, kind="create", name="weekly-report", body="Write the weekly report.")
+    _approve(desk, pid)
+    path = _skill_file(desk, "weekly-report")
+    os.utime(path, (path.stat().st_atime, (ACCEPTED_18A - timedelta(minutes=1)).replace(
+        tzinfo=timezone.utc).timestamp()))
+    R.refresh(e, now=LATER_18A + timedelta(days=3))
+    sid = f"skill:{pid}"
+    assert UC._claim(e, sid, LATER_18A + timedelta(days=3, hours=1))  # noqa: SLF001
+    R.refresh(e, now=LATER_18A + timedelta(days=4))
+    with session_scope(e) as db:
+        assert db.get(ChangeResultRecord, sid).undone_at is not None
+    assert path.exists()
+
+
 def test_an_undone_preference_still_forgotten_stays_undone(desk):
     """Only the put-back reopens it: a count after Undo this change, with
     the preference still forgotten, keeps "Undone"."""
