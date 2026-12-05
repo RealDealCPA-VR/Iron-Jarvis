@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.665.0
+
+**What the agent checked in its browser, step by step, under the reply.** When a reply in a coding session (Chat › Code) has the agent check a page in its own invisible browser (opening it, clicking, typing into a field, reading it), the reply ends with one line such as **Checked in the browser: 6 steps**.
+
 ## v1.664.0
 
 **Undo under the reply that made the change.** Under a chat reply that changed something, one quiet line now says what it changed: **Changed 3 things: 2 files, 1 setting**.
@@ -77,7 +81,3 @@
 ## v1.650.0
 
 **Add an extension by its address, then sign in once.** An extension a company runs on the web can now be added by its address alone, with one sign-in on that company's own page in your browser: there is no key to copy and no app to register.
-
-## v1.649.0
-
-**A goal has an owner, finishes itself, and stops at its budget.** Say "keep chasing the suppliers until every quote is in" in chat and Iron Jarvis offers to **start a goal**, on a card you approve once.

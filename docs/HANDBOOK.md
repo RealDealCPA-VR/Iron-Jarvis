@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.664.0 (2026-11-19).*
+holds itself to. Current as of v1.665.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## What the agent checked in its browser, step by step, under the reply
+## What the agent checked in its browser, step by step, under the reply (v1.665.0)
 
 When a reply in a coding session (Chat › Code) has the agent check a page in
 its own invisible browser (opening it, clicking, typing into a field,
