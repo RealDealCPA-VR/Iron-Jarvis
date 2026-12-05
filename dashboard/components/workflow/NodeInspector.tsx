@@ -3,7 +3,7 @@
 // Side panel for editing a selected step node: name, agent type, and task
 // (with a voice-dictation mic). Overlays the right edge of the canvas.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { X, Trash2, SlidersHorizontal, BadgeCheck } from "lucide-react";
 import { jsonProblem } from "@/lib/workflowStepProblems";
 import { VoiceInput, appendDictation } from "@/components/VoiceInput";
@@ -36,6 +36,7 @@ export function NodeInspector({
   onDelete,
   onClose,
   problem = null,
+  children = null,
 }: {
   data: StepNodeData;
   onChange: (patch: Partial<StepNodeData>) => void;
@@ -43,6 +44,8 @@ export function NodeInspector({
   onClose: () => void;
   /** v1.449.0: why the last save refused this step, in the daemon's words. */
   problem?: string | null;
+  /** Idea 09 (09-b): where the step sits, and the presses that move it. */
+  children?: ReactNode;
 }) {
   const [argsProblem, setArgsProblem] = useState<string | null>(null);
   const argsProblemId = useId();
@@ -291,6 +294,7 @@ export function NodeInspector({
             Neighbouring steps with the same group run at the same time.
           </p>
         </div>
+        {children}
       </div>
 
       <footer className="border-t hairline p-3">

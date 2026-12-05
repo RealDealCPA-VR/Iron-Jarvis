@@ -150,7 +150,8 @@ describe("a workflow with blocks on the canvas", () => {
     expect(each.type).toBe("each");
     const inside = nodes.filter((n) => n.parentId === "s1");
     expect(inside.map((n) => (n.data as { name: string }).name)).toEqual(["Read total", "Over 5,000?"]);
-    expect(inside.every((n) => n.extent === "parent" && n.draggable === false)).toBe(true);
+    // 09-b: a step in a box can be dragged out of it, so it is not held in.
+    expect(inside.every((n) => n.extent === undefined && n.draggable !== false)).toBe(true);
     const iff = inside.find((n) => n.type === "if")!;
     const lanes = nodes.filter((n) => n.parentId === iff.id);
     expect(lanes.map((n) => [(n.data as { name: string }).name, (n.data as { branch: string }).branch])).toEqual([
@@ -183,7 +184,8 @@ describe("a workflow with blocks on the canvas", () => {
   });
 
   it("keeps every starter byte-identical (old workflows load unchanged)", () => {
-    for (const s of STARTERS) {
+    // 09-b's starter with each block is checked in leap-09b-roundtrip.test.ts.
+    for (const s of STARTERS.filter((x) => !x.steps.some((st) => st.kind === "if" || st.kind === "for_each"))) {
       const { nodes, edges } = buildGraph(s.steps as CanvasStep[]);
       const back = stepsFromGraph(nodes, edges);
       expect(back.length, s.name).toBe(s.steps.length);
@@ -346,8 +348,9 @@ describe("loading, editing and saving through the real canvas", () => {
       );
     });
     await screen.findByDisplayValue("intake");
-    // "2 steps": a block counts as one of the workflow's steps.
-    expect(screen.getByText("2 steps")).toBeTruthy();
+    // 09-b: every step counts, the steps inside a block too (6: the For
+    // each, Read total, the If, Ask me, File it, Tell).
+    expect(screen.getByText("6 steps")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(postMock).toHaveBeenCalled());
     const [path, body] = postMock.mock.calls[0] as [string, { steps: CanvasStep[] }];

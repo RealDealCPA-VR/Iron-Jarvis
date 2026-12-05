@@ -37,6 +37,45 @@ MAX_ITEMS_CAP = 2000
 FOLDER_ITEMS_CAP = 1000
 #: Light on the PC (north star 7): at most this many items at once.
 MAX_PARALLEL = 4
+
+
+def count_steps(steps: Any) -> int:
+    """How many steps a workflow has, the steps inside its blocks counted
+    too (an If or a For each is a step itself). THE count every door says,
+    in chat and on the page: the dashboard's ``blocks.countSteps`` is its
+    twin (09-b review; a For each of four steps is "5 steps" everywhere).
+    Takes the saved step dicts or the engine's ``Step`` objects. Pure."""
+    if not isinstance(steps, list):
+        return 0
+    n = 0
+    for s in steps:
+        n += 1
+        if isinstance(s, dict):
+            kind, inner, other = s.get("kind"), s.get("steps"), s.get("else_steps")
+        else:
+            kind = getattr(s, "kind", None)
+            inner, other = getattr(s, "steps", None), getattr(s, "else_steps", None)
+        if kind in BLOCK_KINDS:
+            n += count_steps(inner) + count_steps(other)
+    return n
+
+
+def steps_words(n: int) -> str:
+    """"1 step", "5 steps". Pure."""
+    return f"{n} step{'' if n == 1 else 's'}"
+
+
+def count_saved(steps_json: Any) -> int:
+    """:func:`count_steps` of a stored ``steps_json`` (0 when it does not
+    parse). Pure."""
+    import json
+
+    try:
+        return count_steps(json.loads(steps_json or "[]"))
+    except (TypeError, ValueError):
+        return 0
+
+
 #: Names a For each gives the steps inside it.
 ITEM_NAMES: tuple[str, ...] = ("item", "index")
 

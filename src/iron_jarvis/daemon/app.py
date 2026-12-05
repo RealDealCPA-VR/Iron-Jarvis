@@ -4443,6 +4443,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # saves makes (``workflows/checks.step_problem``) is made here too,
         # so a step that cannot work is said now and nothing is saved.
         from ..workflows.checks import step_problem
+        from ..workflows.validate import count_steps
 
         problem = step_problem(steps, platform)
         if problem:
@@ -4458,7 +4459,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
             "name": wf_name,
             "description": wf_desc,
             "steps": steps,
-            "reply": f"Built **{wf_name}** with {len(steps)} step(s). Loaded into the editor — tweak and Run when ready.",
+            "reply": f"Built **{wf_name}** with {count_steps(steps)} step(s). Loaded into the editor — tweak and Run when ready.",
         }
 
     # --- Motivation Layer (the pulse): standing goals + proposals ---------

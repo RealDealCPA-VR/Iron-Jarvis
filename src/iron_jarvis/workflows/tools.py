@@ -29,7 +29,7 @@ from typing import Any
 
 from ..tools.base import Reversibility, Tool, ToolContext, ToolResult
 from .store import WorkflowStore
-from .validate import BLOCKS_FOR_MODELS
+from .validate import BLOCKS_FOR_MODELS, count_saved, count_steps, steps_words
 
 
 #: D-09.1: said wherever a For each holds an Agent step (the dashboard's
@@ -223,12 +223,15 @@ class WorkflowCreateTool(Tool):
             name, steps, args.get("description", ""), project_id=pid,
             local_only=local_only_now(),
         )
-        data: dict[str, Any] = {"name": rec.name, "steps": len(steps), "id": rec.id}
+        # 09-b review: THE count (``validate.count_steps``), the steps inside
+        # an If or a For each too, as the Workflows page says it.
+        n_steps = count_steps(steps)
+        data: dict[str, Any] = {"name": rec.name, "steps": n_steps, "id": rec.id}
         try:
             from ..settings.records import create_card
 
             _card = create_card(
-                "workflow", rec.name, f"{len(steps)} step{'s' if len(steps) != 1 else ''}", existed=existed
+                "workflow", rec.name, steps_words(n_steps), existed=existed
             )
             if _card:
                 data["record_change"] = _card
@@ -243,7 +246,7 @@ class WorkflowCreateTool(Tool):
         note += each_cost_note(steps)
         return ToolResult(
             ok=True,
-            output=f"saved workflow '{rec.name}' with {len(steps)} step(s){note}",
+            output=f"saved workflow '{rec.name}' with {n_steps} step(s){note}",
             data=data,
         )
 
@@ -284,10 +287,7 @@ class WorkflowListTool(Tool):
                         names[pid] = proj.name
         entries: list[dict[str, Any]] = []
         for r in rows:
-            try:
-                count = len(_json.loads(r.steps_json or "[]"))
-            except (ValueError, TypeError):
-                count = 0
+            count = count_saved(r.steps_json)
             pid = pins.get(r.name)
             entries.append(
                 {
@@ -464,7 +464,7 @@ class WorkflowRunTool(Tool):
             ok=True,
             output=(
                 f"started workflow '{wf.name}' "
-                f"({len(wf.steps)} step(s), run {rec.id})"
+                f"({count_steps(wf.steps)} step(s), run {rec.id})"
             ),
             # Contract 2 (v1.170.0): the chat lanes key their `workflow_run`
             # payload off exactly these three fields.

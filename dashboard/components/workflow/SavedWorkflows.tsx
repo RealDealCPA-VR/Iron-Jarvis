@@ -29,6 +29,7 @@ import { IconButton } from "@/components/IconButton";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { CalmSection, WF_DANGER_SM, WF_GHOST_SM } from "./calm";
 import { HeldOks } from "./HeldOks";
+import { countSteps } from "./blocks";
 import { EarlierVersions } from "./EarlierVersions";
 
 /** One row of GET /workflows (project_id is omitted by the list route). */
@@ -93,8 +94,8 @@ export function announceWorkflowsChanged(detail: WorkflowsListDetail): void {
 export function savedStepCount(stepsJson: string | undefined | null): number {
   if (!stepsJson) return 0;
   try {
-    const parsed = JSON.parse(stepsJson) as unknown;
-    return Array.isArray(parsed) ? parsed.length : 0;
+    // 09-b: the steps inside an If or a For each count too (blocks.countSteps).
+    return countSteps(JSON.parse(stepsJson) as unknown);
   } catch {
     return 0;
   }

@@ -401,8 +401,9 @@ def version_words(steps_json: str) -> str:
         steps = json.loads(steps_json or "[]")
     except (TypeError, ValueError):
         steps = []
-    n = len(steps) if isinstance(steps, list) else 0
-    head = f"{n} step{'s' if n != 1 else ''}"
+    from .validate import count_steps, steps_words
+
+    head = steps_words(count_steps(steps))
     names = step_names(steps_json)
     if not names:
         return head

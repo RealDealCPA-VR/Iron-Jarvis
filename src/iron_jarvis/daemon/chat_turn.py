@@ -2440,11 +2440,11 @@ def _saved_workflows_block(platform) -> str:
         budget = _SAVED_WORKFLOWS_CHARS - len(prefix) - len(f" (+{len(rows)} more)")
         entries: list[str] = []
         used = 0
+        # 09-b review: THE count, the steps inside a block too.
+        from ..workflows.validate import count_saved
+
         for r in rows:
-            try:
-                n = len(_json.loads(r.steps_json or "[]"))
-            except (TypeError, ValueError):
-                n = 0
+            n = count_saved(r.steps_json)
             # _flat: a stored name/pin label must never carry a newline into
             # the system prompt (see the docstring — forged-section injection).
             entry = f"{_flat(r.name or '')} ({n} step{'' if n == 1 else 's'}"

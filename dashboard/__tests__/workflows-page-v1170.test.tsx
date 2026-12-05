@@ -98,6 +98,7 @@ import {
   starterKindSummary,
   starterLoadDetail,
   stepKindHint,
+  type StarterStep,
 } from "@/components/workflow/starters";
 import { WORKFLOW_RUN_TERMINAL, type WorkflowRun } from "@/lib/types";
 import { statusWords } from "@/lib/statusWords";
@@ -121,10 +122,20 @@ afterEach(() => {
 
 /* ------------------------------------------------------- catalog integrity */
 
+/** Every step of a starter, the steps inside its blocks too (09-b). */
+function everyStep(steps: StarterStep[]): StarterStep[] {
+  return steps.flatMap((st) => [
+    st,
+    ...everyStep((st.steps ?? []) as StarterStep[]),
+    ...everyStep((st.else_steps ?? []) as StarterStep[]),
+  ]);
+}
+
 describe("starter catalog", () => {
-  it("ships 5 starters with unique names and 2+ named steps each", () => {
-    expect(STARTERS).toHaveLength(5);
-    expect(new Set(STARTERS.map((s) => s.name)).size).toBe(5);
+  it("ships 6 starters with unique names and 2+ named steps each", () => {
+    // 09-b added "look-at-every-file", the starter with each block.
+    expect(STARTERS).toHaveLength(6);
+    expect(new Set(STARTERS.map((s) => s.name)).size).toBe(6);
     for (const s of STARTERS) {
       expect(s.title).toBeTruthy();
       expect(s.description).toBeTruthy();
@@ -136,31 +147,48 @@ describe("starter catalog", () => {
 
   it("step names are unique within a starter — templating keys on them", () => {
     for (const s of STARTERS) {
-      const names = s.steps.map((st) => st.name);
+      const names = everyStep(s.steps).map((st) => st.name);
       expect(new Set(names).size).toBe(names.length);
     }
   });
 
-  it("every step kind is one of the engine's four", () => {
+  it("every step kind is one of the engine's four, or an If or a For each (09-b)", () => {
     for (const s of STARTERS)
-      for (const st of s.steps)
-        expect(["agent", "tool", "ask", "notify"]).toContain(st.kind ?? "agent");
+      for (const st of everyStep(s.steps))
+        expect(["agent", "tool", "ask", "notify", "if", "for_each"]).toContain(st.kind ?? "agent");
   });
 
   it("every {{ref}} in a task/message/args points at an EARLIER step", () => {
     const rx = /\{\{\s*([^{}]+?)\s*\}\}/g;
-    for (const s of STARTERS) {
-      const seen = new Set<string>();
-      for (const st of s.steps) {
-        const text = [st.task ?? "", st.message ?? "", JSON.stringify(st.args ?? {})].join(
-          "\n",
-        );
+    // 09-b: inside a block a step sees the steps before the block and the
+    // ones before it in its own list; inside a For each, its item too.
+    const walk = (name: string, steps: StarterStep[], before: Set<string>, inEach: boolean) => {
+      const seen = new Set(before);
+      for (const st of steps) {
+        const cond = (st.condition ?? {}) as { left?: string; right?: string };
+        const over = (st.over ?? {}) as { from?: string };
+        const text = [
+          st.task ?? "",
+          st.message ?? "",
+          JSON.stringify(st.args ?? {}),
+          cond.left ?? "",
+          cond.right ?? "",
+          over.from ?? "",
+        ].join("\n");
         for (const m of text.matchAll(rx)) {
-          expect(seen, `${s.name} / ${st.name} references {{${m[1]}}}`).toContain(m[1]);
+          const head = m[1].split(".")[0];
+          if (inEach && (head === "item" || head === "index")) continue;
+          expect(seen, `${name} / ${st.name} references {{${m[1]}}}`).toContain(m[1]);
+        }
+        if (st.kind === "if" || st.kind === "for_each") {
+          const each = inEach || st.kind === "for_each";
+          walk(name, (st.steps ?? []) as StarterStep[], seen, each);
+          walk(name, (st.else_steps ?? []) as StarterStep[], seen, each);
         }
         seen.add(st.name);
       }
-    }
+    };
+    for (const s of STARTERS) walk(s.name, s.steps, new Set(), false);
   });
 
   it("every starter includes an ask or notify step; tool steps name a tool", () => {
@@ -169,7 +197,7 @@ describe("starter catalog", () => {
         s.steps.some((st) => st.kind === "ask" || st.kind === "notify"),
         s.name,
       ).toBe(true);
-      for (const st of s.steps)
+      for (const st of everyStep(s.steps))
         if (st.kind === "tool") expect(st.tool, `${s.name} / ${st.name}`).toBeTruthy();
     }
   });
@@ -212,12 +240,16 @@ describe("starter catalog", () => {
     // every default install. A starter must run out of the box: "." (the
     // workspace itself) is the only path that exists in both cases.
     for (const s of STARTERS)
-      for (const st of s.steps)
+      for (const st of everyStep(s.steps)) {
         if (st.kind === "tool" && st.tool === "list_folder")
           expect(
             (st.args as Record<string, unknown> | undefined)?.path,
             `${s.name} / ${st.name}`,
           ).toBe(".");
+        // 09-b: a For each over a folder lists it the same way.
+        const files = (st.over as { files?: { folder?: string } } | undefined)?.files;
+        if (st.kind === "for_each" && files) expect(files.folder, `${s.name} / ${st.name}`).toBe(".");
+      }
   });
 
   it("no template ever references a step that can be skipped over", () => {

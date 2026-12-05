@@ -599,6 +599,7 @@ def register(app: FastAPI, d) -> None:
         if got is None:
             raise HTTPException(status_code=404, detail="no such workflow")
         from ...workflows.store import step_names, version_words
+        from ...workflows.validate import count_steps
 
         out = []
         for v in got:
@@ -608,7 +609,7 @@ def register(app: FastAPI, d) -> None:
                 steps = []
             out.append({
                 "id": v.id, "replaced_at": v.replaced_at, "description": v.description,
-                "folder": v.folder, "steps": len(steps) if isinstance(steps, list) else 0,
+                "folder": v.folder, "steps": count_steps(steps),
                 # Release 11: what it held, in plain words, for the page.
                 "names": step_names(v.steps_json), "words": version_words(v.steps_json),
             })

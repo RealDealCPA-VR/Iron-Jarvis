@@ -1247,8 +1247,9 @@ def renamed_taken_reason(old: str) -> str:
 def _describe_workflow(w: dict[str, Any] | None) -> str | None:
     if w is None:
         return None
-    n = len(w.get("steps") or [])
-    return f"{n} step{'s' if n != 1 else ''}" + (f" — {w['description']}" if w.get("description") else "")
+    from ..workflows.validate import count_steps, steps_words
+
+    return steps_words(count_steps(w.get("steps") or [])) + (f" — {w['description']}" if w.get("description") else "")
 
 
 # -------------------------------------------------------------- channels

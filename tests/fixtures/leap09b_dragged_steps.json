@@ -1,0 +1,208 @@
+{
+  "_about": "Idea 09, phase 09-b. 'chat': the steps a model sends to workflow_create for: list the names; for each, read its total; if it is over 5,000 flag it, otherwise file it; then tell me (the fields the tool's schema names, no canvas fields; tests/test_leap09b_dragged_runs_same.py saves them through the real workflow_create and runs what it stored). 'dragged': the steps the canvas saves for the same workflow built only by adding boxes and dragging steps (dashboard/__tests__/leap-09b-roundtrip.test.ts makes them and checks this file, and that 'chat' loaded on the canvas reads as 'dragged'). 'starter': the steps of the 'look-at-every-file' starter (dashboard/components/workflow/starters.ts; the roundtrip test checks they are the same), which the engine test checks can be saved and runs out of the box.",
+  "chat": [
+    {
+      "name": "List",
+      "kind": "tool",
+      "tool": "t_leap09b_list"
+    },
+    {
+      "name": "Each name",
+      "kind": "for_each",
+      "over": {
+        "from": "{{List.data.names}}"
+      },
+      "steps": [
+        {
+          "name": "Read",
+          "kind": "tool",
+          "tool": "t_leap09b_read",
+          "args": {
+            "name": "{{item}}"
+          }
+        },
+        {
+          "name": "Big?",
+          "kind": "if",
+          "condition": {
+            "left": "{{Read.data.total}}",
+            "op": "over",
+            "right": "5,000"
+          },
+          "steps": [
+            {
+              "name": "Flag",
+              "kind": "tool",
+              "tool": "t_leap09b_flag",
+              "args": {
+                "name": "{{item}}"
+              }
+            }
+          ],
+          "else_steps": [
+            {
+              "name": "File",
+              "kind": "tool",
+              "tool": "t_leap09b_file",
+              "args": {
+                "name": "{{item}}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Tell",
+      "kind": "notify",
+      "message": "Done: {{Each name}}"
+    }
+  ],
+  "dragged": [
+    {
+      "name": "List",
+      "agent": "builder",
+      "task": "",
+      "tool": "t_leap09b_list",
+      "kind": "tool",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": ""
+    },
+    {
+      "name": "Each name",
+      "agent": "builder",
+      "task": "",
+      "tool": null,
+      "kind": "for_each",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": "",
+      "over": {
+        "from": "{{List.data.names}}"
+      },
+      "steps": [
+        {
+          "name": "Read",
+          "agent": "builder",
+          "task": "",
+          "tool": "t_leap09b_read",
+          "kind": "tool",
+          "on_failure": "halt",
+          "group": null,
+          "args": {
+            "name": "{{item}}"
+          },
+          "message": ""
+        },
+        {
+          "name": "Big?",
+          "agent": "builder",
+          "task": "",
+          "tool": null,
+          "kind": "if",
+          "on_failure": "halt",
+          "group": null,
+          "args": {},
+          "message": "",
+          "condition": {
+            "left": "{{Read.data.total}}",
+            "op": "over",
+            "right": "5,000"
+          },
+          "steps": [
+            {
+              "name": "Flag",
+              "agent": "builder",
+              "task": "",
+              "tool": "t_leap09b_flag",
+              "kind": "tool",
+              "on_failure": "halt",
+              "group": null,
+              "args": {
+                "name": "{{item}}"
+              },
+              "message": ""
+            }
+          ],
+          "else_steps": [
+            {
+              "name": "File",
+              "agent": "builder",
+              "task": "",
+              "tool": "t_leap09b_file",
+              "kind": "tool",
+              "on_failure": "halt",
+              "group": null,
+              "args": {
+                "name": "{{item}}"
+              },
+              "message": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Tell",
+      "agent": "builder",
+      "task": "",
+      "tool": null,
+      "kind": "notify",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": "Done: {{Each name}}"
+    }
+  ],
+  "starter": [
+    {
+      "name": "Each file",
+      "kind": "for_each",
+      "over": {
+        "files": {
+          "folder": ".",
+          "glob": "*"
+        }
+      },
+      "on_failure": "halt",
+      "steps": [
+        {
+          "name": "Has something in it?",
+          "kind": "if",
+          "condition": {
+            "left": "{{item.size}}",
+            "op": "over",
+            "right": "0"
+          },
+          "on_failure": "halt",
+          "steps": [
+            {
+              "name": "Read it",
+              "kind": "tool",
+              "tool": "read_document",
+              "args": {
+                "path": "{{item}}"
+              },
+              "on_failure": "halt"
+            },
+            {
+              "name": "One line on it",
+              "kind": "agent",
+              "agent": "researcher",
+              "task": "In one line, say what {{item.name}} holds, from {{Read it}}."
+            }
+          ],
+          "else_steps": []
+        }
+      ]
+    },
+    {
+      "name": "Tell me",
+      "kind": "notify",
+      "message": "Looked at every file in the folder: {{Each file}}."
+    }
+  ]
+}
