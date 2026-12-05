@@ -1,6 +1,8 @@
 """The paired phones of this PC, and their open sockets (next leaps 11-a).
 
-Every method here is BLOCKING (SQLite): call it off the event loop.
+Every method here is BLOCKING (SQLite): call it off the event loop. The two
+exceptions read memory only: :meth:`PhoneDevices.paired_known` and
+:func:`peek_store` (the event loop's card question, ``phone/allowed``).
 
 One lock (:attr:`PhoneDevices._lock`) holds the rows kept in memory, the
 database writes and the open sockets together, so:
@@ -173,9 +175,22 @@ class PhoneDevices:
         self._rows = rows
         return rows
 
+    def paired_known(self) -> bool | None:
+        """:meth:`paired_once` from memory only, None while it was never
+        read. Never takes the lock and never reads the database, so the event
+        loop may ask it (``phone/allowed.paired_cached``): the lock is held
+        by threads across SQLite commits (:meth:`touch`, :meth:`add`, ...).
+        The answer only ever goes from None to a bool, and from False to
+        True (a pairing mark is never removed)."""
+        return self._paired_once
+
     def paired_once(self) -> bool:
         """Has a phone ever been paired with this PC (kept after every phone
-        is removed)? BLOCKING the first time; then from memory."""
+        is removed)? BLOCKING the first time; then from memory, without the
+        lock (sixth review)."""
+        known = self._paired_once
+        if known is not None:
+            return known
         with self._lock:
             if self._paired_once is None:
                 from ..core.db import session_scope
@@ -401,6 +416,15 @@ def store_for_engine(engine: Any) -> PhoneDevices:
             store = PhoneDevices(engine)
             _STORES[engine] = store
         return store
+
+
+def peek_store(engine: Any) -> PhoneDevices | None:
+    """The store of this database when one was made, else None: memory only
+    (no lock, no database), for the event loop (sixth review)."""
+    try:
+        return _STORES.get(engine)
+    except TypeError:  # an engine that cannot be weakly referenced
+        return None
 
 
 def close_all(closers: list[Callable[[], None]]) -> int:

@@ -35,7 +35,11 @@ below, each with its census in ``tests/test_leap11a_phone_held.py``.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import re
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -363,6 +367,10 @@ PHONE_HELD_WHEN: dict[str, tuple[str, frozenset[str], str]] = {
     "channel_toggle": ("mode", frozenset({"two_way", "chat"}), _LISTENING_WORDS),
 }
 
+#: Sixth review: what a destination is told when it answers Allow to a card
+#: for a held tool (``comm/inbound``), before the tool's own words.
+CARD_WAITS_FOR_PC = "Nothing was allowed: this card waits for your PC. "
+
 #: Fourth review: what a held tool says in work that runs on its own.
 ON_ITS_OWN = (
     "Work that runs on its own (a schedule, a rule, a webhook, a watcher, a goal or a queued task) does not "
@@ -430,7 +438,8 @@ def paired_here(engine: object) -> bool:
     """Has a phone ever been paired with this database's PC? BLOCKING the
     first time per database (``devices.PhoneDevices.paired_once``; the
     platform reads it once when it is built), then from memory. Fails
-    closed: a record that cannot be read counts as paired."""
+    closed: a record that cannot be read counts as paired (and is read
+    again at the next ask: nothing is kept from a failed read)."""
     if engine is None:
         return False
     try:
@@ -439,6 +448,120 @@ def paired_here(engine: object) -> bool:
         return bool(store_for_engine(engine).paired_once())
     except Exception:  # noqa: BLE001 — unreadable: held (fails closed)
         return True
+
+
+# Sixth review: THE EVENT LOOP NEVER WAITS HERE. ``tools/permissions.mode_for``
+# (every lane's card question, the roster filters, Auto's candidates) runs
+# synchronously on the loop, and the store's lock is held by threads across
+# SQLite commits (busy timeout 30 s). On the loop the pairing answer is read
+# from memory only (:func:`paired_cached`: no lock, no database); while it is
+# unknown the tool is held (fails closed) and ONE read is started off the loop
+# (:func:`read_pairing_later`). A failed read keeps nothing, so the next ask
+# starts another (at most one at a time per database, and not sooner than
+# :data:`RETRY_AFTER_S` after a failure). Off the loop (a worker thread) the
+# read may wait, as before. ``tests/test_leap11a_phone_loop.py`` holds the
+# lock in a thread for every loop caller.
+
+#: How long after a failed read of the pairing record the next one starts.
+RETRY_AFTER_S = 5.0
+_READS_LOCK = threading.Lock()  # guards the two dicts below only (no I/O under it)
+#: The newest read of each database (one entry per database, kept when done).
+_READING: dict[int, "concurrent.futures.Future[bool]"] = {}
+_FAILED_AT: dict[int, float] = {}
+#: The clock the wait after a failed read is measured on (injected in tests).
+_clock = time.monotonic
+
+
+def paired_cached(engine: object) -> bool | None:
+    """Has a phone ever been paired here, from memory only: None while it is
+    not known yet. Never waits on a lock and never reads the database (the
+    event loop's question). Never raises."""
+    if engine is None:
+        return False
+    try:
+        from .devices import peek_store
+
+        store = peek_store(engine)
+        return None if store is None else store.paired_known()
+    except Exception:  # noqa: BLE001 — unknown
+        return None
+
+
+def _on_the_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+def _read_now(engine: object) -> bool:
+    """The read :func:`read_pairing_later` runs off the loop: the answer, or
+    a failure noted so the next ask waits :data:`RETRY_AFTER_S` first."""
+    from .devices import store_for_engine
+
+    try:
+        got = bool(store_for_engine(engine).paired_once())
+    except Exception:  # noqa: BLE001 — unreadable: held, read again later
+        with _READS_LOCK:
+            _FAILED_AT[id(engine)] = _clock()
+        return True
+    with _READS_LOCK:
+        _FAILED_AT.pop(id(engine), None)
+    return got
+
+
+def read_pairing_later(engine: object) -> "concurrent.futures.Future[bool] | None":
+    """Start the one read of the pairing record of ``engine`` off the event
+    loop, in a thread of its own, and return it (the read already running,
+    when there is one). None for no database, or within
+    :data:`RETRY_AFTER_S` of a failed read. Never waits on the store's lock
+    and never raises."""
+    if engine is None:
+        return None
+    key = id(engine)
+    try:
+        with _READS_LOCK:
+            running = _READING.get(key)
+            if running is not None and not running.done():
+                return running
+            failed = _FAILED_AT.get(key)
+            if failed is not None and _clock() - failed < RETRY_AFTER_S:
+                return None
+            fut: concurrent.futures.Future[bool] = concurrent.futures.Future()
+            _READING[key] = fut
+
+        def _run() -> None:
+            try:
+                fut.set_result(_read_now(engine))
+            except BaseException as exc:  # noqa: BLE001 — handed to whoever waits
+                fut.set_exception(exc)
+
+        threading.Thread(target=_run, name="phone-paired-read", daemon=True).start()
+        return fut
+    except Exception:  # noqa: BLE001 — never raises
+        return None
+
+
+def last_read(engine: object) -> "concurrent.futures.Future[bool] | None":
+    """The newest read :func:`read_pairing_later` started for ``engine``
+    (running or done), else None. Memory only."""
+    with _READS_LOCK:
+        return _READING.get(id(engine))
+
+
+def paired_for_now(engine: object) -> bool:
+    """Has a phone ever been paired here, for a caller that may be on the
+    event loop: from memory when known; on the loop, while unknown, True
+    (held: fails closed) with the read started off the loop; off the loop,
+    the read itself (:func:`paired_here`, which may wait)."""
+    known = paired_cached(engine)
+    if known is not None:
+        return known
+    if not _on_the_loop():
+        return paired_here(engine)
+    read_pairing_later(engine)
+    return True
 
 
 def _held(name: str, args: object, engine: object, paired) -> str:
@@ -470,7 +593,7 @@ def held_now(name: str, args: object = None, engine: object = None) -> str:
     Without ``args`` a tool held only for some of its arguments
     (:data:`PHONE_HELD_WHEN`) is not held. Never raises."""
     try:
-        return _held(name, args, engine, lambda: paired_here(engine))
+        return _held(name, args, engine, lambda: paired_for_now(engine))
     except Exception:  # noqa: BLE001 — never raises
         return ""
 
@@ -478,13 +601,12 @@ def held_now(name: str, args: object = None, engine: object = None) -> str:
 async def held_for_pc(name: str, args: object, engine: object) -> str:
     """The registry's question (fourth review): :func:`held_now`, with the
     pairing record read off the event loop."""
-    import asyncio
-
     from .context import from_phone, pc_started
 
     if not held_words(name, args) or from_phone() or pc_started() or engine is None:
         return held_now(name, args, engine)
-    paired = await asyncio.to_thread(paired_here, engine)
+    known = paired_cached(engine)
+    paired = known if known is not None else await asyncio.to_thread(paired_here, engine)
     try:
         return _held(name, args, engine, lambda: paired)
     except Exception:  # noqa: BLE001 — never raises

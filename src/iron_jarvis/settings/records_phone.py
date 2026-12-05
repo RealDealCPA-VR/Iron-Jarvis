@@ -207,7 +207,9 @@ class PhoneSwitchOffTool(R._RecordTool):
         from ..daemon.routes.phone import switch_off
 
         which = await asyncio.to_thread(self._resolve, args)
-        phones = await asyncio.to_thread(_store(self.platform).list)
+        # Sixth review: the store is made and read off the loop (its first
+        # making creates the tables).
+        phones = await asyncio.to_thread(lambda: _store(self.platform).list())
         if not phones:
             return ToolResult(ok=False, error=NO_PHONES, data={"door": HREF})
         if not which:

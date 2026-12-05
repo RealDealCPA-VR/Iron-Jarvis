@@ -2905,6 +2905,23 @@ class InboundPoller:
                 "I can't deliver approvals right now — use the dashboard bell.",
                 "answer_error",
             )
+        _held = ""
+        if decision != "deny":
+            try:
+                _held = str(getattr(approvals, "held_words", lambda _a: "")(prompt.ref_id) or "")
+            except Exception:  # noqa: BLE001 — not known: the registry decides
+                _held = ""
+        if _held:
+            # Next leaps 11-a (sixth review): a card for a tool held for the
+            # PC is allowed on the PC only (the registry refuses it too,
+            # ``ChatApprovals.resolve``); the prompt stays open for a no.
+            from ..phone.allowed import CARD_WAITS_FOR_PC
+
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text,
+                CARD_WAITS_FOR_PC + _held, "approval_held",
+                prompt_id=prompt.id, approval_id=prompt.ref_id,
+            )
         try:
             # v1.402.0 (the autonomy metrics): the phone answered it.
             from ..core.approvals import resolve_as as _resolve_as

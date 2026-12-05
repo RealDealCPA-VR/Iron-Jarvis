@@ -834,6 +834,20 @@ def _safety_card(payload: Any) -> bool:
         return False
 
 
+def _held_card(payload: Any) -> bool:
+    """An ``approval.requested`` for a tool held for the PC (next leaps 11-a,
+    sixth review: ``phone/allowed.held_words``: it lets another computer,
+    app or service in, or changes where data goes): answered on the PC only,
+    so never registered for a destination's answer and never sent as an
+    alert, like a safety card (D-11.2: always-ask cards wait for the PC)."""
+    try:
+        from ..phone.allowed import held_words
+
+        return bool(held_words(str(payload.get("tool") or ""), payload.get("args")))
+    except Exception:  # noqa: BLE001 — an odd payload is an ordinary ask
+        return False
+
+
 def handle_approval_requested(
     event: Any,
     *,
@@ -871,6 +885,10 @@ def handle_approval_requested(
             # sends, a commit / push, a guarded edit — is answered where it
             # is read, never from a phone (the coding session's own rule,
             # ``harness/stall.phone_may_ask``, for every agent run too).
+            return []
+        if _held_card(payload):
+            # Next leaps 11-a (sixth review): a card for a tool held for the
+            # PC waits for the PC; no destination is given an answer for it.
             return []
         tool = str(payload.get("tool") or "").strip() or "a tool"
         question = approval_question(tool)

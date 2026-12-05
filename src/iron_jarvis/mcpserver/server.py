@@ -1215,7 +1215,10 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     perm = tool.perm_key() if tool is not None else name
     deny_reason = ""
     session_grant: set[str] = set()
-    mode = platform.permissions.mode_for(perm)  # NO agent_overrides, ever
+    # NO agent_overrides, ever. Next leaps 11-a (sixth review): the call's
+    # arguments, as every lane that cards one call passes them (a tool held
+    # for the PC only for some of its arguments, phone/allowed.PHONE_HELD_WHEN).
+    mode = platform.permissions.mode_for(perm, args=arguments)
     if mode is PermissionMode.ASK:
         deny_reason, session_grant = await _ask_the_user(
             d, tool, name, perm, arguments, grant.pane_id

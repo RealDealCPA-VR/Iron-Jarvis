@@ -1529,10 +1529,14 @@ class Notifier:
             # or sends, a commit / push, a guarded edit) goes to NO
             # destination: it is answered where it is read, and the bell
             # already lists it (``core/approvals.SAFETY_REASONS``).
-            from .prompts import _safety_card
+            from .prompts import _held_card, _safety_card
 
             _ask_payload = _event_field(event, "payload", {}) or {}
             if isinstance(_ask_payload, dict) and _safety_card(_ask_payload):
+                return {}
+            # Next leaps 11-a (sixth review): nor a card for a tool held for
+            # the PC: it waits for the PC (``prompts._held_card``).
+            if isinstance(_ask_payload, dict) and _held_card(_ask_payload):
                 return {}
             # v1.360.0 integrate (lane 10A note g): ONE notice per ask on this
             # PC too. Every agent ask is listed by GET /chat/approvals/pending,

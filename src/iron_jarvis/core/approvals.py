@@ -431,13 +431,12 @@ class ChatApprovals:
         meta = self._meta.get(approval_id)
         if _clean_actor(actor) == "grant" and meta is not None and _one_at_a_time(meta):
             return False
-        if decision != "deny" and self.held_words(approval_id):
-            # Next leaps 11-a (fourth review): a card for a tool held for the
-            # PC is allowed on the PC only; a paired phone may deny it.
-            from ..phone.context import from_phone
-
-            if from_phone():
-                return False
+        if decision != "deny" and self.held_words(approval_id) and _away_answer(actor):
+            # Next leaps 11-a (fourth and sixth review): a card for a tool
+            # held for the PC is allowed on the PC only. A paired phone, or a
+            # destination (Slack, Telegram, email: a reply, ``/answer`` or a
+            # button, all answered as ``actor="phone"``), may deny it.
+            return False
         if meta is not None and not entry[0].done():
             meta.setdefault("actor", _clean_actor(actor))
         return self._deliver(entry, decision)
@@ -571,6 +570,20 @@ _FACT_CHARS = 120
 #: Tasks of in-flight publishes (strong references: an unreferenced task may
 #: be collected before it runs).
 _NOTE_TASKS: "set[asyncio.Task[Any]]" = set()
+
+
+def _away_answer(actor: Any) -> bool:
+    """Next leaps 11-a (sixth review): is this answer from away from the PC:
+    a paired phone (``phone/context.from_phone``), a destination's answer
+    (``actor="phone"``, the comm layer's name for every destination), or a
+    turn a destination's message started (``context.started_from``)? Fails
+    closed: True when it cannot tell."""
+    try:
+        from ..phone.context import FROM_DESTINATION, from_phone, started_from
+
+        return bool(from_phone()) or _clean_actor(actor) == "phone" or started_from() == FROM_DESTINATION
+    except Exception:  # noqa: BLE001 — cannot tell: away (fails closed)
+        return True
 
 
 def _clean_actor(actor: Any) -> str:
