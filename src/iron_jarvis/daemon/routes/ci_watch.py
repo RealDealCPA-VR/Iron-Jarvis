@@ -323,6 +323,75 @@ def folder_ready(thread_id: str, facts: dict[str, str], base_sha: str, own: "lis
         return UNKNOWN
 
 
+#: The states a watch RESTS in waiting for the user (nothing is read from
+#: GitHub there): their lines tell the user to commit and push, so a push of
+#: the user's is looked for in them (:func:`pushed_past`).
+RESTING = (CI.HELD, CI.ASKING)
+
+
+def pushed_past(thread_id: str, facts: dict[str, str], base_sha: str, pushed_sha: str = "") -> bool:
+    """BLOCKING, ONE local read under the session's git lock (nothing from
+    GitHub): did a push move the pull request's branch past the failing head
+    ``base_sha``? 22-c review 4: a push made from the session's copy of the
+    folder by anything but the Push press (the coding tool asked to "push my
+    commits", a terminal) never changes the row's ``pushed_at``, so a watch
+    resting :data:`RESTING` under a line that said "push them" never saw it.
+    The copy's remote-tracking ref of the branch
+    (``refs/remotes/<remote>/<branch>``, which a push from the copy moves) is
+    read instead: True when the failing head is a STRICT ancestor of it and
+    it is not Iron Jarvis's own push ``pushed_sha``. A ref older than the
+    failing head (not fetched since) is no push. Cannot tell = False (the
+    watch rests as it was; nothing is started)."""
+    try:
+        return bool(_git_locked(thread_id, lambda: _pushed_past(facts, base_sha, pushed_sha)))
+    except Exception:  # noqa: BLE001 — cannot tell = the watch rests as it was
+        log.debug("could not read the pushed head of %s", thread_id, exc_info=True)
+        return False
+
+
+def _pushed_past(facts: dict[str, str], base_sha: str, pushed_sha: str) -> bool:
+    branch = str(facts.get("branch") or "")
+    if not base_sha or not branch:
+        return False
+    wt = B._live(facts)
+    remote = B.pick_remote(wt, branch)
+    if not remote:
+        return False
+    tip = CI.ref_sha(wt, f"refs/remotes/{remote}/{branch}")
+    if not tip or tip.lower() == base_sha.lower():
+        return False
+    if pushed_sha and tip.lower().startswith(pushed_sha.lower()):
+        return False  # Iron Jarvis's own push
+    return B._g(["merge-base", "--is-ancestor", base_sha, tip], wt, reads=True).code == 0
+
+
+async def new_streak_if_pushed(engine: Any, thread_id: str, facts: dict[str, str],
+                               rec: dict[str, Any]) -> dict[str, Any]:
+    """A push the USER made: a new head, a new streak (both halves of the
+    watch). The row's ``pushed_at`` moved (the Push press, a pull request
+    opened again), or, while the watch rests :data:`RESTING`, the copy's
+    pushed head moved past the failing head (:func:`pushed_past`). Never
+    while a fix runs or is reviewed. The write is a compare-and-set on the
+    state the read saw (the pass holds the session's own lock throughout).
+    Returns the record as it is now."""
+    state = rec["state"]
+    if state in (CI.FIXING, CI.REVIEWING):
+        return rec
+    pushed_at = str(facts.get("pushed_at") or "")
+    moved = pushed_at != str(rec.get("seen_pushed_at") or "")
+    if not moved and state in RESTING and rec.get("base_sha"):
+        moved = await asyncio.to_thread(pushed_past, thread_id, facts, str(rec.get("base_sha") or ""),
+                                        str(rec.get("pushed_sha") or ""))
+    if not moved:
+        return rec
+    await asyncio.to_thread(
+        CI.save, engine, thread_id, expect_state=state, seen_pushed_at=pushed_at, state=CI.WATCHING, rounds=0,
+        base_sha="", pushed_sha="", turn_id="", due_text="", due_note="", own_commits=[],
+        interval_s=CI.POLL_FIRST_S, next_check_at=None, watch_since=CI.later(0), read_fails=0,
+    )
+    return await asyncio.to_thread(CI.get, engine, thread_id) or rec
+
+
 def _ready(facts: dict[str, str], base_sha: str, own: list[str]) -> str:
     if not _worktree_clean(facts):
         return CHANGES
@@ -666,15 +735,8 @@ async def _tend(d: Any, thread_id: str, title: str, setup: dict[str, Any], out: 
     if rec["state"] == CI.WATCHING and not rec.get("watch_since"):
         await asyncio.to_thread(CI.save, engine, thread_id, watch_since=CI.later(0))
         rec = await asyncio.to_thread(CI.get, engine, thread_id) or rec
-    pushed_at = str(facts.get("pushed_at") or "")
-    if pushed_at != str(rec.get("seen_pushed_at") or "") and rec["state"] not in (CI.FIXING, CI.REVIEWING):
-        # A push of the branch the USER made: a new head, a new streak.
-        await asyncio.to_thread(
-            CI.save, engine, thread_id, seen_pushed_at=pushed_at, state=CI.WATCHING, rounds=0, base_sha="",
-            pushed_sha="", turn_id="", due_text="", due_note="", own_commits=[], interval_s=CI.POLL_FIRST_S,
-            next_check_at=None, watch_since=CI.later(0), read_fails=0,
-        )
-        rec = await asyncio.to_thread(CI.get, engine, thread_id) or rec
+    # A push of the branch the USER made: a new head, a new streak.
+    rec = await new_streak_if_pushed(engine, thread_id, facts, rec)
     state = rec["state"]
     local_only = setup.get("local_only") is True
     if state == CI.WATCHING:

@@ -433,16 +433,10 @@ async def _tend(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dic
     if rec["state"] == CI.WATCHING and not rec.get("watch_since"):
         await asyncio.to_thread(CI.save, engine, w.sid, watch_since=CI.later(0))
         rec = await asyncio.to_thread(CI.get, engine, w.sid) or rec
-    pushed_at = str(w.facts.get("pushed_at") or "")
-    if pushed_at != str(rec.get("seen_pushed_at") or "") and rec["state"] not in (CI.FIXING, CI.REVIEWING):
-        # A push the USER made (the row's Push, a pull request opened again):
-        # a new head, a new streak.
-        await asyncio.to_thread(
-            CI.save, engine, w.sid, seen_pushed_at=pushed_at, state=CI.WATCHING, rounds=0, base_sha="",
-            pushed_sha="", turn_id="", due_text="", due_note="", own_commits=[], interval_s=CI.POLL_FIRST_S,
-            next_check_at=None, watch_since=CI.later(0), read_fails=0,
-        )
-        rec = await asyncio.to_thread(CI.get, engine, w.sid) or rec
+    # A push the USER made (the row's Push, a pull request opened again, or a
+    # push from the session's copy while the watch rests): a new head, a new
+    # streak.
+    rec = await W.new_streak_if_pushed(engine, w.sid, w.facts, rec)
     state = rec["state"]
     if state == CI.WATCHING:
         if seat.busy():

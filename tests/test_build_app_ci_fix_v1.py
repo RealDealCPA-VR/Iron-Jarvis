@@ -553,6 +553,132 @@ async def test_work_not_committed_yet_is_never_fixed_over_nor_pushed(app, tmp_pa
     await stop_all(app)
 
 
+async def _round_one_rejected(w: "World", reviewer: "FakeReviewer") -> dict:
+    """Round 1: the fix message, the reply, a review that asks for changes:
+    the fix waits on its side branch for round 2."""
+    await w.step()
+    await until(lambda: len(w.sent()) == 1, timeout=WAIT_S)
+    await w.fix_and_reply()
+    await w.step()
+    await w.settle_review()
+    rec = w.rec()
+    assert rec["state"] == CI.FIX_DUE and rec["due_note"] and rec["rounds"] == 1, rec
+    assert rec["side_branch"].startswith(w.branch + "-ci-fix-") and rec["own_commits"], rec
+    assert len(reviewer.jobs) == 1 and w.pushes == [] and w.remote_sha() == w.sha0
+    return rec
+
+
+async def test_a_rejected_fix_waits_on_a_side_branch_and_round_two_is_one_more_hidden_message(
+        app, tmp_path, fake, monkeypatch):
+    """22-c review 4: Build › Code's later round, driven. The review asks for
+    changes: the fix waits on a side branch (the pull request's branch does
+    not move), round 2 is ONE more hidden message to the same tool with what
+    the review found, and the approval of round 2 pushes ONCE."""
+    reviewer = FakeReviewer(["bad", "good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    rec = await _round_one_rejected(w, reviewer)
+    side = rec["side_branch"]
+    assert git("show", f"refs/heads/{side}:app.py", cwd=w.wt) == "x = 3"
+    assert w.kinds()[-1] == CI.KIND_SIDE and side in w.ci_lines()[-1]["text"]
+    await w.step()
+    assert w.rec()["state"] == CI.FIXING and w.rec()["rounds"] == 2, w.rec()
+    await until(lambda: len(w.sent()) == 2, timeout=WAIT_S)
+    second = w.sent()[1]
+    assert second.startswith(APP.HEAD) and "still wrong" in second, second
+    carries = w.carries()
+    assert len(carries) == 2 and all(c["carry"]["why"] == "ci" and not c["carry"].get("pressed") for c in carries)
+    assert carries[1]["carry"]["round"] == 2
+    await until(lambda: w.svc.live[w.sid].turn is not None, timeout=WAIT_S)
+    wrote(w.svc, w.sid, w.wt, "app.py", "x = 4\n", item="w2")
+    await reply(w.svc, w.sid, "Fixed it again.")
+    await w.step()
+    await w.settle_review()
+    assert w.rec()["state"] == CI.WATCHING, w.rec()
+    assert len(reviewer.jobs) == 2 and "-x = 2" in reviewer.jobs[1].task and "+x = 4" in reviewer.jobs[1].task
+    assert len(w.pushes) == 1 and len(w.sent()) == 2
+    assert git("--git-dir", str(w.bare), "show", f"refs/heads/{w.branch}:app.py", cwd=w.bare) == "x = 4"
+    assert w.kinds() == [CI.KIND_FAILED, CI.KIND_REVIEW, CI.KIND_SIDE, CI.KIND_FIXING, CI.KIND_REVIEW,
+                         CI.KIND_PUSHED]
+    await stop_all(app)
+
+
+async def test_a_commit_of_the_users_after_a_rejected_round_ends_the_next_round_asking(
+        app, tmp_path, fake, monkeypatch):
+    """22-c review 4: the user commits on the side branch after round 1 was
+    rejected. Round 2 is never sent over it: the watch ends ASKING (not the
+    first round's HELD), its rounds put back, naming the side branch."""
+    reviewer = FakeReviewer(["bad", "good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    rec = await _round_one_rejected(w, reviewer)
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    for _ in range(2):
+        await w.step()
+    await w.settle_review()
+    now = w.rec()
+    assert now["state"] == CI.ASKING and now["rounds"] == 1, now
+    assert len(w.sent()) == 1 and len(reviewer.jobs) == 1 and w.pushes == [] and w.remote_sha() == w.sha0
+    last = w.ci_lines()[-1]
+    assert last["ci"]["kind"] == CI.KIND_ASKING
+    assert W.NOT_PUSHED_WORDS in last["text"] and rec["side_branch"] in last["text"], last["text"]
+    await stop_all(app)
+
+
+async def test_a_push_from_the_sessions_copy_is_watched_again(app, tmp_path, fake, monkeypatch):
+    """22-c review 4: the line said "push them first", and the user had the
+    session's own tool push (``git push`` in the copy): the row's
+    ``pushed_at`` never moves for that. The copy's pushed head moved past the
+    failing head, so the HELD watch starts a new streak: the new head's
+    failed check is read and fixed."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD and APP.NOT_PUSHED_WORDS in w.ci_lines()[-1]["text"], w.rec()
+    reads = len(fake.calls("pr", "view"))
+    await w.step()
+    assert w.rec()["state"] == CI.HELD and len(fake.calls("pr", "view")) == reads
+    pushed_at = SG.facts_of(store.get(w.engine, w.sid))["pushed_at"]
+    git("push", "-q", "origin", f"{w.branch}:{w.branch}", cwd=w.wt)
+    sha1 = git("rev-parse", "HEAD", cwd=w.wt)
+    fake.set(checks_by_sha={w.sha0: [FAILED], sha1: [FAILED]})
+    await w.step()
+    assert SG.facts_of(store.get(w.engine, w.sid))["pushed_at"] == pushed_at, "the row's Push was not pressed"
+    rec = w.rec()
+    assert rec["state"] == CI.FIXING and rec["base_sha"] == sha1 and rec["rounds"] == 1, rec
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    assert len(w.sent()) == 1 and w.pushes == [] and reviewer.jobs == []
+    await stop_all(app)
+
+
+async def test_a_pushed_head_counts_only_past_the_failing_head(app, tmp_path, fake, monkeypatch):
+    """``ci_watch.pushed_past``: the copy's pushed head ON the failing head,
+    OLDER than it (not fetched since), or Iron Jarvis's own push is no push
+    of the user's; one past it is."""
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    facts = SG.facts_of(store.get(w.engine, w.sid))
+    tracking = f"refs/remotes/origin/{w.branch}"
+    assert git("rev-parse", tracking, cwd=w.wt) == w.sha0
+    assert W.pushed_past(w.sid, facts, w.sha0) is False
+    git("update-ref", tracking, f"{w.sha0}~1", cwd=w.wt)
+    assert W.pushed_past(w.sid, facts, w.sha0) is False, "an older pushed head is no push"
+    (w.wt / "mine.txt").write_text("mine\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "Mine", cwd=w.wt)
+    sha1 = git("rev-parse", "HEAD", cwd=w.wt)
+    git("update-ref", tracking, sha1, cwd=w.wt)
+    assert W.pushed_past(w.sid, facts, w.sha0) is True
+    assert W.pushed_past(w.sid, facts, w.sha0, sha1[:12]) is False, "Iron Jarvis's own push"
+    assert W.pushed_past(w.sid, facts, "") is False
+    await stop_all(app)
+
+
 async def test_work_written_while_the_pull_request_is_read_is_never_fixed_over(app, tmp_path, fake, monkeypatch):
     """The copy is read again AFTER the fix is claimed: work the user wrote
     while the pull request and its logs were read stops the fix all the

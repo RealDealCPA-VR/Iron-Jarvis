@@ -652,6 +652,39 @@ async def test_commits_not_pushed_yet_are_never_fixed_over(app, tmp_path, fake, 
     assert len(lines) == 1 and W.NOT_PUSHED_WORDS in lines[0]["content"], lines
 
 
+async def test_a_push_from_the_sessions_folder_is_watched_again(app, tmp_path, fake, model, monkeypatch):
+    """22-c review 4: the line said "push them yourself (the checks of that
+    push are watched again)", and the push came from the session's folder
+    (the coding tool, a terminal), which never moves the session's
+    ``pushed_at``. The folder's pushed head moved past the failing head, so
+    the ASKING watch starts a new streak and the new head's check is read."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake)
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    for _ in range(3):
+        await w.step()
+    assert w.rec()["state"] == CI.ASKING, w.rec()
+    reads = len(fake.calls("pr", "view"))
+    await w.step()
+    assert w.rec()["state"] == CI.ASKING and len(fake.calls("pr", "view")) == reads
+    pushed_at = setup_of(app, w.sid)["git"]["pushed_at"]
+    git("push", "-q", "origin", f"{w.branch}:{w.branch}", cwd=w.wt)
+    sha1 = git("rev-parse", "HEAD", cwd=w.wt)
+    fake.set(checks_by_sha={w.sha0: [FAILED], sha1: [FAILED]})
+    await w.step()
+    assert setup_of(app, w.sid)["git"]["pushed_at"] == pushed_at, "the session's Push was not pressed"
+    rec = w.rec()
+    assert rec["state"] == CI.FIX_DUE and rec["base_sha"] == sha1 and int(rec.get("rounds") or 0) == 0, rec
+    assert len(fake.calls("pr", "view")) == reads + 1
+    await w.step()
+    assert w.rec()["state"] == CI.FIXING, w.rec()
+    await w.settle_turn()
+    assert len(model.fix_prompts) == 1
+
+
 async def test_a_commit_of_the_users_on_the_side_branch_stops_the_next_round(
         app, tmp_path, fake, model, monkeypatch):
     """The same kind in a later round: Iron Jarvis's own side-branch commit
