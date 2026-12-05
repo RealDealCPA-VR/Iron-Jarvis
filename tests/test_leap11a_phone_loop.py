@@ -352,3 +352,25 @@ async def test_the_marks_and_a_cards_held_words_are_memory_only(setup):
         assert reg.held_words(approval_id) == A.held_words(*HELD)
         assert reg.resolve(approval_id, "once", actor="phone") is False
         assert not h.let_go.is_set() and not h2.let_go.is_set()
+
+
+# --------------------------------------------------------------------------- #
+# L8 the /mcp door's card question has the call's arguments
+# --------------------------------------------------------------------------- #
+
+
+def test_the_mcp_doors_card_question_passes_the_calls_arguments():
+    """Every lane that cards one call passes ``args=`` to ``mode_for`` (a
+    tool held for the PC only for some of its arguments); the /mcp door
+    too."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src" / "iron_jarvis" / "mcpserver" / "server.py"
+    tree = ast.parse(src.read_text(encoding="utf-8").replace("\r\n", "\n"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_call_tool")
+    calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "mode_for"]
+    assert calls, "the /mcp door no longer asks mode_for: read this test again"
+    for c in calls:
+        kw = {k.arg: k.value for k in c.keywords}
+        assert "args" in kw and getattr(kw["args"], "id", "") == "arguments", ast.unparse(c)

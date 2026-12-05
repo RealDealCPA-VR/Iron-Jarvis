@@ -161,7 +161,8 @@ the internet. It is off until you turn it on.
   destination, to turn on two-way listening on a destination, or to add an
   account or a key, it says that is done on your PC, and shows no card for
   it. A card asking to do one of these, drawn in a chat at your PC, is
-  allowed on your PC; the phone may only deny it. An
+  allowed on your PC; the phone may only deny it. Such a card is not sent to
+  Slack, Telegram or email, and an approve sent from there allows nothing. An
   **Undo** pressed on the phone puts back
   your own work, but not one that changes who or what can reach this PC or
   where your data goes, and not a key.
