@@ -36,6 +36,13 @@ the result's row is made, read from the record):
   skill was changed again since.
 * ``habit`` (a working habit): ``agents/team_notes.remove``, exactly what
   its own screen's two-press Remove does (the page asks twice here too).
+* ``lesson`` (18-c, a lesson for coding sessions): the library's own Forget
+  (``harness/library.forget``); the library keeps no copy, so its note says
+  it can't be put back and it asks twice (:data:`CONFIRM_WAYS`).
+* ``preference`` (18-c, a kept preference): forgotten exactly as ``DELETE
+  /memory/preferences/{id}`` does (its snapshot, the forget, one ledger row
+  with its Undo: ``settings/page_records``), so Activity › Your day lists
+  it and its Undo puts it back.
 * ``none``: no safe way back here (an improvement approved before its
   version before was kept). It says :data:`CANNOT` and links its own page;
   it never offers an Undo that cannot be performed.
