@@ -901,14 +901,23 @@ async def _send_claimed(platform: Any, store: Any, peer: Any, pkg: Package, rec_
         await asyncio.to_thread(_set, platform.engine, rec_id, state=FAILED, outcome=NOT_SENT)
         return {"ok": False, "status": 502, "words": f"The chat could not be sent to {name}. Nothing started there."}
     at = _now()
-    # SENDING → WORKING only: an answer that already came home (BACK) stays.
-    await asyncio.to_thread(_mark_working, platform.engine, rec_id, hid, at)
+    # The chat is running on the other computer now: a fault in the steps
+    # below is logged and each step is tried on its own, so the reply still
+    # says it was sent (never a 500 over a chat that started there).
+    try:
+        # SENDING → WORKING only: an answer that already came home (BACK) stays.
+        await asyncio.to_thread(_mark_working, platform.engine, rec_id, hid, at)
+    except Exception:  # noqa: BLE001 — the row stays SENDING; the next pass settles it
+        log.warning("hand-over: the sent chat's row could not be marked working", exc_info=True)
     # The room waits for the answer as every job sent away does: past the
     # asking side's limit the wait ends in words in this chat, and the row
     # with it (:func:`note_unheard`), so a chat is never held "already with
     # desk" by an answer that never comes.
     await asyncio.to_thread(_note_waiting, platform.engine, room_id, name)
-    await asyncio.to_thread(_write_sent_line, platform, rec_id, pkg.thread_id, name, at)
+    try:
+        await asyncio.to_thread(_write_sent_line, platform, rec_id, pkg.thread_id, name, at)
+    except Exception:  # noqa: BLE001 — the work record still has the hand-over
+        log.warning("hand-over: the chat's sent line could not be written", exc_info=True)
     return {"ok": True, "status": 200, "words": sent_line(name), "id": rec_id}
 
 
