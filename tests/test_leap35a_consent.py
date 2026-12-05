@@ -305,7 +305,7 @@ async def test_off_from_chat_refuses_what_it_cannot_name(tmp_path: Any) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "What does the export screen in the bookkeeping program say?",
+        "What does the export screen in the notes program say?",
         "which programs are open?",
         "Read the window of Notepad for me",
         "What's in the Notepad window?",
@@ -351,3 +351,85 @@ def test_programs_talk_and_a_stop_arm_the_reader_and_the_switch() -> None:
     # A program Jarvis never asked about is not a stop it can serve.
     assert RD.tools_for("Stop reading Mail", names) == []
     assert RD.tools_for("Summarize my notes", names) == []
+
+
+# --------------------------------- one transaction holds the writer slot --
+# Review round 3: pysqlite runs a leading SELECT outside any transaction, so a
+# check and its write were two steps another writer could commit between. Each
+# write now takes SQLite's writer slot BEFORE its first read: a second writer
+# that tries to commit between the check and the write is turned away, and so
+# can never be written over.
+
+
+def _interloper(db_file: Any, *statements: tuple[str, tuple[Any, ...]]) -> bool:
+    """Run ``statements`` from another connection, waiting for nothing.
+    True when they committed, False when the writer slot was held."""
+    import sqlite3
+
+    con = sqlite3.connect(str(db_file), timeout=0)
+    try:
+        for sql, args in statements:
+            con.execute(sql, args)
+        con.commit()
+        return True
+    except sqlite3.OperationalError as exc:
+        assert "locked" in str(exc) or "busy" in str(exc), exc
+        return False
+    finally:
+        con.close()
+
+
+def test_a_card_answer_holds_the_writer_slot_from_its_check(tmp_path: Any, monkeypatch: Any) -> None:
+    from iron_jarvis.core.db import make_engine
+    from iron_jarvis.desktop import programs as P
+
+    db_file = tmp_path / "programs.db"
+    store = P.DesktopPrograms(make_engine(db_file))
+    path = "c:\apps\notes\notes.exe"
+    shown = store.answer(path, name="Notes", publisher="Notes Co", access="off", expect=None)
+    assert shown is not None
+    landed: list[bool] = []
+    real_same = P._same
+
+    def same_then_another_writer(now: Any, expect: Any) -> bool:
+        ok = real_same(now, expect)
+        landed.append(
+            _interloper(db_file, ("UPDATE desktopapp SET publisher = ? WHERE program_path = ?", ("Other Co", path)))
+        )
+        return ok
+
+    monkeypatch.setattr(P, "_same", same_then_another_writer)
+    after = store.answer(path, name="Notes", publisher="Notes Co", access="read", expect=shown)
+    assert landed == [False], "another writer committed between the card's check and its write"
+    assert after is not None and after["access"] == "read" and after["publisher"] == "Notes Co"
+
+
+def test_a_settings_switch_holds_the_writer_slot_from_its_check(tmp_path: Any, monkeypatch: Any) -> None:
+    from iron_jarvis.core.db import make_engine
+    from iron_jarvis.desktop import never as N
+    from iron_jarvis.desktop import programs as P
+
+    db_file = tmp_path / "programs.db"
+    store = P.DesktopPrograms(make_engine(db_file))
+    path = "c:\apps\notes\notes.exe"
+    store.answer(path, name="Notes", publisher="", access="off", expect=None)
+    landed: list[bool] = []
+    real_hit = N.never_hit
+
+    def hit_then_never_listed(*args: Any, **kwargs: Any) -> Any:
+        got = real_hit(*args, **kwargs)
+        # The never list gains this program, and its row goes off, meanwhile.
+        landed.append(
+            _interloper(
+                db_file,
+                ("INSERT INTO desktopnever (name, created_at) VALUES (?, ?)", ("notes.exe", "2026-01-01 00:00:00")),
+                ("UPDATE desktopapp SET access = 'off' WHERE program_path = ?", (path,)),
+            )
+        )
+        return got
+
+    monkeypatch.setattr(N, "never_hit", hit_then_never_listed)
+    after = store.switch(path, "read")
+    assert landed == [False], "another writer committed between the switch's check and its write"
+    assert after["access"] == "read"
+    assert store.never_names() == []

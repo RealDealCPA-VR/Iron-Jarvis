@@ -132,7 +132,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 ## Jarvis can read a program's window, with your permission per program (v1.663.0)
 
 In a chat in Iron Jarvis on Windows you can now ask about another program's
-window: "what does the export screen in my bookkeeping program say?",
+window: "what does the export screen in my notes program say?",
 "which programs are open?". Jarvis reads the buttons, fields, lists and text
 the program shows, the way Windows shows them to screen readers. It only
 reads: it never presses, types or moves anything there.

@@ -20,7 +20,11 @@ stopped or never shown writes nothing.
 :meth:`DesktopPrograms.answer` checks and writes in ONE transaction: the yes
 lands only on the row that was asked about (none, or the same access and
 publisher), so a switch the user flipped in Settings while the card was open
-is never overwritten by the card's answer.
+is never overwritten by the card's answer. Every write here takes SQLite's
+writer slot BEFORE its first read (``BEGIN IMMEDIATE``, :func:`_writing`):
+pysqlite runs a leading SELECT outside any transaction, so without it a
+Settings switch or a never-list addition could commit between the check and
+the write and be written over.
 
 The never list's own rows (``desktopnever``): a name or a program file the
 user added. There is no way to remove one: no method, route or tool (D-35.1).
@@ -30,12 +34,17 @@ Every method here is BLOCKING (SQLite): call it through ``asyncio.to_thread``.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
 from sqlmodel import Field, Session, SQLModel, select
 
 from ..core.ids import utcnow
+
+log = logging.getLogger("iron_jarvis.desktop.programs")
 
 ACCESS_OFF = "off"
 ACCESS_READ = "read"
@@ -87,6 +96,28 @@ def clean_never_name(raw: Any) -> str:
     """A never-list addition as kept: one line, trimmed, lower case."""
     text = " ".join(str(raw or "").split()).strip().strip('"').casefold()
     return text[:NEVER_NAME_MAX]
+
+
+@contextmanager
+def _writing(engine: Any) -> Iterator[Session]:
+    """A session whose transaction holds SQLite's writer slot from its FIRST
+    statement (``BEGIN IMMEDIATE``), so a check and the write it guards are
+    one transaction no other writer can commit inside. Same reasoning as
+    ``SearchIndex._begin_immediate``. A failure to take the slot UP FRONT
+    (another engine) degrades to the deferred transaction, logged."""
+    with Session(engine) as db:
+        try:
+            raw = db.connection().connection
+            driver = getattr(raw, "driver_connection", None) or raw
+            if not getattr(driver, "in_transaction", False):
+                cur = raw.cursor()
+                try:
+                    cur.execute("BEGIN IMMEDIATE")
+                finally:
+                    cur.close()
+        except Exception:  # noqa: BLE001 — degrade to a deferred transaction
+            log.debug("BEGIN IMMEDIATE unavailable; using a deferred transaction", exc_info=True)
+        yield db
 
 
 def _row(rec: DesktopApp) -> dict[str, Any]:
@@ -164,7 +195,7 @@ class DesktopPrograms:
             raise ValueError("a program needs its file's full path")
         if access not in SETTABLE:
             raise ValueError("access must be off or read")
-        with Session(self._engine) as db:
+        with _writing(self._engine) as db:
             rec = db.get(DesktopApp, key)
             now = _row(rec) if rec is not None else None
             if not _same(now, expect):
@@ -187,7 +218,7 @@ class DesktopPrograms:
         key = clean_path(path)
         if access not in PROGRAM_ACCESS:
             raise ValueError("access must be off, read or act")
-        with Session(self._engine) as db:
+        with _writing(self._engine) as db:
             rec = db.get(DesktopApp, key) if key else None
             if rec is None:
                 raise KeyError(key)
@@ -211,7 +242,7 @@ class DesktopPrograms:
             raise ValueError("access must be off or read")
         from .never import never_hit  # noqa: PLC0415
 
-        with Session(self._engine) as db:
+        with _writing(self._engine) as db:
             rec = db.get(DesktopApp, key) if key else None
             if rec is None:
                 raise KeyError(key)
@@ -266,7 +297,7 @@ class DesktopPrograms:
             raise NeverRefused("Say which program: its name or its program file, like notes.exe.")
         from .never import matches_extra  # noqa: PLC0415
 
-        with Session(self._engine) as db:
+        with _writing(self._engine) as db:
             if db.get(DesktopNever, name) is not None:
                 return name, False
             count = len(db.exec(select(DesktopNever)).all())

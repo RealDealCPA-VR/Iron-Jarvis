@@ -105,12 +105,12 @@ def test_the_words_arm_the_readers_in_the_chat_lanes(app_platform: Any, monkeypa
         body = ChatBody(messages=[{"role": "user", "content": text}], auto_tools=True)
         return list(CT._resolve_armed_tools(d, body)[0])
 
-    got = armed("What does the export screen in the bookkeeping program say?")
+    got = armed("What does the export screen in the notes program say?")
     assert "desktop_windows" in got and "desktop_look" in got
     assert "desktop_look" not in armed("What does this web page say?")
     # Where the PC cannot read windows, nothing is armed.
     monkeypatch.setattr(desktop_client, "available", lambda: False)
-    assert "desktop_look" not in armed("What does the export screen in the bookkeeping program say?")
+    assert "desktop_look" not in armed("What does the export screen in the notes program say?")
 
 
 def test_talk_about_programs_brings_the_reader_and_a_stop_the_switch(app_platform: Any) -> None:
