@@ -44,6 +44,9 @@ class _SpeakBody(BaseModel):
     local_only: bool = False
     #: The page's reading this sentence belongs to (Stop names it).
     reply: str = Field(default="", max_length=80)
+    #: Settings' "Hear a sample": read once the files are here, whichever
+    #: voice reads replies, so the voice can be heard before it is chosen.
+    sample: bool = False
 
 
 class _SpeakStopBody(BaseModel):
@@ -324,13 +327,15 @@ def register(app: FastAPI, d) -> None:
     async def voice_speak(body: _SpeakBody) -> Response:
         """One sentence in the natural voice, as a WAV file. 413 over the
         limit, 429 with four in hand, 409 once stopped, 503 in words when this
-        PC's voice is not chosen, not downloaded or could not start (the page
-        then reads with the Windows voice and says why, D-37.4)."""
+        PC's voice is not chosen (a ``sample`` skips only that), not
+        downloaded or could not start (the page then reads with the Windows
+        voice and says why, D-37.4)."""
         text = str(body.text or "")
         if len(text.strip()) > _vs.MAX_CHARS:
             raise HTTPException(413, f"A sentence to read aloud may be at most {_vs.MAX_CHARS} characters.")
         cap = await asyncio.to_thread(_vs.speak_capability, d.platform)
-        if not cap["available"]:
+        # A sample needs only the files; a reply also needs the voice chosen.
+        if not (cap["available"] or (body.sample and cap["download"]["state"] == _vm.READY)):
             raise HTTPException(503, cap["words"])
         voice = body.voice if body.voice in _vm.VOICES else cap["voice"]
         try:

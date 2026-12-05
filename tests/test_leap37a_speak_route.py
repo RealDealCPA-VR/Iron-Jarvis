@@ -133,6 +133,33 @@ def test_the_two_settings_rows_go_through_the_writer_with_undo(client, monkeypat
     assert bad.status_code == 400
 
 
+def test_hear_a_sample_reads_once_the_files_are_here_whichever_voice_reads_replies(client, monkeypatch):
+    # Not downloaded: a sample is refused like a reply (nothing is started).
+    r = client.post("/voice/speak", json={"text": "Hello.", "sample": True})
+    assert r.status_code == 503
+    assert S.service_for(client.app.state.platform.config.home).started == 0
+    svc = _downloaded(client, monkeypatch)
+    assert client.put("/settings/values", json={"values": {"voice_speak_backend": "system"}}).status_code == 200
+    # This computer's own voice reads replies: a reply's sentence is refused,
+    # Settings' sample is read (the voice can be heard before it is chosen).
+    assert client.post("/voice/speak", json={"text": "Hello."}).status_code == 503
+    sample = client.post("/voice/speak", json={"text": "Hello.", "sample": True})
+    assert sample.status_code == 200 and sample.content[:4] == b"RIFF"
+    assert svc.started == 1
+
+
+def test_a_voice_that_cannot_start_is_said_in_plain_words_on_the_route_and_the_status(client, monkeypatch):
+    _downloaded(client, monkeypatch)
+    r = client.post("/voice/speak", json={"text": "nomodule here"})
+    assert r.status_code == 503
+    detail = r.json()["detail"]
+    assert detail == S.FELL_BACK.format(why="a part it needs is missing from this install")
+    st = client.get("/voice/speak/status").json()
+    assert st["last_problem"] == "a part it needs is missing from this install"
+    for words in (detail, st["last_problem"]):
+        assert "ModuleNotFoundError" not in words and "onnxruntime" not in words and "Error" not in words
+
+
 def test_a_local_only_chats_sentence_is_read_here(client, monkeypatch):
     _downloaded(client, monkeypatch)
     r = client.post("/voice/speak", json={"text": "Stays here.", "local_only": True, "thread_id": "t1"})

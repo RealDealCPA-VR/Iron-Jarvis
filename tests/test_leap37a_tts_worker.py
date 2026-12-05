@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -212,16 +213,40 @@ def test_a_worker_that_left_while_idle_is_started_again_for_the_same_sentence(tm
         svc.shutdown()
 
 
-def test_a_failed_sentence_is_said_by_the_worker_in_words(tmp_path, spawned):
+#: Engine words that must never reach the screen (G8): an exception's
+#: name, a runtime's own text, an errno.
+ENGINE_WORDS = re.compile(r"[A-Za-z]*(?:Error|Exception)\b|ONNX|INVALID_PROTOBUF|No module named|\[Errno|stand-in")
+
+
+@pytest.mark.parametrize(
+    "sentence, plain",
+    [
+        # the real worker's answer when the runtime is missing from the install
+        ("nomodule here", "a part it needs is missing from this install"),
+        # a raw runtime error with no kind (a damaged model)
+        ("onnxbad here", "its files are missing or damaged"),
+        # any other raw reason with no kind
+        ("please fail", "it stopped while reading"),
+    ],
+)
+def test_a_failed_sentence_is_said_in_plain_words_never_the_workers_raw_text(tmp_path, spawned, sentence, plain):
     svc = _service(tmp_path)
     try:
         with pytest.raises(S.SpeakRefused) as bad:
-            asyncio.run(svc.speak("please fail", "af_heart"))
+            asyncio.run(svc.speak(sentence, "af_heart"))
         assert bad.value.status == 503
-        assert "the stand-in was told to fail" in bad.value.words
-        assert svc.last_problem.startswith("RuntimeError")
+        assert bad.value.words == S.FELL_BACK.format(why=plain)
+        assert svc.last_problem == plain
+        assert not ENGINE_WORDS.search(bad.value.words), bad.value.words
+        assert not ENGINE_WORDS.search(svc.last_problem)
     finally:
         svc.shutdown()
+
+
+def test_every_kind_the_worker_sends_has_plain_words():
+    assert set(W.KINDS) == set(S.REASONS)
+    for words in S.REASONS.values():
+        assert not ENGINE_WORDS.search(words)
 
 
 # --------------------------------------------------------------------------- #
@@ -336,8 +361,39 @@ def test_the_worker_loop_answers_each_line_and_lives_on_after_a_failure():
     assert why == "eof"
     assert out[0] == {"ok": True}
     assert out[1]["ok"] is False and "not understood" in out[1]["error"]
-    assert out[2] == {"ok": False, "error": "RuntimeError: bad sentence"}
+    assert out[2] == {"ok": False, "kind": "read", "error": "RuntimeError: bad sentence"}
     assert out[3]["ok"] is True and _is_wav(base64.b64decode(out[3]["wav"]))
+
+
+def test_the_worker_names_the_kind_of_each_failure():
+    """Loading: a missing runtime is "part", damaged files "files", any
+    other load failure "load"; reading: "read" (an OSError "files")."""
+
+    def make_with(exc):
+        def make(folder):
+            raise exc
+
+        return make
+
+    def ask(make):
+        out: list[dict] = []
+        W.serve(iter([json.dumps({"op": "speak", "folder": "f", "text": "hi"})]),
+                lambda s: out.append(json.loads(s)), make=make, idle_s=5)
+        return out[0]
+
+    assert ask(make_with(ModuleNotFoundError("No module named 'onnxruntime'")))["kind"] == "part"
+    assert ask(make_with(ImportError("DLL load failed while importing onnxruntime_pybind11_state")))["kind"] == "part"
+    assert ask(make_with(W.FilesDamaged("the natural voice's files are missing or damaged")))["kind"] == "files"
+    assert ask(make_with(FileNotFoundError(2, "No such file")))["kind"] == "files"
+    assert ask(make_with(RuntimeError("[ONNXRuntimeError] : 1 : FAIL")))["kind"] == "load"
+    said = ask(_FakeEngine)
+    assert said["ok"] is True
+
+    class _Breaks(_FakeEngine):
+        def speak(self, text, voice, speed):
+            raise ValueError("shape mismatch")
+
+    assert ask(_Breaks)["kind"] == "read"
 
 
 def test_the_worker_exits_after_its_idle_time():
@@ -396,7 +452,7 @@ def test_the_engine_pads_the_ids_picks_the_style_row_by_their_count_and_writes_2
 
 
 def test_the_engine_refuses_files_that_do_not_match_before_loading_anything(tmp_path):
-    with pytest.raises(RuntimeError, match="missing or damaged"):
+    with pytest.raises(W.FilesDamaged, match="missing or damaged"):
         W.KokoroEngine(tmp_path)
 
 
@@ -533,6 +589,36 @@ def test_a_download_refuses_a_full_drive_cancels_and_remove_waits_for_it(tmp_pat
     assert not M.present(dl.where, src)
     dl.remove()
     assert not dl.where.exists()
+
+
+@pytest.mark.parametrize(
+    "exc, plain",
+    [
+        (lambda: __import__("urllib.error").error.URLError(__import__("socket").gaierror(11001, "getaddrinfo failed")),
+         "the internet could not be reached"),
+        (lambda: __import__("urllib.error").error.HTTPError("http://x", 404, "Not Found", {}, None),
+         "its publisher's server did not send the file"),
+        (lambda: TimeoutError("timed out"), "the connection stopped sending"),
+        (lambda: __import__("urllib.error").error.URLError(TimeoutError("timed out")), "the connection stopped sending"),
+        (lambda: ConnectionResetError(10054, "An existing connection was forcibly closed"),
+         "the internet could not be reached"),
+        (lambda: PermissionError(13, "Permission denied"), "a file could not be saved on this PC"),
+        (lambda: ValueError("odd"), "something went wrong while downloading"),
+    ],
+)
+def test_a_download_that_stops_says_why_in_plain_words(tmp_path, exc, plain):
+    def open_(url, timeout):
+        raise exc()
+
+    src = _source_for(tmp_path, {"a.bin": b"x" * 10})
+    dl = M.Download(tmp_path, source=src, opener=open_, disk_usage=_roomy)
+    dl.start()
+    dl.wait()
+    view = dl.view()
+    assert view["state"] == M.FAILED
+    assert f"({plain})" in view["words"]
+    assert not ENGINE_WORDS.search(view["words"]), view["words"]
+    assert "getaddrinfo" not in view["words"] and "Errno" not in view["words"]
 
 
 # --------------------------------------------------------------------------- #

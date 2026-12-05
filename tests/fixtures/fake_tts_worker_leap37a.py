@@ -4,7 +4,11 @@ wire (one JSON request per line in, one JSON line out), no model.
 The sentence decides what it does:
 * contains "sleep": never answers (a hung worker);
 * contains "die": exits without answering (a worker that ended);
-* contains "fail": answers ``{"ok": false}``;
+* contains "fail": answers ``{"ok": false}`` with a raw reason and no kind
+  (as an older worker would);
+* contains "nomodule": answers as the real worker does when its runtime is
+  missing from the install (kind "part", the raw ModuleNotFoundError);
+* contains "onnxbad": a raw runtime error with no kind (a damaged model);
 * anything else: a tiny WAV file whose only sample count is the text's length.
 
 It writes its own pid on start into the file named by the first argument
@@ -47,7 +51,11 @@ def main() -> int:
                 continue
             if "die" in text:
                 return 0
-            if "fail" in text:
+            if "nomodule" in text:
+                out = {"ok": False, "kind": "part", "error": "ModuleNotFoundError: No module named 'onnxruntime'"}
+            elif "onnxbad" in text:
+                out = {"ok": False, "error": "[ONNXRuntimeError] : 7 : INVALID_PROTOBUF : Load model failed"}
+            elif "fail" in text:
                 out = {"ok": False, "error": "RuntimeError: the stand-in was told to fail"}
             else:
                 out = {"ok": True, "wav": base64.b64encode(_wav(len(text))).decode("ascii"), "seconds": 0.01}

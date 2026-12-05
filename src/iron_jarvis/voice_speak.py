@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import queue
 import subprocess
@@ -60,6 +61,51 @@ DEFAULT_BACKEND = "this_pc"
 
 #: What the page says when this PC's voice could not read a reply (D-37.4).
 FELL_BACK = "The natural voice could not start ({why}), so this computer's own voice read it."
+
+#: The worker's reason (``tts_worker.KINDS``) in plain words: the ONLY words
+#: of a worker's refusal that reach the screen (the chat's one line, Settings'
+#: "The last time it could not start", the doctor). Its raw text (an
+#: exception's name, a runtime's message) goes to the log (G8, north star 7).
+REASONS = {
+    "files": "its files are missing or damaged",
+    "part": "a part it needs is missing from this install",
+    "load": "it could not load the voice",
+    "read": "it stopped while reading",
+}
+
+log = logging.getLogger(__name__)
+
+
+def reason_kind(raw: str) -> str:
+    """The kind of a raw reason that came with none (an older worker): the
+    words in it decide, else "it stopped while reading"."""
+    low = str(raw or "").lower()
+    if any(w in low for w in ("modulenotfounderror", "importerror", "no module named", "dll load failed")):
+        return "part"
+    if any(w in low for w in ("missing or damaged", "no_suchfile", "invalid_protobuf", "filenotfounderror",
+                              "no such file")):
+        return "files"
+    return "read"
+
+
+def plain_reason(answer: "dict[str, Any]") -> str:
+    """A worker's ``{"ok": false}`` answer as plain words; its raw text is
+    logged (masked), never returned."""
+    raw = str(answer.get("error") or "")
+    kind = str(answer.get("kind") or "")
+    if kind not in REASONS:
+        kind = reason_kind(raw)
+    try:
+        from .providers.failure_words import mask_failure_text  # noqa: PLC0415
+
+        shown = mask_failure_text(raw)
+    except Exception:  # noqa: BLE001
+        shown = kind
+    try:
+        log.warning("the natural voice could not read a sentence (%s): %s", kind, shown[:500])
+    except Exception:  # noqa: BLE001 — logging never breaks the answer
+        pass
+    return REASONS[kind]
 
 
 class SpeakRefused(Exception):
@@ -278,7 +324,7 @@ class SpeakService:
                     raise SpeakRefused(503, FELL_BACK.format(why=self.last_problem)) from None
                 worker.fresh = False
                 if not out.get("ok"):
-                    self.last_problem = str(out.get("error") or "no reason was given")[:200]
+                    self.last_problem = plain_reason(out)
                     raise SpeakRefused(503, FELL_BACK.format(why=self.last_problem))
                 try:
                     wav = base64.b64decode(str(out.get("wav") or ""), validate=True)

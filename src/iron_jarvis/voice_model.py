@@ -407,8 +407,32 @@ def _failure_words(exc: Exception) -> str:
             f"The download stopped: {exc} did not match the file its publisher released, so it was not kept. "
             "Try again later."
         )
-    reason = getattr(exc, "reason", None) or exc.__class__.__name__
-    return f"The download stopped ({str(reason)[:120]}). Nothing unfinished was kept. Check the internet connection and try again."
+    return f"The download stopped ({failure_reason(exc)}). Nothing unfinished was kept. Try again."
+
+
+def failure_reason(exc: BaseException) -> str:
+    """Why a download stopped, in plain words. Never an exception's name or
+    a system's message (``[Errno …]``, ``getaddrinfo failed``): those are
+    engine words (G8); the raw text goes to the log."""
+    import logging  # noqa: PLC0415
+    import socket  # noqa: PLC0415
+    import urllib.error  # noqa: PLC0415
+
+    try:
+        logging.getLogger(__name__).warning(
+            "the natural voice's download stopped: %s", f"{exc.__class__.__name__}: {exc}"[:500]
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    if isinstance(exc, urllib.error.HTTPError):
+        return "its publisher's server did not send the file"
+    if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(getattr(exc, "reason", None), TimeoutError):
+        return "the connection stopped sending"
+    if isinstance(exc, (urllib.error.URLError, ConnectionError, socket.gaierror)):
+        return "the internet could not be reached"
+    if isinstance(exc, OSError):
+        return "a file could not be saved on this PC"
+    return "something went wrong while downloading"
 
 
 _DOWNLOADS: dict[str, Download] = {}

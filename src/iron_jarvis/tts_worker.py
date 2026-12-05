@@ -11,7 +11,9 @@ JSON line on stdout:
 * ``{"op": "ping"}`` -> ``{"ok": true}``
 * ``{"op": "speak", "folder", "text", "voice", "speed"}`` ->
   ``{"ok": true, "wav": <base64 24 kHz mono 16-bit WAV>, "seconds": n}`` or
-  ``{"ok": false, "error": <words>}``
+  ``{"ok": false, "kind": <one of KINDS>, "error": <the raw reason>}``: the
+  daemon shows only the plain words for ``kind`` (``voice_speak.REASONS``)
+  and keeps ``error`` for its log, never the screen (G8).
 
 It exits by itself after :data:`IDLE_S` (5 minutes) with no request, and on
 end of input (the daemon went away). The files are checked against
@@ -41,6 +43,11 @@ SAMPLE_RATE = 24000
 IDLE_S = 300.0
 THREADS = 2
 SPEED_MIN, SPEED_MAX = 0.5, 2.0
+#: Why a sentence could not be read, as a kind the daemon words plainly:
+#: the files are missing or damaged; a part it needs (onnxruntime, numpy, a
+#: DLL) is missing from this install; the voice would not load from files
+#: that are fine; it stopped while reading.
+KINDS = ("files", "part", "load", "read")
 #: Silence put between two pieces of one sentence.
 GAP_S = 0.12
 
@@ -59,6 +66,19 @@ def wav_bytes(samples: Any, rate: int = SAMPLE_RATE) -> bytes:
     return buf.getvalue()
 
 
+class FilesDamaged(RuntimeError):
+    """The files are not the ones their publisher released."""
+
+
+def kind_of(exc: BaseException, *, loading: bool) -> str:
+    """Which of :data:`KINDS` a failure is."""
+    if isinstance(exc, ImportError):  # ModuleNotFoundError, a DLL that will not load
+        return "part"
+    if isinstance(exc, (FilesDamaged, OSError)):
+        return "files"
+    return "load" if loading else "read"
+
+
 class KokoroEngine:
     """Kokoro-82M on onnxruntime. ``session`` and ``lexicons`` are for tests
     (a stand-in model and word list); otherwise both are read from the
@@ -74,7 +94,7 @@ class KokoroEngine:
     ) -> None:
         self.folder = Path(folder)
         if check and not M.verify(self.folder):
-            raise RuntimeError("the natural voice's files are missing or damaged")
+            raise FilesDamaged("the natural voice's files are missing or damaged")
         if session is None:
             import onnxruntime as ort  # noqa: PLC0415
 
@@ -143,15 +163,22 @@ def _answer(req: dict[str, Any], engines: dict[str, Any], make: Callable[[str], 
     if op == "ping":
         return {"ok": True}
     if op != "speak":
-        return {"ok": False, "error": f"unknown request {str(op)[:40]!r}"}
+        return {"ok": False, "kind": "read", "error": f"unknown request {str(op)[:40]!r}"}
     folder = str(req.get("folder") or "")
+    loading = False
     try:
         engine = engines.get(folder)
         if engine is None:
+            loading = True
             engine = engines[folder] = make(folder)
+            loading = False
         wav, seconds = engine.speak(str(req.get("text") or ""), str(req.get("voice") or ""), req.get("speed") or 1.0)
-    except Exception as exc:  # noqa: BLE001 — answered in words, the worker lives on
-        return {"ok": False, "error": f"{exc.__class__.__name__}: {str(exc)[:200]}"}
+    except Exception as exc:  # noqa: BLE001 — answered as a kind, the worker lives on
+        return {
+            "ok": False,
+            "kind": kind_of(exc, loading=loading),
+            "error": f"{exc.__class__.__name__}: {str(exc)[:200]}",
+        }
     return {"ok": True, "wav": base64.b64encode(wav).decode("ascii"), "seconds": seconds}
 
 
@@ -190,7 +217,7 @@ def serve(
             if not isinstance(req, dict):
                 raise ValueError("not an object")
         except ValueError:
-            write(json.dumps({"ok": False, "error": "the request was not understood"}))
+            write(json.dumps({"ok": False, "kind": "read", "error": "the request was not understood"}))
             continue
         write(json.dumps(_answer(req, engines, make)))
 
