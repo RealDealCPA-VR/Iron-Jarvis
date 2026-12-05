@@ -1903,6 +1903,38 @@ def _running_tool_sessions(platform: Any) -> set[str]:
     return out
 
 
+#: 14-c review: a Build › Code limit card whose reset time is not known is
+#: believed this long after it came (a coding plan's usage window).
+LIMIT_UNKNOWN_S = 5 * 3600
+
+
+def _naive_utc(at: datetime) -> datetime:
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _tool_at_limit(platform: Any, sid: str, now: datetime) -> bool:
+    """14-c review: does the Build › Code session show its account's limit
+    card now (the tool said so: ``hosted/service`` ``live.limit``)? Until
+    its reset when known, else :data:`LIMIT_UNKNOWN_S` after the card came.
+    This covers a session on this PC's own sign-in, which Iron-Proxy's
+    cached word never does. ``now`` is naive UTC (:func:`_now`). Never
+    raises; no live session or no card = no."""
+    try:
+        live = dict(getattr(getattr(platform, "hosted", None), "live", None) or {}).get(sid)
+        if live is None or getattr(live, "limit", None) is None:
+            return False
+        reset = getattr(live, "limit_reset", None)
+        if isinstance(reset, datetime):
+            return now < _naive_utc(reset)
+        try:
+            since = _naive_utc(datetime.fromisoformat(str(getattr(live, "limit_since", "") or "")))
+        except ValueError:
+            return True  # a card with no time: wait
+        return (now - since).total_seconds() < LIMIT_UNKNOWN_S
+    except Exception:  # noqa: BLE001 — cannot tell: the pinned call refuses without spending
+        return False
+
+
 def several_accounts_on(platform: Any) -> bool:
     """Does Iron-Proxy (Several accounts) hand out the coding plans' logins
     now? Then a call that names no account lands on whichever one is free.
@@ -2045,7 +2077,9 @@ def _next_tool_job(platform: Any, *, now: datetime, start: datetime,
         try:
             from ..harness.library import account_refusal
 
-            refused = bool(account_refusal(platform, {"account": account}))
+            refused = bool(account_refusal(
+                platform, {"account": account, "account_limit": _tool_at_limit(platform, ref, now)},
+            ))
         except Exception:  # noqa: BLE001 — unknown is not a refusal
             refused = False
         if refused:
@@ -2081,8 +2115,9 @@ def _next_tool_job(platform: Any, *, now: datetime, start: datetime,
 def _tool_still_ready(platform: Any, job: Job) -> str:
     """14-c: :func:`_still_ready` for a Build › Code session: still there,
     not archived, unchanged since the pick (its ``updated_at``), no reply
-    running in it, the same tool and account, and (for a session on this
-    PC's own sign-in) Several accounts still off. BLOCKING."""
+    running in it, the same tool and account, (for a session on this PC's
+    own sign-in) Several accounts still off, and no limit card showing
+    (:func:`_tool_at_limit`). BLOCKING."""
     try:
         with session_scope(platform.engine) as db:
             got = _tool_rows(db, [job.ref]).get(job.ref)
@@ -2099,6 +2134,8 @@ def _tool_still_ready(platform: Any, job: Job) -> str:
         return WAIT_RUNNING
     if not account and several_accounts_on(platform):
         return WAIT_CHANGED
+    if _tool_at_limit(platform, job.ref, _now()):
+        return WAIT_ACCOUNT
     return ""
 
 

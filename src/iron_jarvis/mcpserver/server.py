@@ -765,13 +765,27 @@ def _code_project(d, pane_id: str, workspace: Path) -> "str | None":
         return None
 
 
+def _holds_home(folder: str) -> bool:
+    """14-c review: is *folder* the user's home folder or one that holds it
+    (a drive root)? Unsure = yes. Never raises."""
+    if not folder:
+        return True
+    try:
+        f, home = Path(folder).resolve(), Path.home().resolve()
+        return f == home or f in home.parents
+    except Exception:  # noqa: BLE001 — unsure: too wide
+        return True
+
+
 def door_of(d, pane_id: str) -> Any:
     """14-c: the :class:`~iron_jarvis.workmap.tools.Door` an MCP call comes
     in on: the folder the owner OPENED the Build › Code session in (its
     row's folder; a session on its own branch: the folder the owner picked,
     never its copy, ``hosted/session_git.checkout_from``) and the session's
-    id, or the folder a Build terminal was started in. ``Door("")`` when
-    none is on record (the work record then lists nothing). BLOCKING (one
+    id, or the folder a Build terminal was started in (never its home
+    folder or a folder holding it, the start folder of a terminal given
+    none: :func:`_holds_home`). ``Door("")`` when none is on record (the
+    work record then lists nothing). BLOCKING (one
     row read); never raises."""
     from ..hosted.jarvis_tools import session_of
     from ..workmap.tools import Door
@@ -795,7 +809,10 @@ def door_of(d, pane_id: str) -> Any:
             store = getattr(platform, "pane_tokens", None) or getattr(d, "pane_tokens", None)
             lookup = getattr(store, "pane_lookup", None)
             pane = lookup(pane_id) if callable(lookup) else None
-        return Door(str(getattr(pane, "cwd", "") or "").strip())
+        cwd = str(getattr(pane, "cwd", "") or "").strip()
+        # A terminal started with no folder starts in the home folder
+        # (terminals/session.py): a door that wide is no folder at all.
+        return Door("" if _holds_home(cwd) else cwd)
     except Exception:  # noqa: BLE001 — no folder known: nothing is listed
         logger.debug("the door's folder could not be read for %s", pane_id, exc_info=True)
         return Door("")

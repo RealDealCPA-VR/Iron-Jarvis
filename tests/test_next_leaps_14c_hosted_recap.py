@@ -49,6 +49,9 @@ from iron_jarvis.workmap import recap as R
 from iron_jarvis.workmap.index import work_map
 from iron_jarvis.workmap.models import RECAP_KEPT, RECAP_NONE, WorkRecap
 
+#: The real refusal, read before a fixture stubs it.
+REAL_ACCOUNT_REFUSAL = library.account_refusal
+
 ASK = "Fix the CSV export so the dates come out as day, month, year."
 SAID = "The dates now come out as day, month, year. The empty rows still print a blank line."
 GOOD = (
@@ -287,6 +290,44 @@ def test_an_account_that_cannot_be_used_waits(scene, monkeypatch):
     stats = _pass(scene)
     assert not scene.calls and _recap(scene, sid) is None
     assert stats["wrote"]["reason"] == R.WAIT_ACCOUNT
+
+
+def _limit_card(scene, sid, *, reset=None, since_minutes=10.0):
+    """The session shows its account's limit card (``hosted/service``)."""
+    from iron_jarvis.hosted import service as HS
+
+    since = (utcnow() - timedelta(minutes=since_minutes)).isoformat()
+    HS.service_for(scene.platform).live[sid] = SimpleNamespace(
+        turn=None, log=None, limit=object(), limit_reset=reset, limit_since=since)
+
+
+@pytest.mark.parametrize("card,waits", [
+    ({}, True),  # reset not known, the card is ten minutes old
+    ({"reset": utcnow() + timedelta(hours=1)}, True),
+    ({"reset": utcnow() - timedelta(minutes=1)}, False),  # the limit has reset
+    ({"since_minutes": R.LIMIT_UNKNOWN_S / 60 + 5}, False),  # an old card with no reset time
+])
+def test_a_session_on_its_own_sign_in_showing_its_limit_card_waits(scene, monkeypatch, card, waits):
+    """14-c review: Iron-Proxy's cached word never covers this PC's own
+    sign-in; the session's own limit card does (G7)."""
+    monkeypatch.setattr(library, "account_refusal", REAL_ACCOUNT_REFUSAL)
+    sid = _session(scene)
+    _limit_card(scene, sid, **card)
+    stats = _pass(scene)
+    if waits:
+        assert not scene.calls and R.WAIT_ACCOUNT in stats["waiting"] and _recap(scene, sid) is None
+    else:
+        assert len(scene.calls) == 1 and _recap(scene, sid).state == RECAP_KEPT
+
+
+def test_a_limit_card_after_the_pick_sends_nothing(scene):
+    sid = _session(scene)
+    scene.wm.refresh(force=True)
+    job, _stats = R.next_job(scene.platform)
+    assert job is not None and job.ref == sid
+    _limit_card(scene, sid)
+    got = asyncio.run(R.write_one(scene.platform, job))
+    assert got == {"state": "", "reason": R.WAIT_ACCOUNT} and not scene.calls and _recap(scene, sid) is None
 
 
 # --------------------------------------------------------------------------- #

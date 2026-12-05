@@ -2886,6 +2886,8 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("harness/attempts.py", "_auto_pick.add"): "the menu's rows; a paired computer's never picked by itself",
         ("harness/change_read.py", "ChangeRead._pick"): "a choice of reviewer (None: the helper's review stands)",
         ("harness/council.py", "tool_seat"): "coding tools' own providers (W.PROVIDERS)",
+        ("workmap/recap.py", "_next_tool_job"): "coding tools' own providers (recap.TOOL_PROVIDERS, "
+                                                "checked below): never a paired computer's",
         ("harness/council.py", "model_seat"): "its caller ran attempts.check_target first, which asks",
         ("harness/followups.py", "suggest"): "no suggestions; the reason is never shown",
         ("harness/phone_code.py", "uses_words"): "built only after problem() passed (propose), which asks",
@@ -2914,6 +2916,11 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("skills/own_model.py", "place_words"): "read only for a model that stays",
         ("skills/own_model.py", "preferred"): "a pick (None when it leaves); available is asked after",
     }
+    # 14-c: _next_tool_job's reason above holds only while every coding
+    # tool's provider is the tool's own vendor, never a paired computer's.
+    from iron_jarvis.workmap import recap as RC
+
+    assert RC.TOOL_PROVIDERS and not [p for p in RC.TOOL_PROVIDERS.values() if is_peer_provider(p)]
     rule = {"peer_gone", "peer_gone_name"}  # providers/egress.py: the gone check itself
     wrappers = {  # a place reaches the rule only through this helper of its own file, which calls it
         ("agents/model_team.py", "peer_gone_refusal"): "calls egress.peer_gone_name and words a member's refusal",

@@ -322,6 +322,25 @@ def test_a_build_terminal_answers_for_the_folder_it_was_started_in(scene):
     assert _post(scene, "tools/list", session=session).status_code == 403
 
 
+def test_a_terminal_in_the_home_folder_or_above_it_lists_nothing(scene, monkeypatch):
+    """14-c review: a terminal started with no folder starts in the home
+    folder (``terminals/session.py``); that door, or one holding it, is no
+    folder, so nothing is listed. A folder inside home still answers."""
+    me = scene.tmp / "me"
+    me.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(me))
+    monkeypatch.setenv("HOME", str(me))
+    assert SRV.Path.home() == me
+    for cwd, want in ((me, ""), (scene.tmp, ""), (SRV.Path(me.anchor), ""), (scene.site, str(scene.site))):
+        _terminal(scene, cwd)
+        assert SRV.door_of(scene.app.state.d, PANE_ID).folder == want, cwd
+    _chat(scene, "Site header redesign", me)
+    _terminal(scene, me)
+    session = _init(scene)
+    said = _text(_ask(scene, session))
+    assert WT.DOOR_NO_FOLDER in said and "Site header redesign" not in said
+
+
 def test_a_branch_session_answers_for_the_folder_the_owner_picked(scene):
     """22-b: a session on its own branch works in a copy; the door is the
     folder the owner picked (``session_git.checkout_from``)."""
