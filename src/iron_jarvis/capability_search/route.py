@@ -472,16 +472,48 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
 # --------------------------------------------------------------------------- #
 # what it found joins the reply
 # --------------------------------------------------------------------------- #
+def _cut(text: str, n: int) -> str:
+    """*text* in at most *n* characters (an ellipsis where it was cut)."""
+    if n <= 0:
+        return ""
+    if len(text) <= n:
+        return text
+    return text[: n - 1].rstrip() + "…"
+
+
+def _fit(assemble: Any, numbered: str, note: str) -> str:
+    """``assemble(numbered, note)`` in at most :data:`SECTION_CHARS`. The
+    words around them (the head, the lead and the closing rule: "ignore this
+    list", a tool that changes something is only for what the user ASKED)
+    are never cut: the numbered lines are trimmed first, then the join's
+    note. 43-b: one long entry line once cut the closing rule off the end, so
+    the model lost it whenever that entry was found with another."""
+    text = assemble(numbered, note)
+    over = len(text) - SECTION_CHARS
+    if over > 0:
+        numbered = _cut(numbered, len(numbered) - over)
+        text = assemble(numbered, note)
+        over = len(text) - SECTION_CHARS
+    if over > 0:
+        note = _cut(note, len(note) - over)
+        text = assemble(numbered, note)
+    return text
+
+
+def _numbered(lines: list[str], sep: str) -> str:
+    return sep.join(f"{n}. {line}" for n, line in enumerate(lines, 1))
+
+
 def section(lines: list[str], note: str) -> str:
-    """The system-prompt section for what was looked up ("" when nothing)."""
+    """The system-prompt section for what was looked up ("" when nothing).
+    At most :data:`SECTION_CHARS`, with :data:`SECTION_TAIL` always whole."""
     if not lines:
         return ""
-    body = [SECTION_HEAD, SECTION_LEAD]
-    body += [f"{n}. {line}" for n, line in enumerate(lines, 1)]
-    if note:
-        body.append(note)
-    body.append(SECTION_TAIL)
-    return "\n".join(body)[:SECTION_CHARS]
+
+    def assemble(numbered: str, nt: str) -> str:
+        return "\n".join([SECTION_HEAD, SECTION_LEAD] + [x for x in (numbered, nt) if x] + [SECTION_TAIL])
+
+    return _fit(assemble, _numbered(lines, "\n"), note)
 
 
 #: Intent-first release 2: what the model is told when nothing the routing
@@ -679,8 +711,7 @@ def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx:
         join_found(d, body, tools_used=[], armed=armed, msgs=[said], ctx=ctx, **lists)
         note = str(said.content or "").strip()
         if found_text:
-            body_lines = [f"{n}. {line}" for n, line in enumerate(lines, 1)]
-            text = "\n".join(body_lines + ([note] if note else []))[:SECTION_CHARS]
+            text = _fit(lambda nb, nt: "\n".join(x for x in (nb, nt) if x), _numbered(lines, "\n"), note)
         else:
             text = section(lines, note)
         # The section is capped: a line the cap cut is said again, after it.
@@ -721,10 +752,10 @@ def note_late(d: Any, routed: "Routed | None", *, armed: Any, msgs: list, ctx: A
         if not has_tool:
             return False
         FOUND.note(key, rows)
-        text = LATE_LEAD + " ".join(f"{n}. {line}" for n, line in enumerate(lines, 1)) + LATE_TAIL
+        text = _fit(lambda nb, _nt: LATE_LEAD + nb + LATE_TAIL, _numbered(lines, " "), "")
         # Iron Jarvis's own note, after the round's tool results (the join's
         # own note is added to it: ``join._say``).
-        msgs.append(LLMMessage(role="user", content=text[:SECTION_CHARS]))
+        msgs.append(LLMMessage(role="user", content=text))
         return True
     except Exception:  # noqa: BLE001
         log.debug("late routing note failed", exc_info=True)

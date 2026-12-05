@@ -202,8 +202,20 @@ function ModelRow({
 
 /** One installed model: its state, and Load / Unload / Remove where its
  *  server's kind can. Remove opens its card first; only that card's Remove
- *  removes it. At 390 px the words stack above the presses. */
-function InstalledRow({ m, node, onChanged }: { m: InstalledModel; node: string; onChanged: () => void }) {
+ *  removes it. At 390 px the words stack above the presses. What Remove
+ *  says goes up to the Installed card (`onRemoved`): the removed model's row
+ *  is gone once the list is read again, and its words with it. */
+function InstalledRow({
+  m,
+  node,
+  onChanged,
+  onRemoved,
+}: {
+  m: InstalledModel;
+  node: string;
+  onChanged: () => void;
+  onRemoved: (words: string) => void;
+}) {
   const [busy, setBusy] = useState<"" | "load" | "unload" | "card" | "remove">("");
   const [said, setSaid] = useState("");
   const [card, setCard] = useState<RemoveCard | null>(null);
@@ -221,7 +233,8 @@ function InstalledRow({ m, node, onChanged }: { m: InstalledModel; node: string;
       const out =
         kind === "load" ? await loadModel(node, m.id) : kind === "unload" ? await unloadModel(node, m.id) : await removeModel(node, m.id);
       setCard(null);
-      setSaid(out.words);
+      if (kind === "remove") onRemoved(out.words);
+      else setSaid(out.words);
       onChanged();
     } catch (e) {
       setErr(errorWords(e));
@@ -324,6 +337,8 @@ export function ModelLibrary() {
   const [found, setFound] = useState<LibraryView["search"] | null>(null);
   const [searching, setSearching] = useState(false);
   const [downloads, setDownloads] = useState<Download[]>([]);
+  // What the last Remove said, kept on the Installed card (its row is gone).
+  const [removed, setRemoved] = useState("");
   const asked = useRef(0);
 
   const load = useCallback(async (which: string) => {
@@ -429,7 +444,10 @@ export function ModelLibrary() {
               <select
                 data-testid="library-server"
                 value={server?.id ?? ""}
-                onChange={(e) => setNode(e.target.value)}
+                onChange={(e) => {
+                  setRemoved("");
+                  setNode(e.target.value);
+                }}
                 className="min-w-0 max-w-[12rem] rounded-md border border-white/10 bg-transparent px-2 py-1 text-xs text-zinc-200"
               >
                 {view.servers.map((s) => (
@@ -462,7 +480,7 @@ export function ModelLibrary() {
         </div>
       </Card>
 
-      {server && (view.installed.length > 0 || server.actions.why || view.installed_why) && (
+      {server && (view.installed.length > 0 || server.actions.why || view.installed_why || removed) && (
         <Card title="Installed" icon={<Boxes size={15} />}>
           <div className="space-y-3">
             {server.actions.why && (
@@ -470,10 +488,21 @@ export function ModelLibrary() {
                 {server.actions.why}
               </p>
             )}
+            {removed && (
+              <p data-testid="installed-removed" role="status" className="break-words text-xs text-zinc-400">
+                {removed}
+              </p>
+            )}
             {view.installed.length > 0 ? (
               <ul data-testid="installed-list" className="divide-y divide-white/[0.05]">
                 {view.installed.map((m) => (
-                  <InstalledRow key={m.id} m={m} node={server.id} onChanged={() => void load(node)} />
+                  <InstalledRow
+                    key={m.id}
+                    m={m}
+                    node={server.id}
+                    onChanged={() => void load(node)}
+                    onRemoved={setRemoved}
+                  />
                 ))}
               </ul>
             ) : (

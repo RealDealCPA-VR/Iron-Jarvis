@@ -1593,9 +1593,11 @@ def remove(d: Any, node_id: str, model: str, *, confirmed: bool = False) -> dict
 
 
 async def announce(d: Any, action: str, result: dict[str, Any], *, by: str) -> None:
-    """One event for an action that changed something (a model loaded, one
-    the server no longer lists as loaded, one removed); nothing for one that
-    changed nothing or that the server did not confirm. Never raises."""
+    """One event for an action the server confirmed (a model it lists as
+    loaded, one it no longer lists as loaded, one removed); nothing for one it
+    did not confirm or an unload of a model that was not loaded. A Load of a
+    model that was already loaded IS recorded: it changes how long the server
+    keeps it (``keep_alive`` -1, until Unload). Never raises."""
     from ..core.events import EventType
 
     changed = {

@@ -174,7 +174,24 @@ describe("Model servers › Models › Installed", () => {
         body: { model: "qwen3:8b", confirm: true },
       }),
     );
-    expect((await screen.findByTestId("installed-said-qwen3:8b")).textContent).toMatch(/^Removed Qwen3 8B/);
+    expect((await screen.findByTestId("installed-removed")).textContent).toMatch(/^Removed Qwen3 8B/);
+  });
+
+  it("what Remove said stays once the list read again no longer has the model", async () => {
+    render(<ModelLibrary />);
+    fireEvent.click(await screen.findByTestId("installed-remove-qwen3:8b"));
+    const card = await screen.findByTestId("installed-remove-card-qwen3:8b");
+    // The server no longer lists it: the next read of the library drops it.
+    hooks.library = {
+      ...hooks.library,
+      installed_models: (hooks.library.installed_models as { id: string }[]).filter((m) => m.id !== "qwen3:8b"),
+    };
+    fireEvent.click(within(card).getByTestId("installed-remove-confirm-qwen3:8b"));
+    await waitFor(() => expect(screen.queryByTestId("installed-row-qwen3:8b")).toBeNull());
+    expect(libraryReads()).toBe(2);
+    expect(screen.getByTestId("installed-removed").textContent).toBe(
+      "Removed Qwen3 8B from Ollama on this PC; 5.2 GB of the drive is free again.",
+    );
   });
 
   it("Not now on Remove's card sends nothing", async () => {

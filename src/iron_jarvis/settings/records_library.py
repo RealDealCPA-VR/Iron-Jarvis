@@ -327,7 +327,16 @@ class _ActTool(Tool):
         except Exception:  # noqa: BLE001 — said in words, never a traceback
             return ToolResult(ok=False, error="The model server could not be asked just now.", data={"door": HREF})
         await L.announce(d, self.action, out, by="chat")
-        return ToolResult(ok=True, output=str(out.get("words") or ""), data={"door": HREF, "model": out.get("model")})
+        words = str(out.get("words") or "")
+        data = {"door": HREF, "model": out.get("model")}
+        # ok only for what the server's own list confirms: the step line and
+        # the run's record say "loaded a model" / "unloaded a model" from this
+        # flag, so a load it does not list, an unload it still lists, and an
+        # unload of a model that was not loaded are not a success (43-b).
+        done = out.get("loaded") is True if self.action == L.LOAD else out.get("unloaded") is True
+        if not done:
+            return ToolResult(ok=False, error=words, data=data)
+        return ToolResult(ok=True, output=words, data=data)
 
 
 class ModelLoadTool(_ActTool):

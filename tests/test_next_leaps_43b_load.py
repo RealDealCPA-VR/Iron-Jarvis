@@ -57,7 +57,8 @@ class Ollama:
         #: "ok" | "sticky" (an unload it takes but does not do) | "slow" (an
         #: unload it does after it answers, as Ollama's scheduler does: the
         #: next /api/ps still lists the model, the one after does not) |
-        #: "no_context" (an older Ollama that does not report context_length)
+        #: "no_context" (an older Ollama that does not report context_length) |
+        #: "unlisted" (a load it answers but does not list as loaded)
         self.mode = "ok"
         self.stopping: set[str] = set()
         self.pull_started = threading.Event()
@@ -117,7 +118,8 @@ class Ollama:
                             outer.loaded.pop(name, None)
                         return self._json(200, {"model": name, "done": True, "done_reason": "unload"})
                     ctx = (body.get("options") or {}).get("num_ctx") or outer.auto_ctx
-                    outer.loaded[name] = ctx
+                    if outer.mode != "unlisted":
+                        outer.loaded[name] = ctx
                     return self._json(200, {"model": name, "done": True, "done_reason": "load"})
                 if path == "/api/pull":
                     self.send_response(200)
@@ -593,6 +595,34 @@ async def test_model_load_and_unload_from_chat_say_what_happened(tmp_path, ollam
     assert [p["by"] for t, p in seen if t in (EventType.MODEL_LOADED, EventType.MODEL_UNLOADED)] == ["chat", "chat"]
     bad = await LT.ModelLoadTool(platform).execute({"model": "nope:1b"}, None)
     assert not bad.ok and "Download it first" in bad.error
+
+
+async def test_from_chat_what_the_server_does_not_confirm_is_not_a_success(tmp_path, ollama, monkeypatch):
+    """The step line and the run's record are worded from ``ok`` ("unloaded
+    a model"): a load the server does not list, an unload it still lists and
+    an unload of a model that was not loaded are failures, in its words."""
+    from iron_jarvis.agents.mission import fallback_line
+
+    d, _, seen = _wire(tmp_path, [_box(ollama.url)], monkeypatch=monkeypatch)
+    monkeypatch.setattr(L, "_pause", lambda _s: None)
+    platform = types.SimpleNamespace(config_writer=types.SimpleNamespace(d=d))
+    load, unload = LT.ModelLoadTool(platform), LT.ModelUnloadTool(platform)
+
+    nothing = await unload.execute({"model": QWEN}, None)
+    assert not nothing.ok and "nothing to unload" in nothing.error
+    assert fallback_line("model_unload", nothing.ok) == "tried a model unload and it failed"
+
+    ollama.mode = "unlisted"
+    unlisted = await load.execute({"model": QWEN}, None)
+    assert not unlisted.ok and "does not list it as loaded" in unlisted.error
+    assert fallback_line("model_load", unlisted.ok) == "tried a model load and it failed"
+
+    ollama.mode = "sticky"
+    assert (await load.execute({"model": QWEN}, None)).ok
+    sticky = await unload.execute({"model": QWEN}, None)
+    assert not sticky.ok and "still lists it as loaded" in sticky.error
+    assert [t for t, _p in seen if t in (EventType.MODEL_LOADED, EventType.MODEL_UNLOADED)] == [
+        EventType.MODEL_LOADED], "only the confirmed load is in Activity"
 
 
 async def test_model_remove_asks_every_time_with_its_card(tmp_path, ollama, monkeypatch):

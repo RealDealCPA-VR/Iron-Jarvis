@@ -196,6 +196,60 @@ def test_the_section_is_bounded_and_says_it_may_be_ignored():
     assert len(RT.section(["y" * 5000], "")) <= RT.SECTION_CHARS
 
 
+# 43-b: one long entry line (the local-model page step grew a sentence) cut
+# the closing rule off the section, so "ignore this list" and "only what the
+# user ASKED" were gone whenever that entry was found with another. Every
+# text capped at SECTION_CHARS keeps its closing words whole: the section,
+# the late note, and the found-text the end-of-reply question carries.
+LONG = ["a page step " + "x" * 1500, "tool `y` " + "z" * 1500]
+JOIN_NOTE = "(Now among your tools in this reply: `y`. It asks the user on a card.)"
+
+
+def test_a_long_line_never_cuts_the_sections_closing_rule():
+    text = RT.section(LONG, JOIN_NOTE)
+    assert len(text) <= RT.SECTION_CHARS
+    assert text.startswith(RT.SECTION_HEAD + "\n" + RT.SECTION_LEAD)
+    assert text.endswith("\n" + RT.SECTION_TAIL), "the closing rule is whole, and last"
+    assert JOIN_NOTE in text, "the join's note is kept before the lines are"
+    assert "1. a page step" in text and "…" in text
+    # Short ones are untouched.
+    assert RT.section(["tool `x` — do x."], "") == "\n".join(
+        [RT.SECTION_HEAD, RT.SECTION_LEAD, "1. tool `x` — do x.", RT.SECTION_TAIL])
+
+
+def test_a_long_line_never_cuts_the_late_notes_closing_rule(monkeypatch):
+    from types import SimpleNamespace
+
+    noted: list = []
+    monkeypatch.setattr(RT, "_lines_and_rows", lambda *a, **k: (list(LONG), [{}, {}]))
+    monkeypatch.setattr(J, "turn_key", lambda ctx: "turn-1")
+    monkeypatch.setattr(J.FOUND, "note", lambda key, rows: noted.append(key))
+    msgs = [SimpleNamespace(role="tool", content="r")]
+    assert RT.note_late(SimpleNamespace(), object(), armed=[J.NAME], msgs=msgs, ctx=object()) is True
+    said = msgs[-1].content
+    assert len(said) <= RT.SECTION_CHARS
+    assert said.startswith(RT.LATE_LEAD) and said.endswith(RT.LATE_TAIL), "the late note's rule is whole"
+    assert noted == ["turn-1"]
+
+
+def test_a_long_line_never_cuts_the_joins_note_in_the_found_text(monkeypatch):
+    from types import SimpleNamespace
+
+    def join_found(d, body, *, msgs, **_k):
+        msgs[0].content = JOIN_NOTE
+
+    monkeypatch.setattr(RT, "_lines_and_rows", lambda *a, **k: (list(LONG), [{}, {}]))
+    monkeypatch.setattr(J, "turn_key", lambda ctx: "turn-1")
+    monkeypatch.setattr(J.FOUND, "note", lambda key, rows: None)
+    monkeypatch.setattr(J, "join_found", join_found)
+    text = RT.join_routed(SimpleNamespace(), SimpleNamespace(), object(), armed=[J.NAME], ctx=object(),
+                          found_text=True)
+    assert len(text) <= RT.SECTION_CHARS
+    assert text.startswith("1. a page step") and text.endswith("\n" + JOIN_NOTE)
+    assert RT.join_routed(SimpleNamespace(), SimpleNamespace(), object(), armed=[J.NAME],
+                          ctx=object()).endswith("\n" + RT.SECTION_TAIL)
+
+
 # =========================================================================== #
 # the stream lane
 # =========================================================================== #
