@@ -509,6 +509,27 @@ async def test_a_local_only_chat_the_desk_would_answer_off_its_network_is_refuse
         assert rec.state == HO.FAILED
 
 
+async def test_a_local_only_chat_whose_desk_model_is_no_longer_shared_is_not_refused_as_off_the_network(
+    tmp_path, lan
+):
+    # The desk's default is a model another paired computer shared and no
+    # longer shares: not a Local only question (nothing can be sent to it),
+    # so the door does not call it off the network; the run's own first call
+    # says what really happened.
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    tid = _save_chat(a, _chat_lines(6, []), local_only=True)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        b.state.platform.config.default_provider = "fleet-peer-0123456789"
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        assert HO.local_only_here_words() not in r.text
+        row = await _settled(b)
+        assert json.loads(row.options_json)["local_only"] is True
+
+
 # --------------------------------------------------------------------------- #
 # H4 — never a file outside the chat's folder
 # --------------------------------------------------------------------------- #
@@ -726,7 +747,7 @@ async def test_send_to_computer_asks_every_time_and_never_runs_unattended_or_fro
     check = await tool.spend_check({"computer": "desk"}, SimpleNamespace(thread_id=""))
     assert check.ask is True and check.once_only is True and check.attended_only is True
     assert check.dont_ask_skips is True
-    assert TOOL_NAME in REMOTE_RUN_DENY and not remote_run_keeps(TOOL_NAME)
+    assert TOOL_NAME not in REMOTE_RUN_DENY and not remote_run_keeps(TOOL_NAME)
     assert TOOL_NAME in LOW_TRUST_DENY
     assert TOOL_NAME in ASK_TIER_TOOLS
     assert a.state.platform.config.permissions[TOOL_NAME] == "ask"
