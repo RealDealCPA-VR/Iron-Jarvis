@@ -1252,6 +1252,23 @@ def _describe_workflow(w: dict[str, Any] | None) -> str | None:
     return steps_words(count_steps(w.get("steps") or [])) + (f" — {w['description']}" if w.get("description") else "")
 
 
+def _describe_workflow_change(
+    before: dict[str, Any] | None, after: dict[str, Any] | None
+) -> tuple[str | None, str | None]:
+    """A change card's old and new words. With the count of every step (the
+    steps inside a box too, 09-b), a step moved into or out of a box leaves
+    the count as it was: the card then says the steps changed, never the
+    same words on both sides over a real change (09-b review)."""
+    old, new = _describe_workflow(before), _describe_workflow(after)
+    if (
+        old is not None
+        and old == new
+        and (before or {}).get("steps") != (after or {}).get("steps")
+    ):
+        new = f"{new} (steps changed)"
+    return old, new
+
+
 # -------------------------------------------------------------- channels
 
 
@@ -3270,7 +3287,7 @@ class WorkflowUpdateTool(_RecordTool):
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
         after = await asyncio.to_thread(snap_workflow, self.platform, new_name or name)
-        old, new = _describe_workflow(before), _describe_workflow(after)
+        old, new = _describe_workflow_change(before, after)
         label = f"Workflow “{name}”" + (f" → “{new_name}”" if new_name and new_name != name else "")
         return ToolResult(
             ok=True,
@@ -3400,8 +3417,8 @@ class WorkflowPutBackTool(_RecordTool):
             ok=True,
             output=(f"Put back the version of the workflow '{name}' from {when}. What it replaced is kept "
                     "as an earlier version, so it can be put back too."),
-            data={"record_change": self._card("Workflow put back", f"Workflow “{name}”", _describe_workflow(before),
-                                              _describe_workflow(after), f"workflow.{name}")},
+            data={"record_change": self._card("Workflow put back", f"Workflow “{name}”",
+                                              *_describe_workflow_change(before, after), f"workflow.{name}")},
         )
 
 

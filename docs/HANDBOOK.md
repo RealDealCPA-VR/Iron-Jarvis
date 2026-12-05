@@ -471,7 +471,10 @@ canvas by hand, the same as one made in chat.
   (or Space) to open its panel; Escape closes it. The panel has **Where it
   sits**: **Move earlier**, **Move later**, **Take it out of “…”** (it goes
   just after the box), and **Put it inside…**, which lists every box and
-  lane it can go into.
+  lane it can go into: pick one, then press **Move it there** (looking
+  through the list with the arrow keys moves nothing). A step inside a box
+  stays in its place there: the arrow keys that nudge a selected step on the
+  canvas put it straight back.
 - **What is refused.** A box cannot go inside itself, and blocks go at most
   three deep (an If or a For each inside another). A drop like that says
   so in one line and the step goes back where it was.

@@ -24,6 +24,7 @@ import {
   type Edge,
   type Connection,
   type DefaultEdgeOptions,
+  type NodeChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
@@ -1412,6 +1413,26 @@ function Canvas() {
     [nodes, edges, applyMove, setNodes, showDropHint, showEdgeNotice],
   );
 
+  /* A step in a box moved WITHOUT a drag goes straight back to its place in
+     its box. React Flow moves a selected node 5 px for each arrow key
+     (moveSelectedNodes) and sends that as a plain position change, with no
+     drag start or stop: nothing would move the step into or out of a box,
+     and the canvas would draw it outside the box Save puts it in. A mouse
+     drag is left alone until it ends (onNodeDragStop decides), and so is a
+     step at the top, which only moves on the canvas, as always (09-b
+     review). */
+  const onCanvasNodesChange = useCallback(
+    (changes: NodeChange<Node>[]) => {
+      onNodesChange(changes);
+      if (dragFrom.current) return;
+      const inBox = new Set(nodes.filter((n) => n.parentId).map((n) => n.id));
+      if (changes.some((c) => c.type === "position" && !c.dragging && inBox.has(c.id))) {
+        setNodes((nds) => layoutBlocks(nds));
+      }
+    },
+    [nodes, onNodesChange, setNodes],
+  );
+
   /* The add menu (09-b): a Step, an If or a For each. A box goes where Add
      step would put a step: inside the box selected, after the step selected
      in a box, or at the end. */
@@ -2090,7 +2111,7 @@ function Canvas() {
         <ReactFlow
           nodes={nodes}
           edges={edges}
-          onNodesChange={onNodesChange}
+          onNodesChange={onCanvasNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onNodeClick={onNodeClick}

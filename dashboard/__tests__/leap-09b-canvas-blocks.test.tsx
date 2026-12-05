@@ -164,16 +164,21 @@ async function drag(name: string, spot: { x: number; y: number }, opts: { during
     });
     return dropped;
   }
+  // At the end React Flow sends the last place with `dragging` false, then
+  // calls onNodeDragStop.
+  await moveOnCanvas(node.id, dropped.position, false);
   await act(async () => {
     (rf.props!.onNodeDragStop as (e: unknown, n: Node, ns: Node[]) => void)(ev, dropped, [dropped]);
   });
   return dropped;
 }
 
-/** What React Flow tells the canvas while a node is dragged. */
-async function moveOnCanvas(id: string, position: { x: number; y: number }) {
+/** What React Flow tells the canvas while a node is dragged (`dragging`
+ *  true), or when an arrow key moves a selected node 5 px (moveSelectedNodes:
+ *  `dragging` false, and no drag start or stop). */
+async function moveOnCanvas(id: string, position: { x: number; y: number }, dragging = true) {
   await act(async () => {
-    (rf.props!.onNodesChange as (c: unknown[]) => void)([{ type: "position", id, position, dragging: false }]);
+    (rf.props!.onNodesChange as (c: unknown[]) => void)([{ type: "position", id, position, dragging }]);
   });
 }
 
@@ -273,7 +278,14 @@ describe("a workflow built only by dragging", () => {
 
     // Tell: into the box from the keyboard, then out of it, after the box.
     await select("Tell");
+    const moveThere = () => screen.getByRole("button", { name: "Move it there" }) as HTMLButtonElement;
+    expect(moveThere().disabled).toBe(true);
+    // Choosing in the list only chooses (an arrow key on a closed list
+    // changes its value at once in Chromium on Windows); the button moves.
     fireEvent.change(screen.getByLabelText("Put it inside"), { target: { value: `${byName("Each name").id}:body` } });
+    expect(byName("Tell").parentId).toBeUndefined();
+    expect(moveThere().disabled).toBe(false);
+    fireEvent.click(moveThere());
     expect(byName("Tell").parentId).toBe(byName("Each name").id);
     fireEvent.click(screen.getByRole("button", { name: "Take it out of “Each name”" }));
     expect(byName("Tell").parentId).toBeUndefined();
@@ -373,6 +385,9 @@ describe("a workflow built only by dragging", () => {
     const read = byName("Read");
     const home = { ...read.position };
     const moved = { ...read, position: { x: home.x + 900, y: home.y + 900 } };
+    await act(async () => {
+      (rf.props!.onNodeDragStart as (e: unknown, n: Node) => void)({}, read);
+    });
     await moveOnCanvas(read.id, moved.position);
     expect(byName("Read").position).toEqual(moved.position);
     await act(async () => {
@@ -381,6 +396,33 @@ describe("a workflow built only by dragging", () => {
     expect(byName("Read").parentId).toBe(byName("Each name").id);
     expect(byName("Read").position).toEqual(home);
     expect(await saveBody()).toEqual(fixture.dragged);
+  });
+});
+
+describe("a step in a box moved with the arrow keys stays in its box (09-b review)", () => {
+  it("goes back to its place in its box, and Save sends what the canvas shows", async () => {
+    getMock.mockImplementation(async () => ({ workflows: [] }));
+    postMock.mockImplementation(async () => ({}));
+    render(<WorkflowCanvas />);
+    await load(fixture.dragged);
+    await select("Read");
+    const home = { ...byName("Read").position };
+    // ArrowDown twenty times: React Flow's moveSelectedNodes, 5 px a press,
+    // with no drag start or stop.
+    for (let k = 1; k <= 20; k += 1) {
+      await moveOnCanvas(byName("Read").id, { x: home.x, y: home.y + 5 * k }, false);
+    }
+    expect(byName("Read").parentId).toBe(byName("Each name").id);
+    expect(byName("Read").position).toEqual(home);
+    // So does a box inside a box.
+    const ifHome = { ...byName("Big?").position };
+    await moveOnCanvas(byName("Big?").id, { x: ifHome.x + 300, y: ifHome.y + 300 }, false);
+    expect(byName("Big?").position).toEqual(ifHome);
+    expect(await saveBody()).toEqual(fixture.dragged);
+    // A step at the top still moves on the canvas with the arrow keys.
+    const list = { ...byName("List").position };
+    await moveOnCanvas(byName("List").id, { x: list.x, y: list.y + 5 }, false);
+    expect(byName("List").position).toEqual({ x: list.x, y: list.y + 5 });
   });
 });
 

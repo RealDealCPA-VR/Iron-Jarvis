@@ -115,16 +115,29 @@ async def test_every_chat_door_says_the_same_count_as_the_page(tmp_path):
     # The Undo card's description.
     assert _describe_workflow({"steps": steps}) == "7 steps"
 
-    # workflow_run.
-    run = await platform.registry.get("workflow_run").execute({"name": "intake"}, ctx)
+    # workflow_run. Its run is awaited through the task it starts (no sleep
+    # as a wait), and it must have ended before the next change.
+    run_tool = platform.registry.get("workflow_run")
+    started: list = []
+    launch = run_tool._launch
+
+    def _keep(coro, run_id):
+        task = launch(coro, run_id)
+        started.append(task)
+        return task
+
+    run_tool._launch = _keep
+    try:
+        run = await run_tool.execute({"name": "intake"}, ctx)
+    finally:
+        run_tool._launch = launch
     assert run.ok, run.error
     assert "(7 step(s)" in run.output
-    for _ in range(300):
-        with session_scope(platform.engine) as db:
-            status = db.get(WorkflowRunRecord, run.data["run_id"]).status
-        if status not in ("running", "resuming"):
-            break
-        await asyncio.sleep(0.02)
+    assert len(started) == 1 and started[0] is not None
+    await asyncio.wait_for(started[0], timeout=60)
+    with session_scope(platform.engine) as db:
+        status = db.get(WorkflowRunRecord, run.data["run_id"]).status
+    assert status not in ("running", "resuming"), status
 
     # The earlier-versions route: a change keeps the old steps as a version.
     WorkflowStore(platform.engine).save("intake", steps, "changed")
@@ -134,6 +147,38 @@ async def test_every_chat_door_says_the_same_count_as_the_page(tmp_path):
     assert version["steps"] == 7
     assert version["words"].startswith("7 steps: ")
     assert version_words(json.dumps(steps)).startswith("7 steps: ")
+
+
+async def test_a_step_moved_into_a_box_says_the_steps_changed_on_its_card(tmp_path):
+    """Moving a step into a box keeps the count (7 steps either way), so the
+    change card and the put-back card say the steps changed instead of the
+    same words on both sides (09-b review); a change of count reads as before."""
+    app = _app(tmp_path)
+    platform = app.state.platform
+    ctx = _ctx(platform, tmp_path)
+    steps = _chat_steps()
+    assert (await platform.registry.get("workflow_create").execute({"name": "intake", "steps": steps}, ctx)).ok
+
+    # Put Tell inside the For each: still 7 steps.
+    moved = json.loads(json.dumps(steps))
+    tell = moved.pop()
+    moved[1]["steps"].append(tell)
+    assert count_steps(moved) == 7
+    got = await platform.registry.get("workflow_update").execute({"name": "intake", "steps": moved}, ctx)
+    assert got.ok, got.error
+    card = got.data["record_change"]
+    assert (card["old"], card["new"]) == ("7 steps", "7 steps (steps changed)")
+
+    # Putting the earlier version back is a change of the same kind.
+    back = await platform.registry.get("workflow_put_back").execute({"name": "intake"}, ctx)
+    assert back.ok, back.error
+    card = back.data["record_change"]
+    assert (card["old"], card["new"]) == ("7 steps", "7 steps (steps changed)")
+
+    # A change of count says the counts only.
+    fewer = await platform.registry.get("workflow_update").execute({"name": "intake", "steps": steps[:2]}, ctx)
+    assert fewer.ok, fewer.error
+    assert (fewer.data["record_change"]["old"], fewer.data["record_change"]["new"]) == ("7 steps", "6 steps")
 
 
 class _Builder:

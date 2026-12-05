@@ -5,7 +5,13 @@
 // later inside its box, Take it out of the box, and Put it inside another
 // box's list. Every press goes through the canvas's ONE move
 // (moves.moveNode); what may move where is `moves.moveChoices`.
+//
+// The list only CHOOSES; the button beside it moves (09-b review). In
+// Chromium on Windows (the desktop app) an arrow key on a closed, focused
+// list changes its value at once, so a list that moved on change would move
+// the step each time a keyboard user looked through it.
 
+import { useState } from "react";
 import { ArrowLeft, ArrowRight, LogOut } from "lucide-react";
 import type { MoveChoices, Place } from "./moves";
 import { WF_GHOST_SM, WF_LABEL } from "./calm";
@@ -18,6 +24,9 @@ export function MoveControls({
   onMove: (place: Place) => void;
 }) {
   const { earlier, later, out, into } = choices;
+  const [picked, setPicked] = useState("");
+  // A choice that is no longer offered (the step moved, a box went) is none.
+  const pick = into.find((c) => c.key === picked);
   if (!earlier && !later && !out && into.length === 0) return null;
   return (
     <div data-testid="move-controls" className="space-y-1.5">
@@ -48,24 +57,35 @@ export function MoveControls({
         </div>
       )}
       {into.length > 0 && (
-        <select
-          aria-label="Put it inside"
-          value=""
-          onChange={(e) => {
-            const pick = into.find((c) => c.key === e.target.value);
-            if (pick) onMove(pick.place);
-          }}
-          className="field"
-        >
-          <option value="" disabled>
-            Put it inside…
-          </option>
-          {into.map((c) => (
-            <option key={c.key} value={c.key}>
-              {c.label}
+        <div className="flex min-w-0 gap-1">
+          <select
+            aria-label="Put it inside"
+            value={pick ? pick.key : ""}
+            onChange={(e) => setPicked(e.target.value)}
+            className="field min-w-0 flex-1"
+          >
+            <option value="" disabled>
+              Put it inside…
             </option>
-          ))}
-        </select>
+            {into.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={!pick}
+            onClick={() => {
+              if (!pick) return;
+              setPicked("");
+              onMove(pick.place);
+            }}
+            className={`${WF_GHOST_SM} shrink-0 disabled:opacity-40`}
+          >
+            Move it there
+          </button>
+        </div>
       )}
       <p className="text-[11px] text-zinc-500">Or drag it on the canvas, into a box or out of one.</p>
     </div>
