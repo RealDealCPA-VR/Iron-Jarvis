@@ -408,8 +408,11 @@ class ChangeResultsTool(Tool):
     name = RESULTS
     description = (
         "Say whether a change the user ACCEPTED from the Improvements page helped: for each accepted change to "
-        "an agent's instructions, each new or improved skill and each working habit of a team member (the last "
-        "60 days), its result counted from Iron Jarvis's own records, the tasks before and after the accept. "
+        "an agent's instructions, each new or improved skill, each working habit of a team member, each lesson "
+        "for coding sessions, each kept preference, each tool made and each extension added for something the "
+        "user asked for (the last 60 days), its result counted from Iron Jarvis's own records, the work before "
+        "and after the accept. A memory tidy-up or a fix to Iron Jarvis reads \"Not measured\" and why: never "
+        "give it a number. "
         "`about` (optional) is an agent's, skill's or team member's name, to show only its changes. Repeat "
         "each result's words as they are: they say \"since\" and \"before\", never \"because\" (the work "
         "itself may have changed), and \"Not enough work yet\" means there is no answer yet. A result that reads "
@@ -676,7 +679,8 @@ _ANSWER_WORDS = re.compile(
 #: the results of changes; never "did that help you understand?".
 _RESULT_WORDS = re.compile(
     r"\b(?:did|has|have|is|are|was|were)\s+(?:that|the|this|my|those|these|your)\s+(?:[\w'’-]+\s+){0,3}?"
-    r"(?:change|changes|edit|edits|skill|skills|habit|habits|instructions?|suggestion|suggestions)\b"
+    r"(?:change|changes|edit|edits|skill|skills|habit|habits|instructions?|suggestion|suggestions|lessons?"
+    r"|preferences?|extensions?)\b"
     r"[^.!?\n]{0,48}?\b(?:help(?:ed|ing|s)?|work(?:ed|ing|s)?|(?:make|made)\s+(?:a\s+|any\s+)?difference"
     r"|pa(?:y|id)\s+off|improve[ds]?|better|worse)\b"
     r"|\bresults?\s+of\s+(?:the\s+|my\s+|those\s+|these\s+)?(?:changes?|suggestions?)\b"

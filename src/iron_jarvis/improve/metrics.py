@@ -80,6 +80,25 @@ HANDS_OFF, ENDED_WELL, TEAM_RECORD = "hands_off", "ended_well", "team_record"
 ENDED_DAYS, ENDED_NEXT, ENDED_REMOVED = "days", "next", "removed"
 
 KIND_COACH, KIND_SKILL, KIND_REFINE, KIND_HABIT = "coach", "skill", "skill_refine", "habit"
+# 18-c: every other kind of change the owner accepts.
+KIND_LESSON, KIND_PREFERENCE, KIND_TOOL = "lesson", "preference", "tool"
+KIND_EXTENSION, KIND_SELF_FIX, KIND_TIDY_UP = "extension", "self_fix", "tidy_up"
+# 18-c: what those kinds count. ``corrections``: the same correction again
+# (a kept preference); ``calls_worked``: a tool's calls that worked;
+# ``misses``: asks for something with no way to do it (an extension).
+CORRECTIONS, CALLS_WORKED, MISSES = "corrections", "calls_worked", "misses"
+#: 18-c: the kinds with nothing honest to count, each with the ONE sentence
+#: that says why. They never carry a number (``state`` ``not_measured``).
+NOT_MEASURED_WHY = {
+    KIND_TIDY_UP: "Not measured: a tidy-up changes notes, not how work goes.",
+    KIND_SELF_FIX: ("Not measured yet: a fix to Iron Jarvis is counted once a version that contains it is "
+                    "installed."),
+}
+#: 18-c: the kinds counted as how OFTEN something happened in two equal
+#: stretches of days (:data:`AFTER_DAYS` before the accept and after it),
+#: with the owner's chat tasks in those days as the work (:data:`MIN_TASKS`
+#: on each side, D-18.1).
+COUNT_KINDS = (KIND_PREFERENCE, KIND_EXTENSION)
 
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
            "October", "November", "December")
@@ -236,6 +255,60 @@ def count_refine(tasks: Iterable[Outcome], accepted_at: Any, *, until: Any = Non
     return Counted(_side(before, phrase), _side(after, phrase), end, ended)
 
 
+def count_lesson(tasks: Iterable[Outcome], accepted_at: Any, *, until: Any = None) -> Counted:
+    """18-c: a lesson for coding sessions: the coding tasks in its folder
+    (``eval.autonomy``'s own tasks, surface ``build``), good = ended well
+    with no help, split as an agent's runs are."""
+    before, after, end, ended = split(tasks, accepted_at, until=until)
+    phrase = "{good} of {n} coding tasks without help"
+    return Counted(_side(before, phrase), _side(after, phrase), end, ended)
+
+
+def count_tool(calls: Iterable[Outcome], accepted_at: Any, *, until: Any = None) -> Counted:
+    """18-c: a NEW tool: EVERY call of it in its after side's days, good =
+    the call worked (it had no before, as a new skill has none)."""
+    _before, after, end, ended = split(calls, accepted_at, until=until, cap=None)
+    return Counted(Side(), _side(after, "used {n} times; {good} worked"), end, ended)
+
+
+def _times(n: Any) -> str:
+    k = n if isinstance(n, int) and not isinstance(n, bool) else 0
+    return "1 time" if k == 1 else f"{k} times"
+
+
+def times_of(side: Side) -> int:
+    """How often the counted thing happened on a side (``detail.times``)."""
+    got = side.detail.get("times")
+    return max(0, got) if isinstance(got, int) and not isinstance(got, bool) else 0
+
+
+def count_times(tasks: Iterable[Outcome], hits: Iterable[Any], accepted_at: Any, *, until: Any = None,
+                graded: bool = True) -> Counted:
+    """18-c, :data:`COUNT_KINDS`: how often something happened in the
+    :data:`AFTER_DAYS` days BEFORE the accept and from the accept to the end
+    of its after side (two equal stretches of days, never a number of
+    tasks: what is counted is rare). ``tasks``: the owner's chat tasks in
+    those days, the work (a task is on the side its start is on; good = the
+    thing did not happen in it); ``hits``: when it happened (a stamp that
+    cannot be read is on neither side). A side's ``detail.times`` is how
+    often. ``graded`` False: no share, so no verdict (an extension)."""
+    accepted = naive(accepted_at)
+    if accepted is None:
+        raise ValueError("a change with no time it was accepted cannot be split")
+    end, ended = after_end(accepted, naive(until))
+    floor = accepted - timedelta(days=AFTER_DAYS)
+    known = [t for t in tasks if isinstance(t.start, datetime)]
+    stamps = [h for h in (naive(x) for x in hits) if h is not None]
+
+    def side(lo: datetime, hi: datetime) -> Side:
+        mine = [t for t in known if lo <= t.start < hi]
+        times = sum(1 for h in stamps if lo <= h < hi)
+        good = sum(1 for t in mine if t.good) if graded else None
+        return Side(n=len(mine), good=good, words=f"{_times(times)} in {len(mine)} tasks", detail={"times": times})
+
+    return Counted(side(floor, accepted), side(accepted, end), end, ended)
+
+
 def _team_side(raw: Any) -> Side:
     view = raw if isinstance(raw, dict) else {}
     pieces = view.get("pieces")
@@ -347,6 +420,10 @@ def judge(kind: str, counted: Counted, *, accepted_at: Any, now: Any, name: str 
 
     over = moment >= counted.end
     final = moment >= counted.end + timedelta(days=SETTLE_DAYS)
+    if kind == KIND_TOOL:
+        return _judge_tool(a, day, over, final)
+    if kind in COUNT_KINDS:
+        return _judge_times(kind, counted, day, over, final, name)
     if not a.enough:
         if not over:
             words = f"Not enough work yet: {a.n} of {MIN_TASKS} tasks since you accepted this on {day}."
@@ -373,10 +450,49 @@ def judge(kind: str, counted: Counted, *, accepted_at: Any, now: Any, name: str 
     if kind == KIND_REFINE:
         words = (f"Since you accepted this on {day}, tasks that used {name} ended well {a.good} of {a.n} times. "
                  f"Before, it was {b.good} of {b.n}.")
+    elif kind == KIND_LESSON:
+        words = (f"Since you accepted this on {day}, coding tasks in {name} finished {a.good} of {a.n} without "
+                 f"help. Before, it was {b.good} of {b.n}.")
     else:
         words = (f"Since you accepted this on {day}, {name} finished {a.good} of {a.n} tasks without help. "
                  f"Before, it was {b.good} of {b.n}.")
     return Judged(READY, verdict(b, a), words, over, final)
+
+
+def _judge_tool(a: Side, day: str, over: bool, final: bool) -> Judged:
+    """18-c: a new tool: every call in its two weeks, and which worked."""
+    if not a.enough:
+        words = (f"Not enough use yet: {a.n} of {MIN_TASKS} uses since it was made on {day}." if not over else
+                 f"Not enough use to tell: {a.n} of {MIN_TASKS} uses in the two weeks after it was made on {day}.")
+        return Judged(NOT_ENOUGH, "", words, over, final)
+    span = f"since it was made on {day}" if not over else f"in the two weeks after it was made on {day}"
+    return Judged(READY, "", f"Used {a.n} times {span}; {a.good} worked.", over, final)
+
+
+def _judge_times(kind: str, counted: Counted, day: str, over: bool, final: bool, name: str) -> Judged:
+    """18-c, :data:`COUNT_KINDS`: how often, in the two weeks before and
+    since. "Since" only while the after side's days run."""
+    b, a = counted.before, counted.after
+    if kind == KIND_EXTENSION:
+        moment_words = f"Iron Jarvis first used {name} on {day}"
+    else:
+        moment_words = f"you accepted this on {day}"
+    if not a.enough:
+        if not over:
+            words = f"Not enough work yet: {a.n} of {MIN_TASKS} tasks since {moment_words}."
+        else:
+            words = f"Not enough work to tell: {a.n} of {MIN_TASKS} tasks in the two weeks after {moment_words}."
+        return Judged(NOT_ENOUGH, "", words, over, final)
+    if not b.enough:
+        return Judged(NOT_ENOUGH, "", f"Not enough earlier work to compare: {b.n} of {MIN_TASKS} tasks in the two "
+                      f"weeks before {moment_words}.", over, final)
+    bt, at = times_of(b), times_of(a)
+    tail = f" Since: {at}." if not over else f" In the two weeks after: {at}."
+    if kind == KIND_EXTENSION:
+        head = f"You asked for this {_times(bt)} in the two weeks before {moment_words}, with no way to do it."
+        return Judged(READY, "", head + tail, over, final)
+    head = f"You corrected this {_times(bt)} in the two weeks before."
+    return Judged(READY, verdict(b, a), head + tail, over, final)
 
 
 #: 18-b: the head of a result that may be making things worse.
@@ -395,12 +511,18 @@ def warning_words(kind: str, before: Side, after: Side) -> str:
         numbers = habit_numbers(b, a)
         return (f"{WORSE_HEAD}. Before and since: {numbers}." if numbers
                 else f"{WORSE_HEAD}, by the Model team's own record.")
-    what = "tasks ended well" if kind == KIND_REFINE else "without help"
+    if kind == KIND_PREFERENCE:
+        return (f"{WORSE_HEAD}: you corrected this {_times(times_of(a))} since, {_times(times_of(b))} in the two "
+                "weeks before.")
+    what = ("tasks ended well" if kind == KIND_REFINE else
+            "coding tasks without help" if kind == KIND_LESSON else "without help")
     return f"{WORSE_HEAD}: {a.good} of {a.n} {what} since, {b.good} of {b.n} before."
 
 
 __all__ = [
-    "AFTER_DAYS", "AFTER_MAX", "BEFORE_DAYS", "BETTER", "Counted", "ENDED_DAYS", "ENDED_NEXT", "ENDED_REMOVED",
+    "AFTER_DAYS", "AFTER_MAX", "BEFORE_DAYS", "BETTER", "CALLS_WORKED", "CORRECTIONS", "COUNT_KINDS", "Counted",
+    "KIND_EXTENSION", "KIND_LESSON", "KIND_PREFERENCE", "KIND_SELF_FIX", "KIND_TIDY_UP", "KIND_TOOL", "MISSES",
+    "NOT_MEASURED_WHY", "count_lesson", "count_times", "count_tool", "times_of", "ENDED_DAYS", "ENDED_NEXT", "ENDED_REMOVED",
     "ENDED_WELL", "HANDS_OFF", "Judged", "KIND_COACH", "KIND_HABIT", "KIND_REFINE", "KIND_SKILL", "MIN_TASKS",
     "NOT_ENOUGH", "NOT_MEASURED", "Outcome", "READY", "SAME", "SETTLE_DAYS", "SHIFT", "Side", "TEAM_RECORD",
     "WAITING", "WORSE", "WORSE_HEAD", "after_end", "count_coach", "count_refine", "count_skill", "day_words",
