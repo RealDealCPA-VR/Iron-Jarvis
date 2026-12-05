@@ -58,7 +58,6 @@ from iron_jarvis.daemon.app import create_app
 from iron_jarvis.daemon.auth import (
     PEER_DOOR_PATHS,
     PEER_HAND_OVER_PATH,
-    _is_exempt,
     is_peer_hand_over_piece,
 )
 from iron_jarvis.daemon.routes import peers as R
@@ -442,7 +441,7 @@ async def test_a_forty_message_chat_with_three_files_goes_to_the_desk_and_its_an
         homed = [m for m in msgs if m.get("panelWho") == "remote:desk" and DONE in str(m.get("content"))]
         assert len(homed) == 1
         # The file the run made came home with it, whole, into this chat's line.
-        assert f"Files from desk:" in homed[0]["content"]
+        assert "Files from desk:" in homed[0]["content"]
         (doc,) = homed[0]["documents"]
         assert Path(doc).name == MADE_NAME
         assert Path(doc).read_text(encoding="utf-8").replace("\r\n", "\n") == MADE_TEXT
@@ -1101,6 +1100,138 @@ def test_a_wait_is_not_noted_after_the_answer_already_came(tmp_path):
     assert HO._note_waiting(a.state.platform.engine, room_id, "desk") is False
     msgs = json.loads(threads.get(room_id).messages_json)
     assert remote_wait(msgs, "remote:desk")[0] == "reported" and not any(m.get("pending") for m in msgs)
+
+
+def _to_line(app, tid: str) -> dict[str, Any]:
+    msgs = json.loads(_chat_by_id(app, tid).messages_json)
+    (line,) = [m[HO.LINE_TO] for m in msgs if isinstance(m.get(HO.LINE_TO), dict)]
+    return line
+
+
+def test_an_answer_that_comes_home_while_the_sent_line_is_written_never_leaves_it_working(
+    tmp_path, monkeypatch
+):
+    """The row is read and the "Sent to" line written in ONE step under the
+    conversation lock: an answer that comes home between them settles the
+    line once it is there, so the line never says "Working on" over a row
+    that is back."""
+    import threading
+
+    a = create_app(str(tmp_path / "laptop"))
+    p = a.state.platform
+    tid = _save_chat(a, _chat_lines(4, []))
+    room_id = _room_for(a, tid)
+    rid = _out_row(a, state=HO.WORKING, chat_id=tid, room_id=room_id)
+    real_record_of, real_settle = HO.record_of, HO._settle_line
+    committed, settled = threading.Event(), threading.Event()
+    answer: dict[str, Any] = {}
+
+    def _settle(*args):
+        committed.set()  # the answer's row is BACK now
+        real_settle(*args)
+        settled.set()
+
+    def _answer():
+        answer["ok"] = HO.note_back(p, room_id, "done")
+
+    def _record_of(engine, rec_id):
+        rec = real_record_of(engine, rec_id)
+        if rec_id == rid and "thread" not in answer:
+            # The answer comes home right after the sender read the row.
+            answer["thread"] = threading.Thread(target=_answer)
+            answer["thread"].start()
+            assert committed.wait(10)
+            # Where the line is not written under the lock its settle takes,
+            # the settle finishes here, before the line exists. Under the
+            # lock it waits; the test does not depend on this wait's length.
+            settled.wait(0.5)
+        return rec
+
+    monkeypatch.setattr(HO, "_settle_line", _settle)
+    monkeypatch.setattr(HO, "record_of", _record_of)
+    HO._write_sent_line(p, rid, tid, "desk", HO._now())
+    answer["thread"].join(10)
+    assert answer["ok"] is True
+    line = _to_line(a, tid)
+    assert line["state"] == HO.BACK and line["backAt"], line
+
+
+def test_a_late_answer_and_the_end_of_the_wait_that_cross_leave_the_line_saying_back(tmp_path, monkeypatch):
+    """Of two settles that cross, the last writes what the row last became:
+    the end of the wait (FAILED) is overtaken by a late answer (BACK) before
+    its own line write runs."""
+    a = create_app(str(tmp_path / "laptop"))
+    p = a.state.platform
+    lines = _chat_lines(4, [])
+    tid = _save_chat(a, lines)
+    room_id = _room_for(a, tid)
+    rid = _out_row(a, state=HO.WORKING, chat_id=tid, room_id=room_id)
+    HO._write_sent_line(p, rid, tid, "desk", HO._now())
+    assert _to_line(a, tid)["state"] == HO.WORKING
+    real_settle = HO._settle_line
+    crossed: list[bool] = []
+
+    def _settle(*args):
+        if not crossed:
+            crossed.append(True)
+            # note_unheard committed FAILED; the answer comes home now.
+            assert HO.note_back(p, room_id, "done") is True
+        real_settle(*args)
+
+    monkeypatch.setattr(HO, "_settle_line", _settle)
+    assert HO.note_unheard(p, room_id) is True
+    assert HO.record_of(p.engine, rid).state == HO.BACK
+    line = _to_line(a, tid)
+    assert line["state"] == HO.BACK and line["backAt"], line
+
+
+def test_an_answer_that_says_no_known_ending_is_kept_as_an_answer_not_as_done(tmp_path):
+    """note_back keeps only task_door.REPLY_OUTCOMES words: a missing or
+    unknown word is "" (an answer came back), never "done"."""
+    a = create_app(str(tmp_path / "laptop"))
+    p = a.state.platform
+    for i, said in enumerate(["", "bogus", "  ", "completed"]):
+        room_id = _room_for(a, f"chat-{i}")
+        rid = _out_row(a, state=HO.WORKING, chat_id=f"chat-{i}", room_id=room_id)
+        assert HO.note_back(p, room_id, said) is True
+        rec = HO.record_of(p.engine, rid)
+        assert (rec.state, rec.outcome) == (HO.BACK, ""), said
+    # A known word in any case is kept.
+    room_id = _room_for(a, "chat-known")
+    rid = _out_row(a, state=HO.WORKING, chat_id="chat-known", room_id=room_id)
+    assert HO.note_back(p, room_id, " Part_Failed ") is True
+    assert HO.record_of(p.engine, rid).outcome == "part_failed"
+    got = sorted((r["outcome"], r["note"]) for r in _work_rows(a))
+    assert got == sorted([("", "Sent to desk; an answer came back")] * 4 + [
+        ("completed_with_failures", "Sent to desk; it finished there, but part of it failed; the result came back")])
+
+
+async def test_the_answer_that_comes_home_without_an_ending_is_not_recorded_as_done(tmp_path, lan):
+    """Through the inbound route: a ``done`` answer with no outcome, or with
+    a word that is not one, settles the hand-over as an answer that came
+    back, never as finished."""
+    from iron_jarvis.agents.remote import RemoteAgentRegistry, open_handoff_room
+
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    p = a.state.platform
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        record = await asyncio.to_thread(RemoteAgentRegistry(p.engine).get, "desk")
+        for i, extra in enumerate([{}, {"outcome": "bogus"}]):
+            tid = _save_chat(a, _chat_lines(4, []), title=f"Chat {i}")
+            room = await open_handoff_room(p, record, f"Hand-over: Chat {i}", chat_thread_id=tid)
+            room_id, token = room["room_id"], room["kwargs"]["reply_token"]
+            rid = _out_row(a, state=HO.WORKING, chat_id=tid, room_id=room_id)
+            await asyncio.to_thread(HO._write_sent_line, p, rid, tid, "desk", HO._now())
+            r = await ca.post(INBOUND_PATH, headers={"Authorization": f"Bearer {token}"},
+                              json={"conversation_id": room_id, "message": DONE, "kind": "done", **extra})
+            assert r.status_code == 200, r.text
+            rec = HO.record_of(p.engine, rid)
+            assert (rec.state, rec.outcome) == (HO.BACK, ""), extra
+            assert _to_line(a, tid)["state"] == HO.BACK
+    got = [(r["outcome"], r["note"]) for r in _work_rows(a)]
+    assert got == [("", "Sent to desk; an answer came back")] * 2
 
 
 # --------------------------------------------------------------------------- #

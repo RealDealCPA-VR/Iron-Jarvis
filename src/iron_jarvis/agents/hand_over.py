@@ -908,24 +908,35 @@ async def _send_claimed(platform: Any, store: Any, peer: Any, pkg: Package, rec_
     # with it (:func:`note_unheard`), so a chat is never held "already with
     # desk" by an answer that never comes.
     await asyncio.to_thread(_note_waiting, platform.engine, room_id, name)
-    rec_now = await asyncio.to_thread(record_of, platform.engine, rec_id)
-    state_now = str(getattr(rec_now, "state", WORKING) or WORKING)
-    back_at = getattr(rec_now, "back_at", None)
+    await asyncio.to_thread(_write_sent_line, platform, rec_id, pkg.thread_id, name, at)
+    return {"ok": True, "status": 200, "words": sent_line(name), "id": rec_id}
+
+
+def _write_sent_line(platform: Any, rec_id: str, chat_id: str, name: str, at: datetime) -> None:
+    """The chat's "Sent to" line, saying the state the row has NOW: the
+    row is read and the line appended under the conversation lock, which
+    :func:`_settle_line` writes under too. So an answer that comes home
+    between them either is read here (the line says back) or finds the line
+    there (and settles it): never a line left "Working on" over a row that
+    is back or ended. BLOCKING."""
+    from ..core.db import CONVERSATION_WRITE_LOCK
     from ..daemon.chat_append import append_to_chat_thread
 
-    line = {
-        "role": "assistant",
-        "content": sent_line(name),
-        LINE_TO: {"peer": name, "id": rec_id, "state": state_now if state_now == BACK else WORKING,
-                  "at": at.isoformat() + "+00:00"},
-    }
-    if state_now == BACK and back_at is not None:
-        line[LINE_TO]["backAt"] = back_at.isoformat() + "+00:00"
-    await asyncio.to_thread(
-        append_to_chat_thread, platform.engine, pkg.thread_id, [line],
-        event_bus=getattr(platform, "event_bus", None), who="hand_over",
-    )
-    return {"ok": True, "status": 200, "words": sent_line(name), "id": rec_id}
+    with CONVERSATION_WRITE_LOCK:
+        rec_now = record_of(platform.engine, rec_id)
+        state_now = str(getattr(rec_now, "state", WORKING) or WORKING)
+        if state_now not in (WORKING, BACK, FAILED):
+            state_now = WORKING
+        facts: dict[str, Any] = {"peer": name, "id": rec_id, "state": state_now,
+                                 "at": at.isoformat() + "+00:00"}
+        back_at = getattr(rec_now, "back_at", None)
+        if state_now == BACK and back_at is not None:
+            facts["backAt"] = back_at.isoformat() + "+00:00"
+        line = {"role": "assistant", "content": sent_line(name), LINE_TO: facts}
+        append_to_chat_thread(
+            platform.engine, chat_id, [line],
+            event_bus=getattr(platform, "event_bus", None), who="hand_over",
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -1016,24 +1027,36 @@ def _note_waiting(engine: Any, room_id: str, name: str) -> bool:
         return False
 
 
-def _settle_line(platform: Any, chat_id: str, hid: str, state: str, at: datetime | None) -> None:
-    """The chat's ``handedTo`` line of ``hid`` says ``state`` (and when it
-    came back). Under the conversation lock. BLOCKING."""
+def _settle_line(platform: Any, chat_id: str, hid: str) -> None:
+    """The chat's ``handedTo`` line of ``hid`` says the state its row has
+    NOW (and when it came back): the row is read under the conversation lock
+    the line is written under, as :func:`_write_sent_line` does. So of two
+    settles that cross (a late answer and the end of the wait), the last one
+    writes what the row last became, never the state its caller saw before.
+    BLOCKING."""
+    from ..core.db import CONVERSATION_WRITE_LOCK
     from ..peers.ask_back import _publish, _write
 
-    def change(msgs: list) -> tuple[bool, None]:
-        for m in reversed(msgs):
-            h = m.get(LINE_TO) if isinstance(m, dict) else None
-            if isinstance(h, dict) and h.get("id") == hid:
-                h["state"] = state
-                if state == BACK and at is not None:
-                    h["backAt"] = at.isoformat() + "+00:00"
-                else:
-                    h.pop("backAt", None)
-                return True, None
-        return False, None
+    with CONVERSATION_WRITE_LOCK:
+        rec = record_of(platform.engine, hid)
+        state = str(getattr(rec, "state", "") or "")
+        if state not in (WORKING, BACK, FAILED):
+            return
+        at = getattr(rec, "back_at", None)
 
-    wrote, _ = _write(platform.engine, chat_id, change)
+        def change(msgs: list) -> tuple[bool, None]:
+            for m in reversed(msgs):
+                h = m.get(LINE_TO) if isinstance(m, dict) else None
+                if isinstance(h, dict) and h.get("id") == hid:
+                    h["state"] = state
+                    if state == BACK and at is not None:
+                        h["backAt"] = at.isoformat() + "+00:00"
+                    else:
+                        h.pop("backAt", None)
+                    return True, None
+            return False, None
+
+        wrote, _ = _write(platform.engine, chat_id, change)
     if wrote:
         _publish(getattr(platform, "event_bus", None), chat_id)
 
@@ -1072,7 +1095,7 @@ def note_back(platform: Any, room_id: str, outcome: str = "") -> bool:
             db.add(rec)
             db.commit()
             chat_id, hid = rec.chat_id, rec.id
-        _settle_line(platform, chat_id, hid, BACK, at)
+        _settle_line(platform, chat_id, hid)
         return True
     except Exception:  # noqa: BLE001 — the answer is home either way
         log.warning("hand-over: could not note the answer came back", exc_info=True)
@@ -1105,7 +1128,7 @@ def note_unheard(platform: Any, room_id: str) -> bool:
             db.add(rec)
             db.commit()
             chat_id, hid = rec.chat_id, rec.id
-        _settle_line(platform, chat_id, hid, FAILED, None)
+        _settle_line(platform, chat_id, hid)
         return True
     except Exception:  # noqa: BLE001 — the chat already has the words
         log.warning("hand-over: could not note that no answer came", exc_info=True)
