@@ -77,7 +77,7 @@ QUESTION_CHARS = 2000
 CHECK_NOTE = (
     "(From Iron Jarvis, not from the user. Your reply above says you cannot do "
     "this, or that you have no tool for it. Before it is sent, Iron Jarvis "
-    "looked up what it has for the job:\n{found}\n"
+    "looked up what it has for the task:\n{found}\n"
     "If one of these does what the user asked, use it now instead of the reply "
     "above: a change shows the user an approval card when you call its tool, so "
     "do not ask in words first. If one could not be given to you here, the line "

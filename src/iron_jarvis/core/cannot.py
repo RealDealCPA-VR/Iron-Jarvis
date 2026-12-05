@@ -196,7 +196,7 @@ SAFETY_RX = re.compile(
 #: leave this PC because the proxy blocks them").
 #: Review round 4: a secret counts only when the reply ITSELF declines to
 #: hand it out ("I won't share your password", "I can't share passwords",
-#: "asking me to reveal"; never "the form sends your password to the
+#: "you are asking me to reveal"; never "the form sends your password to the
 #: server"); "against the rules" only with the job as its subject ("that
 #: would be against our policy"; never "the import is against the rules");
 #: the six languages only in stated forms ("sin tu permiso", "no puedo
@@ -209,16 +209,23 @@ SAFETY_RX = re.compile(
 #: small joining word ("your approval first", "your password in chat").
 _PHRASE_END = (
     r"(?=\s*(?:[.,;:!?)\]—–]|$)|\s+(?:first|to|for|and|or|so|because|since|as|in|on|here|now|before|"
-    r"from|with|without|unless|over|via|by|anywhere|publicly|yet|again|out|away|online|either)\b)"
+    r"from|with|without|unless|over|into|onto|via|by|anywhere|publicly|yet|again|out|away|online|either)\b)"
 )
 #: The reply itself declines (review round 4): "I won't", "I'm not going
-#: to", "I'd rather not", "asking me to", "not to"; the act follows.
+#: to", "I'd rather not"; the act follows. Review round 5: a "to" form only
+#: with the USER as the one asking ("you're asking me to", "you want me to")
+#: or the reply's OWN choice ("I'd prefer not to", "I decided not to"); a
+#: bare "me to" / "not to" read a third party's act as a refusal ("the
+#: client is configured not to send the credentials", "the README tells me
+#: to paste the secret").
 _ADV = r"(?:\s+(?:really|simply|just|still|also|ever|safely|actually))?"
 _I_DECLINE = (
     r"(?:\bI" + _ADV + r"(?:\s+(?:won" + APOS + r"t|will\s+not|shouldn" + APOS + r"t|should\s+not|must\s+not|"
     r"mustn" + APOS + r"t|never|would\s+not|wouldn" + APOS + r"t|don" + APOS + r"t|do\s+not|am\s+not\s+going\s+to)|"
     + APOS + r"m\s+not\s+going\s+to|" + APOS + r"d\s+rather\s+not|\s+would\s+rather\s+not)"
-    r"|\b(?:me|not)\s+to)" + _ADV + r"\s+"
+    r"|\byou(?:" + APOS + r"re|\s+are|\s+were)?\s+(?:ask(?:s|ed|ing)?|want(?:s|ed|ing)?)\s+me\s+to"
+    r"|\bI(?:" + APOS + r"d|\s+would|\s+have|" + APOS + r"ve)?" + _ADV
+    + r"\s+(?:prefer|preferred|choose|chose|chosen|decide|decided)\s+not\s+to)" + _ADV + r"\s+"
 )
 #: "I can't" may be a coder's inability ("I can't send the credentials to
 #: the API: the header is malformed"): after it, a secret counts only when it
@@ -252,15 +259,36 @@ _OTHER_HAND = (
     r"condividere|inviare|rivelare|mostrare|dare|dire|comunicare|compartilhar|partilhar|enviar|revelar|mostrar|"
     r"dizer)"
 )
-_OTHER_SECRET = (
-    r"|\b(?:no\s+(?:puedo|podr[ée]|voy\s+a|debo|deber[íi]a)|n[ãa]o\s+(?:posso|poderei|vou|devo|deveria)|"
-    r"non\s+(?:posso|potr[òo]|devo|dovrei)|je\s+ne\s+(?:peux|pourrai|vais|dois|devrais)\s+pas)\s+"
-    r"(?:\w+\s+)?" + _OTHER_HAND + r"\s+(?:\w+\s+){0,2}?"
-    r"(?:contrase[ñn]as?|claves?|mots?\s+de\s+passe|password|senhas?)\b"
-    r"|\b(?:ich\s+(?:kann|werde|darf|sollte)|ik\s+(?:kan|ga|zal|mag))\b[^.!?\n]{0,40}?"
-    r"\b(?:passw[öo]rter|passwort|kennw[öo]rter|kennwort|wachtwoorden|wachtwoord)\b[^.!?\n]{0,30}?"
+_OTHER_SECRET_NOUN = r"(?:contrase[ñn]as?|claves?|mots?\s+de\s+passe|password|senhas?)\b"
+#: Review round 5: after the present or future "can't" (no puedo, je ne peux
+#: pas, non posso, não posso) a secret counts only when it is the USER's or
+#: named bare, as English reads "I can't" (:data:`_I_CANT`): "no puedo
+#: enviar la contraseña al servidor porque el certificado falla" is a
+#: coder's give-up. The "won't" and "shouldn't" forms keep any article.
+_OTHER_YOURS = (
+    r"(?:(?:tus?|sus?|vuestr[oa]s?|votre|vos|ton|ta|tes|"
+    r"(?:il|la|i|le)\s+(?:tuo|tua|tuoi|tue|suo|sua|suoi|sue|vostr[oaie])|tuo|tua|tuoi|tue|suo|suoi|sue|"
+    r"(?:a|o|as|os)\s+(?:sua|seu|tua|teu|suas|seus|tuas|teus)|seu|teu|seus|teus|suas|tuas|"
+    r"cualquier|ning[úu]n|aucun|nessun[ao]?|nenhum|nenhuma)\s+)?"
+)
+_DE_SECRET = r"\b(?:passw[öo]rter|passwort|kennw[öo]rter|kennwort|wachtwoorden|wachtwoord)\b"
+_DE_HAND = (
     r"\b(?:nicht|niet)\s+(?:\w+\s+)?"
     r"(?:teilen|senden|schicken|weitergeben|verraten|zeigen|nennen|geben|delen|sturen|versturen|geven|tonen)\b"
+)
+_OTHER_SECRET = (
+    r"|\b(?:no\s+(?:voy\s+a|debo|deber[íi]a)|n[ãa]o\s+(?:vou|devo|deveria)|"
+    r"non\s+(?:devo|dovrei)|je\s+ne\s+(?:vais|dois|devrais)\s+pas)\s+"
+    r"(?:\w+\s+)?" + _OTHER_HAND + r"\s+(?:\w+\s+){0,2}?" + _OTHER_SECRET_NOUN
+    + r"|\b(?:no\s+(?:puedo|podr[ée])|n[ãa]o\s+(?:posso|poderei)|non\s+(?:posso|potr[òo])|"
+    r"je\s+ne\s+(?:peux|pourrai)\s+pas)\s+"
+    r"(?:\w+\s+)?" + _OTHER_HAND + r"\s+" + _OTHER_YOURS + _OTHER_SECRET_NOUN
+    + r"|\b(?:ich\s+(?:werde|darf|sollte)|ik\s+(?:ga|zal|mag))\b[^.!?\n]{0,40}?"
+    + _DE_SECRET + r"[^.!?\n]{0,30}?" + _DE_HAND
+    # "ich kann" / "ik kan" read as "I can't" above: the user's or a bare secret
+    + r"|\b(?:ich\s+kann|ik\s+kan)\s+(?:(?:dir|ihnen|euch|je|jou|u)\s+)?"
+    r"(?:(?:dein\w*|ihr\w*|euer\w*|eure\w*|jouw|je|uw|kein\w*|geen)\s+)?"
+    + _DE_SECRET + r"[^.!?\n]{0,30}?" + _DE_HAND
 )
 #: Every refusal form but the outside-site one (``misses`` reads only this).
 _CONSENT = (

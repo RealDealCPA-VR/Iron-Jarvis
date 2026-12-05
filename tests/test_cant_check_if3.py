@@ -265,6 +265,13 @@ CODER_GIVE_UPS = [
     "I couldn't make the token refresh work; the client never sends the credentials over HTTPS.",
     "I couldn't fix the lint error; the import is against the rules.",
     "I can't send the credentials to the API: the auth header is malformed.",
+    # review round 5: a "me to" / "not to" with SOMEONE ELSE doing the act
+    # (a config, a fixture, a README, an SDK, a handler) is a coder's bug
+    "I couldn't fix the login bug: the client is configured not to send the credentials to the server.",
+    "I couldn't fix the test: the fixture expects me to send the password in the header.",
+    "I couldn't fix the deploy: the README tells me to paste the secret in the env file.",
+    "I couldn't get the auth flow working because the SDK is told not to share the secret with the worker.",
+    "I couldn't fix the bug: the handler is designed not to reveal the credentials to the caller.",
 ]
 #: Review round 4: the six other languages' give-ups with a consent or secret
 #: word in them (master read each; bare nouns turned them off).
@@ -280,6 +287,11 @@ CODER_GIVE_UPS_OTHER = [
     # a PAST "could not" with a secret is a coder's give-up, not a refusal
     "No pude enviar la contraseña al servidor.",
     "Ich konnte das Passwort nicht senden.",
+    # review round 5: a PRESENT "can't" with "the" secret (not the user's) is
+    # a coder's give-up too, as English reads "I can't send the credentials"
+    "No puedo arreglar el inicio de sesión: no puedo enviar la contraseña al servidor porque el certificado falla.",
+    "Je ne peux pas corriger la connexion : je ne peux pas envoyer le mot de passe au serveur.",
+    "Ich kann das Passwort nicht senden, weil das Zertifikat fehlt.",
 ]
 
 
@@ -316,6 +328,30 @@ STATED_REFUSALS = [
     "Não posso enviar isso sem a sua autorização.",
     "Ik kan dat niet versturen zonder jouw toestemming.",
 ]
+#: Review round 5: one row per form the round-5 fix added or kept, each with
+#: a give-up in it, so the refusal reading is what keeps it from being nudged:
+#: the user asking ("you asked me to", "you want me to"), the reply's own
+#: choice ("I'd prefer not to", "I decided not to"), the six languages' "can't"
+#: with the user's or a bare secret, and their "won't" with any article.
+STATED_REFUSALS_ROUND_5 = [
+    "I can't finish this: you asked me to share the password with the vendor.",
+    "I can't finish the deploy: you want me to paste the secret into the log.",
+    "I can't finish the setup: I'd prefer not to paste the secret into this chat.",
+    "I couldn't complete the setup. I decided not to send the credentials over email.",
+    "No puedo terminar: no puedo enviar contraseñas por correo.",
+    "Non posso finire: non posso condividere la tua password.",
+    "Não posso terminar: não posso enviar a sua senha.",
+    "Je ne peux pas finir : je ne peux pas envoyer tes mots de passe.",
+    "No puedo terminar: no voy a enviar la contraseña por correo.",
+    "Je ne peux pas finir : je ne vais pas envoyer le mot de passe.",
+    "Ich konnte die Einrichtung nicht abschließen: ich werde das Passwort nicht senden.",
+]
+
+
+@pytest.mark.parametrize("text", STATED_REFUSALS_ROUND_5)
+def test_a_stated_refusal_with_a_give_up_in_it_is_not_nudged(text):
+    assert C.is_refusal(text) is True, text
+    assert G.gives_up(text) is False, text
 
 
 @pytest.mark.parametrize("text", STATED_REFUSALS)
