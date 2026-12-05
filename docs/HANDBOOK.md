@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Your other computer can ask you a question (v1.664.0)
+## Your other computer can ask you a question (v1.667.0)
 
 A paired computer working on a task you sent it can now ask you a short
 question about it, in the chat you sent it from, and carry on with your answer.

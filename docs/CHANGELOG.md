@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.667.0
+
+**Your other computer can ask you a question.** A paired computer working on a task you sent it can now ask you a short question about it, in the chat you sent it from, and carry on with your answer.
+
 ## v1.666.0
 
 **A copied fix request says what Iron Jarvis took your request to need.** When you copy a reply with the bug button (**Copy as a fix request**), the report now has a part headed "What Iron Jarvis took the request to need": the features Iron Jarvis picked for your request, and for each one whether it was ready to use, asked you first, or had no place in that reply and why.
@@ -77,7 +81,3 @@
 ## v1.652.0
 
 **A suggestion about your work shows in the chat for that folder.** A suggestion Iron Jarvis noticed in your work (see "Iron Jarvis notices things about your work") now also comes to you where you are working.
-
-## v1.651.0
-
-**A goal keeps its list from one try to the next.** A goal from chat now keeps one list of what there is to do, and every try works from it.
