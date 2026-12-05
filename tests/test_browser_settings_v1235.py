@@ -199,8 +199,13 @@ def test_browser_is_named_in_the_live_rearm_groups():
     # Calm UI redesign S2 (path update): the live re-arm table moved with the
     # settings write into the one writer (iron_jarvis/settings/writer.py).
     source = _read_source(_WRITER_SOURCE)
-    marker = '_REARM_GROUPS = ("autonomy", "sentinels", "calendar", "fleet", "browser")'
-    assert marker in source, "the live re-arm groups no longer name browser"
+    # Next leaps 11-a added "phone" after it; the pin is that "browser" is in
+    # the shipped tuple, wherever it stands.
+    import re
+
+    found = re.search(r"^_REARM_GROUPS = \(([^)]*)\)", source, re.M)
+    assert found is not None, "the live re-arm groups are gone"
+    assert '"browser"' in found.group(1), "the live re-arm groups no longer name browser"
 
 
 # --------------------------------------------------------------------------- #

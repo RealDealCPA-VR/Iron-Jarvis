@@ -149,7 +149,11 @@ def _ws_token_ok(ws: WebSocket) -> bool:
     # token in the Authorization header (added inside this process), so the
     # token never rides a URL. A browser cannot set that header; the query
     # form stays for the dashboard's own sockets.
-    header = ws.headers.get("authorization") or ""
+    headers = getattr(ws, "headers", None)
+    try:
+        header = str((headers.get("authorization") if headers is not None else "") or "")
+    except Exception:  # noqa: BLE001 — a header that cannot be read is no header
+        header = ""
     if header.lower().startswith("bearer ") and _token_matches(header[7:].strip(), token):
         return True
     return _token_matches(ws.query_params.get("token") or "", token)

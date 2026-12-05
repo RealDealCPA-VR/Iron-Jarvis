@@ -145,14 +145,17 @@ the internet. It is off until you turn it on.
   The code works once, for ten minutes; five wrong tries end it.
 - **Each phone has its own key.** It is kept on that phone only, and this PC
   keeps only a fingerprint of it. A phone not used for 30 days is signed out
-  and is added again the same way. Up to ten phones can be paired.
+  and is added again the same way; its pairing page says why. Up to ten
+  phones can be paired.
 - **Switch off** on a phone's row ends it at its next tap, and closes what
   it has open at once. **Remove** forgets it. In chat, "is my phone
   connected?" lists your phones and "switch my phone off" switches one off.
   The change has an Undo that you press on this PC.
 - **Some things stay on your PC.** Secrets and keys, terminals, adding or
   removing destinations, apps, model servers, accounts, paired computers and
-  phones, who may reach this PC, restoring a backup, updates and quitting.
+  phones, who may reach this PC, letting another computer or app send work
+  here, changing where your data goes (a model server's address, the backup
+  copy folder, webhooks), restoring a backup, updates and quitting.
   The phone may turn **Emergency stop** on but never off, and may not turn a
   chat's **Local only** off. A card that asks before something that cannot be
   taken back or that costs waits for your PC in this version. Each of these

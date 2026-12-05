@@ -301,9 +301,12 @@ def test_a_fresh_install_keeps_the_service_on_this_pc_and_says_how_to_open_it(tm
                        instead="paste its address here")
     assert out["host_allowed"] is False
     assert label in out["note"] and "--host" not in out["note"]
-    # The Help page's phone recipe names the same setting (integrate).
+    # Next leaps 11-a: the Help page's phone recipe (four manual steps that
+    # turned this setting on) was replaced by "Your phone", which reaches the
+    # PC through Tailscale and its own setting, never this one.
     help_src = " ".join((ROOT / "dashboard" / "app" / "help" / "page.tsx").read_text(encoding="utf-8").split())
-    assert label in help_src
+    assert schema.get("phone_access").label in help_src.replace("&ldquo;", "").replace("&rdquo;", "")
+    assert label not in help_src
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "::", ""])

@@ -7,5 +7,6 @@ next-env.d.ts
 .DS_Store
 /.next-e2e
 /e2e/.home
+/e2e/.home-phone
 /test-results
 /playwright-report

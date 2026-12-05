@@ -133,8 +133,8 @@ class PhoneStatusTool(Tool):
     name = READER
     description = (
         "Say whether a paired phone can reach Iron Jarvis on this PC now (the setting \"Let a paired phone "
-        "reach this PC\", the door, Tailscale) and list each paired phone with when and from where it was "
-        "last used (\"is my phone connected?\"). Reads only. Adding a phone is the user's press in Settings › "
+        "reach this PC\", whether it is open now, Tailscale) and list each paired phone with when and from "
+        "where it was last used (\"is my phone connected?\"). Reads only. Adding a phone is the user's press in Settings › "
         "Connections › Your phone; phone_switch_off switches one off."
     )
     input_schema = {"type": "object", "properties": {}}
