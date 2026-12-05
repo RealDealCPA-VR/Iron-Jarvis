@@ -11,7 +11,13 @@ NOTHING (no rule fires, nothing is marked read, nothing is sent):
   destination (``comm/channels.EmailChannel``, its IMAP server and the
   password in the vault), whose thread has had no reply for
   :data:`NO_REPLY_DAYS` days or more (at most :data:`NO_REPLY_MAX_DAYS`).
-  It reads HEADERS ONLY: :data:`HEADER_FETCH` asks the server for the
+  A reply is looked for in EVERY folder of the mailbox but Sent and Drafts
+  (:func:`reply_folders`), by the server's own search for each waiting
+  mail's message id and subject (:func:`_replies_to`), never only in the
+  newest few hundred inbox messages: a reply that is older than a busy
+  inbox's newest messages, or that a rule filed elsewhere, is still found.
+  When a search's answer had to be cut short, a mail older than what was
+  read is LEFT OUT (unsure is never "no reply"). It reads HEADERS ONLY: :data:`HEADER_FETCH` asks the server for the
   message id, the reply ids, the subject, the date and the names, never the
   message text (``BODY.PEEK``: nothing is marked read), and the folders are
   opened read only (``EXAMINE``). A message's text never reaches this
@@ -24,9 +30,11 @@ NOTHING (no rule fires, nothing is marked read, nothing is sent):
 
 Both are BLOCKING (network, bounded by :data:`IMAP_TIMEOUT_S` and the
 calendar fetch's own limits): the suggestions pass calls them on its worker
-thread. Each answers ``(ok, rows)``: ``ok`` False when a source could not be
-read (the pass then leaves what waits from it as it is, never withdrawing by
-guess). Neither calls a model. The words are DATA: ``motivation/notices``
+thread. Each answers ``(ok, rows, why)``: ``ok`` False when a source could
+not be read (the pass then leaves what waits from it as it is, never
+withdrawing by guess), with ``why`` the reason in plain words (the pass puts
+it on its own health row, so a source that is on but cannot be read is never
+silent). Neither calls a model. The words are DATA: ``motivation/notices``
 masks and scans every line before it is shown.
 """
 
@@ -45,9 +53,18 @@ log = logging.getLogger(__name__)
 NO_REPLY_DAYS = 3
 #: ...and is looked at for at most this many.
 NO_REPLY_MAX_DAYS = 30
-#: Messages one folder read looks at, at most (the newest).
+#: Sent messages one read looks at, at most (the newest).
 SENT_MAX = 200
-INBOX_MAX = 500
+#: Replies one folder's search may name, at most (the newest); past it, a
+#: waiting mail older than the oldest reply read is left out (unsure).
+REPLY_MAX = 300
+#: Folders a reply is looked for in, at most: past it the mailbox is a failed
+#: read (said on the health row), never a guess.
+REPLY_FOLDERS_MAX = 100
+#: Waiting mails one search asks about at once (a bounded command line).
+REPLY_CHUNK = 8
+#: Searches one read may send, at most (a failed read past it).
+SEARCH_MAX = 600
 #: Headers one FETCH asks for at once.
 FETCH_CHUNK = 100
 #: A mail server that does not answer in this long is a failed read.
@@ -74,6 +91,15 @@ SENT_FOLDER_FALLBACKS = (
     "INBOX.Sent",
     "INBOX/Sent",
 )
+
+#: Folders a reply never lands in (special-use flags): never searched.
+_NOT_REPLY_FLAGS = frozenset({"\\sent", "\\drafts", "\\noselect", "\\nonexistent"})
+#: Special-use folders that hold mail an ``\\All`` folder leaves out (Gmail's
+#: All Mail has no Spam and no Trash): searched beside it.
+_OUTSIDE_ALL_FLAGS = frozenset({"\\junk", "\\trash"})
+#: A subject that can go in a search as a quoted string as it is (printable
+#: ASCII, no quote, no backslash); any other is sent as a UTF-8 literal.
+_PLAIN_SUBJECT = re.compile(r'^[ !#-\[\]-~]{1,200}$')
 
 #: A subject Iron Jarvis's own notices are sent with (never "your" mail).
 _OWN_SUBJECTS = ("iron jarvis", "[iron-jarvis]")
@@ -115,10 +141,24 @@ def normal_subject(subject: str) -> str:
 # --------------------------------------------------------------------------- #
 # mail
 # --------------------------------------------------------------------------- #
+def can_read(cfg: dict[str, Any], channel: Any = None) -> bool:
+    """Does this email destination name a server to READ mail from: its own
+    ``imap_host``, or listening for mail turned on (which reads through
+    ``host``)? A destination that only SENDS (``host`` is its sending server)
+    is never read: an IMAP sign-in to a sending server fails every time."""
+    if str(cfg.get("imap_host") or "").strip():
+        return True
+    try:
+        listening = bool(channel.inbound_enabled()) if channel is not None else bool(cfg.get("inbound_enabled"))
+    except Exception:  # noqa: BLE001
+        listening = False
+    return listening and bool(str(cfg.get("host") or "").strip())
+
+
 def mailboxes(platform: Any) -> list[tuple[str, Any]]:
-    """The email destinations whose mailbox can be read: an IMAP server, a
-    user name and a password that resolves in the vault. ``[(name,
-    channel)]``. Never raises."""
+    """The email destinations whose mailbox can be read: a server to read
+    from (:func:`can_read`), a user name and a password that resolves in the
+    vault. ``[(name, channel)]``. Never raises."""
     from ..comm.channels import EmailChannel
 
     notifier = getattr(platform, "notifier", None)
@@ -131,7 +171,7 @@ def mailboxes(platform: Any) -> list[tuple[str, Any]]:
             if not isinstance(ch, EmailChannel):
                 continue
             cfg = getattr(ch, "config", None) or {}
-            if not (cfg.get("imap_host") or cfg.get("host")) or not cfg.get("username"):
+            if not can_read(cfg, ch) or not cfg.get("username"):
                 continue
             if not ch.has_credentials():
                 continue
@@ -155,12 +195,12 @@ def _since_words(day: datetime) -> str:
     return f"{day.day}-{_MONTHS[day.month - 1]}-{day.year}"
 
 
-def sent_folder(conn: Any) -> "str | None":
+def sent_folder(conn: Any, folders: "list[tuple[str, set[str]]] | None" = None) -> "str | None":
     """The mailbox's Sent folder: the ``\\Sent`` special-use flag first, then
     the common names. None when neither exists."""
     from ..comm.compose import _imap_folders
 
-    folders = _imap_folders(conn)
+    folders = _imap_folders(conn) if folders is None else folders
     for name, flags in folders:
         if "\\sent" in flags:
             return name
@@ -171,35 +211,169 @@ def sent_folder(conn: Any) -> "str | None":
     return None
 
 
-def _headers(conn: Any, folder: str, since: datetime, cap: int) -> list[Any]:
-    """The newest ``cap`` messages of ``folder`` since ``since``, HEADERS
-    ONLY (:data:`HEADER_FETCH`), the folder opened read only. RAISES when the
-    server refuses."""
-    from email.parser import BytesHeaderParser
+class _Unread(OSError):
+    """A mailbox that could not be read, with the reason in plain words."""
 
+
+def _open_folder(conn: Any, folder: str) -> None:
+    """``folder`` opened READ ONLY (``EXAMINE``). RAISES when refused."""
     from ..comm.compose import _imap_quote
 
     typ, _ = conn.select(_imap_quote(folder), readonly=True)
     if typ != "OK":
-        raise OSError(f"the folder {folder!r} could not be opened")
-    typ, data = conn.uid("SEARCH", None, f"SINCE {_since_words(since)}")
-    if typ != "OK":
-        raise OSError("the mail server refused the search")
+        raise _Unread(f"the folder “{folder}” could not be opened")
+
+
+def _uids(data: Any) -> list[int]:
     raw = (data[0] or b"").split() if data else []
-    uids = sorted({int(x) for x in raw if x.isdigit()})[-cap:]
+    return sorted({int(x) for x in raw if x.isdigit()})
+
+
+def _fetch_headers(conn: Any, uids: list[int]) -> list[Any]:
+    """The messages ``uids`` of the open folder, HEADERS ONLY
+    (:data:`HEADER_FETCH`). RAISES when the server refuses."""
+    from email.parser import BytesHeaderParser
+
     parser = BytesHeaderParser()
     out: list[Any] = []
     for i in range(0, len(uids), FETCH_CHUNK):
         chunk = ",".join(str(u) for u in uids[i:i + FETCH_CHUNK])
         typ, got = conn.uid("FETCH", chunk, HEADER_FETCH)
         if typ != "OK":
-            raise OSError("the mail server refused to list the messages")
+            raise _Unread("the mail server refused to list the messages")
         for part in got or []:
             if isinstance(part, tuple) and len(part) >= 2 and isinstance(part[1], (bytes, bytearray)):
                 # Headers only: whatever follows the blank line is never read.
                 head = bytes(part[1]).split(b"\r\n\r\n", 1)[0].split(b"\n\n", 1)[0]
                 out.append(parser.parsebytes(head + b"\r\n\r\n"))
     return out
+
+
+def _headers(conn: Any, folder: str, since: datetime, cap: int) -> list[Any]:
+    """The newest ``cap`` messages of ``folder`` since ``since``, HEADERS
+    ONLY (:data:`HEADER_FETCH`), the folder opened read only. RAISES when the
+    server refuses."""
+    _open_folder(conn, folder)
+    typ, data = conn.uid("SEARCH", None, f"SINCE {_since_words(since)}")
+    if typ != "OK":
+        raise _Unread("the mail server refused the search")
+    return _fetch_headers(conn, _uids(data)[-cap:])
+
+
+def reply_folders(folders: "list[tuple[str, set[str]]]", mailbox: str = "INBOX", sent: str = "") -> list[str]:
+    """Every folder a reply to your mail may be in: all of them but Sent and
+    Drafts (a rule, a label or archiving files replies anywhere, Junk and
+    Trash included: a reply you deleted is still a reply). A server with an
+    ``\\All`` folder (Gmail's All Mail) is asked there, plus its Junk and
+    Trash, which All Mail leaves out. ``mailbox`` (the inbox) is always
+    asked. Pure."""
+    usable = [(n, f) for n, f in folders if n and not (f & _NOT_REPLY_FLAGS) and n != sent]
+    every = [n for n, f in usable if "\\all" in f]
+    if every:
+        names = every[:1] + [n for n, f in usable if f & _OUTSIDE_ALL_FLAGS]
+    else:
+        names = [mailbox or "INBOX"] + [n for n, _f in usable]
+    out: list[str] = []
+    seen: set[str] = set()
+    for n in names:
+        key = n.upper() if n.upper() == "INBOX" else n
+        if key not in seen:
+            seen.add(key)
+            out.append(n)
+    return out
+
+
+def _quoted(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _any_of(keys: list[str]) -> str:
+    """IMAP's OR is a pair: ``OR a OR b c`` asks for any of three."""
+    return keys[0] if len(keys) == 1 else f"OR {keys[0]} {_any_of(keys[1:])}"
+
+
+def _subject_core(subject: str) -> str:
+    """A subject as a reply's would contain it: no Re:/Fwd: prefix, its own
+    case, spaces folded."""
+    return " ".join(_REPLY_PREFIX.sub("", str(subject or "")).split())
+
+
+def _replies_to(conn: Any, folders: list[str], waiting: "list[_Mail]") -> "tuple[list[Any], datetime | None, set[str]]":
+    """Ask the server, in each of ``folders``, for every message since the
+    oldest waiting mail that names one of them (its message id in
+    In-Reply-To or References) or carries its subject. No count limit cuts a
+    reply out the way a list of the newest inbox messages did: the server
+    searches the whole folder. HEADERS ONLY.
+
+    Answers ``(replies, unsure_before, unsure)``: the headers found; when a
+    folder named more than :data:`REPLY_MAX` messages, the date of the
+    oldest one read (a waiting mail sent before it is unsure); and the
+    message ids whose subject search the server refused (unsure too).
+    RAISES when a folder cannot be opened, a search is refused, or there
+    are more than :data:`REPLY_FOLDERS_MAX` folders or :data:`SEARCH_MAX`
+    searches: unsure is never "no reply"."""
+    if len(folders) > REPLY_FOLDERS_MAX:
+        raise _Unread(f"this mailbox has more than {REPLY_FOLDERS_MAX} folders to look for replies in")
+    plain: list[tuple[_Mail, list[str]]] = []
+    literal: list[tuple[_Mail, bytes]] = []
+    for s in waiting:
+        keys: list[str] = []
+        if s.msgid and s.msgid.isascii() and s.msgid.isprintable():
+            keys += [f"HEADER In-Reply-To {_quoted(s.msgid)}", f"HEADER References {_quoted(s.msgid)}"]
+        core = _subject_core(s.subject)
+        if core and _PLAIN_SUBJECT.match(core):
+            keys.append(f"SUBJECT {_quoted(core)}")
+        elif core:
+            literal.append((s, core.encode("utf-8")))
+        if keys:
+            plain.append((s, keys))
+    searches = 0
+    replies: list[Any] = []
+    unsure_before: "datetime | None" = None
+    unsure: set[str] = set()
+
+    def search(*args: Any, text: "bytes | None" = None) -> "list[int] | None":
+        nonlocal searches
+        searches += 1
+        if searches > SEARCH_MAX:
+            raise _Unread("there was too much mail to look for replies in")
+        if text is not None:
+            conn.literal = text
+        try:
+            typ, data = conn.uid("SEARCH", *args)
+        finally:
+            if text is not None:
+                conn.literal = None
+        return _uids(data) if typ == "OK" else None
+
+    for folder in folders:
+        _open_folder(conn, folder)
+        found: set[int] = set()
+        for i in range(0, len(plain), REPLY_CHUNK):
+            chunk = plain[i:i + REPLY_CHUNK]
+            since = min(s.when for s, _k in chunk) - timedelta(days=1)
+            got = search(None, f"SINCE {_since_words(since)} {_any_of([k for _s, ks in chunk for k in ks])}")
+            if got is None:
+                raise _Unread("the mail server refused the search for replies")
+            found.update(got)
+        for s, text in literal:
+            since = s.when - timedelta(days=1)
+            got = search("CHARSET", "UTF-8", f"SINCE {_since_words(since)} SUBJECT", text=text)
+            if got is None:
+                unsure.add(s.msgid)  # this server cannot search that subject: unsure
+                continue
+            found.update(got)
+        if not found:
+            continue
+        uids = sorted(found)
+        cut = len(uids) > REPLY_MAX
+        got_headers = _fetch_headers(conn, uids[-REPLY_MAX:])
+        replies += got_headers
+        if cut:
+            dates = [m.when for m in (_mail_of(x) for x in got_headers) if m is not None]
+            oldest = min(dates) if dates else datetime.max
+            unsure_before = oldest if unsure_before is None else max(unsure_before, oldest)
+    return replies, unsure_before, unsure
 
 
 def _ids(value: Any) -> set[str]:
@@ -276,29 +450,45 @@ def _who(s: _Mail, own: set[str]) -> str:
 
 def _mailbox_rows(name: str, ch: Any, now: datetime, open_: Callable[[str, int], Any]) -> list[Happened]:
     """One mailbox's waiting threads. RAISES when it cannot be read."""
+    from ..comm.compose import _imap_folders
+
     cfg = getattr(ch, "config", None) or {}
     username = str(cfg.get("username") or "")
     password = ch._resolve_secret(cfg.get("password_secret"))
-    host = str(cfg.get("imap_host") or cfg.get("host") or "")
-    if not username or not password or not host:
-        raise OSError("the mailbox is not set up to be read")
+    host = str(cfg.get("imap_host") or cfg.get("host") or "") if can_read(cfg, ch) else ""
+    if not host:
+        raise _Unread("no server to read mail from is set for it")
+    if not username or not password:
+        raise _Unread("its user name or password is not set")
     own = {a.strip().lower() for a in (username, cfg.get("from_addr"), cfg.get("to_addr")) if a and "@" in str(a)}
     since = now - timedelta(days=NO_REPLY_MAX_DAYS + 1)
     conn = open_(host, int(cfg.get("imap_port") or 993))
     try:
-        conn.login(username, password)
-        folder = sent_folder(conn)
+        try:
+            conn.login(username, password)
+        except Exception as exc:  # noqa: BLE001 — imaplib.IMAP4.error and kin
+            raise _Unread("the mail server refused the sign-in") from exc
+        folders = _imap_folders(conn)
+        folder = sent_folder(conn, folders)
         if not folder:
-            raise OSError("this mailbox has no Sent folder")
+            raise _Unread("this mailbox has no Sent folder")
         sent = _headers(conn, folder, since, SENT_MAX)
-        inbox = _headers(conn, str(cfg.get("mailbox") or "INBOX"), since, INBOX_MAX)
+        waiting = waiting_threads(sent, [], own=own, now=now)
+        replies: list[Any] = []
+        unsure_before: "datetime | None" = None
+        unsure: set[str] = set()
+        if waiting:
+            where = reply_folders(folders, str(cfg.get("mailbox") or "INBOX"), folder)
+            replies, unsure_before, unsure = _replies_to(conn, where, waiting)
     finally:
         try:
             conn.logout()
         except Exception:  # noqa: BLE001 — best-effort close
             pass
     rows: list[Happened] = []
-    for s in waiting_threads(sent, inbox, own=own, now=now):
+    for s in waiting_threads(sent, replies, own=own, now=now):
+        if s.msgid in unsure or (unsure_before is not None and s.when < unsure_before):
+            continue  # its reply may be in what could not be read: unsure is never "no reply"
         rows.append(Happened(
             kind="mail", subject=s.subject, when=s.when, key="mail:" + _hash(f"{name}\n{s.msgid}"),
             facts={"to": _who(s, own), "mailbox": name},
@@ -306,22 +496,40 @@ def _mailbox_rows(name: str, ch: Any, now: datetime, open_: Callable[[str, int],
     return rows
 
 
+def _why_mail(exc: BaseException) -> str:
+    """A mailbox read's failure in plain words (never the server's own)."""
+    import ssl
+
+    if isinstance(exc, _Unread):
+        return str(exc)
+    if isinstance(exc, TimeoutError):
+        return "the mail server did not answer in time"
+    if isinstance(exc, ssl.SSLError):
+        return "a safe connection to the mail server could not be made"
+    if isinstance(exc, OSError):
+        return "the mail server could not be reached"
+    return "the mail server gave an answer Iron Jarvis could not read"
+
+
 def unanswered(platform: Any, now: "datetime | None" = None, *,
-               open_: "Callable[[str, int], Any] | None" = None) -> "tuple[bool, list[Happened]]":
+               open_: "Callable[[str, int], Any] | None" = None) -> "tuple[bool, list[Happened], str]":
     """Mail you sent that has had no reply (module docstring), from every
-    readable mailbox. ``(False, rows)`` when one of them could not be read
-    (the rows of the others are still given). BLOCKING; never raises."""
+    readable mailbox. ``(False, rows, why)`` when one of them could not be
+    read (the rows of the others are still given; ``why`` names the mailbox
+    and the reason in plain words). BLOCKING; never raises."""
     when = _naive_utc(now) or datetime.now(timezone.utc).replace(tzinfo=None)
     opener = open_ or _imap_open
     ok = True
+    why: list[str] = []
     rows: list[Happened] = []
     for name, ch in mailboxes(platform):
         try:
             rows += _mailbox_rows(name, ch, when, opener)
         except Exception as exc:  # noqa: BLE001 — one mailbox never stops the rest
             ok = False
+            why.append(f"The mailbox “{name}” could not be read: {_why_mail(exc)}.")
             log.info("work notices: the mailbox %s could not be read (%s)", name, type(exc).__name__)
-    return ok, rows
+    return ok, rows, " ".join(why)
 
 
 def has_mailbox(platform: Any) -> bool:
@@ -347,33 +555,33 @@ _calendar_fetch: "Callable[[str], str] | None" = None
 
 
 def coming_up(platform: Any, now: "datetime | None" = None, *,
-              http_get: "Callable[[str], str] | None" = None) -> "tuple[bool, list[Happened]]":
+              http_get: "Callable[[str], str] | None" = None) -> "tuple[bool, list[Happened], str]":
     """Events in the next :data:`COMING_DAYS` days (from :data:`COMING_LEAD`
     on), a title and a time each. ``(True, [])`` with no calendar link;
-    ``(False, [])`` when the link could not be read. BLOCKING; never
-    raises."""
+    ``(False, [], why)`` when the link could not be read (``why`` in plain
+    words). BLOCKING; never raises."""
     from ..triggers.calendar import ICS_SECRET_KEY, CalendarPoller, _due_occurrences, _parse_vevents
 
     when = _naive_utc(now) or datetime.now(timezone.utc).replace(tzinfo=None)
     try:
         url = platform.secrets.get(ICS_SECRET_KEY)
     except Exception:  # noqa: BLE001
-        return False, []
+        return False, [], "The calendar link could not be read from the vault."
     if not url:
-        return True, []
+        return True, [], ""
     try:
         poller = CalendarPoller(platform, None, getattr(platform, "engine", None),
                                 http_get=http_get or _calendar_fetch)
         text = poller._fetch(url)
         if not text:
-            return False, []
+            return False, [], "The calendar link gave nothing back."
         events = _parse_vevents(text)
         start = when.replace(tzinfo=timezone.utc) + COMING_LEAD
         end = when.replace(tzinfo=timezone.utc) + timedelta(days=COMING_DAYS)
         due = _due_occurrences(events, start, end)
     except Exception as exc:  # noqa: BLE001 — a failed read is a row's health, never a crash
         log.info("work notices: the calendar could not be read (%s)", type(exc).__name__)
-        return False, []
+        return False, [], "The calendar could not be read."
     rows: list[Happened] = []
     for key, ev, at in sorted(due, key=lambda d: d[2])[:EVENTS_MAX]:
         title = " ".join(str(ev.get("summary") or "").split())
@@ -383,11 +591,11 @@ def coming_up(platform: Any, now: "datetime | None" = None, *,
         # The TITLE and the time only: an event's notes, place and people
         # are never put on a row.
         rows.append(Happened(kind="event", subject=title, when=at_utc, key="coming:" + _hash(str(key))))
-    return True, rows
+    return True, rows, ""
 
 
 __all__ = [
     "COMING_DAYS", "COMING_LEAD", "HEADER_FETCH", "Happened", "IMAP_TIMEOUT_S", "NO_REPLY_DAYS",
-    "NO_REPLY_MAX_DAYS", "coming_up", "has_calendar", "has_mailbox", "mailboxes", "normal_subject",
-    "sent_folder", "unanswered", "waiting_threads",
+    "NO_REPLY_MAX_DAYS", "can_read", "coming_up", "has_calendar", "has_mailbox", "mailboxes",
+    "normal_subject", "reply_folders", "sent_folder", "unanswered", "waiting_threads",
 ]

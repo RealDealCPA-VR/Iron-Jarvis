@@ -2602,6 +2602,22 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # on loop_health["work_notices"]; switched off pops the row.
         from ..motivation.notices import notices_loop as _notices_loop
 
+        # 03-c review: the mail and the calendar each have their OWN row: a
+        # source that is on but cannot be read (a refused sign-in, a dead
+        # calendar link) says so on the bell and Status, with the reason;
+        # read again, the row is fine; switched off, it goes.
+        def _notice_source(src: str, why: "str | None") -> None:
+            if src == "mail":
+                if why is None:
+                    loop_health.pop("notice_mail", None)
+                else:
+                    _tick("notice_mail", not why, OSError(why) if why else None)
+            elif src == "calendar":
+                if why is None:
+                    loop_health.pop("notice_calendar", None)
+                else:
+                    _tick("notice_calendar", not why, OSError(why) if why else None)
+
         bg_tasks["work_notices"] = asyncio.create_task(
             _notices_loop(
                 platform,
@@ -2609,6 +2625,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 sleep=asyncio.sleep,
                 on_tick=lambda ok, exc: _tick("work_notices", ok, exc),
                 on_off=lambda: loop_health.pop("work_notices", None),
+                on_source=_notice_source,
             )
         )
 

@@ -178,6 +178,18 @@ const ROWS: Readonly<Record<string, Row>> = {
     problem: "Your work isn't being looked at for suggestions",
     href: "/improvements",
   },
+  // Next leaps 03-c: the mail and the calendar, each read only while its
+  // switch is on; a row of its own when it can't be read.
+  notice_mail: {
+    label: "Suggestions from your mail",
+    problem: "Your mail can't be read for suggestions",
+    href: "/channels",
+  },
+  notice_calendar: {
+    label: "Suggestions from your calendar",
+    problem: "Your calendar can't be read for suggestions",
+    href: "/channels",
+  },
   dispatcher: { label: "Queued tasks", problem: "Queued tasks aren't starting", href: TEAM },
   autonomy: { label: "Autonomy", problem: "Work Jarvis plans on its own isn't being checked", href: "/autonomy" },
   sentinels: { label: "Watchers", problem: "Your watchers aren't checking", href: "/sentinels" },

@@ -82,14 +82,22 @@ def _mail(msgid: str, frm: str, to: str, subject: str, days_ago: float, *, reply
 
 
 class FakeMailServer:
-    """An ``IMAP4_SSL`` stand-in: a Sent folder and an inbox. It hands back
-    the WHOLE message for any fetch, so a reader that kept more than the
-    header lines would store the body words."""
+    """An ``IMAP4_SSL`` stand-in: a Sent folder and an inbox (and any other
+    folder a test adds, with its special-use flags in ``flags``). It hands
+    back the WHOLE message for any fetch, so a reader that kept more than the
+    header lines would store the body words. Its SEARCH answers as a server
+    does: ``SINCE`` by the message's date, and any of ``HEADER In-Reply-To``,
+    ``HEADER References`` and ``SUBJECT`` (a quoted string, or a UTF-8
+    literal after ``CHARSET UTF-8``), each a contains-match, case folded."""
 
     def __init__(self, sent: list[bytes], inbox: list[bytes], *, fail: bool = False) -> None:
         self.folders = {"Sent Items": list(sent), "INBOX": list(inbox)}
+        self.flags = {"Sent Items": "\\HasNoChildren \\Sent", "INBOX": "\\HasNoChildren"}
         self.fail = fail
+        self.refuse_charset = False
+        self.literal: "bytes | None" = None
         self.fetched: list[str] = []
+        self.searched: list[tuple[str, str]] = []
         self.selected: list[tuple[str, bool]] = []
         self.cur = ""
         self.opened = 0
@@ -101,17 +109,55 @@ class FakeMailServer:
         return "OK", [b"ok"]
 
     def list(self):
-        return "OK", [b'(\\HasNoChildren \\Sent) "/" "Sent Items"', b'(\\HasNoChildren) "/" "INBOX"']
+        return "OK", [f'({fl}) "/" "{name}"'.encode() for name, fl in self.flags.items()]
 
     def select(self, name, readonly=False):
         self.cur = name.strip('"')
         self.selected.append((self.cur, readonly))
+        if self.cur not in self.folders:
+            return "NO", [b"no such folder"]
         return "OK", [str(len(self.folders.get(self.cur, []))).encode()]
+
+    def _matches(self, raw: bytes, criteria: str, literal: "bytes | None") -> bool:
+        import re as _re
+        from email.parser import BytesHeaderParser
+        from email.utils import parsedate_to_datetime
+
+        msg = BytesHeaderParser().parsebytes(raw)
+        since = _re.search(r"SINCE (\d{1,2}-\w{3}-\d{4})", criteria)
+        if since:
+            day = datetime.strptime(since.group(1), "%d-%b-%Y").date()
+            if parsedate_to_datetime(str(msg["Date"])).astimezone(timezone.utc).date() < day:
+                return False
+        from email.header import decode_header, make_header
+
+        if msg["Subject"] is not None:
+            plain_subject = str(make_header(decode_header(str(msg["Subject"]))))
+            del msg["Subject"]
+            msg["Subject"] = plain_subject
+        tests = [(k.lower(), v.replace('\\"', '"').lower())
+                 for k, v in _re.findall(r'(HEADER In-Reply-To|HEADER References|SUBJECT) "((?:[^"\\]|\\.)*)"',
+                                         criteria)]
+        if literal is not None:
+            tests.append(("subject", literal.decode("utf-8").lower()))
+        if not tests:
+            return True
+        field = {"header in-reply-to": "In-Reply-To", "header references": "References", "subject": "Subject"}
+        return any(v in str(msg[field[k]] or "").lower() for k, v in tests)
 
     def uid(self, command, *args):
         msgs = self.folders.get(self.cur, [])
         if command.upper() == "SEARCH":
-            return "OK", [b" ".join(str(i + 1).encode() for i in range(len(msgs)))]
+            literal, self.literal = self.literal, None
+            words = [str(a) for a in args if a is not None]
+            if words and words[0] == "CHARSET":
+                if self.refuse_charset:
+                    return "NO", [b"[BADCHARSET]"]
+                words = words[2:]
+            criteria = " ".join(words)
+            self.searched.append((self.cur, criteria))
+            hits = [i + 1 for i, raw in enumerate(msgs) if self._matches(raw, criteria, literal)]
+            return "OK", [b" ".join(str(u).encode() for u in hits)]
         if command.upper() == "FETCH":
             self.fetched.append(str(args[1]))
             out: list[Any] = []
@@ -221,7 +267,7 @@ def test_a_seeded_unanswered_mail_makes_one_suggestion_naming_the_subject_and_da
     assert row.title == f"“{SUBJECT}” to Pat Baker has had no reply for 6 days. Want a follow-up drafted?"
     facts = [f["text"] for f in row.decoded_evidence()]
     assert facts[0].startswith("Sent to Pat Baker on ")
-    assert facts[1:] == [f"Subject: “{SUBJECT}”", "No reply has arrived since then"]
+    assert facts[1:] == [f"Subject: “{SUBJECT}”", "No reply in any of your mail folders since then"]
     assert row.subject_key.startswith("mail:") and "a1@example.test" not in row.subject_key
     # Kept on this PC: never the phone, a webhook or a model that leaves it.
     assert row.local_only is True
@@ -712,3 +758,211 @@ def test_an_answer_given_while_the_pass_checks_is_never_written_over(desk, monke
     # And the Stop answer's sweep of a kind spares an answered row too.
     assert N.withdraw_kind(desk.platform, "no_reply") == 0
     assert _rows(desk)[0].status == "approved"
+
+
+# --------------------------------------------------------------------------- #
+# 03-c review: a reply is looked for everywhere it may be, and a mailbox
+# that is on but can't be read says so
+# --------------------------------------------------------------------------- #
+FENCE = "Fence plan"
+
+
+def _fence(desk, inbox=(), **kw) -> FakeMailServer:
+    """One mail sent to Pat 20 days ago."""
+    return _mailbox(desk, [_mail("<a1@example.test>", ME, "Pat Baker <pat@baker.example>", FENCE, 20)], inbox, **kw)
+
+
+def _pat_reply(days_ago: float, *, threaded: bool = True, subject: str = f"Re: {FENCE}") -> bytes:
+    return _mail("<r1@example.test>", "Pat Baker <pat@baker.example>", ME, subject, days_ago,
+                 reply_to="<a1@example.test>" if threaded else "")
+
+
+def _newsletters(n: int) -> list[bytes]:
+    """``n`` mails from a shop, all NEWER than a reply 19 days old."""
+    return [_mail(f"<n{i}@example.test>", "News <news@shop.example>", ME, f"Offer {i}", 1.0 + (n - i) * 0.03)
+            for i in range(n)]
+
+
+def test_a_reply_older_than_a_busy_inbox_s_newest_500_mails_still_counts(desk):
+    """The reply came 19 days ago, then 520 newer mails: the server is asked
+    for replies to the waiting mail itself, so no count of the newest inbox
+    mails cuts the reply out."""
+    server = _fence(desk, [_pat_reply(19)] + _newsletters(520))
+    desk.platform.config.notice_mail = True
+    assert N.pass_once(desk.platform)["made"] == 0
+    assert _rows(desk) == []
+    # Anti-vacuity: the same inbox WITHOUT the reply is suggested.
+    server.folders["INBOX"] = server.folders["INBOX"][1:]
+    assert N.pass_once(desk.platform)["made"] == 1
+    (row,) = _rows(desk)
+    assert row.title.startswith(f"“{FENCE}” to Pat Baker has had no reply for 20 days.")
+    # And no list of the newest inbox mails was read: only what the search named.
+    assert all(f == O.HEADER_FETCH for f in server.fetched)
+
+
+@pytest.mark.parametrize("folder, flags", [
+    ("Clients/Pat", "\\HasNoChildren"),  # a rule filed it
+    ("Archive", "\\HasNoChildren \\Archive"),  # archived
+    ("Deleted Items", "\\HasNoChildren \\Trash"),  # read and deleted: still a reply
+    ("Junk", "\\HasNoChildren \\Junk"),
+])
+def test_a_reply_filed_in_another_folder_still_counts(desk, folder, flags):
+    server = _fence(desk)
+    server.folders[folder] = [_pat_reply(19)]
+    server.flags[folder] = flags
+    desk.platform.config.notice_mail = True
+    assert N.pass_once(desk.platform)["made"] == 0
+    assert _rows(desk) == []
+    assert any(f == folder and "HEADER In-Reply-To" in c for f, c in server.searched)
+    # Anti-vacuity: the folder without the reply leaves the suggestion.
+    server.folders[folder] = []
+    assert N.pass_once(desk.platform)["made"] == 1
+
+
+def test_an_all_mail_folder_is_asked_with_its_junk_and_trash_and_sent_and_drafts_never(desk):
+    server = _fence(desk)
+    server.folders["[Gmail]/All Mail"] = [_pat_reply(19)]
+    server.flags["[Gmail]/All Mail"] = "\\HasNoChildren \\All"
+    server.folders["[Gmail]/Spam"] = []
+    server.flags["[Gmail]/Spam"] = "\\HasNoChildren \\Junk"
+    server.folders["[Gmail]/Drafts"] = [_pat_reply(2)]
+    server.flags["[Gmail]/Drafts"] = "\\HasNoChildren \\Drafts"
+    server.folders["Work"] = []
+    server.flags["Work"] = "\\HasNoChildren"
+    desk.platform.config.notice_mail = True
+    assert N.pass_once(desk.platform)["made"] == 0
+    asked = {f for f, c in server.searched if "HEADER In-Reply-To" in c}
+    # All Mail holds every other folder (the inbox, the labels) but Spam and Trash.
+    assert asked == {"[Gmail]/All Mail", "[Gmail]/Spam"}
+    assert O.reply_folders([("INBOX", set()), ("Sent Items", {"\\sent"}), ("Drafts", {"\\drafts"}),
+                            ("Box", {"\\noselect"}), ("Work", set())], "INBOX", "Sent Items") == ["INBOX", "Work"]
+
+
+def test_a_reply_with_no_reply_marks_and_a_non_plain_subject_is_found_by_its_subject(desk):
+    subject = "Café plan"
+    server = _mailbox(desk, [_mail("<a1@example.test>", ME, "Pat Baker <pat@baker.example>", subject, 20)],
+                      [_pat_reply(19, threaded=False, subject=f"Re: {subject}")])
+    desk.platform.config.notice_mail = True
+    assert N.pass_once(desk.platform)["made"] == 0
+    assert _rows(desk) == []
+    assert any(c.endswith("SUBJECT") for _f, c in server.searched)  # asked as a UTF-8 literal
+
+
+def test_a_search_the_server_refuses_or_cuts_short_leaves_the_mail_out(desk, monkeypatch):
+    """Unsure is never "no reply": a subject the server can't search, or a
+    search that named more mails than are read, leaves the mail out."""
+    server = _mailbox(desk, [
+        _mail("<a1@example.test>", ME, "Pat Baker <pat@baker.example>", "Café plan", 20),
+        _mail("<b1@example.test>", ME, "Sam Reed <sam@reed.example>", "Gate quote", 10),
+    ], [_mail(f"<g{i}@example.test>", "News <news@shop.example>", ME, f"Gate quote ideas {i}", 3 - i * 0.5)
+        for i in range(3)])
+    server.refuse_charset = True
+    monkeypatch.setattr(O, "REPLY_MAX", 2)
+    desk.platform.config.notice_mail = True
+    assert N.pass_once(desk.platform)["made"] == 0
+    assert _rows(desk) == []
+    # Anti-vacuity: the server that searches every subject, read whole, suggests both.
+    server.refuse_charset = False
+    monkeypatch.setattr(O, "REPLY_MAX", 300)
+    assert N.pass_once(desk.platform)["made"] == 2
+
+
+def test_a_destination_that_only_sends_is_never_offered_and_never_read(desk):
+    ch = EmailChannel({"host": "smtp.example.test", "username": ME, "password_secret": "mail_pw",
+                       "to_addr": "alerts@example.test"},
+                      secret_resolver=lambda n: PW if n == "mail_pw" else None)
+    desk.platform.notifier.add_channel("email", ch)
+    assert O.mailboxes(desk.platform) == []
+    assert _offers(desk) == []
+    desk.platform.config.notice_mail = True
+    out = N.pass_once(desk.platform)  # desk.server is None: a read would fail the fixture's assert
+    assert out["made"] == 0 and out["sources"] == {"mail": ""}
+    # Listening for mail reads through the same server: then it can be read.
+    ch.config["inbound_enabled"] = True
+    assert [n for n, _c in O.mailboxes(desk.platform)] == ["email"]
+
+
+def test_a_mailbox_that_is_on_but_cannot_be_read_says_why(desk):
+    server = _unanswered(desk, fail=True)
+    desk.platform.config.notice_mail = True
+    out = N.pass_once(desk.platform)
+    assert out["sources"] == {"mail": "The mailbox “email” could not be read: the mail server refused the sign-in."}
+    server.fail = False
+    del server.flags["Sent Items"]
+    assert N.pass_once(desk.platform)["sources"] == {
+        "mail": "The mailbox “email” could not be read: this mailbox has no Sent folder."}
+    server.flags["Sent Items"] = "\\HasNoChildren \\Sent"
+    assert N.pass_once(desk.platform)["sources"] == {"mail": ""}
+    desk.platform.config.notice_mail = False
+    assert "mail" not in N.pass_once(desk.platform)["sources"]
+
+
+def test_a_calendar_that_is_on_but_cannot_be_read_says_why(desk):
+    desk.platform.secrets.set("calendar_ics_url", "https://calendar.example.test/feed.ics")
+    desk.ics = ""
+    desk.platform.config.notice_calendar = True
+    assert N.pass_once(desk.platform)["sources"] == {"calendar": "The calendar link gave nothing back."}
+
+
+def test_the_loop_hands_each_source_s_health_to_its_own_row(desk, monkeypatch):
+    import asyncio
+
+    got: list[tuple[str, Any]] = []
+    monkeypatch.setattr(N, "pass_once", lambda p, now=None: {"sources": {"mail": "The mailbox could not be read."}})
+    clock = [0.0]
+    slept: list[float] = []
+
+    async def sleep(d):
+        slept.append(d)
+        clock[0] += d
+        if len(slept) >= 2:
+            raise asyncio.CancelledError
+
+    async def go():
+        with pytest.raises(asyncio.CancelledError):
+            await N.notices_loop(desk.platform, clock=lambda: clock[0], sleep=sleep,
+                                 on_source=lambda src, why: got.append((src, why)))
+
+    asyncio.run(go())
+    assert got == [("mail", "The mailbox could not be read."), ("calendar", None)]
+    got.clear()
+    slept.clear()
+    clock[0] = 0.0
+    desk.platform.config.notice_work = False
+    asyncio.run(go())
+    assert got == [("mail", None), ("calendar", None)]
+    # The daemon gives each its own health row, with words on the bell.
+    import inspect
+
+    import iron_jarvis.daemon.app as A
+
+    src = inspect.getsource(A)
+    for name in ("notice_mail", "notice_calendar"):
+        assert f'_tick("{name}"' in src and f'loop_health.pop("{name}"' in src
+    assert "on_source=_notice_source" in src
+
+
+def test_a_mapped_network_drive_a_network_mount_and_a_link_to_a_share_are_never_looked_at(monkeypatch):
+    monkeypatch.setattr(N, "_WINDOWS", True)
+    monkeypatch.setattr(N, "_drive_type", lambda root: N.DRIVE_REMOTE if root.upper().startswith("Z") else 3)
+    assert N._on_this_pc("Z:\\Clients\\Baker", None) is False
+    assert N._on_this_pc("D:\\Work\\Garden", None) is True
+
+    def broken(root):
+        raise OSError("no drive table")
+
+    monkeypatch.setattr(N, "_drive_type", broken)
+    assert N._on_this_pc("D:\\Work\\Garden", None) is False  # unsure: never looked at
+    monkeypatch.setattr(N, "_drive_type", lambda root: 3)
+    monkeypatch.setattr(N.os.path, "islink", lambda p: str(p).endswith("Linked"))
+    monkeypatch.setattr(N.os, "readlink", lambda p: "\\\\?\\UNC\\server\\share\\Baker")
+    assert N._on_this_pc("D:\\Work\\Linked", None) is False
+    monkeypatch.setattr(N.os, "readlink", lambda p: "Z:\\Clients\\Baker")
+    monkeypatch.setattr(N, "_drive_type", lambda root: N.DRIVE_REMOTE if root.upper().startswith("Z") else 3)
+    assert N._on_this_pc("D:\\Work\\Linked", None) is False
+    monkeypatch.setattr(N, "_WINDOWS", False)
+    monkeypatch.setattr(N.os.path, "islink", lambda p: False)
+    monkeypatch.setattr(N, "_mounts", lambda: [("/", "ext4"), ("/mnt/nas", "nfs4"), ("/mnt/nas/local", "ext4")])
+    assert N._on_this_pc("/mnt/nas/Clients/Baker", None) is False
+    assert N._on_this_pc("/srv/work/Garden", None) is True
+    assert N._on_this_pc("/mnt/nas/local/Garden", None) is True

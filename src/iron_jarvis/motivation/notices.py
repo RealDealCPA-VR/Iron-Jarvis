@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import threading
 import time
@@ -493,6 +494,11 @@ class Reading:
     cands: list[Candidate] = field(default_factory=list)
     present: set[str] = field(default_factory=set)
     judged: tuple[str, ...] = ()
+    #: 03-c review: why a mail or calendar source could not be read, in
+    #: plain words ("" when it was read). The pass hands it to its health
+    #: row (``pass_once``'s ``sources``), so a source that is on but can't
+    #: be read is never silent.
+    unread: str = ""
 
     def no_longer_true(self, subject_key: str) -> bool:
         key = str(subject_key or "")
@@ -521,6 +527,11 @@ def _when_words(at: datetime) -> str:
     return f"{local:%A}, {date_words(aware)} at {local:%H:%M}"
 
 
+#: 03-c review: what was checked, said as it is: a reply is looked for in
+#: every folder but Sent and Drafts (``outside.reply_folders``).
+NO_REPLY_FACT = "No reply in any of your mail folders since then"
+
+
 def no_reply_reading(platform: Any, now: datetime) -> Reading:
     """``no_reply``: mail you sent whose thread has had no reply
     (``outside.unanswered``: headers only). The facts are a subject line, a
@@ -529,8 +540,8 @@ def no_reply_reading(platform: Any, now: datetime) -> Reading:
     still the card the owner sends. Kept on this PC (``local_only``)."""
     from . import outside as O
 
-    ok, rows = O.unanswered(platform, now)
-    out = Reading(judged=("mail:",) if ok else ())
+    ok, rows, why = O.unanswered(platform, now)
+    out = Reading(judged=("mail:",) if ok else (), unread="" if ok else (why or "Your mail could not be read."))
     for h in rows:
         out.present.add(h.key)
         subject = _safe(h.subject, 120)
@@ -549,7 +560,7 @@ def no_reply_reading(platform: Any, now: datetime) -> Reading:
             evidence=_facts(
                 _fact(f"Sent to {who} on {sent}", at=h.when),
                 _fact(f"Subject: “{subject}”"),
-                _fact("No reply has arrived since then"),
+                _fact(NO_REPLY_FACT),
             ),
             rationale=f"Mail you sent {days} days ago has had no reply.",
             local_only=True, how=HOW_ASK, extra={"ask": ask, "sent_at": _iso(h.when)},
@@ -592,8 +603,8 @@ def coming_up_reading(platform: Any, now: datetime) -> Reading:
     this PC (``local_only``)."""
     from . import outside as O
 
-    ok, rows = O.coming_up(platform, now)
-    out = Reading(judged=("coming:",) if ok else ())
+    ok, rows, why = O.coming_up(platform, now)
+    out = Reading(judged=("coming:",) if ok else (), unread="" if ok else (why or "Your calendar could not be read."))
     if not rows:
         return out
     folders = _open_folders(platform)
@@ -651,12 +662,77 @@ def _watched_keys(db: Any) -> list[str]:
     return [k for k in out if k]
 
 
-def _on_this_pc(folder: str, home: Any) -> bool:
-    """A folder on a drive of this PC, not a network share, not the root of
-    a drive, not the owner's home folder itself and not Iron Jarvis's own
-    folder (D-03.3: "on this PC")."""
-    import os
+#: 03-c review: Windows' ``GetDriveTypeW`` answer for a network drive.
+DRIVE_REMOTE = 4
+#: Linux file systems that live on another computer (``/proc/self/mounts``).
+_NETWORK_FS = frozenset({
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p", "afs", "ceph", "glusterfs",
+    "fuse.glusterfs", "davfs", "fuse.davfs2", "fuse.rclone", "fuse.s3fs", "ncpfs", "coda", "lustre", "gpfs",
+})
+_WINDOWS = os.name == "nt"
 
+
+def _drive_type(root: str) -> int:
+    """Windows' kind of drive for ``root`` ("Z:\\"): a look at the drive
+    table, never a read of the drive (the seam a test replaces)."""
+    import ctypes
+
+    return int(ctypes.windll.kernel32.GetDriveTypeW(root))  # type: ignore[attr-defined]
+
+
+def _mounts() -> list[tuple[str, str]]:
+    """Linux's mounts, ``[(mount point, file system)]`` (the seam a test
+    replaces); [] when they can't be read."""
+    try:
+        with open("/proc/self/mounts", encoding="utf-8", errors="replace") as fh:
+            rows = [line.split() for line in fh]
+    except OSError:
+        return []
+    return [(r[1].replace("\\040", " "), r[2].lower()) for r in rows if len(r) >= 3]
+
+
+def _on_network(raw: str, depth: int = 0) -> bool:
+    """Is ``raw`` on another computer: a ``\\\\server`` address, a mapped
+    network drive (Windows), a network mount (Linux), or a link to one of
+    those? Unsure counts as a network share (never looked at). Asks the
+    drive table and the mount table BEFORE the folder itself is touched."""
+    if raw.startswith(("\\\\", "//")):
+        return True
+    if _WINDOWS:
+        drive = os.path.splitdrive(raw)[0]
+        if len(drive) == 2 and drive[1] == ":":
+            try:
+                if _drive_type(drive + "\\") == DRIVE_REMOTE:
+                    return True
+            except Exception:  # noqa: BLE001 — unsure: never looked at
+                return True
+    else:
+        best = ("", "")
+        for point, fs in _mounts():
+            p = point.rstrip("/") or "/"
+            if (raw == p or raw.startswith(p.rstrip("/") + "/")) and len(p) > len(best[0]):
+                best = (p, fs)
+        if best[1] in _NETWORK_FS:
+            return True
+    try:
+        linked = os.path.islink(raw) or os.path.isjunction(raw)
+        target = os.readlink(raw) if linked else ""
+    except (OSError, ValueError):
+        return False
+    if target:
+        if target.startswith("\\\\?\\UNC\\"):
+            return True
+        if target.startswith("\\\\?\\"):
+            target = target[4:]
+        return depth >= 3 or _on_network(target, depth + 1)
+    return False
+
+
+def _on_this_pc(folder: str, home: Any) -> bool:
+    """A folder on a drive of this PC, not a network share (a ``\\\\server``
+    address, a mapped network drive, a network mount on Linux, or a link to
+    one: :func:`_on_network`), not the root of a drive, not the owner's home
+    folder itself and not Iron Jarvis's own folder (D-03.3: "on this PC")."""
     from ..workmap import keys
 
     raw = str(folder or "").strip()
@@ -668,6 +744,8 @@ def _on_this_pc(folder: str, home: Any) -> bool:
     if key == keys.folder_key(os.path.expanduser("~")):
         return False
     if home and keys.inside(key, keys.folder_key(str(home))):
+        return False
+    if _on_network(raw):
         return False
     return True
 
@@ -794,6 +872,11 @@ OUTSIDE_READERS: tuple[tuple[str, Callable[[Any, datetime], Reading]], ...] = (
     (KIND_COMING_UP, coming_up_reading),
     (KIND_FILES, folder_files_reading),
 )
+
+
+#: 03-c review: the outside sources whose read can fail, by the kind they
+#: feed (each has its own health row: ``daemon/app.py`` ``_notice_source``).
+SOURCE_OF: dict[str, str] = {KIND_NO_REPLY: "mail", KIND_COMING_UP: "calendar"}
 
 
 def read_outside(platform: Any, now: "datetime | None" = None) -> dict[str, Reading]:
@@ -1080,6 +1163,9 @@ def pass_once(platform: Any, now: "datetime | None" = None) -> dict[str, Any]:
         # 03-c: the mail, the calendar and the folders, read ONCE a pass
         # (each only while its kind is on), before the withdraw step.
         fresh = read_outside(platform, when)
+        # 03-c review: each mail or calendar source that was read this pass,
+        # with why it could not be ("" = read): the loop's health rows.
+        out["sources"] = {src: fresh[kind].unread for kind, src in SOURCE_OF.items() if kind in fresh}
     out["withdrawn"] = withdraw_stale(platform, when, fresh=fresh)
     if not master_on(platform):
         return out
@@ -1300,13 +1386,27 @@ async def notices_loop(
     sleep: Callable[[float], Awaitable[Any]],
     on_tick: "Callable[[bool, BaseException | None], Any] | None" = None,
     on_off: "Callable[[], Any] | None" = None,
+    on_source: "Callable[[str, str | None], Any] | None" = None,
 ) -> None:
     """``bg_tasks['work_notices']``: the first pass :data:`FIRST_PASS_S`
     after start, then every :data:`EVERY_S`, each through
     ``asyncio.to_thread(pass_once, platform)``. Time comes only from
     ``clock`` and ``sleep``. Emergency stop: no pass (and no row change).
-    Switched off: what waits is withdrawn and ``on_off`` pops the row. Never
-    raises (a cancel ends it)."""
+    Switched off: what waits is withdrawn and ``on_off`` pops the row.
+    03-c review: after each pass, ``on_source(source, why)`` for the mail and
+    the calendar: ``why`` "" when it was read, the reason in plain words when
+    it could not be, None when it was not read (its switch is off: the row
+    goes). Never raises (a cancel ends it)."""
+
+    def sources(seen: "dict[str, str] | None") -> None:
+        if on_source is None:
+            return
+        for src in SOURCE_OF.values():
+            try:
+                on_source(src, None if seen is None or src not in seen else str(seen[src]))
+            except Exception:  # noqa: BLE001 — health bookkeeping never stops the loop
+                log.debug("work notices: a source's health row failed", exc_info=True)
+
     due = clock() + FIRST_PASS_S
     while True:
         try:
@@ -1326,8 +1426,10 @@ async def notices_loop(
                 await asyncio.to_thread(withdraw_stale, platform)
                 if on_off is not None:
                     on_off()
+                sources(None)
                 continue
-            await asyncio.to_thread(pass_once, platform)
+            done = await asyncio.to_thread(pass_once, platform)
+            sources((done or {}).get("sources") if isinstance(done, dict) else None)
             if on_tick is not None:
                 on_tick(True, None)
         except asyncio.CancelledError:
