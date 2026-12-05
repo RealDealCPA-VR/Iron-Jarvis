@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.678.1 (2026-11-19).*
+holds itself to. Current as of v1.679.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## This folder's record: by kind of work, with time and cost (v1.667.0)
+## This folder's record: by kind of work, with time and cost (v1.679.0)
 
 At the foot of a coding session's model menu (Chat › Code and Build › Code,
 when you start a session and inside one) there is now a quiet press, **This

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.679.0
+
+**This folder's record: by kind of work, with time and cost.** At the foot of a coding session's model menu (Chat › Code and Build › Code, when you start a session and inside one) there is now a quiet press, **This folder's record**, once the folder has a record.
+
 ## v1.678.0
 
 **A failed check on a Build › Code pull request is fixed by the same tool.** When a Build › Code session has opened a pull request, Iron Jarvis now watches its checks on GitHub, the way it already did for Chat › Code.
@@ -77,7 +81,3 @@
 ## v1.661.0
 
 **Know which account a long task will run out, before it starts.** Before some work starts on one of your Claude Code or Codex accounts, Iron Jarvis now looks ahead: will this task use more of the account's usage window than it has left?
-
-## v1.660.1
-
-**Your own models get the tools a job needs.** A model on a server of your own is no longer held to three tools a reply because of a check that never ran.
