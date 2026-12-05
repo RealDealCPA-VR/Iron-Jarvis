@@ -492,6 +492,13 @@ here.**, and once the answer is back, **Sent to desk at 3:12 pm, back at
 4:05 pm.** You can also say it in the chat: "send this chat to my desk" asks you
 every time, naming what goes.
 
+**While the desk works.** If you write in the same chat on the laptop while
+it says **Working on desk**, the laptop asks first: **This chat is working on
+desk. Send this here anyway? The result from desk still comes back here.**
+**Send here** sends your message and answers on the laptop; that chat does not
+ask again for this hand-over. **Cancel** keeps your words in the box and sends
+nothing. Try again, Retry and Keep going ask the same question.
+
 **What goes.** The chat's first message and its newest messages, as many as
 fit in about 60,000 characters; the card says how many older ones are left
 out. The files the chat made inside its folder, at most 20 files, 25 MB each

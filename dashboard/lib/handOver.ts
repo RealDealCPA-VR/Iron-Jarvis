@@ -135,6 +135,32 @@ export function handedToWords(h: HandedTo, fmt: (iso: string | undefined) => str
   return s;
 }
 
+/** The yes press of the question below. */
+export const SEND_HERE = "Send here";
+
+/** The question a press asks before it starts a reply HERE while the chat is
+ *  working on another computer (the plan's risk: the chat would split). */
+export function splitAskWords(peer: string): string {
+  return `This chat is working on ${peer}. Send this here anyway? The result from ${peer} still comes back here.`;
+}
+
+/** The hand-over this chat is still working on elsewhere, if any: the newest
+ *  `handedTo` line whose state is "working" and whose question was not
+ *  already answered "Send here" (`answered`: hand-over ids). A line that is
+ *  back, or says no result came, asks nothing. */
+export function workingHandOver(
+  lines: readonly { role?: string; handedTo?: unknown }[],
+  answered: ReadonlySet<string> = new Set(),
+): HandedTo | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i];
+    if (m?.role !== "assistant") continue;
+    const h = decodeHandedTo(m.handedTo);
+    if (h && h.state === "working" && !answered.has(h.id)) return h;
+  }
+  return null;
+}
+
 /** The small label over a line that arrived from another computer. */
 export function handedFromLabel(h: HandedFrom): string {
   return `From ${h.peer}`;
