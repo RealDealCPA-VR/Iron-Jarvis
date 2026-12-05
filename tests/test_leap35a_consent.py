@@ -385,7 +385,7 @@ def test_a_card_answer_holds_the_writer_slot_from_its_check(tmp_path: Any, monke
 
     db_file = tmp_path / "programs.db"
     store = P.DesktopPrograms(make_engine(db_file))
-    path = "c:\apps\notes\notes.exe"
+    path = r"c:\apps\notes\notes.exe"
     shown = store.answer(path, name="Notes", publisher="Notes Co", access="off", expect=None)
     assert shown is not None
     landed: list[bool] = []
@@ -411,7 +411,7 @@ def test_a_settings_switch_holds_the_writer_slot_from_its_check(tmp_path: Any, m
 
     db_file = tmp_path / "programs.db"
     store = P.DesktopPrograms(make_engine(db_file))
-    path = "c:\apps\notes\notes.exe"
+    path = r"c:\apps\notes\notes.exe"
     store.answer(path, name="Notes", publisher="", access="off", expect=None)
     landed: list[bool] = []
     real_hit = N.never_hit

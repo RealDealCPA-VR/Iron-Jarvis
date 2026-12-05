@@ -227,16 +227,22 @@ class DesktopLookTool(_DesktopTool):
             return ToolResult(ok=False, error=why, output=why)
         name = program_name(target)
         # (3) THE NEVER LIST, by code, before the child is asked to read.
-        hit = never_hit(target, extra, mine)
-        if hit is not None:
-            text = hit.refusal()
-            return ToolResult(ok=False, error=text, output=text, data={"program": name, "never": hit.key})
+        refusal = _never_refusal(target, name, extra, mine)
+        if refusal is not None:
+            return refusal
         path = str(target.get("path") or "")
         if not path:
             text = ADMIN.format(name=name)
             return ToolResult(ok=False, error=text, output=text, data={"program": name})
         # (4) THE PROGRAM'S OWN ANSWER, asked once, under its lock.
-        refusal = await self._consent(ctx, target, name)
+        refusal = await self._consent(ctx, target, name, mine)
+        if refusal is not None:
+            return refusal
+        # (4b) THE NEVER LIST AGAIN, read after the answer: a program the user
+        # added while the card was open (or since the row was read) is not
+        # read, and the child checks against this list, not the older one.
+        extra = await self._never_names()
+        refusal = _never_refusal(target, name, extra, mine)
         if refusal is not None:
             return refusal
         # (5) READ, with the border shown while it runs.
@@ -259,7 +265,9 @@ class DesktopLookTool(_DesktopTool):
             "truncated": bool(out.get("truncated")), "not_read": int(out.get("hidden_values") or 0),
         })
 
-    async def _consent(self, ctx: ToolContext, target: dict[str, Any], name: str) -> ToolResult | None:
+    async def _consent(
+        self, ctx: ToolContext, target: dict[str, Any], name: str, mine: set[int]
+    ) -> ToolResult | None:
         """None when the program may be read; else the refusal. Asks once,
         under the program's lock; the answer is written in one transaction
         on the row that was asked about."""
@@ -292,9 +300,19 @@ class DesktopLookTool(_DesktopTool):
             else:
                 text = NOT_ANSWERED.format(name=name)
                 return ToolResult(ok=False, error=text, output=text, data={"program": name})
-            wrote = await asyncio.to_thread(
-                self.programs.answer, path, name=name, publisher=publisher, access=access, expect=row,
-            )
+            try:
+                wrote = await asyncio.to_thread(
+                    self.programs.answer, path, name=name, publisher=publisher, access=access, expect=row,
+                )
+            except PermissionError:
+                # The user put the program on the never list while the card
+                # was open: the Allow is not kept and nothing is read.
+                extra = await self._never_names()
+                refused = _never_refusal(target, name, extra, mine)
+                if refused is not None:
+                    return refused
+                text = CHANGED_MEANWHILE.format(name=name)
+                return ToolResult(ok=False, error=text, output=text, data={"program": name})
             if wrote is None:
                 text = CHANGED_MEANWHILE.format(name=name)
                 return ToolResult(ok=False, error=text, output=text, data={"program": name})
@@ -311,6 +329,17 @@ class DesktopLookTool(_DesktopTool):
             await bus.publish(EVENT_READING, payload)
         except Exception:  # noqa: BLE001 — the border never fails a read
             log.debug("desktop.reading was not published", exc_info=True)
+
+
+def _never_refusal(
+    target: dict[str, Any], name: str, extra: list[str], mine: set[int]
+) -> ToolResult | None:
+    """The refusal for a window the never list names, else None."""
+    hit = never_hit(target, extra, mine)
+    if hit is None:
+        return None
+    text = hit.refusal()
+    return ToolResult(ok=False, error=text, output=text, data={"program": name, "never": hit.key})
 
 
 def _pick(

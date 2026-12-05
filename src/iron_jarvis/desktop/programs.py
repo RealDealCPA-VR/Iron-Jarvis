@@ -189,7 +189,10 @@ class DesktopPrograms:
         transaction, only while the row is still what the card was shown
         about (``expect``: the row read before asking, or None for no row).
         Returns the row written, or None when the row changed meanwhile (the
-        answer is then dropped: what the user set in Settings stands)."""
+        answer is then dropped: what the user set in Settings stands).
+        Raises ``PermissionError`` for a ``read`` answer about a program the
+        never list names, the user's additions read in the same transaction
+        (one added while the card was open is honoured, D-35.1)."""
         key = clean_path(path)
         if not key:
             raise ValueError("a program needs its file's full path")
@@ -200,6 +203,8 @@ class DesktopPrograms:
             now = _row(rec) if rec is not None else None
             if not _same(now, expect):
                 return None
+            if access != ACCESS_OFF:
+                _refuse_never(db, key, name, publisher)
             if rec is None:
                 rec = DesktopApp(program_path=key)
             rec.name = str(name or "")[:200]
@@ -214,7 +219,9 @@ class DesktopPrograms:
     def set_access(self, path: Any, access: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         """Set an EXISTING row's access (Settings, chat, an Undo). Returns
         ``(before, after)``; raises ``KeyError`` for no row. One transaction.
-        ``unattended`` is cleared with anything but ``act``."""
+        ``unattended`` is cleared with anything but ``act``. Raises
+        ``PermissionError`` for switching ON a program the never list names
+        (checked in the same transaction)."""
         key = clean_path(path)
         if access not in PROGRAM_ACCESS:
             raise ValueError("access must be off, read or act")
@@ -222,6 +229,8 @@ class DesktopPrograms:
             rec = db.get(DesktopApp, key) if key else None
             if rec is None:
                 raise KeyError(key)
+            if access != ACCESS_OFF:
+                _refuse_never(db, rec.program_path, rec.name, rec.publisher)
             before = _row(rec)
             rec.access = access
             if access != ACCESS_ACT:
@@ -240,8 +249,6 @@ class DesktopPrograms:
         key = clean_path(path)
         if access not in SETTABLE:
             raise ValueError("access must be off or read")
-        from .never import never_hit  # noqa: PLC0415
-
         with _writing(self._engine) as db:
             rec = db.get(DesktopApp, key) if key else None
             if rec is None:
@@ -249,9 +256,7 @@ class DesktopPrograms:
             if expect is not None and rec.access != expect:
                 raise LookupError(rec.access)
             if access != ACCESS_OFF:
-                extra = [r.name for r in db.exec(select(DesktopNever)).all()]
-                if never_hit({"path": rec.program_path, "product": rec.name}, extra) is not None:
-                    raise PermissionError(rec.program_path)
+                _refuse_never(db, rec.program_path, rec.name, rec.publisher)
             rec.access = access
             rec.unattended = False
             db.add(rec)
@@ -312,6 +317,19 @@ class DesktopPrograms:
                     db.add(rec)
             db.commit()
         return name, True
+
+
+def _refuse_never(db: Session, path: str, name: Any, publisher: Any) -> None:
+    """Raise ``PermissionError`` when the never list names this program: the
+    fixed list, and the user's additions read INSIDE the caller's writing
+    transaction, so an addition cannot commit between this check and the
+    write it guards. Every write that switches a program ON calls it."""
+    from .never import never_hit  # noqa: PLC0415
+
+    extra = [r.name for r in db.exec(select(DesktopNever)).all()]
+    facts = {"path": path, "product": str(name or ""), "publisher": str(publisher or "")}
+    if never_hit(facts, extra) is not None:
+        raise PermissionError(path)
 
 
 def _same(now: dict[str, Any] | None, expect: dict[str, Any] | None) -> bool:

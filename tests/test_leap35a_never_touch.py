@@ -153,6 +153,111 @@ async def test_a_program_the_user_added_is_never_read(tmp_path: Any, monkeypatch
     assert child.ops() == ["windows"] and answers.asked == []
 
 
+class _AddWhileCardOpen(H.Answers):
+    """The user adds ``name`` to the never list under Settings › Programs
+    while the program's first card is open, then answers it."""
+
+    def __init__(self, store: DesktopPrograms, name: str, *answers: Any) -> None:
+        super().__init__(*answers)
+        self.store = store
+        self.name = name
+
+    async def __call__(self, req: Any, ctx: Any, *, name: str, args: dict) -> Any:
+        self.store.never_add(self.name)
+        return await super().__call__(req, ctx, name=name, args=args)
+
+
+async def _look_notes(tool: Any, tmp_path: Any, answers: Any) -> Any:
+    turn = open_chat_turn(answers)
+    try:
+        return await tool.execute({"program": "Notes"}, H.ctx(tmp_path, turn))
+    finally:
+        close_chat_turn(turn)
+
+
+async def test_a_program_added_while_its_first_card_is_open_is_not_read(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 4: Allow pressed on a card whose program the user put on
+    the never list meanwhile keeps nothing and reads nothing (the card's
+    answer checks the list in its own transaction)."""
+    store = H.store(tmp_path)
+    child = H.FakeChild([H.NOTES])
+    monkeypatch.setattr(desktop_client, "ask", child)
+    answers = _AddWhileCardOpen(store, "notes.exe", "allow")
+    res = await _look_notes(desktop_tools.DesktopLookTool(store, H.Bus()), tmp_path, answers)
+    assert len(answers.asked) == 1
+    assert res.ok is False and res.data.get("never") == "yours", res.output
+    assert res.output == never_hit(H.NOTES, ["notes.exe"]).refusal()
+    assert child.ops() == ["windows"]
+    # The Allow was not kept: no "may read" row for a never-listed program.
+    assert store.get(H.NOTES["path"]) is None
+    assert store.never_names() == ["notes.exe"]
+
+
+async def test_a_program_added_after_its_row_was_read_is_not_read(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 4: the never list is read again after the answer, so an
+    addition made after the look read the program's row still holds."""
+    store = H.store(tmp_path)
+    store.answer(H.NOTES["path"], name="Notes", publisher="Example Software", access="read", expect=None)
+    real_get = store.get
+
+    def get_then_added(path: Any) -> Any:
+        row = real_get(path)
+        store.never_add("notes")
+        return row
+
+    monkeypatch.setattr(store, "get", get_then_added)
+    child = H.FakeChild([H.NOTES])
+    monkeypatch.setattr(desktop_client, "ask", child)
+    answers = H.Answers("allow")
+    res = await _look_notes(desktop_tools.DesktopLookTool(store, H.Bus()), tmp_path, answers)
+    assert answers.asked == []
+    assert res.ok is False and res.data.get("never") == "yours", res.output
+    assert child.ops() == ["windows"]
+
+
+async def test_the_child_checks_against_the_list_read_after_the_card(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 4: the never list the child re-checks is the one read
+    after the card was answered, not the one read before it was shown."""
+    store = H.store(tmp_path)
+    child = H.FakeChild([H.NOTES])
+    monkeypatch.setattr(desktop_client, "ask", child)
+    answers = _AddWhileCardOpen(store, "other.exe", "allow")
+    res = await _look_notes(desktop_tools.DesktopLookTool(store, H.Bus()), tmp_path, answers)
+    assert res.ok is True, res.output
+    assert child.ops() == ["windows", "look"]
+    assert child.requests[1]["never"] == ["other.exe"]
+
+
+def test_no_writer_switches_on_a_never_listed_program(tmp_path: Any) -> None:
+    """Review round 4, the whole kind: every write that can set a program to
+    "may read" (the card's answer, Settings' switch, ``set_access``) checks
+    the never list in its own transaction; switching off still works."""
+    store = H.store(tmp_path)
+    path = H.NOTES["path"]
+    shown = store.answer(path, name="Notes", publisher="Example Software", access="off", expect=None)
+    store.never_add("notes.exe")
+    with pytest.raises(PermissionError):
+        store.answer(path, name="Notes", publisher="Example Software", access="read", expect=shown)
+    with pytest.raises(PermissionError):
+        store.switch(path, "read")
+    for access in ("read", "act"):
+        with pytest.raises(PermissionError):
+            store.set_access(path, access)
+    assert store.get(path)["access"] == "off"
+    # A program the list does not name is still answered, and off still works.
+    other = r"C:\Programs\Other\other.exe"
+    assert store.answer(other, name="Other", publisher="", access="read", expect=None)["access"] == "read"
+    assert store.set_access(other, "off")[1]["access"] == "off"
+    assert store.answer(path, name="Notes", publisher="Example Software", access="off",
+                        expect=store.get(path))["access"] == "off"
+
+
 def test_adding_a_program_switches_its_row_off_and_it_cannot_be_switched_on(tmp_path: Any) -> None:
     store = H.store(tmp_path)
     path = H.NOTES["path"]
