@@ -520,12 +520,13 @@ async def test_4_a_tool_the_user_set_to_ask_first_still_asks(desk):
     p = app.state.platform
     real = p.permissions.mode_for
 
-    def ask_merge(name, overrides=None):
+    def ask_merge(name, overrides=None, **kw):
+        # ``mode_for`` also takes ``args=`` (11-a: a hold can depend on them).
         if name == "pdf_arrange":
             from iron_jarvis.core.models import PermissionMode
 
             return PermissionMode.ASK
-        return real(name, overrides)
+        return real(name, overrides, **kw)
 
     p.permissions.mode_for = ask_merge
     try:
