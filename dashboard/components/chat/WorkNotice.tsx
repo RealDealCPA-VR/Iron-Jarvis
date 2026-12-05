@@ -25,6 +25,12 @@
  * own sentence instead (WORK_NOTICE_GONE). The answer is handed to `onSettle`, so the page stores
  * it ON THE MESSAGE and a reopened chat shows the answer, never the question.
  * On screen, the line is its bell row read (lib/workNotice).
+ *
+ * 03-d: the third No in a row to one kind carries "Stop suggesting this
+ * kind?" (the reject route's `ask_stop`): the answered line asks it once,
+ * with Stop suggesting this kind (that kind's own stop route) and Keep
+ * suggesting (presses nothing). It is not stored on the message: the
+ * question is asked once, and a reopened chat shows only the answer.
  */
 
 import { useEffect, useState } from "react";
@@ -32,7 +38,7 @@ import Link from "next/link";
 import { Lightbulb, Loader2 } from "lucide-react";
 import { post } from "@/lib/api";
 import { failureOf } from "@/lib/loadFailed";
-import { answerNote, doorNav, noticeDoor } from "@/lib/improvements";
+import { answerNote, askStopOf, doorNav, noticeDoor, type AskStop } from "@/lib/improvements";
 import {
   WORK_NOTICE_AFTER_CHAT,
   WORK_NOTICE_AFTER_NO,
@@ -62,6 +68,9 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
   const [local, setLocal] = useState<ChatWorkNotice | null>(null);
   const [pending, setPending] = useState<"yes" | "no" | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 03-d: the question the third No in a row carried (until answered).
+  const [ask, setAsk] = useState<AskStop | null>(null);
+  const [asking, setAsking] = useState(false);
   const n = local ?? notice;
   const id = notice.id;
   // "A suggestion shown in chat marks its bell row read" (lib/workNotice).
@@ -87,8 +96,9 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
         settle("yes", answerNote(res) || (n.how === "run" ? WORK_NOTICE_AFTER_RUN : WORK_NOTICE_AFTER_CHAT));
         if (door) doorNav.go(door);
       } else if (kind === "no") {
-        await post<unknown>(workNoticeRejectPath(n.id), {});
+        const res = await post<unknown>(workNoticeRejectPath(n.id), {});
         settle("no", WORK_NOTICE_AFTER_NO);
+        setAsk(askStopOf(res));
       } else {
         const res = await post<unknown>(workNoticeRejectPath(n.id), { stop_kind: true });
         settle("stop", answerNote(res) || WORK_NOTICE_AFTER_NO);
@@ -109,8 +119,25 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
     }
   }
 
+  async function stopKind(q: AskStop) {
+    if (asking) return;
+    setAsking(true);
+    setError(null);
+    try {
+      const res = await post<unknown>(q.stop.path, q.stop.body);
+      setAsk(null);
+      settle("stop", answerNote(res) || q.stop.note || WORK_NOTICE_AFTER_NO);
+    } catch (e) {
+      setError((failureOf(e).message ?? "").trim() || DID_NOT_WORK);
+    } finally {
+      setAsking(false);
+    }
+  }
+
   if (n.state) {
     if (n.state === "gone" && !n.note) return null;
+    const quiet =
+      "rounded px-1 py-px text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-40";
     return (
       <div
         data-testid="work-notice"
@@ -119,6 +146,37 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
         className="mt-1 min-w-0 break-words text-[11px] text-zinc-500"
       >
         <span data-testid="work-notice-answered">{n.note ?? ""}</span>
+        {ask && n.state === "no" ? (
+          <span data-testid="work-notice-ask" className="ml-1 inline-flex min-w-0 flex-wrap items-center gap-x-1.5">
+            <span className="min-w-0 break-words">{ask.why ? ask.why + " " + ask.question : ask.question}</span>
+            <button
+              type="button"
+              data-testid="work-notice-ask-stop"
+              disabled={asking}
+              title={ask.stop.note || undefined}
+              onClick={() => void stopKind(ask)}
+              className={quiet}
+            >
+              {asking && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
+              {ask.stop.label}
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              data-testid="work-notice-ask-keep"
+              disabled={asking}
+              onClick={() => setAsk(null)}
+              className={quiet}
+            >
+              {ask.keepLabel}
+            </button>
+          </span>
+        ) : null}
+        {error && (
+          <p data-testid="work-notice-error" role="alert" className="mt-1 text-[11px] text-tone-danger">
+            {error}
+          </p>
+        )}
       </div>
     );
   }

@@ -118,7 +118,32 @@ export interface ImprovementsInbox {
   fixed: { fingerprint: string; words: string }[];
   /** 18-a: the results of changes already accepted (they wait for nothing). */
   results: ChangeResult[];
+  /** Next leaps 03-d: the kinds of suggestion you stopped, each with Suggest
+   *  again (they wait for nothing, so no count holds them). */
+  stoppedKinds: StoppedKind[];
 }
+
+/** Next leaps 03-d: one kind of suggestion you stopped ("Work that did not
+ *  finish") and its Suggest again (its OWN route, `/notices/kinds/{kind}/on`). */
+export interface StoppedKind {
+  kind: string;
+  about: string;
+  again: ImprovementAction;
+}
+
+/** Next leaps 03-d: "Stop suggesting this kind?", carried by the third No in
+ *  a row to one kind (the reject route's `ask_stop`). Its Stop is its OWN
+ *  route (`/notices/kinds/{kind}/stop`); Keep suggesting presses nothing. */
+export interface AskStop {
+  kind: string;
+  question: string;
+  why: string;
+  stop: ImprovementAction;
+  keepLabel: string;
+}
+
+export const STOPPED_KINDS_TITLE = "Kinds you stopped";
+export const KEEP_SUGGESTING = "Keep suggesting";
 
 export const IMPROVEMENTS_PATH = "/improvements";
 
@@ -228,6 +253,9 @@ const DECISION_PATHS: RegExp[] = [
   /^\/work-record\/run-recaps\/(on|decline)$/,
   // Next leaps 03-c: the mail's and the calendar's switch, each offered once.
   /^\/notices\/(mail|calendar)\/(on|decline)$/,
+  // Next leaps 03-d: Stop suggesting this kind (the question after the third
+  // No in a row) and Suggest again (a kind you stopped).
+  /^\/notices\/kinds\/(open_item|stalled_work|new_files|no_reply|coming_up)\/(stop|on)$/,
   // Next leaps 20-a: a thing you asked for that Iron Jarvis can't do yet.
   new RegExp(`^/capability/misses/${ID}/(note|decline)$`),
   // Next leaps 19-b: an offer to run a repeated task by itself.
@@ -543,7 +571,38 @@ export function decodeInbox(raw: unknown): ImprovementsInbox {
       return o && /^[0-9a-f]{12}$/.test(fingerprint) && words ? { fingerprint, words } : null;
     })
     .filter((f): f is { fingerprint: string; words: string } => f !== null);
-  return { items, groups, total: count(r.total), unreadable, hidden, fixed, results: decodeResults(r.results) };
+  const stoppedKinds = (Array.isArray(r.stopped_kinds) ? r.stopped_kinds : [])
+    .map((k): StoppedKind | null => {
+      const o = record(k);
+      const kind = o ? text(o.kind, 40) : "";
+      const again = o ? decodeAction(o.again) : null;
+      if (!o || !kind || !again || again.path !== `/notices/kinds/${kind}/on`) return null;
+      return { kind, about: text(o.about, 120).trim() || kind, again };
+    })
+    .filter((k): k is StoppedKind => k !== null);
+  return {
+    items, groups, total: count(r.total), unreadable, hidden, fixed, results: decodeResults(r.results), stoppedKinds,
+  };
+}
+
+/** Next leaps 03-d: the question a No's answer carries ("Stop suggesting
+ *  this kind?"), or null (its Stop must be that kind's own stop route). */
+export function askStopOf(answer: unknown): AskStop | null {
+  const r = record(answer);
+  const a = r ? record(r.ask_stop) : null;
+  if (!a) return null;
+  const kind = text(a.kind, 40);
+  const stop = decodeAction(a.stop);
+  const question = text(a.question, 120).trim();
+  if (!kind || !question || !stop || stop.path !== `/notices/kinds/${kind}/stop`) return null;
+  const keep = record(a.keep);
+  return {
+    kind,
+    question,
+    why: text(a.why, 240).trim(),
+    stop,
+    keepLabel: (keep ? text(keep.label, 60).trim() : "") || KEEP_SUGGESTING,
+  };
 }
 
 // --------------------------------------------------------------------------- //

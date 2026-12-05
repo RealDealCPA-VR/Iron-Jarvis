@@ -282,6 +282,50 @@ describe("the line under the reply", () => {
   });
 });
 
+describe("03-d: the third No in a row asks once, under the line", () => {
+  const STOP_NOTE = "Iron Jarvis won't suggest work that did not finish again. Turn them back on in Settings › Automation.";
+  const ASK = {
+    kind: "stalled_work",
+    question: "Stop suggesting this kind?",
+    why: "That is your third No in a row to work that did not finish.",
+    stop: { label: "Stop suggesting this kind", method: "POST", path: "/notices/kinds/stalled_work/stop", body: {},
+            note: STOP_NOTE, confirm: false, blocked: "" },
+    keep: { label: "Keep suggesting" },
+  };
+
+  it("the No that carries it asks once; Stop presses that kind's own stop route", async () => {
+    postMock.mockResolvedValueOnce({ status: "rejected", ask_stop: ASK });
+    postMock.mockResolvedValueOnce({ ok: true, stopped_kind: "stalled_work", note: STOP_NOTE });
+    const settle = vi.fn();
+    render(<WorkNotice notice={LINE} onSettle={settle} />);
+    fireEvent.click(screen.getByTestId("work-notice-no"));
+    const ask = await screen.findByTestId("work-notice-ask");
+    expect(ask.textContent).toContain("That is your third No in a row to work that did not finish. Stop suggesting this kind?");
+    expect(screen.getByTestId("work-notice-ask-keep").textContent).toBe("Keep suggesting");
+    fireEvent.click(screen.getByTestId("work-notice-ask-stop"));
+    await waitFor(() => expect(settle).toHaveBeenLastCalledWith({ ...LINE, state: "stop", note: STOP_NOTE }));
+    expect(postMock).toHaveBeenLastCalledWith("/notices/kinds/stalled_work/stop", {});
+    expect(screen.queryByTestId("work-notice-ask")).toBeNull();
+  });
+
+  it("Keep suggesting presses nothing; a plain No and a reopened chat ask nothing", async () => {
+    postMock.mockResolvedValueOnce({ status: "rejected", ask_stop: ASK });
+    const { unmount } = render(<WorkNotice notice={LINE} />);
+    fireEvent.click(screen.getByTestId("work-notice-no"));
+    fireEvent.click(await screen.findByTestId("work-notice-ask-keep"));
+    await waitFor(() => expect(screen.queryByTestId("work-notice-ask")).toBeNull());
+    expect(postMock).toHaveBeenCalledTimes(1);
+    unmount();
+    render(<WorkNotice notice={LINE} />);
+    fireEvent.click(screen.getByTestId("work-notice-no"));
+    await waitFor(() => expect(screen.getByTestId("work-notice").getAttribute("data-state")).toBe("no"));
+    expect(screen.queryByTestId("work-notice-ask")).toBeNull();
+    cleanup();
+    render(<WorkNotice notice={{ ...LINE, state: "no", note: WORK_NOTICE_AFTER_NO }} />);
+    expect(screen.queryByTestId("work-notice-ask")).toBeNull();
+  });
+});
+
 describe("a suggestion shown in chat marks its bell row read (the real bell)", () => {
   async function openBell() {
     fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));

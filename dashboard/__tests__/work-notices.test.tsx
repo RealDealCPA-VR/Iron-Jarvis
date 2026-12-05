@@ -39,7 +39,8 @@ vi.mock("@/lib/api", () => {
     }),
     post: vi.fn(async (path: string, body: unknown) => {
       H.posts.push({ path, body });
-      return H.postAnswer;
+      // 03-d: an answer per address (the No, then the question's Stop).
+      return typeof H.postAnswer === "function" ? (H.postAnswer as (p: string) => unknown)(path) : H.postAnswer;
     }),
     put: vi.fn(async () => ({})),
     patch: vi.fn(async () => ({})),
@@ -59,7 +60,7 @@ vi.mock("next/link", () => ({
 import type React from "react";
 import { ImprovementsInbox } from "@/components/improvements/ImprovementsInbox";
 import { NOTICED_ROW_TITLE, toActivity } from "@/components/NotificationBell";
-import { decodeInbox, doorNav, noticeDoor, proposalSourceWords } from "@/lib/improvements";
+import { askStopOf, decodeInbox, doorNav, noticeDoor, proposalSourceWords } from "@/lib/improvements";
 import type { IJEvent } from "@/lib/types";
 
 const ev = (type: string, payload: Record<string, unknown>): IJEvent =>
@@ -209,5 +210,109 @@ describe("Improvements", () => {
     const page = readFileSync(join(__dirname, "..", "app", "autonomy", "page.tsx"), "utf8").replace(/\r\n/g, "\n");
     expect(page).not.toMatch(/>\{p\.source\}</);
     expect(page).toContain("proposalSourceWords(p.source)");
+  });
+});
+
+// --------------------------------------------------------------------------- //
+// 03-d: it learns which kinds you want
+// --------------------------------------------------------------------------- //
+const STOP_NOTE = "Iron Jarvis won't suggest open items that have waited a while again. Turn them back on in Settings › Automation.";
+const ASK = {
+  kind: "open_item",
+  question: "Stop suggesting this kind?",
+  why: "That is your third No in a row to open items that have waited a while.",
+  stop: act("Stop suggesting this kind", "/notices/kinds/open_item/stop", { note: STOP_NOTE }),
+  keep: { label: "Keep suggesting" },
+};
+
+describe("03-d: the third No in a row asks once", () => {
+  it("the No that carries the question shows it, and its Stop presses that kind's own stop route", async () => {
+    H.postAnswer = (path: string) =>
+      path.endsWith("/reject") ? { status: "rejected", ask_stop: ASK } : { ok: true, stopped_kind: "open_item", note: STOP_NOTE };
+    render(<ImprovementsInbox />);
+    const card = await screen.findByTestId("improvement-noticed:prop_1");
+    fireEvent.click(within(card).getByTestId("improvement-decline"));
+    const ask = await screen.findByTestId("improvements-ask-stop");
+    expect(ask.textContent).toContain("That is your third No in a row to open items that have waited a while.");
+    expect(ask.textContent).toContain("Stop suggesting this kind?");
+    expect(within(ask).getByTestId("improvements-ask-stop-keep").textContent).toBe("Keep suggesting");
+    fireEvent.click(within(ask).getByTestId("improvements-ask-stop-yes"));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe(STOP_NOTE));
+    expect(H.posts).toEqual([
+      { path: "/proposals/prop_1/reject", body: {} },
+      { path: "/notices/kinds/open_item/stop", body: {} },
+    ]);
+    expect(screen.queryByTestId("improvements-ask-stop")).toBeNull();
+  });
+
+  it("Keep suggesting presses nothing and the question goes", async () => {
+    H.postAnswer = { status: "rejected", ask_stop: ASK };
+    render(<ImprovementsInbox />);
+    const card = await screen.findByTestId("improvement-noticed:prop_1");
+    fireEvent.click(within(card).getByTestId("improvement-decline"));
+    fireEvent.click(await screen.findByTestId("improvements-ask-stop-keep"));
+    await waitFor(() => expect(screen.queryByTestId("improvements-ask-stop")).toBeNull());
+    expect(H.posts).toEqual([{ path: "/proposals/prop_1/reject", body: {} }]);
+  });
+
+  it("a plain No, and Stop suggesting this kind, ask nothing", async () => {
+    render(<ImprovementsInbox />);
+    const card = await screen.findByTestId("improvement-noticed:prop_1");
+    fireEvent.click(within(card).getByTestId("improvement-decline"));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe("Taken off the list."));
+    expect(screen.queryByTestId("improvements-ask-stop")).toBeNull();
+  });
+
+  it("a question whose Stop is not that kind's own stop route is never shown", () => {
+    expect(askStopOf({ ask_stop: ASK })?.stop.path).toBe("/notices/kinds/open_item/stop");
+    expect(askStopOf({ ask_stop: { ...ASK, stop: act("Stop suggesting this kind", "/settings") } })).toBeNull();
+    expect(askStopOf({ ask_stop: { ...ASK, stop: act("Stop", "/notices/kinds/stalled_work/stop") } })).toBeNull();
+    expect(askStopOf({ ask_stop: { ...ASK, stop: act("Stop", "/notices/kinds/open_item/on") } })).toBeNull();
+    expect(askStopOf({ status: "rejected" })).toBeNull();
+    expect(askStopOf(null)).toBeNull();
+  });
+});
+
+describe("03-d: kinds you stopped", () => {
+  const AGAIN_NOTE = "Iron Jarvis will suggest these again: work that did not finish.";
+  const STOPPED = {
+    kind: "stalled_work",
+    about: "Work that did not finish",
+    setting: "notice_stalled_work",
+    again: act("Suggest again", "/notices/kinds/stalled_work/on", { note: AGAIN_NOTE }),
+  };
+
+  it("are listed under the suggestions, each with Suggest again, and in no count", async () => {
+    H.inbox = { ...inboxOf([]), stopped_kinds: [STOPPED] };
+    H.postAnswer = { ok: true, kind: "stalled_work", note: AGAIN_NOTE };
+    render(<ImprovementsInbox />);
+    const part = await screen.findByTestId("improvements-stopped-kinds");
+    expect(within(part).getByText("Kinds you stopped")).toBeTruthy();
+    expect(within(part).getByTestId("improvements-stopped-stalled_work").textContent).toContain("Work that did not finish");
+    expect(screen.queryByTestId("improvements-count")).toBeNull();
+    fireEvent.click(within(part).getByTestId("improvements-suggest-again-stalled_work"));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe(AGAIN_NOTE));
+    expect(H.posts).toEqual([{ path: "/notices/kinds/stalled_work/on", body: {} }]);
+  });
+
+  it("a kind whose Suggest again is not its own route is dropped", () => {
+    const wrong = { ...STOPPED, again: act("Suggest again", "/notices/kinds/open_item/on") };
+    const off = { ...STOPPED, again: act("Suggest again", "/settings") };
+    expect(decodeInbox({ ...inboxOf([]), stopped_kinds: [STOPPED, wrong, off] }).stoppedKinds.map((k) => k.kind))
+      .toEqual(["stalled_work"]);
+    expect(decodeInbox(inboxOf([])).stoppedKinds).toEqual([]);
+  });
+
+  it("stacks at 390 px: the rows wrap and every run of words may break", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const src = readFileSync(join(__dirname, "..", "components", "improvements", "ImprovementsInbox.tsx"), "utf8");
+    const part = src.slice(src.indexOf("function StoppedKindsPart"));
+    expect(part).toContain("flex min-w-0 flex-wrap");
+    expect(part).toContain("min-w-0 break-words");
+    const ask = src.slice(src.indexOf("function AskStopLine"), src.indexOf("function StoppedKindsPart"));
+    expect(ask).toContain("break-words");
+    expect(ask).toContain("flex-wrap");
+    expect(src).not.toMatch(/\bw-\[\d+px\]|\bmin-w-\[\d+px\]/);
   });
 });

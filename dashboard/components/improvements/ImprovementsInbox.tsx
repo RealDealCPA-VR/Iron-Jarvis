@@ -40,6 +40,13 @@
  * (blocked in this version, its one sentence shown before any press), Not
  * now, a quiet "Copy the report" that reads the item's own masked report
  * only when pressed, and a link to the setting that changes why it waits.
+ *
+ * 03-d: the third No in a row to one kind of suggestion noticed in your work
+ * carries "Stop suggesting this kind?" (the reject route's `ask_stop`): it
+ * shows ONCE, under the page's note, with Stop suggesting this kind (that
+ * kind's own stop route) and Keep suggesting (presses nothing). Under the
+ * list, "Kinds you stopped" lists each kind whose switch is off, with a quiet
+ * Suggest again (that kind's own route; Undo in Settings).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -69,9 +76,11 @@ import {
   OFFER_ONLY_NOTE,
   RESULTS_NOTE,
   RESULTS_TITLE,
+  STOPPED_KINDS_TITLE,
   TAKEN_OFF,
   acceptedWords,
   answerNote,
+  askStopOf,
   decodeInbox,
   doorNav,
   missingExtensions,
@@ -91,6 +100,7 @@ import {
   offerRehearse,
   nightWhy,
   waitingWords,
+  type AskStop,
   type ChangeResult,
   type ImprovementAction,
   type ImprovementDetail,
@@ -98,6 +108,7 @@ import {
   type ImprovementsInbox as Inbox,
   type NightOffer,
   type NightReview,
+  type StoppedKind,
 } from "@/lib/improvements";
 
 /** A focus read is skipped when the list was read this recently. */
@@ -276,7 +287,7 @@ function ImprovementCard({
   onChanged,
 }: {
   item: ImprovementItem;
-  onDecided: (item: ImprovementItem, accepted: boolean, said: string, stopped?: boolean) => void;
+  onDecided: (item: ImprovementItem, accepted: boolean, said: string, stopped?: boolean, ask?: AskStop | null) => void;
   /** The route says this suggestion is gone or already answered. */
   onChanged: (words: string) => void;
 }) {
@@ -288,7 +299,8 @@ function ImprovementCard({
     setError(null);
     try {
       const answer = await post<unknown>(action.path, action.body);
-      onDecided(item, accepted, answerNote(answer), stopped);
+      // 03-d: a No may carry "Stop suggesting this kind?" (once).
+      onDecided(item, accepted, answerNote(answer), stopped, accepted || stopped ? null : askStopOf(answer));
       // 03-a: a Yes that starts nothing opens a new chat in that folder.
       const door = accepted ? noticeDoor(answer) : "";
       if (door) doorNav.go(door);
@@ -552,6 +564,8 @@ export function ImprovementsInbox() {
   const [failure, setFailure] = useState<FailureLike | null>(null);
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState("");
+  // 03-d: the question the third No in a row carried (shown until answered).
+  const [ask, setAsk] = useState<AskStop | null>(null);
   const seq = useRef(0);
   const readAt = useRef(0);
   const here = useRef(true);
@@ -624,11 +638,12 @@ export function ImprovementsInbox() {
   }, [newest, load]);
 
   const decided = useCallback(
-    (item: ImprovementItem, accepted: boolean, said: string, stopped?: boolean) => {
+    (item: ImprovementItem, accepted: boolean, said: string, stopped?: boolean, asked?: AskStop | null) => {
       setGone((prev) => new Set(prev).add(item.id));
       // The route's own note is for an accept (and for 03-a's Stop, which
       // says what it turned off); a decline is just taken off.
       setNote(accepted ? said || acceptedWords(item.kind) : stopped ? said || TAKEN_OFF : TAKEN_OFF);
+      setAsk(asked ?? null);
       void load();
     },
     [load],
@@ -660,6 +675,7 @@ export function ImprovementsInbox() {
       <p role="status" data-testid="improvements-note" className="min-h-5 text-[13px] text-zinc-300">
         {note}
       </p>
+      {ask ? <AskStopLine key={ask.kind} ask={ask} onDone={changed} onKeep={() => setAsk(null)} /> : null}
 
       {failure && !inbox ? (
         <LoadFailedLine thing="Your suggestions" error={failure} onRetry={() => void load()} testId="improvements-failed" />
@@ -731,8 +747,115 @@ export function ImprovementsInbox() {
         </section>
       ))}
 
+      {inbox?.stoppedKinds.length ? <StoppedKindsPart kinds={inbox.stoppedKinds} onAnswered={changed} /> : null}
+
       {inbox?.results.length ? <ResultsPart results={inbox.results} onAnswered={changed} /> : null}
     </div>
+  );
+}
+
+/** 03-d: "Stop suggesting this kind?", once, after the third No in a row to
+ *  one kind. Stop presses that kind's own stop route; Keep suggesting presses
+ *  nothing (the question goes). */
+function AskStopLine({ ask, onDone, onKeep }: { ask: AskStop; onDone: (words: string) => void; onKeep: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function stop() {
+    setBusy(true);
+    setError(null);
+    try {
+      const answer = await post<unknown>(ask.stop.path, ask.stop.body);
+      onKeep();
+      onDone(answerNote(answer) || ask.stop.note || TAKEN_OFF);
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
+      setBusy(false);
+    }
+  }
+  return (
+    <div data-testid="improvements-ask-stop" className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] px-3 py-2">
+      <p className="break-words text-[13px] text-zinc-200">
+        {ask.why ? <span className="text-zinc-400">{ask.why + " "}</span> : null}
+        {ask.question}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="improvements-ask-stop-yes"
+          disabled={busy}
+          title={ask.stop.note || undefined}
+          onClick={() => void stop()}
+          className={DECLINE_CLASS}
+        >
+          {ask.stop.label}
+        </button>
+        <button
+          type="button"
+          data-testid="improvements-ask-stop-keep"
+          disabled={busy}
+          onClick={onKeep}
+          className={DECLINE_CLASS}
+        >
+          {ask.keepLabel}
+        </button>
+      </div>
+      {error ? (
+        <p role="alert" data-testid="improvements-ask-stop-refused" className="text-[12px] text-tone-danger">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** 03-d: the kinds of suggestion you stopped, under the waiting ones, each
+ *  with a quiet Suggest again (that kind's own route). They wait for nothing,
+ *  so they are in no count. */
+function StoppedKindsPart({ kinds, onAnswered }: { kinds: StoppedKind[]; onAnswered: (words: string) => void }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  async function again(k: StoppedKind) {
+    setBusy(k.kind);
+    setError(null);
+    try {
+      const answer = await post<unknown>(k.again.path, k.again.body);
+      onAnswered(answerNote(answer) || k.again.note);
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
+    } finally {
+      setBusy("");
+    }
+  }
+  return (
+    <section data-testid="improvements-stopped-kinds" aria-label={STOPPED_KINDS_TITLE} className="space-y-1">
+      <h2 className="text-[13px] font-medium text-zinc-300">{STOPPED_KINDS_TITLE}</h2>
+      <ul className="space-y-1">
+        {kinds.map((k) => (
+          <li
+            key={k.kind}
+            data-testid={"improvements-stopped-" + k.kind}
+            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-zinc-400"
+          >
+            <span className="min-w-0 break-words">{k.about}</span>
+            <button
+              type="button"
+              data-testid={"improvements-suggest-again-" + k.kind}
+              disabled={busy !== ""}
+              title={k.again.note || undefined}
+              onClick={() => void again(k)}
+              className={DECLINE_CLASS}
+            >
+              {k.again.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {error ? (
+        <p role="alert" data-testid="improvements-stopped-refused" className="text-[12px] text-tone-danger">
+          {error}
+        </p>
+      ) : null}
+    </section>
   );
 }
 

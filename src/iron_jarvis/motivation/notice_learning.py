@@ -184,8 +184,8 @@ def ask_view(kind: str) -> dict[str, Any]:
         "kind": kind,
         "question": ASK_QUESTION,
         "why": ASK_WHY.format(words=words),
-        "stop": {"label": ASK_STOP, "path": f"/notices/kinds/{kind}/stop",
-                 "note": STOP_NOTE.format(words=words)},
+        "stop": {"label": ASK_STOP, "method": "POST", "path": f"/notices/kinds/{kind}/stop", "body": {},
+                 "note": STOP_NOTE.format(words=words), "confirm": False, "blocked": ""},
         "keep": {"label": ASK_KEEP},
     }
 

@@ -98,9 +98,11 @@ def test_the_third_no_in_a_row_carries_the_question_exactly_once(desk):
     assert ask["question"] == ASK
     assert ask["why"] == "That is your third No in a row to work that did not finish."
     assert ask["kind"] == "stalled_work"
-    assert ask["stop"] == {"label": "Stop suggesting this kind", "path": "/notices/kinds/stalled_work/stop",
+    assert ask["stop"] == {"label": "Stop suggesting this kind", "method": "POST",
+                           "path": "/notices/kinds/stalled_work/stop", "body": {},
                            "note": "Iron Jarvis won't suggest work that did not finish again. "
-                                   "Turn them back on in Settings › Automation."}
+                                   "Turn them back on in Settings › Automation.",
+                           "confirm": False, "blocked": ""}
     assert ask["keep"] == {"label": "Keep suggesting"}
     # The same No pressed again changes nothing and asks nothing.
     again = _no(desk, third)
