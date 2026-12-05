@@ -479,6 +479,40 @@ def test_4_ready_by_words_is_the_word_rules_own_set_and_stays_on_this_pc(desk):
         assert J.ready_by_words(p.registry, name, p) is False, name
 
 
+#: A made-up request the word rules bring no memory tool for (checked below).
+KEEP = "put this somewhere safe for me: the fern gets water every Tuesday"
+
+
+def test_4_a_memory_base_off_this_pc_is_never_made_ready_read_or_written(desk, monkeypatch):
+    app, _ws = desk
+    p = app.state.platform
+    assert p.registry.get("ltm_append") is not None
+    monkeypatch.setattr(J, "memory_stays_here", lambda platform: False)
+    for name in ("ltm_append", "ltm_search", "recall"):
+        assert J.ready_by_words(p.registry, name, p) is False, name
+        assert J.asks_when_found(p.registry, name, p) is True, name
+    monkeypatch.setattr(J, "memory_stays_here", lambda platform: True)
+    for name in ("ltm_append", "ltm_search", "recall"):
+        assert J.ready_by_words(p.registry, name, p) is True, name
+    assert J.ready_by_words(p.registry, "ltm_append", None) is False, "no platform: cannot tell, it asks"
+
+
+@pytest.mark.asyncio
+@LANES
+async def test_4_a_note_the_step_brings_for_a_memory_base_off_this_pc_still_asks(desk, lane, monkeypatch):
+    app, ws = desk
+    d = SimpleNamespace(platform=app.state.platform)
+    assert "ltm_append" not in CT._resolve_armed_tools(d, ChatBody(**_body(ws, KEEP)), None)[0]
+    monkeypatch.setattr(J, "memory_stays_here", lambda platform: False)
+    note = _call(1, "ltm_append", title="Fern", content="water every Tuesday")
+    model = Routing([note, "Not kept."] if lane == "stream" else ["Not kept."], picks=["ltm_append"])
+    cards = await _lane(lane, app, _body(ws, KEEP), model, decision="deny")
+    if lane == "stream":
+        assert [c["tool"] for c in cards] == ["ltm_append"], "it may go off this PC: it asks first"
+    else:
+        assert "ltm_append" not in model.offered[0], "the lane that cannot ask does not get it"
+
+
 @pytest.mark.asyncio
 async def test_4_a_tool_the_user_set_to_ask_first_still_asks(desk):
     app, ws = desk

@@ -635,6 +635,11 @@ MAX_FATES = 64
 #: this PC (a Notion base, a memory server): treated as reaching outside
 #: unless :func:`memory_stays_here` can tell that nothing they read is.
 MEMORY_BASE_READERS = frozenset({"ltm_search", "recall"})
+#: ...and every tool that touches a memory base, the writer too: ``ltm_append``
+#: appends to Obsidian, Notion or a memory server as readily as to the notes
+#: folder here. The understanding step brings none of them ready to use
+#: (:func:`ready_by_words`) unless :func:`memory_stays_here`.
+MEMORY_BASE_TOOLS = MEMORY_BASE_READERS | frozenset({"ltm_append"})
 
 
 def memory_stays_here(platform: Any) -> bool:
@@ -715,8 +720,8 @@ def ready_by_words(registry: Any, name: str, platform: Any = None) -> bool:
     tool of the word rules' own auto-allow set (``autoselect.AUTO_SAFE_TOOLS``:
     what a chat with Auto tools on arms, and so grants, from a sentence) that
     does NOT reach outside this PC (a web tool, a tool that reaches outside,
-    a memory base that may be on another machine: those still ask, as a
-    lookup's always did). The caller still requires the tool's own
+    a memory base that may be on another machine, read OR written
+    (:data:`MEMORY_BASE_TOOLS`): those still ask, as a lookup's always did). The caller still requires the tool's own
     permission to be "allow" with no "ask" rule for this reply, so a tool
     the user set to ask first, or to Never run, is not changed by this.
     Only the understanding step's picks are read this way (``STEP``): it is
@@ -734,7 +739,7 @@ def ready_by_words(registry: Any, name: str, platform: Any = None) -> bool:
 
         if name in egress.INTERNET_TOOLS or egress.reaches_outside(tool, registry):
             return False
-        if name in MEMORY_BASE_READERS and not (platform is not None and memory_stays_here(platform)):
+        if name in MEMORY_BASE_TOOLS and not (platform is not None and memory_stays_here(platform)):
             return False
         return True
     except Exception:  # noqa: BLE001 — cannot tell: it asks, as before
