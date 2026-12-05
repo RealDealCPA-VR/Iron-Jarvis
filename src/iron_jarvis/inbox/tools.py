@@ -539,6 +539,19 @@ class SuggestionAnswerTool(Tool):
                       "ready-made report in the browser for the user to read and submit. Nothing was sent.",
                 data={"door": HREF},
             )
+        if answer == "accept" and it.get("kind") == "notice_offer":
+            # 03-c review: turning the mail or the calendar on from chat is a
+            # settings change through the tool that asks EVERY time (the
+            # setting's floor), never this route, whose card a standing
+            # grant could lift.
+            key = str(extra_in.get("setting") or "")
+            return ToolResult(
+                ok=False,
+                error=f"Turning this on from chat is a settings change: call config_change_protected with "
+                      f"{key or 'the setting'} = true (the user approves on a card, every time). Nothing "
+                      "was changed.",
+                data={"door": HREF, "setting": key},
+            )
         method = str(press.get("method") or "POST").upper()
         path = str(press.get("path") or "")
         if not _OWN_ROUTE.fullmatch(path):

@@ -143,19 +143,26 @@ suggestions (3 unless you changed it).
   and that folder has no watcher, Iron Jarvis suggests a look, for example
   *2 new files in Garden since you last worked there on Dec 1, 2026. Look at
   them?*. Only names and dates are read, on this PC; no file is opened, and
-  hidden, temporary and part-downloaded files are left out. Network shares,
-  your home folder itself and a drive's top are never looked at. **Yes** opens
+  hidden, temporary and part-downloaded files are left out. A folder on
+  another computer (a \\server address, a mapped network drive, a network
+  mount on Linux, or a link to one of them), your home folder itself and a
+  drive's top are never looked at. **Yes** opens
   a new chat in that folder. Work there again and the suggestion goes by
   itself; **No** holds until you have worked there again.
 - **Your mail: mail waiting for a reply.** Off until you turn it on. If an
-  email destination with its mail server is set up on Notifications,
+  email destination with a server for reading mail (or with listening for
+  mail turned on) is set up on Notifications,
   Improvements asks you once: **Suggest follow-ups from your mail?** It reads
   subjects and dates only, no message text. With it on, every few hours
   Iron Jarvis looks at what you sent in the last 30 days and suggests a
   follow-up when your last message in a conversation has had no reply for 3
   days: *“Proposal for the spring garden” to Pat Baker has had no reply for 6
   days. Want a follow-up drafted?*. The facts are the subject, the person and
-  the date, nothing else from the mail. **Yes** opens a new chat with *Draft a
+  the date, nothing else from the mail, and *No reply in any of your mail
+  folders since then*: a reply is looked for in every folder but Sent and
+  Drafts, so one that a rule filed away, that you archived or that you
+  deleted still counts, however much mail came after it. When your mail
+  server can't say for sure, that mail is left out rather than suggested. **Yes** opens a new chat with *Draft a
   follow-up to Pat Baker about …* waiting in the box; nothing is sent until
   you send it, and the draft is still the card you send yourself. A reply
   that arrives takes the suggestion off the list. Nothing is marked as read.
@@ -168,6 +175,12 @@ suggestions (3 unless you changed it).
   has 2 open items. Look at them first?*. **Yes** opens a chat in that folder,
   where its card lists them. The suggestion goes by itself once the meeting
   starts, moves away or its items are closed.
+
+**When it can't read.** If the mail or the calendar is on but can't be read
+(the mail server refuses the sign-in, the mailbox has no Sent folder, the
+calendar link gives nothing back), the bell and Status say so, *Your mail
+can't be read for suggestions* or *Your calendar can't be read for
+suggestions*, with the reason, and open Channels.
 
 **What stays where.** Noticing calls no model and sends nothing. A
 suggestion from your mail or calendar stays on this PC: it is never sent to
@@ -183,7 +196,7 @@ asks once; **Not now** on Improvements turns it off for good, and the
 setting turns it back on, with Undo) and **Suggest new files in your
 folders** (on; it now covers folders without a watcher too). From chat:
 "suggest follow-ups from my mail" or "stop meeting suggestions" (turning the
-mail or the calendar on from chat asks you first).
+mail or the calendar on from chat asks you first, every time, on a card).
 
 ---
 

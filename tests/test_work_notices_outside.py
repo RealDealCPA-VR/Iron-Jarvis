@@ -713,11 +713,31 @@ async def test_chat_lists_a_mail_suggestion_without_its_words_where_the_model_ma
 
 def test_turning_the_mail_or_the_calendar_on_from_chat_asks_every_time():
     from iron_jarvis.settings import schema
+    from iron_jarvis.settings.tools import TOOL_FOR_TIER
 
     for key in ("notice_mail", "notice_calendar"):
         row = schema.get(key)
         assert row is not None and row.unset_ok is True
         assert row.tier_for(True) == "ask-floor" and row.tier_for(False) == "allow"
+        assert TOOL_FOR_TIER[row.tier_for(True)] == "config_change_protected"
+
+
+@pytest.mark.asyncio
+async def test_yes_to_the_offer_from_chat_is_never_the_route_but_the_setting_that_asks_every_time(desk):
+    """03-c review: the offer's Yes from chat (suggestion_answer) would press
+    the route, whose card a standing grant can lift; it is refused and names
+    the settings change, whose card is never lifted."""
+    _unanswered(desk)
+    (offer,) = _offers(desk)
+    tool = desk.platform.registry.get("suggestion_answer")
+    ctx = SimpleNamespace(session_id="chat", turn_id="t")
+    out = await tool.execute({"id": offer["id"], "answer": "accept"}, ctx)
+    assert not out.ok and "config_change_protected with notice_mail = true" in out.error
+    assert desk.platform.config.notice_mail is None  # nothing changed
+    # Not now from chat still answers it (turning it off never needs the floor).
+    out = await tool.execute({"id": offer["id"], "answer": "decline"}, ctx)
+    assert out.ok, out.error
+    assert desk.platform.config.notice_mail is False
 
 
 def test_the_chat_door_for_a_mail_suggestion_is_the_ask_door_only():
@@ -848,23 +868,36 @@ def test_a_reply_with_no_reply_marks_and_a_non_plain_subject_is_found_by_its_sub
     assert any(c.endswith("SUBJECT") for _f, c in server.searched)  # asked as a UTF-8 literal
 
 
-def test_a_search_the_server_refuses_or_cuts_short_leaves_the_mail_out(desk, monkeypatch):
-    """Unsure is never "no reply": a subject the server can't search, or a
-    search that named more mails than are read, leaves the mail out."""
+def test_a_subject_search_the_server_refuses_leaves_that_mail_out(desk):
+    """Unsure is never "no reply": a subject the server can't search leaves
+    that mail out; the other is still suggested."""
     server = _mailbox(desk, [
         _mail("<a1@example.test>", ME, "Pat Baker <pat@baker.example>", "Café plan", 20),
         _mail("<b1@example.test>", ME, "Sam Reed <sam@reed.example>", "Gate quote", 10),
-    ], [_mail(f"<g{i}@example.test>", "News <news@shop.example>", ME, f"Gate quote ideas {i}", 3 - i * 0.5)
-        for i in range(3)])
+    ])
     server.refuse_charset = True
+    desk.platform.config.notice_mail = True
+    assert N.pass_once(desk.platform)["made"] == 1
+    assert [r.title.split("”")[0] for r in _rows(desk)] == ["“Gate quote"]
+    # Anti-vacuity: a server that searches every subject suggests the other too.
+    server.refuse_charset = False
+    assert N.pass_once(desk.platform)["made"] == 1
+    assert len(_rows(desk)) == 2
+
+
+def test_a_search_cut_short_leaves_the_mail_older_than_what_was_read_out(desk, monkeypatch):
+    """Unsure is never "no reply": a search that named more mails than are
+    read leaves out a waiting mail sent before the oldest one read."""
+    _mailbox(desk, [_mail("<b1@example.test>", ME, "Sam Reed <sam@reed.example>", "Gate quote", 10)],
+             [_mail(f"<g{i}@example.test>", "News <news@shop.example>", ME, f"Gate quote ideas {i}", 3 - i * 0.5)
+              for i in range(3)])
     monkeypatch.setattr(O, "REPLY_MAX", 2)
     desk.platform.config.notice_mail = True
     assert N.pass_once(desk.platform)["made"] == 0
     assert _rows(desk) == []
-    # Anti-vacuity: the server that searches every subject, read whole, suggests both.
-    server.refuse_charset = False
+    # Anti-vacuity: the same search read whole suggests it.
     monkeypatch.setattr(O, "REPLY_MAX", 300)
-    assert N.pass_once(desk.platform)["made"] == 2
+    assert N.pass_once(desk.platform)["made"] == 1
 
 
 def test_a_destination_that_only_sends_is_never_offered_and_never_read(desk):

@@ -98,7 +98,7 @@ const MAIL = {
   title: "“Proposal” to Pat Baker has had no reply for 6 days. Want a follow-up drafted?",
   about: "Mail waiting for a reply",
   why: "Mail you sent 6 days ago has had no reply.",
-  evidence: ["Sent to Pat Baker on Nov 28, 2026", "Subject: “Proposal”", "No reply has arrived since then"],
+  evidence: ["Sent to Pat Baker on Nov 28, 2026", "Subject: “Proposal”", "No reply in any of your mail folders since then"],
   created_at: "2026-12-04T10:00:00",
   detail: null,
   accept: act("Yes", "/proposals/prop_a1/approve", {
