@@ -14,6 +14,10 @@ which ``ci_watch`` asks through ``_SEATS``):
   logs go with it MASKED, SCANNED and FENCED (``ci_fix.fix_note``); a log the
   scan flagged still goes (the flagged piece replaced) but its fix is never
   pushed by itself (``low_trust`` on the carry, read back from the record).
+* BEFORE THE REVIEW the folder's own CONFIRMED 22-a command runs on the fix
+  message (:func:`prove`, ``proof.check``): a fix whose tests still fail is
+  never reviewed or pushed by itself (the reviewer cannot run tests; Chat ›
+  Code's finish-record rule, v1.513.0 D4).
 * WHO IS FIXED BY ITSELF: only a session on its OWN ``ij/`` branch
   (``session_git.facts_of``), only while ``ci_autofix`` is on AND the user
   said yes to ``ci_autofix_build_code`` (D-22.1; the master plan's calm note:
@@ -82,6 +86,11 @@ USER_STEER_WORDS = (
 )
 LIMIT_WORDS = "The fix stopped at its account's limit, so nothing was reviewed or pushed."
 NO_START_WORDS = "The fix could not start: {why}"
+#: The folder's confirmed tests were due on the fix and could not be made.
+CHECK_NOT_MADE_WORDS = (
+    "Iron Jarvis could not run this folder's tests on the fix, so it did not have the fix reviewed or push it. "
+    "The fix is in the session's copy of the folder: look at it, then commit and push it yourself."
+)
 
 #: The tools whose vendor is one of the two reviewers (``ci_fix.pick_reviewer``
 #: picks the OTHER one first).
@@ -117,27 +126,37 @@ def candidates(engine: Any) -> list[Watched]:
     attempt. ONE session per pull request (two sessions in one copy of the
     folder carry the same facts: the oldest, the one that opened it, is the
     watch's; the other is never fixed too). BLOCKING; bounded."""
+    from sqlalchemy import literal_column, not_, or_
     from sqlmodel import col, select
 
     from ..core.db import session_scope
     from .models import HostedSessionRecord
 
+    R = HostedSessionRecord
     store.ensure_table(engine)
     with session_scope(engine) as db:
+        # 22-c review: what is never watched (merged, discarded, a helper, a
+        # council's attempt) is left out IN THE QUERY, before the bound, and
+        # the NEWEST are read first: sessions merged in Iron Jarvis keep
+        # their pull request, and after MAX_ROWS of them every newer pull
+        # request went unwatched with no word.
         rows = db.exec(
-            select(HostedSessionRecord)
-            .where(col(HostedSessionRecord.archived_at).is_(None))
-            .where(col(HostedSessionRecord.git_json).contains('"pr_url"'))
-            .order_by(col(HostedSessionRecord.created_at))
+            select(R)
+            .where(col(R.archived_at).is_(None))
+            .where(col(R.git_json).contains('"pr_url"'))
+            .where(not_(col(R.git_json).contains('"merged_at"')))
+            .where(not_(col(R.git_json).contains('"removed_at"')))
+            .where(or_(col(R.handed_from).is_(None), col(R.handed_from) == ""))
+            .where(or_(col(R.council_of).is_(None), col(R.council_of) == ""))
+            .order_by(col(R.created_at).desc(), literal_column("hostedsessionrecord.rowid").desc())
             .limit(MAX_ROWS)
         ).all()
         for r in rows:
             db.expunge(r)
+    rows = list(reversed(rows))  # the oldest of what was read first: the one that opened it
     out: list[Watched] = []
     seen: set[str] = set()
     for row in rows:
-        if str(getattr(row, "handed_from", "") or "") or str(getattr(row, "council_of", "") or ""):
-            continue
         rec = SG.record_of(row)
         url = str(rec.get("pr_url") or "")
         if not _PR_URL.match(url) or url in seen:
@@ -557,19 +576,26 @@ def read_fix(svc: Any, sid: str, turn_id: str) -> dict[str, Any]:
     own = live is None
     log_ = EventLog(svc.home, sid) if own else live.log
     try:
-        turn_events, _t, _d = log_.read(0, turn=turn_id)
-        newest, _t2, _d2 = log_.read(2000)
+        # The WHOLE log (``read(0)``: the file is read whole either way). A
+        # reply the user sent after the fix can write thousands of events; a
+        # window of the newest ones lost the fix turn, and the user's own
+        # work was then reviewed and pushed by itself (22-c review).
+        every, _t, _d = log_.read(0)
     finally:
         if own:
             with contextlib.suppress(Exception):
                 log_.close()
-    done = next((e for e in reversed(turn_events) if isinstance(e, dict) and e.get("type") == "done"), None)
-    user = next((e for e in turn_events if isinstance(e, dict) and e.get("type") == "user"), None)
+    every = [e for e in every if isinstance(e, dict)]
+    turn_events = [e for e in every if e.get("turn") == turn_id]
+    done = next((e for e in reversed(turn_events) if e.get("type") == "done"), None)
+    user = next((e for e in turn_events if e.get("type") == "user"), None)
     carry = user.get("carry") if isinstance(user, dict) else None
-    at = max((i for i, e in enumerate(newest) if isinstance(e, dict) and e.get("turn") == turn_id), default=-1)
-    later = newest[at + 1:] if at >= 0 else []
-    wrote_after = any(isinstance(e, dict) and e.get("type") == "user"
-                      and (not isinstance(e.get("carry"), dict) or e["carry"].get("pressed")) for e in later)
+    at = max((i for i, e in enumerate(every) if e.get("turn") == turn_id), default=-1)
+    # FAILS CLOSED: the fix turn not found in the log (trimmed, unreadable)
+    # reads as "the user wrote after it": nothing is pushed by itself.
+    wrote_after = at < 0 or any(
+        e.get("type") == "user" and (not isinstance(e.get("carry"), dict) or e["carry"].get("pressed"))
+        for e in every[at + 1:])
     steered = any(isinstance(e, dict) and e.get("type") == "steer" for e in turn_events)
     denied = [str(e.get("about") or e.get("question") or "a step") for e in turn_events
               if isinstance(e, dict) and e.get("type") == "resolved"
@@ -585,7 +611,6 @@ def read_fix(svc: Any, sid: str, turn_id: str) -> dict[str, Any]:
 
 async def _after_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dict[str, list[str]]) -> None:
     from ..daemon.routes import ci_watch as W
-    from .check_again import final_text
 
     engine = d.platform.engine
     platform = d.platform
@@ -621,26 +646,6 @@ async def _after_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
                      "not have the fix reviewed or push it by itself. The fix is in the session's copy of the "
                      "folder: look at it, then commit and push it yourself.")
         return
-    base_sha = str(rec.get("base_sha") or "")
-    try:
-        wt = B._live(w.facts)
-
-        def read_change() -> "tuple[str, str, str, list[str] | None]":
-            return (CI.change_for_review(wt, base_sha), CI.change_fingerprint(wt, base_sha),
-                    CI.ref_sha(wt, "HEAD"), CI.binary_changes(wt, base_sha))
-
-        change, fingerprint, head, binaries = await asyncio.to_thread(W._git_locked, w.sid, read_change)
-    except B.GitRefused as exc:
-        await W._end(d, w.sid, w.title, CI.STOPPED, CI.KIND_STOPPED,
-                     f"Iron Jarvis stopped fixing this pull request's checks, and nothing was pushed: {exc}")
-        return
-    if not change.strip():
-        await W._end(d, w.sid, w.title, CI.GAVE_UP, CI.KIND_GAVE_UP, W.NO_CHANGE_WORDS)
-        return
-    if binaries is None or binaries:
-        files = ", ".join(binaries[:5]) if binaries else "git could not tell which files are text"
-        await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING, CI.BINARY_WORDS.format(files=files))
-        return
     reviewer, why = CI.pick_reviewer(platform, getattr(platform.config, "ci_reviewer", "auto"), seat.provider())
     if not reviewer:
         await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING,
@@ -650,14 +655,136 @@ async def _after_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
     if not await asyncio.to_thread(CI.save, engine, w.sid, expect_state=rec["state"], state=CI.REVIEWING,
                                    reviewer=reviewer):
         return
+    out["reviewing"].append(w.sid)
+    # The folder's own tests, the review and the push run as ONE task (a
+    # check can take minutes: the watch's other sessions go on meanwhile;
+    # Emergency stop's ``ci_watch.stop_all`` cancels it wherever it is).
+    W._REVIEWS[w.sid] = asyncio.create_task(_check_and_review(d, w, seat, rec, turn_id, got["events"], reviewer))
+
+
+async def prove(d: Any, w: Watched, seat: AppSeat, turn_id: str, turn_events: list[dict[str, Any]]) -> str:
+    """The folder's OWN tests on the fix message, the way 22-a checks every
+    reply the user started (``proof.check``; a carry is never checked there):
+    only a command the user said yes to for the folder runs (a folder that
+    has none, or whose check is off or not yet confirmed, runs nothing and
+    is asked nothing here). Returns why the fix waits for the user ("" = it
+    may go on): its tests failed (the reviewer cannot run tests, the
+    v1.513.0 D4 rule Chat › Code keeps with the finish record), or a check
+    that was due could not be made. A check that could not RUN (no such
+    program on this PC, the time limit) is "not checked", never "failed",
+    and goes on, as everywhere else."""
+    from ..daemon.routes import ci_watch as W
+    from ..harness import night as N
+    from . import proof as PROOF
+
+    svc = seat.svc
+    row = await asyncio.to_thread(store.get, svc.engine, w.sid)
+    if row is None:
+        return W.GONE_WORDS
+    folder = str(getattr(row, "folder", "") or "")
+    plan = await asyncio.to_thread(PROOF.decide, svc.engine, folder, key=SG.checkout_of(row))
+    if plan.get("state") != "run":
+        return ""
+    svc._live(row)  # noqa: SLF001 — after a restart the session is not in memory yet
+    got = await PROOF.check(svc, w.sid, turn_id, turn_events, row=row, force=True)
+    record = got.record if got is not None else None
+    if not isinstance(record, dict) or record.get("state") != PROOF.STATE_DONE:
+        return CHECK_NOT_MADE_WORDS
+    if N.finish_needs_you(record):
+        return W._not_done_words(record)  # noqa: SLF001
+    return ""
+
+
+def _done_here(W: Any) -> None:
+    """The ``_REVIEWS`` task ended before the review: out of the table, and
+    the watch looks again (``_review_and_land`` does both for itself)."""
+    task = asyncio.current_task()
+    for sid, t in list(W._REVIEWS.items()):
+        if t is task:
+            W._REVIEWS.pop(sid, None)
+    W.wake_ci_loop()
+
+
+async def _check_and_review(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], turn_id: str,
+                            turn_events: list[dict[str, Any]], reviewer: str) -> None:
+    """The fix message's tests (:func:`prove`), then the change read ONCE
+    (after the tests: what they leave in the folder is part of what the
+    reviewer reads and the push compares), then ``ci_watch``'s own review and
+    push. Runs as the session's ``_REVIEWS`` task."""
+    from ..daemon.routes import ci_watch as W
+    from .check_again import final_text
+
+    engine = d.platform.engine
+    platform = d.platform
+    going_on = False
+    # Under the session's watch lock, as every other step of the watch (let go
+    # before ``_review_and_land`` takes it again).
+    async with W._lock_for(w.sid):  # noqa: SLF001
+        try:
+            why = await prove(d, w, seat, turn_id, turn_events)
+            if _emergency(d):
+                await W._end(d, w.sid, w.title, CI.STOPPED, CI.KIND_STOPPED, W.EMERGENCY_WORDS)
+                return
+            if why:
+                await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING, why)
+                return
+            if seat.busy():
+                # The user started a message while the tests ran: their work is
+                # in the folder too, and is never pushed by itself.
+                await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING, W.USER_REPLY_WORDS)
+                return
+            base_sha = str(rec.get("base_sha") or "")
+            try:
+                wt = B._live(w.facts)
+
+                def read_change() -> "tuple[str, str, str, list[str] | None]":
+                    return (CI.change_for_review(wt, base_sha), CI.change_fingerprint(wt, base_sha),
+                            CI.ref_sha(wt, "HEAD"), CI.binary_changes(wt, base_sha))
+
+                change, fingerprint, head, binaries = await asyncio.to_thread(W._git_locked, w.sid, read_change)
+            except B.GitRefused as exc:
+                await W._end(d, w.sid, w.title, CI.STOPPED, CI.KIND_STOPPED,
+                             f"Iron Jarvis stopped fixing this pull request's checks, and nothing was pushed: {exc}")
+                return
+            if not change.strip():
+                await W._end(d, w.sid, w.title, CI.GAVE_UP, CI.KIND_GAVE_UP, W.NO_CHANGE_WORDS)
+                return
+            if binaries is None or binaries:
+                files = ", ".join(binaries[:5]) if binaries else "git could not tell which files are text"
+                await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING, CI.BINARY_WORDS.format(files=files))
+                return
+            going_on = True
+        except asyncio.CancelledError:
+            # Emergency stop (or a delete) while the tests ran or the change was
+            # read: the watch rests stopped under Emergency stop; nothing was
+            # reviewed or pushed.
+            if _emergency(d):
+                with contextlib.suppress(BaseException):
+                    cur = await asyncio.shield(asyncio.to_thread(CI.get, engine, w.sid)) or {}
+                    if cur.get("state") == CI.REVIEWING:
+                        await asyncio.shield(W._end(d, w.sid, w.title, CI.STOPPED, CI.KIND_STOPPED,
+                                                    W.EMERGENCY_WORDS))
+            raise
+        except Exception as exc:  # noqa: BLE001 — the watch rests, said once
+            log.warning("checking the check fix on %s failed", w.sid, exc_info=True)
+            from ..core.failures import plain_failure
+
+            with contextlib.suppress(Exception):
+                await W._end(d, w.sid, w.title, CI.GAVE_UP, CI.KIND_GAVE_UP, plain_failure(
+                    "Something went wrong while the fix was checked, so nothing was reviewed or pushed.", exc))
+            return
+        finally:
+            if not going_on:
+                _done_here(W)
     request = (CI.fix_text(rec.get("failed") or []) + " The checks ran on GitHub; the fix must make them "
                "pass without breaking anything else.")
-    task = CI.review_task(request, final_text(got["events"]), change,
+    task = CI.review_task(request, final_text(turn_events), change,
                           event_bus=getattr(platform, "event_bus", None), session_id=seat.review_session_id())
     job = W.ReviewJob(thread_id=w.sid, folder=str(wt), provider=reviewer, task=task, base_sha=base_sha,
                       fingerprint=fingerprint, head=head)
-    out["reviewing"].append(w.sid)
-    W._REVIEWS[w.sid] = asyncio.create_task(W._review_and_land(d, w.sid, w.title, w.facts, job))
+    # ``_review_and_land`` takes the session's watch lock, says the verdict,
+    # pushes, and takes itself out of ``_REVIEWS`` (it is this same task).
+    await W._review_and_land(d, w.sid, w.title, w.facts, job)
 
 
 # --------------------------------------------------------------------------- #
@@ -682,6 +809,12 @@ def forget(engine: Any, sid: str) -> None:
 
     ACTIVE.discard(sid)
     W._SEATS.pop(sid, None)
+    # A review in flight goes too (it would use the user's plan for nothing:
+    # the push step refuses a session that is gone). Thread-safe.
+    task = W._REVIEWS.get(sid)
+    if task is not None and not task.done():
+        with contextlib.suppress(Exception):
+            task.get_loop().call_soon_threadsafe(task.cancel)
     with contextlib.suppress(Exception):
         CI.forget(engine, sid)
 

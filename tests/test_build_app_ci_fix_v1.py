@@ -32,7 +32,6 @@ import asyncio
 import json
 import shutil
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -470,6 +469,149 @@ async def test_a_message_the_user_sends_after_the_fix_stops_the_push(app, tmp_pa
     await stop_all(app)
 
 
+async def test_a_long_reply_the_user_started_after_the_fix_still_stops_the_push(app, tmp_path, fake, monkeypatch):
+    """22-c review: the user's message after the fix was looked for only among
+    the log's newest 2000 events; a long reply of theirs pushed the fix turn
+    out of that window and their own work was reviewed and pushed."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    await w.fix_and_reply()
+    await w.svc.start_turn(w.sid, "now rename the module", "t-user")
+    await until(lambda: len(w.sent()) == 2, timeout=WAIT_S)
+    live = w.svc.live[w.sid]
+    for i in range(2100):  # a long reply: every step is an event
+        live.log.append(make("tool", item=f"r{i}", kind="read", name="Read", title="Read app.py", status="done",
+                             turn="t-user"))
+    await reply(w.svc, w.sid, "Renamed.")
+    got = await asyncio.to_thread(APP.read_fix, w.svc, w.sid, w.rec()["turn_id"])
+    assert got["ours"] and got["done"] is not None and got["wrote_after"] is True
+    await w.step()
+    assert w.rec()["state"] == CI.ASKING, w.rec()
+    assert reviewer.jobs == [] and w.pushes == [] and w.remote_sha() == w.sha0
+    await stop_all(app)
+
+
+def test_a_fix_turn_missing_from_the_log_reads_as_written_after(tmp_path):
+    """FAILS CLOSED: a fix turn the log no longer holds is never pushed by
+    itself."""
+    from types import SimpleNamespace
+
+    from iron_jarvis.hosted.events import EventLog
+
+    home = tmp_path / "home"
+    log_ = EventLog(home, "s1")
+    log_.append(make("user", text="hello", turn="t-other"))
+    log_.close()
+    got = APP.read_fix(SimpleNamespace(live={}, home=home), "s1", "turn-ci-gone")
+    assert got["wrote_after"] is True and got["done"] is None
+
+
+async def test_the_push_step_holds_the_session(app, tmp_path, fake, monkeypatch):
+    """While Iron Jarvis commits and pushes the reviewed fix, no message
+    starts and the session cannot be deleted; the hold goes with the step."""
+    import threading
+
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    entered, go = threading.Event(), threading.Event()
+    real_push = CI.push_fix
+
+    def held_push(*a, **k):
+        entered.set()
+        go.wait(WAIT_S)
+        return real_push(*a, **k)
+
+    monkeypatch.setattr(CI, "push_fix", held_push)
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    await w.fix_and_reply()
+    await w.step()
+    try:
+        assert await until(entered.is_set, WAIT_S)
+        with pytest.raises(S.Refused) as sent:
+            await w.svc.start_turn(w.sid, "one more thing", "t-late")
+        assert APP.CLAIM in sent.value.sentence
+        with pytest.raises(S.Refused) as deleted:
+            await w.svc.delete(w.sid)
+        assert APP.CLAIM in deleted.value.sentence
+        assert store.get(w.engine, w.sid) is not None
+    finally:
+        go.set()
+    await w.settle_review()
+    assert len(w.pushes) == 1 and w.rec()["state"] == CI.WATCHING
+    assert w.svc.live[w.sid].claim == "", "the hold goes with the push step"
+    assert len(w.sent()) == 1, "the refused message was never sent"
+    await stop_all(app)
+
+
+CHECK = """\
+import sys, unittest
+class T(unittest.TestCase):
+    def test_limit(self):
+        self.assertEqual(4, 5 if sys.argv[-1] == "fail" else 4)
+unittest.main(argv=[sys.argv[0]])
+"""
+
+
+def _keep_check(w: "World", tmp_path: Path, how: str) -> None:
+    import sys
+
+    from iron_jarvis.harness import folder_defaults as FD
+
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    (tools / "check.py").write_text(CHECK, encoding="utf-8")
+    cmd = " ".join(f'"{p}"' for p in (sys.executable, str(tools / "check.py"), how))
+    picked = SG.checkout_of(store.get(w.engine, w.sid))
+    FD.save_checks(w.engine, picked, {"command": cmd, "confirmed_at": "2026-11-20T10:00:00Z", "source": "chat"})
+
+
+def _proofs(w: "World", turn_id: str) -> list[dict]:
+    return [e for e in w.log() if e.get("type") == "proof" and e.get("for_turn") == turn_id
+            and e.get("state") == "done"]
+
+
+async def test_a_fix_whose_own_tests_fail_is_never_reviewed_or_pushed(app, tmp_path, fake, monkeypatch):
+    """The reviewer cannot run tests (the v1.513.0 D4 rule): the folder's
+    confirmed tests run on the fix message, and a failing run waits for the
+    user, as Chat › Code's finish check does."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    _keep_check(w, tmp_path, "fail")
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    turn_id = w.rec()["turn_id"]
+    await w.fix_and_reply()
+    await w.step()
+    await w.settle_review()
+    assert w.rec()["state"] == CI.ASKING, w.rec()
+    assert "The fix's own tests still fail" in w.ci_lines()[-1]["text"]
+    assert reviewer.jobs == [] and w.pushes == [] and w.remote_sha() == w.sha0
+    assert [p["tests"] for p in _proofs(w, turn_id)] == ["failed"]
+    await stop_all(app)
+
+
+async def test_a_fix_whose_own_tests_pass_is_reviewed_and_pushed(app, tmp_path, fake, monkeypatch):
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    _keep_check(w, tmp_path, "pass")
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    turn_id = w.rec()["turn_id"]
+    await w.fix_and_reply()
+    await w.step()
+    await w.settle_review()
+    assert [p["tests"] for p in _proofs(w, turn_id)] == ["passed"]
+    assert len(reviewer.jobs) == 1 and len(w.pushes) == 1 and w.rec()["state"] == CI.WATCHING, w.rec()
+    await stop_all(app)
+
+
 # --------------------------------------------------------------------------- #
 # one watch per pull request; a deleted session's watch goes with it
 # --------------------------------------------------------------------------- #
@@ -486,9 +628,65 @@ def test_one_watch_per_pull_request_and_never_a_helper(tmp_path):
         store.merge_git(engine, row.id, {SG.DIRECT: "1", "branch": "feature", "pr_url": PR_URL, "pr_number": "7"})
     other = store.create(engine, harness="codex", folder=folder)
     store.merge_git(engine, other.id, {SG.DIRECT: "1", "branch": "x", "pr_url": "not a pull request"})
+    # A hand-off's helper and a council's attempt, each with a pull request
+    # of its own: never watched (never sent a fix message, never pushed from).
+    helper = store.create(engine, harness="codex", folder=folder, handed_from=first.id)
+    council = store.create(engine, harness="codex", folder=folder, council_of=first.id)
+    for row, n in ((helper, 50), (council, 51)):
+        store.merge_git(engine, row.id, {SG.DIRECT: "1", "branch": f"b{n}",
+                                         "pr_url": f"https://github.com/acme/proj/pull/{n}", "pr_number": str(n)})
     got = APP.candidates(engine)
     assert [x.sid for x in got] == [first.id], "the oldest session is the pull request's one watch"
     assert got[0].branch is False and got[0].facts["branch"] == "feature"
+
+
+def _open(engine, folder: str, n: int, **extra) -> str:
+    row = store.create(engine, harness="codex", folder=folder)
+    store.merge_git(engine, row.id, {SG.DIRECT: "1", "branch": f"b{n}", "pr_url": f"https://github.com/acme/proj/pull/{n}",
+                                     "pr_number": str(n), **extra})
+    return row.id
+
+
+def test_merged_and_discarded_sessions_never_crowd_out_a_newer_pull_request(tmp_path, monkeypatch):
+    """22-c review: sessions merged in Iron Jarvis keep their pull request; the
+    bound once took the OLDEST rows and dropped the merged ones after it, so
+    past MAX_ROWS of them every newer pull request went unwatched."""
+    from iron_jarvis.core.db import make_engine
+
+    monkeypatch.setattr(APP, "MAX_ROWS", 3)
+    engine = make_engine(str(tmp_path / "db.sqlite"))
+    folder = str(tmp_path / "f")
+    oldest = _open(engine, folder, 1)
+    for n in (2, 3, 4):
+        _open(engine, folder, n, merged_at="2026-11-01T10:00:00")
+    for n in (5, 6, 7):
+        _open(engine, folder, n, removed_at="2026-11-01T10:00:00")
+    newest = _open(engine, folder, 8)
+    assert {x.sid for x in APP.candidates(engine)} == {oldest, newest}
+    # More open pull requests than the bound: the NEWEST are watched.
+    engine2 = make_engine(str(tmp_path / "db2.sqlite"))
+    made = [_open(engine2, folder, n) for n in (1, 2, 3, 4)]
+    assert [x.sid for x in APP.candidates(engine2)] == made[1:]
+
+
+def test_chat_code_reads_its_newest_pull_requests_first(tmp_path, monkeypatch):
+    """The same bound in Chat › Code's half of the watch: the NEWEST sessions
+    are read, so a new pull request is never left behind old ones."""
+    from iron_jarvis.core.db import init_db, make_engine, session_scope
+    from iron_jarvis.core.models import BUILD_SURFACE, ChatThreadRecord
+
+    monkeypatch.setattr(W, "MAX_THREADS", 3)
+    engine = make_engine(str(tmp_path / "db.sqlite"))
+    init_db(engine)
+    made = []
+    with session_scope(engine) as db:
+        for n in (1, 2, 3, 4):
+            row = ChatThreadRecord(surface=BUILD_SURFACE, setup_json=json.dumps(
+                {"git": {"pr_url": f"https://github.com/acme/proj/pull/{n}"}}))
+            db.add(row)
+            db.commit()
+            made.append(row.id)
+    assert sorted(t for t, _title, _setup in W._candidates(engine)) == sorted(made[1:])
 
 
 async def test_deleting_a_session_forgets_its_watch(app, tmp_path, fake, monkeypatch):
@@ -499,6 +697,23 @@ async def test_deleting_a_session_forgets_its_watch(app, tmp_path, fake, monkeyp
     assert CI.get(w.engine, w.sid) is None and w.sid not in W._SEATS
     await w.step()
     assert CI.get(w.engine, w.sid) is None
+    await stop_all(app)
+
+
+async def test_deleting_a_session_cancels_its_review_in_flight(app, tmp_path, fake, monkeypatch):
+    reviewer = FakeReviewer(["good"])
+    reviewer.hold = asyncio.Event()
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    await w.step()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    await w.fix_and_reply()
+    await w.step()
+    assert await until(lambda: reviewer.jobs, WAIT_S)
+    task = W._REVIEWS[w.sid]
+    await w.svc.delete(w.sid)
+    assert await until(task.done, 10.0), "the review went on for a session that is gone"
+    assert task.cancelled() and w.pushes == []
     await stop_all(app)
 
 

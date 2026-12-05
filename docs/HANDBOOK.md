@@ -145,8 +145,11 @@ uses, as a message of its own. That message uses your plan, like any other.
 The line says *Codex is fixing them (round 1 of 3); a reviewer checks the fix
 before anything is pushed.* Claude Code or Codex then reviews the fix, and
 only a fix it approves is pushed to the pull request's own branch: never with
-force, never to your main branch, never merged. After 3 rounds Iron Jarvis
-stops and says so. **No, ask me with Fix it** keeps it from fixing by itself.
+force, never to your main branch, never merged. If you said yes to running
+this folder's tests after each reply, Iron Jarvis runs them on the fix first: a
+fix whose tests still fail is not reviewed or pushed, and the line says so.
+After 3 rounds Iron Jarvis stops and says so. **No, ask me with Fix it**
+keeps it from fixing by itself.
 You can change the answer in Settings › Automation (*Fix failed checks in
 Build › Code too*), or in chat ("fix failed checks in Build › Code too").
 
@@ -159,7 +162,9 @@ your folder directly is never fixed or pushed by itself (the line says so);
 **It stays out of your way.** Nothing is read from GitHub or sent while a
 reply runs, a card waits for you, or a message waits its turn. If you write
 to the session while a fix is being made, Iron Jarvis does not push it: the
-fix stays in the session's folder for you to look at. **Emergency stop**
+fix stays in the session's folder for you to look at. While Iron Jarvis
+commits and pushes a reviewed fix, a message you send is turned away with
+*try again in a moment*. **Emergency stop**
 stops the fix message, cancels a review in flight and pushes nothing. The
 bell has a quiet row for each step, and rings when the checks pass or when
 Iron Jarvis stops fixing them; the row opens the session.
