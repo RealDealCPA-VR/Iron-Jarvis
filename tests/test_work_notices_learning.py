@@ -153,6 +153,11 @@ def test_a_yes_to_work_that_starts_counts_when_it_is_pressed(desk):
 
 def test_stop_never_asks_and_a_kind_that_is_off_is_never_asked_about(desk):
     _history(desk, "stalled_work", "NN")
+    # The writer itself never asks for a Stop (not only the route's answer).
+    got = L.answer_no(desk.platform, _row(desk, "stalled_work"), stop=True)
+    assert got is not None and got.changed and got.ask == ""
+    _history(desk, "stalled_work", "Y")
+    _history(desk, "stalled_work", "NN")
     res = _no(desk, _row(desk, "stalled_work"), stop_kind=True).json()
     assert "ask_stop" not in res and res["stopped_kind"] == "stalled_work"
     _history(desk, "open_item", "NN")
