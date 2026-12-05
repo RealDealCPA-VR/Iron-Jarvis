@@ -225,7 +225,7 @@ def test_a_long_line_never_cuts_the_late_notes_closing_rule(monkeypatch):
     monkeypatch.setattr(J, "turn_key", lambda ctx: "turn-1")
     monkeypatch.setattr(J.FOUND, "note", lambda key, rows: noted.append(key))
     msgs = [SimpleNamespace(role="tool", content="r")]
-    assert RT.note_late(SimpleNamespace(), object(), armed=[J.NAME], msgs=msgs, ctx=object()) is True
+    assert RT.note_late(SimpleNamespace(), RT.Routed(), armed=[J.NAME], msgs=msgs, ctx=object()) is True
     said = msgs[-1].content
     assert len(said) <= RT.SECTION_CHARS
     assert said.startswith(RT.LATE_LEAD) and said.endswith(RT.LATE_TAIL), "the late note's rule is whole"
@@ -242,11 +242,11 @@ def test_a_long_line_never_cuts_the_joins_note_in_the_found_text(monkeypatch):
     monkeypatch.setattr(J, "turn_key", lambda ctx: "turn-1")
     monkeypatch.setattr(J.FOUND, "note", lambda key, rows: None)
     monkeypatch.setattr(J, "join_found", join_found)
-    text = RT.join_routed(SimpleNamespace(), SimpleNamespace(), object(), armed=[J.NAME], ctx=object(),
+    text = RT.join_routed(SimpleNamespace(), SimpleNamespace(), RT.Routed(), armed=[J.NAME], ctx=object(),
                           found_text=True)
     assert len(text) <= RT.SECTION_CHARS
     assert text.startswith("1. a page step") and text.endswith("\n" + JOIN_NOTE)
-    assert RT.join_routed(SimpleNamespace(), SimpleNamespace(), object(), armed=[J.NAME],
+    assert RT.join_routed(SimpleNamespace(), SimpleNamespace(), RT.Routed(), armed=[J.NAME],
                           ctx=object()).endswith("\n" + RT.SECTION_TAIL)
 
 
