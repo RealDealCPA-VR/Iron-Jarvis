@@ -163,6 +163,8 @@ EXCEL_ITSELF = {"excel_live_look", "word_live_look"}  # idea 32-a: Word, through
 #: of programs. None presses or types (tests/test_leap35a_worker_pin.py reads
 #: the child that does the reading); the desktop line says reading only.
 DESKTOP_READS = {"desktop_windows", "desktop_look", "desktop_programs", "desktop_program_off"}
+#: Next leaps 41-c: sends this chat to a paired computer; it touches no screen.
+OTHER_COMPUTER = {"send_to_computer"}
 
 
 def test_no_built_in_tool_controls_the_desktop(tmp_path):
@@ -177,7 +179,8 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     }
     # Anti-vacuity: the net catches the web tools that are really there.
     assert {"browser_click", "page_type", "web_look"} <= sounds_like
-    assert sounds_like <= WEB_ONLY | EXCEL_ITSELF | DESKTOP_READS, sounds_like - WEB_ONLY - EXCEL_ITSELF - DESKTOP_READS
+    allowed = WEB_ONLY | EXCEL_ITSELF | DESKTOP_READS | OTHER_COMPUTER
+    assert sounds_like <= allowed, sounds_like - allowed
     assert EXCEL_ITSELF <= names and DESKTOP_READS <= names
     line = _line("desktop_control")
     # …and the line never claims more than that: an app the user connected
