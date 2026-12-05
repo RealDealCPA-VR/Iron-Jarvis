@@ -28,7 +28,7 @@
 
 ## v1.663.0
 
-**Ask about earlier work from your phone.** Text "what did we finish this week?" from your phone (Telegram, Slack or email, whichever you set up) and the answer lists the week's work from Iron Jarvis's own record, one plain line per piece: its title, its day and how it stands.
+**What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**. **Ask about earlier work from your phone.** Text "what did we finish this week?" from your phone (Telegram, Slack or email, whichever you set up) and the answer lists the week's work from Iron Jarvis's own record, one plain line per piece: its title, its day and how it stands.
 
 ## v1.662.0
 
