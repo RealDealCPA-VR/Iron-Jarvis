@@ -288,6 +288,8 @@ export function useTTS(): UseTTS {
   // starts (speak, resetStream, readAloud). Before, the next streamed
   // sentence went back to the natural voice and played OVER this computer's
   // voice, still reading the sentences handed back: two voices at once.
+  // enqueueUtterance also sets it when the natural voice is chosen while
+  // this computer's own voice is still reading (see there).
   const fellBackRef = useRef(false);
 
   // 37-a: ask the daemon which voice reads (on mount, when Settings says it
@@ -501,11 +503,25 @@ export function useTTS(): UseTTS {
     items.forEach((it) => enqueueSystem(it.text, it.onDone));
   };
 
-  // One sentence, by whichever voice reads now.
+  // One sentence, by whichever voice reads now. Never two voices at once,
+  // whatever made the page choose the natural voice meanwhile (a fall back,
+  // or the voice found ready after this computer's own voice began a reply:
+  // "read replies in the natural voice" said in chat, a status that failed
+  // once, a download finished in another window): while this computer's own
+  // voice is still reading, the reading stays with it, as a fall back does.
+  // `replaced` is a reading that has just cancelled that voice (speak,
+  // readAloud): it starts with the natural voice.
   const enqueueUtterance = useCallback(
-    (sentence: string, onDone?: () => void) => {
-      if (engineRef.current === "this_pc" && !fellBackRef.current) player().enqueue(sentence, onDone);
-      else enqueueSystem(sentence, onDone);
+    (sentence: string, onDone?: () => void, replaced = false) => {
+      if (engineRef.current === "this_pc" && !fellBackRef.current) {
+        const s = synth();
+        if (replaced || !(s?.speaking || s?.pending)) {
+          player().enqueue(sentence, onDone);
+          return;
+        }
+        fellBackRef.current = true;
+      }
+      enqueueSystem(sentence, onDone);
     },
     [enqueueSystem, player],
   );
@@ -541,7 +557,7 @@ export function useTTS(): UseTTS {
 
       const sentences = splitSentences(clean);
       if (!sentences.length) return;
-      sentences.forEach((sentence) => enqueueUtterance(sentence));
+      sentences.forEach((sentence) => enqueueUtterance(sentence, undefined, true));
     },
     [enqueueUtterance, freshen],
   );
@@ -614,6 +630,7 @@ export function useTTS(): UseTTS {
                 setReadingKey(null);
               }
             : undefined,
+          true,
         ),
       );
     },

@@ -159,7 +159,10 @@ right here on this PC. To make it, nothing you say or read is sent anywhere.
   are missing or damaged"). A cloud voice is never used. The app's setup
   check names a natural voice that cannot start, with the fix. Once this
   computer's own voice has taken over a reply, it reads the rest of that
-  reply, so you never hear two voices at once.
+  reply. If the natural voice becomes ready while this computer's own voice
+  is still reading, this computer's voice reads that reply to the end and
+  the natural voice starts with the next one. Either way you never hear two
+  voices at once.
 - **English.** The natural voice reads English. A line in another alphabet
   (Japanese or Greek, for example) and the rest of that reply are read by
   this computer's own voice; a table's divider line is not read at all.

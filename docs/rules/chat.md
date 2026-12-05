@@ -178,11 +178,21 @@ How to use this file: read the contents list, then read only the entries your ch
     10.3 s with the load), so the page asks for pieces of at most `naturalVoice.PIECE_CHARS`
     (80), cut at a pause in the second half when there is one, each within the 10 seconds
     (`the page asks for pieces of at most PIECE_CHARS, cut at a pause when there is one`).
-  - **Never two voices at once.** Once the natural voice hands a reading back (a failure, a
-    piece missing its 10 s), the rest of that reading stays with this computer's own voice
-    until `speak()`, `readAloud()` or a `resetStream()` made while that voice is quiet
-    (`once a streamed reply falls back, its later sentences stay with this computer's own voice`,
-    `a new turn while this computer's voice still reads what it was handed stays with it`). A
+  - **Never two voices at once.** Both ways the voices meet are closed in one place,
+    `useTTS`'s `enqueueUtterance`: (1) once the natural voice hands a reading back (a failure,
+    a piece missing its 10 s), the rest of that reading stays with this computer's own voice;
+    (2) a sentence the page would give the natural voice while this computer's own voice is
+    still `speaking` or `pending` (the voice found ready meanwhile: said in chat, a status that
+    failed once, a download in another window, Settings' press) is read by that voice and the
+    reading counts as fallen back. Either holds until `speak()`, `readAloud()` (they cancel that
+    voice first, so they start with the natural voice) or a `resetStream()` made while that
+    voice is quiet (`once a streamed reply falls back, its later sentences stay with this
+    computer's own voice`, `a new turn while this computer's voice still reads what it was
+    handed stays with it`, `the voice found ready while this computer's own voice still reads`,
+    `Settings' press while this computer's own voice is speaking`, `after a fall back, the next
+    speak() is the natural voice's again`, `after a fall back, Read aloud is the natural voice's
+    again`; each went red with its line cut). The natural voice going away stops it at once
+    (`refreshStatus` cancels the player). A
     piece with no letter or digit (`|---|---|`, a code fence, an emoji) is never sent and is
     passed over in its turn (`a piece with nothing to say is never sent`); a piece whose letters
     are mostly in another script than Latin goes, with the rest, to this computer's own voice
