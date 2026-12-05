@@ -11,9 +11,11 @@
  *  - `useTTS` reads with the natural voice when the daemon says it is ready,
  *    with this computer's own voice otherwise, falls back with the one line
  *    only for "could not start", and a reply stopped mid-stream stays stopped;
+ *  - `useTTS` owns Esc: it stops a reply being read aloud on any page that
+ *    reads one (a run's page too, with no `useTalkOver`), only while one is;
  *  - `useTalkOver`: in Voice Chat the mic stays open over the natural voice
  *    and two heard words stop it; over this computer's own voice the mic is
- *    held; Esc stops it; what the mic heard over the voice is dropped;
+ *    held; what the mic heard over the voice is dropped;
  *  - Settings › Voice: the line's presses, one read a second only while a
  *    download runs, and the line is drawn in the Voice section.
  */
@@ -404,6 +406,25 @@ describe("useTTS with the natural voice", () => {
     expect(spoken.at(-1)).toBe("A new turn starts here.");
   });
 
+  it("Esc stops a reply being read aloud on any page that reads one, not only the chat page", async () => {
+    // A run's page (app/sessions/[id]) calls useTTS alone: no useTalkOver.
+    H.status = READY;
+    const { result } = renderHook(() => useTTS());
+    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    // Nothing is being read: Esc is left to the page.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(fetchCalls.some((c) => c.url === "http://d/voice/speak/stop")).toBe(false);
+    act(() => result.current.speak("The run is done. Every step passed."));
+    await waitFor(() => expect(result.current.speaking).toBe(true));
+    // A key that is not Esc changes nothing.
+    fireEvent.keyDown(window, { key: "a" });
+    expect(result.current.speaking).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(result.current.speaking).toBe(false));
+    expect(sharedCtx.sources[0].stopped).toBe(true);
+    expect(fetchCalls.some((c) => c.url === "http://d/voice/speak/stop")).toBe(true);
+  });
+
   it("Settings' press makes an open page ask again which voice reads", async () => {
     H.status = NOT_YET;
     const { result } = renderHook(() => useTTS());
@@ -505,15 +526,12 @@ describe("useTalkOver", () => {
     expect(d.stop).not.toHaveBeenCalled();
   });
 
-  it("Esc stops a reply being read aloud, and only while one is", () => {
+  it("outside Voice Chat the mic is never touched (Esc is useTTS's, not this hook's)", () => {
     const d = mic();
-    const t = talk({ voiceMode: false, busy: false, speaking: false, engine: "system", dictation: d });
+    const t = talk({ voiceMode: false, busy: false, speaking: true, engine: "system", dictation: d });
     fireEvent.keyDown(window, { key: "Escape" });
+    // One Esc, one stop: this hook adds no second listener of its own.
     expect(t.cancel).not.toHaveBeenCalled();
-    t.rerender({ voiceMode: false, busy: false, speaking: true, engine: "system", dictation: d });
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(t.cancel).toHaveBeenCalledTimes(1);
-    // Outside Voice Chat the mic is never touched.
     expect(d.start).not.toHaveBeenCalled();
     expect(d.stop).not.toHaveBeenCalled();
   });
@@ -611,12 +629,44 @@ describe("Settings › Voice: the natural voice's line", () => {
     expect(screen.getByTestId("natural-voice-download").textContent).toBe("Try again");
   });
 
-  it("with this computer's own voice chosen, the ready line says so", async () => {
+  it("with this computer's own voice chosen, the ready line says so and Hear a sample still plays", async () => {
     H.status = st({ state: "ready", percent: 100 }, { backend: "system", why: "system_chosen" });
+    const asked: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
+      const body = JSON.parse(init?.body || "{}") as Record<string, unknown>;
+      asked.push({ url, ...body });
+      // The daemon reads a sample once the files are here, whichever voice
+      // reads replies; a reply's sentence (no `sample`) would be refused.
+      return body.sample === true
+        ? { ok: true, status: 200, json: async () => ({}), blob: async () => new Blob(["RIFF"]) }
+        : { ok: false, status: 503, json: async () => ({ detail: "Replies are read by this computer's own voice." }) };
+    });
+    const played: string[] = [];
+    vi.stubGlobal(
+      "Audio",
+      class {
+        onended: (() => void) | null = null;
+        constructor(public src: string) {}
+        play() {
+          played.push(this.src);
+          return Promise.resolve();
+        }
+        pause() {}
+      },
+    );
+    URL.createObjectURL = vi.fn(() => "blob:sample");
+    URL.revokeObjectURL = vi.fn();
     render(<NaturalVoiceLine />);
     expect((await screen.findByTestId("natural-voice-status")).textContent).toContain(
       "This computer's own voice reads replies",
     );
+    fireEvent.click(screen.getByTestId("natural-voice-sample"));
+    await waitFor(() => expect(played).toEqual(["blob:sample"]));
+    expect(asked).toHaveLength(1);
+    expect(asked[0].url).toBe("http://d/voice/speak");
+    expect(asked[0].sample).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    vi.unstubAllGlobals();
   });
 });
 

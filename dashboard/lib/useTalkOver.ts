@@ -14,7 +14,8 @@
  *   (`tts.cancel()`), and what they go on to say is kept and sent on the
  *   pause, as always. What the mic heard while the voice read and nobody
  *   talked over it is dropped (`dropHeard`): it was the voice itself.
- * - Esc stops a reply being read aloud, wherever the focus is.
+ * - Esc stops a reply being read aloud: `useTTS` owns that key, so it works
+ *   on every page that reads aloud, not only here.
  */
 
 import { useCallback, useEffect, useRef } from "react";
@@ -106,18 +107,6 @@ export function useTalkOver(opts: {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dictation.interim, bargeInOn, tts.speaking]);
-
-  // Esc stops a reply being read aloud (a menu that keeps its own Escape
-  // closes first).
-  useEffect(() => {
-    if (!tts.speaking) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) tts.cancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tts.speaking]);
 
   const dropHeard = useCallback(
     () => bargeInOn && tts.speaking && !bargedRef.current,

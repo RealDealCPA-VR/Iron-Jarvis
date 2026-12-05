@@ -129,7 +129,9 @@ export function NaturalVoiceLine() {
       const res = await fetch(`${API_BASE}/voice/speak`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
-        body: JSON.stringify({ text: SAMPLE_WORDS }),
+        // `sample`: read once the files are here, even while this
+        // computer's own voice reads replies (hear it before choosing it).
+        body: JSON.stringify({ text: SAMPLE_WORDS, sample: true }),
       });
       if (!res.ok) {
         let words = "The sample could not be read.";

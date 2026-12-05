@@ -394,6 +394,21 @@ export function useTTS(): UseTTS {
     setReadingKey(null);
   }, []);
 
+  // 37-a: Esc stops a reply being read aloud on EVERY page that reads one
+  // (the chat page, a run's page, any other that calls this hook): the hook
+  // that reads owns the key, so no page can read aloud without it. Only
+  // while something is being read; a menu that keeps its own Escape
+  // (`stopPropagation`) closes first.
+  const speakingNow = speaking || naturalSpeaking;
+  useEffect(() => {
+    if (!speakingNow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing) cancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [speakingNow, cancel]);
+
   const persist = useCallback((on: boolean) => {
     try {
       window.localStorage.setItem(PREF_KEY, on ? "1" : "0");
@@ -599,7 +614,7 @@ export function useTTS(): UseTTS {
     note,
     clearNote,
     enabled,
-    speaking: speaking || naturalSpeaking,
+    speaking: speakingNow,
     enable,
     disable,
     toggle,
