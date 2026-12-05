@@ -228,6 +228,33 @@ def test_run_again_of_the_tidy_up_is_the_persons_own_run(tidy):
     assert len(tidy.phone.sent) == 1 and len(tidy.pc.sent) == 1, (tidy.phone.sent, tidy.pc.sent)
 
 
+def test_a_follow_up_on_the_tidy_up_is_the_persons_own_run(tidy):
+    """Close the kind: the two doors that start a new run from an old run's
+    options are Run again (above) and a follow-up (``continue_session``).
+    A person's follow-up on the tidy-up's run is their own run: not stamped
+    background work, and its end is said as any run's is."""
+    asyncio.run(NR.review_pass(tidy.d, now=IN_WINDOW))
+    (end,) = _ends(tidy)
+    assert end["background"] == "night_review", end
+    with session_scope(tidy.engine) as db:
+        first_id = db.exec(select(Session).where(Session.origin == NR.MEMORY_ORIGIN)).one().id
+
+    async def follow_up():
+        orch = tidy.app.state.orchestrator
+        session = await orch.continue_session(first_id, "and look at the Monday notes too")
+        await orch.run_session(session.id)
+        return session.id
+
+    follow_id = asyncio.run(follow_up())
+    assert follow_id != first_id
+    with session_scope(tidy.engine) as db:
+        options = json.loads(db.get(Session, follow_id).options_json or "{}")
+    assert background_call.RUN_OPTION not in options, options
+    ends = _ends(tidy)
+    assert len(ends) == 2 and "background" not in ends[1], ends
+    assert len(tidy.phone.sent) == 1 and len(tidy.pc.sent) == 1, (tidy.phone.sent, tidy.pc.sent)
+
+
 async def test_a_run_started_inside_background_work_is_marked(tmp_path):
     """Close the kind: ANY run created inside a background call is stamped
     (the tidy-up, and a helper it starts); a run outside one is not."""
