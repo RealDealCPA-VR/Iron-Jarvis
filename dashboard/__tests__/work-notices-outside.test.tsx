@@ -206,3 +206,13 @@ describe("Yes on mail waiting for a reply", () => {
     expect(noticeDoor({ door: "https://example.test/chat?new=1&ask=hi" })).toBe("");
   });
 });
+
+describe("when the mail or the calendar can't be read", () => {
+  it("each health row opens the page that fixes it: Channels for the mail, Rules for the calendar link", async () => {
+    const { loopWords } = await import("@/lib/loopWords");
+    expect(loopWords("notice_mail").problem).toBe("Your mail can't be read for suggestions");
+    expect(loopWords("notice_mail").href).toBe("/channels");
+    expect(loopWords("notice_calendar").problem).toBe("Your calendar can't be read for suggestions");
+    expect(loopWords("notice_calendar").href).toBe("/reflex");
+  });
+});

@@ -998,4 +998,85 @@ def test_a_mapped_network_drive_a_network_mount_and_a_link_to_a_share_are_never_
     monkeypatch.setattr(N, "_mounts", lambda: [("/", "ext4"), ("/mnt/nas", "nfs4"), ("/mnt/nas/local", "ext4")])
     assert N._on_this_pc("/mnt/nas/Clients/Baker", None) is False
     assert N._on_this_pc("/srv/work/Garden", None) is True
-    assert N._on_this_pc("/mnt/nas/local/Garden", None) is True
+    # The way to it passes through the share (each folder from the root down
+    # is asked before it is touched), so even a local mount inside a network
+    # mount counts as a share: unsure is never looked at.
+    assert N._on_this_pc("/mnt/nas/local/Garden", None) is False
+    monkeypatch.setattr(N, "_mounts", lambda: [("/", "ext4"), ("/srv/data", "ext4")])
+    assert N._on_this_pc("/srv/data/Garden", None) is True
+
+
+def test_a_folder_below_a_link_or_junction_to_a_share_is_never_looked_at(monkeypatch):
+    """03-c review: the walk goes from the root down and follows every link
+    (or junction) ABOVE the folder too, not only the folder itself."""
+    links: dict[str, str] = {}
+    looked: list[str] = []
+
+    def islink(p):
+        looked.append(str(p))
+        return str(p) in links
+
+    monkeypatch.setattr(N.os.path, "islink", islink)
+    monkeypatch.setattr(N.os.path, "isjunction", lambda p: False)
+    monkeypatch.setattr(N.os, "readlink", lambda p: links[str(p)])
+    # Windows: D:\Work\Linked is a junction to a share; Baker sits below it.
+    monkeypatch.setattr(N, "_WINDOWS", True)
+    monkeypatch.setattr(N, "_drive_type", lambda root: N.DRIVE_REMOTE if root.upper().startswith("Z") else 3)
+    links[r"D:\Work\Linked"] = r"\\?\UNC\server\share"
+    assert N._on_this_pc(r"D:\Work\Linked\Baker", None) is False
+    assert N._on_this_pc(r"D:\Work\Linked\Baker\2026", None) is False
+    assert r"D:\Work\Linked\Baker" not in looked  # nothing under the link is touched
+    links[r"D:\Work\Linked"] = r"\??\UNC\server\share"
+    assert N._on_this_pc("D:/Work/Linked/Baker", None) is False
+    links[r"D:\Work\Linked"] = r"\\server\share"
+    assert N._on_this_pc(r"D:\Work\Linked\Baker", None) is False
+    links[r"D:\Work\Linked"] = r"Z:\Clients"  # a junction to a mapped network drive
+    assert N._on_this_pc(r"D:\Work\Linked\Baker", None) is False
+    links[r"D:\Work\Linked"] = r"\\?\E:\Local\Clients"  # a junction that stays on this PC
+    assert N._on_this_pc(r"D:\Work\Linked\Baker", None) is True
+    links.clear()
+    links[r"D:\Work"] = r"E:\Local"  # a link to this PC, and a link below it to a share
+    links[r"E:\Local\Linked"] = r"Z:\Clients"
+    assert N._on_this_pc(r"D:\Work\Linked\Baker", None) is False
+    assert N._on_this_pc(r"D:\Work\Garden", None) is True
+    links.clear()
+    links[r"D:\Work\Loop"] = r"D:\Work\Loop"  # a link that goes round: unsure
+    assert N._on_this_pc(r"D:\Work\Loop\Baker", None) is False
+    links.clear()
+
+    def unreadable(p):
+        raise OSError("can't read the link")
+
+    links[r"D:\Work\Linked"] = "ignored"
+    monkeypatch.setattr(N.os, "readlink", unreadable)
+    assert N._on_this_pc(r"D:\Work\Linked\Baker", None) is False  # unsure: never looked at
+    monkeypatch.setattr(N.os, "readlink", lambda p: links[str(p)])
+    links.clear()
+    # Linux: /home/u/work links to an NFS mount; Baker sits below it.
+    monkeypatch.setattr(N, "_WINDOWS", False)
+    monkeypatch.setattr(N, "_mounts", lambda: [("/", "ext4"), ("/mnt/nas", "nfs4")])
+    links["/home/u/work"] = "/mnt/nas/work"
+    assert N._on_this_pc("/home/u/work/Baker", None) is False
+    assert N._on_this_pc("/home/u/work/Baker/notes", None) is False
+    links["/home/u/work"] = "../../mnt/nas/work"  # a relative link
+    assert N._on_this_pc("/home/u/work/Baker", None) is False
+    links["/home/u/work"] = "/srv/work"  # a link that stays on this PC
+    assert N._on_this_pc("/home/u/work/Baker", None) is True
+    links.clear()
+    links["/home/u/work/Baker"] = "/mnt/nas/Baker"  # the folder itself is the link
+    assert N._on_this_pc("/home/u/work/Baker", None) is False
+    # Linux reads ".." from the folder really reached: past the link, that
+    # is the share's /mnt/nas, so Garden there is never looked at either.
+    assert N._on_this_pc("/home/u/work/Baker/../Garden", None) is False
+    assert N._on_this_pc("/home/u/work/Other/../Garden", None) is True
+    # Linux: a mount point BELOW the folder's start is asked before it is touched.
+    links.clear()
+    looked.clear()
+    assert N._on_this_pc("/mnt/nas/deep/Baker", None) is False
+    assert not any(x.startswith("/mnt/nas") for x in looked)
+    # Windows reads ".." before any link: D:\Work\Linked\..\Garden is D:\Work\Garden.
+    monkeypatch.setattr(N, "_WINDOWS", True)
+    links[r"D:\Work\Linked"] = r"\\server\share"
+    looked.clear()
+    assert N._on_this_pc(r"D:\Work\Linked\..\Garden", None) is True
+    assert r"D:\Work\Linked" not in looked

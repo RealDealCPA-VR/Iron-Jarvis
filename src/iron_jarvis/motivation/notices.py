@@ -691,47 +691,105 @@ def _mounts() -> list[tuple[str, str]]:
     return [(r[1].replace("\\040", " "), r[2].lower()) for r in rows if len(r) >= 3]
 
 
+#: 03-c review: how many links one folder may pass through before the
+#: answer counts as unsure (and an unsure folder is never looked at).
+LINK_HOPS = 8
+
+
+def _split_folder(raw: str) -> "tuple[str, str, list[str]]":
+    """``raw`` as (lead, separator, parts): the lead is the drive and its
+    first separator ("D:\\") or "/" on Linux; "." is dropped. On Windows
+    ".." takes back one part here (Windows itself reads it that way, before
+    any link); on Linux it stays, and the walk in :func:`_on_network` takes
+    it back from the folder it really reached (after a link, the link's
+    target's parent)."""
+    if _WINDOWS:
+        s, sep = raw.replace("/", "\\"), "\\"
+        drive = s[:2] if len(s) >= 2 and s[1] == ":" else ""
+    else:
+        s, sep, drive = raw, "/", ""
+    body = s[len(drive):]
+    lead = drive + (sep if body.startswith(sep) else "")
+    parts: list[str] = []
+    for part in body.split(sep):
+        if part in ("", "."):
+            continue
+        if part == ".." and _WINDOWS:
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return lead, sep, parts
+
+
+def _network_mount(path: str, mounts: "list[tuple[str, str]]") -> bool:
+    """Linux: is ``path`` under a network mount (the longest mount point
+    that holds it)? Reads the mount table only, never ``path``."""
+    best = ("", "")
+    for point, fs in mounts:
+        p = point.rstrip("/") or "/"
+        if (path == p or path.startswith(p.rstrip("/") + "/")) and len(p) > len(best[0]):
+            best = (p, fs)
+    return best[1] in _NETWORK_FS
+
+
 def _on_network(raw: str, depth: int = 0) -> bool:
     """Is ``raw`` on another computer: a ``\\\\server`` address, a mapped
-    network drive (Windows), a network mount (Linux), or a link to one of
-    those? Unsure counts as a network share (never looked at). Asks the
-    drive table and the mount table BEFORE the folder itself is touched."""
+    network drive (Windows), a network mount (Linux), or a folder that is a
+    link, or sits BELOW a link, to one of those? Unsure counts as a network
+    share (never looked at). Asks the drive table first; then walks every
+    folder from the root down, asks the mount table about each one (Linux)
+    BEFORE it is touched, and follows each link (or junction) to where it
+    really goes before anything under it is touched."""
     if raw.startswith(("\\\\", "//")):
         return True
+    if depth > LINK_HOPS:
+        return True  # links that go round and round: unsure
+    lead, sep, parts = _split_folder(raw)
+    mounts: "list[tuple[str, str]]" = []
     if _WINDOWS:
-        drive = os.path.splitdrive(raw)[0]
-        if len(drive) == 2 and drive[1] == ":":
+        if len(lead) >= 2 and lead[1] == ":":
             try:
-                if _drive_type(drive + "\\") == DRIVE_REMOTE:
+                if _drive_type(lead[:2] + "\\") == DRIVE_REMOTE:
                     return True
             except Exception:  # noqa: BLE001 — unsure: never looked at
                 return True
     else:
-        best = ("", "")
-        for point, fs in _mounts():
-            p = point.rstrip("/") or "/"
-            if (raw == p or raw.startswith(p.rstrip("/") + "/")) and len(p) > len(best[0]):
-                best = (p, fs)
-        if best[1] in _NETWORK_FS:
+        mounts = _mounts()
+        if _network_mount(lead or "/", mounts):
             return True
-    try:
-        linked = os.path.islink(raw) or os.path.isjunction(raw)
-        target = os.readlink(raw) if linked else ""
-    except (OSError, ValueError):
-        return False
-    if target:
-        if target.startswith("\\\\?\\UNC\\"):
+    above = lead
+    for i, part in enumerate(parts):
+        if part == "..":  # Linux only: the parent of the folder really reached
+            cut = above.rstrip(sep).rsplit(sep, 1)[0]
+            above = cut if cut else lead
+            continue
+        here = above + part if (not above or above.endswith(sep)) else above + sep + part
+        if not _WINDOWS and _network_mount(here, mounts):
             return True
-        if target.startswith("\\\\?\\"):
-            target = target[4:]
-        return depth >= 3 or _on_network(target, depth + 1)
+        try:
+            linked = os.path.islink(here) or os.path.isjunction(here)
+            target = os.readlink(here) if linked else ""
+        except (OSError, ValueError):
+            return True  # a link that can't be read: unsure
+        if linked:
+            if not target or target.upper().startswith(("\\\\?\\UNC\\", "\\??\\UNC\\")):
+                return True
+            if target.startswith(("\\\\?\\", "\\??\\")):
+                target = target[4:]
+            t_lead = _split_folder(target)[0]
+            if not t_lead and not target.startswith(("\\\\", "//")):
+                target = (above.rstrip(sep) + sep if above else "") + target  # a link relative to its folder
+            rest = sep.join(parts[i + 1:])
+            return _on_network(target.rstrip("/\\") + sep + rest if rest else target, depth + 1)
+        above = here
     return False
 
 
 def _on_this_pc(folder: str, home: Any) -> bool:
     """A folder on a drive of this PC, not a network share (a ``\\\\server``
-    address, a mapped network drive, a network mount on Linux, or a link to
-    one: :func:`_on_network`), not the root of a drive, not the owner's home
+    address, a mapped network drive, a network mount on Linux, or a folder
+    that is, or sits below, a link to one: :func:`_on_network`), not the root of a drive, not the owner's home
     folder itself and not Iron Jarvis's own folder (D-03.3: "on this PC")."""
     from ..workmap import keys
 

@@ -179,7 +179,8 @@ const ROWS: Readonly<Record<string, Row>> = {
     href: "/improvements",
   },
   // Next leaps 03-c: the mail and the calendar, each read only while its
-  // switch is on; a row of its own when it can't be read.
+  // switch is on; a row of its own when it can't be read, opening the page
+  // that fixes it (mailboxes: Channels; the calendar link: Rules).
   notice_mail: {
     label: "Suggestions from your mail",
     problem: "Your mail can't be read for suggestions",
@@ -188,7 +189,8 @@ const ROWS: Readonly<Record<string, Row>> = {
   notice_calendar: {
     label: "Suggestions from your calendar",
     problem: "Your calendar can't be read for suggestions",
-    href: "/channels",
+    // The calendar link is set and removed on Rules, not Channels.
+    href: "/reflex",
   },
   dispatcher: { label: "Queued tasks", problem: "Queued tasks aren't starting", href: TEAM },
   autonomy: { label: "Autonomy", problem: "Work Jarvis plans on its own isn't being checked", href: "/autonomy" },
