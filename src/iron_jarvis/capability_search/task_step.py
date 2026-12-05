@@ -59,12 +59,18 @@ STEP_TOOLS_OPTION = "step_tools"
 #: The schedule payload key the stored list lives under.
 PAYLOAD_KEY = "understood"
 
-#: How long a run's start waits for the step, at most. A step that has not
-#: answered by then leaves the run on the word rules (it is not waited for
-#: again). Injectable for tests (module attribute).
-RUN_STEP_WAIT_S = 10.0
-#: How long saving a schedule or a goal waits for the step, at most.
-SAVE_STEP_WAIT_S = 10.0
+#: How long the step is waited for (a run's start, saving a schedule or
+#: goal): release 4's numbers exactly (main session decision, IF-5 review 1):
+#: a model of the user's own waits ``route.OWN_MODEL_WAIT_S``, never more than
+#: ``route.OWN_MODEL_WAIT_MAX_S``; any other model ``route.HEAD_START_S``
+#: (``route.head_start_s``). When it runs out the run starts on the word
+#: rules, and a schedule or goal keeps nothing. The waiter is injectable.
+WAITER = asyncio.wait_for
+
+#: Why a Local only schedule, goal or run got no step: its model leaves this
+#: network, so the user's words would leave it too.
+OFF_LOCAL = "local"
+
 #: The most picks kept with a schedule or goal (bounded record).
 MAX_KEPT_TOOLS = 16
 
@@ -129,13 +135,63 @@ def step_off(platform: Any) -> str:
         return OFF_ERROR
 
 
+def wait_for_model(platform: Any, provider: Any) -> float:
+    """Release 4's wait for the step on *provider* (None = the configured
+    default): ``route.head_start_s`` of whether it is one of the user's own
+    models (``ProviderManager.is_own_model_provider``). Never more than
+    ``route.OWN_MODEL_WAIT_MAX_S``. Never raises."""
+    from . import route as _route
+
+    try:
+        asked = str(provider or getattr(getattr(platform, "config", None), "default_provider", "") or "")
+        own_of = getattr(getattr(platform, "providers", None), "is_own_model_provider", None)
+        own = bool(callable(own_of) and own_of(asked))
+    except Exception:  # noqa: BLE001
+        own = False
+    return min(float(_route.head_start_s(own)), float(_route.OWN_MODEL_WAIT_MAX_S))
+
+
+def leaves_network(platform: Any, provider: Any, model: Any) -> bool:
+    """Would the step on *provider*/*model* (None = the configured default)
+    leave this network? ``egress.stays_on_this_network``; fail closed (True)."""
+    try:
+        from ..providers.egress import stays_on_this_network
+
+        config = getattr(platform, "config", None)
+        asked = str(provider or getattr(config, "default_provider", "") or "")
+        asked_model = str(model or (getattr(config, "default_model", "") if not provider else "") or "")
+        return not stays_on_this_network(asked, getattr(platform, "providers", None), config, asked_model)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def unattended_pair(platform: Any, agent_name: Any = "", provider: Any = None,
+                    model: Any = None, who: str = "schedule") -> "tuple[Any, Any]":
+    """The provider and model a schedule's runs or a goal's tries will use:
+    the door's own pair, else the named agent's (``agents.resolve
+    .resolve_for_unattended``, the fire's own resolver), else None (the
+    configured default). A refusal answers the door's pair. Never raises."""
+    p = provider if isinstance(provider, str) and provider.strip() else None
+    m = model if isinstance(model, str) and model.strip() else None
+    try:
+        from ..agents.resolve import resolve_for_unattended
+
+        got = resolve_for_unattended(platform, str(agent_name or "") if isinstance(agent_name, str) else "",
+                                     provider=p, model=m, who=who)
+        return got.provider or None, got.model or None
+    except Exception:  # noqa: BLE001 — a refused agent: its runs are refused too
+        return p, m
+
+
 async def understand(platform: Any, words: Any, provider: Any = None, model: Any = None, *,
-                     max_tools: Any = None, wait_s: "float | None" = None) -> "tuple[Any, dict]":
+                     max_tools: Any = None, local_only: bool = False) -> "tuple[Any, dict]":
     """Release 4's step on *words* (the user's own), on *provider*/*model*
     (None = the configured default, as a run resolves it): ``(Routed or
-    None, record)``. Bounded by *wait_s* (:data:`RUN_STEP_WAIT_S` when None).
-    Never raises (a cancel passes through); a failure answers None and a
-    ``failed`` (or ``off``) record."""
+    None, record)``. Waited for as long as release 4 waits
+    (:func:`wait_for_model`). ``local_only``: a model that leaves this
+    network is never asked (the words would leave with it), and the call
+    runs under the Local only scope. Never raises (a cancel passes through);
+    a failure answers None and a ``failed``, ``slow`` or ``off`` record."""
     from . import route as _route
 
     started = time.perf_counter()
@@ -148,14 +204,28 @@ async def understand(platform: Any, words: Any, provider: Any = None, model: Any
     asked = str(provider or getattr(getattr(platform, "config", None), "default_provider", "") or "")
     if asked.strip().lower() == "mock":
         return None, {"v": 1, "state": "off", "why": _route.OFF_DEMO}
+    try:
+        from ..providers.egress import local_only_now as _now
+
+        local_only = bool(local_only) or _now()
+    except Exception:  # noqa: BLE001
+        local_only = bool(local_only)
+    if local_only and leaves_network(platform, provider, model):
+        return None, {"v": 1, "state": "off", "why": OFF_LOCAL}
     why: dict = {}
     limit = _route.pick_limit(max_tools)
     try:
-        routed = await asyncio.wait_for(
-            _route.route_request(SimpleNamespace(platform=platform), _body(text), str(provider or ""),
-                                 str(model or ""), why=why, limit=limit),
-            timeout=float(RUN_STEP_WAIT_S if wait_s is None else wait_s),
-        )
+        import contextlib
+
+        from ..providers.egress import local_only_scope
+
+        # Only ever turned ON here: a Local only run's own scope is kept.
+        with (local_only_scope(True) if local_only else contextlib.nullcontext()):
+            routed = await WAITER(
+                _route.route_request(SimpleNamespace(platform=platform), _body(text), str(provider or ""),
+                                     str(model or ""), why=why, limit=limit),
+                timeout=wait_for_model(platform, provider),
+            )
     except asyncio.CancelledError:
         raise
     except (TimeoutError, asyncio.TimeoutError):
@@ -363,7 +433,7 @@ def run_record(record: "dict[str, Any] | None", picked: "list[str]", armed: "lis
 
 
 __all__ = [
-    "CHAT_STEP", "OWN_WORDS_OPTION", "PAYLOAD_KEY", "RUN_STEP_WAIT_S", "STEP_TOOLS_OPTION",
+    "CHAT_STEP", "OWN_WORDS_OPTION", "PAYLOAD_KEY", "STEP_TOOLS_OPTION", "WAITER",
     "chat_step_list", "kept_list", "own_words", "run_record", "run_words", "scrub", "stored",
-    "tools_of", "understand",
+    "tools_of", "unattended_pair", "understand", "wait_for_model",
 ]

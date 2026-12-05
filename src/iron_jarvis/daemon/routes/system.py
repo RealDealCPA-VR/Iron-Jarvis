@@ -829,10 +829,15 @@ def register(app: FastAPI, d) -> None:
 
         if kind != "task" or not isinstance(payload, dict):
             return None
-        provider = payload.get("provider") if isinstance(payload.get("provider"), str) else None
-        model = payload.get("model") if isinstance(payload.get("model"), str) else None
+        # The model its runs will use: the fire's own resolver (the payload's
+        # pair, else the named agent's, else the default). A Local only
+        # schedule never sends the user's words off this network.
+        provider, model = await asyncio.to_thread(
+            _ts.unattended_pair, d.platform, payload.get("agent_type"), payload.get("provider"),
+            payload.get("model"), "schedule",
+        )
         routed, record = await _ts.understand(d.platform, payload.get("task"), provider, model,
-                                              wait_s=_ts.SAVE_STEP_WAIT_S)
+                                              local_only=payload.get("local_only") is True)
         return _ts.kept_list(_ts.tools_of(routed), record)
 
     @app.post("/schedules")

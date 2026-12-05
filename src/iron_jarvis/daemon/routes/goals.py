@@ -612,12 +612,17 @@ def register(app: FastAPI, d) -> None:
                 fields["verifier"] = verifier
         # Intent-first release 5: the understanding step, ONCE, on the words
         # the user typed (or kept from the card's template over their own
-        # message), on the model its tries use; the list is kept for every
-        # try. No usable answer: none kept (word rules), never asked again.
+        # message), on the model its tries will use (its agent's pair, else
+        # the default: ``task_step.unattended_pair``); the list is kept for
+        # every try. No usable answer: none kept (word rules), never asked
+        # again. A Local only goal never sends the words off this network.
         from ...capability_search import task_step as _ts
 
-        _routed, _rec = await _ts.understand(d.platform, fields.get("contract_text"),
-                                             wait_s=_ts.SAVE_STEP_WAIT_S)
+        _provider, _model = await asyncio.to_thread(
+            _ts.unattended_pair, d.platform, fields.get("agent_name"), None, None, "goal",
+        )
+        _routed, _rec = await _ts.understand(d.platform, fields.get("contract_text"), _provider, _model,
+                                             local_only=fields.get("local_only") is True)
         _kept = _ts.kept_list(_ts.tools_of(_routed), _rec)
         if _kept is not None:
             fields["understood_json"] = json.dumps(_kept, ensure_ascii=True, sort_keys=True)

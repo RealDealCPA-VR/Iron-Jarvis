@@ -224,7 +224,7 @@ async def test_a_run_another_surface_started_gets_no_step(platform, step):
 # =============================================================================
 @pytest.mark.parametrize("mode", ["fail", "none", "slow"])
 async def test_a_failed_or_slow_step_leaves_the_word_rules(platform, step, mode, monkeypatch):
-    monkeypatch.setattr(TS, "RUN_STEP_WAIT_S", 0.05)
+    monkeypatch.setattr(RT, "HEAD_START_S", 0.05)  # release 4's cloud wait, shortened
     step.mode = mode
     seen = _capture(platform, {})
     run, sess = await _typed_run(platform)
@@ -354,6 +354,10 @@ def test_a_payload_cannot_write_or_drop_the_kept_list(platform, step, schedules)
     assert platform.scheduler.get("Kept").decoded_payload()[TS.PAYLOAD_KEY] == kept
     platform.scheduler.update_task("Kept", payload={"task": JOB, TS.PAYLOAD_KEY: forged})
     assert platform.scheduler.get("Kept").decoded_payload()[TS.PAYLOAD_KEY] == kept
+    # ...and a schedule with no kept list never gains a forged one from an edit.
+    platform.scheduler.add_task("Bare", "0 9 * * 1", kind="task", payload={"task": JOB})
+    platform.scheduler.update_task("Bare", payload={"task": JOB, TS.PAYLOAD_KEY: forged})
+    assert TS.PAYLOAD_KEY not in platform.scheduler.get("Bare").decoded_payload()
 
 
 def test_new_words_typed_on_the_page_are_read_once_more(platform, step, schedules):
@@ -526,8 +530,106 @@ async def test_the_step_itself_answers_a_failure_never_raises(platform, step, mo
     routed, rec = await TS.understand(platform, JOB, "claude-cli", "")
     assert routed is None and rec["state"] == "failed"
     step.mode = "slow"
+    monkeypatch.setattr(RT, "HEAD_START_S", 0.05)
     loop = asyncio.get_running_loop()
     began = loop.time()
-    routed, rec = await TS.understand(platform, JOB, "claude-cli", "", wait_s=0.05)
+    routed, rec = await TS.understand(platform, JOB, "claude-cli", "")
     assert routed is None and rec["state"] == "slow"
-    assert loop.time() - began < 10, "the step's wait is not bounded by wait_s"
+    assert loop.time() - began < 10, "the step's wait is not bounded"
+
+
+
+# =============================================================================
+# IF-5 review 1: release 4's wait, and Local only
+# =============================================================================
+@pytest.mark.parametrize("own,expected", [(True, 6.0), (False, 1.5)])
+async def test_the_wait_is_release_4s_and_never_more_than_six_seconds(platform, step, monkeypatch, own, expected):
+    """An own model waits OWN_MODEL_WAIT_S clamped to OWN_MODEL_WAIT_MAX_S
+    (6 s, whatever it is set to); a cloud model HEAD_START_S. The waiter is
+    injected: nothing sleeps."""
+    monkeypatch.setattr(RT, "OWN_MODEL_WAIT_S", 100.0)
+    monkeypatch.setattr(platform.providers, "is_own_model_provider", lambda p: own)
+    asked: list = []
+
+    async def waiter(aw, timeout):
+        asked.append(timeout)
+        return await aw
+
+    monkeypatch.setattr(TS, "WAITER", waiter)
+    await TS.understand(platform, JOB, "claude-cli", "")
+    assert asked == [expected]
+    assert all(t <= RT.OWN_MODEL_WAIT_MAX_S for t in asked)
+
+
+def _cloud_default(platform):
+    platform.config.default_provider = "claude-cli"  # leaves this network
+
+
+async def test_a_local_only_step_never_asks_a_model_off_this_network(platform, step):
+    _cloud_default(platform)
+    routed, rec = await TS.understand(platform, JOB, local_only=True)
+    assert step.calls == 0 and routed is None and rec == {"v": 1, "state": "off", "why": TS.OFF_LOCAL}
+    # ...and inside Local only work (the scope), the same without the flag.
+    from iron_jarvis.providers.egress import local_only_scope
+
+    with local_only_scope(True):
+        await TS.understand(platform, JOB)
+    assert step.calls == 0
+    assert TS.leaves_network(platform, "claude-cli", "") is True
+
+
+async def test_a_local_only_step_on_a_model_that_stays_here_is_asked(platform, step, monkeypatch):
+    from iron_jarvis.providers import egress
+
+    monkeypatch.setattr(egress, "stays_on_this_network", lambda *a, **k: True)
+    routed, rec = await TS.understand(platform, JOB, "ollama", "stand-in", local_only=True)
+    assert step.calls == 1 and rec["state"] == "answered"
+
+
+def test_a_local_only_schedule_on_a_cloud_default_keeps_nothing(platform, step, schedules, monkeypatch):
+    """The door already refuses a Local only schedule whose runs leave this
+    network; the step's own check holds even where that door lets one
+    through (the door's check stood in for: admitted)."""
+    from iron_jarvis.scheduling import offers
+
+    monkeypatch.setattr(offers, "_model_stays_home", lambda *a, **k: True)
+    _cloud_default(platform)
+    got = schedules.post("/schedules", json={"name": "Local weekly", "cron": "0 9 * * 1", "kind": "task",
+                                              "payload": {"task": JOB, "local_only": True}})
+    assert got.status_code == 200, got.text
+    assert TS.PAYLOAD_KEY not in platform.scheduler.get("Local weekly").decoded_payload()
+    assert step.calls == 0, "a Local only schedule's words were sent off this network"
+
+
+def test_a_goal_from_a_local_only_chat_on_a_cloud_default_asks_nothing(platform, step, orchestrator, monkeypatch):
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.daemon.routes import goals as goals_routes
+    from iron_jarvis.goals import tools as goal_tools
+
+    # The door's own refusal stood in for (admitted): the step's check holds.
+    monkeypatch.setattr(goal_tools, "local_only_refusal", lambda *a, **k: "")
+
+    _cloud_default(platform)
+    with session_scope(platform.engine) as db:
+        db.add(ChatThreadRecord(id="t-local", title="Chat", messages_json="[]", setup_json='{"local_only": true}'))
+        db.commit()
+    platform.goal_engine._orch = orchestrator
+    app = FastAPI()
+    goals_routes.register(app, SimpleNamespace(platform=platform))
+    got = TestClient(app).post("/goals", json={"name": "packet", "contract_text": JOB, "chat_thread_id": "t-local",
+                                               "budget": {"max_tokens": 1000}})
+    assert got.status_code in (200, 201), got.text
+    assert step.calls == 0, "a Local only goal's words were sent off this network"
+
+
+def test_a_schedule_asks_on_the_model_its_runs_use(platform, step, schedules, monkeypatch):
+    got = {}
+
+    async def spy(d, body, provider, model, **kw):
+        got["pair"] = (provider, model)
+        return await Step()(d, body, provider, model, **kw)
+
+    monkeypatch.setattr(RT, "route_request", spy)
+    schedules.post("/schedules", json={"name": "Pinned", "cron": "0 9 * * 1", "kind": "task",
+                                       "payload": {"task": JOB, "provider": "claude-cli", "model": "stand-in-model"}})
+    assert got["pair"] == ("claude-cli", "stand-in-model")

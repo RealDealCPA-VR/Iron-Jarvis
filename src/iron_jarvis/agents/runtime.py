@@ -3393,8 +3393,10 @@ class AgentRuntime:
             words, why = _ts.run_words(session)
             if not words:
                 return [], {"v": 1, "state": "off", "why": why or _ts.OFF_NOT_TYPED}
-            routed, record = await _ts.understand(self.p, words, provider or None, model or None,
-                                                  max_tools=max_tools)
+            routed, record = await _ts.understand(
+                self.p, words, provider or None, model or None, max_tools=max_tools,
+                local_only=session_options(session).get("local_only") is True,
+            )
             return _ts.tools_of(routed), record
         except asyncio.CancelledError:
             raise
