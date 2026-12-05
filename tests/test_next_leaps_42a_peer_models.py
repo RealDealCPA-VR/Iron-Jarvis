@@ -2835,6 +2835,11 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("harness/council.py", "_reviewer_candidate"), ("harness/council.py", "review_refusal"),
         ("harness/phone_code.py", "problem"), ("improve/budget.py", "may_spend"),
         ("learning/repeats.py", "_home_if_here"), ("providers/router.py", "ModelRouter._local_only_gate"),
+        # Next leaps 41-c: a Local only chat handed over, refused at the door
+        # before any file travels (its behaviour test:
+        # tests/test_next_leaps_41c_hand_over.py
+        # ::test_a_local_only_chat_whose_desk_model_is_no_longer_shared_is_not_refused_as_off_the_network).
+        ("peers/hand_over_door.py", "register.hand_over_in"),
         ("scheduling/checks.py", "local_only_problem"), ("scheduling/checks.py", "check_payload"),
         ("scheduling/offers.py", "check"), ("settings/records_build.py", "_local_only_night_problem"),
         ("workmap/recap.py", "_next_chat_job"), ("workmap/recap.py", "_next_run_job"),

@@ -345,9 +345,14 @@ def register(app: FastAPI, d: Any) -> None:
             return JSONResponse(  # type: ignore[return-value]
                 status_code=409, content={"detail": EMERGENCY_STOP_REFUSAL, "code": "emergency_stop"}
             )
+        manager = getattr(d.platform, "providers", None)
+        # A model a paired computer no longer shares is not a Local only
+        # question (nothing can be sent to it): the run's first call is
+        # refused saying so, by that computer's name, as at the run door
+        # (``Orchestrator.create_session``, 42-a review round 6).
         if body["local_only"] and not _egress.stays_on_this_network(
-            cfg.default_provider, getattr(d.platform, "providers", None), cfg, str(cfg.default_model or "")
-        ):
+            cfg.default_provider, manager, cfg, str(cfg.default_model or "")
+        ) and not _egress.peer_gone(cfg.default_provider, manager):
             return JSONResponse(  # type: ignore[return-value]
                 status_code=409, content={"detail": HO.local_only_here_words(), "code": "local_only"}
             )
