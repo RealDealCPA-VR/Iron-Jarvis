@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.677.0
+
+**Suggestions from your mail, your calendar and the folders you work in.** Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things about your work") now look a little further, in three places.
+
 ## v1.676.0
 
 **A long request gets everything it needs in one go.** When one message asks for several things (read these, turn the Word files into PDFs, put them together, write a cover note), the reply now has what it needs for every part from the start, not just the first few.
@@ -77,7 +81,3 @@
 ## v1.660.0
 
 **Auto no longer asks about everyday git and GitHub work.** In **Chat › Code** and **Build › Code**, with the approval level on **Auto**, a commit, a push, a pull request, a change on GitHub (running a workflow again, turning on Pages, closing an issue) and taking work out of git's stash now go ahead without a card.
-
-## v1.659.0
-
-**The Jarvis browser: Iron Jarvis's own browser, with your own sign-ins.** **Settings → Connections → Your browser** has a new card, **Jarvis browser**: Iron Jarvis's own Microsoft Edge on this PC.

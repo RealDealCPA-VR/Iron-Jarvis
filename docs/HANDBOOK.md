@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.676.0 (2026-11-19).*
+holds itself to. Current as of v1.677.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,78 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## Suggestions from your mail, your calendar and the folders you work in (v1.677.0)
+
+Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things
+about your work") now look a little further, in three places. Each
+suggestion waits on Improvements under **Things Iron Jarvis noticed in your
+work**, with its facts underneath and the same three answers, **Yes**, **No**
+and **Stop suggesting this kind**. They share the daily limit of
+suggestions (3 unless you changed it).
+
+- **Folders you work in.** You do nothing: when files arrive at the top of a
+  folder you worked in during the last 30 days, after your last work there,
+  and that folder has no watcher, Iron Jarvis suggests a look, for example
+  *2 new files in Garden since you last worked there on Dec 1, 2026. Look at
+  them?*. Only names and dates are read, on this PC; no file is opened, and
+  hidden, temporary and part-downloaded files are left out. A folder on
+  another computer (a \\server address, a mapped network drive, a network
+  mount on Linux, or a folder that is, or sits inside, a link to one of
+  them), your home folder itself and a drive's top are never looked at. **Yes** opens
+  a new chat in that folder. Work there again and the suggestion goes by
+  itself; **No** holds until you have worked there again.
+- **Your mail: mail waiting for a reply.** Off until you turn it on. If an
+  email destination with a server for reading mail (or with listening for
+  mail turned on) is set up on Notifications,
+  Improvements asks you once: **Suggest follow-ups from your mail?** It reads
+  subjects and dates only, no message text. With it on, every few hours
+  Iron Jarvis looks at what you sent in the last 30 days and suggests a
+  follow-up when your last message in a conversation has had no reply for 3
+  days: *“Proposal for the spring garden” to Pat Baker has had no reply for 6
+  days. Want a follow-up drafted?*. The facts are the subject, the person and
+  the date, nothing else from the mail, and *No reply in any of your mail
+  folders since then*: a reply is looked for in every folder but Sent and
+  Drafts, so one that a rule filed away, that you archived or that you
+  deleted still counts, however much mail came after it. When your mail
+  server can't say for sure, that mail is left out rather than suggested. **Yes** opens a new chat with *Draft a
+  follow-up to Pat Baker about …* waiting in the box; nothing is sent until
+  you send it, and the draft is still the card you send yourself. A reply
+  that arrives takes the suggestion off the list. Nothing is marked as read.
+- **Your calendar: meetings coming up.** Off until you turn it on. If your
+  calendar link is set up on Rules, Improvements asks you once: **Suggest
+  meetings coming up?** It reads event titles and times only, never an
+  event's notes, place or people. With it on, when a meeting in the next 3
+  days names a folder that still has open items, it suggests a look first:
+  *“Call with Baker” is on Thursday, Dec 10, 2026 at 10:30, and Baker still
+  has 2 open items. Look at them first?*. **Yes** opens a chat in that folder,
+  where its card lists them. The suggestion goes by itself once the meeting
+  starts, moves away or its items are closed.
+
+**When it can't read.** If the mail or the calendar is on but can't be read
+(the mail server refuses the sign-in, the mailbox has no Sent folder, the
+calendar link gives nothing back), the bell and Status say so, *Your mail
+can't be read for suggestions* or *Your calendar can't be read for
+suggestions*, with the reason, and open the page that fixes it: Channels
+for the mail, Rules for the calendar link.
+
+**What stays where.** Noticing calls no model and sends nothing. A
+suggestion from your mail or calendar stays on this PC: it is never sent to
+your two-way destination, never carried by an alert or a webhook, and when
+you ask about your suggestions in a chat whose model is not on your network,
+it is named without its words. A subject or title that reads like an
+instruction to an AI is left out. While Emergency stop is on, nothing is
+read.
+
+**Settings.** **Settings › Automation › Suggestions about your work**:
+**Suggest follow-ups from your mail**, **Suggest meetings coming up** (each
+asks once; **Not now** on Improvements turns it off for good, and the
+setting turns it back on, with Undo) and **Suggest new files in your
+folders** (on; it now covers folders without a watcher too). From chat:
+"suggest follow-ups from my mail" or "stop meeting suggestions" (turning the
+mail or the calendar on from chat asks you first, every time, on a card).
 
 ---
 
@@ -468,78 +540,6 @@ right here on this PC. To make it, nothing you say or read is sent anywhere.
   longer ends that program, and the next sentence starts a fresh one. A
   sentence longer than 80 characters is read in pieces, cut at a pause
   where there is one, so each piece is ready in time.
-
----
-
-## Suggestions from your mail, your calendar and the folders you work in (v1.668.0)
-
-Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things
-about your work") now look a little further, in three places. Each
-suggestion waits on Improvements under **Things Iron Jarvis noticed in your
-work**, with its facts underneath and the same three answers, **Yes**, **No**
-and **Stop suggesting this kind**. They share the daily limit of
-suggestions (3 unless you changed it).
-
-- **Folders you work in.** You do nothing: when files arrive at the top of a
-  folder you worked in during the last 30 days, after your last work there,
-  and that folder has no watcher, Iron Jarvis suggests a look, for example
-  *2 new files in Garden since you last worked there on Dec 1, 2026. Look at
-  them?*. Only names and dates are read, on this PC; no file is opened, and
-  hidden, temporary and part-downloaded files are left out. A folder on
-  another computer (a \\server address, a mapped network drive, a network
-  mount on Linux, or a folder that is, or sits inside, a link to one of
-  them), your home folder itself and a drive's top are never looked at. **Yes** opens
-  a new chat in that folder. Work there again and the suggestion goes by
-  itself; **No** holds until you have worked there again.
-- **Your mail: mail waiting for a reply.** Off until you turn it on. If an
-  email destination with a server for reading mail (or with listening for
-  mail turned on) is set up on Notifications,
-  Improvements asks you once: **Suggest follow-ups from your mail?** It reads
-  subjects and dates only, no message text. With it on, every few hours
-  Iron Jarvis looks at what you sent in the last 30 days and suggests a
-  follow-up when your last message in a conversation has had no reply for 3
-  days: *“Proposal for the spring garden” to Pat Baker has had no reply for 6
-  days. Want a follow-up drafted?*. The facts are the subject, the person and
-  the date, nothing else from the mail, and *No reply in any of your mail
-  folders since then*: a reply is looked for in every folder but Sent and
-  Drafts, so one that a rule filed away, that you archived or that you
-  deleted still counts, however much mail came after it. When your mail
-  server can't say for sure, that mail is left out rather than suggested. **Yes** opens a new chat with *Draft a
-  follow-up to Pat Baker about …* waiting in the box; nothing is sent until
-  you send it, and the draft is still the card you send yourself. A reply
-  that arrives takes the suggestion off the list. Nothing is marked as read.
-- **Your calendar: meetings coming up.** Off until you turn it on. If your
-  calendar link is set up on Rules, Improvements asks you once: **Suggest
-  meetings coming up?** It reads event titles and times only, never an
-  event's notes, place or people. With it on, when a meeting in the next 3
-  days names a folder that still has open items, it suggests a look first:
-  *“Call with Baker” is on Thursday, Dec 10, 2026 at 10:30, and Baker still
-  has 2 open items. Look at them first?*. **Yes** opens a chat in that folder,
-  where its card lists them. The suggestion goes by itself once the meeting
-  starts, moves away or its items are closed.
-
-**When it can't read.** If the mail or the calendar is on but can't be read
-(the mail server refuses the sign-in, the mailbox has no Sent folder, the
-calendar link gives nothing back), the bell and Status say so, *Your mail
-can't be read for suggestions* or *Your calendar can't be read for
-suggestions*, with the reason, and open the page that fixes it: Channels
-for the mail, Rules for the calendar link.
-
-**What stays where.** Noticing calls no model and sends nothing. A
-suggestion from your mail or calendar stays on this PC: it is never sent to
-your two-way destination, never carried by an alert or a webhook, and when
-you ask about your suggestions in a chat whose model is not on your network,
-it is named without its words. A subject or title that reads like an
-instruction to an AI is left out. While Emergency stop is on, nothing is
-read.
-
-**Settings.** **Settings › Automation › Suggestions about your work**:
-**Suggest follow-ups from your mail**, **Suggest meetings coming up** (each
-asks once; **Not now** on Improvements turns it off for good, and the
-setting turns it back on, with Undo) and **Suggest new files in your
-folders** (on; it now covers folders without a watcher too). From chat:
-"suggest follow-ups from my mail" or "stop meeting suggestions" (turning the
-mail or the calendar on from chat asks you first, every time, on a card).
 
 ---
 
