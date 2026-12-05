@@ -20,7 +20,7 @@ a broken build fail instead of hang). No sleep times anything.
   L4 a failed read leaves the answer unknown, held, and is read again after
      ``RETRY_AFTER_S`` (an injected clock), never on the loop.
   L5 the registry's question (``held_for_pc``) waits in a thread.
-  L6 the door's cookie check, a socket's admission, a switch-off and removal
+  L6 the door's cookie check, the pairing form, a socket's admission, a switch-off and removal
      (which close the phone's sockets), the door's stop, the PC's phone
      routes and chat's ``phone_switch_off`` all wait in a thread.
   L7 the marks (``from_phone``, ``pc_started``, ``started_from``) and a
@@ -258,6 +258,20 @@ async def test_the_doors_cookie_check_waits_in_a_thread(setup):
             await _loop_ran(h, task)
         r = await asyncio.wait_for(task, HOLD_MAX_S)
     assert r.status_code == 200, r.text
+
+
+async def test_the_pairing_form_adds_the_phone_in_a_thread(setup):
+    from tests.test_leap11a_phone_door_auth import ORIGIN
+
+    app, door = setup
+    async with phone_client(door) as c:
+        code, _ = door.codes.make()
+        with Holder(door.store()._lock) as h:  # noqa: SLF001
+            task = asyncio.ensure_future(
+                c.post("/pair", data={"code": code, "name": "Pocket"}, headers={"Origin": ORIGIN}))
+            await _loop_ran(h, task)
+        r = await asyncio.wait_for(task, HOLD_MAX_S)
+    assert r.status_code == 303, r.text
 
 
 async def test_a_sockets_admission_waits_in_a_thread(setup):
