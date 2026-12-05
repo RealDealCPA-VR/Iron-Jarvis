@@ -381,6 +381,13 @@ def _pushed_tip(facts: dict[str, str], base_sha: str, rec: dict[str, Any]) -> st
     own = {str(x).lower() for x in rec.get("own_commits") or []}
     if tip in own:
         return ""  # Iron Jarvis's own commit, pushed by the tool
+    if tip == str(rec.get("seen_tip") or "").lower() and (
+            int(rec.get("tip_reads") or 0) >= TIP_READS_MAX
+            or not CI.due({"next_check_at": rec.get("tip_next_at")})):
+        # A head already counted whose GitHub reads are used up or not due:
+        # the caller would do nothing with it, so no more git is run for it
+        # (a resting watch once ran merge-base on every 20-second pass).
+        return ""
     side = str(rec.get("side_branch") or "")
     if side and not own and CI.ref_sha(wt, f"refs/heads/{side}").lower() == tip:
         # The head of Iron Jarvis's side branch once its own commits are no
@@ -892,7 +899,8 @@ async def _end_not_ready(d: Any, thread_id: str, title: str, rec: dict[str, Any]
 def said_before(rec: dict[str, Any], words: str) -> bool:
     """22-c review 5: is ``words`` the line last said for ``rec``'s failing
     head (``said_sha``)? Then it is not said again (no line, no bell row)."""
-    return bool(words) and str(rec.get("words") or "") == words and         str(rec.get("said_sha") or "") == str(rec.get("base_sha") or "")
+    return (bool(words) and str(rec.get("words") or "") == words
+            and str(rec.get("said_sha") or "") == str(rec.get("base_sha") or ""))
 
 
 async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], setup: dict[str, Any],

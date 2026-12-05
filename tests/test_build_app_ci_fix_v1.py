@@ -724,6 +724,21 @@ async def test_github_is_read_for_one_pushed_head_at_most_three_times(app, tmp_p
         await w.step()
     assert _counts(w) == (lines, bells, reads + W.TIP_READS_MAX) and W.TIP_READS_MAX == 3
     assert w.rec()["state"] == CI.HELD and w.sent() == []
+    # 22-c review 6 (note 3): once that head's reads are used up, a resting
+    # pass runs no more merge-base for it (it once ran on every pass).
+    tip, real_g, ancestry = w.rec()["seen_tip"], B._g, []
+
+    def counting_g(args, *a, **k):
+        if args[:2] == ["merge-base", "--is-ancestor"] and str(args[-1]).lower() == tip:
+            ancestry.append(args)
+        return real_g(args, *a, **k)
+
+    monkeypatch.setattr(B, "_g", counting_g)
+    for _ in range(3):
+        CI.save(w.engine, w.sid, tip_next_at=None)
+        await w.step()
+    assert ancestry == [] and _counts(w) == (lines, bells, reads + W.TIP_READS_MAX)
+    assert w.rec()["state"] == CI.HELD and w.sent() == []
     await stop_all(app)
 
 
