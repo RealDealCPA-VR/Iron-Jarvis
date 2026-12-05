@@ -597,7 +597,16 @@ async def test_a_listening_switch_typed_on_the_phone_draws_no_card(setup, lane):
     p = app.state.platform
     model = _Calls("channel_toggle", {"name": "nowhere", "mode": "two_way"})
     p.providers.get = lambda prov=None, m=None, _m=model: _m
-    body = {"messages": [{"role": "user", "content": "listen on nowhere"}], "tools": ["channel_toggle"]}
+    words = "turn on two-way listening on my destination called nowhere"
+    if lane == "stream":
+        # Not armed by name (arming is granting, and a granted call draws no
+        # card anyway): the lane arms it from the words, as the phone's chat
+        # does, so the card question is really asked.
+        body = {"messages": [{"role": "user", "content": words}], "auto_tools": True}
+    else:
+        # The POST lane cannot draw a card; armed by name, the registry
+        # refuses it in the hold's words all the same.
+        body = {"messages": [{"role": "user", "content": words}], "tools": ["channel_toggle"]}
     async with paired(door) as ph:
         path = "/api/chat/stream" if lane == "stream" else "/api/chat"
         r = await asyncio.wait_for(ph.post(path, headers=SAME, json=body), timeout=60)
