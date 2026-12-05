@@ -248,6 +248,11 @@ async def test_a_fire_after_the_phone_is_removed_is_still_held(setup):
         gone = await pc.delete(f"/phone/devices/{phones[0]['id']}")
         assert gone.status_code == 200, gone.text
         assert (await pc.get("/phone")).json()["phones"] == []
+    # ... and after a restart (the paired phones are read again from the database).
+    from iron_jarvis.phone import devices as _devices
+
+    with _devices._STORE_LOCK:
+        _devices._STORES.pop(p.engine, None)
     await p.scheduler.run_now("door-maker-nightly")
     await _settle(p, lambda: bool(_refusals(p, "webhook_add")))
     assert _hooks(p) == [], "a schedule the phone left behind added a webhook after it was removed"
@@ -446,6 +451,28 @@ async def test_channel_toggle_from_the_phone_is_held_for_listening_only(setup, m
     finally:
         FROM_PHONE.reset(token)
     if held:
-        assert got.ok is False and A.held_words("channel_toggle", {"mode": mode}) in (got.error or ""), got.error
+        assert got.ok is False and A._LISTENING_WORDS in (got.error or ""), got.error
     else:
-        assert "Two-way listening" not in (got.error or ""), got.error
+        assert A._LISTENING_WORDS not in (got.error or ""), got.error
+
+
+@pytest.mark.parametrize("tool,args", [("webhook_add", {"slug": "x"}),
+                                       ("channel_toggle", {"name": "x", "mode": "two_way"})])
+async def test_the_card_registry_itself_refuses_a_phones_allow_for_a_held_tool(setup, tool, args):
+    """The backstop under the route: any door that answers a card through
+    ``ChatApprovals.resolve`` from a phone cannot allow a held tool."""
+    app, _door = setup
+    p = app.state.platform
+    from iron_jarvis.daemon.routes.chat import _approvals
+
+    reg = _approvals(type("D", (), {"platform": p})())
+    one = await _pending(p, tool, args)
+    two = await _pending(p, tool, args)
+    token = FROM_PHONE.set("phone_1")
+    try:
+        assert reg.resolve(one, "once") is False
+        assert reg.resolve(one, "conversation") is False
+        assert reg.resolve(one, "deny") is True
+    finally:
+        FROM_PHONE.reset(token)
+    assert reg.resolve(two, "once") is True

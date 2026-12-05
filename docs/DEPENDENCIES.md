@@ -175,8 +175,9 @@ function runs.
 | `connectors` | connections | 7 | **7**: capability_search, daemon, mcp, onboarding, settings, terminals, tools | core, mcp | daemon, detections, ltm, providers, tools |
 | `ltm` | memory | 16 | **7**: brain, connectors, daemon, memory, platform, providers, settings | core, documents, tools | detections, mcp, providers |
 | `mcpserver` | connections | 7 | **7**: agents, daemon, hosted, onboarding, platform, settings, workmap | __init__, core, hosted, mcp, tools, workmap | agents, browser, computeruse, daemon, detections, platform, projects |
+| `phone` | messaging | 8 | **7**: agents, core, daemon, settings, tools, triggers, workflows | core | peers |
 | `profile` | memory | 8 | **7**: agents, core, daemon, learning, memory, platform, settings | core | detections, iron_proxy, learning, terminals |
-| `triggers` | automations | 6 | **7**: comm, daemon, guide, platform, reflex, settings, webhooks | core, tools | agents, browser, comm, providers, reflex, scheduling, workflows |
+| `triggers` | automations | 6 | **7**: comm, daemon, guide, platform, reflex, settings, webhooks | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |
 | `assignments` | agents | 6 | **6**: agents, daemon, learning, platform, projects, settings | core, tools | agents, iron_proxy, providers |
 | `checks` | chat | 7 | **6**: agents, daemon, hosted, platform, settings, workflows | core, tools | agents, computeruse, daemon, deliverables, detections, documents, eval, harness, iron_proxy, providers |
 | `deliverables` | chat | 5 | **6**: agents, checks, daemon, harness, reflex, tools | none | core, detections |
