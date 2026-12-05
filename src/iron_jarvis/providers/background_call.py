@@ -45,6 +45,27 @@ def background(name: str) -> Iterator[None]:
             _WHAT.reset(token)
 
 
+#: 17-c review: an AGENT RUN started inside a background call (the night
+#: review's memory tidy-up) is background work too. ``Orchestrator.
+#: create_session`` stores the call's name under this run option, the run's
+#: ``session.completed`` payload carries ``background: "<what>"``
+#: (``agents/orchestrator._completion_payload``), and the notifier sends it to
+#: no destination (``comm/notifier.Notifier._fan_out``): the work that started
+#: it says its own result. Run again and a follow-up are the user's own runs,
+#: so they drop it.
+RUN_OPTION = "background_work"
+
+
+def run_mark(options: Any) -> str:
+    """The background work a run's stored options name ("" for none). Never
+    raises."""
+    try:
+        value = options.get(RUN_OPTION) if isinstance(options, dict) else None
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(value).strip()[:60] if isinstance(value, str) else ""
+
+
 def payload_extra() -> dict[str, Any]:
     """``{"background": name}`` for a ``provider.failed`` published inside a
     background call, else ``{}``."""
@@ -52,4 +73,4 @@ def payload_extra() -> dict[str, Any]:
     return {"background": name} if name else {}
 
 
-__all__ = ["background", "payload_extra", "what"]
+__all__ = ["RUN_OPTION", "background", "payload_extra", "run_mark", "what"]

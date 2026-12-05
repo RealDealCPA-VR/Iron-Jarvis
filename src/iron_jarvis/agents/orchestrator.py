@@ -607,6 +607,10 @@ def _completion_payload(session: Session, **extra: Any) -> dict:
         # payload is unchanged): the bell and every notice stay quiet for it,
         # failed or stopped too (``comm/notifier.is_rehearsal_run``).
         **({"rehearsal": True} if _is_rehearsal(session) else {}),
+        # 17-c review: BACKGROUND work's run says so (only then): it reaches
+        # no destination, completed, failed or stopped alike
+        # (``comm/notifier.is_background_run``).
+        **({"background": _bg} if (_bg := _background_of(session)) else {}),
         # The intelligence plan, release 4: steps that were done but could
         # not be checked (only then, so every other payload is unchanged):
         # the bell's line says so instead of a plain "finished".
@@ -622,6 +626,18 @@ def _is_rehearsal(session: Session) -> bool:
     from ..tools.rehearsal import rehearsal_of
 
     return bool(rehearsal_of(session))
+
+
+def _background_of(session: Any) -> str:
+    """17-c review: the background work a run belongs to, from its OWN
+    options ("" for a run someone asked for). Never raises."""
+    try:
+        from ..providers.background_call import run_mark
+        from ..scheduling.knobs import session_options
+
+        return run_mark(session_options(session))
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _is_goal_try(session: Any) -> bool:
@@ -1245,6 +1261,15 @@ class Orchestrator:
         from ..reflex.limits import inherited as _limits_inherited
 
         _limits_inherited(options)
+        # 17-c review: a run created inside a BACKGROUND call (the night
+        # review's memory tidy-up, and anything it starts) is background
+        # work: its outcome reaches no destination (``comm/notifier``), the
+        # work that started it says the result. A door's own value is kept.
+        from ..providers import background_call as _background_call
+
+        _bg = _background_call.what()
+        if _bg and not _background_call.run_mark(options):
+            options[_background_call.RUN_OPTION] = _bg
         # WHO STARTED IT (v1.352.0): only the kwarg writes the marker.
         if started_by_person:
             options[PERSON_STARTED_OPTION] = True
@@ -3039,6 +3064,11 @@ class Orchestrator:
         # by the first answer — so a rerun never inherits it (it could only
         # record a failed answer the user did not cause).
         options.pop(_REMOTE_REPLY_OPTION, None)
+        # 17-c review: Run again is the user's own run, never background
+        # work (its outcome is said as any run's is).
+        from ..providers.background_call import RUN_OPTION as _BG_OPTION
+
+        options.pop(_BG_OPTION, None)
         # Idea 39 (39-a): a goal's try is reported by the GOAL after its
         # checks; a rerun of it is the user's own run, whose line comes home.
         _src = options.get(_chat_delivery.REPORT_OPTION)
@@ -3202,6 +3232,11 @@ class Orchestrator:
         # another computer sent — its key is single-use and spent by that
         # task's own answer — so a follow-up never inherits it.
         options.pop(_REMOTE_REPLY_OPTION, None)
+        # 17-c review: a follow-up is the user's own run, never background
+        # work.
+        from ..providers.background_call import RUN_OPTION as _BG_OPTION
+
+        options.pop(_BG_OPTION, None)
         if getattr(prev, "origin", None) == MISSION_ORIGIN:
             # A MISSION'S FOLLOW-UP KEEPS THE USER'S OWN WORDS (v1.309.0). The
             # recap above is MODEL-facing (it must carry the earlier task and

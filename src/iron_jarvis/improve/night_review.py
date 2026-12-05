@@ -387,6 +387,11 @@ class _Idle:
         #: A missed night's catch-up is waiting (the desktop app then reports
         #: the PC's idle time: ``GET /system/activity``'s ``idle_wanted``).
         self.wanted = False
+        #: 17-c review: the first look after a gap (the PC slept). The desktop
+        #: app's report counts no idle time from before it: a PC's idle clock
+        #: runs on through sleep, so a PC woken without a key or mouse press
+        #: says it was idle for hours.
+        self.woke: "datetime | None" = None
 
 
 _IDLE_STATES_LOCK = threading.Lock()
@@ -464,6 +469,7 @@ def _set_wanted(platform: Any, wanted: bool) -> None:
         if not wanted:
             state.since = None
             state.last_look = None
+            state.woke = None
 
 
 def _restart_idle(platform: Any) -> None:
@@ -512,12 +518,19 @@ def _idle_for_catch_up(d: Any, at: datetime) -> str:
     # One lock for the whole reading and writing of the count.
     with state.lock:
         last, state.last_look = state.last_look, at
+        gap = last is not None and (last > at or (at - last).total_seconds() > CATCH_UP_GAP_S)
+        if gap:
+            state.woke = at
+        if seconds is not None and state.woke is not None and state.woke <= at:
+            # After a gap the report counts only the time since this daemon
+            # looked again (the 30 minutes start again, report or not).
+            seconds = min(float(seconds), (at - state.woke).total_seconds())
         if busy or (seconds is not None and seconds < CATCH_UP_IDLE_S):
             state.since = None
             return busy or CATCH_UP_IN_USE
         if seconds is not None:
             return ""
-        if last is None or last > at or (at - last).total_seconds() > CATCH_UP_GAP_S:
+        if last is None or gap:
             # The first look of this wait, or the first after a gap (the PC
             # slept): the 30 minutes start now.
             state.since = None
@@ -2362,6 +2375,11 @@ async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> 
     if refused:
         return _entry(job, REFUSED, refused), []
     plan = job.get("plan") or {}
+    # 17-c review: created inside the pass's ``background("night_review")``
+    # (:func:`_run`), the run is stamped background work
+    # (``Orchestrator.create_session``): its outcome reaches no destination
+    # (``comm/notifier.is_background_run``); the night's one notice says
+    # what it made.
     options = {"local_only": True} if job.get("local_only") else None
     try:
         session = await orchestrator.create_session(

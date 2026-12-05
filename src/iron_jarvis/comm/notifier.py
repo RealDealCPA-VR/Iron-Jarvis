@@ -939,6 +939,17 @@ def is_rehearsal_run(payload: Any) -> bool:
     return _text(payload.get("outcome")) == "rehearsed" or payload.get("rehearsal") is True
 
 
+def is_background_run(payload: Any) -> bool:
+    """17-c review: a ``session.completed`` of BACKGROUND work's run (the
+    ``background`` mark its completion payload carries: the night review's
+    memory tidy-up). No destination says it, completed, failed or stopped
+    alike: the work that started it says the result (the night's one
+    notice). The bell and the tray already say nothing for its origin."""
+    if not isinstance(payload, dict):
+        return False
+    return bool(_text(payload.get("background")))
+
+
 #: Next leaps 07-b: ``browser/replay.EVENT_FINISHED`` (a recorded task's run).
 REPLAY_FINISHED = "browser.replay_finished"
 
@@ -1491,6 +1502,11 @@ class Notifier:
             # Leap 06-a: a REHEARSAL's run reaches no destination: the person
             # who pressed Rehearse reads its report where they pressed it.
             if is_rehearsal_run(payload):
+                return {}
+            # 17-c review: background work's run (the night review's memory
+            # tidy-up) reaches no destination either: the night's one notice
+            # says what it made, and only that.
+            if is_background_run(payload):
                 return {}
             if bell_pings(event) or (
                 etype == EventType.SESSION_COMPLETED

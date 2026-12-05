@@ -164,13 +164,19 @@ def test_the_desktop_apps_idle_report_decides_when_it_has_one(desk):
     roster = _agent(desk)
     _ran_out_of_steps(desk, roster, 4)
     # The PC is in use: Iron Jarvis's own quiet half hour does not run it.
-    _idle(desk, MORNING, 40)
-    assert _look(desk, MORNING)["catch_up"] == NR.CATCH_UP_IN_USE
+    # (The loop looks every 5 minutes: a longer gap is the PC asleep, 17-c
+    # review, and a report then counts nothing from before it.)
+    for minutes in range(0, 35, 5):
+        at = MORNING + timedelta(minutes=minutes)
+        _idle(desk, at, 40)
+        assert _look(desk, at)["catch_up"] == NR.CATCH_UP_IN_USE, minutes
     _idle(desk, MORNING + timedelta(minutes=35), 12)
     assert _look(desk, MORNING + timedelta(minutes=35))["catch_up"] == NR.CATCH_UP_IN_USE
+    assert _look(desk, MORNING + timedelta(minutes=40))["catch_up"] == NR.CATCH_UP_IN_USE
     assert desk.router.calls == []
     # A report older than a few minutes is "not known": Iron Jarvis's own
     # activity decides again (it has just started watching).
+    assert _look(desk, MORNING + timedelta(minutes=45))["catch_up"] == NR.CATCH_UP_WAIT
     assert _look(desk, MORNING + timedelta(minutes=50))["catch_up"] == NR.CATCH_UP_WAIT
     # The PC says 31 minutes with no input: it runs at that look.
     at = MORNING + timedelta(minutes=55)
@@ -213,8 +219,14 @@ def test_a_catch_up_stopped_midway_carries_on_and_runs_no_job_twice(desk):
     assert _row(desk).state == NR.WAITING
     # Idle again: it carries on with the second agent only.
     desk.router.after_call = None
+    # The loop looks every 5 minutes (a longer gap is the PC asleep, 17-c
+    # review): the owner uses the PC until 09:30, then leaves it.
+    for minutes in range(20, 60, 5):
+        when = MORNING + timedelta(minutes=minutes)
+        _idle(desk, when, max(0, minutes - 30) * 60)
+        assert _look(desk, when)["catch_up"] == NR.CATCH_UP_IN_USE, minutes
     later = at + timedelta(minutes=50)
-    _idle(desk, later, 40 * 60)
+    _idle(desk, later, 30 * 60)
     out = _look(desk, later)
     assert out["state"] == NR.DONE and out["made"] == 2, out
     assert len(desk.router.calls) == 2
