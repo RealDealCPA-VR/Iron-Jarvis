@@ -252,6 +252,15 @@ describe("Chat › Code's model menu", () => {
     expect(screen.queryByRole("dialog", { name: "This folder's record" })).toBeNull();
   });
 
+  it("has no press when the folder has no record yet", async () => {
+    H.answer[MENU_GET] = { ...RECORD, rows: [] };
+    render(<Menu folder={FOLDER} />);
+    openMenu();
+    await waitFor(() => expect(H.gets).toEqual([MENU_GET]));
+    await flush();
+    expect(screen.queryByTestId("model-record-open")).toBeNull();
+  });
+
   it("the chat's own menu has no press and reads nothing", async () => {
     H.answer[MENU_GET] = RECORD;
     render(<Menu />);
