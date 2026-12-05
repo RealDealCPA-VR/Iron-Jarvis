@@ -350,17 +350,88 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
 })
 
 
-def tool_refusal(name: str) -> str:
+#: Fourth review: a phone-safe tool held for the PC only for some of its
+#: arguments, the ones that let something in. ``channel_toggle``'s ``two_way``
+#: and ``chat`` let the people on a destination's allowlist message and chat
+#: with Iron Jarvis (turns run on this PC); ``off`` only narrows.
+_LISTENING_WORDS = (
+    "Two-way listening on a destination is turned on at your PC. Open this on your PC: Settings › Connections."
+)
+PHONE_HELD_WHEN: dict[str, tuple[str, frozenset[str], str]] = {
+    "channel_toggle": ("mode", frozenset({"two_way", "chat"}), _LISTENING_WORDS),
+}
+
+#: Fourth review: what a held tool says in work that runs on its own.
+ON_ITS_OWN = (
+    "Work that runs on its own (a schedule, a rule, a watcher, a goal or a queued task) does not do this "
+    "once a phone has been paired with this PC. "
+)
+
+
+def held_words(name: str, args: object = None) -> str:
+    """The words tool ``name`` is held for the PC in, wherever the work came
+    from ("" for a tool that is not held, or not with these ``args``).
+    Never raises."""
+    try:
+        key = str(name or "")
+        if key in PHONE_HELD_TOOLS:
+            return PHONE_HELD_TOOLS[key]
+        when = PHONE_HELD_WHEN.get(key)
+        if when is not None and isinstance(args, dict):
+            field, values, words = when
+            if str(args.get(field) or "") in values:
+                return words
+        return ""
+    except Exception:  # noqa: BLE001 — never raises
+        return ""
+
+
+def tool_refusal(name: str, args: object = None) -> str:
     """The words tool ``name`` is refused in, when the work came from a
-    paired phone and the tool is held for the PC; else "". Never raises."""
+    paired phone and the tool is held for the PC; else "". ``args`` matters
+    only for :data:`PHONE_HELD_WHEN` (without them such a tool is not
+    refused here; the registry passes them). Never raises."""
     from .context import from_phone
 
     try:
         if not from_phone():
             return ""
-        return PHONE_HELD_TOOLS.get(str(name or ""), "")
+        return held_words(name, args)
     except Exception:  # noqa: BLE001 — never raises
         return ""
+
+
+async def held_for_pc(name: str, args: object, engine: object) -> str:
+    """The registry's question (fourth review): the words a call of ``name``
+    is refused in, else "".
+
+    * from a paired phone: :func:`tool_refusal`;
+    * a held tool in work no person at this PC started (``context
+      .pc_started`` is False: a schedule, a rule, a watcher, a goal, a parked
+      run, anything saved and run later) once a phone has ever been paired
+      here: :data:`ON_ITS_OWN` and the tool's words. Before any phone was
+      paired nothing changes. Fails closed: a pairing record that cannot be
+      read holds the tool (a call with no database has none to read)."""
+    import asyncio
+
+    from .context import from_phone, pc_started
+
+    words = held_words(name, args)
+    if not words:
+        return ""
+    if from_phone():
+        return words
+    if pc_started():
+        return ""
+    if engine is None:
+        return ""
+    try:
+        from .devices import store_for_engine
+
+        paired = await asyncio.to_thread(lambda: store_for_engine(engine).paired_once())
+    except Exception:  # noqa: BLE001 — unreadable: held (fails closed)
+        paired = True
+    return ON_ITS_OWN + words if paired else ""
 
 
 # --------------------------------------------------------------------------- #

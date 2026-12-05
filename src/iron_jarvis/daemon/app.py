@@ -1082,6 +1082,26 @@ def _route_reader_for(platform):
 
     return reader
 
+class _NobodysArms(dict):
+    """``_live_rearm`` (next leaps 11-a, fourth review): a callable stored
+    here is wrapped so it runs as nobody's work, whoever calls it."""
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        if callable(value):
+            import functools
+
+            from ..phone.context import as_nobodys_work
+
+            fn = value
+
+            @functools.wraps(fn)
+            def _arm(*args: Any, **kwargs: Any) -> Any:
+                return as_nobodys_work(fn, *args, **kwargs)
+
+            value = _arm
+        super().__setitem__(key, value)
+
+
 def create_app(project_root: str | None = None) -> FastAPI:
     # BOOT BREAKDOWN (v1.250.0, S-01 — see _boot_line). `_boot` spans THIS
     # function as well as the lifespan, because the gap the review blamed
@@ -1297,7 +1317,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     # LIVE re-arm bridge: lifespan drops its event loop + the autonomy/sentinel
     # arm functions in here so put_settings (which runs in a threadpool) can
     # re-arm the background loops the moment a toggle changes — no restart.
-    _live_rearm: dict[str, Any] = {}
+    # Next leaps 11-a (fourth review): every arm function kept here runs as
+    # nobody's work (``phone/context.as_nobodys_work``): a loop it starts
+    # from inside a settings change made on the PC (or the phone) must not
+    # carry that request's mark into all the work it later runs.
+    _live_rearm: dict[str, Any] = _NobodysArms()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

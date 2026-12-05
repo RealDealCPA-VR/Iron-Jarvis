@@ -1937,6 +1937,13 @@ def register(app: FastAPI, d) -> None:
             # (a commit or push, a project's own command, a risky page click,
             # a spend, Local only) waits for the PC in this version.
             raise HTTPException(status_code=403, detail=PHONE_CARD_WAITS)
+        if from_phone() and decision != "deny":
+            held = _approvals(d).held_words(approval_id)
+            if held:
+                # Fourth review: a card for a tool held for the PC (it lets
+                # something in, or changes where data goes) is allowed on the
+                # PC; the phone may deny it.
+                raise HTTPException(status_code=403, detail=held)
         if not _approvals(d).resolve(approval_id, decision):
             raise HTTPException(
                 status_code=404, detail="no such pending approval"

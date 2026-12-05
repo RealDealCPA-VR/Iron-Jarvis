@@ -388,6 +388,18 @@ class ChatApprovals:
             return ""
         return str(meta.get("once_reason") or "once")
 
+    def held_words(self, approval_id: str) -> str:
+        """Next leaps 11-a (fourth review): the words a card for a tool held
+        for the PC (``phone/allowed.held_words``: it lets something in or
+        changes where data goes) is answered in on the PC only, "" for any
+        other card or an unknown id. Read-only; never raises."""
+        meta = self._meta.get(str(approval_id or ""))
+        if not meta:
+            return ""
+        from ..phone.allowed import held_words
+
+        return held_words(str(meta.get("tool") or ""), meta.get("args"))
+
     def resolve(self, approval_id: str, decision: str, *, actor: str = "app") -> bool:
         """Answer a pending request. False = unknown/expired/already answered,
         or the asker's loop is already gone (a scheduled fire that ended).
@@ -419,6 +431,13 @@ class ChatApprovals:
         meta = self._meta.get(approval_id)
         if _clean_actor(actor) == "grant" and meta is not None and _one_at_a_time(meta):
             return False
+        if decision != "deny" and self.held_words(approval_id):
+            # Next leaps 11-a (fourth review): a card for a tool held for the
+            # PC is allowed on the PC only; a paired phone may deny it.
+            from ..phone.context import from_phone
+
+            if from_phone():
+                return False
         if meta is not None and not entry[0].done():
             meta.setdefault("actor", _clean_actor(actor))
         return self._deliver(entry, decision)

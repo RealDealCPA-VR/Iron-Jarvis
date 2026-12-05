@@ -158,8 +158,10 @@ the internet. It is off until you turn it on.
   copy folder, webhooks), restoring a backup, updates and quitting.
   A chat on the phone is held to the same: asked there to add, change or
   remove a webhook, an app or a model server, to add or remove a
-  destination, or to add an account or a key, it says that is done on your
-  PC. An **Undo** pressed on the phone puts back
+  destination, to turn on two-way listening on a destination, or to add an
+  account or a key, it says that is done on your PC. A card asking to do
+  one of these is allowed on your PC; the phone may only deny it. An
+  **Undo** pressed on the phone puts back
   your own work, but not one that changes who or what can reach this PC or
   where your data goes, and not a key.
   The phone may turn **Emergency stop** on but never off, and may not turn a
@@ -168,6 +170,14 @@ the internet. It is off until you turn it on.
   says why and **Open this on your PC**. So does any page not made for a
   phone yet; in this version that is every page but the chat (and the chat's
   Code view).
+- **Work that runs on its own does not do these either.** Once a phone has
+  been paired with this PC, even after you remove it, those same changes
+  (webhooks, destinations, two-way listening, apps, model servers, accounts,
+  keys) are made only in work you started at your PC: a chat, or a Run you
+  press there. A schedule, a rule, a watcher, a goal or a queued task that
+  reaches one stops at that step and says it is done at your PC, whether it
+  was made on the phone or on the PC. Before any phone is paired nothing
+  changes.
 - **If something is wrong**, the card says it: Tailscale not running on this
   PC, or another program using the phone's port (8789; change it under the
   card's settings). The first time the door opens, Windows may ask whether

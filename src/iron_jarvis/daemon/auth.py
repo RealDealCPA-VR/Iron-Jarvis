@@ -765,6 +765,24 @@ def _present_token(request: Request) -> str | None:
     return None
 
 
+async def _as_pc_started(request: Request, call_next) -> Response:
+    """Next leaps 11-a, fourth review: a request this PC's own app made (the
+    install token, or this PC with no token set) starts work a person at the
+    PC started (``phone/context.PC_STARTED``), copied into every task it
+    starts. Never for the phone's door (``scope["ij_phone"]``), whose
+    in-process call also carries the token. A door that checks its own token
+    (``_exempt_for``: a webhook, another computer) never sets it."""
+    from ..phone.context import PC_STARTED
+
+    if request.scope.get("ij_phone"):
+        return await call_next(request)
+    mark = PC_STARTED.set(True)
+    try:
+        return await call_next(request)
+    finally:
+        PC_STARTED.reset(mark)
+
+
 class TokenAuthMiddleware(BaseHTTPMiddleware):
     """Require a bearer token on every request when one is configured.
 
@@ -781,14 +799,16 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
             # doors that check their own token stay reachable.
             if _from_another_computer(request) and not _exempt_for(request):
                 return JSONResponse({"detail": NO_TOKEN_FROM_NETWORK}, status_code=401)
-            return await call_next(request)
+            if _exempt_for(request):
+                return await call_next(request)
+            return await _as_pc_started(request, call_next)
 
         if _exempt_for(request):
             return await call_next(request)
 
         candidate = _present_token(request)
         if token_matches(candidate, token):
-            return await call_next(request)
+            return await _as_pc_started(request, call_next)
 
         return JSONResponse({"detail": "missing or invalid token"}, status_code=401)
 

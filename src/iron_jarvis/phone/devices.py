@@ -135,17 +135,22 @@ class PhoneDevices:
     """The paired phones (BLOCKING methods; one lock)."""
 
     def __init__(self, engine: Any, clock: Callable[[], datetime] = utcnow) -> None:
-        from .models import PhoneDevice
+        from .models import PhoneDevice, PhonePairedOnce
 
         self.engine = engine
         self._clock = clock
         self._lock = threading.RLock()
         self._rows: dict[str, _Row] | None = None
         self._next_socket = 0
-        try:
-            PhoneDevice.__table__.create(engine, checkfirst=True)
-        except Exception:  # noqa: BLE001 — made concurrently / already there
-            pass
+        #: Has a phone ever been paired here (``PhonePairedOnce``)? Read once,
+        #: then kept; set by :meth:`add` under the lock, in the same
+        #: transaction as the phone's row.
+        self._paired_once: bool | None = None
+        for table in (PhoneDevice.__table__, PhonePairedOnce.__table__):
+            try:
+                table.create(engine, checkfirst=True)
+            except Exception:  # noqa: BLE001 — made concurrently / already there
+                pass
 
     # ------------------------------------------------------------- reading
     def _load(self) -> dict[str, _Row]:
@@ -167,6 +172,18 @@ class PhoneDevices:
                 )
         self._rows = rows
         return rows
+
+    def paired_once(self) -> bool:
+        """Has a phone ever been paired with this PC (kept after every phone
+        is removed)? BLOCKING the first time; then from memory."""
+        with self._lock:
+            if self._paired_once is None:
+                from ..core.db import session_scope
+                from .models import PhonePairedOnce
+
+                with session_scope(self.engine) as db:
+                    self._paired_once = db.get(PhonePairedOnce, "paired") is not None
+            return bool(self._paired_once)
 
     def list(self) -> list[dict[str, Any]]:
         """Every paired phone, newest first. Never a key or its hash."""
@@ -268,7 +285,7 @@ class PhoneDevices:
         """Pair a phone: ``(its view, the cookie value)``. The plain key is in
         the cookie value only; the row keeps its hash."""
         from ..core.db import session_scope
-        from .models import PhoneDevice
+        from .models import PhoneDevice, PhonePairedOnce
 
         now = self._clock()
         key = secrets.token_urlsafe(KEY_BYTES)
@@ -288,7 +305,12 @@ class PhoneDevices:
                     id=pid, name=row.name, key_hash=row.key_hash, created_at=now, last_seen_at=now,
                     last_address=row.last_address, user_agent=row.user_agent,
                 ))
+                # Fourth review: the mark that a phone was paired here, in the
+                # same transaction as the phone's row (never removed).
+                if db.get(PhonePairedOnce, "paired") is None:
+                    db.add(PhonePairedOnce(id="paired", at=now))
                 db.commit()
+            self._paired_once = True
             rows[pid] = row
             return row.view(now), f"{pid}.{key}"
 
@@ -367,7 +389,12 @@ _STORES: "weakref.WeakKeyDictionary[Any, PhoneDevices]" = weakref.WeakKeyDiction
 def store_for(platform: Any) -> PhoneDevices:
     """The one :class:`PhoneDevices` of the platform's database (made once,
     under a lock)."""
-    engine = platform.engine
+    return store_for_engine(platform.engine)
+
+
+def store_for_engine(engine: Any) -> PhoneDevices:
+    """The one :class:`PhoneDevices` of this database (made once, under a
+    lock)."""
     with _STORE_LOCK:
         store = _STORES.get(engine)
         if store is None:

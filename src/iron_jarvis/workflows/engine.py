@@ -221,6 +221,14 @@ def tier_refusal_words(step: "Step", decision: Any) -> str:
     from ..core.models import PermissionMode
 
     if getattr(decision, "mode", None) is PermissionMode.DENY:
+        # Next leaps 11-a (fourth review): a tool held for the PC in a run a
+        # paired phone started is DENY there without anyone setting it so:
+        # the step says why in the hold's own words.
+        from ..phone.allowed import tool_refusal
+
+        held = tool_refusal(str(step.tool or ""))
+        if held:
+            return f"Not done: the step “{step.name}” did not run “{step.tool}”. {held}"
         return (
             f"Not done: “{step.tool}” is set to Deny, so the step “{step.name}” "
             "cannot use it."

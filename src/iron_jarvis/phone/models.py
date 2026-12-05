@@ -34,3 +34,16 @@ class PhoneDevice(SQLModel, table=True):
     switched_off_at: datetime | None = None
     #: The phone browser's own description, its first 120 characters.
     user_agent: str = ""
+
+
+class PhonePairedOnce(SQLModel, table=True):
+    """One row, written with the first phone paired on this PC and kept when
+    every phone is removed (fourth review). While it exists, the tools held
+    for the PC (``phone/allowed.PHONE_HELD_TOOLS``) run only in work a person
+    at this PC started: work saved on a phone that runs later, after the
+    phone is gone, is still held."""
+
+    __tablename__ = "phonepairedonce"
+
+    id: str = Field(default="paired", primary_key=True)
+    at: datetime = Field(default_factory=utcnow)

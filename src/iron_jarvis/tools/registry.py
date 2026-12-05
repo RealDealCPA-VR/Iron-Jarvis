@@ -1263,14 +1263,16 @@ class ToolRegistry:
                 f"`{name}` is not one of this agent's tools — it was not run"
             )
             deny_label = "not armed"
-        # NEXT LEAPS 11-a (third review): a turn that came from a paired phone
-        # may not add or change what reaches this PC or where data goes
-        # (``phone/allowed.PHONE_HELD_TOOLS``), whatever a card, a tick or
-        # "for this conversation" said. Refused here, ledgered, in words.
+        # NEXT LEAPS 11-a (third and fourth review): a turn that came from a
+        # paired phone, and work no person at this PC started once a phone
+        # was paired (a schedule, a rule, a goal, a parked run), may not add
+        # or change what reaches this PC or where data goes
+        # (``phone/allowed.held_for_pc``), whatever a card, a tick or "for
+        # this conversation" said. Refused here, ledgered, in words.
         if not deny_reason:
-            from ..phone.allowed import tool_refusal as _phone_refusal
+            from ..phone.allowed import held_for_pc as _held_for_pc
 
-            _no_phone = _phone_refusal(name)
+            _no_phone = await _held_for_pc(name, args, getattr(ctx, "engine", None))
             if _no_phone:
                 deny_reason, deny_label = _no_phone, "held for your PC"
 
