@@ -2631,7 +2631,8 @@ async def _record_turn_end(engine: Any, thread_id: str, turn_id: str, watch: "_R
 
                 if _SB.reply_changed(mine):
                     with contextlib.suppress(Exception):
-                        await asyncio.to_thread(_SB.note_chat_reply, engine, thread_id, turn_id, mine)
+                        await asyncio.to_thread(_SB.note_chat_reply, engine, thread_id, turn_id, mine,
+                                                manager=getattr(platform, "providers", None))
     served = _turn_served(pin, status)
     if pin is not None and platform is not None and (watch.account_limit or served):
         # v1.393.0 review: a billed model call (or streamed words) this turn

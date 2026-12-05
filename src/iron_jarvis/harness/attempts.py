@@ -2862,7 +2862,8 @@ def keep(platform: Any, thread_id: str, turn_id: str, attempt_id: str, *,
     # every other one that changed files is thrown (never fails Keep).
     from . import scoreboard as _SB
 
-    _SB.note_attempts(platform.engine, thread_id, turn_id, card, kept_id=attempt_id)
+    _SB.note_attempts(platform.engine, thread_id, turn_id, card, kept_id=attempt_id,
+                      manager=getattr(platform, "providers", None))
     return out
 
 
@@ -3019,7 +3020,8 @@ def discard(platform: Any, thread_id: str, turn_id: str, *, before_trash: Any = 
         from . import scoreboard as _SB
 
         _SB.note_attempts(platform.engine, thread_id, turn_id, card,
-                          dropped=[str(it.get("id")) for it in moved])
+                          dropped=[str(it.get("id")) for it in moved],
+                          manager=getattr(platform, "providers", None))
     return out
 
 

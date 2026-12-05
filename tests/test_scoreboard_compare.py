@@ -202,13 +202,134 @@ def test_metered_money_and_a_list_price_equivalent_are_never_added():
     assert only_plan == ["Your plan: usually 5,000 tokens a kept piece (2 pieces)"] and "$" not in only_plan[0]
 
 
+class _Proxy:
+    """A providers manager whose model proxy's routing table sends every
+    model to ``place`` (``"cloud"``, ``"local"``, or None: no table)."""
+
+    def __init__(self, place):
+        self.place = place
+
+    def upstream_place(self, name, model):
+        return self.place
+
+    def get(self, name):
+        return None
+
+
 def test_a_missing_price_is_never_zero_dollars_and_your_own_models_are_free():
-    used = SB.usage_of_parts([SB.usage_part("ollama", "qwen3", {"input_tokens": 70, "output_tokens": 30}),
-                              SB.usage_part("someone", "unknown-model", {"input_tokens": 5, "output_tokens": 5})])
+    mine = _Proxy(None)  # no proxy table describes it: the name decides
+    used = SB.usage_of_parts([SB.usage_part("ollama", "qwen3", {"input_tokens": 70, "output_tokens": 30}, manager=mine),
+                              SB.usage_part("someone", "unknown-model", {"input_tokens": 5, "output_tokens": 5},
+                                            manager=mine)])
     assert used == {SB.FREE_TOKENS: 100, SB.UNPRICED_TOKENS: 10}
     said = SP.cost_lines([used])
     assert said == ["Free: usually 100 tokens a kept piece, on your own models (1 piece)", "Cost not known: 1 piece"]
     assert not any("$" in s for s in said)
+
+
+PROXIED = ("fleet-gw", "custom", "ollama")
+PAID = {"input_tokens": 100, "output_tokens": 50, "cost_usd": 0.3}
+BARE = {"input_tokens": 100, "output_tokens": 50}
+
+
+@pytest.mark.parametrize("name", PROXIED)
+def test_a_proxy_that_sends_the_call_to_a_cloud_service_is_never_said_free(name):
+    """A model proxy the user runs that sends this model on to a cloud
+    service was billed: its money is pay per use, else "cost not known",
+    NEVER free, sorted the same way as 46-a's What it cost (v1.514.0 F9).
+    With no manager to ask, a name such a proxy could have is never free."""
+    from iron_jarvis.eval.usage_view import usage_row_is_local
+
+    cloud, local = _Proxy("cloud"), _Proxy("local")
+    assert SB.usage_part(name, "gpt-x", PAID, manager=cloud) == {SB.PAY_USD: 0.3, SB.PAY_MEASURED: False}
+    assert SB.usage_part(name, "gpt-x", BARE, manager=cloud) == {SB.UNPRICED_TOKENS: 150}
+    assert SB.usage_part(name, "gpt-x", BARE, manager=local) == {SB.FREE_TOKENS: 150}
+    # The same answer What it cost gives for the same call.
+    assert usage_row_is_local(name, "gpt-x", cloud) is False and usage_row_is_local(name, "gpt-x", local) is True
+    # No manager: not known is safer than free; its known money is kept.
+    assert SB.usage_part(name, "gpt-x", PAID) == {SB.PAY_USD: 0.3, SB.PAY_MEASURED: False}
+    assert SB.usage_part(name, "gpt-x", BARE) == {SB.UNPRICED_TOKENS: 150}
+
+
+def test_every_part_of_a_reply_and_an_attempt_asks_the_proxy(engine):
+    """Each call, the older line's own route, each helper and an attempt are
+    sorted with the manager; the panel then never says Free for them."""
+    cloud, local = _Proxy("cloud"), _Proxy("local")
+    calls = {"calls": [{"provider": "fleet-gw", "model": "gpt-x", "usage": PAID}]}
+    route = {"route": {"provider": "fleet-gw", "model": "gpt-x"}, "usage": BARE}
+    helper = {"helpers": [{"role": "test", "provider": "fleet-gw", "model": "gpt-x", "usage": BARE}]}
+    item = {"provider": "fleet-gw", "model": "gpt-x", "files": ["x.py"], "usage": BARE}
+    for line, billed in ((calls, {SB.PAY_USD: 0.3, SB.PAY_MEASURED: False}),
+                         (route, {SB.UNPRICED_TOKENS: 150}), (helper, {SB.UNPRICED_TOKENS: 150})):
+        assert SB.chat_details(line, manager=cloud)[2] == billed
+        assert SB.chat_details(line, manager=local)[2] == {SB.FREE_TOKENS: 150}
+        assert not any(s.startswith("Free") for s in SP.cost_lines([SB.chat_details(line, manager=cloud)[2]]))
+    assert SB.attempt_details(item, manager=cloud)[2] == {SB.UNPRICED_TOKENS: 150}
+    assert SB.attempt_details(item, manager=local)[2] == {SB.FREE_TOKENS: 150}
+
+
+def test_the_names_a_proxy_could_have_are_the_fleet_registrys_own():
+    from iron_jarvis.fleet.registry import FleetRegistry
+
+    for name in ("fleet-gw", "FLEET-Box", "custom", "ollama", "anthropic", "openai", "claude-cli", "lmstudio",
+                 "opencode-cli", "pi/local-models", ""):
+        assert SB.may_be_a_proxy(name) is bool(FleetRegistry._node_id_for(name)), name
+
+
+def _proxied_world(engine) -> None:
+    _chat_session(engine, "px", git={}, messages=[
+        {"role": "user", "content": "go"},
+        _reply("p1", route={"provider": "fleet-gw", "model": "gpt-x"},
+               calls=[{"provider": "fleet-gw", "model": "gpt-x", "usage": BARE}]),
+    ])
+
+
+def _usage_of(engine, ref: str) -> dict:
+    return SB.usage_of(row(engine, ref))
+
+
+def test_the_one_time_passes_sort_with_the_manager(engine, tmp_path):
+    """The first start's backfill and the details pass both sort a piece's
+    usage with the providers manager (``backfill_at_start`` hands over
+    ``platform.providers``)."""
+    from types import SimpleNamespace
+
+    home = tmp_path / "home"
+    _proxied_world(engine)
+    plat = SimpleNamespace(engine=engine, config=SimpleNamespace(home=home), providers=_Proxy("local"))
+    asyncio.run(SB.backfill_at_start(plat))
+    assert _usage_of(engine, "px:p1") == {SB.FREE_TOKENS: 150}
+
+
+def test_the_details_pass_at_start_sorts_with_the_manager(engine, tmp_path):
+    """A database whose backfill had run (an older app) gets its details at
+    the next start, sorted with ``platform.providers``; and the pass on its
+    own sorts with the manager it is given."""
+    from types import SimpleNamespace
+    from sqlalchemy import text
+
+    home = tmp_path / "home"
+    _proxied_world(engine)
+    assert SB.backfill(engine, home) == 1
+    assert _usage_of(engine, "px:p1") == {SB.UNPRICED_TOKENS: 150}, "no manager: never free"
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE codingoutcome SET usage_json=NULL"))
+    plat = SimpleNamespace(engine=engine, config=SimpleNamespace(home=home), providers=_Proxy("local"))
+    asyncio.run(SB.backfill_at_start(plat))
+    assert _usage_of(engine, "px:p1") == {SB.FREE_TOKENS: 150}
+
+
+def test_the_details_pass_on_its_own_sorts_with_the_manager_it_is_given(engine, tmp_path):
+    from sqlalchemy import text
+
+    home = tmp_path / "home"
+    _proxied_world(engine)
+    assert SB.backfill(engine, home, manager=_Proxy("cloud")) == 1
+    assert _usage_of(engine, "px:p1") == {SB.UNPRICED_TOKENS: 150}
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE codingoutcome SET usage_json=NULL"))
+    assert SB.fill_details(engine, home, manager=_Proxy("local")) == 0
+    assert _usage_of(engine, "px:p1") == {SB.FREE_TOKENS: 150}
 
 
 def test_money_is_measured_only_when_every_paid_part_was_the_vendors_own_figure():

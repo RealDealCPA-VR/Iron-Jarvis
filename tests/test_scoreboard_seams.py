@@ -135,7 +135,7 @@ def ref(sid: str, n: int) -> str:
     return f"{sid}:{tid(sid, n)}"
 
 
-async def edited_session(app, repo, turns: int = 1) -> tuple[str, Path]:
+async def edited_session(app, repo, turns: int = 1, who: tuple[str, str] = CLAUDE) -> tuple[str, Path]:
     """A Chat › Code session on its own branch whose ``turns`` replies each
     changed app.py (the scripted model's Edit, through the real tools). A
     script per turn: whatever else the turn asks the model (its finish
@@ -143,7 +143,7 @@ async def edited_session(app, repo, turns: int = 1) -> tuple[str, Path]:
     view = await new_branch_session(app, repo, approval_mode="yolo")
     sid, wt = view["id"], Path(view["git"]["worktree"])
     for n in range(1, turns + 1):
-        wire(app, Script([edit_move(n), f"edit {n} done"], who=CLAUDE))
+        wire(app, Script([edit_move(n), f"edit {n} done"], who=who))
         await turn(app, sid, f"change {n}", tid(sid, n))
     return sid, wt
 
@@ -227,12 +227,37 @@ async def test_three_kept_and_one_discarded_session_read_too_few_to_judge(app, r
     assert line["words"].startswith("In this folder: kept 3 of 4 (too few to judge)")
 
 
+PROXY = ("fleet-gw", "gpt-x")
+
+
+def proxy_says(app, monkeypatch, place: str) -> None:
+    """The app's own providers manager reads the model proxy's routing table
+    as sending every model to ``place``."""
+    monkeypatch.setattr(app.state.platform.providers, "_upstream_place", lambda name, model: place)
+
+
+@pytest.mark.parametrize("place", ["local", "cloud"])
+async def test_a_chat_code_reply_through_a_proxy_is_sorted_by_its_routing_table(app, repo, monkeypatch, place):
+    """28-b review: the reply's end sorts its usage with the app's providers
+    manager, as What it cost does: free only when the proxy kept the call on
+    the user's own hardware."""
+    proxy_says(app, monkeypatch, place)
+    sid, _wt = await edited_session(app, repo, who=PROXY)
+    (row,) = rows_of(app, sid)
+    used = SB.usage_of(row)
+    assert used, "the reply's usage was written"
+    if place == "local":
+        assert set(used) == {SB.FREE_TOKENS}, used
+    else:
+        assert SB.FREE_TOKENS not in used, used
+
+
 # --------------------------------------------------------------------------- #
 # Keep on several attempts (a card made of real branches, the real routes)
 # --------------------------------------------------------------------------- #
 
 
-async def attempts_card(app, repo) -> tuple[str, list[dict]]:
+async def attempts_card(app, repo, who: tuple[str, str] = ("openai", "")) -> tuple[str, list[dict]]:
     """A session on its own branch whose newest reply line holds an attempts
     card of two real attempt branches, each of which changed app.py."""
     view = await new_branch_session(app, repo)
@@ -242,7 +267,8 @@ async def attempts_card(app, repo) -> tuple[str, list[dict]]:
         made = B.start(str(repo), title=f"try {aid}", start_point=git("rev-parse", "HEAD", cwd=Path(facts["worktree"])),
                        base=facts["branch"])
         (Path(made["worktree"]) / "app.py").write_bytes(body)
-        items.append({"id": aid, "label": model, "provider": "openai", "model": model, "state": "done",
+        items.append({"id": aid, "label": model, "provider": who[0], "model": who[1] or model, "state": "done",
+                      "usage": {"input_tokens": 10, "output_tokens": 5},
                       "why": "finished", "files": ["app.py"], "git": made, "branch": made["branch"],
                       "finish": {"tests": "passed" if aid == "try1" else "failed", "command": "", "removed": 0,
                                  "kept": 0, "points": 0, "unmet": 0, "after": ""}})
@@ -283,6 +309,26 @@ async def test_discard_all_throws_every_attempt_and_a_second_press_counts_nothin
     }
     status, _again = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/discard", {"turn_id": "att-1"})
     assert status == 409 and len(rows_of(app, sid)) == 2
+
+
+@pytest.mark.parametrize("press", ["keep", "discard"])
+async def test_keep_and_discard_all_sort_an_attempts_usage_by_the_proxys_table(app, repo, monkeypatch, press):
+    """Keep and Discard all hand the app's providers manager to the record:
+    an attempt through a proxy that kept it on the user's own hardware is
+    free; one sent on to a cloud service is not."""
+    for place, free in (("local", True), ("cloud", False)):
+        proxy_says(app, monkeypatch, place)
+        sid, _items = await attempts_card(app, repo, who=PROXY)
+        if press == "keep":
+            status, out = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/keep",
+                                     {"turn_id": "att-1", "attempt": "try1"})
+        else:
+            status, out = await asgi(app, "POST", f"/build/sessions/{sid}/attempts/discard", {"turn_id": "att-1"})
+        assert status == 200, out
+        got = [SB.usage_of(r) for r in rows_of(app, sid)]
+        assert len(got) == 2
+        want = {SB.FREE_TOKENS: 15} if free else {SB.UNPRICED_TOKENS: 15}
+        assert got == [want, want], (place, got)
 
 
 # --------------------------------------------------------------------------- #

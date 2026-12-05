@@ -314,16 +314,38 @@ def _money(value: Any) -> "float | None":
     return v if math.isfinite(v) and v >= 0 else None
 
 
-def _is_local(provider: str, model: str) -> bool:
+#: The names a model proxy's own routing table can describe (the fleet
+#: registry's ``_node_id_for``: ``fleet-<node>``, ``custom``, ``ollama``).
+#: Such a proxy may send a call on to a cloud service (v1.514.0 F9).
+PROXY_PREFIX = "fleet-"
+PROXY_NAMES = frozenset({"custom", "ollama"})
+
+
+def may_be_a_proxy(provider: Any) -> bool:
+    """True when ``provider`` names a server whose routing table may send a
+    call on to a cloud service. Pure."""
+    p = str(provider or "").strip().lower()
+    return p.startswith(PROXY_PREFIX) or p in PROXY_NAMES
+
+
+def _is_local(provider: str, model: str, manager: Any = None) -> bool:
+    """FREE only on the user's own hardware, asked the way 46-a's What it
+    cost asks (``usage_row_is_local`` WITH the providers manager, so a proxy
+    whose table sends this model to a cloud service is not free). With no
+    manager a name a proxy's table could describe is never said free: not
+    known is safer than free."""
     try:
         from ..eval.usage_view import usage_row_is_local
 
-        return usage_row_is_local(str(provider or ""), str(model or ""))
+        if manager is None and may_be_a_proxy(provider):
+            return False
+        return usage_row_is_local(str(provider or ""), str(model or ""), manager)
     except Exception:  # noqa: BLE001 — unsure: not free
         return False
 
 
-def usage_part(provider: Any, model: Any, usage: Any, *, measured: bool = False) -> dict[str, Any]:
+def usage_part(provider: Any, model: Any, usage: Any, *, measured: bool = False,
+               manager: Any = None) -> dict[str, Any]:
     """ONE model call's (or one reply's) usage, in the receipt's shape
     (``input_tokens``, ``output_tokens``, ``cost_usd`` only when known,
     ``list_price_equivalent``), sorted the way 46-a's What it cost sorts a
@@ -331,10 +353,12 @@ def usage_part(provider: Any, model: Any, usage: Any, *, measured: bool = False)
     subscription's work is YOUR PLAN (tokens, NEVER money: its dollars are a
     list-price equivalent); anything else with a known price is PAY PER USE
     (money, ``measured`` only when the vendor's own figure); a price not
-    known is counted apart as tokens, never as $0. Pure; never raises."""
+    known is counted apart as tokens, never as $0. ``manager`` (the
+    providers manager) is asked whether a model proxy sent the call on to a
+    cloud service (:func:`_is_local`). Pure; never raises."""
     u = usage if isinstance(usage, dict) else {}
     tokens = _count(u.get("input_tokens")) + _count(u.get("output_tokens"))
-    if _is_local(str(provider or ""), str(model or "")):
+    if _is_local(str(provider or ""), str(model or ""), manager):
         return {FREE_TOKENS: tokens}
     if u.get("list_price_equivalent") is True:
         return {PLAN_TOKENS: tokens}
@@ -409,7 +433,8 @@ def names_under(paths: Iterable[Any], roots: Iterable[Any] = ()) -> list[str]:
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
-def chat_details(line: dict[str, Any], roots: Iterable[Any] = ()) -> "tuple[str, float | None, dict[str, Any]]":
+def chat_details(line: dict[str, Any], roots: Iterable[Any] = (), *,
+                 manager: Any = None) -> "tuple[str, float | None, dict[str, Any]]":
     """``(kind, seconds, usage)`` of a Chat › Code reply line: its files
     (``documents``: what its own file tools made or changed) and its
     helpers' roles; its own clock (``timing.ms``, else ``endedAt -
@@ -429,24 +454,24 @@ def chat_details(line: dict[str, Any], roots: Iterable[Any] = ()) -> "tuple[str,
         parts: list[dict[str, Any]] = []
         calls = [c for c in line.get("calls") or [] if isinstance(c, dict) and isinstance(c.get("usage"), dict)]
         if calls:
-            parts += [usage_part(c.get("provider"), c.get("model"), c["usage"]) for c in calls]
+            parts += [usage_part(c.get("provider"), c.get("model"), c["usage"], manager=manager) for c in calls]
         elif isinstance(line.get("usage"), dict):
             route = line.get("route") if isinstance(line.get("route"), dict) else {}
-            parts.append(usage_part(route.get("provider"), route.get("model"), line["usage"]))
-        parts += [usage_part(h.get("provider"), h.get("model"), h["usage"])
+            parts.append(usage_part(route.get("provider"), route.get("model"), line["usage"], manager=manager))
+        parts += [usage_part(h.get("provider"), h.get("model"), h["usage"], manager=manager)
                   for h in helpers if isinstance(h.get("usage"), dict)]
         return kind, secs, usage_of_parts(parts)
     except Exception:  # noqa: BLE001 — details never break a record
         return "", None, {}
 
 
-def attempt_details(item: dict[str, Any]) -> "tuple[str, float | None, dict[str, Any]]":
+def attempt_details(item: dict[str, Any], *, manager: Any = None) -> "tuple[str, float | None, dict[str, Any]]":
     """``(kind, seconds, usage)`` of one attempt on its card: its files, its
     ``ms``, its usage with the provider that served it. Pure; never raises."""
     try:
         provider = item.get("served_provider") or item.get("provider")
         model = item.get("served_model") or item.get("model")
-        usage = usage_of_parts([usage_part(provider, model, item["usage"])]) \
+        usage = usage_of_parts([usage_part(provider, model, item["usage"], manager=manager)]) \
             if isinstance(item.get("usage"), dict) else {}
         return (kind_of([f for f in item.get("files") or [] if isinstance(f, str)]),
                 _seconds(item.get("ms"), ms=True), usage)
@@ -756,9 +781,12 @@ def _check_of(line: dict[str, Any]) -> str:
 
 
 def note_chat_reply(engine: Any, thread_id: str, turn_id: str, line: dict[str, Any], *,
-                    source: str = SOURCE_WORK, verdict: str = "", how: str = "") -> bool:
+                    source: str = SOURCE_WORK, verdict: str = "", how: str = "",
+                    manager: Any = None) -> bool:
     """A Chat › Code reply's line was saved (``routes/build._record_turn_end``):
-    a reply that changed files is one piece. BLOCKING; never raises."""
+    a reply that changed files is one piece. ``manager``: the providers
+    manager its usage is sorted with (:func:`usage_part`). BLOCKING; never
+    raises."""
     try:
         if not reply_changed(line):
             return False
@@ -769,7 +797,7 @@ def note_chat_reply(engine: Any, thread_id: str, turn_id: str, line: dict[str, A
         provider, model = _served(line, setup)
         from . import sessions as S
 
-        kind, secs, usage = chat_details(line, (S.folder_of(row), folder))
+        kind, secs, usage = chat_details(line, (S.folder_of(row), folder), manager=manager)
         return note(
             engine, session_id=thread_id, ref=reply_ref(thread_id, turn_id), folder=folder,
             surface=SURFACE_CODE, tool=TOOL_JARVIS,
@@ -790,7 +818,7 @@ def _counted_items(card: dict[str, Any]) -> list[dict[str, Any]]:
 
 def note_attempts(engine: Any, thread_id: str, turn_id: str, card: dict[str, Any], *,
                   kept_id: str = "", dropped: "Iterable[str] | None" = None,
-                  source: str = SOURCE_WORK) -> int:
+                  source: str = SOURCE_WORK, manager: Any = None) -> int:
     """Keep (``kept_id``) or Discard all (``dropped``) on an attempts card:
     the kept attempt is kept, every other one that changed files and was
     let go is thrown. A second press finds the rows written. BLOCKING; never
@@ -810,7 +838,7 @@ def note_attempts(engine: Any, thread_id: str, turn_id: str, card: dict[str, Any
                 verdict, how = THROWN, HOW_ATTEMPT_DROPPED
             else:
                 continue
-            kind, secs, usage = attempt_details(it)
+            kind, secs, usage = attempt_details(it, manager=manager)
             n += int(note(
                 engine, session_id=thread_id, ref=attempt_ref(thread_id, turn_id, aid), folder=folder,
                 surface=SURFACE_CODE, tool=TOOL_JARVIS, unit=UNIT_ATTEMPT,
@@ -1558,7 +1586,7 @@ def _session_verdict(facts: "dict[str, Any] | None") -> tuple[str, str]:
     return "", ""
 
 
-def _backfill_chat(engine: Any) -> int:
+def _backfill_chat(engine: Any, manager: Any = None) -> int:
     from ..core.models import BUILD_SURFACE, ChatThreadRecord
     from . import sessions as S
     from .attempts import LINE_KEY, saved_card
@@ -1585,9 +1613,10 @@ def _backfill_chat(engine: Any) -> int:
                         if card.get("discarded_at") and not kept else []
                     if kept or dropped:
                         n += note_attempts(engine, row.id, tid, card, kept_id=kept, dropped=dropped,
-                                           source=SOURCE_BACKFILL)
+                                           source=SOURCE_BACKFILL, manager=manager)
                     continue
-                n += int(note_chat_reply(engine, row.id, tid, m, source=SOURCE_BACKFILL, verdict=verdict, how=how))
+                n += int(note_chat_reply(engine, row.id, tid, m, source=SOURCE_BACKFILL, verdict=verdict, how=how,
+                                         manager=manager))
         except Exception:  # noqa: BLE001 — one session never stops the rest
             log.warning("the coding record could not read session %s", getattr(row, "id", "?"), exc_info=True)
     return n
@@ -1688,7 +1717,7 @@ def _backfill_hosted(engine: Any, home: Any) -> int:
     return n
 
 
-def backfill(engine: Any, home: Any = None) -> int:
+def backfill(engine: Any, home: Any = None, manager: Any = None) -> int:
     """ONCE per database: the facts that already exist become rows marked
     ``backfill`` (each ``ref`` once, so a run cut short and run again counts
     nothing twice). Returns how many rows it wrote (-1 when it had run).
@@ -1699,7 +1728,7 @@ def backfill(engine: Any, home: Any = None) -> int:
         if _meta_get(engine, BACKFILL_KEY):
             return -1
         CodingOutcome.__table__.create(bind=engine, checkfirst=True)
-        n = _backfill_chat(engine) + _backfill_hosted(engine, home)
+        n = _backfill_chat(engine, manager) + _backfill_hosted(engine, home)
         _meta_set(engine, BACKFILL_KEY, utcnow().isoformat())
         log.info("the coding record was filled from %d earlier pieces of work", n)
         return n
@@ -1708,7 +1737,7 @@ def backfill(engine: Any, home: Any = None) -> int:
         return 0
 
 
-def fill_details(engine: Any, home: Any = None) -> int:
+def fill_details(engine: Any, home: Any = None, manager: Any = None) -> int:
     """ONCE per database (28-b): the rows already on record are given the
     kind, time and usage the same facts say (:func:`_backfill_chat` and
     :func:`_backfill_hosted` read again with :data:`_FILL_ONLY` set, so
@@ -1723,7 +1752,7 @@ def fill_details(engine: Any, home: Any = None) -> int:
         CodingOutcome.__table__.create(bind=engine, checkfirst=True)
         mark = _FILL_ONLY.set(True)
         try:
-            _backfill_chat(engine)
+            _backfill_chat(engine, manager)
             _backfill_hosted(engine, home)
         finally:
             _FILL_ONLY.reset(mark)
@@ -1735,9 +1764,9 @@ def fill_details(engine: Any, home: Any = None) -> int:
         return 0
 
 
-def _at_start(engine: Any, home: Any) -> int:
-    n = backfill(engine, home)
-    fill_details(engine, home)
+def _at_start(engine: Any, home: Any, manager: Any = None) -> int:
+    n = backfill(engine, home, manager)
+    fill_details(engine, home, manager)
     return n
 
 
@@ -1748,6 +1777,7 @@ async def backfill_at_start(platform: Any) -> int:
 
     return await asyncio.to_thread(
         _at_start, getattr(platform, "engine", None), getattr(getattr(platform, "config", None), "home", None),
+        getattr(platform, "providers", None),
     )
 
 
@@ -1757,7 +1787,7 @@ __all__ = [
     "MIN_SAMPLES", "SOURCE_BACKFILL", "SOURCE_REPLAY", "SOURCE_WORK", "SURFACE_CODE", "SURFACE_TOOL",
     "THROWN", "TOOL_JARVIS", "TOO_FEW", "after_hosted_turn", "attempt_details", "backfill", "backfill_at_start",
     "chat_details", "fill_details", "folder_key", "hosted_details", "kind_of", "usage_of_parts", "usage_part",
-    "folders", "has_git", "install", "keep_own_commits", "note", "note_attempts", "note_chat_reply",
+    "folders", "has_git", "install", "keep_own_commits", "may_be_a_proxy", "note", "note_attempts", "note_chat_reply",
     "note_hosted_reply", "note_hosted_turn", "on_proof",
     "reply_changed", "rewound", "sent_to", "settle_session", "spellings", "summary", "unrewound", "words",
     "writer_of",
