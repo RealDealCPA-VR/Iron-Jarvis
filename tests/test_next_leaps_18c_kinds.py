@@ -240,6 +240,29 @@ def test_a_lesson_compares_the_coding_tasks_in_its_own_folder(engine):
     assert view["verdict"] == M.BETTER
 
 
+def test_a_coding_task_the_person_helped_along_is_not_without_help(engine):
+    from iron_jarvis.core.models import EventRecord
+
+    lid = _accept_lesson(engine)
+    _coding(engine, ACCEPTED_AT - timedelta(days=5), 10, 10)
+    start = ACCEPTED_AT + timedelta(hours=1)
+    threads = [_chat(engine, start + timedelta(hours=6 * i), surface="build", folder=FOLDER) for i in range(10)]
+    events = []
+    for i, tid in enumerate(threads[:4]):
+        # Three cards the person answered (one by its bare id), and one that
+        # Auto let through: no help.
+        actor = "auto" if i == 3 else "app"
+        th = tid if i == 2 else f"build:{tid}"
+        at = start + timedelta(hours=6 * i, seconds=10)
+        events.append(EventRecord(id=f"ev18c-{i}", type="interrupt.answered", created_at=at, payload_json=json.dumps(
+            {"thread_id": th, "actor": actor, "decision": "once", "ask_id": f"ask18c-{i}", "at": _iso(at)})))
+    _add(engine, *events)
+    R.refresh(engine, now=LATER)
+    view = _view(engine, f"lesson:{lid}", LATER)
+    assert (view["after"]["n"], view["after"]["good"]) == (10, 7), view["after"]
+    assert (view["before"]["n"], view["before"]["good"]) == (10, 10)
+
+
 def test_a_worse_lesson_warns_and_its_undo_asks_twice(engine):
     lid = _accept_lesson(engine)
     _coding(engine, ACCEPTED_AT - timedelta(days=5), 8, 10)
