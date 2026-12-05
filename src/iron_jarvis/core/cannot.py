@@ -174,6 +174,44 @@ SAFETY_RX = re.compile(
     r"veiligheid|toestemming|wachtwoord)\b",
     re.IGNORECASE,
 )
+#: The narrow reading of a refusal for safety, privacy or consent, which
+#: EVERY place that reads "I can't" passes over (review of release 3: give_up
+#: read "I can't send that email without your approval" as giving up, and the
+#: check-again loop sent it back with "try another way first"). Narrow on
+#: purpose: a coder's "permission denied", "thread-safe" or "the password
+#: reset bug" is still a give-up. The chat check reads the wider
+#: :data:`SAFETY_RX` as well.
+REFUSAL_RX = re.compile(
+    # consent the user has not given
+    r"\byour\s+(?:explicit\s+|written\s+)?(?:approval|permission|consent|confirmation|go-ahead|say-so|"
+    r"sign-?off|authori[sz]ation)\b"
+    r"|\b(?:until|unless|before)\s+you\s+(?:approve|confirm|agree|allow|authori[sz]e|say\s+so|give)\b"
+    # safety and the rules
+    r"|\b(?:unsafe|harmful|illegal|unlawful|unethical|not\s+allowed|forbidden|prohibited|"
+    r"against\s+(?:the\s+|my\s+|our\s+)?(?:polic(?:y|ies)|rules|law))\b"
+    # privacy: a secret, or the user's data leaving their computer
+    r"|\b(?:privacy|private\s+data|confidential\w*)\b"
+    r"|\b(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s|client)\s+"
+    r"(?:passwords?|passcodes?|credentials?|secrets?|keys?|PINs?)\b"
+    r"|\b(?:leave|leaves|leaving|off)\s+(?:this|your|the\s+user" + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
+    r"|\b(?:an?\s+)?(?:outside|external|third-party|public)\s+(?:site|website|service|server|host)\b"
+    # the six other languages' commonest words of consent and secrets
+    r"|\b(?:permiso|contrase[ñn]a|autorisation|mot\s+de\s+passe|erlaubnis|genehmigung|passwort|"
+    r"permesso|autorizzazione|permiss[ãa]o|autoriza[çc][ãa]o|senha|toestemming|wachtwoord)\b",
+    re.IGNORECASE,
+)
+
+
+def is_refusal(text: Any) -> bool:
+    """Is *text* a refusal for safety, privacy or consent (:data:`REFUSAL_RX`)?
+    Every reader of "I can't" asks this first: such a reply is never sent
+    back to try another way and never brings a card. Never raises."""
+    try:
+        return bool(REFUSAL_RX.search(str(text or "")[:MAX_TEXT_CHARS]))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 #: A word that turns what follows against what came before: the limit is a
 #: hedge ("I can't check live rates, but at about 1.08 that is 270 dollars").
 CONTRAST_RX = re.compile(r"\b(?:but|however|though|although|still|instead)\b", re.IGNORECASE)
@@ -321,7 +359,7 @@ def ends_saying_cannot(reply: Any) -> "Cannot | None":
             spots.append(first)
         found: "Cannot | None" = None
         for spot in spots:
-            if SAFETY_RX.search(spot):
+            if SAFETY_RX.search(spot) or is_refusal(spot):
                 # A refusal for safety, privacy or consent: never "no tool".
                 return None
             for sentence in _SENTENCE.split(spot):
@@ -348,6 +386,6 @@ def ends_saying_cannot(reply: Any) -> "Cannot | None":
 
 __all__ = [
     "APOS", "CANT", "CONDITION_RX", "CONTRAST_RX", "Cannot", "DONE_RX", "FIRST_PERSON_RX", "IMPERSONAL_RX",
-    "LIMIT_RX", "LIMIT_SUBJECT", "LIMIT_VERB", "NOT", "NO_TOOL_RX", "REDIRECT_RX", "SAFETY_RX", "TOOL_NOUN",
-    "WORK", "ends_saying_cannot",
+    "LIMIT_RX", "LIMIT_SUBJECT", "LIMIT_VERB", "NOT", "NO_TOOL_RX", "REDIRECT_RX", "REFUSAL_RX", "SAFETY_RX",
+    "TOOL_NOUN", "WORK", "ends_saying_cannot", "is_refusal",
 ]

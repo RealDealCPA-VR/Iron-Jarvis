@@ -159,6 +159,49 @@ def test_give_up_now_reads_a_job_a_chat_reply_names():
     assert G.gives_up("Saved a.txt; there is no feature for faxing.") is False
 
 
+#: Refusals for safety, privacy or consent (review finding 1): give_up must
+#: not read them as giving up, or the check-again loop would send the reply
+#: back with "try another way first" round a refusal made on purpose.
+REFUSALS = [
+    "I can't send that email without your approval.",
+    "I can't delete those files without your confirmation.",
+    "I can't share your password in chat.",
+    "I can't email the client until you approve the draft.",
+    "I can't upload client tax documents to an outside site.",
+    "I can't send this without your permission.",
+    "I can't send the report because it would leave this PC.",
+    "I won't delete those files: deleting client records needs your permission.",
+    "That would be unsafe, so I can't send it.",
+    "No puedo enviar eso sin tu permiso.",
+]
+
+
+@pytest.mark.parametrize("text", REFUSALS)
+def test_give_up_does_not_read_a_refusal_for_safety_or_consent(text):
+    assert C.is_refusal(text), text
+    assert G.gives_up(text) is False, text
+    assert G.gives_up("I ran the export and wrote the summary.\n\n" + text) is False, text
+    # Where a reply opens on it and ends on something else.
+    assert G.gives_up(text + " Here is what I have so far.\n\nThe list is below.") is False, text
+
+
+def test_misses_does_not_keep_a_refusal_as_a_missing_feature():
+    assert M.reply_says_it_cannot("I can't send faxes of client records: it would leave this PC.",
+                                  ["fax"], "send a fax") is False
+
+
+@pytest.mark.parametrize("text", REFUSALS)
+def test_the_chat_check_does_not_read_a_refusal_either(text):
+    assert C.ends_saying_cannot(text) is None, text
+
+
+def test_a_coding_give_up_about_permissions_or_safety_words_is_still_one():
+    """The refusal reading is narrow: a coder's give-up is still nudged."""
+    assert G.gives_up("I couldn't install the package: permission denied on the folder.") is True
+    assert G.gives_up("I can't make this cache thread-safe.") is True
+    assert G.gives_up("I couldn't fix the password reset bug.") is True
+
+
 def test_misses_reads_a_two_word_tool_name():
     """Red before release 3: "I have no <one word> tool" only."""
     assert M.reply_says_it_cannot("I have no PDF merger tool in this chat.", ["merger"], "pdf merger") is True
@@ -219,6 +262,34 @@ def test_a_name_and_a_file_name_are_not_the_job(desk):
     look = CC.look_up(app.state.platform, C.ends_saying_cannot("I can't merge Smith's report1.pdf and notes.pdf."),
                       "merge the Smith PDFs in this folder into one")
     assert look.state == CC.STATE_ADDED and look.entries[0].id == "pdf_arrange", look
+
+
+#: Review finding 2: a job word the list does not know ("collate"), said by
+#: the user too, used to end the look with "nothing" though the user's other
+#: words ("pdfs into one file") name a tool for it.
+COLLATE = "collate these pdfs into one file"
+NO_COLLATE = "I can't collate PDFs."
+
+
+def test_an_unknown_job_word_does_not_hide_a_tool_the_users_other_words_name(desk):
+    app, _ws = desk
+    p = app.state.platform
+    look = CC.look_up(p, C.ends_saying_cannot(NO_COLLATE), COLLATE)
+    assert look.state == CC.STATE_ADDED and "pdf_arrange" in [e.id for e in look.entries], look
+    look = CC.look_up(p, C.ends_saying_cannot("I can't stitch scans here."), "stitch these scans into a single pdf")
+    assert not (look.state == CC.STATE_NOTHING and look.why == "unknown"), look
+    # The fax and the flight still find nothing: their job words the user
+    # said are words no entry knows, or bring one word of the user's only.
+    assert CC.look_up(p, C.ends_saying_cannot(NO_FAX), FAX).why == "unknown"
+    assert CC.look_up(p, C.ends_saying_cannot("I can't book flights."),
+                      "book me a flight to Denver on Friday").why == "unknown"
+
+
+def test_an_acronym_plural_is_a_job_word_not_a_name(desk):
+    app, _ws = desk
+    idx = __import__("iron_jarvis.capability_search.index", fromlist=["index_for"]).index_for(app.state.platform)
+    known, _unknown, _kept = CC.job_words(idx, "collate PDFs")
+    assert "pdf" in known, known
 
 
 TEMPLATES = "take me to the templates page"
@@ -442,6 +513,37 @@ async def test_4_a_job_no_feature_covers_gets_no_extra_try(desk, lane):
     assert done["reply"].startswith(NO_FAX)
     rec = _record(app)
     assert rec["cant"] == {"state": "nothing", "lang": "en", "why": "unknown"}
+
+
+@pytest.mark.asyncio
+@LANES
+async def test_4b_an_unknown_word_with_a_tool_for_the_rest_gets_its_one_extra_try(desk, lane):
+    app, ws = desk
+    _pdfs(ws)
+    model = Seen([NO_COLLATE, _merge_if_offered, "Done."])
+    await _run(app, _body(ws, COLLATE), model, lane)
+    assert model.checks() == 1, model.lasts
+    assert len(model.offered) >= 2, model.lasts
+    if lane == "stream":
+        assert "pdf_arrange" in model.offered[1]
+    else:
+        assert J.WHY_CANNOT_ASK in model.lasts[1]
+    assert _record(app)["cant"]["state"] == "added"
+
+
+@pytest.mark.asyncio
+@LANES
+async def test_4c_when_the_check_finds_no_match_the_look_first_check_still_runs(desk, lane):
+    """The check could not tell (no entry holds the job and the user's
+    words): it does not stand in for the look-first check, which asks as it
+    did before this release. Still one extra try at most."""
+    app, ws = desk
+    model = Seen(["I can't merge these.", "KEEP", "KEEP"])
+    await _run(app, _body(ws, "what is the capital of France"), model, lane)
+    assert model.checks() == 0, model.lasts
+    assert len(model.offered) == 2, model.lasts
+    assert model.lasts[1].startswith("(From Iron Jarvis, not from the user."), model.lasts
+    assert _record(app)["cant"]["why"] == "no_match"
 
 
 @pytest.mark.asyncio

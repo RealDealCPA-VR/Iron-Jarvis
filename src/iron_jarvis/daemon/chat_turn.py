@@ -4342,8 +4342,9 @@ async def cant_check_at_end(d: Any, body: Any, *, record: Any, reply: str, msgs:
     where nobody can), and the note the model is asked ONCE with is returned;
     a page for it leaves its door under the reply; nothing for it changes
     nothing. Returns ``(fired, note)``: ``fired`` says the reader read an "I
-    can't" and Iron Jarvis looked (the look-first check is then not asked as
-    well: it looked already); ``note`` is "" when there is nothing to ask.
+    can't" and Iron Jarvis's look gave an answer (a tool, a page, or a sure
+    "nothing": ``cant_check.looked``; the look-first check is then not asked
+    as well); ``note`` is "" when there is nothing to ask.
 
     Asked only on the facts the look-first check reads
     (``look_first_wanted(for_route=True)``: Feature lookup on and the lookup
@@ -4388,7 +4389,10 @@ async def cant_check_at_end(d: Any, body: Any, *, record: Any, reply: str, msgs:
             d.platform, look, ctx=join_kw.get("ctx"), record=record,
             join=lambda routed: join_route_first(d, body, routed, found_text=True, **join_kw),
         )
-        return True, note
+        # A tool, a page or a SURE "nothing" stands in for the look-first
+        # check; an unsure "nothing" (no entry holds the job and the user's
+        # words) leaves it to ask as before this release (review).
+        return _cc.looked(look), note
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 — the reply ends as written

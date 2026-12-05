@@ -18,7 +18,9 @@ the last paragraph does not say the work succeeded after all. Never inside a
 code block or a quote. NOT a give-up: a reply that ends on a question to the
 user (it is asking, not stopping), one that already has its "Blocked:" line,
 "I can't see any problem", "you can't use await here" (an explanation, not the
-model's own inability).
+model's own inability), and (intent-first release 3) a refusal for safety,
+privacy or consent ("I can't send that without your approval",
+``core/cannot.is_refusal``).
 
 A wrong reading costs one extra round, never a wrong answer: the nudge
 authorises nothing, and a model that was right to stop says so on its
@@ -69,6 +71,7 @@ _QUOTE_RX = re.compile(r"^\s*>")
 from ..core.cannot import FIRST_PERSON_RX as _FIRST_PERSON_RX
 from ..core.cannot import IMPERSONAL_RX as _IMPERSONAL_RX
 from ..core.cannot import WORK as _WORK  # noqa: F401 — kept for readers of this module
+from ..core.cannot import is_refusal as _is_refusal
 
 #: The last paragraph says the work succeeded after all (a reply that OPENS
 #: "I couldn't run the tests at first" and ends "all tests pass now").
@@ -118,6 +121,11 @@ def gives_up(text: str) -> bool:
         if last.rstrip().endswith("?"):
             # It ends by ASKING the user something: not stopping.
             return False
+        if last and _is_refusal(last):
+            # Release 3 review: a refusal for safety, privacy or consent ("I
+            # can't send that without your approval") is not giving up. The
+            # nudge must never push a model round a refusal made on purpose.
+            return False
         if last and _says(last):
             return True
         # v1.498.0: the same, in Spanish, French, German, Italian, Portuguese
@@ -128,7 +136,8 @@ def gives_up(text: str) -> bool:
             return True
         prose = _prose(raw).strip()
         first = _FIRST_SENTENCE_RX.split(prose[:HEAD_CHARS], maxsplit=1)[0]
-        if first and _says(first) and not _SUCCESS_RX.search(last or prose[-TAIL_CHARS:]):
+        if (first and _says(first) and not _is_refusal(first)
+                and not _SUCCESS_RX.search(last or prose[-TAIL_CHARS:])):
             return True
         return False
     except Exception:  # noqa: BLE001 — a reading never breaks a turn

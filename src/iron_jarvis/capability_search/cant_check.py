@@ -25,10 +25,13 @@ for "I can't"), Iron Jarvis looks the job up ITSELF, with no model call
   ``chat_turn.with_looked_up_pages``, the existing open-a-page path). No
   extra model call: the honest reply plus the door is the answer.
 * NOTHING covers the job (a word of the job no entry knows that the user's
-  own message holds too, "fax this form" / "I can't send faxes"; a "not
-  offered" line first; no entry that names the job and the user's own
-  words): nothing changes, and the honest reply stands. The
-  look-first check is not asked either: Iron Jarvis already looked.
+  own message holds too, "fax this form" / "I can't send faxes", and no
+  entry for the rest of the job the user said; a "not offered" line first):
+  nothing changes, and the honest reply stands. The look-first check is not
+  asked either: Iron Jarvis already looked.
+* the check COULD NOT TELL (no entry holds both the job and the user's own
+  words, or there are no words to look up): the look-first check asks as it
+  did before this release (:func:`looked`).
 
 WHAT IS SEARCHED: the words the reply used for the job, then the user's own
 message. An entry is taken only when it holds a word of the job (when the
@@ -89,6 +92,22 @@ STATE_ADDED = "added"
 STATE_PAGE = "page"
 STATE_NOTHING = "nothing"
 STATE_FAILED = "failed"
+#: The reasons for "nothing" that are a real answer: a word of the user's
+#: no entry knows, with nothing for the rest of the job; Iron Jarvis's own
+#: "not offered" line; a tool found that could not be given here. Any OTHER
+#: "nothing" (no entry holds the job and the user's words, no words to look
+#: up) means the check could not tell, and the look-first check asks as it
+#: did before this release (review of release 3).
+SURE_NOTHING = frozenset({"unknown", "not_offered", "no_place"})
+
+
+def looked(look: "Look") -> bool:
+    """Did the check give an answer that stands in for the look-first check
+    (a tool, a page, or a sure "nothing")? A fault or an unsure "nothing"
+    leaves that check to ask as before."""
+    if look.state in (STATE_ADDED, STATE_PAGE):
+        return True
+    return look.state == STATE_NOTHING and look.why in SURE_NOTHING
 
 #: Words that say "a tool" or "here" and name no job (passed over).
 _FILLER = frozenset(_index.tokens(
@@ -200,8 +219,8 @@ def job_words(idx: Any, job: str, lang: str = "en") -> tuple[list[str], list[str
     for at, raw in enumerate(_WORD_RX.findall(text)):
         if _HAS_DIGIT_RX.search(raw):
             continue
-        if lang == "en" and at > 0 and raw[:1].isupper() and not raw.isupper():
-            continue  # a name ("Smith"), not the job
+        if lang == "en" and at > 0 and raw[:1].isupper() and raw[1:].islower():
+            continue  # a name ("Smith"), not the job; "PDFs" is a job word
         word = raw.lower()
         if lang != "en":
             if word in skip:
@@ -241,13 +260,6 @@ def look_up(platform: Any, said: Any, question: Any) -> Look:
         if not user:
             return Look(lang=lang, why="no_words")
         known, unknown, kept = job_words(idx, str(getattr(said, "job", "") or ""), lang)
-        if any(word in user for word in unknown):
-            # The job is named, in the user's OWN words too, by a word no
-            # entry knows ("fax this form" / "I can't send faxes"): nothing in
-            # Iron Jarvis is about it, whatever its other words match. A word
-            # only the reply used ("no shell/PDF merger tool") is the model's
-            # own framing and decides nothing.
-            return Look(lang=lang, why="unknown")
         if lang != "en" and not known:
             # Another language, and nothing of the job read in English: not
             # guessed from the user's words alone.
@@ -255,6 +267,22 @@ def look_up(platform: Any, said: Any, question: Any) -> Look:
         query = " ".join(kept + [own])
         need_user = 1 if known else 2
         job = set(known)
+        stranger = any(word in user for word in unknown)
+        if stranger:
+            # The job is named, in the user's OWN words too, by a word no
+            # entry knows ("fax this form" / "I can't send faxes", "collate
+            # these pdfs into one file"). A word only the reply used ("no
+            # shell/PDF merger tool") is the model's own framing and decides
+            # nothing. The unknown word is passed over and the rest of the
+            # job is looked up, held to the job words the USER said too
+            # ("pdfs", not the reply's "send") and to two of the user's
+            # words: "collate these pdfs into one file" finds the merge tool;
+            # "fax this form" (the user never said "send") and "book me a
+            # flight" (one word, "book") find nothing, and nothing changes.
+            job = {word for word in known if word in user}
+            if not job:
+                return Look(lang=lang, why="unknown")
+            need_user = 2
         passing: list[Any] = []
         for _score, entry in idx.search(query, _index.MAX_RESULTS):
             words = idx.words_of(entry)
@@ -264,7 +292,7 @@ def look_up(platform: Any, said: Any, question: Any) -> Look:
                 continue
             passing.append(entry)
         if not passing:
-            return Look(lang=lang, why="no_match")
+            return Look(lang=lang, why="unknown" if stranger else "no_match")
         if passing[0].kind == "not_offered":
             # Iron Jarvis's own list says it does not do this: the reply is
             # right.
@@ -334,4 +362,4 @@ def _keep(record: Any, look: Look, routed: Any) -> None:
         pass
 
 
-__all__ = ["CHECK_NOTE", "Look", "MAX_ADDED", "bring", "job_words", "look_up"]
+__all__ = ["CHECK_NOTE", "Look", "MAX_ADDED", "SURE_NOTHING", "bring", "job_words", "look_up", "looked"]

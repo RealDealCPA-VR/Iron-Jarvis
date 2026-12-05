@@ -384,6 +384,7 @@ _LIMIT_WORDS = frozenset(_index.tokens(
 from ..core.cannot import CONDITION_RX as _CONDITION_RX
 from ..core.cannot import CONTRAST_RX as _CONTRAST_RX
 from ..core.cannot import REDIRECT_RX as _REDIRECT_RX
+from ..core.cannot import is_refusal as _is_refusal
 
 #: Where the stretch of a sentence that names what cannot be done ends: a
 #: comma, a colon, a dash, a bracket, "so" ("I can't give medical advice, so
@@ -456,6 +457,8 @@ def reply_says_it_cannot(reply: Any, unknown: Iterable[str], query: Any = "") ->
         verbs = wanted | set(search_words(query))
         for spot in _reply_spots(reply):
             for sentence in _SENTENCE.split(spot):
+                if _is_refusal(sentence):
+                    continue  # a refusal for safety, privacy or consent (core/cannot)
                 for found in _LIMIT_RX.finditer(sentence):
                     after = _CONTRAST_RX.search(sentence, found.end())
                     if after and not _REDIRECT_RX.match(sentence[after.end():]):
