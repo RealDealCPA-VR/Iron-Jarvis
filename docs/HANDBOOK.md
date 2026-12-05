@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.679.0 (2026-11-19).*
+holds itself to. Current as of v1.680.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Drag steps into and out of an If or a For each (v1.679.0)
+## Drag steps into and out of an If or a For each (v1.680.0)
 
 On the Workflows page you can now build an **If** or a **For each** on the
 canvas by hand, the same as one made in chat.
