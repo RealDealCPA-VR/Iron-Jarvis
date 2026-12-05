@@ -23,6 +23,12 @@
 export const PREFETCH = 2;
 /** The longest sentence the daemon reads (`voice_speak.MAX_CHARS`). */
 export const MAX_SENTENCE = 400;
+/** The longest piece the page asks for at once. The daemon gives each
+ *  request 10 seconds (`voice_speak.SENTENCE_S`); the release probe measured
+ *  the real model at about 9 characters a second on a CI runner's 2 threads
+ *  (76 characters in 8.3 s), so a 400-character sentence would miss it and
+ *  fall back. A longer sentence is read in pieces of at most this many. */
+export const PIECE_CHARS = 80;
 /** Talking over the voice in Voice Chat: this many heard words stop it. */
 export const BARGE_IN_WORDS = 2;
 
@@ -31,16 +37,19 @@ export function isBargeIn(partial: string): boolean {
   return (partial || "").trim().split(/\s+/).filter(Boolean).length >= BARGE_IN_WORDS;
 }
 
-/** A sentence longer than the daemon reads, cut at a comma or a space so
- *  every piece is at most `max` characters (never dropped). Pure. */
+/** A sentence longer than `max`, cut so every piece is at most `max`
+ *  characters (never dropped): at a ";", "," or ":" in the second half of
+ *  the piece when there is one (a natural pause), else at the last space.
+ *  Pure. */
 export function capSentence(sentence: string, max = MAX_SENTENCE): string[] {
   const out: string[] = [];
   let rest = (sentence || "").trim();
   while (rest.length > max) {
     let cut = -1;
-    for (const ch of [";", ",", ":", " "]) {
+    for (const ch of [";", ",", ":"]) {
       cut = Math.max(cut, rest.lastIndexOf(ch, max - 1));
     }
+    if (cut < Math.floor(max / 2)) cut = rest.lastIndexOf(" ", max - 1);
     if (cut <= 0) cut = max - 1;
     out.push(rest.slice(0, cut + 1).trim());
     rest = rest.slice(cut + 1).trim();
@@ -128,10 +137,11 @@ export class NaturalVoicePlayer {
     return this.playing !== null || this.queue.length > 0;
   }
 
-  /** Read `text` after everything already queued (cut to the daemon's
-   *  sentence limit; `onDone` runs after its last piece). */
+  /** Read `text` after everything already queued (cut in pieces of at
+   *  most `PIECE_CHARS`, so each is made within the daemon's 10 seconds;
+   *  `onDone` runs after its last piece). */
   enqueue(text: string, onDone?: () => void): void {
-    const pieces = capSentence(text);
+    const pieces = capSentence(text, PIECE_CHARS);
     pieces.forEach((piece, i) =>
       this.queue.push({
         text: piece,

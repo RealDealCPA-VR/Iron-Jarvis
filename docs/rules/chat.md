@@ -139,6 +139,9 @@ How to use this file: read the contents list, then read only the entries your ch
     spelled out. A worker past its deadline is killed as a tree and the next sentence starts a
     fresh one (`test_a_hung_worker_is_killed_at_its_deadline_and_the_next_sentence_starts_a_new_one`);
     the call runs in `asyncio.to_thread` (`test_nothing_blocks_the_loop_while_a_worker_sleeps`).
+    The worker reads stdin on the one thread that answers, never on a side thread: on Windows a
+    thread blocked reading the stdin pipe makes a DLL load (numpy, onnxruntime) wait forever, so
+    the first sentence never came back (`test_the_first_sentence_comes_back_when_the_engine_loads_native_dlls`).
   - **The files.** `voice_model.py` pins every file to one revision by size and sha256 (Hugging
     Face) or git blob SHA-1 (GitHub) (`test_every_file_is_pinned_to_one_revision_with_its_size_and_hash`);
     a file is kept only when both match; a drive with under a tenth free is refused; Remove is
@@ -170,6 +173,11 @@ How to use this file: read the contents list, then read only the entries your ch
   - **Pins:** `tests/test_leap37a_tts_worker.py`, `tests/test_leap37a_speak_route.py`,
     `dashboard/__tests__/leap-37a-tts-engine.test.tsx`; `tests/test_north_star_voice_v1502.py`
     stays green.
+  - **Pieces of at most 80 characters.** The release probe measured the real model at about 9
+    characters a second on a CI runner's 2 threads (76 characters in 8.3 s, the first sentence
+    10.3 s with the load), so the page asks for pieces of at most `naturalVoice.PIECE_CHARS`
+    (80), cut at a pause in the second half when there is one, each within the 10 seconds
+    (`the page asks for pieces of at most PIECE_CHARS, cut at a pause when there is one`).
   - **The real model, in the build that ships.** `release.yml` (windows-installer) fetches the
     pinned files with the app's own downloader and runs `scripts/probe_natural_voice.py`: one
     sentence per accent through `SpeakService`, from source before the freeze and through the

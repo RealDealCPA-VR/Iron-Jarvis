@@ -162,7 +162,8 @@ right here on this PC. To make it, nothing you say or read is sent anywhere.
   with the first sentence read and ends after 5 idle minutes. It holds at
   most four sentences at a time, and each has 10 seconds: one that takes
   longer ends that program, and the next sentence starts a fresh one. A
-  sentence longer than 400 characters is read in pieces.
+  sentence longer than 80 characters is read in pieces, cut at a pause
+  where there is one, so each piece is ready in time.
 
 ---
 

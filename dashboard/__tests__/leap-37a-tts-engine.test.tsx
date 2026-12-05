@@ -67,6 +67,7 @@ import {
   BARGE_IN_WORDS,
   MAX_SENTENCE,
   NaturalVoicePlayer,
+  PIECE_CHARS,
   PREFETCH,
   SpeakError,
   capSentence,
@@ -242,6 +243,20 @@ describe("NaturalVoicePlayer", () => {
     expect(r.failed).toEqual([]);
     expect(r.player.busy).toBe(false);
     expect(r.speaking.at(-1)).toBe(false);
+  });
+
+  it("the page asks for pieces of at most PIECE_CHARS, cut at a pause when there is one", () => {
+    const sentence =
+      "When the report is ready, I will put it in the shared folder, then send you the link with a short note for Friday.";
+    const pieces = capSentence(sentence, PIECE_CHARS);
+    expect(pieces.every((p) => p.length <= PIECE_CHARS)).toBe(true);
+    expect(pieces[0].endsWith(",")).toBe(true); // a comma in the second half, not a mid-phrase space
+    expect(pieces.join(" ")).toBe(sentence);
+    const r = rig();
+    r.player.enqueue(sentence);
+    expect(r.out.length).toBeGreaterThan(0);
+    expect(r.out.every((o) => o.text.length <= PIECE_CHARS)).toBe(true);
+    expect(capSentence("Short and sweet.", PIECE_CHARS)).toEqual(["Short and sweet."]);
   });
 
   it("a sentence longer than the daemon reads is cut, never dropped", () => {

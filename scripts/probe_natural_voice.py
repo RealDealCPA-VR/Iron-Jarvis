@@ -44,6 +44,9 @@ from iron_jarvis import voice_speak as S  # noqa: E402
 SENTENCES = (
     ("af_heart", "Hello. This is the natural voice, reading one sentence on this computer in 5 seconds."),
     ("bm_george", "Good afternoon. The natural voice reads this reply with a British accent."),
+    # The longest piece the page asks for at once (naturalVoice.PIECE_CHARS,
+    # 80 characters): made within the daemon's 10 seconds after the load.
+    ("af_heart", "When the report is ready, I will put it in the shared folder and send the link."),
 )
 #: A sentence must hold at least this much sound, and be louder than this
 #: (of 32767), to count as spoken.
