@@ -146,14 +146,20 @@ server has, whether it is **Loaded** now, and the presses **Load**,
   loaded model uses more memory than this PC had free, Load says so and names
   the largest room that would fit, and the one setting that changes it:
   Ollama's own **Context length**, which applies to every program that uses
-  Ollama.
+  Ollama; then press **Load** again so chat plans for the new room at once.
+  If the server later reports a different room for that model (you changed
+  that setting, or an Ollama update did), chat plans for the room the server
+  reports, not the one Load wrote. A size you type yourself in Settings ›
+  Context windows always wins.
 - **Why Iron Jarvis does not pick the size itself.** Iron Jarvis talks to
   Ollama in a way that cannot send a size, and Ollama loads a model again,
   at its own size, when a request asks for a different one. A size picked
   here would be undone by your first message, so Load uses the size your
   messages will get and tells you what it is.
 - **Unload.** Frees the memory. It says "Unloaded" only once the server no
-  longer lists the model as loaded.
+  longer lists the model as loaded (it looks again for a few seconds, since
+  Ollama finishes an unload just after it answers); otherwise it says the
+  server still lists it, and Activity has no "unloaded" line for it.
 - **Remove.** Deletes one model from that server's drive. It first shows a
   card: "This cannot be undone. You can download it again (5.2 GB).", and
   what Iron Jarvis uses that model for, if anything (the default model for
