@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A failed check on a Build › Code pull request is fixed by the same tool (v1.672.0)
+## A failed check on a Build › Code pull request is fixed by the same tool (v1.677.0)
 
 When a Build › Code session has opened a pull request, Iron Jarvis now watches
 its checks on GitHub, the way it already did for Chat › Code. When a check
