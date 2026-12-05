@@ -149,7 +149,9 @@ plus one quiet row in the bell. The next signals start nothing while that
 report waits for you. Press **Keep it**, and the one after that runs for
 real. At most 3 rehearsals a day run this way for one rule or schedule.
 If a rehearsal could not start, its row says so and why, never that it
-was rehearsed. While Emergency stop is on, a schedule that waits is not
+was rehearsed (a schedule's row also says when its rehearsal started but
+could not finish). The bell row of a rehearsal that failed does not offer
+**Keep it**: only a finished rehearsal can be kept. While Emergency stop is on, a schedule that waits is not
 rehearsed at its time either, and nothing reaches the chat or the bell.
 
 **A goal waits for you.** Its first try does not start. Rehearse it, or
@@ -165,7 +167,10 @@ puts it back to waiting.
 workflow does after you kept its rehearsal (its task, its steps, what starts
 it, where it works), its row says **Changed since rehearsal** until it is
 rehearsed and kept again. Renaming it or changing where its results go does
-not count.
+not count. **Keep it** on a report from before such a change is refused, and
+says to rehearse it again: a report only ever keeps what it showed. A rule
+or schedule that still waits is then rehearsed again on its next real one,
+with the new task.
 
 **What is not rehearsed first.** A rule that starts a workflow, and a
 schedule that runs a workflow, an event or a recorded browser task, cannot
