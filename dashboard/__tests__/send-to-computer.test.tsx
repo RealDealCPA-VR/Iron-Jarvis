@@ -164,6 +164,10 @@ describe("the lines", () => {
     expect(back && handedToWords(back, fmt)).toBe("Sent to desk at 15:12, back at 16:05.");
     const working = decodeHandedTo({ peer: "desk", id: "ho_1", state: "working", at: "2026-12-05T15:12:00+00:00" });
     expect(working && handedToWords(working, fmt)).toBe("Sent to desk at 15:12. Working on desk; the result comes back here.");
+    // No answer within the asking side's limit (the daemon's note_unheard):
+    // it says what is known, never that the work failed there.
+    const unheard = decodeHandedTo({ peer: "desk", id: "ho_1", state: "failed", at: "2026-12-05T15:12:00+00:00" });
+    expect(unheard && handedToWords(unheard, fmt)).toBe("Sent to desk at 15:12. No result has come back from desk.");
     expect(decodeHandedTo({ peer: "desk", id: "../x", state: "back" })).toBeNull();
     expect(decodeHandedTo({ peer: "desk", id: "ho_1", state: "sending" })).toBeNull();
   });

@@ -882,6 +882,14 @@ async def end_overdue_waits(platform: Any, *, force: bool = False) -> int:
         if not count:
             continue
         ended += 1
+        try:
+            # Next leaps 41-c: a whole chat sent to that computer whose answer
+            # never came stops holding its chat "already with" it.
+            from .hand_over import note_unheard
+
+            await asyncio.to_thread(note_unheard, platform, item["room_id"])
+        except Exception:  # noqa: BLE001 — the room and the chat have the words
+            log.warning("remote waits: a hand-over could not be settled", exc_info=True)
         await threads._publish_updated(item["room_id"], item["who"], count, d)
         if item["chat_id"]:
             try:

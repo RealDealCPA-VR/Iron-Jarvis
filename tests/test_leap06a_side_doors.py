@@ -312,6 +312,10 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("agents/hand_over.py", "remote_agent"): (
         1, "next leaps 41-c: send_chat finds the pairing's remote agent to open the answer's "
            "room; reached only from the Send press or send_to_computer (held in a rehearsal)"),
+    ("agents/hand_over.py", "direct_send"): (
+        1, "next leaps 41-c: send_chat's own second half (_send_claimed, once its row is "
+           "claimed), called once, from send_chat only; reached only from the Send press or "
+           "send_to_computer (held in a rehearsal)"),
     ("agents/delegate_tool.py", "remote_agent"): (
         1, "a helper's hand-off to a remote agent: held in a rehearsal (SIDE_DOORS remote_handoff)"),
     ("agents/remote.py", "remote_agent"): (
