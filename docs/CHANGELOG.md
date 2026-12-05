@@ -28,7 +28,7 @@
 
 ## v1.670.0
 
-**What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**.
+**What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**. **Send a whole chat to your other computer.** A chat you started on your laptop can now go to your desk, history, files and all, and carry on there by itself.
 
 ## v1.669.0
 
