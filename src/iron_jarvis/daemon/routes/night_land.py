@@ -170,7 +170,9 @@ def preview_view(engine: Any, night: str) -> "dict[str, Any] | None":
     records = L.records_for_night(engine, night)
     active = _active_ids()
     records = [L.settle_stale(engine, r, active) for r in records]
-    landings = L.preview(engine, night, rows, facts, positions, records)
+    # 25-b: each task's newest Settle it (a running one keeps git off its copy).
+    settles = L.newest_settles(L.settles_for_night(engine, night))
+    landings = L.preview(engine, night, rows, facts, positions, records, settles)
     for land in landings:
         land["words"] = L.head_words(int(land.get("green") or 0), int(land.get("total") or 0))
         land["button"] = L.button_words(int(land.get("ready") or 0)) if land.get("ready") else ""
@@ -491,7 +493,11 @@ def register(app: FastAPI, d: Any) -> None:
 
     @app.get("/build/night/summaries/{night}/land")
     async def night_land_preview(night: str) -> Any:
-        """25-a: the preview of Merge all that passed (git reads only)."""
+        """25-a: the preview of Merge all that passed (git reads only; 25-b:
+        a settle a closed Iron Jarvis left running is put back first)."""
+        from .night_settle import settle_stale
+
+        await settle_stale(d, night)
         out = await asyncio.to_thread(preview_view, engine_of(), night)
         if out is None:
             raise HTTPException(status_code=404, detail=NO_SUMMARY)

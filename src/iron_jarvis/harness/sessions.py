@@ -216,6 +216,10 @@ LINE_KEYS: tuple[str, ...] = (
     # comments it is about; its words in content). The screen draws the
     # comments still new beside it, with Answer these.
     "prComments",
+    # 25-b (R4.11, ``daemon/routes/night_settle``): a line Iron Jarvis wrote
+    # while it settled a clash of this session's branch with its base
+    # ({kind: started|settled|put_back|left}; its words in content).
+    "settle",
     # R0.2 (build-out plan): on the question and the reply of a turn that ran
     # under Local only (``routes/build``), whatever its end — a reply that
     # failed or was stopped keeps no route — so "Copy as a fix request"

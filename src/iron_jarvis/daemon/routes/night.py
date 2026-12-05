@@ -1681,6 +1681,10 @@ def register(app: FastAPI, d: Any) -> None:
 
     # 25-a: Merge all that passed (the preview, the merge, its record, Undo).
     night_land.register(app, d)
+    # 25-b: Settle it (a clashing row's clash, settled in the task's copy).
+    from . import night_settle
+
+    night_settle.register(app, d)
     # 29-a: the sealed room (how it stands; a folder's answer).
     from . import night_room
 

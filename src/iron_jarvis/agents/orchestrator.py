@@ -2154,6 +2154,15 @@ class Orchestrator:
             stopped.extend(_stop_ci_reviews())
         except Exception:  # noqa: BLE001 — the rest of the stop still happened
             log.exception("Emergency stop could not stop the pull-request reviews")
+        # 25-b: a Settle it in flight (its turn is stopped above, as a
+        # "settle" turn): its test is killed, its review cancelled, and its
+        # branch put back.
+        try:
+            from ..daemon.routes.night_settle import stop_all as _stop_settles
+
+            stopped.extend(_stop_settles())
+        except Exception:  # noqa: BLE001 — the rest of the stop still happened
+            log.exception("Emergency stop could not stop the settles")
         if stopped:
             log.warning("Emergency stop stopped %d unattended run(s)", len(stopped))
         return stopped

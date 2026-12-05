@@ -106,7 +106,8 @@ ARCHIVED_SENTENCE = "This session is archived. Bring it back before you continue
 #: while Emergency stop is on.
 UNATTENDED_REFUSAL = (
     "Emergency stop is on, so coding work that starts on its own (night tasks, Resume when ready, "
-    "a reply carried on after a restart, a fix of a pull request's failing checks) cannot start. "
+    "a reply carried on after a restart, a fix of a pull request's failing checks, settling a clash) cannot "
+    "start. "
     "Turn it off on the Autonomy page to let it run again."
 )
 #: v1.381.0 review: a project's or a plugin's command whose shell lines could
@@ -3923,7 +3924,9 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
         # watch then waits for the user). A session set to "Ask before
         # everything" keeps that stricter posture (more cards, each declined
         # the same way) and no command grant.
-        ci_guard = started_by == _night.BY_CI and night_task is None
+        # 25-b: settling a clash reads the base's commit messages (anyone's
+        # words) — the same guarded posture as a check fix.
+        ci_guard = started_by in (_night.BY_CI, _night.BY_SETTLE) and night_task is None
         if ci_guard:
             own_mode = str(setup.get("approval_mode") or "")
             own_granted = list(setup.get("granted_tools") or [])

@@ -256,6 +256,9 @@ export type BuildMessage = PaneMessage & {
   /** 26-a (R2.16): Iron Jarvis's line about review comments that arrived on
    *  the session's pull request (raw; lib/prComments decodePrCommentsLine). */
   prComments?: unknown;
+  /** 25-b (R4.11): Iron Jarvis's line while it settled a clash of this
+   *  session's branch (raw; its words are the content). */
+  settle?: unknown;
   /** v1.379.0: the question was one of Claude Code's own commands. */
   command?: string;
   /** v1.374.0: on a reply, how full the conversation was for the model that
@@ -554,6 +557,9 @@ const LINE_KEYS = [
   // v1.406.0 part 3: a line Iron Jarvis wrote about the session's pull
   // request's checks ({kind, round}; its words are the content).
   "ci",
+  // 25-b (R4.11): a line Iron Jarvis wrote while it settled a clash of the
+  // session's branch ({kind}; its words are the content).
+  "settle",
 ] as const;
 
 export function decodeMessage(raw: unknown): BuildMessage | null {

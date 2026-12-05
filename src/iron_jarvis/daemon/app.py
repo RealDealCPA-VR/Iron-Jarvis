@@ -2997,6 +2997,14 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 _stop_merges()
             except Exception:  # noqa: BLE001 — shutdown never raises
                 pass
+            # 25-b: a running Settle it stops (its test is killed, its review
+            # cancelled) and puts its branch back.
+            try:
+                from .routes.night_settle import stop_all as _stop_settles
+
+                _stop_settles()
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                pass
             # v1.422.0: Build › Code's carry-on loop stops before its turns are
             # cut off (a carry-on started now would be cut off at once).
             _hosted_carry = bg_tasks.pop("build_app_carry", None)

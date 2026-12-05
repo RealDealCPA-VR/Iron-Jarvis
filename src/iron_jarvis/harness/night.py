@@ -1339,6 +1339,10 @@ BY_RESTART = "restart"
 #: v1.406.0 part 3: a fix of a pull request's failing checks
 #: (``daemon/routes/ci_watch``) — Emergency stop covers it like the rest.
 BY_CI = "ci"
+#: 25-b (R4.11): settling a clash of a night task's branch with its base
+#: (``daemon/routes/night_settle``) — Iron Jarvis's own turn, under the same
+#: guarded posture as a check fix; Emergency stop covers it like the rest.
+BY_SETTLE = "settle"
 #: Next leaps 12-a: the first turn of a task the phone's Start made
 #: (``harness/phone_code``) — a night task's own first turn, by another door.
 BY_PHONE = "phone"
@@ -1722,7 +1726,7 @@ def last_reply_line(messages: list[dict[str, Any]], turn_ids: "set[str] | None" 
 
 
 __all__ = [
-    "BY_CI", "BY_NIGHT", "BY_PERSON", "BY_PHONE", "BY_RESTART", "BY_WAIT", "COMMAND_TOOLS", "DONE", "ENDED",
+    "BY_CI", "BY_NIGHT", "BY_PERSON", "BY_PHONE", "BY_RESTART", "BY_SETTLE", "BY_WAIT", "COMMAND_TOOLS", "DONE", "ENDED",
     "FAILED", "TASK_STARTERS", "WAIT_PAST_LIMIT", "may_run_now", "wait_over",
     "NEEDS_YOU", "NIGHT_TURN", "NightRefused", "NightTaskRecord", "NightTurn", "POSTURE", "QUEUED",
     "RUNNING", "RUNS_UNASKED", "STATES", "asks_at_night", "STOPPED", "add_note", "add_task", "ask_timeout", "call_words", "cancel_queued",
