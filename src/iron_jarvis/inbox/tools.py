@@ -204,6 +204,9 @@ def _line(n: int, it: dict[str, Any], label: str) -> str:
     return " ".join(bits)
 
 
+#: 03-d: the heading of the kinds of suggestion the user stopped.
+STOPPED_HEAD = "Kinds you stopped"
+
 #: 17-b: "what did you find last night?" when last night's review left
 #: nothing that still waits, and when the review is not on.
 LAST_NIGHT_NOTHING = "Last night's review has nothing waiting for you."
@@ -303,6 +306,14 @@ class SuggestionListTool(Tool):
             if len(results) > LIST_RESULTS_MAX:
                 lines.append(f"(The other {len(results) - LIST_RESULTS_MAX} are on the Improvements page; "
                              f"{RESULTS} lists them all.)")
+        # 03-d: the kinds of suggestion the user stopped (they wait for
+        # nothing, so they are in no count above), each with its setting.
+        stopped = [k for k in got.get("stopped_kinds") or [] if isinstance(k, dict) and k.get("setting")]
+        if stopped:
+            lines.append("")
+            lines.append(STOPPED_HEAD + ": " + "; ".join(
+                f"{k.get('about') or k.get('kind')} (Suggest again = turn the setting {k['setting']} on)"
+                for k in stopped) + ".")
         rows = [
             {"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)}
             for it in items[:LIST_MAX]
@@ -718,10 +729,18 @@ class SuggestionAnswerTool(Tool):
         path = str(press.get("path") or "")
         if not _OWN_ROUTE.fullmatch(path):
             return ToolResult(ok=False, error="This suggestion's answer has no address chat can use.")
-        from ..daemon.routes.improvements import answer_through_route
+        from ..daemon.routes.improvements import answer_through_route, answer_through_route_full
 
         await asyncio.to_thread(wall_noticed, self.platform, [it])
-        status, detail = await answer_through_route(d, method, path, press.get("body") or {})
+        asked: dict[str, Any] = {}
+        if it.get("kind") == "noticed" and press is it.get("decline"):
+            # 03-d: a No to a suggestion from the record may carry "Stop
+            # suggesting this kind?" (the third No in a row): the route's
+            # own answer says so, once.
+            status, detail, answer_body = await answer_through_route_full(d, method, path, press.get("body") or {})
+            asked = answer_body.get("ask_stop") if isinstance(answer_body.get("ask_stop"), dict) else {}
+        else:
+            status, detail = await answer_through_route(d, method, path, press.get("body") or {})
         title = chat_title(it) or sid
         if not 200 <= status < 300:
             return ToolResult(ok=False, error=f"Not done: {detail or 'the answer was refused'}", data={"door": HREF})
@@ -733,6 +752,14 @@ class SuggestionAnswerTool(Tool):
             note = str(extra.get("chat_note") or "")
         out = f"{word}: {title}." + (f" {note}" if note else "")
         data: dict[str, Any] = {"suggestion": sid, "answer": answer, "title": title}
+        kind = str(asked.get("kind") or "")
+        if kind:
+            from ..motivation import notice_learning, notices
+
+            key = notices.SETTING_OF.get(kind, "")
+            out += (f" {notice_learning.ask_words(kind)} Ask the user this once, in these words. If they say "
+                    f"yes, turn the setting {key} off (a settings change, with Undo); if not, nothing changes.")
+            data["ask_stop"] = {"kind": kind, "setting": key}
         door = str((it.get("extra") or {}).get("door") or "") if answer == "accept" else ""
         if door:
             # 03-a: a Yes that starts nothing; the reply's door opens the chat.

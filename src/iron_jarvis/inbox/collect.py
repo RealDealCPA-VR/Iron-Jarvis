@@ -1381,7 +1381,38 @@ def _noticed(d: Any) -> Read:
         return Read({KIND_NOTICED: ([], 0)})
     rows, total = _pending(d.platform.engine, R, R.status == "pending", R.source == "notice",
                            R.kind.in_(on))  # type: ignore[attr-defined]
+    if len({r.kind for r in rows}) > 1:
+        # 03-d: the kinds the owner says Yes to come first (newest first
+        # inside a kind, as before). Chat's suggestion_list reads this list.
+        from ..motivation.notice_learning import by_rank, rank
+
+        rows = by_rank(rows, rank(d.platform.engine), lambda r: r.kind)
     return Read({KIND_NOTICED: (_built(rows, lambda r: noticed_item(r, stopped=stopped), "noticed"), total)})
+
+
+def stopped_kinds(d: Any) -> list[dict[str, Any]]:
+    """03-d: "Kinds you stopped" under the suggestions noticed in the work:
+    each kind whose own switch is off (``notice_learning.stopped_kinds``),
+    with "Suggest again", its OWN route (``/notices/kinds/{kind}/on``, the
+    one settings writer, with Undo). They wait for nothing, so no count
+    holds them. Never raises (a list that cannot be read is not shown)."""
+    from ..motivation import notice_learning as L
+
+    try:
+        kinds = L.stopped_kinds(d.platform)
+    except Exception:  # noqa: BLE001 — a line, never a lost page
+        log.warning("improvements inbox: the kinds you stopped could not be read", exc_info=True)
+        return []
+    out = []
+    for k in kinds:
+        note = L.AGAIN_NOTE.format(words=k["words"])
+        if k.get("reads"):
+            note = f"{note} {k['reads']}"
+        out.append({
+            "kind": k["kind"], "about": NOTICED_ABOUT.get(k["kind"], k["words"]), "setting": k["setting"],
+            "again": action(L.SUGGEST_AGAIN, f"/notices/kinds/{_seg(k['kind'])}/on", note=note),
+        })
+    return out
 
 
 class _GrantsOnce:
@@ -1675,6 +1706,8 @@ def collect(d: Any) -> dict[str, Any]:
         "hidden": hidden,
         "fixed": fixed_lines(d),
         "results": change_results(d, unreadable),
+        # 03-d: kinds of suggestion you stopped, each with Suggest again.
+        "stopped_kinds": stopped_kinds(d),
     }
 
 
@@ -1717,5 +1750,6 @@ __all__ = [
     "action", "change_results",
     "client_item", "client_view", "coach_item", "collect", "detail_diff", "detail_text", "folder_label", "item",
     "library_item", "memory_effect", "missing_item", "missing_why", "night_reasons", "noticed_item", "offer_item",
+    "stopped_kinds",
     "memory_item", "preference_item", "self_fix_item", "skill_item", "tool_item", "unasked_item", "wants_item",
 ]

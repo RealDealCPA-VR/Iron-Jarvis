@@ -936,6 +936,10 @@ class IntentEngine:
             if p is None or p.status not in ("pending", "approved"):
                 return False
             p.status = "executing"
+            if p.decided_at is None:
+                # 03-d: a Yes is an answer WHEN it is pressed (the order of
+                # a kind's answers, ``notice_learning``, reads it).
+                p.decided_at = utcnow()
             db.add(p)
             db.commit()
             return True
@@ -945,6 +949,9 @@ class IntentEngine:
             p = db.get(ProposalRecord, proposal_id)
             if p is not None:
                 p.status = status
+                if status == "pending":
+                    # 03-d: a Yes that could not start is no answer.
+                    p.decided_at = None
                 db.add(p)
                 db.commit()
 

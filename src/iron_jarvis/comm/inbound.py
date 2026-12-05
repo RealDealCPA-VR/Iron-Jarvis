@@ -3490,8 +3490,9 @@ class InboundPoller:
             return await self._answer_reply(
                 name, ch, msg, display, chat_on, original_text, f"{PRESS_ANSWERED}.", "answer_superseded",
             )
-        status, detail = await NP.answer(d, prompt.ref_id, match)
-        words = NP.answered_words(match, status, detail, kind)
+        # 03-d: a No that makes three in a row for its kind hears the question.
+        status, detail, ask = await NP.answer_full(d, prompt.ref_id, match)
+        words = NP.answered_words(match, status, detail, kind, ask=ask)
         return await self._answer_reply(
             name, ch, msg, display, chat_on, original_text, words,
             "suggestion_answered" if 200 <= status < 300 else "suggestion_refused",

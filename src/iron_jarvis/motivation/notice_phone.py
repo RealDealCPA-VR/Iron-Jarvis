@@ -380,7 +380,24 @@ async def answer(d: Any, proposal_id: str, said: str) -> "tuple[int, str]":
     return await answer_through_route(d, "POST", path, body)
 
 
-def answered_words(said: str, status: int, detail: str, kind: str = "") -> str:
+async def answer_full(d: Any, proposal_id: str, said: str) -> "tuple[int, str, str]":
+    """:func:`answer`, plus the kind a No's "Stop suggesting this kind?" is
+    about (next leaps 03-d: the route's ``ask_stop``, the third No in a row;
+    "" for none). Never raises."""
+    from ..daemon.routes.improvements import answer_through_route_full
+
+    path, body = route_for(proposal_id, said)
+    status, detail, got = await answer_through_route_full(d, "POST", path, body)
+    ask = got.get("ask_stop") if isinstance(got.get("ask_stop"), dict) else {}
+    return status, detail, str(ask.get("kind") or "") if said == NO else ""
+
+
+#: 03-d: after the third No in a row, the destination hears the question and
+#: where it is answered (the numbered question is closed by then).
+ASK_AFTER_NO = "{ask} Answer 3 on the next one, or turn them off in Settings › Automation."
+
+
+def answered_words(said: str, status: int, detail: str, kind: str = "", ask: str = "") -> str:
     """What the phone hears after its answer went through the route (the
     route's own refusal when it refused; Stop in the words the route's note
     uses). Emergency stop's refusal is said in the phone's own sentence
@@ -400,13 +417,17 @@ def answered_words(said: str, status: int, detail: str, kind: str = "") -> str:
         return (f"→ Iron Jarvis won't suggest {kind_words(kind)} again. "
                 "Turn them back on in Settings › Automation.")
     if said == NO:
+        if ask:
+            from .notice_learning import ask_words
+
+            return f"{SAID_NO} {ASK_AFTER_NO.format(ask=ask_words(ask))}"
         return SAID_NO
     return STARTED
 
 
 __all__ = [
-    "CHAT_ASK", "HEAD", "LABEL_BASE", "LABEL_NAMED", "NO", "NO_ROUTE", "NOT_WAITING", "OPTIONS", "PROMPT_KIND",
-    "PROMPT_TTL", "RUN_ASK", "SAID_NO", "SETTING", "STARTED", "STOP", "STOPPED_ON", "YES", "YES_ON_PC", "answer",
+    "ASK_AFTER_NO", "CHAT_ASK", "HEAD", "LABEL_BASE", "LABEL_NAMED", "NO", "NO_ROUTE", "NOT_WAITING", "OPTIONS", "PROMPT_KIND",
+    "PROMPT_TTL", "RUN_ASK", "SAID_NO", "SETTING", "STARTED", "STOP", "STOPPED_ON", "YES", "YES_ON_PC", "answer", "answer_full",
     "answer_hint",
     "answered_words", "client_folder", "deliver", "destinations", "how_for", "how_of", "message_words",
     "prompt_fresh", "route_deps", "route_for", "send_one", "service_words", "setting_label", "setting_on",

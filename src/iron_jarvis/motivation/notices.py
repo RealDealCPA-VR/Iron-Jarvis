@@ -1255,7 +1255,14 @@ def pass_once(platform: Any, now: "datetime | None" = None) -> dict[str, Any]:
     if not master_on(platform):
         return out
     made = 0
-    for cand in candidates(platform, when, outside=fresh):
+    # 03-d: the kinds the owner says Yes to come first (the day's limit and
+    # PER_PASS make room scarce); inside a kind, oldest first as before.
+    from .notice_learning import by_rank, rank
+
+    found = candidates(platform, when, outside=fresh)
+    if len({c.kind for c in found}) > 1:
+        found = by_rank(found, rank(platform.engine, when), lambda c: c.kind)
+    for cand in found:
         if made >= PER_PASS:
             break
         row, new = mint(platform, cand, when)
@@ -1697,6 +1704,12 @@ def line_for_turn(
         ) if keys.folder_key(p.folder) == key]
         if not rows:
             return None
+        if len({p.kind for p in rows}) > 1:
+            # 03-d: the kinds the owner says Yes to come first; inside a
+            # kind, oldest first as before.
+            from .notice_learning import by_rank, rank
+
+            rows = by_rank(rows, rank(engine, when), lambda p: p.kind)
         forgotten = _forgotten_keys(db)
         withdrawn = False
         for p in rows:

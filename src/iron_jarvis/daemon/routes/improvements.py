@@ -116,7 +116,17 @@ class NightSeenBody(BaseModel):
 
 
 async def answer_through_route(d: Any, method: str, path: str, body: Any) -> tuple[int, str]:
-    """Press a suggestion's own route in this process: ``(status, detail)``.
+    """:func:`answer_through_route_full` without the answer's body."""
+    status, detail, _answer = await answer_through_route_full(d, method, path, body)
+    return status, detail
+
+
+async def answer_through_route_full(d: Any, method: str, path: str,
+                                    body: Any) -> tuple[int, str, dict[str, Any]]:
+    """Press a suggestion's own route in this process: ``(status, detail,
+    answer)``; ``answer`` is the route's JSON object on success ({} on a
+    refusal or a body that is not one; next leaps 03-d reads its
+    ``ask_stop``).
 
     The request goes to the app's ROUTER (the route table, each route's own
     handler and validation), the same handler the page's press reaches. The
@@ -163,14 +173,18 @@ async def answer_through_route(d: Any, method: str, path: str, body: Any) -> tup
         detail = getattr(exc, "detail", None)
         code = int(getattr(exc, "status_code", 0) or 500)
         if detail is None:
-            return 500, "The answer could not be saved."
-        return code, str(detail)[:_DETAIL_CHARS]
+            return 500, "The answer could not be saved.", {}
+        return code, str(detail)[:_DETAIL_CHARS], {}
     text = b"".join(chunks).decode("utf-8", "replace")
     if 200 <= status < 300:
-        return status, ""
+        try:
+            got = json.loads(text) if text else {}
+        except ValueError:
+            got = {}
+        return status, "", got if isinstance(got, dict) else {}
     try:
         got = json.loads(text)
         detail = got.get("detail") if isinstance(got, dict) else None
     except ValueError:
         detail = None
-    return status or 500, (str(detail) if detail else "the answer was refused")[:_DETAIL_CHARS]
+    return status or 500, (str(detail) if detail else "the answer was refused")[:_DETAIL_CHARS], {}

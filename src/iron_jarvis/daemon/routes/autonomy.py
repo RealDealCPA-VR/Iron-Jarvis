@@ -68,14 +68,24 @@ def register(app: FastAPI, d) -> None:
 
         from ...eval import autonomy as _autonomy
 
+        from ...motivation import notice_learning
+
         days = max(1, min(int(days or 30), 365))
         try:
-            return await asyncio.to_thread(_autonomy.read_metrics, d.platform.engine, days)
+            out = await asyncio.to_thread(_autonomy.read_metrics, d.platform.engine, days)
         except Exception:  # noqa: BLE001 — a metric page never 500s
             logging.getLogger(__name__).warning("autonomy metrics could not be read", exc_info=True)
             out = _autonomy.empty(days)
             out["error"] = "The numbers could not be read right now."
-            return out
+        # Next leaps 03-d: the suggestions from the record, kind by kind
+        # (made, Yes, No, the share of Yes): a dull kind shows here. Read on
+        # its own: one that cannot be read is None, never the page's 500.
+        try:
+            out["suggestions"] = await asyncio.to_thread(notice_learning.metrics, d.platform, days)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning("suggestion counts could not be read", exc_info=True)
+            out["suggestions"] = None
+        return out
 
     @app.get("/proposals")
     def list_proposals(status: str | None = None) -> dict[str, Any]:
@@ -120,28 +130,80 @@ def register(app: FastAPI, d) -> None:
             return {"status": "opened", "door": door, "session_id": None, "note": note}
         return {"status": "executed", "session_id": session.id if session else None}
 
+    def _stop_kind(kind: str) -> str:
+        """Next leaps 03-a: that kind's switch off (the ONE writer: ledger
+        + Undo) and what else of that kind waits taken off the list. Its
+        note ("" for a kind with no switch). Called from sync routes: the
+        threadpool, where the writer and the row writes belong."""
+        from ...motivation import notice_learning, notices
+        from .settings import config_writer
+
+        key = notices.SETTING_OF.get(kind or "")
+        if not key:
+            return ""
+        config_writer(d).apply({key: False}, actor="improvements")
+        notices.withdraw_kind(d.platform, kind)
+        return notice_learning.STOP_NOTE.format(words=notices.kind_words(kind))
+
     @app.post("/proposals/{proposal_id}/reject")
     def reject_proposal(proposal_id: str, body: ProposalRejectBody | None = None) -> dict[str, Any]:
-        rec = d.platform.intent.reject(proposal_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="proposal not found")
-        out: dict[str, Any] = {"status": rec.status}
-        if body is not None and body.stop_kind and rec.source == "notice":
-            # Next leaps 03-a: "Stop suggesting this kind" = this No, that
-            # kind's switch off (the ONE writer: ledger + Undo) and what else
-            # of that kind waits taken off the list. A sync route: the
-            # threadpool, where the writer and the row writes belong.
-            from ...motivation import notices
-            from .settings import config_writer
+        from ...motivation import notice_learning
 
-            key = notices.SETTING_OF.get(rec.kind or "")
-            if key:
-                config_writer(d).apply({key: False}, actor="improvements")
-                notices.withdraw_kind(d.platform, rec.kind)
-                out["stopped_kind"] = rec.kind
-                out["note"] = (f"Iron Jarvis won't suggest {notices.kind_words(rec.kind)} again. "
-                               "Turn them back on in Settings › Automation.")
+        stop = bool(body is not None and body.stop_kind)
+        # Next leaps 03-d: a No to a suggestion from the record goes through
+        # ITS one writer: it lands only on a row that waits (or was
+        # withdrawn), and the No that makes three in a row for its kind
+        # carries "Stop suggesting this kind?" (``ask_stop``), once.
+        got = notice_learning.answer_no(d.platform, proposal_id, stop=stop)
+        if got is None:
+            rec = d.platform.intent.reject(proposal_id)
+            if rec is None:
+                raise HTTPException(status_code=404, detail="proposal not found")
+            return {"status": rec.status}
+        if not got.changed and not stop:
+            # Answered already (Yes or No, here or on another door): nothing
+            # is written over, and the press hears so (as a second Yes does).
+            raise HTTPException(status_code=409, detail=f"proposal is already {got.status}")
+        out: dict[str, Any] = {"status": got.status}
+        if stop:
+            # "Stop suggesting this kind" = this No and that kind off.
+            note = _stop_kind(got.kind)
+            if note:
+                out["stopped_kind"] = got.kind
+                out["note"] = note
+        elif got.ask:
+            out["ask_stop"] = notice_learning.ask_view(got.ask)
         return out
+
+    @app.post("/notices/kinds/{kind}/stop")
+    def notice_kind_stop(kind: str) -> dict[str, Any]:
+        """03-d: Stop suggesting this kind, answered on the question the
+        third No in a row carries (the suggestion is already answered)."""
+        note = _stop_kind(kind)
+        if not note:
+            raise HTTPException(status_code=404, detail="There is no such kind of suggestion.")
+        return {"ok": True, "stopped_kind": kind, "note": note}
+
+    @app.post("/notices/kinds/{kind}/on")
+    def notice_kind_on(kind: str) -> dict[str, Any]:
+        """03-d: Suggest again, on a kind you stopped (Improvements' "Kinds
+        you stopped"): its switch on through the ONE settings writer (a
+        ledger row, with Undo)."""
+        from ...motivation import notice_learning, notices
+        from ...settings.writer import SettingError
+        from .settings import config_writer
+
+        key = notices.SETTING_OF.get(kind or "")
+        if not key:
+            raise HTTPException(status_code=404, detail="There is no such kind of suggestion.")
+        try:
+            change = config_writer(d).apply({key: True}, actor="improvements")
+        except SettingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        note = notice_learning.AGAIN_NOTE.format(words=notices.kind_words(kind))
+        if not notices.master_on(d.platform):
+            note = f"{note} {notice_learning.MASTER_OFF_NOTE}"
+        return {"ok": True, "kind": kind, "action_id": change.action_id, "note": note}
 
     def _notice_offer_answer(which: str, value: bool) -> dict[str, Any]:
         """Next leaps 03-c (D-03.4): the mail's or the calendar's switch,

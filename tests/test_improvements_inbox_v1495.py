@@ -49,7 +49,8 @@ G = importlib.import_module("iron_jarvis.daemon.routes.goals")
 
 #: 18-a: the answer also carries the results of accepted changes (they wait
 #: for nothing, so they are in no count; rows are made by a refresh only).
-NOTHING = {"items": [], "groups": [], "total": 0, "unreadable": [], "hidden": [], "fixed": [], "results": []}
+NOTHING = {"items": [], "groups": [], "total": 0, "unreadable": [], "hidden": [], "fixed": [], "results": [],
+           "stopped_kinds": []}
 
 
 @pytest.fixture()
