@@ -159,8 +159,9 @@ the internet. It is off until you turn it on.
   A chat on the phone is held to the same: asked there to add, change or
   remove a webhook, an app or a model server, to add or remove a
   destination, to turn on two-way listening on a destination, or to add an
-  account or a key, it says that is done on your PC. A card asking to do
-  one of these is allowed on your PC; the phone may only deny it. An
+  account or a key, it says that is done on your PC, and shows no card for
+  it. A card asking to do one of these, drawn in a chat at your PC, is
+  allowed on your PC; the phone may only deny it. An
   **Undo** pressed on the phone puts back
   your own work, but not one that changes who or what can reach this PC or
   where your data goes, and not a key.
@@ -173,11 +174,13 @@ the internet. It is off until you turn it on.
 - **Work that runs on its own does not do these either.** Once a phone has
   been paired with this PC, even after you remove it, those same changes
   (webhooks, destinations, two-way listening, apps, model servers, accounts,
-  keys) are made only in work you started at your PC: a chat, or a Run you
-  press there. A schedule, a rule, a watcher, a goal or a queued task that
-  reaches one stops at that step and says it is done at your PC, whether it
-  was made on the phone or on the PC. Before any phone is paired nothing
-  changes.
+  keys) are made only in work you started at your PC: a chat (in the app or
+  in the browser sidebar), or a Run you press there. A schedule, a rule, a
+  webhook, a watcher, a goal or a queued task that reaches one stops at that
+  step and says it is done at your PC, whether it was made on the phone or on
+  the PC; so does a message from a destination, or work sent by another
+  computer, app or service, each in words that say where it came from. None
+  of them shows a card for it. Before any phone is paired nothing changes.
 - **If something is wrong**, the card says it: Tailscale not running on this
   PC, or another program using the phone's port (8789; change it under the
   card's settings). The first time the door opens, Windows may ask whether

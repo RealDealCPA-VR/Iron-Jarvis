@@ -25,6 +25,12 @@ clear it (:func:`as_nobodys_work`): the start hub (every rule and every
 waiter), a loop re-armed from a settings change (``daemon/app._live_rearm``),
 and a parked run, which starts with the marks it was parked with
 (``agents/orchestrator``).
+
+FIFTH REVIEW: a socket the paired browser add-on holds is a person at this
+PC too (its sidebar turn, ``browser/panel``), and work that arrived through
+a door of its own (a destination's message, another computer, an app or a
+service) carries :data:`STARTED_FROM`, so a held tool is refused there in
+words that say where the work came from, not "work that runs on its own".
 """
 
 from __future__ import annotations
@@ -39,6 +45,13 @@ T = TypeVar("T")
 FROM_PHONE: ContextVar[str] = ContextVar("ij_from_phone", default="")
 #: True for work a request from this PC's own app started (fourth review).
 PC_STARTED: ContextVar[bool] = ContextVar("ij_pc_started", default=False)
+#: Where work no person at this PC started came from (fifth review):
+#: :data:`FROM_DESTINATION` (a message from a destination) or
+#: :data:`FROM_DOOR` (another computer, app or service, through a door that
+#: checks its own key); "" for work that runs on its own.
+STARTED_FROM: ContextVar[str] = ContextVar("ij_started_from", default="")
+FROM_DESTINATION = "destination"
+FROM_DOOR = "door"
 
 
 def pc_started() -> bool:
@@ -49,28 +62,46 @@ def pc_started() -> bool:
         return False
 
 
-def marks() -> tuple[str, bool]:
+def started_from() -> str:
+    """Where work no person at this PC started came from ("" when it runs
+    on its own). Never raises."""
+    try:
+        return str(STARTED_FROM.get() or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def marks() -> tuple[str, bool, str]:
     """Where the work being done came from: ``(phone id, started at the
-    PC)``, to start later work with (:func:`run_with_marks`)."""
-    return FROM_PHONE.get(), pc_started()
+    PC, door it came through)``, to start later work with
+    (:func:`run_with_marks`, :func:`set_marks`)."""
+    return FROM_PHONE.get(), pc_started(), started_from()
 
 
-def run_with_marks(saved: tuple[str, bool], fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+def set_marks(saved: tuple) -> None:
+    """Set the marks of the current context to ``saved`` (a tuple from
+    :func:`marks`; a two-item tuple from before the fifth review has no
+    door)."""
+    FROM_PHONE.set(str(saved[0] or ""))
+    PC_STARTED.set(bool(saved[1]))
+    STARTED_FROM.set(str(saved[2] or "") if len(saved) > 2 else "")
+
+
+def run_with_marks(saved: tuple, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     """Call ``fn`` in a copy of the current context whose marks are
     ``saved`` (a task it starts keeps them)."""
 
     def inner() -> T:
-        FROM_PHONE.set(str(saved[0] or ""))
-        PC_STARTED.set(bool(saved[1]))
+        set_marks(saved)
         return fn(*args, **kwargs)
 
     return copy_context().run(inner)
 
 
 def as_nobodys_work(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    """Call ``fn`` as work no person started: neither mark. A task it
-    starts runs on its own (the tools held for the PC wait for the PC)."""
-    return run_with_marks(("", False), fn, *args, **kwargs)
+    """Call ``fn`` as work no person started: no mark. A task it starts runs
+    on its own (the tools held for the PC wait for the PC)."""
+    return run_with_marks(("", False, ""), fn, *args, **kwargs)
 
 
 def from_phone(scope: object = None) -> str:
@@ -99,8 +130,10 @@ def nobodys_work() -> Iterator[None]:
     done has neither mark, like :func:`as_nobodys_work`."""
     phone = FROM_PHONE.set("")
     pc = PC_STARTED.set(False)
+    door = STARTED_FROM.set("")
     try:
         yield
     finally:
+        STARTED_FROM.reset(door)
         PC_STARTED.reset(pc)
         FROM_PHONE.reset(phone)

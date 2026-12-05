@@ -1896,7 +1896,16 @@ def build_platform(
         # release exists to remove, resurrected by an unrelated setting.
         ask_resolver.interactive = getattr(_base_ask, "interactive", True)  # type: ignore[attr-defined]
 
-    permissions = PermissionEngine(config.permissions, ask_resolver=ask_resolver)
+    permissions = PermissionEngine(config.permissions, ask_resolver=ask_resolver, engine=engine)
+    # Next leaps 11-a (fifth review): has a phone ever been paired here? Read
+    # once now, so the card's question (``permissions.mode_for``) answers from
+    # memory on the event loop, as the registry's does.
+    try:
+        from .phone.allowed import paired_here as _paired_here
+
+        _paired_here(engine)
+    except Exception:  # noqa: BLE001 — read later, failing closed
+        pass
 
     platform = Platform(
         config=config,

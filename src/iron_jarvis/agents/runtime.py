@@ -4374,7 +4374,9 @@ class AgentRuntime:
         # The overrides are NARROWED under low trust (v1.298.0): a kept-away
         # tool resolves to deny here, so it never cards — ``invoke`` refuses
         # it with the low-trust sentence instead.
-        mode = self.p.permissions.mode_for(perm, self._trust_overrides(session, agent_def))
+        mode = self.p.permissions.mode_for(
+            perm, self._trust_overrides(session, agent_def), args=tc.arguments
+        )
         if mode is not PermissionMode.DENY and asks_each_use(tool):
             # A HELD-BACK APP TOOL (third fix plan, PG1/K1) pauses in every
             # posture, whatever the run was handed at its start (the names
@@ -4748,7 +4750,7 @@ class AgentRuntime:
             _t = self.p.registry.get(tc.name)
             _pk = _t.perm_key() if _t is not None else tc.name
             if self.p.permissions.mode_for(
-                _pk, self._trust_overrides(session, agent_def)
+                _pk, self._trust_overrides(session, agent_def), args=tc.arguments
             ) is not PermissionMode.DENY:
                 words = str(getattr(spend, "words", "") or "").strip() or tc.name
                 return (
@@ -4776,7 +4778,7 @@ class AgentRuntime:
                 _t = self.p.registry.get(tc.name)
                 _pk = _t.perm_key() if _t is not None else tc.name
                 if self.p.permissions.mode_for(
-                    _pk, self._trust_overrides(session, agent_def)
+                    _pk, self._trust_overrides(session, agent_def), args=tc.arguments
                 ) is not PermissionMode.DENY:
                     words = str(getattr(spend, "words", "") or "").strip() or tc.name
                     return (
@@ -4792,7 +4794,7 @@ class AgentRuntime:
                 _t = self.p.registry.get(tc.name)
                 _pk = _t.perm_key() if _t is not None else tc.name
                 _mode = self.p.permissions.mode_for(
-                    _pk, self._trust_overrides(session, agent_def)
+                    _pk, self._trust_overrides(session, agent_def), args=tc.arguments
                 )
                 if _mode is PermissionMode.ASK:
                     logging.getLogger("iron_jarvis.agents.runtime").info(

@@ -774,7 +774,7 @@ class Orchestrator:
         # under ``_gov_lock`` with the entry. A promoted run starts in a fresh
         # context (below) with THESE marks, never the marks of the run that
         # freed the slot, so a run a phone asked for is still the phone's.
-        self._parked_marks: dict[str, tuple[str, bool]] = {}
+        self._parked_marks: dict[str, tuple[str, bool, str]] = {}
         # The busy notice (v1.333.0): ids of UNATTENDED runs working right
         # now (every door, counted in run_session); whether this episode
         # already rang; when the last notice went out; "Not now" quiet until.
@@ -1009,7 +1009,7 @@ class Orchestrator:
                 if limit > 0 and len(self._governed) >= limit:
                     return  # every governed slot still busy
                 session_id, coro, had_row = self._queued.popleft()
-                saved_marks = self._parked_marks.pop(session_id, ("", False))
+                saved_marks = self._parked_marks.pop(session_id, ("", False, ""))
                 session = self.get_session(session_id)
                 if had_row and (
                     session is None or session.status is not SessionStatus.QUEUED
@@ -1030,7 +1030,7 @@ class Orchestrator:
                 return  # one dequeue per freed slot
 
     def _start_promoted(
-        self, session_id: str, coro, saved_marks: tuple[str, bool] = ("", False),
+        self, session_id: str, coro, saved_marks: tuple = ("", False, ""),
     ) -> None:
         """Start a promoted coroutine on the daemon loop (v1.333.0). Called on
         a scheduler thread, ``create_task`` would put the run on THAT loop,
@@ -1051,7 +1051,7 @@ class Orchestrator:
         self._start_promoted_here(session_id, coro, saved_marks)
 
     def _start_promoted_here(
-        self, session_id: str, coro, saved_marks: tuple[str, bool] = ("", False),
+        self, session_id: str, coro, saved_marks: tuple = ("", False, ""),
     ) -> None:
         # A FRESH context (v1.333.0 review). This runs in whatever context
         # freed the slot: ``register_running``'s done-callback captured the
@@ -1063,11 +1063,12 @@ class Orchestrator:
         # ``run_session`` sets its own lane.
         # Next leaps 11-a (fourth review): the fresh context gets back only the
         # marks it was parked with (``_parked_marks``).
-        from ..phone.context import FROM_PHONE, PC_STARTED
+        from ..phone.context import FROM_PHONE, PC_STARTED, STARTED_FROM
 
         def _go() -> Any:
             FROM_PHONE.set(str(saved_marks[0] or ""))
             PC_STARTED.set(bool(saved_marks[1]))
+            STARTED_FROM.set(str(saved_marks[2] or "") if len(saved_marks) > 2 else "")
             return self._start_managed(session_id, coro)
 
         try:

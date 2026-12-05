@@ -202,6 +202,9 @@ class PermissionDecision:
     #: v1.299.0: the standing grant (``core/grants.py``) that lifted an ASK,
     #: when one did — the registry records it on the ``ToolInvocation`` row.
     grant_id: str = ""
+    #: Next leaps 11-a (fifth review): the words a hold for the PC refused
+    #: this call in ("" when it is not held).
+    held: str = ""
 
 
 class PermissionEngine:
@@ -209,12 +212,28 @@ class PermissionEngine:
         self,
         base: dict[str, str],
         ask_resolver: AskResolver | None = None,
+        engine: object = None,
     ) -> None:
         self._base = dict(base)
         self._ask_resolver = ask_resolver
+        #: The database whose paired phones decide the holds (next leaps
+        #: 11-a); None: nothing is held but a phone's own turn.
+        self.engine = engine
+
+    def held(self, tool_name: str, args: object = None) -> str:
+        """The words a call of *tool_name* with *args* is held for the PC in
+        here, else "" (next leaps 11-a, ``phone/allowed.held_now``: the same
+        question the registry asks). Never raises."""
+        from ..phone.allowed import held_now
+
+        return held_now(tool_name, args, self.engine)
 
     def mode_for(
-        self, tool_name: str, agent_overrides: dict[str, str] | None = None
+        self,
+        tool_name: str,
+        agent_overrides: dict[str, str] | None = None,
+        *,
+        args: object = None,
     ) -> PermissionMode:
         """Resolve the effective mode for *tool_name*.
 
@@ -227,12 +246,13 @@ class PermissionEngine:
         ``ask``/unknown resolution upgrades to ``allow`` (an explicit ``deny``
         on them still wins).
         """
-        # Next leaps 11-a (third review): a tool held for the PC is DENY in a
-        # turn that came from a paired phone, so no lane shows a card whose
-        # Allow the registry would refuse (phone/allowed.tool_refusal).
-        from ..phone.allowed import tool_refusal
-
-        if tool_refusal(tool_name):
+        # Next leaps 11-a (third and fifth review): a tool held for the PC is
+        # DENY wherever the registry would refuse it (a turn from a paired
+        # phone; work no person at this PC started once a phone was paired),
+        # so no lane shows a card whose Allow could not be kept. ``args``: the
+        # call's arguments, where a lane decides about one call (a tool held
+        # only for some of them, phone/allowed.PHONE_HELD_WHEN).
+        if self.held(tool_name, args):
             return PermissionMode.DENY
         raw = None
         if agent_overrides and tool_name in agent_overrides:
@@ -308,10 +328,12 @@ class PermissionEngine:
         names the user typed at the door), ``session_allow`` is read as
         before. For a held-back tool an ``allow`` from an override or the
         base policy lifts nothing either (a ``deny`` still denies)."""
-        mode = self.mode_for(tool_name, agent_overrides)
+        mode = self.mode_for(tool_name, agent_overrides, args=args)
         if mode is PermissionMode.DENY:
             # A hard deny is NEVER lifted by a session grant — safety floor.
-            return PermissionDecision(False, mode, "denied by policy")
+            # Next leaps 11-a: a hold for the PC says so (``held``).
+            held = self.held(tool_name, args)
+            return PermissionDecision(False, mode, held or "denied by policy", held=held)
         if mode is PermissionMode.ALLOW:
             if not quarantined:
                 return PermissionDecision(True, mode, "allowed by policy")

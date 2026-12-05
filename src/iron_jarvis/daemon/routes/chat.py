@@ -7141,7 +7141,7 @@ async def chat_stream(
 
                     def _detail_skip(_c, _dt) -> bool:
                         _dp = _dt.perm_key() if _dt is not None else _c.name
-                        return d.platform.permissions.mode_for(_dp, overrides) is PermissionMode.DENY
+                        return d.platform.permissions.mode_for(_dp, overrides, args=_c.arguments) is PermissionMode.DENY
 
                     if any(getattr(d.platform.registry.get(_c.name), "user_details", None)
                            for _c in calls if _c.name in _turn_tools):
@@ -7244,18 +7244,18 @@ async def chat_stream(
                         # session's branch, harness/git_guard).
                         _ct = d.platform.registry.get(_c.name)
                         _cp = _ct.perm_key() if _ct is not None else _c.name
-                        if d.platform.permissions.mode_for(_cp, overrides) is PermissionMode.DENY:
+                        if d.platform.permissions.mode_for(_cp, overrides, args=_c.arguments) is PermissionMode.DENY:
                             return ""
                         return _ask_first_key(_c, _cp)
                     if _ask_first(_c):
                         _ct = d.platform.registry.get(_c.name)
                         _cp = _ct.perm_key() if _ct is not None else _c.name
-                        if d.platform.permissions.mode_for(_cp, overrides) is PermissionMode.DENY:
+                        if d.platform.permissions.mode_for(_cp, overrides, args=_c.arguments) is PermissionMode.DENY:
                             return ""
                         return _ask_first_key(_c, _cp)
                     _ct = d.platform.registry.get(_c.name)
                     _cp = _ct.perm_key() if _ct is not None else _c.name
-                    _cm = d.platform.permissions.mode_for(_cp, overrides)
+                    _cm = d.platform.permissions.mode_for(_cp, overrides, args=_c.arguments)
                     if _held_back(_c):
                         # PG1: its own card, in every posture (MIRROR NOTE:
                         # the per-call branch's `_held_card`).
@@ -7601,7 +7601,7 @@ async def chat_stream(
                         continue
                     _grant_extra: set[str] = set()
                     _perm_name = _t.perm_key() if _t is not None else tc.name
-                    _mode = d.platform.permissions.mode_for(_perm_name, overrides)
+                    _mode = d.platform.permissions.mode_for(_perm_name, overrides, args=tc.arguments)
                     # THE POSTURE DECIDES WHETHER A CARD RENDERS
                     # (v1.188.0). The engine's answer is unchanged in
                     # every mode — the posture only chooses when to put a

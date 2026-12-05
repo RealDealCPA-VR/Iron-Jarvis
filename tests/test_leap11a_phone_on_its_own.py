@@ -271,15 +271,20 @@ def _sources() -> dict[str, str]:
 
 
 def test_the_pc_mark_is_given_in_one_place():
-    setters = sorted(name for name, text in _sources().items() if re.search(r"PC_STARTED\.set\(", text))
-    assert setters == ["agents/orchestrator.py", "daemon/auth.py", "phone/context.py"], (
+    src = _sources()
+    setters = sorted(name for name, text in src.items() if re.search(r"PC_STARTED\.set\(", text))
+    assert setters == ["agents/orchestrator.py", "browser/panel.py", "comm/inbound.py", "daemon/auth.py",
+                       "phone/context.py"], (
         "the PC's mark (phone/context.PC_STARTED) is set somewhere new; it is given by the token check "
-        f"only (daemon/auth._as_pc_started) and handed on with saved marks: {setters}"
+        "(daemon/auth._as_pc_started) and the browser sidebar's turn (browser/panel), handed on with saved "
+        f"marks, and taken off a destination's message (comm/inbound): {setters}"
     )
-    auth = _sources()["daemon/auth.py"]
-    assert auth.count("PC_STARTED.set(True)") == 1
-    orch = _sources()["agents/orchestrator.py"]
-    assert "PC_STARTED.set(bool(saved_marks[1]))" in orch
+    givers = sorted(name for name, text in src.items() if "PC_STARTED.set(True)" in text)
+    assert givers == ["browser/panel.py", "daemon/auth.py"], givers
+    assert src["daemon/auth.py"].count("PC_STARTED.set(True)") == 1
+    assert src["browser/panel.py"].count("PC_STARTED.set(True)") == 1
+    assert "PC_STARTED.set(False)" in src["comm/inbound.py"]
+    assert "PC_STARTED.set(bool(saved_marks[1]))" in src["agents/orchestrator.py"]
 
 
 def test_every_place_that_runs_nobodys_work_inside_a_request_clears_the_mark():
@@ -317,16 +322,16 @@ async def test_every_start_kind_fired_inside_a_pc_request_runs_without_the_mark(
     try:
         for kind in START_KINDS:
             await hub.signal(kind, {})
-            assert marks() == ("phone_1", True), "the caller's own marks are back after the signal"
+            assert marks() == ("phone_1", True, ""), "the caller's own marks are back after the signal"
     finally:
         PC_STARTED.reset(mark)
         FROM_PHONE.reset(phone)
     # Every kind reaches the rules except a schedule (it starts at a time,
     # through the scheduler's own thread); every kind reaches the waiters.
     assert len(seen) == len(START_KINDS) - 1
-    assert set(seen) == {("", False)}, seen
+    assert set(seen) == {("", False, "")}, seen
     assert len(waited) == len(START_KINDS)
-    assert set(waited) == {("", False)}, waited
+    assert set(waited) == {("", False, "")}, waited
 
 
 # --------------------------------------------------------------------------- #
@@ -364,7 +369,7 @@ async def test_a_parked_run_starts_with_the_marks_it_was_parked_with(setup):
         PC_STARTED.reset(mark)
     gate.set()
     await _settle(p, lambda: bool(seen))
-    assert seen == [("", True)], "a parked run started with the marks of the run that freed its slot"
+    assert seen == [("", True, "")], "a parked run started with the marks of the run that freed its slot"
 
 
 # --------------------------------------------------------------------------- #
@@ -388,7 +393,7 @@ def test_a_rearmed_loop_runs_as_nobodys_work():
     finally:
         PC_STARTED.reset(mark)
         FROM_PHONE.reset(phone)
-    assert seen == [("", False), ("", False)]
+    assert seen == [("", False, ""), ("", False, "")]
     assert arms["loop"] is loop
 
 
@@ -476,3 +481,255 @@ async def test_the_card_registry_itself_refuses_a_phones_allow_for_a_held_tool(s
     finally:
         FROM_PHONE.reset(token)
     assert reg.resolve(two, "once") is True
+
+
+# --------------------------------------------------------------------------- #
+# O9 (fifth review) the card's question is the registry's question
+# --------------------------------------------------------------------------- #
+
+_CASES = [
+    ("webhook_update", {"slug": "nowhere", "enabled": False}),
+    ("app_connect", {"name": "nowhere"}),
+    ("channel_toggle", {"name": "nowhere", "mode": "two_way"}),
+    ("channel_toggle", {"name": "nowhere", "mode": "chat"}),
+    ("channel_toggle", {"name": "nowhere", "mode": "off"}),
+    ("schedule_create", {"name": "x"}),
+]
+#: Where the work came from: (phone id, PC mark, door) and the first words of
+#: a hold there ("" = the tool's words alone; None = not held).
+_PLACES = [
+    (("phone_1", False, ""), ""),
+    (("", False, ""), A.ON_ITS_OWN),
+    (("", False, "destination"), A.FROM_A_DESTINATION),
+    (("", False, "door"), A.FROM_ANOTHER_DOOR),
+    (("", True, ""), None),
+]
+
+
+async def _pair_one(p) -> None:
+    from iron_jarvis.phone.devices import store_for_engine
+
+    await asyncio.to_thread(store_for_engine(p.engine).add, "Pocket")
+
+
+@pytest.mark.parametrize("place,first", _PLACES)
+async def test_a_card_is_drawn_only_where_its_allow_can_be_kept(setup, place, first):
+    """``mode_for`` (every lane's card question, given the call's arguments)
+    answers deny exactly where ``registry.invoke`` refuses, in the same
+    words, for every place work can come from once a phone was paired."""
+    from iron_jarvis.phone.context import set_marks
+    from iron_jarvis.tools.permissions import PermissionMode
+
+    app, _door = setup
+    p = app.state.platform
+    await _pair_one(p)
+    for tool, args in _CASES:
+        key = p.registry.get(tool).perm_key()
+
+        async def ask():
+            set_marks(place)
+            mode = p.permissions.mode_for(key, {}, args=args)
+            decision = p.permissions.authorize(key, args, {})
+            got = await p.registry.invoke(tool, dict(args), _ctx(p), p.permissions,
+                                          session_allow={tool, key}, card_allow={tool, key})
+            return mode, decision, got
+
+        mode, decision, got = await asyncio.create_task(ask())
+        words = A.held_words(tool, args)
+        held = bool(words) and first is not None
+        if held:
+            assert mode is PermissionMode.DENY, (tool, args, place, "a card would be drawn the registry refuses")
+            assert decision.held == first + words, (tool, place, decision.held)
+            assert got.ok is False and (first + words) in (got.error or ""), (tool, place, got.error)
+        else:
+            assert mode is not PermissionMode.DENY, (tool, args, place, "a card the registry would keep is not drawn")
+            assert decision.held == ""
+            assert not words or words not in (got.error or ""), (tool, place, got.error)
+
+
+async def test_before_any_phone_was_paired_no_card_question_changes(setup):
+    from iron_jarvis.phone.context import set_marks
+    from iron_jarvis.tools.permissions import PermissionMode
+
+    app, _door = setup
+    p = app.state.platform
+
+    async def ask():
+        set_marks(("", False, ""))
+        return p.permissions.mode_for("webhook_update", {}, args={"slug": "x"})
+
+    assert await asyncio.create_task(ask()) is PermissionMode.ASK
+
+
+class _Calls(LLMAdapter):
+    """A real-model stand-in: calls one tool once, then answers."""
+
+    provider = "anthropic"
+    model = "claude-opus-4-8"
+
+    def __init__(self, name: str, args: dict) -> None:
+        self.name, self.args, self.n = name, args, 0
+
+    async def complete(self, *, system, messages, tools, **_kw):
+        self.n += 1
+        if self.n == 1:
+            return LLMResponse(text="", tool_calls=[ToolCall(id="c1", name=self.name, arguments=dict(self.args))])
+        return LLMResponse(text="Done.")
+
+
+def _frames(text: str, kind: str) -> list[dict]:
+    import json
+
+    out = []
+    for block in text.split("\n\n"):
+        lines = block.strip().splitlines()
+        if lines and lines[0] == f"event: {kind}":
+            out.append(json.loads("".join(ln[6:] for ln in lines[1:] if ln.startswith("data: "))))
+    return out
+
+
+@pytest.mark.parametrize("lane", ["stream", "post"])
+async def test_a_listening_switch_typed_on_the_phone_draws_no_card(setup, lane):
+    """Both chat lanes, through the phone's door: the phone's chat asks to
+    turn on two-way listening; no card is drawn (no Allow anyone could keep),
+    the registry refuses it in the hold's words, and the ledger says so."""
+    app, door = setup
+    p = app.state.platform
+    model = _Calls("channel_toggle", {"name": "nowhere", "mode": "two_way"})
+    p.providers.get = lambda prov=None, m=None, _m=model: _m
+    body = {"messages": [{"role": "user", "content": "listen on nowhere"}], "tools": ["channel_toggle"]}
+    async with paired(door) as ph:
+        path = "/api/chat/stream" if lane == "stream" else "/api/chat"
+        r = await asyncio.wait_for(ph.post(path, headers=SAME, json=body), timeout=60)
+    assert r.status_code == 200, r.text[-800:]
+    assert model.n >= 1, "the model was never asked"
+    if lane == "stream":
+        assert _frames(r.text, "approval") == [], "a card was drawn for a call no one may allow"
+    rows = _refusals(p, "channel_toggle")
+    assert rows and A._LISTENING_WORDS in (rows[-1].output or ""), [x.output for x in rows]
+
+
+async def test_a_held_tools_card_allowed_on_the_pc_runs_it(setup):
+    """The other side: in a chat typed at the PC after a phone was paired, a
+    held tool's card is drawn, the PC's Allow is kept, and the change is
+    made (the outcome, not only the 200)."""
+    from iron_jarvis.webhooks.models import WebhookRecord
+
+    app, _door = setup
+    p = app.state.platform
+    await _pair_one(p)
+    mark = PC_STARTED.set(True)
+    try:
+        made = await p.registry.invoke("webhook_add", {"slug": "pc-door", "direction": "inbound"}, _ctx(p),
+                                       p.permissions, session_allow={"webhook_add"}, card_allow={"webhook_add"})
+    finally:
+        PC_STARTED.reset(mark)
+    assert made.ok, made.error
+    model = _Calls("webhook_update", {"slug": "pc-door", "enabled": False})
+    p.providers.get = lambda prov=None, m=None, _m=model: _m
+    # Not armed by name (arming is granting): the lane arms it from the words.
+    body = {"messages": [{"role": "user", "content": "pause my webhook called pc-door"}], "auto_tools": True}
+    async with pc_client(app) as pc:
+        turn = asyncio.create_task(pc.post("/chat/stream", json=body))
+        from iron_jarvis.daemon.routes.chat import _approvals
+
+        reg = _approvals(type("D", (), {"platform": p})())
+        await _settle(p, lambda: bool(reg.pending_ids()) or turn.done(), rounds=1500)
+        assert not turn.done(), (await turn).text[-800:]
+        (card,) = reg.pending_ids()
+        y = await pc.post(f"/chat/approvals/{card}", json={"decision": "once"})
+        assert y.status_code == 200, y.text
+        r = await asyncio.wait_for(turn, timeout=60)
+    assert r.status_code == 200, r.text[-800:]
+    with session_scope(p.engine) as db:
+        hook = db.exec(select(WebhookRecord).where(WebhookRecord.slug == "pc-door")).one()
+    assert hook.enabled is False, "the PC's Allow was not kept"
+
+
+# --------------------------------------------------------------------------- #
+# O10 (fifth review) the browser sidebar is a person at this PC
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_sidebar_turn_runs_a_held_tool_after_a_phone_was_paired(setup, monkeypatch):
+    from iron_jarvis.browser.panel import PanelTurns
+
+    app, _door = setup
+    p = app.state.platform
+    await _pair_one(p)
+    seen: dict = {}
+
+    async def fake_turn(platform, personas, body, **kw):
+        seen["got"] = await platform.registry.invoke(
+            "webhook_add", {"slug": "sidebar-door", "direction": "inbound"}, _ctx(platform),
+            platform.permissions, session_allow={"webhook_add"}, card_allow={"webhook_add"})
+
+        async def empty():
+            return
+            yield  # pragma: no cover
+
+        return empty()
+
+    monkeypatch.setattr("iron_jarvis.daemon.chat_stream.stream_chat_turn", fake_turn)
+    turns = PanelTurns(platform=p, personas={})
+    await asyncio.create_task(turns._run(None, "add a webhook", "panel_phone_test"))
+    assert seen["got"].ok, seen["got"].error
+    assert "sidebar-door" in _hooks(p), "a chat typed in the sidebar at this PC was held"
+    # The control: the same call outside any turn a person started is held.
+    got = await p.registry.invoke("webhook_add", {"slug": "nobodys-door", "direction": "inbound"}, _ctx(p),
+                                  p.permissions, session_allow={"webhook_add"}, card_allow={"webhook_add"})
+    assert got.ok is False and A.ON_ITS_OWN in (got.error or ""), got.error
+
+
+# --------------------------------------------------------------------------- #
+# O11 (fifth review) work from a destination or another computer says so
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_destinations_message_is_marked_whichever_door_it_came_through(setup):
+    from iron_jarvis.comm.inbound import InboundPoller
+    from iron_jarvis.phone.context import started_from
+
+    seen: list[tuple] = []
+
+    async def fake_marked(self, name, ch, msg):
+        seen.append(marks())
+        return {"status": "ok"}
+
+    poller = InboundPoller.__new__(InboundPoller)
+    poller._handle_marked = fake_marked.__get__(poller)  # type: ignore[attr-defined]
+
+    class _Msg:
+        is_bot = False
+
+    mark = PC_STARTED.set(True)
+    try:
+        await poller._handle("slack", object(), _Msg())
+        assert marks() == ("", True, ""), "the caller's marks are back after the message"
+    finally:
+        PC_STARTED.reset(mark)
+    assert seen == [("", False, "destination")], seen
+    assert started_from() == ""
+
+
+async def test_a_door_that_checks_its_own_key_marks_its_work(setup):
+    """A request through a door that checks its own key (another computer, a
+    service's callback) is marked as from that door, never as the PC's."""
+    from fastapi import Request
+
+    from iron_jarvis.daemon import auth
+
+    app, _door = setup
+    seen: list[tuple] = []
+
+    async def call_next(_request):
+        seen.append(marks())
+        from starlette.responses import JSONResponse
+
+        return JSONResponse({})
+
+    scope = {"type": "http", "method": "POST", "path": auth.TASK_DOOR_PATH, "headers": [],
+             "query_string": b"", "client": ("127.0.0.1", 5000), "server": ("127.0.0.1", 8787)}
+    mw = auth.TokenAuthMiddleware(app)
+    await mw.dispatch(Request(scope), call_next)
+    assert seen == [("", False, "door")], seen

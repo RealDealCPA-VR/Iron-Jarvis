@@ -221,12 +221,12 @@ def tier_refusal_words(step: "Step", decision: Any) -> str:
     from ..core.models import PermissionMode
 
     if getattr(decision, "mode", None) is PermissionMode.DENY:
-        # Next leaps 11-a (fourth review): a tool held for the PC in a run a
-        # paired phone started is DENY there without anyone setting it so:
-        # the step says why in the hold's own words.
-        from ..phone.allowed import tool_refusal
-
-        held = tool_refusal(str(step.tool or ""))
+        # Next leaps 11-a (fourth and fifth review): a tool held for the PC
+        # (a run a paired phone started, or one no person at this PC started
+        # once a phone was paired) is DENY there without anyone setting it
+        # so: the step says why in the hold's own words
+        # (``PermissionDecision.held``, decided with the step's arguments).
+        held = str(getattr(decision, "held", "") or "")
         if held:
             return f"Not done: the step “{step.name}” did not run “{step.tool}”. {held}"
         return (
@@ -3140,7 +3140,10 @@ class WorkflowEngine:
                 # tool to auto-approve": a floor tool cannot be, and a stored
                 # workflow is not the place to lift a tool's ask.
                 refused_by_tier = tier_refusal_words(step, base)
-                if not rehearsal:
+                if not rehearsal and not getattr(base, "held", ""):
+                    # A hold for the PC (next leaps 11-a) is recorded below,
+                    # through the registry's deny seam, like a refusal in a
+                    # rehearsal: the ledger says what was held and why.
                     return {
                         "status": "failed",
                         "summary": refused_by_tier,
@@ -3177,7 +3180,8 @@ class WorkflowEngine:
         # step it refuses is "Would be refused" in its words, never "Would
         # write". One refusal call, one table row.
         if refused_by_tier:
-            refusal, label = refused_by_tier, "permission denied"
+            refusal = refused_by_tier
+            label = "held for your PC" if getattr(base, "held", "") else "permission denied"
         else:
             refusal, label = await self._own_check_refusal(step, rendered, ctx), OWN_CHECK_LABEL
         if refusal:

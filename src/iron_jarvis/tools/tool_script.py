@@ -511,8 +511,14 @@ class ToolScriptTool(Tool):
                         f"`{name}` asks the user first. Call it directly, not "
                         "from a script"
                     )
-            mode = getattr(perms.mode_for(key, getattr(scope, "agent_overrides", None)), "value", "ask")
+            mode = getattr(
+                perms.mode_for(key, getattr(scope, "agent_overrides", None), args=args), "value", "ask"
+            )
             if mode == "deny":
+                # Next leaps 11-a: a hold for the PC says so in its words.
+                held = perms.held(key, args) if hasattr(perms, "held") else ""
+                if held:
+                    return f"`{name}`: {held}"
                 return f"`{name}` is set to never run here"
             if mode != "allow":
                 granted = getattr(scope, "session_allow", None) or ()

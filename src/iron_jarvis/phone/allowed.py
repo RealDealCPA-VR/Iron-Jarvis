@@ -272,9 +272,11 @@ def is_asset(path: str) -> bool:
 # context is copied into every task it starts). The routes above refuse the
 # phone's PAGES; these refuse the same changes made by a TOOL in such a turn,
 # whatever the card, a tick or "for this conversation" said:
-# ``tools/registry.invoke`` refuses them in these words (ledgered), and
-# ``tools/permissions.mode_for`` answers ``deny`` so no lane shows a card an
-# Allow could not keep. Every record tool (``settings/records
+# ``tools/registry.invoke`` refuses them in these words (ledgered,
+# :func:`held_for_pc`), and ``tools/permissions.mode_for`` asks the same
+# question (:func:`held_now`, with the call's arguments where a lane cards one
+# call) and answers ``deny`` so no lane shows a card an Allow could not keep
+# (fifth review). Every record tool (``settings/records
 # .RECORD_TOOL_TIERS`` and ``RECORD_CREATE_TOOLS``) is classed here or in
 # :data:`PHONE_SAFE_RECORD_TOOLS`; ``tests/test_leap11a_phone_held.py`` fails
 # on one that is in neither.
@@ -363,9 +365,33 @@ PHONE_HELD_WHEN: dict[str, tuple[str, frozenset[str], str]] = {
 
 #: Fourth review: what a held tool says in work that runs on its own.
 ON_ITS_OWN = (
-    "Work that runs on its own (a schedule, a rule, a watcher, a goal or a queued task) does not do this "
-    "once a phone has been paired with this PC. "
+    "Work that runs on its own (a schedule, a rule, a webhook, a watcher, a goal or a queued task) does not "
+    "do this once a phone has been paired with this PC. "
 )
+#: Fifth review: what it says in a turn from a destination's message.
+FROM_A_DESTINATION = (
+    "A message from a destination (Slack, email, Telegram and the like) does not do this once a phone has "
+    "been paired with this PC. "
+)
+#: Fifth review: what it says in work another computer, app or service sent
+#: through a door of its own.
+FROM_ANOTHER_DOOR = (
+    "Work sent here by another computer, app or service does not do this once a phone has been paired with "
+    "this PC. "
+)
+
+
+def away_words() -> str:
+    """The first sentence of a hold in work no person at this PC started:
+    where that work came from (``phone/context.started_from``)."""
+    from .context import FROM_DESTINATION, FROM_DOOR, started_from
+
+    came = started_from()
+    if came == FROM_DESTINATION:
+        return FROM_A_DESTINATION
+    if came == FROM_DOOR:
+        return FROM_ANOTHER_DOOR
+    return ON_ITS_OWN
 
 
 def held_words(name: str, args: object = None) -> str:
@@ -389,8 +415,7 @@ def held_words(name: str, args: object = None) -> str:
 def tool_refusal(name: str, args: object = None) -> str:
     """The words tool ``name`` is refused in, when the work came from a
     paired phone and the tool is held for the PC; else "". ``args`` matters
-    only for :data:`PHONE_HELD_WHEN` (without them such a tool is not
-    refused here; the registry passes them). Never raises."""
+    only for :data:`PHONE_HELD_WHEN`. Never raises."""
     from .context import from_phone
 
     try:
@@ -401,19 +426,24 @@ def tool_refusal(name: str, args: object = None) -> str:
         return ""
 
 
-async def held_for_pc(name: str, args: object, engine: object) -> str:
-    """The registry's question (fourth review): the words a call of ``name``
-    is refused in, else "".
+def paired_here(engine: object) -> bool:
+    """Has a phone ever been paired with this database's PC? BLOCKING the
+    first time per database (``devices.PhoneDevices.paired_once``; the
+    platform reads it once when it is built), then from memory. Fails
+    closed: a record that cannot be read counts as paired."""
+    if engine is None:
+        return False
+    try:
+        from .devices import store_for_engine
 
-    * from a paired phone: :func:`tool_refusal`;
-    * a held tool in work no person at this PC started (``context
-      .pc_started`` is False: a schedule, a rule, a watcher, a goal, a parked
-      run, anything saved and run later) once a phone has ever been paired
-      here: :data:`ON_ITS_OWN` and the tool's words. Before any phone was
-      paired nothing changes. Fails closed: a pairing record that cannot be
-      read holds the tool (a call with no database has none to read)."""
-    import asyncio
+        return bool(store_for_engine(engine).paired_once())
+    except Exception:  # noqa: BLE001 — unreadable: held (fails closed)
+        return True
 
+
+def _held(name: str, args: object, engine: object, paired) -> str:
+    """The one decision both askers share (:func:`held_now`,
+    :func:`held_for_pc`); ``paired`` is asked only when it matters."""
     from .context import from_phone, pc_started
 
     words = held_words(name, args)
@@ -421,17 +451,44 @@ async def held_for_pc(name: str, args: object, engine: object) -> str:
         return ""
     if from_phone():
         return words
-    if pc_started():
+    if pc_started() or engine is None:
         return ""
-    if engine is None:
-        return ""
-    try:
-        from .devices import store_for_engine
+    return away_words() + words if paired() else ""
 
-        paired = await asyncio.to_thread(lambda: store_for_engine(engine).paired_once())
-    except Exception:  # noqa: BLE001 — unreadable: held (fails closed)
-        paired = True
-    return ON_ITS_OWN + words if paired else ""
+
+def held_now(name: str, args: object = None, engine: object = None) -> str:
+    """The words a call of ``name`` with ``args`` is held for the PC in,
+    else "" (fifth review: the card's question, ``tools/permissions
+    .mode_for``, the same as the registry's :func:`held_for_pc`).
+
+    * from a paired phone: the tool's words;
+    * in work no person at this PC started (``context.pc_started`` is
+      False: a schedule, a rule, a watcher, a goal, a parked run, a
+      destination's message, another computer) once a phone has ever been
+      paired here: :func:`away_words` and the tool's words. Before any
+      phone was paired nothing changes.
+    Without ``args`` a tool held only for some of its arguments
+    (:data:`PHONE_HELD_WHEN`) is not held. Never raises."""
+    try:
+        return _held(name, args, engine, lambda: paired_here(engine))
+    except Exception:  # noqa: BLE001 — never raises
+        return ""
+
+
+async def held_for_pc(name: str, args: object, engine: object) -> str:
+    """The registry's question (fourth review): :func:`held_now`, with the
+    pairing record read off the event loop."""
+    import asyncio
+
+    from .context import from_phone, pc_started
+
+    if not held_words(name, args) or from_phone() or pc_started() or engine is None:
+        return held_now(name, args, engine)
+    paired = await asyncio.to_thread(paired_here, engine)
+    try:
+        return _held(name, args, engine, lambda: paired)
+    except Exception:  # noqa: BLE001 — never raises
+        return ""
 
 
 # --------------------------------------------------------------------------- #

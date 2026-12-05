@@ -783,6 +783,21 @@ async def _as_pc_started(request: Request, call_next) -> Response:
         PC_STARTED.reset(mark)
 
 
+async def _through_its_own_door(request: Request, call_next) -> Response:
+    """Next leaps 11-a, fifth review: a request through a door that checks
+    its own key (``_exempt_for``: another computer, an app's or a service's
+    callback, a destination's events) is work no person at this PC started,
+    and it says where it came from (``phone/context.STARTED_FROM``): a tool
+    held for the PC is refused there in those words."""
+    from ..phone.context import FROM_DOOR, STARTED_FROM
+
+    mark = STARTED_FROM.set(FROM_DOOR)
+    try:
+        return await call_next(request)
+    finally:
+        STARTED_FROM.reset(mark)
+
+
 class TokenAuthMiddleware(BaseHTTPMiddleware):
     """Require a bearer token on every request when one is configured.
 
@@ -800,11 +815,11 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
             if _from_another_computer(request) and not _exempt_for(request):
                 return JSONResponse({"detail": NO_TOKEN_FROM_NETWORK}, status_code=401)
             if _exempt_for(request):
-                return await call_next(request)
+                return await _through_its_own_door(request, call_next)
             return await _as_pc_started(request, call_next)
 
         if _exempt_for(request):
-            return await call_next(request)
+            return await _through_its_own_door(request, call_next)
 
         candidate = _present_token(request)
         if token_matches(candidate, token):
