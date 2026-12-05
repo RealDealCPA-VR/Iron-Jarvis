@@ -292,7 +292,13 @@ def delete_project_record(d, project_id: str) -> dict[str, Any]:
         "reflex_rules": 0,
         "schedules": 0,
     }
-    with session_scope(d.platform.engine) as db:
+    # Leap 06-c (review): a task schedule's mode (how it waits to be kept)
+    # lives in the payload this delete rewrites, so the read-modify-write is
+    # under the mode lock (``rehearse_first.MODE_LOCK``): a Keep at the same
+    # moment is never written back over.
+    from ...tools.rehearse_first import MODE_LOCK
+
+    with MODE_LOCK, session_scope(d.platform.engine) as db:
         proj = db.get(Project, project_id)
         if proj is None:
             raise HTTPException(status_code=404, detail="no such project")

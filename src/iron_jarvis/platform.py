@@ -3410,6 +3410,14 @@ def build_platform(
 
         if _RF.mode_of("schedule", task) == _RF.LIVE:
             return None
+        # EMERGENCY STOP (G13), asked FIRST, as the rule door does
+        # (``ReflexRouter.execute``): no rehearsal row is claimed (so none
+        # counts toward the day's), nothing reaches the chat or the bell; the
+        # row says why, in the switch's own words, like a live schedule's.
+        from .agents.orchestrator import emergency_stop_on
+
+        if emergency_stop_on(platform.config):
+            return _run_outcome.EMERGENCY_STOP_SKIP
         got = _RF.claim(platform, "schedule", task.id, name=task.name)
         if got.mode == _RF.LIVE:
             return None
@@ -3428,14 +3436,28 @@ def build_platform(
             store.update(rid, status="failed", finished_at=_now_utc(),
                          summary={"error": "The rehearsal could not start."})
             asyncio.run(_RF.after_run_async(platform, rid))
-            return "Not run: its rehearsal on a real one could not start."
+            return _RF.start_failed_words(_RF.NOT_READY_WORDS)
+
+        started: dict = {}
+
+        async def _start() -> dict:
+            res = await _rehearse_scheduled(task, rid, by_person=False)
+            started.update(res if isinstance(res, dict) else {})
+            return res
 
         async def _rehearse_now() -> None:
-            await _RR._drive(store, rid, _rehearse_scheduled(task, rid, by_person=False))
+            await _RR._drive(store, rid, _start())
             await _RF.after_run_async(platform, rid)
 
         asyncio.run(_rehearse_now())
-        return _RF.REHEARSED_WORDS
+        # The row says what the rehearsal did, from its own result (the rule
+        # door's words, ``ReflexRouter._unless_live``): a rehearsal that
+        # could not start is never said to have been rehearsed.
+        if started.get("ok"):
+            return _RF.REHEARSED_WORDS
+        return _RF.start_failed_words(
+            started.get("error") or "The rehearsal stopped with an error."
+        )
 
     platform.scheduler.fire_gate = _schedule_fire_gate
     # v1.505.0 (north-star 5.2): a REMOVED schedule or saved workflow drops

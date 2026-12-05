@@ -82,6 +82,22 @@ HELD_CAP_WORDS = (
 )
 #: A real one that was rehearsed instead, on the row.
 REHEARSED_WORDS = "Rehearsed on a real one instead of running: nothing was changed. Keep it to let it run."
+#: A real one whose rehearsal could not start, on the row (never
+#: :data:`REHEARSED_WORDS`: nothing was rehearsed).
+NOT_READY_WORDS = "it could not get ready."
+START_FAILED_WORDS = "Not run: its rehearsal on a real one could not start: {why}"
+
+
+def start_failed_words(why: Any) -> str:
+    """The row's words for a rehearsal on a real one that could not start,
+    in its own words (one sentence for every door: the router, the
+    scheduler's fire gate)."""
+    text = " ".join(str(why or "").split()) or "it failed"
+    if text[-1] not in ".!?":
+        text += "."
+    return START_FAILED_WORDS.format(why=text)
+
+
 #: A goal's try nobody asked for, while it waits.
 GOAL_HELD_WORDS = "it waits for you to rehearse it, or to keep it without rehearsing"
 #: A rule that would run a schedule once more, while that schedule waits.
@@ -106,8 +122,12 @@ REPORT_ITEMS = 5
 MODE_CHANGE_MARK = "_mode_change"
 
 #: The one lock every mode read-and-write and every "start a rehearsal on a
-#: real one" check-and-write of this module is under.
+#: real one" check-and-write of this module is under. A schedule's mode lives
+#: in its ``payload_json``, so every other read-modify-write of that payload
+#: (``Scheduler.update_task``, a project's delete untagging it) takes it too
+#: (:data:`MODE_LOCK`), or it could write back a mode it read before a Keep.
 _LOCK = threading.Lock()
+MODE_LOCK = _LOCK
 
 
 def norm(value: Any) -> str:

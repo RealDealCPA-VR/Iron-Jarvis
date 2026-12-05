@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from typing import Any
 
@@ -275,3 +276,143 @@ async def test_try_once_more_never_runs_a_schedule_that_waits(daemon):
     assert words == RF.ONCE_MORE_HELD_WORDS.format(name="Nightly")
     assert launched == []
     assert _runs(p, "schedule:Nightly") == ([], [])
+
+
+# --------------------------------------------------------------------------- #
+# Review: every door of a rehearsal on a real one says what really happened,
+# Emergency stop is asked first, and the mode is never written back over.
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_schedule_whose_rehearsal_could_not_start_never_says_it_was_rehearsed(daemon):
+    app, p, events, folder = daemon
+    tid = _chat(p)
+    made = await _invoke(p, folder, "schedule_create", {
+        "name": "Morning", "cron": "0 8 * * *", "task": "Write the list to list.txt",
+        "payload": {"workspace_root": str(folder), "notify": False},
+    }, tid)
+    assert made.ok, made.error
+    sid = p.scheduler.get("Morning").id
+
+    async def down(*a, **k):
+        raise RuntimeError("the model is down")
+
+    p.orchestrator.create_session = down
+    await asyncio.to_thread(p.scheduler._fire, "Morning")
+    rows = _next_rows(p, "schedule", sid)
+    assert [r.status for r in rows] == ["failed"]
+    rec = p.scheduler.get("Morning")
+    assert rec.last_status == "skipped"
+    assert rec.last_detail != RF.REHEARSED_WORDS
+    assert rec.last_detail.startswith("Not run: its rehearsal on a real one could not start: "), rec.last_detail
+
+
+async def test_emergency_stop_holds_a_schedule_that_waits_without_a_rehearsal_or_a_word(daemon):
+    app, p, events, folder = daemon
+    tid = _chat(p)
+    made = await _invoke(p, folder, "schedule_create", {
+        "name": "Stopped", "cron": "0 8 * * *", "task": "Write the list to list.txt",
+        "payload": {"workspace_root": str(folder), "notify": False},
+    }, tid)
+    assert made.ok, made.error
+    sid = p.scheduler.get("Stopped").id
+    before = len(_thread_lines(p, tid))
+    p.config.autonomy_kill_switch = True
+    await asyncio.to_thread(p.scheduler._fire, "Stopped")
+    from iron_jarvis.scheduling import run_outcome
+
+    rec = p.scheduler.get("Stopped")
+    assert rec.last_status == "skipped" and rec.last_detail == run_outcome.EMERGENCY_STOP_SKIP
+    assert _next_rows(p, "schedule", sid) == []
+    assert len(_thread_lines(p, tid)) == before
+    assert not [e for e in events if e["type"] == "rehearsal.ready"]
+    assert _runs(p, "schedule:Stopped") == ([], [])
+
+
+async def test_a_rule_whose_rehearsal_cannot_get_ready_settles_failed_and_holds_nothing(daemon, monkeypatch):
+    app, p, events, folder = daemon
+    router = app.state.reflex_router
+    rule = p.reflex.add(name="Shaky", source="webhook", match="shaky", action="session",
+                        task_template="x", enabled=True, mode=RF.NEXT)
+
+    def broken(*a, **k):
+        raise RuntimeError("disk is busy")
+
+    monkeypatch.setattr(RR, "record_side_doors", broken)
+    out = await router.on_webhook("shaky", {})
+    assert [r.get("waiting") for r in out] == [True], out
+    assert [r.status for r in _next_rows(p, "rule", rule.id)] == ["failed"]
+    assert p.reflex.get(rule.id).last_error == RF.start_failed_words(RF.NOT_READY_WORDS)
+    assert _runs(p, "reflex:Shaky") == ([], [])
+    # The next real signal is not held as "still running".
+    got = RF.claim(p, "rule", rule.id, name="Shaky")
+    assert got.rehearsal is not None and got.words != RF.HELD_RUNNING_WORDS
+
+
+def _keep_meanwhile(p, sid: str, mode: str):
+    """Start a Keep (``set_mode``) on another thread and give it a moment
+    to land: returns the Event it sets once written."""
+    done = threading.Event()
+
+    def keep() -> None:
+        RF.set_mode(p.engine, "schedule", sid, mode)
+        done.set()
+
+    threading.Thread(target=keep, daemon=True).start()
+    done.wait(1.5)  # it lands now unless the mode lock holds it
+    return done
+
+
+async def test_an_edit_at_the_same_moment_never_writes_a_mode_back_over_a_keep(daemon, monkeypatch):
+    app, p, events, folder = daemon
+    p.scheduler.add_task("Edited", "0 2 * * *", kind="task",
+                         payload={"task": "List things", "mode": RF.NEXT, "notify": False})
+    sid = p.scheduler.get("Edited").id
+    real = RF.schedule_task_changed
+    seen: dict = {}
+
+    def between(*a, **k):
+        # Inside the edit: after it read the stored payload, before it writes.
+        seen.setdefault("done", _keep_meanwhile(p, sid, RF.LIVE))
+        return real(*a, **k)
+
+    monkeypatch.setattr(RF, "schedule_task_changed", between)
+    await asyncio.to_thread(p.scheduler.update_task, "Edited",
+                            payload={"task": "List other things", "notify": False})
+    assert await _until(seen["done"].is_set)
+    assert RF.stored_mode(p.engine, "schedule", sid) == RF.LIVE
+
+
+async def test_a_project_delete_at_the_same_moment_never_writes_a_mode_back_over_a_keep(daemon, monkeypatch):
+    from types import SimpleNamespace
+
+    from iron_jarvis.core.models import Project
+    from iron_jarvis.daemon.routes.projects import delete_project_record
+    from iron_jarvis.scheduling.models import ScheduledTaskRecord
+
+    app, p, events, folder = daemon
+    proj = Project(name="Shop", root=str(folder))
+    with session_scope(p.engine) as db:
+        db.add(proj)
+        db.commit()
+        pid = proj.id
+    p.scheduler.add_task("Tagged", "0 2 * * *", kind="task",
+                         payload={"task": "List things", "mode": RF.NEXT, "notify": False, "project_id": pid})
+    sid = p.scheduler.get("Tagged").id
+    real = ScheduledTaskRecord.decoded_payload
+    seen: dict = {}
+
+    def between(self):
+        out = real(self)
+        if self.id == sid:
+            # The delete read this payload; it has not written it yet.
+            seen.setdefault("done", _keep_meanwhile(p, sid, RF.LIVE))
+        return out
+
+    monkeypatch.setattr(ScheduledTaskRecord, "decoded_payload", between)
+    d = SimpleNamespace(platform=p, _persist_config=lambda keys: None)
+    out = await asyncio.to_thread(delete_project_record, d, pid)
+    assert out["untagged"]["schedules"] == 1
+    assert await _until(seen["done"].is_set)
+    assert RF.stored_mode(p.engine, "schedule", sid) == RF.LIVE
+    assert "project_id" not in p.scheduler.get("Tagged").decoded_payload()

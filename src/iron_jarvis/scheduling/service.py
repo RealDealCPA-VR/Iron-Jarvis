@@ -15,6 +15,7 @@ Nothing here ever sleeps waiting for a real fire — APScheduler owns the clock.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
@@ -469,7 +470,14 @@ class Scheduler:
                 raise ValueError(f"invalid resume_at {resume_at!r}: {exc}") from exc
             enabled = False
 
-        with session_scope(self.engine) as db:
+        # Leap 06-c (review): a schedule's mode lives in its payload, and an
+        # edit's read-modify-write of the payload keeps the stored mode, so
+        # it runs under the mode lock (``rehearse_first.MODE_LOCK``), or a
+        # Keep (or its Undo) between this read and this write is lost.
+        from ..tools.rehearse_first import MODE_LOCK
+
+        guard = MODE_LOCK if payload is not None else contextlib.nullcontext()
+        with guard, session_scope(self.engine) as db:
             rec = self._fetch(db, name)
             if rec is None:
                 raise ValueError(f"no scheduled task named {name!r}")

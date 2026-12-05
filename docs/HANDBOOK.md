@@ -148,6 +148,9 @@ and its report arrives in the chat you made it in, with **Keep it** on it,
 plus one quiet row in the bell. The next signals start nothing while that
 report waits for you. Press **Keep it**, and the one after that runs for
 real. At most 3 rehearsals a day run this way for one rule or schedule.
+If a rehearsal could not start, its row says so and why, never that it
+was rehearsed. While Emergency stop is on, a schedule that waits is not
+rehearsed at its time either, and nothing reaches the chat or the bell.
 
 **A goal waits for you.** Its first try does not start. Rehearse it, or
 keep it; keeping it starts its first try. Its schedule does not run it

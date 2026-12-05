@@ -728,13 +728,19 @@ class ReflexRouter:
         rid = ""
         if got.rehearsal is not None:
             rid = got.rehearsal.id
-            await _off_loop(functools.partial(RR.record_side_doors, self.p, "rule", rule, rid))
-            res = await self.rehearse(rule, context, rehearsal=rid, by_person=False)
             store = RR.RehearsalStore(self.p.engine)
+            try:
+                await _off_loop(functools.partial(RR.record_side_doors, self.p, "rule", rule, rid))
+            except Exception:  # noqa: BLE001 — a rehearsal that cannot list its side doors does not run
+                # Its claimed row settles as failed, so it never holds the
+                # next real signal as "still running" (the schedule gate's
+                # twin, ``platform._schedule_fire_gate``).
+                log.warning("rule %r: its rehearsal could not start", rule.name, exc_info=True)
+                res = {"ok": False, "error": RF.NOT_READY_WORDS}
+            else:
+                res = await self.rehearse(rule, context, rehearsal=rid, by_person=False)
             await _off_loop(functools.partial(RR._settle_start, store, rid, res))
-            words = RF.REHEARSED_WORDS if res.get("ok") else (
-                f"Not run: its rehearsal on a real one could not start: {res.get('error') or 'it failed'}"
-            )
+            words = RF.REHEARSED_WORDS if res.get("ok") else RF.start_failed_words(res.get("error"))
             if res.get("ok") and not res.get("session_id"):
                 # Nothing runs (a hand-off is one rehearsed row): told now.
                 # A run's report is told when that run ends (the
