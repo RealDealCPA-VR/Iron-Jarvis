@@ -63,7 +63,9 @@ class Walker:
         return None
 
 
-def _look(monkeypatch: pytest.MonkeyPatch, root: El, paths: dict[int, str]) -> dict[str, Any]:
+def _look(
+    monkeypatch: pytest.MonkeyPatch, root: El, paths: dict[int, str], exe_path: Any = None
+) -> dict[str, Any]:
     everything: dict[int, list[El]] = {}
     stack = [root]
     while stack:
@@ -87,7 +89,7 @@ def _look(monkeypatch: pytest.MonkeyPatch, root: El, paths: dict[int, str]) -> d
 
     monkeypatch.setattr(W, "_automation", lambda: (UIA, Auto()))
     monkeypatch.setattr(W, "_window_pid", lambda hwnd: HOST_PID)
-    monkeypatch.setattr(W, "_exe_path", lambda pid: paths.get(pid, ""))
+    monkeypatch.setattr(W, "_exe_path", exe_path or (lambda pid: paths.get(pid, "")))
     monkeypatch.setattr(W, "_version_strings", lambda path: ("", ""))
     return W.op_look({"op": "look", "window": "w1", "never": [], "own_pids": []})
 
@@ -137,3 +139,29 @@ def test_a_store_apps_frame_is_the_windows_own_part(monkeypatch: pytest.MonkeyPa
     values = {n["name"]: n.get("value") for n in out["nodes"]}
     assert values.get("Display") == "42", out["nodes"]
     assert W.OTHER_PART not in values
+
+
+
+def test_a_part_whose_check_fails_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """35-a review round 5: a part of another process whose program cannot be
+    LOOKED UP (Windows raises while the child asks) is refused, the safe
+    side, never read. Only the "a check that fails is a refusal" branch of
+    ``_part_refused`` reaches this case: the lookup raises before the never
+    list is asked."""
+    broken = El("Odd part", HELPER_PID, [El("Inner", HELPER_PID, value=SECRET)], value=SECRET)
+    root = El("Notes", PROGRAM_PID, [El("Note", PROGRAM_PID, value="milk"), broken])
+    paths = {PROGRAM_PID: r"C:\Programs\Notes\notes.exe", HOST_PID: r"C:\Programs\Notes\notes.exe",
+             HELPER_PID: r"C:\Programs\Notes\notes-helper.exe"}
+
+    def exe_path(pid: int) -> str:
+        if pid == HELPER_PID:
+            raise OSError("access denied")
+        return paths.get(pid, "")
+
+    out = _look(monkeypatch, root, paths, exe_path)
+    assert out["ok"] is True
+    assert SECRET not in repr(out["nodes"])
+    names = [n["name"] for n in out["nodes"]]
+    assert names.count(W.OTHER_PART) == 1 and "Inner" not in names
+    assert broken.reads == 0
+    assert {n["name"]: n.get("value") for n in out["nodes"]}["Note"] == "milk"

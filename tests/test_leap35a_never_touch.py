@@ -591,6 +591,9 @@ def test_a_check_that_fails_is_a_refusal() -> None:
         def get(self, *a: Any, **k: Any) -> Any:  # noqa: ANN401
             raise RuntimeError("broken facts")
 
-    hit = never_hit(Bad())
+    # Not empty: an empty mapping is replaced by {} and refused as "no
+    # program file" instead (35-a review round 5: this case reaches ONLY the
+    # failed-check branch).
+    hit = never_hit(Bad({"path": r"C:\Programs\Notes\notes.exe"}))
     assert hit is not None and hit.key == "unknown"
     assert never_hit(H.NOTES) is None

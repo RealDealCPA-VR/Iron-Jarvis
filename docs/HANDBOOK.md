@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Jarvis can read a program's window, with your permission per program (v1.663.0)
+## Jarvis can read a program's window, with your permission per program (v1.668.0)
 
 In a chat in Iron Jarvis on Windows you can now ask about another program's
 window: "what does the export screen in my notes program say?",
@@ -141,8 +141,8 @@ reads: it never presses, types or moves anything there.
   card asks "Let Jarvis read windows of Notes?". **Allow** keeps it, and
   later reads do not ask; **No** keeps that too, and Jarvis reads nothing
   there. The card says your answer is kept for that program. If the program's publisher changes, or the same program shows up
-  from another folder, it asks again. A card you leave unanswered or stop
-  changes nothing.
+  from another folder, it asks again, and until you answer, its window
+  titles are not shown. A card you leave unanswered or stop changes nothing.
 - **A thin border** shows on the window while Jarvis reads it, with "Jarvis
   is reading Notes". It goes away when the read ends, and after two minutes
   at most.
