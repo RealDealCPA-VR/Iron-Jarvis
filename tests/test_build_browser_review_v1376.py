@@ -65,7 +65,16 @@ class Site:
             do_GET = _serve
             do_POST = _serve
 
-        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        # socketserver's listen backlog is 5. The leaky page opens six
+        # requests at once (the page, its script, a picture, a fetch, a
+        # beacon, a WebSocket), and on a loaded runner the accept thread
+        # fell behind: Windows refused the connection past the backlog, the
+        # browser gave up on /cdn.js and the server never saw it (v1.667.0's
+        # tests run, passed only on its retry). Room for every one of them.
+        class Srv(http.server.ThreadingHTTPServer):
+            request_queue_size = 128
+
+        self.srv = Srv(("127.0.0.1", 0), H)
         self.port = self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
