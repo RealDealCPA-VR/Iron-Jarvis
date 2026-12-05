@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Jarvis can read a program's window, with your permission per program (v1.668.0)
+## Jarvis can read a program's window, with your permission per program (v1.670.0)
 
 In a chat in Iron Jarvis on Windows you can now ask about another program's
 window: "what does the export screen in my notes program say?",
