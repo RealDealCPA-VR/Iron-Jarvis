@@ -303,6 +303,15 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("agents/runtime.py", "sandbox"): (
         2, "imports host_os_line from the sandbox and calls it once: the one line naming the "
            "PC's system for the model's prompt (platform.system()); it starts no program"),
+    ("agents/hand_over.py", "chat_post"): (
+        4, "next leaps 41-c: the sent chat's \"Sent to\" line (send_chat, after the chat arrived "
+           "whole there) and the new chat's lines on the taking computer (_make_chat, from "
+           "start_here, reached only through the peer door POST/PUT /peer/v1/hand-over); "
+           "send_chat runs from the chat's Send press or the send_to_computer tool, which changes "
+           "things, so the registry holds it in a rehearsal"),
+    ("agents/hand_over.py", "remote_agent"): (
+        1, "next leaps 41-c: send_chat finds the pairing's remote agent to open the answer's "
+           "room; reached only from the Send press or send_to_computer (held in a rehearsal)"),
     ("agents/delegate_tool.py", "remote_agent"): (
         1, "a helper's hand-off to a remote agent: held in a rehearsal (SIDE_DOORS remote_handoff)"),
     ("agents/remote.py", "remote_agent"): (

@@ -158,6 +158,8 @@ WEB_ONLY = {
 #: workbook open in Excel through Excel itself (no mouse, no keyboard, no
 #: screen), and the desktop line says that way in.
 EXCEL_ITSELF = {"excel_live_look", "word_live_look"}  # idea 32-a: Word, through Word itself
+#: Next leaps 41-c: sends this chat to a paired computer; it touches no screen.
+OTHER_COMPUTER = {"send_to_computer"}
 
 
 def test_no_built_in_tool_controls_the_desktop(tmp_path):
@@ -172,7 +174,7 @@ def test_no_built_in_tool_controls_the_desktop(tmp_path):
     }
     # Anti-vacuity: the net catches the web tools that are really there.
     assert {"browser_click", "page_type", "web_look"} <= sounds_like
-    assert sounds_like <= WEB_ONLY | EXCEL_ITSELF, sounds_like - WEB_ONLY - EXCEL_ITSELF
+    assert sounds_like <= WEB_ONLY | EXCEL_ITSELF | OTHER_COMPUTER, sounds_like - WEB_ONLY - EXCEL_ITSELF - OTHER_COMPUTER
     assert EXCEL_ITSELF <= names
     line = _line("desktop_control")
     # …and the line never claims more than that: an app the user connected
