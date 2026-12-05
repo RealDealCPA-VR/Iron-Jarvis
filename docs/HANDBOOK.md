@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A failed check on a Build › Code pull request is fixed by the same tool
+## A failed check on a Build › Code pull request is fixed by the same tool (v1.672.0)
 
 When a Build › Code session has opened a pull request, Iron Jarvis now watches
 its checks on GitHub, the way it already did for Chat › Code. When a check
@@ -167,7 +167,10 @@ changes you have not committed yet, or commits you have not pushed yet,
 Iron Jarvis does not fix the checks by itself (the reviewer would read your
 work as part of the fix): the line says so and offers **Fix it**, and once
 you push them (with **Push**, or by asking the session to push) the checks
-of that push are watched again.
+of that push are watched again. A push that went somewhere other than the
+pull request (another copy of the project, a mirror) is looked at on GitHub
+a few times in the first minutes, never more; until the pull request itself
+moves, the line stays as it was and nothing new is said.
 The same holds in Chat › Code. While Iron Jarvis
 commits and pushes a reviewed fix, a message you send is turned away with
 *try again in a moment*. **Emergency stop**
