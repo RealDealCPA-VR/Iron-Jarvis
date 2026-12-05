@@ -29,6 +29,7 @@ import { Button, ConfirmButton } from "@/components/ui";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   MERGE_POLL_MS,
+  SETTLE_POLL_MS,
   commitsWords,
   fileLines,
   landingFor,
@@ -36,15 +37,20 @@ import {
   mergeRunning,
   readMerge,
   readPreview,
+  readSettle,
   runningWords,
   secondsWords,
+  settleRunning,
   startMerge,
+  startSettle,
   stepEndWords,
   undoMerge,
   type LandPreview,
   type Landing,
   type MergeRecord,
   type NightLand,
+  type RowSettle,
+  type SettleView,
 } from "@/lib/nightLand";
 
 const QUIET_BUTTON =
@@ -264,6 +270,125 @@ function ResultLine({ merge, onChanged }: { merge: MergeRecord; onChanged: () =>
       ) : null}
       {problem ? (
         <p role="alert" className="break-words text-[12px] text-tone-danger">
+          {problem}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 25-b, R4.11: SETTLE IT, on a night task's row that would clash. The press
+ * sends exactly the clash the preview showed (its settle id); while it runs
+ * the row says "Settling the clash with main: 2 files (…)" and the record is
+ * read again only while it runs and the window is visible (SETTLE_POLL_MS).
+ * When it ends the preview is read again (so the row and Merge all follow
+ * what is true now) and the row says how it ended, from the record: settled
+ * and committed on the task's own branch, or its branch put back and why.
+ */
+export function SettleIt({
+  night,
+  taskId,
+  row,
+  look,
+  onChanged,
+}: {
+  night: string;
+  taskId: string;
+  /** What the night's preview says about this task's clash. */
+  row: RowSettle | undefined;
+  look: MergeLook;
+  onChanged: () => void;
+}) {
+  // The press's own record (and what a running one says on each read) until
+  // the preview is read again after it ends.
+  const [mine, setMine] = useState<SettleView | null>(null);
+  const [pressing, setPressing] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const shown = mine ?? row?.settle ?? null;
+  const running = settleRunning(shown);
+
+  const took = look.took;
+  const lookAgain = useCallback(async (): Promise<boolean> => {
+    try {
+      took(await readPreview(night));
+      return true;
+    } catch {
+      return false;
+    }
+  }, [took, night]);
+
+  const poll = useCallback(async () => {
+    if (!shown || !running) return;
+    try {
+      const s = await readSettle(shown.id);
+      if (!s) return;
+      setMine(s);
+      if (settleRunning(s)) return;
+      // It ended: the row and Merge all follow the preview read now.
+      if (await lookAgain()) setMine(null);
+      onChanged();
+    } catch {
+      // read again on the next beat
+    }
+  }, [shown, running, lookAgain, onChanged]);
+  useVisibleInterval(() => void poll(), SETTLE_POLL_MS, running);
+
+  async function press() {
+    if (pressing || !row?.settleId) return;
+    setPressing(true);
+    setProblem(null);
+    try {
+      const s = await startSettle(night, taskId, row.settleId);
+      if (s) setMine(s);
+    } catch (e) {
+      setProblem(errorWords(e));
+      // What it would settle changed since it was read: read it again.
+      await lookAgain();
+    }
+    setPressing(false);
+    onChanged();
+  }
+
+  if (!running && !row?.settleId && !shown && !problem) return null;
+  const base = row?.base || shown?.base || "main";
+  return (
+    <div data-testid={`settle-${taskId}`} className="space-y-1">
+      {running && shown ? (
+        <p
+          role="status"
+          data-testid={`settle-running-${taskId}`}
+          className="flex items-start gap-1.5 break-words text-[12px] text-zinc-300"
+        >
+          <Loader2 size={12} className="mt-[2px] shrink-0 animate-spin" aria-hidden />
+          <span className="min-w-0">{shown.words || `Settling the clash with ${base}…`}</span>
+        </p>
+      ) : null}
+      {!running && shown && shown.words ? (
+        <p data-testid={`settle-result-${taskId}`} data-state={shown.state} className="break-words text-[12px] text-zinc-400">
+          {shown.words}
+        </p>
+      ) : null}
+      {!running && row?.settleId ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <button
+            type="button"
+            data-testid={`settle-it-${taskId}`}
+            className={QUIET_BUTTON}
+            disabled={pressing}
+            onClick={() => void press()}
+            title={`Merges ${base} into this task's branch in its own copy, has Iron Jarvis settle the clash there, runs the tests and asks a reviewer. Only then is it committed on this branch.`}
+          >
+            {pressing ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
+            Settle it
+          </button>
+          <span className="min-w-0 flex-1 break-words text-[12px] text-zinc-500">
+            In this task&apos;s own copy, tested and reviewed first. Nothing goes into {base} and nothing is pushed.
+          </span>
+        </div>
+      ) : null}
+      {problem ? (
+        <p role="alert" data-testid={`settle-problem-${taskId}`} className="break-words text-[12px] text-tone-danger">
           {problem}
         </p>
       ) : null}

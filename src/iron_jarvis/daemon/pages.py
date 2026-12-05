@@ -67,7 +67,9 @@ PAGES: tuple[Page, ...] = (
          "its ⋯ menu there, and a coding session is archived or deleted from its menu in Code's list. Code's "
          "Last night view lists the night's tasks, and Merge all that passed merges every branch whose tests "
          "passed into your main branch, the tests run after each, with Undo; it never pushes, and chat does "
-         "not merge them.",
+         "not merge them. A row that would clash there offers Settle it: Iron Jarvis settles the clash on "
+         "that task's own branch, runs the tests and asks a reviewer before it commits, so Merge all can "
+         "take it; chat does not settle a clash.",
          routes=("chat",)),
     Page("page_build", "Build", "/terminals",
          "Terminals on this PC, and Build's Code view, where the user's own Claude Code, Codex, Pi, OpenCode "

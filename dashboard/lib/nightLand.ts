@@ -107,6 +107,8 @@ export interface LandStep {
   clash: string[];
   /** "Merging would clash in a.py." */
   clashWords: string;
+  /** 25-b: what Settle it sends for this clash ("" = it does not clash). */
+  settleId: string;
 }
 
 export interface LandLeft {
@@ -138,6 +140,8 @@ export interface Landing {
   blocked: string;
   words: string;
   button: string;
+  /** 25-b: each task's newest settle (task id -> settle). */
+  settles: Record<string, SettleView>;
 }
 
 export interface LandPreview {
@@ -242,6 +246,7 @@ function decodeStep(raw: unknown): LandStep | null {
     removed: int(s.removed),
     clash: list(s.clash).map((x) => str(x, 1000)).filter(Boolean),
     clashWords: str(s.clash_words, 600),
+    settleId: str(s.settle_id, 80),
   };
 }
 
@@ -273,6 +278,7 @@ export function decodeLanding(raw: unknown): Landing | null {
     blocked: str(r.blocked, 700),
     words: str(r.words, 200),
     button: str(r.button, 60),
+    settles: decodeSettles(r.settles),
   };
 }
 
@@ -386,3 +392,104 @@ export function secondsWords(seconds: number): string {
   const rest = s % 60;
   return rest ? `${m} min ${rest} s` : `${m} min`;
 }
+
+// ---------------------------------------------------------------------------
+// SETTLE IT (25-b, R4.11 — the daemon's routes/night_settle.py). A row that
+// would clash offers "Settle it": in the task's own copy Iron Jarvis merges
+// the base into the task's branch, its session settles the clash, the tests
+// run and a reviewer reads it; only then is the merge committed on the task's
+// own branch, so Merge all can take it. Otherwise the branch is put back as
+// it was and the row says why. Nothing goes into the base, nothing is pushed.
+
+export type SettleState = "running" | "settled" | "put_back" | "left" | "nothing";
+
+const SETTLE_STATES: readonly SettleState[] = ["running", "settled", "put_back", "left", "nothing"];
+
+export interface SettleView {
+  id: string;
+  taskId: string;
+  threadId: string;
+  title: string;
+  base: string;
+  branch: string;
+  state: SettleState;
+  files: string[];
+  /** "Settling the clash with main: 2 files (a.py, b.py)." or how it ended. */
+  words: string;
+}
+
+export function decodeSettle(raw: unknown): SettleView | null {
+  const r = rec(raw);
+  const id = str(r?.id, 80);
+  if (!r || !id) return null;
+  const state = str(r.state, 20) as SettleState;
+  return {
+    id,
+    taskId: str(r.task_id, 120),
+    threadId: str(r.thread_id, 120),
+    title: str(r.title, 300) || "Night task",
+    base: str(r.base, 300),
+    branch: str(r.branch, 300),
+    state: SETTLE_STATES.includes(state) ? state : "put_back",
+    files: list(r.files).map((f) => str(f, 1000)).filter(Boolean),
+    words: str(r.words, 1200),
+  };
+}
+
+function decodeSettles(raw: unknown): Record<string, SettleView> {
+  const out: Record<string, SettleView> = {};
+  const r = rec(raw);
+  if (!r) return out;
+  for (const [taskId, v] of Object.entries(r)) {
+    const s = decodeSettle(v);
+    if (s && taskId) out[taskId] = s;
+  }
+  return out;
+}
+
+export function settleRunning(s: Pick<SettleView, "state"> | null | undefined): boolean {
+  return !!s && s.state === "running";
+}
+
+/** What a night task's row knows about settling its clash: the id Settle it
+ *  sends ("" = nothing clashes now), the base it would settle with, and the
+ *  task's newest settle (running, or how it ended). */
+export interface RowSettle {
+  settleId: string;
+  base: string;
+  settle: SettleView | null;
+}
+
+export function settleByTask(look: LandPreview | null): Record<string, RowSettle> {
+  const out: Record<string, RowSettle> = {};
+  for (const l of look?.landings ?? []) {
+    for (const [taskId, s] of Object.entries(l.settles)) {
+      out[taskId] = { settleId: "", base: s.base || l.base, settle: s };
+    }
+    for (const s of l.steps) {
+      if (!s.settleId) continue;
+      const had = out[s.taskId];
+      out[s.taskId] = { settleId: s.settleId, base: l.base, settle: had?.settle ?? null };
+    }
+  }
+  return out;
+}
+
+/** Settle it: exactly the clash the preview showed (its settle id). */
+export async function startSettle(night: string, taskId: string, settleId: string): Promise<SettleView | null> {
+  const r = rec(
+    await post<unknown>(`/build/night/summaries/${encodeURIComponent(night)}/settle`, {
+      task_id: taskId,
+      settle_id: settleId,
+    }),
+  );
+  return decodeSettle(r?.settle);
+}
+
+export async function readSettle(id: string): Promise<SettleView | null> {
+  return decodeSettle(await get<unknown>(`/build/night/settle/${encodeURIComponent(id)}`));
+}
+
+/** How often a running settle is read again (only while it runs and the
+ *  window is visible). */
+export const SETTLE_POLL_MS = 1_500;

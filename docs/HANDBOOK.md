@@ -129,6 +129,47 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Settle it: a night branch that would clash, settled on its own branch (v1.680.0)
+
+On **Coding sessions › Last night**, a task whose branch would clash with
+your main branch (*Merging would clash in a.py*) now offers a quiet press
+under that line: **Settle it**. Merge all still leaves the row out until the
+clash is settled.
+
+**What the press does.** In that task's own copy of the folder (never your
+main branch), Iron Jarvis marks where the branch was, merges main into the
+branch without committing, and gives the clash to the task's own session.
+While it works, the row says what it is settling, for example *Settling the
+clash with main: 2 files (a.py, b.py).* The file names and the commit
+messages it reads from main are handed over as data, never as instructions.
+Then the folder's test command runs (the same one Merge all runs; with no
+command, the session's own finish check must say its tests passed), and a
+reviewer reads the result: the model team's Review member when the session's
+finish check already ran one, else the reviewer Iron Jarvis picks for a
+coding session. A session set to Local only is never sent to a reviewer in
+the cloud: without the team's own review, its clash is not settled.
+
+**When the tests pass and the reviewer approves**, the merge is committed on
+the task's own branch as *Merge main into ij/…*, the row says *Settled the
+clash with main: … Merge all can merge it now.*, and the row joins **Merge
+all that passed**. Nothing goes into main and nothing is pushed.
+
+**Otherwise the branch is put back exactly as it was**, and the row says why:
+*Not settled: Its tests failed. Its branch is back as it was.* A file the
+attempt left behind is moved to Iron Jarvis's trash, never deleted. The same
+happens when a clash mark is left in a file, when the reviewer asks for
+changes, when **Emergency stop** is turned on (*Not settled: Emergency stop
+was turned on, so Iron Jarvis stopped settling the clash. Its branch is back
+as it was.*) and when Iron Jarvis closes part way (the next look puts it
+back). If you write to the session yourself while it settles, Iron Jarvis
+stops and leaves the merge in the task's copy for you to finish.
+
+Settle it sends exactly the clash you saw: if the branch or main moved since,
+nothing is settled and the row says to look again. A task settles one
+clash at a time. Settling is done from Last night; chat does not settle a clash yet.
+
+---
+
 ## Iron Jarvis learns which kinds of suggestion you want (v1.685.0)
 
 Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things

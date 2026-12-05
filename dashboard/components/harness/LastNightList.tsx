@@ -38,8 +38,8 @@ import {
   type AttemptsCard,
 } from "@/lib/buildAttempts";
 import { getSession } from "@/lib/buildSessions";
-import { LastNightMerge, useMergeLook } from "@/components/harness/LastNightMerge";
-import { clashByTask } from "@/lib/nightLand";
+import { LastNightMerge, SettleIt, useMergeLook, type MergeLook } from "@/components/harness/LastNightMerge";
+import { clashByTask, settleByTask, type RowSettle } from "@/lib/nightLand";
 import { providerDisplay } from "@/lib/onboarding";
 import { runsItselfWords, sealedWords } from "@/lib/sealedRoom";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
@@ -90,13 +90,20 @@ async function readRowAttempts(threadId: string): Promise<RowAttempts | null> {
 
 function NightTaskRow({
   row,
+  night,
   clash,
+  settle,
+  look,
   onChanged,
   onOpenSession,
 }: {
   row: NightRow;
+  night: string;
   /** 25-a: "Merging would clash in a.py." from the night's preview ("" = none). */
   clash: string;
+  /** 25-b: Settle it for that clash, and this task's newest settle. */
+  settle: RowSettle | undefined;
+  look: MergeLook;
   onChanged: () => void;
   onOpenSession: (threadId: string, opts?: { changes?: boolean }) => void;
 }) {
@@ -227,6 +234,8 @@ function NightTaskRow({
           {clash}
         </p>
       ) : null}
+      {/* 25-b: "Settle it" under the clash; while it runs, what it is settling. */}
+      <SettleIt night={night} taskId={row.id} row={settle} look={look} onChanged={onChanged} />
       {row.committedWords || row.commitNote ? (
         <p data-testid={`last-night-commit-${row.id}`} className="break-words text-[12px] text-zinc-500">
           {row.committedWords || row.commitNote}
@@ -399,6 +408,7 @@ function NightBlock({
   // summary's beat), so a clash is on its row before anything is pressed.
   const look = useMergeLook(summary.night, summary.land, active);
   const clashes = clashByTask(look.look);
+  const settles = settleByTask(look.look);
   return (
     <>
       {/* 25-a: "5 of 6 passed their tests. Merge all 5", at the top of the night. */}
@@ -408,7 +418,10 @@ function NightBlock({
           <NightTaskRow
             key={r.id}
             row={r}
+            night={summary.night}
             clash={clashes[r.id] ?? ""}
+            settle={settles[r.id]}
+            look={look}
             onChanged={onChanged}
             onOpenSession={onOpenSession}
           />
