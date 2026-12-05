@@ -120,8 +120,31 @@ def main() -> int:
     out["workers_started"] = svc.started
     out["budget_first_s"] = S.START_S + S.SENTENCE_S
     out["ok"] = ok and svc.started == 1
+    if not out["ok"]:
+        out["in_process"] = in_process(M.folder(home))
     print(json.dumps(out))
     return 0 if out["ok"] else 1
+
+
+def in_process(where: Path) -> dict:
+    """After a failure: the same engine run in THIS process, stage by stage,
+    so the log says which stage is slow or which one raised."""
+    import traceback
+
+    from iron_jarvis import tts_worker as W
+
+    stages: dict = {}
+    t = time.monotonic()
+    try:
+        engine = W.KokoroEngine(where)
+        stages["load_s"] = round(time.monotonic() - t, 2)
+        for voice, text in SENTENCES:
+            t = time.monotonic()
+            wav, seconds = engine.speak(text, voice)
+            stages[voice] = {"speak_s": round(time.monotonic() - t, 2), "audio_s": seconds, **measure(wav)}
+    except Exception:  # noqa: BLE001 — reported, this is a diagnosis
+        stages["error"] = traceback.format_exc()[-1500:]
+    return stages
 
 
 if __name__ == "__main__":

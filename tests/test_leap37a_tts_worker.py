@@ -404,10 +404,32 @@ def test_the_worker_exits_after_its_idle_time():
         yield from ()
 
     start = time.monotonic()
-    assert W.serve(lines(), lambda s: None, make=_FakeEngine, idle_s=0.2) == "idle"
+    # main() ends the process in on_idle; here it lets the input end.
+    assert W.serve(lines(), lambda s: None, make=_FakeEngine, idle_s=0.2, on_idle=never.set) == "idle"
     assert time.monotonic() - start < 5
-    never.set()
     assert W.IDLE_S == 300.0  # the plan's five minutes
+
+
+def test_the_first_sentence_comes_back_when_the_engine_loads_native_dlls(tmp_path):
+    """The real loop over a real stdin pipe, with an engine that imports
+    numpy and onnxruntime on the first sentence (as KokoroEngine does). Read
+    on a thread, the stdin pipe made that import wait forever on Windows."""
+    import subprocess
+
+    child = Path(__file__).parent / "fixtures" / "dll_loading_tts_worker_leap37a.py"
+    proc = procs.spawn([sys.executable, str(child)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL)
+    got: list[bytes] = []
+    reader = threading.Thread(target=lambda: got.append(proc.stdout.readline()), daemon=True)
+    try:
+        proc.stdin.write((json.dumps({"op": "speak", "folder": str(tmp_path), "text": "hi"}) + "\n").encode())
+        proc.stdin.flush()
+        reader.start()
+        reader.join(90)
+        assert got and json.loads(got[0])["ok"] is True, "the first sentence never came back"
+    finally:
+        procs.kill_tree(proc)
+        procs.release(proc)
 
 
 class _FakeInput:

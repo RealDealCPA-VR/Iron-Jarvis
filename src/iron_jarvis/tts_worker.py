@@ -28,9 +28,10 @@ from __future__ import annotations
 import base64
 import io
 import json
-import queue
+import os
 import sys
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -188,38 +189,64 @@ def serve(
     *,
     make: Callable[[str], Any] = KokoroEngine,
     idle_s: float = IDLE_S,
+    on_idle: "Callable[[], None] | None" = None,
 ) -> str:
-    """The worker's loop: one answer line per request line. Returns why it
-    ended: ``"idle"`` (no request for ``idle_s``) or ``"eof"``."""
-    inbox: "queue.Queue[str | None]" = queue.Queue()
+    """The worker's loop: one answer line per request line, read and answered
+    on THIS thread. Returns why it ended: ``"eof"``, or ``"idle"`` once
+    ``on_idle`` was called (no request for ``idle_s``; :func:`main` ends the
+    process there).
 
-    def _read() -> None:
-        try:
-            for line in lines:
-                inbox.put(line)
-        finally:
-            inbox.put(None)
+    NO THREAD READS STDIN WHILE A SENTENCE IS MADE. On Windows a DLL that
+    loads (numpy's, onnxruntime's) asks the process's standard handles for
+    their type, and that call waits for as long as another thread is blocked
+    reading the stdin pipe: the first sentence then never came back (the
+    release probe's first run, 2026-12-05; reproduced from source). The
+    watchdog that ends an idle worker only reads the clock."""
+    lock = threading.Lock()
+    state = {"busy": False, "last": time.monotonic(), "idle": False}
+    done = threading.Event()
 
-    threading.Thread(target=_read, name="tts-stdin", daemon=True).start()
+    def _watch() -> None:
+        while not done.is_set():
+            with lock:
+                left = idle_s - (time.monotonic() - state["last"])
+                fire = not state["busy"] and left <= 0 and not state["idle"]
+                if fire:
+                    state["idle"] = True
+            if fire:
+                if on_idle is not None:
+                    on_idle()
+                return
+            done.wait(min(max(left, 0.05), 1.0))
+
+    threading.Thread(target=_watch, name="tts-idle", daemon=True).start()
     engines: dict[str, Any] = {}
-    while True:
-        try:
-            line = inbox.get(timeout=idle_s)
-        except queue.Empty:
-            return "idle"
-        if line is None:
-            return "eof"
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-            if not isinstance(req, dict):
-                raise ValueError("not an object")
-        except ValueError:
-            write(json.dumps({"ok": False, "kind": "read", "error": "the request was not understood"}))
-            continue
-        write(json.dumps(_answer(req, engines, make)))
+    try:
+        for line in lines:
+            with lock:
+                if state["idle"]:
+                    break
+                state["busy"] = True
+            try:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    req = json.loads(line)
+                    if not isinstance(req, dict):
+                        raise ValueError("not an object")
+                except ValueError:
+                    write(json.dumps({"ok": False, "kind": "read", "error": "the request was not understood"}))
+                    continue
+                write(json.dumps(_answer(req, engines, make)))
+            finally:
+                with lock:
+                    state["busy"] = False
+                    state["last"] = time.monotonic()
+    finally:
+        done.set()
+    with lock:
+        return "idle" if state["idle"] else "eof"
 
 
 def main() -> int:
@@ -229,7 +256,14 @@ def main() -> int:
         out.write(text + "\n")
         out.flush()
 
-    serve(sys.stdin, _write)
+    def _idle() -> None:
+        # The main thread is blocked reading stdin: end the process here.
+        try:
+            out.flush()
+        finally:
+            os._exit(0)
+
+    serve(sys.stdin, _write, on_idle=_idle)
     return 0
 
 
