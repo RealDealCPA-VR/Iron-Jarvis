@@ -54,6 +54,10 @@ QUEUE_MAX = 4
 STOPPED_KEPT = 64
 SENTENCE_S = 10.0
 START_S = 20.0
+#: How long an ended worker is waited for once it is killed, so it is reaped:
+#: on Linux and macOS a killed child stays a zombie (its pid still answers)
+#: until its parent waits for it. After a kill this takes milliseconds.
+REAP_S = 2.0
 WORKER_SUBCOMMAND = "tts-worker"
 
 BACKENDS = ("this_pc", "system")
@@ -262,6 +266,10 @@ class SpeakService:
 
         try:
             procs.kill_tree(worker.proc)
+            try:
+                worker.proc.wait(timeout=REAP_S)
+            except Exception:  # noqa: BLE001 — bounded; a kill that failed is not waited on longer
+                pass
         finally:
             try:
                 procs.release(worker.proc)

@@ -133,6 +133,15 @@ def test_a_hung_worker_is_killed_at_its_deadline_and_the_next_sentence_starts_a_
     try:
         asyncio.run(svc.speak("Warm up.", "af_heart"))  # a started worker: 10 s budget
         first = int(pids.read_text().split()[0])
+        first_proc = svc._worker.proc
+        waits: list[object] = []
+        real_wait = first_proc.wait
+
+        def wait(timeout=None):
+            waits.append(timeout)
+            return real_wait(timeout=timeout)
+
+        first_proc.wait = wait
         clock.fast = True
         with pytest.raises(S.SpeakRefused) as hung:
             asyncio.run(svc.speak("Now sleep forever.", "af_heart"))
@@ -140,6 +149,10 @@ def test_a_hung_worker_is_killed_at_its_deadline_and_the_next_sentence_starts_a_
         assert hung.value.status == 503
         assert "did not answer within 10 seconds" in hung.value.words
         assert "this computer's own voice read it" in hung.value.words  # D-37.4's words
+        # Reaped when it is ended (v1.668.1): on Linux a killed child that
+        # nobody waits for stays a zombie, and its pid still answers.
+        assert waits and all(t is not None and t <= S.REAP_S for t in waits)  # waited for, bounded
+        assert first_proc.returncode is not None
         # Killed as a tree: the process is gone.
         for _ in range(50):
             if not _pid_alive(first):
