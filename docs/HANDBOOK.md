@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.665.0 (2026-11-19).*
+holds itself to. Current as of v1.666.0 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,21 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## A copied fix request says what Iron Jarvis took your request to need (v1.666.0)
+
+When you copy a reply with the bug button (**Copy as a fix request**), the
+report now has a part headed "What Iron Jarvis took the request to need": the
+features Iron Jarvis picked for your request, and for each one whether it was
+ready to use, asked you first, or had no place in that reply and why. When
+Iron Jarvis did not look the request up in time, or the lookup was off, one
+plain line says so. Only the features' names are kept, never your words, and
+the record is still there after Iron Jarvis restarts. A feature it picked that
+could not be used in a reply is no longer dropped in silence: the model is
+told in that same reply, and the report shows it. Nothing else changes on
+screen, and a Local only chat still copies nothing.
 
 ---
 

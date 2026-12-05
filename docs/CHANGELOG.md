@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.666.0
+
+**A copied fix request says what Iron Jarvis took your request to need.** When you copy a reply with the bug button (**Copy as a fix request**), the report now has a part headed "What Iron Jarvis took the request to need": the features Iron Jarvis picked for your request, and for each one whether it was ready to use, asked you first, or had no place in that reply and why.
+
 ## v1.665.0
 
 **What the agent checked in its browser, step by step, under the reply.** When a reply in a coding session (Chat › Code) has the agent check a page in its own invisible browser (opening it, clicking, typing into a field, reading it), the reply ends with one line such as **Checked in the browser: 6 steps**.
@@ -77,7 +81,3 @@
 ## v1.651.0
 
 **A goal keeps its list from one try to the next.** A goal from chat now keeps one list of what there is to do, and every try works from it.
-
-## v1.650.0
-
-**Add an extension by its address, then sign in once.** An extension a company runs on the web can now be added by its address alone, with one sign-in on that company's own page in your browser: there is no key to copy and no app to register.
