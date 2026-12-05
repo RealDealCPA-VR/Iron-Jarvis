@@ -137,12 +137,15 @@ owner answers on Improvements (``improve/undo_change``, through its route).
   first, ONE request through the budget with the session's own model,
   account and Local only reading, given back when nothing was sent.
 * ``memory_review``: once a week (:func:`memory_review_due`, counting one
-  the owner ran), and only when the steward's plan has new conversations,
-  the memory review's own run (``routes/memory_review``: one plan, one
-  prompt, one record), counted as ONE request, its model asked of the budget
+  the owner ran), and only when the steward's plan has conversations no
+  memory review read yet: the memory review's plan and prompt
+  (``routes/memory_review``), run SUGGEST-ONLY (:data:`TIDY_UP_TOOLS`, no
+  tool that writes memory) and not recorded as a review (the facts wait for
+  the owner's own review), counted as ONE request, its model asked of the budget
   before it starts and held for the whole run (:func:`_run_memory_review`).
-* A MISSED NIGHT (D-17.2: no pass began in its window, the PC was off or
-  asleep) is caught up ONCE, outside the window, after 30 idle minutes, never
+* A MISSED NIGHT (D-17.2: no pass began in its window: the PC was off or
+  asleep, or every look in it was held by work) is caught up ONCE, outside
+  the window, after 30 idle minutes (each catch-up its own), never
   within 2 hours of the next opening (:func:`_catch_up_wait`). Idle = Iron
   Jarvis idle now (:func:`busy_reason`) and, from the desktop app's report
   (``POST /system/idle``, sent while :func:`catch_up_wanted`), the PC had
@@ -221,6 +224,10 @@ MEMORY_REVIEW_TIMEOUT_S = 1800.0
 #: the PC has been idle this long, and never this close to the next opening.
 CATCH_UP_IDLE_S = 1800.0
 CATCH_UP_BEFORE_OPEN_S = 7200.0
+#: Two looks further apart than this (the loop looks every
+#: :data:`PASS_EVERY_S`) mean the PC slept, or Iron Jarvis was not looking,
+#: in between: Iron Jarvis's own count of idle minutes starts again.
+CATCH_UP_GAP_S = 2 * PASS_EVERY_S
 #: The desktop app's report of the PC's idle time counts while it is this
 #: fresh (it reports every 5 minutes while a catch-up waits).
 IDLE_REPORT_FRESH_S = 420.0
@@ -258,6 +265,23 @@ WHY_LIBRARY = "Written from a coding session's work that waited while its accoun
 WHY_LIBRARY_RUNNING = "a look back at that coding session is running now"
 WHY_NO_MEMORY_REVIEW = "the memory tidy-up is not available"
 MEMORY_ORIGIN = "memory-review"
+#: 17-c: the night's memory tidy-up SUGGESTS only. Its run's whole roster:
+#: reads, and ``memory_propose`` (which writes no memory: it queues one
+#: suggestion for the owner's Accept). No tool that writes memory (no
+#: ``ltm_append``, ``memory_write``, ...), and a roster with no writer on it
+#: never gains one from its task's words (``agents/runtime.arm_for_task``):
+#: the tool registry refuses any other tool the model names.
+TIDY_UP_TOOLS: tuple[str, ...] = (
+    "history_search", "recall", "ltm_search", "memory_search", "memory_read", "memory_propose",
+)
+#: What the night's tidy-up is told before the memory review's own prompt.
+TIDY_UP_NOTE = (
+    "This is the night review's memory tidy-up. It runs while nobody is watching, so it changes "
+    "nothing in memory: `ltm_append` is not one of your tools here. Skip step 3 below and write no "
+    "new note; new facts wait for a memory review the user starts. Do step 4: file each housekeeping "
+    "suggestion with `memory_propose`, and the user accepts or declines each one. Finish with how "
+    "many suggestions you filed."
+)
 
 #: The suggestion makers, in the order a pass runs them: ``(name, what it
 #: does)``. Ideas 19, 20 and 21 add rows (and a runner in ``_RUNNERS``).
@@ -288,9 +312,10 @@ PROPOSERS: tuple[tuple[str, str], ...] = (
     # account was at or near its limit) gets its lesson tonight, on the
     # session's own model and account (``harness/library.reflect``).
     ("library", "a lesson from a coding session's work that waited while its account was busy"),
-    # 17-c: once a week, when there are new conversations, memory is tidied
-    # (the memory review's own run, ``routes/memory_review``); its
-    # suggestions wait on Improvements under Memory tidy-up.
+    # 17-c: once a week, when there are conversations no memory review read
+    # yet, memory is tidied, suggest-only (the memory review's plan and
+    # prompt, ``routes/memory_review``, on a roster with no memory writer);
+    # its suggestions wait on Improvements under Memory tidy-up.
     ("memory_review", "the weekly memory tidy-up, when there are new conversations to read"),
 )
 
@@ -353,8 +378,12 @@ class _Idle:
         self.lock = threading.Lock()
         #: The desktop app's last report: (seconds with no input, when).
         self.report: "tuple[float, datetime] | None" = None
-        #: Since when every look outside the window found Iron Jarvis idle.
+        #: Since when every look outside the window found Iron Jarvis idle
+        #: (only while a catch-up waits: None again whenever none does).
         self.since: "datetime | None" = None
+        #: When the last look that read it was (a longer gap than
+        #: :data:`CATCH_UP_GAP_S` starts ``since`` again).
+        self.last_look: "datetime | None" = None
         #: A missed night's catch-up is waiting (the desktop app then reports
         #: the PC's idle time: ``GET /system/activity``'s ``idle_wanted``).
         self.wanted = False
@@ -411,16 +440,40 @@ def pc_idle_seconds(platform: Any, at: datetime) -> "float | None":
 
 def catch_up_wanted(platform: Any) -> bool:
     """Is a missed night's catch-up waiting for the PC to be idle? (Read by
-    ``GET /system/activity`` every few seconds: a flag, no table.)"""
+    ``GET /system/activity`` every few seconds: a flag, no table.) Never
+    while the night review is off or Emergency stop is on, whatever the
+    flag still says (the next look clears it)."""
+    config = getattr(platform, "config", None)
+    try:
+        if not enabled(config) or _stopped(config):
+            return False
+    except Exception:  # noqa: BLE001 — a setting that cannot be read asks for nothing
+        return False
     state = _idle(platform)
     with state.lock:
         return bool(state.wanted)
 
 
 def _set_wanted(platform: Any, wanted: bool) -> None:
+    """Say whether a catch-up waits. When none does, Iron Jarvis's own count
+    of idle minutes is forgotten too: the next catch-up waits its own 30
+    idle minutes, counted from its own first look."""
     state = _idle(platform)
     with state.lock:
         state.wanted = bool(wanted)
+        if not wanted:
+            state.since = None
+            state.last_look = None
+
+
+def _restart_idle(platform: Any) -> None:
+    """A catch-up pass begins: the idle minutes it waited for are used up (a
+    catch-up stopped midway waits 30 idle minutes again, unless the desktop
+    app says the PC has had no input that long)."""
+    state = _idle(platform)
+    with state.lock:
+        state.since = None
+        state.last_look = None
 
 
 def catch_up_hours(config: Any, at: datetime) -> bool:
@@ -455,18 +508,19 @@ def _idle_for_catch_up(d: Any, at: datetime) -> str:
     platform = d.platform
     state = _idle(platform)
     busy = busy_reason(d, at)
-    if busy:
-        with state.lock:
-            state.since = None
-        return busy
-    seconds = pc_idle_seconds(platform, at)
-    if seconds is not None:
-        if seconds < CATCH_UP_IDLE_S:
-            with state.lock:
-                state.since = None
-            return CATCH_UP_IN_USE
-        return ""
+    seconds = None if busy else pc_idle_seconds(platform, at)
+    # One lock for the whole reading and writing of the count.
     with state.lock:
+        last, state.last_look = state.last_look, at
+        if busy or (seconds is not None and seconds < CATCH_UP_IDLE_S):
+            state.since = None
+            return busy or CATCH_UP_IN_USE
+        if seconds is not None:
+            return ""
+        if last is None or last > at or (at - last).total_seconds() > CATCH_UP_GAP_S:
+            # The first look of this wait, or the first after a gap (the PC
+            # slept): the 30 minutes start now.
+            state.since = None
         if state.since is None or state.since > at:
             state.since = at
         since = state.since
@@ -871,8 +925,9 @@ def memory_why(n: int) -> str:
     """Why the review made a memory tidy-up suggestion."""
     n = int(n)
     if n <= 0:
-        return "Found while tidying memory over the conversations since the last tidy-up."
-    return f"Found while tidying memory over {n} conversation{'' if n == 1 else 's'} since the last tidy-up."
+        return "Found while tidying memory over conversations no memory review has read yet."
+    return (f"Found while tidying memory over {n} conversation{'' if n == 1 else 's'} "
+            "no memory review has read yet.")
 
 
 def _parse_utc(text: Any) -> "datetime | None":
@@ -2263,15 +2318,36 @@ async def _run_library(platform: Any, job: dict[str, Any], night: str) -> tuple[
                 log.warning("night review: a kept coding-session stretch could not be given back", exc_info=True)
 
 
+def tidy_up_task(plan: "dict[str, Any] | None") -> str:
+    """The night's tidy-up prompt: :data:`TIDY_UP_NOTE`, then the memory
+    review's own (the steward's plan, with how to file a suggestion)."""
+    from ..daemon.routes import memory_review as MR
+
+    return TIDY_UP_NOTE + "\n\n" + MR.review_task(plan)
+
+
+def tidy_up_definition() -> Any:
+    """The night's tidy-up run's definition: a reviewer whose roster is
+    :data:`TIDY_UP_TOOLS` and nothing else."""
+    from ..agents.types import AgentDefinition, AgentType, get_agent_definition
+
+    base = get_agent_definition(AgentType.REVIEWER)
+    return AgentDefinition(type=AgentType.REVIEWER, system_prompt=base.system_prompt, tools=list(TIDY_UP_TOOLS))
+
+
 async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> tuple[dict[str, Any], list]:
-    """17-c: the weekly memory tidy-up, through the memory review's own body
-    (``routes/memory_review``: the steward's plan, its prompt, the run
-    recorded so the review point moves only on a finished run). An agent
+    """17-c: the weekly memory tidy-up: the steward's plan, read over the
+    memory review's own prompt (``routes/memory_review.review_task``), run
+    SUGGEST-ONLY (:func:`tidy_up_definition`: no tool that writes memory;
+    :data:`TIDY_UP_NOTE`). It does not move the memory review's review
+    point (the steward's record is not written), so the facts in those
+    conversations still wait for a memory review the owner starts. An agent
     run, so its model is asked of the night budget BEFORE it starts and it
     is counted as ONE request; it runs pinned to that model (a model hold:
     no failover, no other provider), as background work, Local only when it
     reads Local only work, and is stopped with the pass (Emergency stop, the
     time limit). Its suggestions are the ones it filed that still wait."""
+    from ..agents.types import AgentType
     from ..core.models import Session
     from ..daemon.routes import memory_review as MR
     from ..memory.proposals import MemoryProposalRecord
@@ -2289,8 +2365,8 @@ async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> 
     options = {"local_only": True} if job.get("local_only") else None
     try:
         session = await orchestrator.create_session(
-            MR.review_task(plan), provider=job["provider"], model=job["model"] or None,
-            origin=MEMORY_ORIGIN, options=options,
+            tidy_up_task(plan), agent_type=AgentType.REVIEWER, provider=job["provider"],
+            model=job["model"] or None, origin=MEMORY_ORIGIN, options=options,
         )
     except Exception as exc:  # noqa: BLE001 — refused at the door: a reason, never a crash
         if _egress.refusal_of(exc) is not None:
@@ -2303,7 +2379,7 @@ async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> 
     # the run's task carries it), and the pass's background mark.
     token = _hold.set_hold(job["provider"], job["model"])
     try:
-        run = asyncio.ensure_future(MR.run_and_record(platform.engine, orchestrator, steward, plan, session.id))
+        run = asyncio.ensure_future(_tidy_up(orchestrator, session.id))
     finally:
         _hold.reset_hold(token)
     try:
@@ -2335,6 +2411,19 @@ async def _run_memory_review(platform: Any, job: dict[str, Any], night: str) -> 
     if made:
         return {**_entry(job, MADE), "asked": True}, made
     return {**_entry(job, NOTHING, "" if status == "completed" else WHY_FAILED), "asked": True}, []
+
+
+async def _tidy_up(orchestrator: Any, session_id: str) -> Any:
+    """Run the tidy-up session with its suggest-only definition. NEVER
+    raises but a cancel (the pass stopped). Records nothing in the memory
+    review's own record (its review point stays where it was)."""
+    try:
+        return await orchestrator.run_session(session_id, tidy_up_definition())
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — a failed run is a failed entry, not a crash
+        log.info("night review: the memory tidy-up failed", exc_info=True)
+        return None
 
 
 async def _arm_account(platform: Any, job: dict[str, Any]) -> Any:
@@ -2864,8 +2953,12 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
     platform = d.platform
     config = platform.config
     if asked is None and not enabled(config):
+        # 17-c: no catch-up waits while the review is off (the desktop app
+        # stops reporting the PC's idle time).
+        _set_wanted(platform, False)
         return None
     if _stopped(config):
+        _set_wanted(platform, False)
         return {"skipped": SKIP_STOPPED}
     # The clock is read again before each suggestion maker (the window may
     # close mid-pass); a test's fixed ``now`` stays fixed.
@@ -2892,13 +2985,15 @@ async def review_pass(d: Any, *, now: "datetime | None" = None,
             return {"skipped": SKIP_WINDOW}
         await announce_once(platform, night)
         await phone_once(platform, night)
-        # 17-c (D-17.2): a night no pass began in (the PC was off or asleep)
+        # 17-c (D-17.2): a night no pass began in (the PC was off or asleep,
+        # or every look in its window was held by work)
         # is caught up ONCE, now, after 30 idle minutes, never within 2
         # hours of the next opening.
         wait = await asyncio.to_thread(_catch_up_wait, d, at, night)
         if wait:
             return {"skipped": SKIP_WINDOW, "catch_up": wait}
         catch_up = True
+        _restart_idle(platform)
     elif asked is None:
         _set_wanted(platform, False)
     if _IN_PASS:

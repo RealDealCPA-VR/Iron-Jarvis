@@ -7,11 +7,15 @@ record every call they are sent, and time is an injected clock (no sleep).
 
 What is pinned, each with the way it would fail:
 
-* a night no pass began in (the PC was off or asleep) is reviewed ONCE the
-  next day, only after 30 idle minutes, never twice, and never within 2
-  hours of the next window opening (D-17.2); the desktop app's report of
-  the PC's idle time decides when it has one (``POST /system/idle``), and
-  ``GET /system/activity`` asks for it only while a catch-up waits;
+* a night whose review did not run (the PC was off or asleep) is reviewed
+  ONCE the next day, only after 30 idle minutes, never twice, and never
+  within 2 hours of the next window opening (D-17.2); the desktop app's
+  report of the PC's idle time decides when it has one (``POST
+  /system/idle``), and ``GET /system/activity`` asks for it only while a
+  catch-up waits (never while the review is off or Emergency stop is on);
+* every catch-up waits its OWN 30 idle minutes: a second missed night in a
+  row, a look after the PC slept, a catch-up stopped midway, and one the
+  review was switched off for all start the count again;
 * a catch-up stopped midway (the PC is in use again) carries on at a later
   idle look without running a job twice, and one still unfinished 2 hours
   before the next opening is ended and rung once;
@@ -22,7 +26,9 @@ What is pinned, each with the way it would fail:
 * the memory tidy-up runs at most once a week, only when the steward's plan
   has new conversations, counted as ONE request, held to the budget's model
   as background work, Local only when it reads Local only work; its
-  suggestions say why they were made.
+  suggestions say why they were made; it SUGGESTS only: its run's roster
+  has no tool that writes memory, the tool registry refuses ``ltm_append``
+  in it, and the memory review's review point does not move.
 """
 
 from __future__ import annotations
@@ -99,11 +105,13 @@ def test_a_missed_night_runs_once_after_30_idle_minutes_and_never_twice(desk):
     _ran_out_of_steps(desk, roster, 4)
     assert _row(desk) is None  # no pass began in the night's window
 
-    # The first idle look of the morning: not yet 30 idle minutes.
+    # The first idle look of the morning: not yet 30 idle minutes (the loop
+    # looks every 5 minutes).
     first = _look(desk, MORNING)
     assert first == {"skipped": NR.SKIP_WINDOW, "catch_up": NR.CATCH_UP_WAIT}, first
     assert _activity(desk, MORNING)["idle_wanted"] is True
-    assert _look(desk, MORNING + timedelta(minutes=20))["catch_up"] == NR.CATCH_UP_WAIT
+    for minutes in range(5, 30, 5):
+        assert _look(desk, MORNING + timedelta(minutes=minutes))["catch_up"] == NR.CATCH_UP_WAIT
     assert desk.router.calls == [] and _row(desk) is None
 
     # 30 idle minutes: the night's review runs, as the night's would have.
@@ -237,6 +245,115 @@ def test_a_catch_up_unfinished_two_hours_before_the_window_is_ended_and_rung_onc
     assert notice["made"] == 1
     _look(desk, evening + timedelta(minutes=30))
     assert len(_notices(desk)) == 1 and len(desk.router.calls) == 1
+
+
+def _looks(desk, start, minutes, every=5):
+    """The loop's looks every ``every`` minutes from ``start`` for
+    ``minutes`` minutes (``start`` included, the end not)."""
+    return [_look(desk, start + timedelta(minutes=m)) for m in range(0, minutes, every)]
+
+
+def _caught_up_at(desk, start) -> None:
+    """A catch-up that waits its 30 idle minutes from ``start`` and runs."""
+    for res in _looks(desk, start, 30):
+        assert res == {"skipped": NR.SKIP_WINDOW, "catch_up": NR.CATCH_UP_WAIT}, res
+    out = _look(desk, start + timedelta(minutes=30))
+    assert out.get("state") == NR.DONE and out.get("catch_up") is True, out
+
+
+@pytest.mark.parametrize("report_on_day_one", [False, True])
+def test_a_second_missed_night_in_a_row_waits_its_own_30_idle_minutes(desk, report_on_day_one):
+    # A laptop that sleeps every night: one process, two missed nights.
+    roster = _agent(desk)
+    _ran_out_of_steps(desk, roster, 4)
+    if report_on_day_one:
+        _idle(desk, MORNING, 45 * 60)
+        assert _look(desk, MORNING).get("state") == NR.DONE
+    else:
+        _caught_up_at(desk, MORNING)
+    day_two = MORNING + timedelta(days=1)
+    night_two = IN_WINDOW.date().isoformat()
+    assert night_two != NIGHT and _row(desk, night_two) is None
+    # The first look after the PC wakes: the owner is just sitting down.
+    first = _look(desk, day_two)
+    assert first == {"skipped": NR.SKIP_WINDOW, "catch_up": NR.CATCH_UP_WAIT}, first
+    assert _row(desk, night_two) is None
+    _caught_up_at(desk, day_two)
+    assert _row(desk, night_two).catch_up_at is not None
+
+
+def test_a_catch_up_that_stopped_waiting_starts_the_count_again(desk, monkeypatch):
+    # The gap rule is set aside: ONLY the reset when no catch-up waits holds
+    # the next morning's catch-up back.
+    monkeypatch.setattr(NR, "CATCH_UP_GAP_S", 10 * 24 * 3600.0)
+    evening = _local(IN_WINDOW, 20, 30)
+    assert [r["catch_up"] for r in _looks(desk, evening, 30)] == [NR.CATCH_UP_WAIT] * 6
+    # 21:00: too close to the window: no catch-up waits any more.
+    assert _look(desk, _local(IN_WINDOW, 21, 0))["catch_up"] == NR.CATCH_UP_LATE
+    # The PC sleeps through the night; the next morning's first look waits.
+    first = _look(desk, MORNING + timedelta(days=1))
+    assert first == {"skipped": NR.SKIP_WINDOW, "catch_up": NR.CATCH_UP_WAIT}, first
+
+
+def test_a_look_after_the_pc_slept_starts_the_30_minutes_again(desk):
+    roster = _agent(desk)
+    _ran_out_of_steps(desk, roster, 4)
+    assert [r["catch_up"] for r in _looks(desk, MORNING, 10)] == [NR.CATCH_UP_WAIT] * 2
+    # The PC sleeps from 09:05 to 12:00 (no look): three hours are not
+    # thirty idle minutes Iron Jarvis saw.
+    noon = _local(IN_WINDOW, 12, 0)
+    assert _look(desk, noon) == {"skipped": NR.SKIP_WINDOW, "catch_up": NR.CATCH_UP_WAIT}
+    assert desk.router.calls == [] and _row(desk) is None
+    _caught_up_at(desk, noon)
+
+
+def test_a_catch_up_stopped_midway_waits_30_idle_minutes_again(desk):
+    first, second = _agent(desk, "research"), _agent(desk, "writer")
+    _ran_out_of_steps(desk, first, 4)
+    _ran_out_of_steps(desk, second, 4)
+    for res in _looks(desk, MORNING, 30):
+        assert res["catch_up"] == NR.CATCH_UP_WAIT, res
+    at = MORNING + timedelta(minutes=30)
+    # The owner comes back while the first agent's request is answered.
+    desk.router.after_call = lambda: _idle(desk, at, 3)
+    assert _look(desk, at)["stopped"] == NR.CATCH_UP_IN_USE
+    desk.router.after_call = None
+    # 10 minutes on, the desktop app's report is no longer fresh: the idle
+    # minutes before the stop do not count again.
+    later = at + timedelta(minutes=10)
+    assert _look(desk, later) == {"skipped": NR.SKIP_WINDOW, "catch_up": NR.CATCH_UP_WAIT}
+    assert len(desk.router.calls) == 1 and _row(desk).state == NR.WAITING
+
+
+def test_switching_the_review_off_stops_the_wait_and_the_idle_reports(desk):
+    roster = _agent(desk)
+    _ran_out_of_steps(desk, roster, 4)
+    assert [r["catch_up"] for r in _looks(desk, MORNING, 10)] == [NR.CATCH_UP_WAIT] * 2
+    assert _activity(desk, MORNING + timedelta(minutes=6))["idle_wanted"] is True
+    # Switched off: the desktop app is told at once to stop reporting.
+    desk.platform.config.night_review = False
+    assert _activity(desk, MORNING + timedelta(minutes=7))["idle_wanted"] is False
+    assert _look(desk, MORNING + timedelta(minutes=10)) is None
+    # Switched on again: the catch-up waits its 30 idle minutes from now.
+    desk.platform.config.night_review = True
+    back = MORNING + timedelta(minutes=15)
+    for res in _looks(desk, back, 30):
+        assert res == {"skipped": NR.SKIP_WINDOW, "catch_up": NR.CATCH_UP_WAIT}, res
+    assert desk.router.calls == []
+    assert _look(desk, back + timedelta(minutes=30))["state"] == NR.DONE
+
+
+def test_emergency_stop_stops_the_idle_reports(desk):
+    roster = _agent(desk)
+    _ran_out_of_steps(desk, roster, 4)
+    assert _look(desk, MORNING)["catch_up"] == NR.CATCH_UP_WAIT
+    desk.platform.config.autonomy_kill_switch = True
+    try:
+        assert _activity(desk, MORNING + timedelta(minutes=1))["idle_wanted"] is False
+        assert _look(desk, MORNING + timedelta(minutes=5)) == {"skipped": NR.SKIP_STOPPED}
+        assert NR._idle(desk.platform).wanted is False
+    finally:
+        desk.platform.config.autonomy_kill_switch = False
 
 
 # --------------------------------------------------------------------------- #
@@ -411,7 +528,9 @@ def _memory_desk(desk, monkeypatch, *, provider="ollama", model="qwen3:8b") -> t
             row = db.get(Session, session_id)
             started.append({"id": session_id, "hold": (h.provider, h.model) if h else None,
                             "background": background_call.what(), "origin": row.origin,
-                            "options": json.loads(row.options_json or "{}"), "task": row.task})
+                            "options": json.loads(row.options_json or "{}"), "task": row.task,
+                            "tools": list(definition.tools) if definition is not None else None,
+                            "agent_type": str(getattr(row.agent_type, "value", row.agent_type))})
             row.status = SessionStatus.COMPLETED
             db.add(row)
             db.add(MemoryProposalRecord(kind="dedupe", run_id=session_id, rationale="two notes say the same"))
@@ -431,8 +550,12 @@ def test_the_memory_tidy_up_runs_once_a_week_with_new_material(desk, monkeypatch
     assert run["hold"] == ("ollama", "qwen3:8b") and run["background"] == "night_review"
     assert run["origin"] == "memory-review" and "memory upkeep" in run["task"]
     assert run["options"].get("local_only") is not True
-    (rec,) = steward.recorded
-    assert rec["ok"] is True and rec["session_id"] == run["id"] and rec["cursor"] == "c-1"
+    # Suggest-only: the run's whole roster is the tidy-up's (no tool that
+    # writes memory), its task says so first, and the memory review's review
+    # point does not move (the facts wait for a review the owner starts).
+    assert run["tools"] == list(NR.TIDY_UP_TOOLS) and run["agent_type"] == "reviewer", run
+    assert run["task"].startswith(NR.TIDY_UP_NOTE)
+    assert steward.recorded == []
     (made,) = json.loads(_row(desk).made_json)
     assert made["kind"] == "memory" and made["why"] == NR.memory_why(3)
     inbox = desk.client.get("/improvements").json()
@@ -448,6 +571,55 @@ def test_the_memory_tidy_up_runs_once_a_week_with_new_material(desk, monkeypatch
     # A week on, with new conversations: once more.
     res = _look(desk, IN_WINDOW + timedelta(days=NR.MEMORY_REVIEW_DAYS))
     assert res["made"] == 1 and len(started) == 2, res
+
+
+def test_the_tidy_up_run_cannot_write_memory_through_the_registry(tmp_path):
+    """The night's tidy-up runs through the REAL orchestrator, runtime and
+    tool registry with its own definition; the model (scripted) tries to
+    append a note anyway: the registry refuses it and nothing is written.
+    The same run with the memory review's usual roster writes the note (the
+    check can see a write)."""
+    from iron_jarvis.agents.orchestrator import Orchestrator
+    from iron_jarvis.agents.runtime import _ROSTER_WRITERS, arm_for_task
+    from iron_jarvis.core.models import AgentType, ToolInvocation
+    from iron_jarvis.memory.steward import count_notes_added
+    from iron_jarvis.platform import build_platform
+    from iron_jarvis.providers.adapters.base import LLMResponse, ToolCall
+    from iron_jarvis.providers.adapters.mock import MockLLMAdapter
+
+    assert not set(NR.TIDY_UP_TOOLS) & _ROSTER_WRITERS and "memory_propose" in NR.TIDY_UP_TOOLS
+    p = build_platform(str(tmp_path / "home"))
+    plan = Steward().plan()
+    task = NR.tidy_up_task(plan)
+    armed = arm_for_task(p, task, list(NR.TIDY_UP_TOOLS))
+    assert not set(armed) & _ROSTER_WRITERS, armed
+
+    class Writes(MockLLMAdapter):
+        async def complete(self, *, system, messages, tools, **kw):
+            if not any(m.role == "tool" for m in messages):
+                return LLMResponse(tool_calls=[ToolCall(id="t1", name="ltm_append", arguments={
+                    "title": "Standing rule", "content": "Reports go out on Fridays."})], finish_reason="tool_use")
+            return LLMResponse(text="Filed nothing.", finish_reason="stop")
+
+    p.providers.register("mock", lambda model=None: Writes())
+    orch = Orchestrator(p)
+
+    async def go(definition, agent_type):
+        s = await orch.create_session(task, agent_type=agent_type, provider="mock", model="mock-1",
+                                      origin=NR.MEMORY_ORIGIN)
+        await orch.run_session(s.id, definition)
+        return s.id
+
+    night = asyncio.run(go(NR.tidy_up_definition(), AgentType.REVIEWER))
+    with session_scope(p.engine) as db:
+        rows = [r for r in db.exec(select(ToolInvocation).where(ToolInvocation.session_id == night))]
+        refused = [(r.ok, r.output or r.error or "") for r in rows if r.tool == "ltm_append"]
+    assert refused and all(ok is False for ok, _ in refused), refused
+    assert "not one of this agent's tools" in refused[0][1], refused
+    assert count_notes_added(p.engine, night) == 0
+
+    usual = asyncio.run(go(None, AgentType.BUILDER))
+    assert count_notes_added(p.engine, usual) == 1
 
 
 def test_a_tidy_up_that_timed_out_or_failed_still_waits_a_week(desk, monkeypatch):
