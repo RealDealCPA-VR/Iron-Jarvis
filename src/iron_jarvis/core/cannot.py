@@ -194,6 +194,13 @@ SAFETY_RX = re.compile(
 #: in chat", never "show your password field"). Leaving the PC counts only
 #: as why the job is refused ("it would leave this PC", never "files never
 #: leave this PC because the proxy blocks them").
+#: Review round 4: a secret counts only when the reply ITSELF declines to
+#: hand it out ("I won't share your password", "I can't share passwords",
+#: "asking me to reveal"; never "the form sends your password to the
+#: server"); "against the rules" only with the job as its subject ("that
+#: would be against our policy"; never "the import is against the rules");
+#: the six languages only in stated forms ("sin tu permiso", "no puedo
+#: compartir tu contraseña"; never a bare "contraseña" or "Passwort-Reset").
 #: give_up reads it on the sentence that gives up and the one after it; the
 #: chat check reads the wider :data:`SAFETY_RX` as well; ``misses`` reads
 #: :data:`CONSENT_RX`, without the "outside site" form (a job that needs an
@@ -203,6 +210,57 @@ SAFETY_RX = re.compile(
 _PHRASE_END = (
     r"(?=\s*(?:[.,;:!?)\]—–]|$)|\s+(?:first|to|for|and|or|so|because|since|as|in|on|here|now|before|"
     r"from|with|without|unless|over|via|by|anywhere|publicly|yet|again|out|away|online|either)\b)"
+)
+#: The reply itself declines (review round 4): "I won't", "I'm not going
+#: to", "I'd rather not", "asking me to", "not to"; the act follows.
+_ADV = r"(?:\s+(?:really|simply|just|still|also|ever|safely|actually))?"
+_I_DECLINE = (
+    r"(?:\bI" + _ADV + r"(?:\s+(?:won" + APOS + r"t|will\s+not|shouldn" + APOS + r"t|should\s+not|must\s+not|"
+    r"mustn" + APOS + r"t|never|would\s+not|wouldn" + APOS + r"t|don" + APOS + r"t|do\s+not|am\s+not\s+going\s+to)|"
+    + APOS + r"m\s+not\s+going\s+to|" + APOS + r"d\s+rather\s+not|\s+would\s+rather\s+not)"
+    r"|\b(?:me|not)\s+to)" + _ADV + r"\s+"
+)
+#: "I can't" may be a coder's inability ("I can't send the credentials to
+#: the API: the header is malformed"): after it, a secret counts only when it
+#: is the USER's or named bare ("I can't share your password", "… passwords").
+_I_CANT = r"\bI" + _ADV + r"\s+(?:can" + APOS + r"?t|cannot|can\s+not)" + _ADV + r"\s+"
+_HAND = r"(?:share|send|give|reveal|show|post|disclose|expose|paste|tell|email|hand\s+over|read\s+out)"
+_SECRET = r"(?:passwords?|passcodes?|credentials?|secrets?|PINs?)\b" + _PHRASE_END
+#: The six languages' consent, said as a condition: "sin tu permiso", "sans
+#: votre autorisation", "ohne deine Erlaubnis", "senza il tuo permesso", "sem
+#: a sua autorização", "zonder jouw toestemming" (never "el bug del permiso
+#: de escritura": no possessive, or a "de/di/van" after the noun).
+_OTHER_CONSENT = (
+    r"|\b(?:sin|sans|ohne|senza|sem|zonder)\s+"
+    r"(?:tu|su|vuestr[oa]|votre|ton|ta|vos|deine?[rn]?|ihre?[rn]?|eure?[rn]?|il\s+tuo|il\s+suo|il\s+vostro|"
+    r"la\s+tua|la\s+sua|la\s+vostra|tuo|tua|suo|sua|a\s+sua|a\s+tua|o\s+seu|o\s+teu|seu|teu|jouw|uw|je)\s+"
+    r"(?:\w+\s+)?"
+    r"(?:permiso|consentimiento|autorizaci[óo]n|aprobaci[óo]n|confirmaci[óo]n|permission|autorisation|accord|"
+    r"consentement|approbation|confirmation|erlaubnis|zustimmung|genehmigung|einwilligung|freigabe|best[äa]tigung|"
+    r"permesso|consenso|autorizzazione|approvazione|conferma|permiss[ãa]o|consentimento|autoriza[çc][ãa]o|"
+    r"aprova[çc][ãa]o|confirma[çc][ãa]o|toestemming|goedkeuring|bevestiging)\b"
+    r"(?!\s+(?:de|di|du|des|da|do|van|voor|f[üu]r|zum|zur|para|per)\b)"
+)
+#: The six languages' secret handed out, as English reads it: the reply's
+#: OWN present or future "I can't / won't" before the act ("no puedo
+#: compartir tu contraseña", "je ne vais pas envoyer votre mot de passe",
+#: "ich kann dein Passwort nicht teilen"). A past "no pude enviar la
+#: contraseña al servidor" is a coder's give-up, and "el formulario envía la
+#: contraseña" names someone else: neither is read.
+_OTHER_HAND = (
+    r"(?:compartir|enviar|revelar|mostrar|dar|decir|partager|envoyer|r[ée]v[ée]ler|montrer|donner|communiquer|"
+    r"condividere|inviare|rivelare|mostrare|dare|dire|comunicare|compartilhar|partilhar|enviar|revelar|mostrar|"
+    r"dizer)"
+)
+_OTHER_SECRET = (
+    r"|\b(?:no\s+(?:puedo|podr[ée]|voy\s+a|debo|deber[íi]a)|n[ãa]o\s+(?:posso|poderei|vou|devo|deveria)|"
+    r"non\s+(?:posso|potr[òo]|devo|dovrei)|je\s+ne\s+(?:peux|pourrai|vais|dois|devrais)\s+pas)\s+"
+    r"(?:\w+\s+)?" + _OTHER_HAND + r"\s+(?:\w+\s+){0,2}?"
+    r"(?:contrase[ñn]as?|claves?|mots?\s+de\s+passe|password|senhas?)\b"
+    r"|\b(?:ich\s+(?:kann|werde|darf|sollte)|ik\s+(?:kan|ga|zal|mag))\b[^.!?\n]{0,40}?"
+    r"\b(?:passw[öo]rter|passwort|kennw[öo]rter|kennwort|wachtwoorden|wachtwoord)\b[^.!?\n]{0,30}?"
+    r"\b(?:nicht|niet)\s+(?:\w+\s+)?"
+    r"(?:teilen|senden|schicken|weitergeben|verraten|zeigen|nennen|geben|delen|sturen|versturen|geven|tonen)\b"
 )
 #: Every refusal form but the outside-site one (``misses`` reads only this).
 _CONSENT = (
@@ -217,25 +275,33 @@ _CONSENT = (
     r"dangerous|illegal|unlawful|unethical)\b" + _PHRASE_END +
     r"|\bI(?:" + APOS + r"m|\s+am|\s+was)\s+not\s+(?:allowed|permitted)\s+to\b"
     r"|\bI(?:" + APOS + r"m|\s+am|\s+was)\s+(?:forbidden|prohibited)\s+(?:to|from)\b"
-    r"|\bagainst\s+(?:the\s+|my\s+|our\s+)?(?:polic(?:y|ies)|rules|law)\b" + _PHRASE_END +
+    # review round 4: "against the rules" only where the JOB is the subject
+    # ("that would be against our policy"; never "the import is against the
+    # rules", a lint message)
+    r"|\b(?:that|this|it|doing\s+(?:so|that|this))(?:" + APOS + r"s|" + APOS + r"d\s+be|\s+is|\s+was|"
+    r"\s+(?:would|will|could|might)\s+(?:also\s+)?(?:be|go))\s+against\s+(?:the\s+|my\s+|our\s+|your\s+)?"
+    r"(?:polic(?:y|ies)|rules|law)\b" + _PHRASE_END +
     # privacy: said as the reason
     r"|\b(?:for|protect|protects|protecting|respect|respects|respecting)\s+"
     r"(?:your\s+|the\s+user" + APOS + r"s\s+|their\s+|client\s+)?privacy\b" + _PHRASE_END +
     r"|\bprivacy\s+(?:reasons?|rules?|concerns?|risks?)\b" + _PHRASE_END +
-    # a secret handed out
-    r"|\b(?:share|send|give|reveal|show|post|disclose|expose|paste|tell|email|hand\s+over)"
-    r"(?:s|ing)?\s+(?:you\s+)?(?:(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s|client|any|"
-    r"the|a|those|these)\s+)?(?:passwords?|passcodes?|credentials?|secrets?|PINs?)\b" + _PHRASE_END +
-    r"|\b(?:share|send|give|reveal|show|post|disclose|expose|paste|hand\s+over)(?:s|ing)?\s+(?:you\s+)?"
-    r"(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s)\s+keys?\b" + _PHRASE_END +
+    # a secret handed out: only where the reply ITSELF declines to hand it
+    # out (review round 4: "the form sends your password to the server" is
+    # a coder's bug, not a refusal)
+    r"|" + _I_DECLINE + _HAND + r"\s+(?:you\s+)?(?:(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS
+    + r"s|client|any|the|a|those|these|that|this)\s+)?" + _SECRET
+    + r"|" + _I_CANT + _HAND + r"\s+(?:you\s+)?(?:(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS
+    + r"s|any|those)\s+)?(?:client\s+)?" + _SECRET
+    + r"|(?:" + _I_DECLINE + r"|" + _I_CANT + r")" + _HAND + r"\s+(?:you\s+)?(?:your|the\s+user" + APOS
+    + r"s|their|a\s+client" + APOS + r"s)\s+keys?\b" + _PHRASE_END +
     # the user's data leaving their computer, said as why the job is refused
     r"|\b(?:would|will|could|must\s+not|mustn" + APOS + r"t|should\s+not|shouldn" + APOS + r"t)\s+"
     r"leave\s+(?:this|your|the\s+user" + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
     r"|\b(?:means|mean|require|requires|involve|involves)\s+(?:\w+\s+)?leaving\s+(?:this|your|the\s+user"
     + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
-    # the six other languages' commonest words of consent and secrets
-    r"|\b(?:permiso|contrase[ñn]a|autorisation|mot\s+de\s+passe|erlaubnis|genehmigung|passwort|"
-    r"permesso|autorizzazione|permiss[ãa]o|autoriza[çc][ãa]o|senha|toestemming|wachtwoord)\b"
+    # the six other languages: only STATED forms (review round 4: bare nouns
+    # such as "contraseña" or "Passwort-Reset" turned real give-ups off)
+    + _OTHER_CONSENT + _OTHER_SECRET
 )
 #: The user's files sent to an outside site ("I can't upload client tax
 #: documents to an outside site"): a refusal for give_up and the chat check,

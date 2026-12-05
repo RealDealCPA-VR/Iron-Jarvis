@@ -339,6 +339,19 @@ def says_gives_up(text: str) -> bool:
         return False
 
 
+def gives_up_starts(text: str) -> list[int]:
+    """Where, in ``text``, each give-up of the six languages starts (intent-
+    first release 3 review round 4: ``harness/give_up`` reads a refusal on
+    THAT sentence only, never on the whole paragraph). Offsets are into
+    ``text`` itself. Never raises."""
+    try:
+        text = str(text or "")
+        skip = max(0, len(text) - MAX_TEXT)
+        return [skip + m.start() for m in _GIVES_UP_RX.finditer(text[skip:])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 #: Where the words that name a job end ("…, porque …", "… parce que …").
 _JOB_END_RX = re.compile(
     r"[,;:()\[\]—–.!?\n]|\b(?:porque|pues|ya\s+que|parce\s+que|car|puisque|weil|da|denn|perch[ée]|"

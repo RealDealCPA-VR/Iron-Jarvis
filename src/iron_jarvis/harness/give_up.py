@@ -158,10 +158,14 @@ def gives_up(text: str) -> bool:
             return True
         # v1.498.0: the same, in Spanish, French, German, Italian, Portuguese
         # and Dutch — in the LAST paragraph only (``core/claim_languages``).
-        # Its refusal words are only consent and secrets (``REFUSAL_RX``).
-        from ..core.claim_languages import says_gives_up
+        # Its refusal forms are only stated consent and secrets
+        # (``REFUSAL_RX``), read like the English ones on the give-up's own
+        # sentence and the one after it (review round 4: read over the whole
+        # paragraph, "sin tu permiso" anywhere turned a real give-up off).
+        from ..core.claim_languages import gives_up_starts, says_gives_up
 
-        if last and says_gives_up(last) and not _is_refusal(last):
+        if last and says_gives_up(last) and any(
+                not _is_refusal(_near(last, at)) for at in gives_up_starts(last)):
             return True
         prose = _prose(raw).strip()
         head = prose[:HEAD_CHARS]

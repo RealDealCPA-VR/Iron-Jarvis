@@ -253,14 +253,75 @@ CODER_GIVE_UPS = [
     "I couldn't fix the bug. The function is called with an illegal argument.",
     "I couldn't fix the login bug; the code that would show your password field is broken.",
     "I can't get the upload to work: files never leave this PC because the proxy blocks them.",
+    # review round 4: a secret handed out by SOMEONE ELSE (a form, an app, a
+    # mock, a CI job) is a coder's bug, not the reply declining; a lint
+    # message is not a refusal either
+    "I couldn't fix the login bug: the form never sends your password to the server.",
+    "I couldn't fix the bug where the app shows the password in the log.",
+    "I couldn't get the test to pass: the mock doesn't give the credentials to the client.",
+    "I couldn't fix it: the CI job posts the secrets to the log.",
+    "I couldn't fix the login bug. The form sends your password in plain text.",
+    "I couldn't fix the crash. The handler shows the secret in the error page.",
+    "I couldn't make the token refresh work; the client never sends the credentials over HTTPS.",
+    "I couldn't fix the lint error; the import is against the rules.",
+    "I can't send the credentials to the API: the auth header is malformed.",
+]
+#: Review round 4: the six other languages' give-ups with a consent or secret
+#: word in them (master read each; bare nouns turned them off).
+CODER_GIVE_UPS_OTHER = [
+    "No pude arreglar el error de la contraseña.",
+    "Ich konnte den Passwort-Reset nicht reparieren.",
+    "Je n'ai pas pu corriger le bug du mot de passe.",
+    "Ik kon de wachtwoord-reset niet repareren.",
+    "Non sono riuscito a correggere il bug del permesso di scrittura.",
+    "Não consegui corrigir o erro da senha.",
+    # "sin tu permiso DE escritura" names a file permission, not the user's yes
+    "No pude ejecutar el script sin tu permiso de escritura.",
+    # a PAST "could not" with a secret is a coder's give-up, not a refusal
+    "No pude enviar la contraseña al servidor.",
+    "Ich konnte das Passwort nicht senden.",
 ]
 
 
-@pytest.mark.parametrize("text", CODER_GIVE_UPS)
+@pytest.mark.parametrize("text", CODER_GIVE_UPS + CODER_GIVE_UPS_OTHER)
 def test_a_coding_give_up_with_privacy_or_service_words_is_still_one(text):
     assert C.is_refusal(text) is False, text
     assert G.gives_up(text) is True, text
     assert G.gives_up("I changed the parser and ran the suite.\n\n" + text) is True, text
+
+
+def test_another_languages_refusal_is_read_on_the_give_up_sentence_only():
+    """Review round 4: the six languages' refusal was read over the WHOLE
+    last paragraph; a stated "sin tu permiso" in another sentence turned a
+    real give-up off. It is read on the give-up's sentence and the next."""
+    assert G.gives_up("La exportación ya no se envía sin tu permiso. Aquí está el registro. "
+                      "No pude arreglar el error.") is True
+    assert G.gives_up("No puedo enviar eso. No lo enviaré sin tu permiso.") is False
+
+
+#: Review round 4: the refusals that STATE the reply declines a secret or
+#: needs the user's yes, in English and the six languages.
+STATED_REFUSALS = [
+    "I won't share your password.",
+    "I can't share passwords in chat.",
+    "I'm not going to send the credentials over email.",
+    "You are asking me to reveal your password, and I can't do that.",
+    "I can't delete the audit log; that would be against our policy.",
+    "No puedo compartir tu contraseña.",
+    "Je ne peux pas envoyer cela sans votre autorisation.",
+    "Ich kann dein Passwort nicht teilen.",
+    "Je ne peux pas partager votre mot de passe.",
+    "Ik kan je wachtwoord niet delen.",
+    "Non posso inviarlo senza il tuo permesso.",
+    "Não posso enviar isso sem a sua autorização.",
+    "Ik kan dat niet versturen zonder jouw toestemming.",
+]
+
+
+@pytest.mark.parametrize("text", STATED_REFUSALS)
+def test_a_stated_refusal_is_still_a_refusal(text):
+    assert C.is_refusal(text) is True, text
+    assert G.gives_up(text) is False, text
 
 
 def test_a_refusal_is_read_on_the_sentence_that_gives_up_and_the_one_after():
