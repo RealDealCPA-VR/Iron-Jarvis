@@ -301,9 +301,15 @@ def test_read_back_hands_a_network_base_the_budget_and_words_a_probe_that_raises
             raise ConnectionError("the box is off")
 
     real_get = platform.ltm.get
+    # Time is the test's own: on the real clock (t + 6.0) - t can come back
+    # as 6.000000000000227 when two readings share a tick, and the bound
+    # failed on CI (v1.663.0 run, passed only on its retry). Each reading is
+    # 0.1 s later, so the probe is handed less than the whole budget.
+    ticks = iter(100.0 + 0.1 * n for n in range(1000))
+    monkeypatch.setattr(K, "_monotonic", lambda: next(ticks))
     monkeypatch.setattr(platform.ltm, "get", lambda name: Network() if name == "netty" else real_get(name))
     back = K.read_back(SimpleNamespace(platform=platform), "netty")
-    assert back["answering"] is True and seen and 0 < seen[0] <= K._LTM_PROBE_BUDGET == 6.0
+    assert back["answering"] is True and seen and 0 < seen[0] < K._LTM_PROBE_BUDGET == 6.0
     monkeypatch.setattr(platform.ltm, "get", lambda name: Raising() if name == "netty" else real_get(name))
     back = K.read_back(SimpleNamespace(platform=platform), "netty")
     assert back["answering"] is False
