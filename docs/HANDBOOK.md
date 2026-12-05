@@ -140,7 +140,9 @@ the folder it was opened in: the same list a new chat there is told. It is
 told to ask when it starts.
 
 - **That folder only.** A question about another folder is refused. A
-  session on its own branch reads the folder you picked, not its copy.
+  session on its own branch reads the folder you picked, not its copy. A
+  terminal started in your home folder (where a terminal opens when no
+  folder is picked) is told nothing: that is not one folder's work.
 - **Never another client's work**, whatever the coding tool asks for: its
   own words never open a client's work, so only what that folder's own
   rules allow is listed.
@@ -170,8 +172,9 @@ it under the session.
   said and did. How its newest reply ended comes from Iron Jarvis's own
   record; a reply that was stopped or failed keeps a Done line only for a
   file one of its steps actually wrote.
-- A session with a reply running, or one that changed in the last 10
-  minutes, waits. An archived session is not recapped.
+- A session with a reply running, one that changed in the last 10
+  minutes, or one showing its account's limit, waits. An archived session
+  is not recapped.
 - Turning off Work recaps turns this off too.
 
 ---
