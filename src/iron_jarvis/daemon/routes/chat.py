@@ -6776,15 +6776,45 @@ async def chat_stream(
                     usage_in += _rf_in
                     usage_out += _rf_o
                     completions += _rf_n
+                # BEFORE IT SAYS "I CAN'T", IT CHECKS (intent-first release 3)
+                # — the lock-step copy of chat_turn's: a reply that ends
+                # saying it cannot do the job is looked up by Iron Jarvis
+                # itself; a tool for it joins (a change is a forced card) and
+                # the model is asked ONCE with it (`_looked_first`); a page
+                # leaves its door. Whatever the understanding step answered
+                # (finding 7). Raced against Stop. MIRROR NOTE (lock-step):
+                # chat_turn.run_chat_turn.
+                _cant_fired, _cant_note = False, ""
                 if (
                     not calls and not _looked_first and _harness is None and not text_only_pick
-                    and (_rf_note or _chat_turn.look_first_wanted(
+                    and not _rf_note and isinstance(ask_armed, list)
+                ):
+                    _cant_end = await _prep_step(_chat_turn.cant_check_at_end(
+                        d, body, record=_understood, reply=reply_text, msgs=msgs, head=_head,
+                        round_index=_round, rounds=_rounds, trust_state=_trust_state,
+                        truncated=_truncated,
+                        demo=_chat_turn.is_demo_route(route_provider, route_reason),
+                        armed=armed, auto_armed=auto_armed, ask_armed=ask_armed,
+                        tool_specs=tool_specs, overrides=overrides, armed_grant=armed_grant,
+                        ctx=ctx, tool_ceiling=tool_ceiling, ceiling=_arm_ceiling,
+                        **_chat_turn.trust_causes(_trust_state), can_ask=True,
+                        found_asks=_looked_up,
+                    ))
+                    if _cant_end is _PREP_STOPPED:
+                        _persist_once(AgentState.CANCELLED)
+                        return
+                    _cant_fired, _cant_note = _cant_end
+                if (
+                    not calls and not _looked_first and _harness is None and not text_only_pick
+                    and (_rf_note or _cant_note or (not _cant_fired and _chat_turn.look_first_wanted(
                         d, body, armed=armed, msgs=msgs, head=_head, reply=reply_text,
                         round_index=_round, rounds=_rounds, trust_state=_trust_state,
                         truncated=_truncated,
                         demo=_chat_turn.is_demo_route(route_provider, route_reason),
-                        routed=_route is not None and _route.used,
-                    ))
+                        # Release 3 (finding 7): only an ANSWER of the routing
+                        # call is a look (lock-step: chat_turn).
+                        routed=_route is not None and _route.answered,
+                    )))
                 ):
                     _looked_first = True
                     _lf_out = await _prep_step(_chat_turn.look_first_call(
@@ -6793,7 +6823,7 @@ async def chat_stream(
                         raw_blocks=getattr(final_resp, "raw_blocks", None), tally=_tally,
                         # Review: the turn's reasoning level, like the round's
                         # own call (lock-step: chat_turn).
-                        router_kw=_reasoning_kw(body), note=_rf_note,
+                        router_kw=_reasoning_kw(body), note=_rf_note or _cant_note,
                     ))
                     if _lf_out is _PREP_STOPPED:
                         _persist_once(AgentState.CANCELLED)

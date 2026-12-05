@@ -86,13 +86,58 @@ class Understood:
     def __init__(self) -> None:
         self.route: Any = None
         self.off: str = ""
+        #: Intent-first release 3: the check before "I can't"
+        #: (``cant_check.Look``) when it fired for this reply, and the picks
+        #: it brought to the join (``route.Routed``) for their outcomes.
+        self.cant: Any = None
+        self.cant_routed: Any = None
 
     def record(self) -> "dict[str, Any]":
         """The record (module docstring). Never raises."""
         try:
-            return self._record()
+            out = self._record()
         except Exception:  # noqa: BLE001 — a record never breaks a reply
-            return {"v": RECORD_VERSION, "state": STATE_FAILED, "why": "error"}
+            out = {"v": RECORD_VERSION, "state": STATE_FAILED, "why": "error"}
+        try:
+            cant = self._cant_record()
+            if cant:
+                out["cant"] = cant
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def _cant_record(self) -> "dict[str, Any] | None":
+        """Release 3: ``{"state": added | page | nothing | failed, "lang",
+        "picks": [...] (as the routing picks are kept), "page": id}``. Feature
+        names and codes only: never a word of the reply or of the user."""
+        look = self.cant
+        if look is None:
+            return None
+        from . import route as _route
+
+        out: dict[str, Any] = {"state": _id(getattr(look, "state", "") or STATE_FAILED),
+                               "lang": _id(getattr(look, "lang", "") or "en")}
+        page = getattr(look, "page", None)
+        if page is not None:
+            out["page"] = _id(getattr(page, "id", ""))
+        why = str(getattr(look, "why", "") or "")
+        if why:
+            out["why"] = _id(why)
+        routed = self.cant_routed
+        if routed is not None:
+            picks: list[dict[str, Any]] = []
+            for entry, tool, got, why_code in _route.outcomes(routed)[:MAX_KEPT]:
+                if not got:
+                    got, why_code = "none", "not_reached"
+                pick = {"id": _id(getattr(entry, "id", "")), "kind": _id(getattr(entry, "kind", "")),
+                        "got": _id(got)}
+                if tool and tool != pick["id"]:
+                    pick["tool"] = _id(tool)
+                if why_code:
+                    pick["why"] = _id(why_code)
+                picks.append(pick)
+            out["picks"] = picks
+        return out
 
     def _record(self) -> "dict[str, Any]":
         from . import route as _route
@@ -221,9 +266,47 @@ def parse(raw: Any) -> "dict[str, Any] | None":
     return got if isinstance(got, dict) and got.get("state") else None
 
 
+#: Release 3: what the check before "I can't" found, by its state.
+CANT_WORDS = {
+    "added": "it brought what it has for the job and asked the model once more:",
+    "page": "the job is done on a page, not by a tool, so the reply stands and the page's door is under it",
+    "nothing": "nothing Iron Jarvis has does that job, so the reply stands as it was written",
+    "failed": "the check could not look it up just now, so the reply stands as it was written",
+}
+
+
+def cant_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
+    """Release 3: the lines for the check before "I can't", or [] when it did
+    not fire for this reply."""
+    keep = clean if callable(clean) else (lambda v: str(v))
+    cant = rec.get("cant") if isinstance(rec, dict) else None
+    if not isinstance(cant, dict):
+        return []
+    state = str(cant.get("state") or "")
+    head = ("The reply ended by saying it could not do the job, so Iron Jarvis looked the job up itself: "
+            + CANT_WORDS.get(state, keep(state) or "not recorded"))
+    if state == "page" and cant.get("page"):
+        head += f" ({keep(cant.get('page'))})"
+    lines = [head + ("" if head.endswith(":") else ".")]
+    for n, pick in enumerate([p for p in (cant.get("picks") or []) if isinstance(p, dict)], start=1):
+        name = keep(pick.get("id") or "")
+        kind = KIND_WORDS.get(str(pick.get("kind") or ""), keep(pick.get("kind") or ""))
+        via = keep(pick.get("tool") or "")
+        what = f"{kind}, through {via}" if via else kind
+        lines.append(f"{n}. {name} ({what}): {_got_words(pick)}.")
+    return lines
+
+
 def report_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
     """The section's lines for one record (``clean`` masks each value the
-    record holds, as the report cleans everything it prints)."""
+    record holds, as the report cleans everything it prints). Release 3: the
+    lines of the check before "I can't" follow, when it fired."""
+    lines = _report_lines(rec, clean)
+    extra = cant_lines(rec, clean)
+    return [*lines, "", *extra] if extra else lines
+
+
+def _report_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
     keep = clean if callable(clean) else (lambda v: str(v))
     if rec is None:
         return ["Not recorded: the reply's usage record does not say (it was made before Iron Jarvis kept this, "
@@ -283,5 +366,5 @@ def report_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
 
 
 __all__ = [
-    "HEADING", "RECORD_VERSION", "Understood", "parse", "report_lines",
+    "HEADING", "RECORD_VERSION", "Understood", "cant_lines", "parse", "report_lines",
 ]

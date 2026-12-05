@@ -4034,6 +4034,19 @@ class RouteFirst:
             self.routed = None
         return self.routed
 
+    @property
+    def answered(self) -> bool:
+        """Intent-first release 3 (finding 7): did the routing call's answer
+        reach the reply AS AN ANSWER? ``used`` is set for any answer, a
+        failed, timed-out or unreadable one included, and the look-first
+        check read that as "Iron Jarvis looked this up already" and was not
+        asked. Only a readable answer (picks, or "needs none") is a look.
+        Both lanes pass THIS as ``look_first_wanted(routed=...)`` — MIRROR
+        NOTE (lock-step)."""
+        if not self.used or self.routed is None:
+            return False
+        return bool(getattr(self.routed, "readable", True))
+
     async def head_start(self) -> Any:
         """The answer if it is in within the head start, else None (the call
         goes on beside the reply)."""
@@ -4315,6 +4328,72 @@ async def route_first_at_end(route: "RouteFirst | None", d: Any, body: Any, *, w
     except Exception:  # noqa: BLE001
         log.debug("route-first end join failed", exc_info=True)
         return "", used
+
+
+async def cant_check_at_end(d: Any, body: Any, *, record: Any, reply: str, msgs: list, head: int,
+                            round_index: int, rounds: int, trust_state: Any, truncated: bool,
+                            demo: bool, **join_kw: Any) -> tuple[bool, str]:
+    """BEFORE IRON JARVIS SAYS "I CAN'T", IT CHECKS (intent-first release 3,
+    ``capability_search/cant_check``). A plain chat reply about to end on
+    words that SAYS it cannot do the job or has no tool for it
+    (``core/cannot.ends_saying_cannot``) is looked up by Iron Jarvis itself,
+    with no model call: a tool for the job joins (every rule of the join:
+    a change is a forced card where someone can be asked, and gets no place
+    where nobody can), and the note the model is asked ONCE with is returned;
+    a page for it leaves its door under the reply; nothing for it changes
+    nothing. Returns ``(fired, note)``: ``fired`` says the reader read an "I
+    can't" and Iron Jarvis looked (the look-first check is then not asked as
+    well: it looked already); ``note`` is "" when there is nothing to ask.
+
+    Asked only on the facts the look-first check reads
+    (``look_first_wanted(for_route=True)``: Feature lookup on and the lookup
+    among the reply's tools, Auto tools, not low trust, a turn id, the demo
+    model not answering, words and three rounds left, nothing called but
+    readers) plus the setting Feature lookup check, which says what this is
+    for ("so it does not answer 'I can't' for something Iron Jarvis has a
+    tool for"). The understanding step's answer, empty, failed, slow or
+    none, does not switch it off (finding 7). ``join_kw`` are the lane's own
+    lists, exactly as it hands them to :func:`route_first_at_end`. The
+    lookup runs in a worker thread (the list may be built on first use).
+    MIRROR NOTE (lock-step): both lanes call it at their final-text exit,
+    right after ``route_first_at_end``. Never raises (a cancel passes
+    through)."""
+    try:
+        cfg = getattr(getattr(d, "platform", None), "config", None)
+        if not getattr(cfg, "capability_look_first", False):
+            return False, ""
+        if not look_first_wanted(
+            d, body, armed=join_kw.get("armed"), msgs=msgs, head=head, reply=reply,
+            round_index=round_index, rounds=rounds, trust_state=trust_state,
+            truncated=truncated, demo=demo, for_route=True,
+        ):
+            return False, ""
+        from ..core.cannot import ends_saying_cannot
+
+        said = ends_saying_cannot(reply)
+        if said is None:
+            return False, ""
+        from ..capability_search import cant_check as _cc
+
+        question = _look_first_question(msgs, head)
+        try:
+            look = await asyncio.wait_for(
+                asyncio.to_thread(_cc.look_up, d.platform, said, question), timeout=_cc.LOOK_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            look = _cc.Look(state=_cc.STATE_FAILED, lang=said.language, why="timeout")
+        if look.state == _cc.STATE_FAILED:
+            _cc.bring(d.platform, look, ctx=join_kw.get("ctx"), join=None, record=record)
+            return False, ""
+        note = _cc.bring(
+            d.platform, look, ctx=join_kw.get("ctx"), record=record,
+            join=lambda routed: join_route_first(d, body, routed, found_text=True, **join_kw),
+        )
+        return True, note
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — the reply ends as written
+        log.debug("cant check failed", exc_info=True)
+        return False, ""
 
 
 def join_route_first(d: Any, body: Any, routed: Any, **kw: Any) -> str:
@@ -16136,15 +16215,35 @@ async def run_chat_turn(
                 usage_in += _rf_in
                 usage_out += _rf_out
                 completions += _rf_n
+            # BEFORE IT SAYS "I CAN'T", IT CHECKS (intent-first release 3): a
+            # reply that ends saying it cannot do the job is looked up by Iron
+            # Jarvis itself; a tool for it joins (this lane cannot ask, so a
+            # change gets no place and the model is told why) and the model is
+            # asked ONCE with it (`_looked_first`). Whatever the understanding
+            # step answered (finding 7). MIRROR NOTE (lock-step): the stream
+            # lane.
+            _cant_fired, _cant_note = False, ""
+            if not calls and not _looked_first and _harness is None and not text_only_pick and not _rf_note:
+                _cant_fired, _cant_note = await cant_check_at_end(
+                    d, body, record=_understood, reply=route.response.text or "", msgs=msgs, head=_head,
+                    round_index=_round, rounds=_rounds, trust_state=_trust_state, truncated=_truncated,
+                    demo=is_demo_route(getattr(route, "provider", ""), getattr(route, "reason", "")),
+                    armed=armed, auto_armed=auto_armed, ask_armed=(),
+                    tool_specs=tool_specs, overrides=overrides, armed_grant=armed_grant,
+                    ctx=ctx, ceiling=_arm_ceiling,
+                    **trust_causes(_trust_state), can_ask=False,
+                )
             if (
                 not calls and not _looked_first and _harness is None and not text_only_pick
-                and (_rf_note or look_first_wanted(
+                and (_rf_note or _cant_note or (not _cant_fired and look_first_wanted(
                     d, body, armed=armed, msgs=msgs, head=_head,
                     reply=route.response.text or "", round_index=_round, rounds=_rounds,
                     trust_state=_trust_state, truncated=_truncated,
                     demo=is_demo_route(getattr(route, "provider", ""), getattr(route, "reason", "")),
-                    routed=_route is not None and _route.used,
-                ))
+                    # Release 3 (finding 7): only an ANSWER of the routing
+                    # call is a look, not a failed or timed-out one.
+                    routed=_route is not None and _route.answered,
+                )))
             ):
                 _looked_first = True
                 _lf, _lf_asked, _lf_in, _lf_out, _lf_n = await look_first_call(
@@ -16153,7 +16252,7 @@ async def run_chat_turn(
                     raw_blocks=getattr(route.response, "raw_blocks", None), tally=_tally,
                     # Review: the turn's reasoning level, like the round's own
                     # call (lock-step: the stream lane).
-                    router_kw=_reasoning_kw(body), note=_rf_note,
+                    router_kw=_reasoning_kw(body), note=_rf_note or _cant_note,
                 )
                 usage_in += _lf_in
                 usage_out += _lf_out

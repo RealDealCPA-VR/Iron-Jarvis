@@ -129,6 +129,24 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Before Iron Jarvis says it can't, it checks (v1.668.0)
+
+When a chat reply ends by saying it cannot do what you asked, or that it has
+no tool for it ("I have no PDF merger tool in this chat"), Iron Jarvis now
+looks the job up itself before the reply is sent. When it has a feature for
+the job, the reply is given it and tries once more: a feature that only reads
+on this PC is used right away, and a change shows its approval card as usual.
+When the job is done on a page, the reply ends with a link that opens it. When
+nothing in Iron Jarvis does the job, the reply stands as written. A refusal
+for safety or because it needs your consent is left as it is. Local
+only, low trust and Ask first work as before. This needs **Feature lookup
+check** (on unless you turned it off), and it reads replies in English,
+Spanish, French, German, Italian, Portuguese and Dutch; in any other language
+the reply stands. A copied fix request says when the check ran and what it
+added.
+
+---
+
 ## A copied fix request says what Iron Jarvis took your request to need (v1.666.0)
 
 When you copy a reply with the bug button (**Copy as a fix request**), the

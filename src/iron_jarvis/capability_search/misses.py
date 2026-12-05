@@ -362,34 +362,13 @@ REPLY_TAIL_CHARS = 900
 #: A reply longer than this is cut to its start and its end before it is read.
 REPLY_MAX_CHARS = 40_000
 
-_APOS = r"(?:'|’)"
-_NOT = r"(?:n" + _APOS + r"t|\s+not)"
-_CANT = r"(?:can" + _APOS + r"?t|cannot|can\s+not)"
-#: What a reply says when Iron Jarvis cannot do something, WHAT FOLLOWS
-#: naming it: "I can't send faxes", "I'm not able to …", "I don't have a way
-#: to …", "Iron Jarvis has no …", "there's no way to …".
-_LIMIT_VERB = (
-    r"\bI(?:\s+(?:really|simply|currently|just|unfortunately|actually|still|also))?"
-    r"(?:\s+" + _CANT + r"|\s+am\s+unable\s+to|" + _APOS + r"m\s+unable\s+to|\s+am\s+not\s+able\s+to"
-    r"|" + _APOS + r"m\s+not\s+able\s+to|\s+won" + _APOS + r"t\s+be\s+able\s+to"
-    r"|\s+(?:don" + _APOS + r"t|do\s+not)\s+have\s+(?:a\s+|any\s+|the\s+)?(?:\w+\s+)?"
-    r"(?:way|ability|means|access|option|tool|feature|integration|capability)"
-    r"|\s+have\s+no\s+(?:\w+\s+)?(?:way|ability|means|access|tool|feature|integration|capability))\b"
-    r"|\b(?:Iron\s+)?Jarvis\s+(?:" + _CANT + r"|is\s+unable\s+to|is" + _NOT + r"\s+able\s+to"
-    r"|does" + _NOT + r"\s+(?:have|offer|include|support|do)|has\s+no|lacks)\b"
-    r"|\bthere(?:" + _APOS + r"s|\s+is)\s+no\s+(?:\w+\s+){0,2}?(?:way|feature|tool|integration|option|capability)\b"
-)
-#: …and the forms whose SUBJECT, before them, names it: "Faxing isn't
-#: something I can do", "isn't supported", "isn't available here".
-_LIMIT_SUBJECT = (
-    r"\b(?:is|are)" + _NOT + r"\s+(?:something|a\s+thing|anything)\s+(?:I|Iron\s+Jarvis|Jarvis|we)\s+"
-    r"(?:can|could|am\s+able)\b"
-    r"|\b(?:is|are)" + _NOT + r"\s+(?:currently\s+|yet\s+)?supported\b"
-    r"|\b(?:is|are)" + _NOT + r"\s+(?:currently\s+)?(?:available|possible)\s+(?:here|from\s+here|in\s+Iron\s+Jarvis|yet)\b"
-)
-#: Both, one pass (``subject`` is set for the second kind). English only (a
-#: reply in another language is never read as one: no miss, the safe side).
-_LIMIT_RX = re.compile(r"(?:" + _LIMIT_VERB + r")|(?P<subject>" + _LIMIT_SUBJECT + r")", re.IGNORECASE)
+# Intent-first release 3: the limit phrases are the ONE reader's
+# (``core/cannot.LIMIT_RX``), shared with ``harness/give_up`` and the chat
+# check before "I can't". It reads what this module read, and "I have no PDF
+# merger tool" (up to three words before the noun) too. English only (a reply
+# in another language is never read as one here: no miss, the safe side).
+from ..core.cannot import LIMIT_RX as _LIMIT_RX
+
 #: The search words of a limit phrase itself and of the helping words before
 #: what it names ("I can't help with faxing", "no way to place an order"):
 #: passed over when the first word it names is read (20-a review round 4;
@@ -400,18 +379,12 @@ _LIMIT_WORDS = frozenset(_index.tokens(
     "capability lacks offer include support help assist handle place process actually really currently directly "
     "personally simply just still yet unfortunately myself"
 ))
-#: A word that turns what follows against what came before: the limit is a
-#: hedge ("I can't check live rates, but at about 1.08 that is 270 dollars").
-_CONTRAST_RX = re.compile(r"\b(?:but|however|though|although|still|instead)\b", re.IGNORECASE)
-#: …unless what follows only says how the OWNER can do it.
-_REDIRECT_RX = re.compile(
-    r"^\W*(?:you(?:" + _APOS + r"ll|\s+(?:can|could|may|might|will|would))|here" + _APOS + r"?s\s+how\s+you"
-    r"|here\s+is\s+how\s+you)\b",
-    re.IGNORECASE,
-)
-#: A limit on an INPUT, not on Iron Jarvis ("I can't work out your BMI
-#: without your height").
-_CONDITION_RX = re.compile(r"\b(?:without|unless|until|till|if\s+you)\b", re.IGNORECASE)
+#: A hedge, its redirect, and a limit on an input: the shared reader's
+#: (``core/cannot``; the same patterns this module held before release 3).
+from ..core.cannot import CONDITION_RX as _CONDITION_RX
+from ..core.cannot import CONTRAST_RX as _CONTRAST_RX
+from ..core.cannot import REDIRECT_RX as _REDIRECT_RX
+
 #: Where the stretch of a sentence that names what cannot be done ends: a
 #: comma, a colon, a dash, a bracket, "so" ("I can't give medical advice, so
 #: ask your doctor about the fax" names no fax it cannot send).

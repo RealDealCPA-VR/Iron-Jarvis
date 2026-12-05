@@ -216,72 +216,105 @@ def changed_names(text: str) -> list[str]:
 # GIVES UP
 # --------------------------------------------------------------------------- #
 
+#: The work a reply says it could not do, in each language. Intent-first
+#: release 3 (``core/cannot``): the jobs a chat reply names too (merge,
+#: combine, send, convert, rename), so "No puedo combinar los PDF" is read.
 _WORK_ES = (
     r"(?:completar|terminar|arreglar|corregir|hacer|crear|ejecutar|abrir|leer|acceder|instalar|"
     r"resolver|encontrar|guardar|escribir|modificar|cambiar|conectar|continuar|generar|exportar|"
-    r"actualizar|conseguir|lograr)\w*"
+    r"actualizar|conseguir|lograr|"
+    r"combinar|fusionar|unir|juntar|enviar|mandar|convertir|renombrar)\w*"
 )
 _WORK_FR = (
     r"(?:terminer|compl[ée]ter|corriger|r[ée]parer|faire|cr[ée]er|ex[ée]cuter|ouvrir|lire|"
     r"acc[ée]der|installer|r[ée]soudre|trouver|enregistrer|[ée]crire|modifier|changer|connecter|"
-    r"continuer|g[ée]n[ée]rer|exporter|mettre\s+[àa]\s+jour)"
+    r"continuer|g[ée]n[ée]rer|exporter|mettre\s+[àa]\s+jour|"
+    r"fusionner|combiner|assembler|regrouper|envoyer|convertir|renommer)"
 )
 _WORK_DE = (
     r"(?:abschlie[ßs]en|beenden|fertigstellen|beheben|reparieren|machen|erstellen|ausf[üu]hren|"
     r"[öo]ffnen|lesen|zugreifen|installieren|l[öo]sen|finden|speichern|schreiben|[äa]ndern|"
-    r"verbinden|fortfahren|erzeugen|exportieren|aktualisieren|durchf[üu]hren|erledigen)"
+    r"verbinden|fortfahren|erzeugen|exportieren|aktualisieren|durchf[üu]hren|erledigen|"
+    r"zusammenf[üu]hren|zusammenf[üu]gen|kombinieren|vereinen|senden|schicken|versenden|"
+    r"konvertieren|umwandeln|umbenennen)"
 )
 _WORK_IT = (
     r"(?:completare|finire|correggere|sistemare|fare|creare|eseguire|aprire|leggere|accedere|"
     r"installare|risolvere|trovare|salvare|scrivere|modificare|cambiare|collegare|continuare|"
-    r"generare|esportare|aggiornare)\w*"
+    r"generare|esportare|aggiornare|"
+    r"unire|combinare|fondere|inviare|mandare|convertire|rinominare)\w*"
 )
 _WORK_PT = (
     r"(?:concluir|terminar|corrigir|consertar|fazer|criar|executar|abrir|ler|acessar|aceder|"
     r"instalar|resolver|encontrar|salvar|guardar|escrever|modificar|alterar|mudar|conectar|"
-    r"continuar|gerar|exportar|atualizar)\w*"
+    r"continuar|gerar|exportar|atualizar|"
+    r"juntar|mesclar|combinar|unir|enviar|mandar|converter|renomear)\w*"
 )
 _WORK_NL = (
     r"(?:voltooien|afmaken|oplossen|repareren|maken|aanmaken|uitvoeren|openen|lezen|installeren|"
     r"vinden|opslaan|schrijven|wijzigen|veranderen|verbinden|doorgaan|genereren|exporteren|"
-    r"bijwerken|afronden)"
+    r"bijwerken|afronden|"
+    r"samenvoegen|combineren|versturen|verzenden|sturen|converteren|omzetten|hernoemen)"
 )
 
-_GIVES_UP_RX = re.compile(
-    r"(?:"
-    # Spanish
-    r"\bno\s+(?:he\s+podido|pude|puedo|logr[ée]|consegu[íi]|consigo|fui\s+capaz\s+de|soy\s+capaz\s+de)"
-    r"\s+(?:\w+\s+){0,2}?" + _WORK_ES + r"\b"
-    r"|\bno\s+(?:es|fue|ha\s+sido)\s+posible\s+" + _WORK_ES + r"\b"
-    r"|\bno\s+se\s+puede\s+" + _WORK_ES + r"\b"
-    r"|\b(?:tendr[áa]s|tendr[áa]|deber[áa]s|deber[áa])\s+que\s+hacerlo\s+(?:t[úu]|usted|manualmente|a\s+mano)\b"
-    # French
-    r"|\bje\s+(?:n" + _A + r"ai\s+pas\s+pu|ne\s+peux\s+pas|ne\s+pouvais\s+pas|n" + _A + r"arrive\s+pas\s+[àa]"
-    r"|ne\s+suis\s+pas\s+parvenue?\s+[àa]|n" + _A + r"ai\s+pas\s+r[ée]ussi\s+[àa])"
-    r"\s+(?:\w+\s+){0,2}?" + _WORK_FR + r"\b"
-    r"|\b(?:il\s+n" + _A + r"est\s+pas\s+possible\s+de|impossible\s+de)\s+" + _WORK_FR + r"\b"
-    r"|\bvous\s+(?:devrez|devez)\s+le\s+faire\s+(?:vous-m[êe]me|manuellement|[àa]\s+la\s+main)\b"
-    # German
-    r"|\bich\s+(?:konnte|kann|k[öo]nnte)\b[^.!?\n]{0,60}?\bnicht\b[^.!?\n]{0,40}?\b" + _WORK_DE + r"\b"
-    r"|\bich\s+war\s+nicht\s+in\s+der\s+lage\b"
-    r"|\bes\s+ist\s+(?:leider\s+)?nicht\s+m[öo]glich\b"
-    r"|\bm[üu]ssen\s+sie\s+(?:das|dies)\s+(?:selbst|manuell|von\s+hand)\b"
-    # Italian
-    r"|\bnon\s+(?:sono\s+riuscit[oa]|riesco|posso|ho\s+potuto|sono\s+in\s+grado\s+di)\s+(?:a\s+)?"
-    r"(?:\w+\s+){0,2}?" + _WORK_IT + r"\b"
-    r"|\bnon\s+[èe]\s+(?:stato\s+)?possibile\s+" + _WORK_IT + r"\b"
-    r"|\bdovrai\s+farlo\s+(?:tu|manualmente|a\s+mano)\b"
-    # Portuguese
-    r"|\bn[ãa]o\s+(?:consegui|consigo|pude|posso|fui\s+capaz\s+de)\s+(?:\w+\s+){0,2}?" + _WORK_PT + r"\b"
-    r"|\bn[ãa]o\s+(?:[ée]|foi)\s+poss[íi]vel\s+" + _WORK_PT + r"\b"
-    r"|\bvoc[êe]\s+(?:ter[áa]|precisar[áa])\s+(?:que|de)\s+fazer\s+isso\s+(?:manualmente|sozinh[oa])\b"
-    # Dutch
-    r"|\bik\s+(?:kon|kan)\b[^.!?\n]{0,60}?\bniet\b[^.!?\n]{0,40}?\b" + _WORK_NL + r"\b"
-    r"|\bik\s+ben\s+er\s+niet\s+in\s+geslaagd\b"
-    r"|\bhet\s+is\s+(?:helaas\s+)?niet\s+mogelijk\b"
-    r")",
-    re.IGNORECASE,
+#: "I could not … / it is not possible / you will have to do it yourself", by
+#: language (the union is :data:`_GIVES_UP_RX`; release 3 reads which one).
+_GIVES_UP_PARTS: tuple[tuple[str, str], ...] = (
+    ("es",
+     r"\bno\s+(?:he\s+podido|pude|puedo|logr[ée]|consegu[íi]|consigo|fui\s+capaz\s+de|soy\s+capaz\s+de)"
+     r"\s+(?:\w+\s+){0,2}?" + _WORK_ES + r"\b"
+     r"|\bno\s+(?:es|fue|ha\s+sido)\s+posible\s+" + _WORK_ES + r"\b"
+     r"|\bno\s+se\s+puede\s+" + _WORK_ES + r"\b"
+     r"|\b(?:tendr[áa]s|tendr[áa]|deber[áa]s|deber[áa])\s+que\s+hacerlo\s+(?:t[úu]|usted|manualmente|a\s+mano)\b"),
+    ("fr",
+     r"\bje\s+(?:n" + _A + r"ai\s+pas\s+pu|ne\s+peux\s+pas|ne\s+pouvais\s+pas|n" + _A + r"arrive\s+pas\s+[àa]"
+     r"|ne\s+suis\s+pas\s+parvenue?\s+[àa]|n" + _A + r"ai\s+pas\s+r[ée]ussi\s+[àa])"
+     r"\s+(?:\w+\s+){0,2}?" + _WORK_FR + r"\b"
+     r"|\b(?:il\s+n" + _A + r"est\s+pas\s+possible\s+de|impossible\s+de)\s+" + _WORK_FR + r"\b"
+     r"|\bvous\s+(?:devrez|devez)\s+le\s+faire\s+(?:vous-m[êe]me|manuellement|[àa]\s+la\s+main)\b"),
+    ("de",
+     r"\bich\s+(?:konnte|kann|k[öo]nnte)\b[^.!?\n]{0,60}?\bnicht\b[^.!?\n]{0,40}?\b" + _WORK_DE + r"\b"
+     r"|\bich\s+war\s+nicht\s+in\s+der\s+lage\b"
+     r"|\bes\s+ist\s+(?:leider\s+)?nicht\s+m[öo]glich\b"
+     r"|\bm[üu]ssen\s+sie\s+(?:das|dies)\s+(?:selbst|manuell|von\s+hand)\b"),
+    ("it",
+     r"\bnon\s+(?:sono\s+riuscit[oa]|riesco|posso|ho\s+potuto|sono\s+in\s+grado\s+di)\s+(?:a\s+)?"
+     r"(?:\w+\s+){0,2}?" + _WORK_IT + r"\b"
+     r"|\bnon\s+[èe]\s+(?:stato\s+)?possibile\s+" + _WORK_IT + r"\b"
+     r"|\bdovrai\s+farlo\s+(?:tu|manualmente|a\s+mano)\b"),
+    ("pt",
+     r"\bn[ãa]o\s+(?:consegui|consigo|pude|posso|fui\s+capaz\s+de)\s+(?:\w+\s+){0,2}?" + _WORK_PT + r"\b"
+     r"|\bn[ãa]o\s+(?:[ée]|foi)\s+poss[íi]vel\s+" + _WORK_PT + r"\b"
+     r"|\bvoc[êe]\s+(?:ter[áa]|precisar[áa])\s+(?:que|de)\s+fazer\s+isso\s+(?:manualmente|sozinh[oa])\b"),
+    ("nl",
+     r"\bik\s+(?:kon|kan)\b[^.!?\n]{0,60}?\bniet\b[^.!?\n]{0,40}?\b" + _WORK_NL + r"\b"
+     r"|\bik\s+ben\s+er\s+niet\s+in\s+geslaagd\b"
+     r"|\bhet\s+is\s+(?:helaas\s+)?niet\s+mogelijk\b"),
 )
+_GIVES_UP_RX = re.compile(r"(?:" + "|".join(part for _lang, part in _GIVES_UP_PARTS) + r")", re.IGNORECASE)
+_GIVES_UP_BY_LANG = tuple((lang, re.compile(part, re.IGNORECASE)) for lang, part in _GIVES_UP_PARTS)
+
+#: "I have no tool for it", by language (intent-first release 3): "No tengo
+#: una herramienta para combinar PDF", "Je n'ai pas d'outil pour fusionner",
+#: "Ich habe kein Werkzeug zum Zusammenführen", "Non ho uno strumento per
+#: unire", "Não tenho uma ferramenta para juntar", "Ik heb geen tool om …".
+#: German and Dutch nouns may be compounds ("PDF-Werkzeug").
+_W3 = r"(?:[\w/.-]+\s+){0,3}?"
+_NO_TOOL_PARTS: tuple[tuple[str, str], ...] = (
+    ("es", r"\bno\s+(?:tengo|dispongo\s+de|cuento\s+con|hay)\s+" + _W3
+           + r"(?:herramientas?|funci[óo]n|funciones|opci[óo]n|forma|manera|acceso)\b"),
+    ("fr", r"\b(?:je\s+n" + _A + r"ai|il\s+n" + _A + r"y\s+a)\s+(?:pas\s+d" + _A + r"\s*|aucune?\s+)" + _W3
+           + r"(?:outils?|fonctions?|fonctionnalit[ée]s?|moyens?|options?|acc[èe]s)\b"),
+    ("de", r"\b(?:ich\s+habe|es\s+gibt|mir\s+steht)\s+(?:leider\s+)?(?:kein(?:e|en)?|keinerlei)\s+" + _W3
+           + r"[\w-]*(?:werkzeug|tool|funktion|m[öo]glichkeit|zugriff)\w*"),
+    ("it", r"\bnon\s+(?:ho|c" + _A + r"[èe]|dispongo\s+di)\s+" + _W3
+           + r"(?:strument[oi]|funzion[ei]|modo|opzion[ei]|accesso)\b"),
+    ("pt", r"\bn[ãa]o\s+(?:tenho|h[áa]|disponho\s+de)\s+" + _W3
+           + r"(?:ferramentas?|fun[çc][ãa]o|fun[çc][õo]es|op[çc][ãa]o|forma|maneira|acesso)\b"),
+    ("nl", r"\b(?:ik\s+heb|er\s+is)\s+geen\s+" + _W3
+           + r"[\w-]*(?:tool|hulpmiddel|functie|mogelijkheid|manier|toegang)\w*"),
+)
+_NO_TOOL_BY_LANG = tuple((lang, re.compile(part, re.IGNORECASE)) for lang, part in _NO_TOOL_PARTS)
 
 
 #: "… al principio, pero ahora pasan": the paragraph says it worked after all.
@@ -304,6 +337,39 @@ def says_gives_up(text: str) -> bool:
         return not _THEN_IT_WORKED_RX.search(text[m.end():])
     except Exception:  # noqa: BLE001
         return False
+
+
+#: Where the words that name a job end ("…, porque …", "… parce que …").
+_JOB_END_RX = re.compile(
+    r"[,;:()\[\]—–.!?\n]|\b(?:porque|pues|ya\s+que|parce\s+que|car|puisque|weil|da|denn|perch[ée]|"
+    r"poich[ée]|porque|pois|omdat|want|aber|pero|mais|ma|mas|maar)\b",
+    re.IGNORECASE,
+)
+_JOB_CHARS = 160
+
+
+def cannot_match(text: str) -> "tuple[str, str] | None":
+    """Release 3 (``core/cannot.ends_saying_cannot``): does ``text`` (a
+    reply's last paragraph or first sentence) say, in one of the six
+    languages, that it cannot do a job or has no tool for it? Returns ``(the
+    words that name the job, the language's code)`` or None. Not when the
+    paragraph goes on to say it worked after all. Never raises."""
+    try:
+        text = str(text or "")[-MAX_TEXT:]
+        for table in (_NO_TOOL_BY_LANG, _GIVES_UP_BY_LANG):
+            for lang, rx in table:
+                m = rx.search(text)
+                if m is None:
+                    continue
+                after = text[m.end():]
+                if _THEN_IT_WORKED_RX.search(after):
+                    return None
+                end = _JOB_END_RX.search(after)
+                tail = after[: end.start() if end else len(after)][:_JOB_CHARS]
+                return " ".join(f"{m.group(0)} {tail}".split()), lang
+        return None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 #: A line that says what blocks the work, in each language ("Blocked:" is what
@@ -516,6 +582,6 @@ def covered(text: str) -> bool:
 
 
 __all__ = [
-    "BLOCKED_WORDS", "FILE_NAME", "asks_for_file", "changed_names", "covered", "said_no", "saved_names",
-    "says_gives_up",
+    "BLOCKED_WORDS", "FILE_NAME", "asks_for_file", "cannot_match", "changed_names", "covered", "said_no",
+    "saved_names", "says_gives_up",
 ]
