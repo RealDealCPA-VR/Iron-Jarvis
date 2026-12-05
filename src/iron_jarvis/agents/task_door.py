@@ -1836,7 +1836,7 @@ async def periodic_pass(platform: Any) -> None:
         # Jarvis closed (an update, a crash, sleep) is no longer "sending".
         from .hand_over import settle_left_sends
 
-        await asyncio.to_thread(settle_left_sends, platform.engine)
+        await asyncio.to_thread(settle_left_sends, platform.engine, platform)
     except Exception:  # noqa: BLE001
         log.warning("task door: the hand-over pass failed", exc_info=True)
 

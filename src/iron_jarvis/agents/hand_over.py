@@ -54,6 +54,7 @@ answered from the record.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import re
@@ -505,10 +506,12 @@ def _left_send(rec: Any) -> bool:
     return str(rec.state) == SENDING and str(rec.id) not in _LIVE
 
 
-def _working_for(db: Any, chat_id: str, peer_id: str = "", *, settle: bool = False) -> Any:
+def _working_for(db: Any, chat_id: str, peer_id: str = "", *, settle: bool = False,
+                 settled: list | None = None) -> Any:
     """The hand-over of ``chat_id`` still out. A send left by a closed Iron
     Jarvis is not "out": with ``settle`` (the caller holds :data:`_LOCK` and
-    commits) it is marked :data:`INTERRUPTED` in the same transaction."""
+    commits) it is marked :data:`INTERRUPTED` in the same transaction, and
+    ``(chat_id, id)`` goes on ``settled`` so the caller settles its line."""
     from sqlmodel import select
 
     from ..peers.models import HandOverRecord as H
@@ -519,42 +522,60 @@ def _working_for(db: Any, chat_id: str, peer_id: str = "", *, settle: bool = Fal
     for rec in db.exec(stmt):
         if _left_send(rec):
             if settle:
-                _settle_left(db, rec)
+                _settle_left(db, rec, settled)
             continue
         return rec
     return None
 
 
-def _settle_left(db: Any, rec: Any) -> None:
+def _settle_left(db: Any, rec: Any, settled: list | None = None) -> None:
     rec.state = FAILED
     rec.outcome = INTERRUPTED
     rec.updated_at = _now()
     db.add(rec)
+    if settled is not None:
+        settled.append((str(rec.chat_id), str(rec.id)))
 
 
-def settle_left_sends(engine: Any) -> int:
+def _settle_lines(platform: Any, settled: list) -> None:
+    """The chat's "Sent to" line of each left send just settled says so
+    (a send whose chat started there but whose row could not be marked
+    working wrote a "Working on" line). Outside :data:`_LOCK`: each takes
+    the conversation lock. BLOCKING; never raises."""
+    for chat_id, hid in settled:
+        try:
+            _settle_line(platform, chat_id, hid)
+        except Exception:  # noqa: BLE001 — the row is settled; only the line waits
+            log.warning("hand-over: a left send's line could not be settled", exc_info=True)
+
+
+def settle_left_sends(engine: Any, platform: Any = None) -> int:
     """Every SENDING row no send in this process holds becomes FAILED
     (:data:`INTERRUPTED`): checked and written under :data:`_LOCK` in one
     transaction. The periodic pass calls it, so the work record never says
-    "still working" of a send that ended with its Iron Jarvis. Returns how
-    many. BLOCKING; never raises."""
+    "still working" of a send that ended with its Iron Jarvis. With
+    ``platform``, each settled row's chat line follows (never "Working on"
+    for good). Returns how many. BLOCKING; never raises."""
     from sqlmodel import select
 
     from ..core.db import session_scope
     from ..peers.models import HandOverRecord as H
 
+    settled: list = []
     try:
         with _LOCK, session_scope(engine) as db:
             rows = [r for r in db.exec(select(H).where(H.direction == OUT, H.state == SENDING).limit(500))
                     if _left_send(r)]
             for rec in rows:
-                _settle_left(db, rec)
+                _settle_left(db, rec, settled)
             if rows:
                 db.commit()
-            return len(rows)
     except Exception:  # noqa: BLE001 — the next pass tries again
         log.warning("hand-over: the sends left by a closed Iron Jarvis could not be settled", exc_info=True)
         return 0
+    if platform is not None:
+        _settle_lines(platform, settled)
+    return len(settled)
 
 
 def working_on(engine: Any, chat_id: str) -> dict[str, Any] | None:
@@ -573,15 +594,16 @@ def working_on(engine: Any, chat_id: str) -> dict[str, Any] | None:
         return None
 
 
-def claim_out(engine: Any, pkg: Package, peer: Any) -> Any:
+def claim_out(engine: Any, pkg: Package, peer: Any, *, settled: list | None = None) -> Any:
     """Make the sending row, unless this chat is already out: checked and
     written under :data:`_LOCK` in ONE transaction. Returns the row's id, or
-    None when one is out already. BLOCKING."""
+    None when one is out already. A left send it settles goes on ``settled``
+    (its line is the caller's to settle, outside the lock). BLOCKING."""
     from ..core.db import session_scope
     from ..peers.models import HandOverRecord
 
     with _LOCK, session_scope(engine) as db:
-        if _working_for(db, pkg.thread_id, settle=True) is not None:
+        if _working_for(db, pkg.thread_id, settle=True, settled=settled) is not None:
             db.commit()  # a send left by a closed Iron Jarvis, settled
             return None
         rec = HandOverRecord(
@@ -831,7 +853,10 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str) -> dict[str, 
     if status:
         return {"ok": False, "status": status, "words": why}
     name = str(peer.name)
-    rec_id = await asyncio.to_thread(claim_out, platform.engine, pkg, peer)
+    settled: list = []
+    rec_id = await asyncio.to_thread(functools.partial(claim_out, settled=settled), platform.engine, pkg, peer)
+    if settled:
+        await asyncio.to_thread(_settle_lines, platform, settled)
     if rec_id is None:
         return {"ok": False, "status": 409, "words": already_words(name)}
     try:
@@ -904,11 +929,18 @@ async def _send_claimed(platform: Any, store: Any, peer: Any, pkg: Package, rec_
     # The chat is running on the other computer now: a fault in the steps
     # below is logged and each step is tried on its own, so the reply still
     # says it was sent (never a 500 over a chat that started there).
-    try:
-        # SENDING → WORKING only: an answer that already came home (BACK) stays.
-        await asyncio.to_thread(_mark_working, platform.engine, rec_id, hid, at)
-    except Exception:  # noqa: BLE001 — the row stays SENDING; the next pass settles it
-        log.warning("hand-over: the sent chat's row could not be marked working", exc_info=True)
+    # SENDING → WORKING only: an answer that already came home (BACK) stays.
+    # Tried twice (a write the database refused once, "database is locked",
+    # usually goes the second time). Should both fail, the row stays SENDING:
+    # once this send ends the periodic pass settles it, and its line with it
+    # (settle_left_sends), so the chat never says "Working on" for good.
+    for attempt in (1, 2):
+        try:
+            await asyncio.to_thread(_mark_working, platform.engine, rec_id, hid, at)
+            break
+        except Exception:  # noqa: BLE001
+            log.warning("hand-over: the sent chat's row could not be marked working (try %d)", attempt,
+                        exc_info=True)
     # The room waits for the answer as every job sent away does: past the
     # asking side's limit the wait ends in words in this chat, and the row
     # with it (:func:`note_unheard`), so a chat is never held "already with

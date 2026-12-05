@@ -350,7 +350,11 @@ import {
   handedRequestContent,
   handedToWords,
   hint as handOverHint,
+  CANCEL as HAND_OVER_CANCEL,
+  SEND_HERE,
   sendToLabel,
+  splitAskWords,
+  workingHandOver,
 } from "@/lib/handOver";
 import { decodePeers } from "@/lib/otherComputers";
 import { ChatUsageLine } from "@/components/chat/ChatUsageLine";
@@ -5591,6 +5595,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // v1.450.0 (Wave D, item 37): the Undo's "are you sure" is a question line
   // above the composer (chat-undo-confirm), answered with Undo it / Keep.
   const undoQuestion = usePageQuestion();
+  // Next leaps 41-c: a press that would start a reply HERE while this chat is
+  // working on another computer asks first (askBeforeSplit). The hand-overs
+  // whose question was answered "Send here" ask no more.
+  const splitQuestion = usePageQuestion();
+  const splitAnsweredRef = useRef<Set<string>>(new Set());
   // v1.400.0: the composer's toolbar is ONE ROW whatever model is picked
   // (lib/toolbarFit): it gives up space one chip at a time, least needed
   // first (CHAT_FIT_ORDER: the project's name, Web, Auto tools, "Local only"
@@ -10050,6 +10059,35 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     else ask.keep();
   }
 
+  /** Next leaps 41-c: the hand-over this chat is still working on elsewhere
+   *  whose question was not answered yet (null: nothing to ask). */
+  function splitAskDue() {
+    return workingHandOver(messagesRef.current, splitAnsweredRef.current);
+  }
+
+  /** Next leaps 41-c (the plan's risk: a chat that runs on in two places can
+   *  split): EVERY press that would start a reply HERE while this chat is
+   *  working on another computer asks first, above the box ("Send here" /
+   *  "Cancel"). "Send here" runs `proceed` and asks no more for that
+   *  hand-over; "Cancel" runs `keep`, and nothing was consumed. Returns true
+   *  when the press waits on the question. The doors: send, sendQueued (puts
+   *  it back in the box), regenerate, continueReply, retryTurn,
+   *  sendRefusedOnce, keepGoing, handOffPanelReply, startHandOffAgain
+   *  (send-to-computer-split.test.tsx reads each one). */
+  function askBeforeSplit(proceed: () => void, keep: () => void = () => {}): boolean {
+    const working = splitAskDue();
+    if (!working) return false;
+    void splitQuestion.ask(splitAskWords(working.peer), { yes: SEND_HERE, no: HAND_OVER_CANCEL }).then((yes) => {
+      if (!yes) {
+        keep();
+        return;
+      }
+      splitAnsweredRef.current.add(working.id);
+      proceed();
+    });
+    return true;
+  }
+
   /** Feed streamed text into incremental TTS: reset the per-turn counter on the
    *  first call, then speak only the newly-complete sentences. No-op if muted. */
   function feedTTS(full: string, flush: boolean) {
@@ -11458,6 +11496,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     const history = msgs.slice(0, -1);
     const lastUser = history[history.length - 1];
     if (history.length === 0 || lastUser.role !== "user") return;
+    // 41-c: a chat working on another computer asks before a reply starts here.
+    if (askBeforeSplit(() => regenerate(choice, cloudOnce))) return;
     // v1.332.0: a "local only" chat asks before a Try again leaves this PC.
     if (!cloudOnce && askBeforeCloud(choice ?? null, (p) => regenerate(choice, p))) return;
     setError(null);
@@ -11593,7 +11633,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // v1.332.0: a "local only" chat whose model would leave this PC asks
       // first, and nobody is there to answer for a queued message: it goes
       // back to the box, where Enter asks.
-      needsCloudAsk(null) !== null
+      needsCloudAsk(null) !== null ||
+      // 41-c: so does one for a chat working on another computer.
+      splitAskDue() !== null
     ) {
       putBackInBox([item]);
       inputRef.current?.focus();
@@ -11622,6 +11664,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     const msgs = messages;
     const last = msgs[msgs.length - 1];
     if (!last || last.role !== "assistant" || !(last.truncated || last.interrupted)) return;
+    // 41-c: a chat working on another computer asks before a reply starts here.
+    if (askBeforeSplit(() => continueReply(cloudOnce))) return;
     // v1.332.0: a "local only" chat asks before the rest leaves this PC.
     if (!cloudOnce && askBeforeCloud(null, (p) => continueReply(p))) return;
     setError(null);
@@ -11715,6 +11759,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   function retryTurn(cloudOnce?: string, opts: { onDefault?: boolean } = {}) {
     if (!failedTurn || busy) return;
     const { history, atts } = failedTurn;
+    // 41-c: a chat working on another computer asks before a reply starts here.
+    if (askBeforeSplit(() => retryTurn(cloudOnce, opts))) return;
     // v1.332.0: a "local only" chat asks before a Retry leaves this PC.
     if (
       !cloudOnce &&
@@ -11741,6 +11787,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   function sendRefusedOnce() {
     const r = localRefusal;
     if (!r || !failedTurn || busy) return;
+    // 41-c: a chat working on another computer asks before a reply starts here.
+    if (askBeforeSplit(() => sendRefusedOnce())) return;
     const { history, atts } = failedTurn;
     const model = r.model || firstModelFor(r.provider, models);
     setError(null);
@@ -12137,6 +12185,22 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     }
     secretSendOkRef.current = false;
     setHeldSecret(null);
+    // Next leaps 41-c: A CHAT WORKING ON ANOTHER COMPUTER ASKS FIRST, before
+    // anything is consumed, so "Cancel" leaves the box as it was ("Send here"
+    // comes back past the key guard the user already answered).
+    if (
+      askBeforeSplit(
+        () => {
+          // Only a pasted key the user already let go passes its guard again.
+          if (message && looksLikeSecret(message)) secretSendOkRef.current = true;
+          send(text, opts);
+        },
+        () => {
+          if (!opts.pickUpItem && !composer.get().text.trim()) composer.setText(text);
+        },
+      )
+    )
+      return;
     // v1.332.0: A "LOCAL ONLY" CHAT ASKS FIRST, before anything is consumed
     // (the box, the files, an edit's Undo), so "Keep it local" leaves all of
     // it where it was. Only the chat lane: a messaging thread, an @-mention
@@ -12497,6 +12561,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    */
   async function handOffPanelReply(index: number) {
     if (busy || sendingRef.current) return;
+    // 41-c: a chat working on another computer asks before a reply starts here.
+    if (askBeforeSplit(() => void handOffPanelReply(index))) return;
     const reply = messagesRef.current[index];
     const who = reply?.panelWho;
     const target = sessionTargetOf(who);
@@ -12533,6 +12599,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
    */
   function startHandOffAgain(index: number) {
     if (busy || sendingRef.current) return;
+    // 41-c: a chat working on another computer asks before a reply starts here.
+    if (askBeforeSplit(() => startHandOffAgain(index))) return;
     const line = messagesRef.current[index];
     if (!line || line.role !== "assistant" || line.handOff !== HAND_OFF_NOT_STARTED) return;
     // Offered under the newest line only: the hand-off line takes its place.
@@ -13588,6 +13656,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // conversation kept; the hand-off is followed here like any other.
     keepGoing: (session) => {
       if (busy || sendingRef.current) return;
+      // 41-c: a chat working on another computer asks before a reply starts here.
+      if (askBeforeSplit(() => rowImplRef.current.keepGoing(session))) return;
       // The same start a send makes (`send`): one turn at a time, re-pinned
       // to the bottom, no stale error above it.
       sendingRef.current = true;
@@ -16248,6 +16318,15 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     state={undoQuestion.state}
                     onAnswer={undoQuestion.answer}
                     testId="chat-undo-confirm"
+                    className="mb-1.5"
+                  />
+                  {/* Next leaps 41-c: this chat is working on another
+                      computer; a reply started here asks first (Send here /
+                      Cancel). */}
+                  <PageQuestion
+                    state={splitQuestion.state}
+                    onAnswer={splitQuestion.answer}
+                    testId="chat-split-ask"
                     className="mb-1.5"
                   />
                   <div

@@ -1353,3 +1353,93 @@ def test_the_answers_files_come_home_under_the_hand_overs_caps_and_fit_the_door_
         (HO.BACK_FILES_MAX, HO.BACK_FILE_BYTES, HO.BACK_TOTAL_BYTES),
         (td.REPLY_FILES_MAX, td.REPLY_FILE_BYTES, td.REPLY_FILES_TOTAL_BYTES),
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Review round 1 (finding 2): a left send whose chat started there never
+# leaves its line "Working on" for good, at every place a left send is settled
+# --------------------------------------------------------------------------- #
+
+
+def _to_lines(app, tid: str) -> dict[str, dict[str, Any]]:
+    msgs = json.loads(_chat_by_id(app, tid).messages_json)
+    return {m[HO.LINE_TO]["id"]: m[HO.LINE_TO] for m in msgs if isinstance(m.get(HO.LINE_TO), dict)}
+
+
+def _left_with_line(app) -> tuple[str, str, str]:
+    """A SENDING row no send holds, whose chat started there and whose
+    "Sent to" line was written (the row could not be marked working)."""
+    p = app.state.platform
+    tid = _save_chat(app, _chat_lines(4, []))
+    room_id = _room_for(app, tid)
+    rid = _out_row(app, state=HO.SENDING, chat_id=tid, room_id=room_id)
+    HO._write_sent_line(p, rid, tid, "desk", HO._now())
+    assert _to_line(app, tid)["state"] == HO.WORKING
+    return tid, room_id, rid
+
+
+def test_settling_a_left_send_settles_its_chat_line_and_a_late_answer_still_lands(tmp_path):
+    a = create_app(str(tmp_path / "laptop"))
+    p = a.state.platform
+    tid, room_id, rid = _left_with_line(a)
+    assert HO.settle_left_sends(p.engine, p) == 1
+    assert HO.record_of(p.engine, rid).outcome == HO.INTERRUPTED
+    assert _to_line(a, tid)["state"] == HO.FAILED, "the line says no result came, never Working on"
+    # The answer that still comes settles the row and the line.
+    assert HO.note_back(p, room_id, "done") is True
+    line = _to_line(a, tid)
+    assert line["state"] == HO.BACK and line["backAt"]
+
+
+async def test_the_periodic_pass_settles_a_left_sends_chat_line(tmp_path):
+    a = create_app(str(tmp_path / "laptop"))
+    tid, _room, rid = _left_with_line(a)
+    await td.periodic_pass(a.state.platform)
+    assert HO.record_of(a.state.platform.engine, rid).state == HO.FAILED
+    assert _to_line(a, tid)["state"] == HO.FAILED
+
+
+async def test_a_new_send_that_settles_a_left_send_settles_its_chat_line(tmp_path, lan):
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    tid, _room, old = _left_with_line(a)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        new = r.json()["id"]
+        assert new != old
+        lines = await asyncio.to_thread(_to_lines, a, tid)
+        assert lines[old]["state"] == HO.FAILED, "the old send's line is settled by the claim"
+        assert HO.record_of(a.state.platform.engine, old).outcome == HO.INTERRUPTED
+        await _settled(b)
+
+
+async def test_a_working_mark_the_database_refused_once_is_tried_again(tmp_path, lan, monkeypatch):
+    """The row is marked working on the second try: it records the other
+    computer's id, which only that mark writes (an answer coming home does
+    not), so the row is never left for the pass to call interrupted."""
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    tid = _save_chat(a, _chat_lines(6, []))
+    real = HO._mark_working
+    calls: list[int] = []
+
+    def _once_broken(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(HO, "_mark_working", _once_broken)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        (rec,) = await asyncio.to_thread(_records, a)
+        assert rec.their_id, "marked working on the second try"
+        assert rec.state in (HO.WORKING, HO.BACK)
+        assert len(calls) == 2
+        await _settled(b)
