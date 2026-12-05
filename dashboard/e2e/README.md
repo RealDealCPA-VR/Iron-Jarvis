@@ -59,6 +59,15 @@ window, every answer on the card reachable. `IJ_EXT_FIT_OUT=<folder>` writes
 the measurements, a screenshot and the page's errors per case; `IJ_E2E_DB`
 names the database of a daemon started on its own root.
 
+`e2e/ready-to-rehearse-fit.spec.ts` (leap 06-c) opens "Ready to rehearse"
+at 390 × 844 and 1440 × 900: the card under a reply that made a rule in
+chat (a saved chat stubbed with the daemon's card), and the row line on
+Rules, Schedules and Autonomy (a rule, a task schedule and a goal made
+through the daemon's own routes, their list passed through with only the
+row's `rehearse` set). No sideways pan; the card, the line and every press
+inside the window. `IJ_REHEARSE_FIT_OUT=<folder>` writes the measurements
+and a screenshot per case.
+
 `e2e/model-menu-fit.spec.ts` (the model menu fits the window, 2026-10-24) opens
 the composer's model menu with a `/models` answer as tall as the user's (15
 providers, stubbed in the browser) from a new chat, a chat with messages and
