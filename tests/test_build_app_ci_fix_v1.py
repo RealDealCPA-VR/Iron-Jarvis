@@ -729,18 +729,17 @@ async def test_github_is_read_for_one_pushed_head_at_most_three_times(app, tmp_p
 
 async def test_the_tools_own_push_of_its_fix_is_not_the_users(app, tmp_path, fake, monkeypatch):
     """22-c review 5 (the review's note): the tool pushed Iron Jarvis's own
-    side-branch commit itself. Neither an own commit nor the side branch's
-    head is the user's push: GitHub is not read for it and the rounds are
-    not started again."""
+    side-branch commit itself while the watch rests. Neither an own commit
+    nor the side branch's head (once no own commit is listed) is the user's
+    push: GitHub is not read for it and the rounds are not started again. A
+    commit of the user's on top of it is the user's (read once)."""
     reviewer = FakeReviewer(["bad", "good"])
     monkeypatch.setattr(W, "REVIEWER", reviewer)
     w = await _world(app, tmp_path, fake, monkeypatch)
     rec = await _round_one_rejected(w, reviewer)
     side_head = git("rev-parse", f"refs/heads/{rec['side_branch']}", cwd=w.wt)
     assert side_head in rec["own_commits"]
-    _commit_mine(w)
-    await w.step()
-    assert w.rec()["state"] == CI.ASKING and w.rec()["rounds"] == 1, w.rec()
+    CI.save(w.engine, w.sid, state=CI.ASKING, words="Resting.")  # rests, as after a busy session
     lines, bells, reads = _counts(w)
     _pushed_elsewhere(w, side_head)
     for keep in ("own_commits", "side_branch"):
@@ -752,6 +751,12 @@ async def test_the_tools_own_push_of_its_fix_is_not_the_users(app, tmp_path, fak
         assert _counts(w) == (lines, bells, reads), keep
         assert w.rec()["state"] == CI.ASKING and w.rec()["rounds"] == 1 and not w.rec().get("seen_tip"), keep
         CI.save(w.engine, w.sid, side_branch=rec["side_branch"], own_commits=rec["own_commits"])
+    mine = _commit_mine(w)
+    _pushed_elsewhere(w, mine)
+    for _ in range(5):
+        await w.step()
+    assert _counts(w) == (lines, bells, reads + 1) and w.rec()["seen_tip"] == mine
+    assert w.rec()["state"] == CI.ASKING and w.rec()["rounds"] == 1
     assert len(w.sent()) == 1 and len(reviewer.jobs) == 1 and w.pushes == []
     await stop_all(app)
 
