@@ -399,13 +399,17 @@ class _Found:
             entry = self._by.get(key)
             return int(entry["joining"]) if entry else 0
 
-    def record(self, key: str, names: list) -> None:
-        """One lookup brought *names* (non-empty)."""
+    def record(self, key: str, names: list, counts: bool = True) -> None:
+        """One lookup brought *names* (non-empty). Intent-first release 4:
+        the understanding step's own lookup (``counts=False``) does not use
+        up one of the reply's joining lookups; its names are kept all the
+        same (a reader it brought is never pointed at another computer)."""
         if not key or not names:
             return
         with self._lock:
             entry = self._entry(key)
-            entry["joining"] += 1
+            if counts:
+                entry["joining"] += 1
             entry["names"].update(names)
 
     def brought(self, key: str) -> frozenset:
@@ -607,6 +611,18 @@ def why_code(sentence: Any) -> str:
 #: The mark on a join row that Iron Jarvis's own routing call picked
 #: (``route._lines_and_rows``): its silent reasons are said.
 ROUTED = "routed"
+#: Intent-first release 4: the mark on a row the UNDERSTANDING STEP itself
+#: picked (``route.Routed.step``: it reads only the user's own words and plain
+#: counts). Such a lookup is not cut to :data:`MAX_JOINED_PER_LOOKUP` places
+#: and neither uses nor waits for one of the reply's
+#: :data:`MAX_JOINING_LOOKUPS` (the whole job joins: finding 5), and a tool
+#: the user's own words would bring ready to use comes ready to use
+#: (:func:`ready_by_words`, the owner's choice 3: one rule for one tool).
+STEP = "step"
+#: ...and the mark on such a row that joins BEFORE the first round: it takes
+#: the first places, and on a weak model whose limit is full a word-rule pick
+#: the lane offered (``give_way``) makes room for it.
+FIRST = "first"
 #: A pick's outcome in the reply's record: a place, ready to use; asks first
 #: (an approval card); or no place (with a code of :data:`WHY_CODES`).
 GOT_READY = "ready"
@@ -691,6 +707,78 @@ def asks_when_found(registry: Any, name: str, platform: Any = None) -> bool:
         return False
     except Exception:  # noqa: BLE001
         return True
+
+
+def ready_by_words(registry: Any, name: str, platform: Any = None) -> bool:
+    """Intent-first release 4, the owner's choice 3 (ONE RULE FOR ONE TOOL):
+    would the user's OWN words bring *name* ready to use? True only for a
+    tool of the word rules' own auto-allow set (``autoselect.AUTO_SAFE_TOOLS``:
+    what a chat with Auto tools on arms, and so grants, from a sentence) that
+    does NOT reach outside this PC (a web tool, a tool that reaches outside,
+    a memory base that may be on another machine: those still ask, as a
+    lookup's always did). The caller still requires the tool's own
+    permission to be "allow" with no "ask" rule for this reply, so a tool
+    the user set to ask first, or to Never run, is not changed by this.
+    Only the understanding step's picks are read this way (``STEP``): it is
+    shown nothing but the user's own words and plain counts. Fail-closed:
+    cannot tell = False (the tool asks, as before)."""
+    try:
+        from ..tools.autoselect import AUTO_SAFE_TOOLS
+
+        if name not in AUTO_SAFE_TOOLS or name.startswith("browser_") or name in NEVER_JOINED:
+            return False
+        tool = registry.get(name)
+        if tool is None:
+            return False
+        from ..providers import egress
+
+        if name in egress.INTERNET_TOOLS or egress.reaches_outside(tool, registry):
+            return False
+        if name in MEMORY_BASE_READERS and not (platform is not None and memory_stays_here(platform)):
+            return False
+        return True
+    except Exception:  # noqa: BLE001 — cannot tell: it asks, as before
+        return False
+
+
+def _give_way_to(candidates: Any, *, armed: list, wanted: Any, joined: Any) -> str:
+    """The first of *candidates* (the word rules' picks the lane offered, in
+    the order they give way) still among the reply's tools and not one this
+    lookup wants or brought: it makes room for a pick of the understanding
+    step (``FIRST``). "" when none can."""
+    keep = {str(n) for n in (*(wanted or ()), *(joined or ()))} | {NAME}
+    have = {str(n) for n in armed}
+    for name in candidates or ():
+        name = str(name or "")
+        if name and name in have and name not in keep:
+            return name
+    return ""
+
+
+def _drop(name: str, *, registry: Any, armed: list, auto_armed: list, overrides: dict,
+          armed_grant: set, tool_specs: list) -> None:
+    """Take *name* off the reply, in place: its place, its allow and its
+    grant (its permission key's too, unless another tool still held shares
+    it) and its definition. Before the first round only: the model has never
+    seen it."""
+    armed[:] = [n for n in armed if n != name]
+    auto_armed[:] = [n for n in auto_armed if n != name]
+    tool = registry.get(name)
+    perm_key = getattr(tool, "perm_key", None)
+    pkey = perm_key() if callable(perm_key) else name
+    shared = set()
+    for other in armed:
+        t = registry.get(other)
+        k = getattr(t, "perm_key", None)
+        shared.add(k() if callable(k) else other)
+    for key in {name, pkey}:
+        if key == name or key not in shared:
+            if overrides.get(key) == "allow":
+                overrides.pop(key, None)
+            armed_grant.discard(key)
+    from ..context.prefix import spec_name as _name
+
+    tool_specs[:] = [s for s in tool_specs if _name(s) != name]
 
 
 #: v1.487.0: a tool that changes a record BY ITS NAME brings the reader that
@@ -861,6 +949,8 @@ def join_found(
     max_tools: int = 6,
     found_asks: "set | None" = None,
     tainted: "bool | None" = None,
+    give_way: Any = (),
+    gave_way: "list | None" = None,
 ) -> list[str]:
     """Bring what this round's lookups found into the reply, in place (the
     round loop reads these same lists each round). Returns the names that
@@ -873,7 +963,16 @@ def join_found(
     ``low_trust`` is the reply's whole posture (low at its door OR tainted
     since); ``tainted`` (v1.506.0, north-star plan 6.7) says which: True = it
     read flagged content (:data:`LOW_TRUST_NOTE`), False = it only started low
-    (:data:`DOOR_LOW_NOTE`), None = not told (the flagged sentence, as before)."""
+    (:data:`DOOR_LOW_NOTE`), None = not told (the flagged sentence, as before).
+
+    Intent-first release 4: a lookup whose rows all carry :data:`STEP` (the
+    understanding step's own answer) is not cut to a lookup's places, does not
+    use up or wait for one of the reply's joining lookups, and a tool of it
+    the user's own words would bring ready to use comes ready to use
+    (:func:`ready_by_words`). When its rows also carry :data:`FIRST` and a
+    weak model's limit is full, the first name of ``give_way`` (the word
+    rules' picks, in the order they give way) still held makes room; each
+    such name is appended to ``gave_way``."""
     key = turn_key(ctx)
     try:
         lookups = FOUND.take(key)
@@ -941,11 +1040,15 @@ def join_found(
         skipped: dict[str, str] = {}
         capped = False
         for rows in lookups:
-            if room <= 0:
+            # Release 4: the understanding step's own answer is the whole job.
+            step_lookup = bool(rows) and all(r.get(STEP) for r in rows)
+            first_lookup = step_lookup and all(r.get(FIRST) for r in rows)
+            if room <= 0 and not step_lookup:
                 capped = True
                 for name in _wanted(rows):
                     silent.setdefault(name, "lookups_used")
                 continue
+            wanted_here = _wanted(rows)
             taken = 0
             settings_counted = False
             mine: list[str] = []
@@ -986,7 +1089,7 @@ def join_found(
                 # reader used to be free on its own, so with three places
                 # taken it slipped in and then let a changer in after it).
                 free = (name in SETTINGS_FAMILY and settings_counted) or companion
-                if taken >= MAX_JOINED_PER_LOOKUP and not free:
+                if taken >= MAX_JOINED_PER_LOOKUP and not free and not step_lookup:
                     silent.setdefault(name, "places")
                     continue
                 if _ext.is_extension_name(name):
@@ -1034,26 +1137,57 @@ def join_found(
                 if turn_rule == "deny":
                     skipped[name] = WHY_HELD
                     continue
-                if pkey != name:
+                # The permission engine authorizes a grouped tool on its KEY.
+                group_ready = pkey != name and (
+                    step_lookup and turn_rule != "ask"
+                    and ready_by_words(registry, name, d.platform)
+                    and str(getattr(perms.mode_for(pkey), "value", "ask") or "ask") == "allow"
+                )
+                if pkey != name and not group_ready:
                     # A permission shared with other tools: granting or
                     # asking for the KEY would speak for its siblings too.
+                    # Release 4 (one rule for one tool): the understanding
+                    # step's pick of a grouped tool the user's own words
+                    # would bring ready to use (its group allowed by the
+                    # user's own settings) is granted the way the word rules
+                    # grant it, by name AND key; never asked for.
                     skipped[name] = WHY_SHARED
                     continue
                 if local_only and name in internet:
                     skipped[name] = WHY_LOCAL
                     continue
+                victim = ""
                 if ceiling is not None and ceiling < max_tools and len(held) >= ceiling:
-                    skipped[name] = WHY_BUDGET
-                    continue
+                    # Release 4: the understanding step's pick goes FIRST: a
+                    # word-rule pick gives way (before the first round only).
+                    victim = _give_way_to(give_way, armed=armed, wanted=wanted_here,
+                                          joined=joined) if first_lookup else ""
+                    if not victim:
+                        skipped[name] = WHY_BUDGET
+                        continue
                 must_ask = asks_when_found(registry, name, d.platform)
-                mode = str(getattr(perms.mode_for(name, overrides), "value", "ask") or "ask")
-                if not must_ask and mode == "allow" and turn_rule != "ask":
+                mode = str(getattr(perms.mode_for(pkey if group_ready else name, overrides), "value", "ask") or "ask")
+                # Release 4 (one rule for one tool): what the user's own words
+                # would bring ready to use comes ready to use from the step.
+                words_ready = step_lookup and must_ask and ready_by_words(registry, name, d.platform)
+                if (not must_ask or words_ready) and mode == "allow" and turn_rule != "ask":
                     # Rule 2: a reader that stays on this PC joins and runs,
                     # like the readers chat already brings.
+                    if victim:
+                        _drop(victim, registry=registry, armed=armed, auto_armed=auto_armed,
+                              overrides=overrides, armed_grant=armed_grant, tool_specs=tool_specs)
+                        if gave_way is not None:
+                            gave_way.append(victim)
                     armed.append(name)
                     auto_armed.append(name)
                     overrides[name] = "allow"
                     armed_grant.add(name)
+                    if pkey != name:
+                        # Only a step's pick the words would bring ready
+                        # reaches here with a shared key (above): keyed by
+                        # both, as the lanes key a word-armed grouped tool.
+                        overrides[pkey] = "allow"
+                        armed_grant.add(pkey)
                 else:
                     # Rule 1: everything else asks first, or does not join.
                     if not_asked and name not in asked_names:
@@ -1064,6 +1198,11 @@ def join_found(
                     if not can_ask or asks_list is None or found_asks is None:
                         skipped[name] = WHY_CANNOT_ASK if must_ask else WHY_ASK_RULE
                         continue
+                    if victim:
+                        _drop(victim, registry=registry, armed=armed, auto_armed=auto_armed,
+                              overrides=overrides, armed_grant=armed_grant, tool_specs=tool_specs)
+                        if gave_way is not None:
+                            gave_way.append(victim)
                     overrides[name] = "ask"
                     asks_list.append(name)
                     if name in granted:
@@ -1081,8 +1220,9 @@ def join_found(
                 taken += 0 if free else 1
                 settings_counted = settings_counted or name in SETTINGS_FAMILY
             if mine:
-                room -= 1
-                FOUND.record(key, mine)
+                if not step_lookup:
+                    room -= 1
+                FOUND.record(key, mine, counts=not step_lookup)
         if joined:
             known = {*armed, *(asks_list or ())}
             extras = [
@@ -1126,6 +1266,8 @@ def join_found(
         if found_asks is not None and before[6] is not None:
             found_asks.clear()
             found_asks.update(before[6])
+        if gave_way is not None:
+            gave_way.clear()
         return []
 
 

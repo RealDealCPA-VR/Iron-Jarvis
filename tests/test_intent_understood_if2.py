@@ -390,7 +390,10 @@ async def test_the_users_words_are_never_kept_in_the_record(desk, monkeypatch):
     # Only ids of Iron Jarvis's own list, codes, counts and a time.
     _text, by_id = RT.catalog(app.state.platform)
     assert all(p["id"] in by_id for p in rec["picks"])
-    assert set(rec) <= {"v", "state", "why", "used", "secs", "picks", "unknown", "touched"}
+    # Release 4 (moved on purpose): ``wait`` (numbers and flags: how long the
+    # reply waited for the step) and ``gave_way`` (ids of the app's own tools).
+    assert set(rec) <= {"v", "state", "why", "used", "secs", "picks", "unknown", "touched", "wait", "gave_way"}
+    assert set(rec.get("wait") or {}) <= {"own", "max", "secs", "in"}
 
 
 def test_a_name_off_the_list_is_counted_and_never_kept():
@@ -577,7 +580,12 @@ async def test_a_late_pick_in_a_chat_whose_tool_list_leaves_the_lookup_out_is_to
     gen = await stream_chat_turn(p, BUILTIN_PERSONAS, body, tool_ceiling=ceiling, arm_family=ceiling)
     async for _ in gen:
         pass
-    assert len(model.route_calls) == 1, "the understanding step ran"
-    said = model.user_texts[1][-1]
-    assert said.startswith(RT.LATE_NO_PLACE_LEAD), said
-    assert "`pdf_arrange` did not join: " + J.WHY_SURFACE + "." in said, said
+    model.gate.set()
+    # Intent-first release 4 (moved on purpose): a surface whose own tool list
+    # leaves the lookup out is not asked the question at all (nothing it
+    # names could ever join there: ``route.OFF_SURFACE``,
+    # tests/test_intent_first_if4.py proof 6), so there is no late pick to
+    # tell. The join's own words for such a pick stay pinned above
+    # (``test_a_chat_whose_own_tool_list_leaves_the_lookup_out_says_so``).
+    assert len(model.route_calls) == 0, "the understanding step was not asked"
+    assert not any("pdf_arrange" in t for texts in model.user_texts for t in texts)

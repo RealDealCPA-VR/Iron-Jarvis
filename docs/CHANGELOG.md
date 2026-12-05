@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.676.0
+
+**A long request gets everything it needs in one go.** When one message asks for several things (read these, turn the Word files into PDFs, put them together, write a cover note), the reply now has what it needs for every part from the start, not just the first few.
+
 ## v1.675.0
 
 **Before Iron Jarvis says it can't, it checks.** When a chat reply ends by saying it cannot do what you asked, or that it has no tool for it ("I have no PDF merger tool in this chat"), Iron Jarvis now looks the job up itself before the reply is sent.
@@ -77,7 +81,3 @@
 ## v1.659.0
 
 **The Jarvis browser: Iron Jarvis's own browser, with your own sign-ins.** **Settings → Connections → Your browser** has a new card, **Jarvis browser**: Iron Jarvis's own Microsoft Edge on this PC.
-
-## v1.658.0
-
-**Use the models on your other computer.** When two computers are paired (**Settings › Connections › Your other computers**), one can let the other use the models on its own model servers.

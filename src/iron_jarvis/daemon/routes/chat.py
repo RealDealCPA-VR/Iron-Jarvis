@@ -5005,6 +5005,10 @@ async def chat_stream(
         low_trust=normalize_trust(trust) == TRUST_LOW,
         plain_chat=_harness is None and not text_only_pick,
         record=_understood,
+        # Intent-first release 4: a surface whose own tool list leaves the
+        # lookup out (the browser sidebar) is not asked (lock-step: the POST
+        # lane has no such list).
+        tool_ceiling=tool_ceiling,
     )
 
     # Attachments: text formats extracted inline (scans via OCR), images to
@@ -5266,6 +5270,9 @@ async def chat_stream(
     # v1.473.0: the skills this message fits (set by the arming branch).
     _skills_offered: list[str] = []
     _arm_ceiling: "int | None" = None
+    # Intent-first release 4: the arming pass's answer, for the word rules'
+    # picks that may give way (``give_way_order``). MIRROR NOTE (lock-step).
+    _selection: Any = None
     if text_only_pick:
         armed, auto_armed, ask_armed = [], [], []
         tool_specs = []
@@ -5802,13 +5809,20 @@ async def chat_stream(
         _routed = await _prep_step(_route.head_start())
         if _routed is _PREP_STOPPED:
             _routed = None
+    # Intent-first release 4: the step's picks take the FIRST places (on a
+    # weak model whose limit is full a word-rule pick gives way), and a model
+    # of the user's own waits longer for them (``RouteFirst.head_start``).
+    # MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
     if _routed is not None and isinstance(ask_armed, list):
         _routed_section = _chat_turn.join_route_first(
             d, body, _routed, armed=armed, auto_armed=auto_armed, ask_armed=ask_armed,
             tool_specs=tool_specs, overrides=overrides, armed_grant=armed_grant,
             ctx=ctx, tool_ceiling=tool_ceiling, ceiling=_arm_ceiling,
             **_chat_turn.trust_causes(_trust_state), can_ask=True,
-            found_asks=_looked_up,
+            found_asks=_looked_up, first=True,
+            give_way=_chat_turn.give_way_order(
+                _selection, armed, stayed=_stable.stayed_only(body),
+                named=attach_block),
         )
         _prompt.looked_up(_stable, _routed_section)  # release 7: beside the message
     # v1.577.0: what each app of the reply said about its own tools when it

@@ -131,7 +131,10 @@ def test_the_answer_is_read_as_known_ids_only():
     known = {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5}
     assert RT.parse_ids('["a", "b"]', known) == ["a", "b"]
     assert RT.parse_ids('Here you go:\n["b","zz","b","a"]\nthanks', known) == ["b", "a"]
-    assert RT.parse_ids('["a","b","c","d","e"]', known) == ["a", "b", "c", "d"], "at most four"
+    # Intent-first release 4 (moved on purpose): no cap of four; the cap is
+    # the answering model's own tool limit (tests/test_intent_first_if4.py).
+    assert RT.parse_ids('["a","b","c","d","e"]', known) == ["a", "b", "c", "d", "e"]
+    assert RT.parse_ids('["a","b","c","d","e"]', known, 4) == ["a", "b", "c", "d"]
     assert RT.parse_ids("[]", known) == []
     assert RT.parse_ids("none of them", known) == []
     assert RT.parse_ids('["a", 5, null, {"x": 1}, "b"]', known) == ["a", "b"]  # only the text items
@@ -420,7 +423,10 @@ async def test_the_routing_call_is_billed_to_the_turn(desk):
 
 
 @pytest.mark.asyncio
-async def test_it_uses_one_of_the_replys_two_joining_lookups(desk):
+async def test_it_uses_none_of_the_replys_two_joining_lookups(desk):
+    """Intent-first release 4 (moved on purpose; it used to use one of the
+    two): the understanding step's answer is the whole job, so the model's
+    own two lookups both still join."""
     app, ws = desk
     model = Routing([
         lambda m: _call(1, NAME, query="search earlier chats history"),
@@ -430,8 +436,7 @@ async def test_it_uses_one_of_the_replys_two_joining_lookups(desk):
     await _stream(app, _body(ws, ASK), model, decision="deny")
     assert "model_server_add" in model.offered[0]
     assert "history_search" in model.offered[1], "the model's own first lookup still joins"
-    assert "schedule_create" not in model.offered[2], "the third lookup of the reply brings nothing"
-    assert "No more tools join" in " ".join(model.tool_texts[2]) or "no more" in " ".join(model.tool_texts[2]).lower()
+    assert "schedule_create" in model.offered[2], "...and so does its second"
 
 
 # =========================================================================== #

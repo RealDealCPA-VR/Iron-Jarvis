@@ -27,7 +27,13 @@ Now each reply's usage row (``AgentRun.understood_json``, beside
   ``said`` (a page or a thing Iron Jarvis does not do, named to the model:
   nothing to join) or ``late``;
 * ``unknown``: how many names of the answer are not on the list (a count);
-* ``secs``: how long the call took.
+* ``secs``: how long the call took;
+* ``wait`` (intent-first release 4): what the reply's wait for the step did
+  before it began: ``own`` (the reply's model is one of the user's own, so
+  it waits longer), ``max`` (the most it would wait, seconds), ``secs`` (how
+  long it waited) and ``in`` (the answer was in within it);
+* ``gave_way`` (release 4): the tools the word rules had picked that gave
+  their places to the step's picks (the step's picks go first).
 
 FEATURE NAMES ONLY. Every value is an id from Iron Jarvis's own list of
 features, a code of this module or of ``join``, a count or a time: never a
@@ -67,7 +73,7 @@ GOT_LATE = "late"
 
 #: Bounds: a pick's id and tool, the picks kept, the count kept.
 ID_CHARS = 80
-MAX_KEPT = 8
+MAX_KEPT = 16
 MAX_UNKNOWN = 99
 _SAFE = re.compile(r"[^A-Za-z0-9_.:/\-]")
 
@@ -147,6 +153,9 @@ class Understood:
         if first is None:
             out.update(state=STATE_OFF, why=_id(self.off or _route.OFF_ERROR))
             return out
+        wait = _wait_record(getattr(first, "waited", None))
+        if wait:
+            out["wait"] = wait
         task = getattr(first, "task", None)
         if task is None or not task.done() or task.cancelled():
             out["state"] = STATE_SLOW
@@ -194,6 +203,9 @@ class Understood:
                 pick["why"] = _id(why)
             picks.append(pick)
         out["picks"] = picks
+        gave = [_id(n) for n in (getattr(routed, "gave_way", None) or ())][:MAX_KEPT]
+        if used and gave:
+            out["gave_way"] = gave
         return out
 
     def to_json(self) -> "str | None":
@@ -202,6 +214,18 @@ class Understood:
             return json.dumps(self.record(), ensure_ascii=True, sort_keys=True, separators=(",", ":"))
         except Exception:  # noqa: BLE001
             return None
+
+
+def _wait_record(wait: Any) -> "dict[str, Any] | None":
+    """Release 4: ``RouteFirst.waited`` as the record keeps it (numbers and
+    flags only), or None when the reply did not wait for the step."""
+    if not isinstance(wait, dict) or not wait:
+        return None
+    try:
+        return {"own": bool(wait.get("own")), "max": round(max(0.0, float(wait.get("max") or 0.0)), 1),
+                "secs": round(max(0.0, float(wait.get("secs") or 0.0)), 1), "in": bool(wait.get("in"))}
+    except (TypeError, ValueError):
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -217,6 +241,7 @@ OFF_WORDS = {
     "demo": "the demo model answers this chat",
     "short": "the message has too few words",
     "error": "the check whether to look it up failed",
+    "surface": "this place (such as the browser sidebar) cannot use anything it would name",
 }
 FAILED_WORDS = {
     "no_words": "the message has no words of its own",
@@ -313,11 +338,46 @@ def cant_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
     return lines
 
 
+def wait_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
+    """Release 4: what the reply's wait for the step did, and which of the
+    word rules' picks gave way to the step's, or [] when neither applies."""
+    keep = clean if callable(clean) else (lambda v: str(v))
+    if not isinstance(rec, dict):
+        return []
+    out: list[str] = []
+    wait = rec.get("wait")
+    if isinstance(wait, dict):
+        most = wait.get("max")
+        most_s = f"{most} s" if isinstance(most, (int, float)) else "a few seconds"
+        if wait.get("own"):
+            head = (f"The reply's model is one of your own, so the reply waited up to {most_s} for the "
+                    "understanding step before it began: ")
+        else:
+            head = f"The reply waited up to {most_s} for the understanding step before it began: "
+        if wait.get("in"):
+            took = wait.get("secs")
+            out.append(head + (f"it answered in time (after {took} s)." if isinstance(took, (int, float))
+                               else "it answered in time."))
+        else:
+            out.append(head + "it had not answered by then, so the reply began on the word rules alone "
+                       "and anything it named later could still join.")
+    gave = [keep(g) for g in (rec.get("gave_way") or []) if g]
+    if gave:
+        noun = "tool" if len(gave) == 1 else "tools"
+        out.append(f"What it named took the first places: {len(gave)} {noun} the word rules had picked "
+                   f"gave way ({', '.join(gave)}).")
+    return out
+
+
 def report_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
     """The section's lines for one record (``clean`` masks each value the
     record holds, as the report cleans everything it prints). Release 3: the
-    lines of the check before "I can't" follow, when it fired."""
+    lines of the check before "I can't" follow, when it fired. Release 4: the
+    wait and what gave way, when there was either."""
     lines = _report_lines(rec, clean)
+    waited = wait_lines(rec, clean)
+    if waited:
+        lines = [*lines, "", *waited]
     extra = cant_lines(rec, clean)
     return [*lines, "", *extra] if extra else lines
 
@@ -382,5 +442,5 @@ def _report_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
 
 
 __all__ = [
-    "HEADING", "RECORD_VERSION", "Understood", "cant_lines", "parse", "report_lines",
+    "HEADING", "RECORD_VERSION", "Understood", "cant_lines", "parse", "report_lines", "wait_lines",
 ]

@@ -129,6 +129,17 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A long request gets everything it needs in one go (v1.676.0)
+
+When one message asks for several things (read these, turn the Word files
+into PDFs, put them together, write a cover note), the reply now has what it
+needs for every part from the start, not just the first few. On a model of
+your own, the first word of a reply can come a few seconds later while
+Iron Jarvis works out what the request needs. Nothing to set up: Local only,
+low trust, Ask first and approval cards work as before.
+
+---
+
 ## Before Iron Jarvis says it can't, it checks (v1.675.0)
 
 When a chat reply ends by saying it cannot do what you asked, or that it has

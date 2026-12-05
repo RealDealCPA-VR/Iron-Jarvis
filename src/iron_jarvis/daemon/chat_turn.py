@@ -4024,6 +4024,17 @@ class RouteFirst:
         #: (``route.route_request``'s ``why``).
         self.when = ""
         self.why: dict = {}
+        #: Intent-first release 4 (the owner's choice 4): the reply's model is
+        #: one of the user's OWN (set by ``start_route_first``), so the reply
+        #: waits longer for the step before it starts (``route.head_start_s``).
+        #: ``waited`` is what that wait did, for the reply's record:
+        #: ``{"own": bool, "max": s, "secs": s, "in": bool}``. ``waiter`` and
+        #: ``clock`` are ``asyncio.wait`` and ``time.monotonic``; a test hands
+        #: in its own (an injected clock, never a sleep).
+        self.own = False
+        self.waited: dict = {}
+        self.waiter: Any = asyncio.wait
+        self.clock: Any = _time.monotonic
 
     def _take(self, when: str = "") -> Any:
         self.used = True
@@ -4049,12 +4060,28 @@ class RouteFirst:
 
     async def head_start(self) -> Any:
         """The answer if it is in within the head start, else None (the call
-        goes on beside the reply)."""
-        from ..capability_search.route import HEAD_START_S
+        goes on beside the reply, and a late answer still joins at a tool
+        round's end or when the reply ends on words).
+
+        Intent-first release 4: on a model of the user's own the head start
+        is ``route.head_start_s(own=True)`` (4 s, never more than 6 whatever
+        it is set to); on any other model the old 1.5 s. What the wait did is
+        kept on :attr:`waited`. Never raises (a cancel passes through)."""
+        from ..capability_search.route import head_start_s
 
         if self.used:
             return None
-        done, _pending = await asyncio.wait({self.task}, timeout=HEAD_START_S)
+        bound = head_start_s(bool(self.own))
+        started = self.clock()
+        try:
+            done, _pending = await self.waiter({self.task}, timeout=bound)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — a wait that fails waits no more
+            done = set()
+        took = max(0.0, min(float(self.clock() - started), bound))
+        self.waited = {"own": bool(self.own), "max": round(bound, 1), "secs": round(took, 1),
+                     "in": bool(done)}
         return self._take("first") if done else None
 
     def late(self) -> Any:
@@ -4136,7 +4163,8 @@ class RouteFirst:
 
 
 def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *,
-                      low_trust: bool, plain_chat: bool, record: Any = None) -> "RouteFirst | None":
+                      low_trust: bool, plain_chat: bool, record: Any = None,
+                      tool_ceiling: Any = None) -> "RouteFirst | None":
     """IRON JARVIS LOOKS THE MESSAGE UP ITSELF (v1.489.0,
     ``capability_search/route``): when the setting is on and this is a plain,
     full-trust chat turn with Auto tools on, the routing call STARTS here,
@@ -4148,12 +4176,19 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
     ``record`` (intent-first release 2): the reply's
     ``capability_search/understood.Understood``; it is handed the routing
     call, or why none was made (``route.why_not``), for the reply's usage
-    row."""
+    row.
+
+    Intent-first release 4: ``tool_ceiling`` (the surface's own list of tools,
+    the browser sidebar's) that leaves the lookup out means nothing the step
+    names could join, so it is not asked (``route.OFF_SURFACE``). The step is
+    asked for as many features as the reply's model can hold
+    (``route.pick_limit`` of its ``max_tools``), and a model of the user's OWN
+    (``providers.is_own_model_provider``) gets the longer head start."""
     off = "error"
     try:
         from ..capability_search import route as _route
 
-        off = _route.why_not(d, body, low_trust=low_trust, plain_chat=plain_chat)
+        off = _route.why_not(d, body, low_trust=low_trust, plain_chat=plain_chat, tool_ceiling=tool_ceiling)
         if not off:
             off = "error"
             # A model whose KNOWN window cannot hold the list is not asked
@@ -4162,13 +4197,16 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
                 window = _context_window(d, provider, model)
             except Exception:  # noqa: BLE001
                 window = None
+            asked = provider or str(getattr(d.platform.config, "default_provider", "") or "")
+            limit = _route.pick_limit(_route_model_limit(d, asked, model))
             why: dict = {}
             prep.start("route", _none_on_error(
-                _route.route_request(d, body, provider, model, window=window, why=why)))
+                _route.route_request(d, body, provider, model, window=window, why=why, limit=limit)))
             first = RouteFirst(prep.take("route"))
             first.why = why
+            first.own = _is_own_model(d, asked)
             first.again = lambda only: _route.route_request(
-                d, body, provider, model, window=window, only=only)
+                d, body, provider, model, window=window, only=only, limit=limit)
             if record is not None:
                 record.route = first
             return first
@@ -4177,6 +4215,74 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
     if record is not None:
         record.off = off
     return None
+
+
+def _route_model_limit(d: Any, provider: str, model: str) -> "int | None":
+    """The reply's model's own tool limit (``CapabilityProfile.max_tools``,
+    None where nothing was measured), for the step's pick limit. The same
+    profile the arming pass is handed. Never raises (None)."""
+    try:
+        profiler = getattr(d.platform.providers, "capability_profile", None)
+        if profiler is None:
+            return None
+        return profiler(provider, model or d.platform.config.default_model).max_tools()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_own_model(d: Any, provider: str) -> bool:
+    """Is the reply's model one of the user's OWN (a local or own model
+    server)? The app's one reading of that
+    (``ProviderManager.is_own_model_provider``). Never raises (False: the
+    cloud's short head start)."""
+    try:
+        own = getattr(d.platform.providers, "is_own_model_provider", None)
+        return bool(callable(own) and own(str(provider or "")))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def give_way_order(selection: Any, armed: Any, *, stayed: Any = (), named: Any = "") -> list[str]:
+    """Intent-first release 4: the word rules' picks that may make room for
+    the understanding step's, in the order they give way: the readers that
+    only stayed from earlier replies first, then the bound folder's baseline
+    readers (``ArmedSelection.by_folder``, the last fill), then the
+    sentence's own picks from its lowest up (``ArmedSelection.by_words``).
+    Never a tool the user switched on, a tool another pass armed in its own
+    place (an attachment's readers, the settings tools, the calculator), the lookup,
+    a browser tool, or any tool named in *named* (Iron Jarvis's own lines
+    about this message's files promise those). Both lanes hand it to
+    ``join_route_first(first=True)`` — MIRROR NOTE (lock-step). Never
+    raises."""
+    try:
+        have = [str(n) for n in (armed or ())]
+        words = [str(n) for n in (getattr(selection, "by_words", None) or ())]
+        folder = [str(n) for n in (getattr(selection, "by_folder", None) or ())]
+        order = [n for n in have if n in {str(s) for s in (stayed or ())}]
+        order += [n for n in reversed(folder) if n not in order]
+        order += [n for n in reversed(words) if n not in order]
+        # Only Iron Jarvis's OWN lines of the attachment block (``once``),
+        # never an attached file's text: a file cannot hold a tool in place.
+        once = getattr(named, "once", None)
+        text = str(once if once is not None else (named or ""))
+        out: list[str] = []
+        for name in order:
+            if name not in have or name == "find_capability" or name.startswith("browser_"):
+                continue
+            if name in _NEVER_GIVES_WAY:
+                continue
+            if text and _re.search(r"(?<![A-Za-z0-9_])" + _re.escape(name) + r"(?![A-Za-z0-9_])", text):
+                continue
+            out.append(name)
+        return out
+    except Exception:  # noqa: BLE001 — nothing gives way
+        return []
+
+
+#: Tools whose own brief rides the prompt beside them (``ChatPrompt.briefs``):
+#: a brief beside a tool that gave way would name a tool the reply lacks.
+_NEVER_GIVES_WAY = frozenset({"remember_preference", "skill_load", "skill_search", "skill_create",
+                              "skill_update"})
 
 
 #: How long a tool round's end waits for the routing call's verdict when a
@@ -6415,6 +6521,12 @@ class ArmedSelection(tuple):
         #: v1.473.0: names of the skills this message fits (``skills/offer``),
         #: set by the arming pass; [] when none, or `skill_load` is not armed.
         self.skills = []
+        #: Intent-first release 4: the names the SENTENCE pass armed
+        #: (``select_auto_tools``), best first: the word rules' picks that
+        #: may give way to the understanding step's (``give_way_order``),
+        #: and the bound folder's baseline readers (the last, lowest fill).
+        self.by_words = []
+        self.by_folder = []
         return self
 
 
@@ -6889,10 +7001,13 @@ def _resolve_armed_tools(
         Path(a).name for a in _thread_file_paths(body)
     ]
 
-    def _fill(ceiling: int) -> list[str]:
+    def _fill(ceiling: int, by_words: "list[str] | None" = None,
+              by_folder: "list[str] | None" = None) -> list[str]:
         """One deterministic auto-fill toward *ceiling*. Factored so the drop
         signal can run the IDENTICAL passes at the baseline ceiling — a
-        separate counting heuristic would drift from the arming truth."""
+        separate counting heuristic would drift from the arming truth.
+        Intent-first release 4: *by_words* gains the sentence pass's names,
+        *by_folder* the bound folder's baseline readers (the last fill)."""
         auto: list[str] = []
         # A "/"-invoked skill arms the tools ITS PLAYBOOK NAMES, ahead of
         # anything inferred from the sentence. Auto-arming only ever read the
@@ -6918,7 +7033,7 @@ def _resolve_armed_tools(
         if getattr(body, "auto_tools", False) and len(explicit) + len(auto) < ceiling:
             from ..tools.autoselect import select_auto_tools
 
-            auto += [
+            _sentence = [
                 t
                 for t in select_auto_tools(
                     last_user,
@@ -6932,8 +7047,14 @@ def _resolve_armed_tools(
                 )
                 if d.platform.registry.get(t)
             ]
+            auto += _sentence
+            if by_words is not None:
+                by_words.extend(_sentence)
         _fill_attachment_pass(auto, ceiling)
+        _before_folder = len(auto)
         _fill_workspace_pass(auto, ceiling)
+        if by_folder is not None:
+            by_folder.extend(auto[_before_folder:])
         return auto
     # THE ATTACHMENT'S OWN TOOLS (v1.196.0). Everything above scores the
     # SENTENCE; the only thing an attachment contributes to `select_auto_tools`
@@ -7055,7 +7176,9 @@ def _resolve_armed_tools(
             auto.append(name)
             seen.add(name)
 
-    auto = _fill(_ceiling)
+    _by_words: list[str] = []
+    _by_folder: list[str] = []
+    auto = _fill(_ceiling, _by_words, _by_folder)
     # THE DROP SIGNAL (v1.202.0): candidates cut ONLY by the envelope ceiling,
     # measured by re-running the identical fill at the standing ceiling. Zero
     # whenever the envelope did not narrow the menu (the common case) OR the
@@ -7460,6 +7583,11 @@ def _resolve_armed_tools(
     selection = ArmedSelection(armed, auto, dropped, _ceiling)
     # v1.473.0: the skills this message fits, for the lanes' Tools seam.
     selection.skills = _skills_fit if "skill_load" in armed else []
+    # Intent-first release 4: the sentence's own picks that survived every
+    # filter above (the word rules' picks that may give way).
+    _auto_kept = set(auto)
+    selection.by_words = [t for t in _by_words if t in _auto_kept]
+    selection.by_folder = [t for t in _by_folder if t in _auto_kept]
     return selection
 
 
@@ -15483,6 +15611,9 @@ async def run_chat_turn(
     # v1.473.0: the skills this message fits (set by the arming branch).
     _skills_offered: list[str] = []
     _arm_ceiling: "int | None" = None
+    # Intent-first release 4: the arming pass's answer, for the word rules'
+    # picks that may give way (``give_way_order``). MIRROR NOTE (lock-step).
+    _selection: Any = None
     if text_only_pick:
         armed, auto_armed = [], []
         tool_specs = []
@@ -15795,13 +15926,19 @@ async def run_chat_turn(
     # one section. MIRROR NOTE (lock-step): routes/chat.py.
     # A fast model's answer is in within the head start; a slow one's joins
     # later (a tool round's end, or when the reply ends on words).
+    # Intent-first release 4: the step's picks take the FIRST places (on a
+    # weak model whose limit is full a word-rule pick gives way), and a model
+    # of the user's own waits longer for them (``RouteFirst.head_start``).
+    # MIRROR NOTE (lock-step): routes/chat.py.
     _routed = (await _route.head_start()) if _route is not None else None
     if _routed is not None:
         _routed_section = join_route_first(
             d, body, _routed, armed=armed, auto_armed=auto_armed, ask_armed=(),
             tool_specs=tool_specs, overrides=overrides, armed_grant=armed_grant,
             ctx=ctx, ceiling=_arm_ceiling,
-            **trust_causes(_trust_state), can_ask=False,
+            **trust_causes(_trust_state), can_ask=False, first=True,
+            give_way=give_way_order(_selection, armed, stayed=_stable.stayed_only(body),
+                                    named=attach_block),
         )
         _prompt.looked_up(_stable, _routed_section)  # release 7: beside the message
     # v1.577.0: what each app of the reply said about its own tools when it

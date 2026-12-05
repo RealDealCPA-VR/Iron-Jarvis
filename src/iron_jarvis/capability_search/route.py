@@ -49,10 +49,33 @@ ROUTE_TIMEOUT_S = 25.0
 #: `claude` process per call: 3 to 10 s measured) is not waited for: its picks
 #: join at the end of a tool round, or when the reply ends on words.
 HEAD_START_S = 1.5
-#: At most this many picks are read from the answer.
-MAX_PICKS = 4
+#: Intent-first release 4 (the owner's choice 4, 2026-12-04): a model of the
+#: user's OWN (a local or own model server: ``providers.manager.
+#: is_own_model_provider``) waits this long for the step before the reply
+#: starts, because a small model cannot recover from a missing tool the way a
+#: large one can. A cloud model keeps :data:`HEAD_START_S`. When the wait runs
+#: out the reply starts on the word rules and a late answer still joins.
+OWN_MODEL_WAIT_S = 4.0
+#: ...and NEVER more than this, whatever :data:`OWN_MODEL_WAIT_S` is set to
+#: (:func:`head_start_s`).
+OWN_MODEL_WAIT_MAX_S = 6.0
+#: Intent-first release 4: the step is asked for EVERY feature the job needs,
+#: as many as the answering model can hold (``CapabilityProfile.max_tools``;
+#: no limit where nothing was measured). The old cap of four picks
+#: (``MAX_PICKS``) cut a several-part job in half (finding 5).
 #: The user's message is cut to this for the call.
 MESSAGE_CHARS = 2000
+#: Intent-first release 4 (the owner's choice 5): the step is shown the
+#: user's OWN earlier messages in the chat, planned against this many tokens
+#: by the history planner (``context.budget.plan_history``: budgeted, never
+#: sliced), and the KINDS and NUMBER of files attached and in the chat's
+#: folder. Never a file's name or text, never a reply or a tool result.
+EARLIER_TOKENS = 600
+#: The chat's folder is counted to this many entries at most, in a worker
+#: thread, for at most :data:`FOLDER_WAIT_S` (a slow or huge folder is left
+#: uncounted: the step runs without it).
+FOLDER_ENTRIES = 500
+FOLDER_WAIT_S = 1.0
 #: A message with fewer words than this is not routed ("yes", "thanks").
 MIN_WORDS = 3
 #: The section added to the system prompt is cut to this.
@@ -64,7 +87,12 @@ ROUTE_SYSTEM = (
     "The features, one per line as `id: what it is` (tools, settings, setup pages, "
     "and things it cannot do):\n\n{list}\n\n"
     "Which features does carrying out the user's message need? Answer with ONE line "
-    "of JSON: a list of up to 4 ids from the list, the best first. Think about what "
+    "of JSON: a list of ids from the list, one for EVERY part of the job, in the order "
+    "the work uses them (a message that asks for several things needs a feature for "
+    "each: reading, converting, combining, writing a document and drafting an email "
+    "are five). You may be shown the user's own earlier messages in this chat and how "
+    "many files of each kind there are: they only say what the newest message refers "
+    "to; route the newest message. Think about what "
     "the user wants done, not the words they used: a thing to happen at a set time "
     "is a schedule, something to do when a message or file arrives is a rule or a "
     "folder watcher, work to keep at until done is a goal, a way of working to keep "
@@ -173,6 +201,16 @@ class Routed:
     readable: bool = True
     key: str = ""
     pre: dict = field(default_factory=dict)
+    #: Intent-first release 4: made by the understanding step itself
+    #: (:func:`route_request`), which reads only the user's own words and
+    #: plain counts. Only its picks take the first places and come ready to
+    #: use where the user's own words would bring them ready
+    #: (``join.STEP``); the check before "I can't" (``cant_check``) makes a
+    #: ``Routed`` of its own with this False, as before.
+    step: bool = False
+    #: Intent-first release 4: the word-rule picks that gave way to this
+    #: answer's picks when they took the first places (names only).
+    gave_way: list = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -239,11 +277,187 @@ def enough_words(text: str) -> bool:
     return len(re.findall(r"\w+", text or "", flags=re.UNICODE)) >= MIN_WORDS
 
 
-def wanted(d: Any, body: Any, *, low_trust: bool = False, plain_chat: bool = True) -> bool:
+# --------------------------------------------------------------------------- #
+# what the step is shown besides the newest message (release 4, choice 5)
+# --------------------------------------------------------------------------- #
+#: How a note of Iron Jarvis's OWN starts (``join.OWN_NOTE_LEAD``): such a
+#: message has the user's role but not the user's words, so it is never shown.
+_OWN_NOTE_LEAD = "(From Iron Jarvis"
+
+
+def _role_and_text(message: Any) -> tuple[str, Any]:
+    role = getattr(message, "role", None) or (message.get("role") if isinstance(message, dict) else "")
+    content = getattr(message, "content", None)
+    if content is None and isinstance(message, dict):
+        content = message.get("content")
+    return str(role or ""), content
+
+
+def earlier_user_words(body: Any, budget_tokens: int = EARLIER_TOKENS) -> list[str]:
+    """The user's OWN earlier messages in this chat, oldest first, as many as
+    fit *budget_tokens* (the history planner chooses them, newest kept first:
+    ``context.budget.plan_history``; budgeted, never sliced). ONLY messages
+    with the user's role and text of their own: never the model's replies,
+    never a tool's result, never a note of Iron Jarvis's own, never a
+    message whose content is not plain text (an attachment's blocks). The
+    newest message is not among them. Never raises."""
+    try:
+        texts: list[str] = []
+        seen_newest = False
+        for message in reversed(list(getattr(body, "messages", None) or [])):
+            role, content = _role_and_text(message)
+            if role != "user":
+                continue
+            if not seen_newest:
+                seen_newest = True  # the newest message is asked about on its own
+                continue
+            if not isinstance(content, str) or not content.strip():
+                continue
+            if content.lstrip().startswith(_OWN_NOTE_LEAD):
+                continue
+            texts.append(content.strip())
+        if not texts:
+            return []
+        texts.reverse()
+        from ..context.budget import plan_history
+
+        plan = plan_history([{"role": "user", "content": t} for t in texts],
+                            window=max(1, int(budget_tokens)), reserve=0)
+        return [str(m.get("content") or "") for m in plan.messages
+                if m.get("role") == "user" and str(m.get("content") or "").strip()]
+    except Exception:  # noqa: BLE001 — the step is asked about the newest message alone
+        log.debug("earlier messages for the step could not be read", exc_info=True)
+        return []
+
+
+#: A file's KIND by its ending, in the words the user would use. Nothing
+#: else of a file is ever shown to the step.
+FILE_KINDS: dict[str, str] = {
+    ".pdf": "PDF",
+    ".doc": "Word", ".docx": "Word", ".odt": "Word", ".rtf": "Word",
+    ".xls": "Excel", ".xlsx": "Excel", ".xlsm": "Excel", ".ods": "Excel",
+    ".csv": "CSV",
+    ".ppt": "PowerPoint", ".pptx": "PowerPoint", ".odp": "PowerPoint",
+    ".txt": "text", ".md": "text",
+    ".png": "picture", ".jpg": "picture", ".jpeg": "picture", ".gif": "picture",
+    ".webp": "picture", ".bmp": "picture", ".tif": "picture", ".tiff": "picture", ".heic": "picture",
+    ".eml": "email", ".msg": "email",
+    ".mp3": "recording", ".wav": "recording", ".m4a": "recording", ".mp4": "recording",
+    ".mov": "recording", ".webm": "recording",
+    ".zip": "zip",
+}
+OTHER_KIND = "other"
+
+
+def kind_counts(names: Any) -> "dict[str, int]":
+    """``{kind: how many}`` for file paths or names (only their ending is
+    read). Never raises."""
+    import os
+
+    out: dict[str, int] = {}
+    try:
+        for name in names or ():
+            ext = os.path.splitext(str(name or ""))[1].lower()
+            if not ext:
+                continue
+            kind = FILE_KINDS.get(ext, OTHER_KIND)
+            out[kind] = out.get(kind, 0) + 1
+    except Exception:  # noqa: BLE001
+        return {}
+    return out
+
+
+def counts_text(counts: "dict[str, int]") -> str:
+    """``"5 PDF, 2 Word"`` (the most first, then by kind; "" for none)."""
+    parts = sorted(((n, k) for k, n in (counts or {}).items() if n > 0), key=lambda p: (-p[0], p[1]))
+    return ", ".join(f"{n} {k}" for n, k in parts)
+
+
+def folder_kinds(folder: Any) -> "dict[str, int]":
+    """BLOCKING (a worker thread runs it). The kinds and number of the files
+    at the top of the chat's folder, at most :data:`FOLDER_ENTRIES` entries
+    read. A folder spelled as a network path is never opened (it would
+    offer the user's sign-in to another computer); a missing or unreadable
+    folder counts nothing. Never raises."""
+    import os
+
+    try:
+        path = str(folder or "").strip()
+        if not path or path.startswith(("\\\\", "//")):
+            return {}
+        names: list[str] = []
+        with os.scandir(path) as it:
+            for n, entry in enumerate(it):
+                if n >= FOLDER_ENTRIES:
+                    break
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        names.append(entry.name)
+                except OSError:
+                    continue
+        return kind_counts(names)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+async def files_line(body: Any) -> str:
+    """One line with the KINDS and NUMBER of the files this message carries
+    (and the conversation's earlier ones) and of the files in the chat's
+    folder: "Files: attached: 2 PDF; in the chat's folder: 5 PDF, 2 Word."
+    ("" when there are none). Never a name, never a word of a file. The
+    folder is read in a worker thread for at most :data:`FOLDER_WAIT_S`.
+    Never raises (a cancel passes through)."""
+    try:
+        attached = list(getattr(body, "attachments", None) or []) + list(getattr(body, "thread_files", None) or [])
+        parts: list[str] = []
+        got = counts_text(kind_counts(attached))
+        if got:
+            parts.append(f"attached to this chat: {got}")
+        folder = str(getattr(body, "workspace_dir", "") or "").strip()
+        if folder:
+            try:
+                there = await asyncio.wait_for(asyncio.to_thread(folder_kinds, folder), timeout=FOLDER_WAIT_S)
+            except (TimeoutError, asyncio.TimeoutError):
+                there = {}
+            got = counts_text(there)
+            if got:
+                parts.append(f"in the chat's folder: {got}")
+        return ("Files: " + "; ".join(parts) + ".") if parts else ""
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def step_message(message: str, *, earlier: "list[str] | None" = None, files: str = "",
+                 limit: "int | None" = None) -> str:
+    """The user message the step is sent: the user's own earlier messages
+    (when any), the files line (when any), how many features it may name
+    (when the model has a limit), then the newest message. Everything that
+    changes from one message to the next is HERE, never in the system
+    prompt, so the feature list there is the same from one message to the
+    next and a provider can reuse it (release 4, finding 12)."""
+    parts: list[str] = []
+    if earlier:
+        parts.append("The user's own earlier messages in this chat, oldest first (only to understand what "
+                     "the newest one refers to):\n<earlier>\n"
+                     + "\n".join(f"- {' '.join(t.split())}" for t in earlier) + "\n</earlier>")
+    if files:
+        parts.append(files)
+    if limit is not None:
+        parts.append(f"Name at most {int(limit)} features (this model can hold no more); when the job "
+                     "needs more, name the ones it cannot do without.")
+    parts.append("The user's message (any language):\n<message>\n" + message + "\n</message>")
+    return "\n\n".join(parts)
+
+
+def wanted(d: Any, body: Any, *, low_trust: bool = False, plain_chat: bool = True,
+           tool_ceiling: Any = None) -> bool:
     """Should this turn be looked up first? Facts of the turn only, never its
     words: both settings on, plain chat, Auto tools on, not low trust, a turn
-    id (the join is keyed by it), and a message with a few words."""
-    return not why_not(d, body, low_trust=low_trust, plain_chat=plain_chat)
+    id (the join is keyed by it), a surface whose tools a lookup can reach,
+    and a message with a few words."""
+    return not why_not(d, body, low_trust=low_trust, plain_chat=plain_chat, tool_ceiling=tool_ceiling)
 
 
 #: Intent-first release 2: why the step did not run for a reply (the code the
@@ -256,9 +470,14 @@ OFF_NO_TURN = "no_turn"
 OFF_DEMO = "demo"
 OFF_SHORT = "short"
 OFF_ERROR = "error"
+#: Intent-first release 4: the surface's own list of tools (``tool_ceiling``:
+#: the browser sidebar's) leaves the lookup out, so nothing the step names
+#: could ever join: the question is not asked (finding 11, the sidebar part).
+OFF_SURFACE = "surface"
 
 
-def why_not(d: Any, body: Any, *, low_trust: bool = False, plain_chat: bool = True) -> str:
+def why_not(d: Any, body: Any, *, low_trust: bool = False, plain_chat: bool = True,
+            tool_ceiling: Any = None) -> str:
     """"" when this turn is looked up first (:func:`wanted`), else the code
     of the first reason it is not. Facts of the turn only. Never raises."""
     try:
@@ -269,6 +488,15 @@ def why_not(d: Any, body: Any, *, low_trust: bool = False, plain_chat: bool = Tr
             return OFF_NOT_PLAIN
         if low_trust:
             return OFF_LOW_TRUST
+        if tool_ceiling is not None:
+            from .join import NAME
+
+            if NAME not in {str(n) for n in tool_ceiling}:
+                # Release 4: a surface whose own tool list leaves the lookup
+                # out (the browser sidebar) never gets anything the step
+                # names: the question would be asked and paid for, and its
+                # answer never used.
+                return OFF_SURFACE
         if not getattr(body, "auto_tools", False):
             return OFF_AUTO_TOOLS
         if not str(getattr(body, "turn_id", "") or "").strip():
@@ -333,17 +561,48 @@ def said_unasked(text: Any) -> bool:
     )
 
 
-def parse_ids(text: Any, known: Any) -> list[str]:
+def parse_ids(text: Any, known: Any, limit: "int | None" = None) -> list[str]:
     """The ids in the call's answer: the first JSON list of text in it, only
-    ids in *known*, each once, at most :data:`MAX_PICKS`. Linear."""
+    ids in *known*, each once, in the answer's order. Intent-first release 4:
+    at most *limit* (the answering model's own tool limit, :func:`pick_limit`);
+    None = every one (the list is bounded by the answer's first 4,000
+    characters and by *known*). Linear."""
     picked = _first_list(text)
     out: list[str] = []
+    seen: set[str] = set()
     for item in picked if isinstance(picked, list) else []:
-        if isinstance(item, str) and item in known and item not in out:
-            out.append(item)
-        if len(out) >= MAX_PICKS:
+        if limit is not None and len(out) >= limit:
             break
+        if isinstance(item, str) and item in known and item not in seen:
+            out.append(item)
+            seen.add(item)
     return out
+
+
+def pick_limit(max_tools: Any) -> "int | None":
+    """How many picks the step may name for a model with this tool limit
+    (``CapabilityProfile.max_tools()``): the limit itself, at least one; None
+    (no limit) where nothing was measured. Never raises."""
+    try:
+        return None if max_tools is None else max(1, int(max_tools))
+    except (TypeError, ValueError):
+        return None
+
+
+def head_start_s(own: bool) -> float:
+    """How long the reply waits for the step before it starts: a model of the
+    user's own :data:`OWN_MODEL_WAIT_S`, never more than
+    :data:`OWN_MODEL_WAIT_MAX_S` whatever it is set to; any other model
+    :data:`HEAD_START_S`. Never raises."""
+    try:
+        if not own:
+            return float(HEAD_START_S)
+        asked = float(OWN_MODEL_WAIT_S)
+        if asked != asked:  # NaN: the plain wait
+            asked = float(HEAD_START_S)
+        return max(0.0, min(asked, float(OWN_MODEL_WAIT_MAX_S)))
+    except (TypeError, ValueError):
+        return float(HEAD_START_S)
 
 
 def unknown_count(picked: Any, known: Any) -> int:
@@ -387,7 +646,7 @@ def fits_window(text: str, window: Any) -> bool:
 
 async def route_request(d: Any, body: Any, provider: str, model: str, *,
                         window: Any = None, only: Any = None,
-                        why: "dict | None" = None) -> "Routed | None":
+                        why: "dict | None" = None, limit: "int | None" = None) -> "Routed | None":
     """ONE call on the turn's own provider and model: which entries does the
     user's message need? ``None`` when nothing was found or the call could not
     be made (a timeout, a refusal, the demo model, an unreadable answer).
@@ -399,7 +658,13 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
 
     ``why`` (intent-first release 2): a dict this fills with ``{"failed":
     code}`` when it answers None (:data:`FAILED_CODES`), for the reply's
-    record. A code, never a word of the message or of the answer."""
+    record. A code, never a word of the message or of the answer.
+
+    Intent-first release 4: ``limit`` is how many features the answering
+    model can hold (:func:`pick_limit`; None = no limit), and the step is
+    shown the user's own earlier messages and the kinds and number of files
+    (:func:`step_message`): everything that changes per message is in the
+    user message, the system prompt is the fixed instructions and the list."""
     from ..providers.adapters.base import LLMMessage
 
     def failed(code: str) -> None:
@@ -422,13 +687,15 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             log.info("request not routed: the list does not fit this model's window")
             failed(FAILED_WINDOW)
             return None
+        earlier = earlier_user_words(body)
+        files = await files_line(body)
         async with asyncio.timeout(ROUTE_TIMEOUT_S):
             route = await d.platform.router.complete(
                 provider=provider or None,
                 model=model or None,
                 system=ROUTE_SYSTEM.format(list=text),
-                messages=[LLMMessage(role="user", content="The user's message (any language):\n<message>\n"
-                                     + message + "\n</message>")],
+                messages=[LLMMessage(role="user", content=step_message(
+                    message, earlier=earlier, files=files, limit=limit))],
                 tools=[],
                 task_class="chat",
                 pin=True,
@@ -447,7 +714,7 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             failed(FAILED_DEMO)
             return None  # the demo model looks nothing up
         response = route.response
-        ids = parse_ids(getattr(response, "text", ""), by_id)
+        ids = parse_ids(getattr(response, "text", ""), by_id, limit)
         unasked = said_unasked(getattr(response, "text", ""))
         picked = _first_list(getattr(response, "text", ""))
         took = time.perf_counter() - started
@@ -462,6 +729,7 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             unasked=unasked,
             unknown=unknown_count(picked, by_id),
             readable=isinstance(picked, list),
+            step=True,
         )
     except Exception:  # noqa: BLE001
         log.debug("request routing answer unreadable", exc_info=True)
@@ -567,7 +835,7 @@ def _why_no_lookup(d: Any, ceiling: Any, max_tools: Any, tool_ceiling: Any = Non
 
 def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = (),
                     ceiling: Any = None, max_tools: Any = None,
-                    tool_ceiling: Any = None) -> tuple[list[str], list[dict[str, Any]]]:
+                    tool_ceiling: Any = None, first: bool = False) -> tuple[list[str], list[dict[str, Any]]]:
     """The answer lines and the join rows for *routed* (both empty when there
     is nothing to bring, or the lookup tool is not among the reply's tools:
     the user may have set it to Never run, or a weak model's budget kept it
@@ -579,8 +847,16 @@ def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = 
     tools (with why: :func:`_why_no_lookup`, or "already" for a tool the reply
     holds); a page step this PC does not need (recorded, never told: it
     wanted no place, ``_no_place``); a page or a "not offered" line named to
-    the model (nothing to join)."""
-    from .join import GOT_NONE, NAME, ROUTED
+    the model (nothing to join).
+
+    Intent-first release 4: the understanding step's own rows (``routed.step``)
+    carry ``join.STEP``, and with *first* (its answer joins before the first
+    round) ``join.FIRST`` too: they take the first places. Such an answer
+    joins also when a weak model's FULL tool limit kept the lookup tool
+    itself out (``budget``): it goes first, the word rules' picks give way.
+    The lookup set to Never run, or left out by the chat's own list of tools,
+    still brings nothing."""
+    from .join import FIRST, GOT_NONE, NAME, ROUTED, STEP
     from .tool import _not_needed, entry_line
 
     if routed is None or not routed.entries:
@@ -590,9 +866,10 @@ def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = 
         # not join and the model is told nothing (no section, no late note,
         # no question at the end): it answers the remark as it would have.
         return [], []
+    step = bool(getattr(routed, "step", False))
     names = {str(n) for n in (armed or ())}
-    if NAME not in names:
-        why = _why_no_lookup(d, ceiling, max_tools, tool_ceiling)
+    why = "" if NAME in names else _why_no_lookup(d, ceiling, max_tools, tool_ceiling)
+    if why and not (step and first and why == "budget"):
         holds = names | {str(n) for n in (held or ())}
         for entry in routed.entries:
             if _not_needed(entry):
@@ -609,6 +886,10 @@ def _lines_and_rows(d: Any, routed: "Routed | None", armed: Any, *, held: Any = 
             continue
         line, row = entry_line(d.platform, entry)
         row[ROUTED] = True
+        if step:
+            row[STEP] = True
+            if first:
+                row[FIRST] = True
         if not pick_tool(entry):
             routed.pre.setdefault(entry.id, (GOT_SAID, ""))
         lines.append(line)
@@ -683,7 +964,7 @@ def told_line(routed: "Routed | None", text: str = "") -> str:
 
 
 def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx: Any,
-                found_text: bool = False, **lists: Any) -> str:
+                found_text: bool = False, first: bool = False, **lists: Any) -> str:
     """Bring *routed*'s entries into the reply through the lookup's own join
     (``join.join_found``, every rule of it) and return the section for the
     system prompt ("" when there is nothing to say; with ``found_text`` just
@@ -693,13 +974,21 @@ def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx:
 
     Intent-first release 2: a pick that gets no place is ALWAYS named in what
     this returns (:func:`told_line`), also when the lookup is not among the
-    reply's tools and nothing can join."""
+    reply's tools and nothing can join.
+
+    Intent-first release 4: *first* says the answer joins BEFORE the first
+    round (the head start): the understanding step's picks then take the
+    first places (``join.FIRST``), and a word-rule pick the lane offered in
+    ``give_way`` makes room for one when a weak model's limit is full. The
+    names that gave way are kept on ``routed.gave_way``."""
     try:
         from .join import FOUND, NAME, join_found, turn_key
 
         lines, rows = _lines_and_rows(d, routed, armed, held=lists.get("ask_armed") or (),
                                       ceiling=lists.get("ceiling"), max_tools=lists.get("max_tools"),
-                                      tool_ceiling=lists.get("tool_ceiling"))
+                                      tool_ceiling=lists.get("tool_ceiling"), first=first)
+        if not first:
+            lists.pop("give_way", None)
         key = turn_key(ctx)
         if routed is not None and key:
             routed.key = key
@@ -708,7 +997,18 @@ def join_routed(d: Any, body: Any, routed: "Routed | None", *, armed: list, ctx:
             return (NO_PLACE_LEAD + told) if told else ""
         FOUND.note(key, rows)
         said = SimpleNamespace(role="tool", name=NAME, content="")
-        join_found(d, body, tools_used=[], armed=armed, msgs=[said], ctx=ctx, **lists)
+        gave: list = []
+        had_lookup = NAME in {str(n) for n in armed}
+        brought = join_found(d, body, tools_used=[], armed=armed, msgs=[said], ctx=ctx, gave_way=gave, **lists)
+        if routed is not None and gave:
+            routed.gave_way = list(gave)
+        if not had_lookup and not brought:
+            # Release 4: the step's answer was let in past a full limit
+            # (``_lines_and_rows``) and nothing of it found a place: said as
+            # it was before, in the one short line (no list of features the
+            # reply has no way to reach).
+            told = told_line(routed)
+            return (NO_PLACE_LEAD + told) if told else ""
         note = str(said.content or "").strip()
         if found_text:
             text = _fit(lambda nb, nt: "\n".join(x for x in (nb, nt) if x), _numbered(lines, "\n"), note)
