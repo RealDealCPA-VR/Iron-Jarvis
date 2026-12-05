@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.669.0 (2026-11-19).*
+holds itself to. Current as of v1.670.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## What Jarvis makes in chat is rehearsed before it runs for real (v1.663.0)
+## What Jarvis makes in chat is rehearsed before it runs for real (v1.670.0)
 
 A rule, a schedule or a goal you ask for in chat now starts as **Ready to
 rehearse**. Nothing it does happens for real until you have seen it work

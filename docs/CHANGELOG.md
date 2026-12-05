@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.670.0
+
+**What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**.
+
 ## v1.669.0
 
 **The night review looks at more of the day, and catches up a night your PC slept through.** If the night review is on, it now does three more things.
@@ -28,7 +32,7 @@
 
 ## v1.663.0
 
-**What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**. **Ask about earlier work from your phone.** Text "what did we finish this week?" from your phone (Telegram, Slack or email, whichever you set up) and the answer lists the week's work from Iron Jarvis's own record, one plain line per piece: its title, its day and how it stands.
+**Ask about earlier work from your phone.** Text "what did we finish this week?" from your phone (Telegram, Slack or email, whichever you set up) and the answer lists the week's work from Iron Jarvis's own record, one plain line per piece: its title, its day and how it stands.
 
 ## v1.662.0
 
@@ -77,7 +81,3 @@
 ## v1.654.0
 
 **A client's page shows where things stand.** A client's page (**Clients**, then the client) now opens with **Where things stand**: each of the client's folders that holds earlier work, with the last piece of work there and everything still open there.
-
-## v1.653.1
-
-**Three things that failed only on a busy PC now work.** The sealed room waits for Docker or Podman to start up, Emergency stop during a check fix's push always says how the push really ended, and a **Comment** press made the moment a coding session's changes appear opens its box.
