@@ -157,7 +157,12 @@ right here on this PC. To make it, nothing you say or read is sent anywhere.
 - **If it cannot start**, this computer's own voice reads the reply and one
   line above the chat box says why in plain words (for example "its files
   are missing or damaged"). A cloud voice is never used. The app's setup
-  check names a natural voice that cannot start, with the fix.
+  check names a natural voice that cannot start, with the fix. Once this
+  computer's own voice has taken over a reply, it reads the rest of that
+  reply, so you never hear two voices at once.
+- **English.** The natural voice reads English. A line in another alphabet
+  (Japanese or Greek, for example) and the rest of that reply are read by
+  this computer's own voice; a table's divider line is not read at all.
 - **Light on the PC.** The voice runs in its own small program that starts
   with the first sentence read and ends after 5 idle minutes. It holds at
   most four sentences at a time, and each has 10 seconds: one that takes

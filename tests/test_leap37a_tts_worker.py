@@ -473,6 +473,31 @@ def test_the_engine_pads_the_ids_picks_the_style_row_by_their_count_and_writes_2
     assert seconds == 0.1
 
 
+@pytest.mark.parametrize("sentence", ["|---|---|", "---", "```", "\U0001F600", "こんにちは。"])
+def test_a_sentence_with_nothing_to_say_is_a_moment_of_silence_never_a_wav_of_no_frames(tmp_path, sentence):
+    """A WAV of 0 frames cannot be decoded by the page, which then treats it as
+    a failure and hands the reading to the other voice: every sentence the
+    worker answers has frames, even one the model is never run for."""
+    import numpy as np
+
+    table = np.zeros((510, 1, 256), dtype=np.float32)
+    table.tofile(tmp_path / "af_heart.bin")
+    sess = _FakeSession()
+    eng = W.KokoroEngine(tmp_path, session=sess, lexicons={"us": G.Lexicon({})}, check=False)
+    wav, seconds = eng.speak(sentence, "af_heart", 1.0)
+    assert sess.calls == []  # the model had nothing to read
+    with wave.open(io.BytesIO(wav)) as w:
+        assert w.getnframes() > 0
+    assert seconds > 0
+
+
+def test_the_one_door_every_wav_goes_out_through_never_writes_one_of_no_frames():
+    import numpy as np
+
+    with wave.open(io.BytesIO(W.wav_bytes(np.zeros(0, dtype=np.float32)))) as w:
+        assert w.getnframes() > 0
+
+
 def test_the_engine_refuses_files_that_do_not_match_before_loading_anything(tmp_path):
     with pytest.raises(W.FilesDamaged, match="missing or damaged"):
         W.KokoroEngine(tmp_path)

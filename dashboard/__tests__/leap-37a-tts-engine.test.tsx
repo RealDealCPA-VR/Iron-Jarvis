@@ -71,7 +71,9 @@ import {
   PREFETCH,
   SpeakError,
   capSentence,
+  hasWords,
   isBargeIn,
+  otherScript,
   type AudioCtxLike,
   type Handed,
 } from "@/lib/naturalVoice";
@@ -234,6 +236,52 @@ describe("NaturalVoicePlayer", () => {
     expect(r.speaking.at(-1)).toBe(false);
   });
 
+  it("a piece with nothing to say is never sent, and is passed over in its turn", async () => {
+    // A markdown table's rule, a code fence, "---" or a lone emoji: the
+    // worker would answer a WAV of no frames, which the page cannot decode.
+    for (const nothing of ["|---|---|", "```", "---", "\u{1F600}"]) expect(hasWords(nothing)).toBe(false);
+    for (const some of ["One.", "42", "Café.", "こんにちは。"]) expect(hasWords(some)).toBe(true);
+    const r = rig();
+    const ruleDone = vi.fn();
+    r.player.enqueue("One.");
+    r.player.enqueue("|---|---|", ruleDone);
+    r.player.enqueue("Two.");
+    expect(r.out.map((o) => o.text)).toEqual(["One.", "Two."]);
+    r.out[0].ok();
+    await settle();
+    expect(r.said()).toEqual(["One."]);
+    expect(ruleDone).not.toHaveBeenCalled(); // its turn has not come
+    r.out[1].ok();
+    r.ctx.sources[0].onended?.();
+    await settle();
+    expect(ruleDone).toHaveBeenCalledTimes(1);
+    expect(r.said()).toEqual(["One.", "Two."]);
+    expect(r.failed).toEqual([]);
+  });
+
+  it("a piece in another script goes, with the rest, to this computer's own voice in its turn, with no line", async () => {
+    const hello = "こんにちは。";
+    expect(otherScript(hello)).toBe(true);
+    expect(otherScript("Καλημέρα.")).toBe(true);
+    expect(otherScript("Café au lait.")).toBe(false);
+    expect(otherScript("The word こ is short.")).toBe(false);
+    const r = rig();
+    r.player.enqueue("One.");
+    r.player.enqueue(hello);
+    r.player.enqueue("Three.");
+    // Never sent to the natural voice.
+    expect(r.out.map((o) => o.text)).toEqual(["One.", "Three."]);
+    r.out[0].ok();
+    await settle();
+    expect(r.failed).toEqual([]); // "One." is heard first
+    r.ctx.sources[0].onended?.();
+    await settle();
+    expect(r.failed).toHaveLength(1);
+    expect(r.failed[0].items.map((i) => i.text)).toEqual([hello, "Three."]);
+    expect(r.failed[0].words).toBe("");
+    expect(r.said()).toEqual(["One."]);
+  });
+
   it("a 409 (stopped from another window) is a stop, never a fallback", async () => {
     const r = rig();
     r.player.enqueue("One.");
@@ -393,6 +441,83 @@ describe("useTTS with the natural voice", () => {
     await waitFor(() => expect(result.current.engine).toBe("this_pc"));
     act(() => result.current.speak("Only one sentence here."));
     await waitFor(() => expect(spoken).toEqual(["Only one sentence here."]));
+    expect(result.current.note).toBeNull();
+  });
+
+  it("once a streamed reply falls back, its later sentences stay with this computer's own voice: never two voices at once", async () => {
+    H.status = READY;
+    speakAnswer = (b) =>
+      b.text === "The second sentence is here."
+        ? { ok: false, status: 503, detail: "The natural voice could not read it in time." }
+        : { ok: true, status: 200 };
+    const { result } = renderHook(() => useTTS());
+    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    act(() => {
+      result.current.resetStream();
+      result.current.speakMore("The first sentence is here. The second sentence is here. The thi", false);
+    });
+    await waitFor(() => expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(1));
+    // The first is heard; the second fails and is handed back.
+    act(() => sharedCtx.sources[0].onended?.());
+    await waitFor(() => expect(spoken).toEqual(["The second sentence is here."]));
+    const asked = () => fetchCalls.filter((c) => c.url === "http://d/voice/speak").length;
+    const before = asked();
+    act(() =>
+      result.current.speakMore(
+        "The first sentence is here. The second sentence is here. The third one. And a fourth.",
+        true,
+      ),
+    );
+    await settle();
+    expect(spoken).toEqual(["The second sentence is here.", "The third one.", "And a fourth."]);
+    expect(asked()).toBe(before);
+    expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(1);
+    // The next turn, once this computer's voice is quiet, is the natural voice's again.
+    act(() => {
+      result.current.resetStream();
+      result.current.speakMore("A new turn starts here.", true);
+    });
+    await waitFor(() => expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(2));
+    expect(spoken).toHaveLength(3);
+  });
+
+  it("a new turn while this computer's voice still reads what it was handed stays with it", async () => {
+    H.status = READY;
+    speakAnswer = () => ({ ok: false, status: 503, detail: "The natural voice could not read it in time." });
+    const { result } = renderHook(() => useTTS());
+    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    act(() => {
+      result.current.resetStream();
+      result.current.speakMore("Only this one.", true);
+    });
+    await waitFor(() => expect(spoken).toEqual(["Only this one."]));
+    (window.speechSynthesis as unknown as { pending: boolean }).pending = true; // still reading
+    speakAnswer = () => ({ ok: true, status: 200 });
+    act(() => {
+      result.current.resetStream();
+      result.current.speakMore("A new turn starts here.", true);
+    });
+    await settle();
+    expect(spoken).toEqual(["Only this one.", "A new turn starts here."]);
+    expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(0);
+  });
+
+  it("a streamed markdown table's rule is passed over: the natural voice reads on, nothing falls back", async () => {
+    H.status = READY;
+    const { result } = renderHook(() => useTTS());
+    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    act(() => {
+      result.current.resetStream();
+      result.current.speakMore("Here is the table.\n| Name | Count |\n|---|---|\n| Pens | 4 |\n", true);
+    });
+    await waitFor(() => expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(1));
+    act(() => sharedCtx.sources[0].onended?.());
+    await waitFor(() => expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(2));
+    act(() => sharedCtx.sources[1].onended?.());
+    await waitFor(() => expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(3));
+    const texts = fetchCalls.filter((c) => c.url === "http://d/voice/speak").map((c) => c.body.text);
+    expect(texts).toEqual(["Here is the table.", "| Name | Count |", "| Pens | 4 |"]);
+    expect(spoken).toEqual([]);
     expect(result.current.note).toBeNull();
   });
 

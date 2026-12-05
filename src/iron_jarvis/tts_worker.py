@@ -58,6 +58,11 @@ def wav_bytes(samples: Any, rate: int = SAMPLE_RATE) -> bytes:
     from .core._numpy import np  # noqa: PLC0415 (the one door numpy comes in through)
 
     pcm = (np.clip(np.asarray(samples, dtype=np.float32).reshape(-1), -1.0, 1.0) * 32767.0).astype("<i2")
+    if pcm.size == 0:
+        # A WAV with no frames is one the page cannot decode (it would treat
+        # it as a failure and hand the reading to the other voice): a sentence
+        # with nothing to say is a moment of silence instead.
+        pcm = np.zeros(max(1, int(rate * GAP_S)), dtype="<i2")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
@@ -151,7 +156,9 @@ class KokoroEngine:
                 parts.append(gap)
             parts.append(np.asarray(out, dtype=np.float32).reshape(-1))
         if not parts:
-            return np.zeros(0, dtype=np.float32)
+            # Nothing to say ('|---|---|', a lone emoji, a script the word
+            # lists do not hold): a moment of silence, never zero frames.
+            return np.zeros(int(SAMPLE_RATE * GAP_S), dtype=np.float32)
         return np.concatenate(parts)
 
     def speak(self, text: str, voice: str, speed: float = 1.0) -> tuple[bytes, float]:

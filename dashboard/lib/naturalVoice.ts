@@ -58,6 +58,24 @@ export function capSentence(sentence: string, max = MAX_SENTENCE): string[] {
   return out.filter(Boolean);
 }
 
+/** Whether a piece has anything to say: a letter or a digit. A markdown
+ *  table's rule (`|---|---|`), a code fence, `---` or a lone emoji has not,
+ *  and is never sent to the voice (it is passed over in its turn). Pure. */
+export function hasWords(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text || "");
+}
+
+/** Whether most of a piece's letters are in another script than the Latin
+ *  one the natural voice reads (Japanese, Greek, Arabic...): that piece and
+ *  the rest of the reading go to this computer's own voice, in their turn,
+ *  instead of coming back silent. Pure. */
+export function otherScript(text: string): boolean {
+  const letters = (text || "").match(/\p{L}/gu) ?? [];
+  if (!letters.length) return false;
+  const latin = letters.filter((c) => /\p{Script=Latin}/u.test(c)).length;
+  return latin * 2 < letters.length;
+}
+
 /** A refusal from `POST /voice/speak`, with the daemon's words. */
 export class SpeakError extends Error {
   status: number;
@@ -107,6 +125,10 @@ export interface NaturalVoiceEvents {
 }
 
 interface Item extends Handed {
+  /** Nothing to say: passed over in its turn, never fetched. */
+  silent: boolean;
+  /** Another script: it and the rest go to this computer's own voice. */
+  elsewhere: boolean;
   ctrl: AbortController;
   wav: Promise<ArrayBuffer> | null;
   reply: string;
@@ -142,10 +164,13 @@ export class NaturalVoicePlayer {
    *  `onDone` runs after its last piece). */
   enqueue(text: string, onDone?: () => void): void {
     const pieces = capSentence(text, PIECE_CHARS);
+    if (!pieces.length) pieces.push("");
     pieces.forEach((piece, i) =>
       this.queue.push({
         text: piece,
         onDone: i === pieces.length - 1 ? onDone : undefined,
+        silent: !hasWords(piece),
+        elsewhere: hasWords(piece) && otherScript(piece),
         ctrl: new AbortController(),
         wav: null,
         reply: this.reply,
@@ -194,7 +219,7 @@ export class NaturalVoicePlayer {
     // The one playing has left the queue: fetch the next PREFETCH + 1.
     const ahead = this.playing ? PREFETCH : PREFETCH + 1;
     for (const item of this.queue.slice(0, ahead)) {
-      if (!item.wav) {
+      if (!item.wav && !item.silent && !item.elsewhere) {
         item.wav = this.deps.fetchWav(item.text, item.ctrl.signal, item.reply);
         item.wav.catch(() => undefined); // handled where it is awaited
       }
@@ -203,9 +228,22 @@ export class NaturalVoicePlayer {
 
   private async pump(): Promise<void> {
     if (this.pumping || this.playing) return;
+    // A piece with nothing to say is passed over in its turn (its onDone
+    // still runs then, after everything before it was heard).
+    const gen0 = this.gen;
+    while (this.queue[0]?.silent) {
+      this.queue.shift()!.onDone?.();
+      if (gen0 !== this.gen) return; // that onDone stopped the reading
+    }
     const head = this.queue[0];
     if (!head) {
       this.setSpeaking(false);
+      return;
+    }
+    if (head.elsewhere) {
+      // Words in a script this voice cannot read: this computer's own voice
+      // reads them and the rest, with no line (nothing went wrong).
+      this.handBack("", 0);
       return;
     }
     this.pumping = true;
@@ -252,13 +290,19 @@ export class NaturalVoicePlayer {
         return;
       }
       const words = err instanceof Error && err.message ? err.message : "the voice did not answer";
-      const handed: Handed[] = this.queue.map(({ text, onDone }) => ({ text, onDone }));
-      for (const item of this.queue) item.ctrl.abort();
-      this.queue = [];
-      this.gen += 1;
-      this.reply = readingId();
-      this.setSpeaking(false);
-      this.events.onFailed(handed, words, status);
+      this.handBack(words, status);
     }
+  }
+
+  /** Hand the head and every piece after it to the other voice. */
+  private handBack(words: string, status: number): void {
+    this.pumping = false;
+    const handed: Handed[] = this.queue.map(({ text, onDone }) => ({ text, onDone }));
+    for (const item of this.queue) item.ctrl.abort();
+    this.queue = [];
+    this.gen += 1;
+    this.reply = readingId();
+    this.setSpeaking(false);
+    this.events.onFailed(handed, words, status);
   }
 }

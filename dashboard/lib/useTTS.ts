@@ -283,6 +283,12 @@ export function useTTS(): UseTTS {
   // next turn's resetStream(). Before, the counter went back to 0 and the
   // next delta read the reply again from its start.
   const hushedRef = useRef(false);
+  // 37-a: a reading the natural voice handed back (it could not read a
+  // sentence) stays with this computer's own voice until the next reading
+  // starts (speak, resetStream, readAloud). Before, the next streamed
+  // sentence went back to the natural voice and played OVER this computer's
+  // voice, still reading the sentences handed back: two voices at once.
+  const fellBackRef = useRef(false);
 
   // 37-a: ask the daemon which voice reads (on mount, when Settings says it
   // changed, when the window comes back, and before a reply when the answer
@@ -489,6 +495,7 @@ export function useTTS(): UseTTS {
   // is not about the voice starting (the setting changed meanwhile) reads on
   // the same way with no line, and the page asks again which voice reads.
   fallBackRef.current = (items: Handed[], words: string) => {
+    fellBackRef.current = true;
     if (words.startsWith(COULD_NOT_START)) setNote(words);
     void refreshStatus();
     items.forEach((it) => enqueueSystem(it.text, it.onDone));
@@ -497,7 +504,7 @@ export function useTTS(): UseTTS {
   // One sentence, by whichever voice reads now.
   const enqueueUtterance = useCallback(
     (sentence: string, onDone?: () => void) => {
-      if (engineRef.current === "this_pc") player().enqueue(sentence, onDone);
+      if (engineRef.current === "this_pc" && !fellBackRef.current) player().enqueue(sentence, onDone);
       else enqueueSystem(sentence, onDone);
     },
     [enqueueSystem, player],
@@ -523,6 +530,7 @@ export function useTTS(): UseTTS {
         /* ignore */
       }
       playerRef.current?.cancel();
+      fellBackRef.current = false;
       freshen();
       // v1.323.0: that cancel ended any read-aloud too — its key goes with it.
       if (readingKeyRef.current !== null) {
@@ -541,6 +549,11 @@ export function useTTS(): UseTTS {
   const resetStream = useCallback(() => {
     streamConsumedRef.current = 0;
     hushedRef.current = false;
+    // A new turn goes back to the natural voice only once this computer's
+    // voice has finished what it was handed (resetStream cancels nothing):
+    // never two voices at once.
+    const s = synth();
+    if (!(s?.speaking || s?.pending)) fellBackRef.current = false;
     freshen();
   }, [freshen]);
 
@@ -583,6 +596,7 @@ export function useTTS(): UseTTS {
         /* ignore */
       }
       playerRef.current?.cancel();
+      fellBackRef.current = false;
       freshen();
       // A later auto-speak of the same reply is not a duplicate of this.
       lastSpokenRef.current = "";
