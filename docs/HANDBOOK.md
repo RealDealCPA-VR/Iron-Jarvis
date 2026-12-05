@@ -129,6 +129,46 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## This folder's record: by kind of work, with time and cost (v1.667.0)
+
+At the foot of a coding session's model menu (Chat › Code and Build › Code,
+when you start a session and inside one) there is now a quiet press, **This
+folder's record**, once the folder has a record. It opens one panel with
+everything the record knows about each tool and model in this folder:
+
+- **Its line from the menu**, for example **In this folder: kept 9 of 10**.
+- **By kind of work**: **Small fix**, **Feature** and **Test work**, each
+  with its own counts ("Small fix: kept 3 of 4 (too few to judge)"). The
+  kind is read from the files a piece changed, by one fixed rule: only test
+  files is test work; three or more other files is a feature; fewer is a
+  small fix. A piece whose files are not known is in the totals only.
+- **The usual time for a kept piece**: the middle one of the kept pieces,
+  with how many it is read from ("4 min (9 pieces)").
+- **The usual cost for a kept piece**, three figures kept apart and never
+  added together: **Pay per use** in money (**measured** when it was the
+  vendor's own figure, **estimated** when Iron Jarvis priced it), **Your
+  plan** in tokens (a plan's work is never said in money) and **Free** for
+  your own models. A price that is not known is counted as **Cost not
+  known**, never as $0. Money for Chat › Code work is always said as
+  estimated: its reply keeps no vendor figure.
+- **One plain sentence**, only when the counts allow it, for example "Here,
+  Codex's work was kept more often than Claude Code's (9 of 10 against 2 of
+  10)." It needs at least eight decided pieces on each side and a gap too
+  wide to be chance, by a rule fixed before any record was read: 7 of 9
+  against 6 of 9 says nothing. Work not decided yet never counts.
+- **The model team's members** below, each role with its record, as
+  Settings › Model team shows it. That record is from their work in every
+  folder, and the panel says so.
+
+It chooses nothing: there are no percentages and no "best", and you pick the
+model in the menu as before. The panel reads the record once each time it
+opens. The pieces already on record were given their kind, time and cost
+once, from what the app had kept; a piece older than that keeps the totals
+only. In chat, ask *what does this folder's record say?* or *which model does
+best in this folder?* and Jarvis answers with the same lines.
+
+---
+
 ## A failed check on a Build › Code pull request is fixed by the same tool (v1.678.0)
 
 When a Build › Code session has opened a pull request, Iron Jarvis now watches

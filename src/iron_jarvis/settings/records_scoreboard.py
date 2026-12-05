@@ -62,24 +62,28 @@ JARVIS_LABEL = "Iron Jarvis"
 
 
 def tool_label(tool: str) -> str:
-    """The coding tool as the menus name it."""
-    from ..harness.scoreboard import TOOL_JARVIS
+    """The coding tool as the menus name it (``harness/scoreboard_panel``,
+    the panel's own words)."""
+    from ..harness.scoreboard_panel import tool_label as _label
 
-    if tool == TOOL_JARVIS:
-        return JARVIS_LABEL
-    try:
-        from ..hosted.words import label
-
-        return label(tool) or tool or "a coding tool"
-    except Exception:  # noqa: BLE001
-        return tool or "a coding tool"
+    return _label(tool)
 
 
 def model_label(row: dict[str, Any]) -> str:
-    provider, model = str(row.get("provider") or ""), str(row.get("model") or "")
-    if provider and model:
-        return f"{provider}/{model}"
-    return model or provider or "its default model"
+    from ..harness.scoreboard_panel import model_label as _label
+
+    return _label(row)
+
+
+def detail_lines(row: dict[str, Any]) -> list[str]:
+    """28-b: a row's split by kind of work, then the usual time and cost of
+    a kept piece (each with its count; money never added to a plan's
+    tokens), as the panel "This folder's record" says them."""
+    out = [str(k.get("words") or "") for k in row.get("kinds") or [] if isinstance(k, dict)]
+    if row.get("time"):
+        out.append(str(row["time"]))
+    out += [str(c) for c in row.get("cost") or []]
+    return [x for x in out if x.strip()]
 
 
 def row_line(row: dict[str, Any]) -> str:
@@ -99,7 +103,8 @@ class CodingRecordTool(Tool):
         "What became of each coding tool and model's work in a folder, from Iron Jarvis's own record: "
         "how many of its pieces the user kept (committed, merged, opened a pull request, kept an "
         "attempt) out of those decided, how many passed Iron Jarvis's own checks, and how many are not "
-        "decided yet. Use it for \"which model does best in this folder?\", \"how often do I keep "
+        "decided yet; split by small fix, feature and test work, with the usual time and cost of a kept "
+        "piece. Use it for \"which model does best in this folder?\", \"how often do I keep "
         "Codex's work here?\". `folder` is the folder's full location; leave it out for this coding "
         "session's folder (or every folder with a record). It never says which is best: it gives the "
         "counts. Read-only."
@@ -218,6 +223,7 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
     (``scoreboard.keep_own_commits``, bounded git reads); False in a
     rehearsal, which only reads."""
     from ..harness import scoreboard as SB
+    from ..harness import scoreboard_panel as SP
     from ..workmap.lookup import _load_map
 
     engine = getattr(platform, "engine", None)
@@ -227,6 +233,7 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
     keys = [k for k in keys if k]
     lines = [LEAD]
     out_rows: list[dict[str, Any]] = []
+    sentences: list[str] = []
     held = 0
     local_held = 0
     for key in keys:
@@ -238,8 +245,12 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
         # rehearsal.
         if settle:
             SB.keep_own_commits(engine, key)
-        rows, local = _rows_for(engine, key, withhold=withhold)
+        _rows, local = _rows_for(engine, key, withhold=withhold)
         local_held += local
+        # 28-b: the same rows as the panel "This folder's record" reads, by
+        # kind of work, with the usual time and cost of a kept piece.
+        rows = SP.build(SP.rows_of(engine, key, withhold_local=bool(withhold and local)))
+        said = SP.comparison(rows)
         rows = [r for r in rows if r.get("words")][:ROWS_MAX]
         shown = PHONE_FOLDER if phone else key
         if not rows:
@@ -247,10 +258,17 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
                 lines.append(NOTHING_HERE.format(folder=shown))
             continue
         lines.append(f"Folder {shown}:")
-        lines += [row_line(r) for r in rows]
+        for r in rows:
+            lines.append(row_line(r))
+            lines += [f"  - {x}" for x in detail_lines(r)]
+        if said:
+            lines.append(said)
         out_rows += [{"folder": "" if phone else key, **{k: r[k] for k in (
-            "tool", "provider", "model", "kept", "thrown", "undecided", "passed", "failed", "samples", "words")}}
+            "tool", "provider", "model", "kept", "thrown", "undecided", "passed", "failed", "samples", "words",
+            "time", "cost")}, "kinds": [k["words"] for k in r.get("kinds") or []]}
             for r in rows]
+        if said:
+            sentences.append(said)
     if not out_rows and not asked and not held:
         lines = [LEAD, NOTHING]
     if held:
@@ -262,7 +280,8 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
     return ToolResult(
         ok=True,
         output="\n".join(lines),
-        data={"door": HREF, "rows": out_rows, "min_samples": SB.MIN_SAMPLES, "left_out": held},
+        data={"door": HREF, "rows": out_rows, "min_samples": SB.MIN_SAMPLES, "left_out": held,
+              "sentences": sentences},
     )
 
 
@@ -277,7 +296,7 @@ _RECORD_WORDS = re.compile(
     r"\b(?:which|what)\s+(?:coding\s+)?(?:model|tool)s?\b[^.?!\n]{0,60}?"
     r"\b(?:best|better|well|kept|keep|works?|worked|does|did|most)\b"
     r"|\bbest\s+(?:coding\s+)?(?:model|tool)\b"
-    r"|\b(?:coding|model|models|tool|tools)(?:'s)?\s+record\b"
+    r"|\b(?:coding|model|models|tool|tools|folder)(?:'s)?\s+record\b"
     r"|\bhow\s+(?:often|much|many)\b[^.?!\n]{0,60}?\bkept\b",
     re.IGNORECASE,
 )

@@ -68,9 +68,12 @@ leaves it out (never mixed into the real-work figures).
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
+import math
 import os
+import re
 import threading
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -133,6 +136,12 @@ BACKFILL_SESSIONS_MAX = 400
 BACKFILL_EVENT_LINES = 5000
 
 _LOCK = threading.Lock()
+#: True inside :func:`fill_details` (28-b): :func:`note` then only gives an
+#: existing row the facts it lacks and never writes a new one.
+_FILL_ONLY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("ij_coding_record_fill_only", default=False)
+#: ``_ironjarvis_meta`` key: 28-b's one-time pass gave the rows already on
+#: record their kind, time and usage.
+DETAILS_KEY = "coding_record_details"
 
 
 class CodingOutcome(SQLModel, table=True):
@@ -172,6 +181,18 @@ class CodingOutcome(SQLModel, table=True):
     #: its before-rewind checkpoint's stamp (``checkpoints.restore``'s
     #: ``before``), so an Undo of THAT rewind puts it back (:func:`unrewound`).
     rewind_at: str = ""
+    #: Next leaps 28-b: the kind of work (:func:`kind_of`, a fixed rule over
+    #: the piece's changed files and its helpers' team roles): fix | feature
+    #: | test, "" when neither says. NULL on a row from before the column.
+    kind: str | None = None
+    #: 28-b: how long the piece took, in seconds (the reply's own clock, an
+    #: attempt's ``ms``, a Build › Code reply's message to its end). None =
+    #: not known.
+    seconds: float | None = None
+    #: 28-b: what the piece used, three figures kept apart and NEVER added
+    #: (:func:`usage_of_parts`): ``pay_usd`` (+ ``pay_measured``), ``plan_tokens``,
+    #: ``free_tokens``, ``unpriced_tokens``. "" / NULL = not known.
+    usage_json: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -209,6 +230,288 @@ def _checked(value: Any) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# 28-b: the kind of work, its time and what it used (pure)
+# --------------------------------------------------------------------------- #
+
+KIND_FIX = "fix"
+KIND_FEATURE = "feature"
+KIND_TEST = "test"
+KINDS = (KIND_FIX, KIND_FEATURE, KIND_TEST)
+#: The words (VOCABULARY.md).
+KIND_WORDS = {KIND_FIX: "Small fix", KIND_FEATURE: "Feature", KIND_TEST: "Test work"}
+#: A piece that changed this many files that are not tests is a feature;
+#: fewer is a small fix. Fixed in code before any record was read.
+FEATURE_FILES = 3
+#: The team role whose pieces are test work (``agents/model_team.ROLES``).
+TEST_ROLE = "test"
+#: Files one piece's rule reads, at most.
+KIND_PATHS_MAX = 400
+
+#: A test file, by its folder or its name (any language's usual spelling).
+_TEST_DIR = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?|e2e|testing)/", re.IGNORECASE)
+_TEST_NAME = re.compile(
+    r"(?:^test_.+|.+_test\.[^./]+|.+\.(?:test|spec)\.[^./]+|.+Tests?\.(?:java|kt|cs|swift|scala)|conftest\.py)$",
+    re.IGNORECASE,
+)
+
+#: ``usage_json`` keys (:func:`usage_of_parts`).
+PAY_USD = "pay_usd"
+PAY_MEASURED = "pay_measured"
+PLAN_TOKENS = "plan_tokens"
+FREE_TOKENS = "free_tokens"
+UNPRICED_TOKENS = "unpriced_tokens"
+
+
+def is_test_path(path: Any) -> bool:
+    """A test file, read by its name alone. Pure."""
+    p = str(path or "").strip().replace("\\", "/")
+    if not p:
+        return False
+    return bool(_TEST_DIR.search(p) or _TEST_NAME.match(p.rsplit("/", 1)[-1]))
+
+
+def kind_of(paths: Iterable[Any], roles: Iterable[Any] = ()) -> str:
+    """THE FIXED RULE (28-b), over the piece's changed files and the team
+    roles its helpers worked as. Files known: every one a test file is
+    ``test``; :data:`FEATURE_FILES` or more files that are not tests is
+    ``feature``; fewer is ``fix``. No file known: a helper that worked as
+    :data:`TEST_ROLE` and none that wrote code makes it ``test``; else ""
+    (not said). Pure; never raises."""
+    try:
+        seen: set[str] = set()
+        for raw in list(paths or ())[:KIND_PATHS_MAX]:
+            p = os.path.normcase(str(raw or "").strip().replace("\\", "/"))
+            if p:
+                seen.add(p)
+        if seen:
+            other = [p for p in seen if not is_test_path(p)]
+            if not other:
+                return KIND_TEST
+            return KIND_FEATURE if len(other) >= FEATURE_FILES else KIND_FIX
+        held = {str(r or "").strip().lower() for r in roles or ()}
+        if TEST_ROLE in held and "code" not in held:
+            return KIND_TEST
+    except Exception:  # noqa: BLE001 — a rule that cannot read says nothing
+        pass
+    return ""
+
+
+def _count(value: Any) -> int:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _money(value: Any) -> "float | None":
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    v = float(value)
+    return v if math.isfinite(v) and v >= 0 else None
+
+
+def _is_local(provider: str, model: str) -> bool:
+    try:
+        from ..eval.usage_view import usage_row_is_local
+
+        return usage_row_is_local(str(provider or ""), str(model or ""))
+    except Exception:  # noqa: BLE001 — unsure: not free
+        return False
+
+
+def usage_part(provider: Any, model: Any, usage: Any, *, measured: bool = False) -> dict[str, Any]:
+    """ONE model call's (or one reply's) usage, in the receipt's shape
+    (``input_tokens``, ``output_tokens``, ``cost_usd`` only when known,
+    ``list_price_equivalent``), sorted the way 46-a's What it cost sorts a
+    usage row: the user's own hardware is FREE (tokens); a flat
+    subscription's work is YOUR PLAN (tokens, NEVER money: its dollars are a
+    list-price equivalent); anything else with a known price is PAY PER USE
+    (money, ``measured`` only when the vendor's own figure); a price not
+    known is counted apart as tokens, never as $0. Pure; never raises."""
+    u = usage if isinstance(usage, dict) else {}
+    tokens = _count(u.get("input_tokens")) + _count(u.get("output_tokens"))
+    if _is_local(str(provider or ""), str(model or "")):
+        return {FREE_TOKENS: tokens}
+    if u.get("list_price_equivalent") is True:
+        return {PLAN_TOKENS: tokens}
+    cost = _money(u.get("cost_usd"))
+    if cost is not None:
+        return {PAY_USD: cost, PAY_MEASURED: bool(measured)}
+    return {UNPRICED_TOKENS: tokens}
+
+
+def usage_of_parts(parts: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A piece's usage from its parts (:func:`usage_part`): each figure summed
+    WITH ITS OWN KIND ONLY. Pay-per-use money is never added to a plan's
+    tokens or a list-price equivalent; money is ``measured`` only when every
+    paid part was. ``{}`` when no part says anything. Pure."""
+    out: dict[str, Any] = {}
+    measured = True
+    for part in parts or ():
+        if not isinstance(part, dict):
+            continue
+        if PAY_USD in part:
+            out[PAY_USD] = round(float(out.get(PAY_USD, 0.0)) + float(part[PAY_USD]), 9)
+            measured = measured and part.get(PAY_MEASURED) is True
+        for key in (PLAN_TOKENS, FREE_TOKENS, UNPRICED_TOKENS):
+            n = _count(part.get(key))
+            if n or key in part:
+                out[key] = int(out.get(key, 0)) + n
+    if PAY_USD in out:
+        out[PAY_MEASURED] = measured
+    return out
+
+
+def _seconds(value: Any, *, ms: bool = False) -> "float | None":
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    v = float(value) / (1000.0 if ms else 1.0)
+    return round(v, 3) if math.isfinite(v) and v >= 0 else None
+
+
+def names_under(paths: Iterable[Any], roots: Iterable[Any] = ()) -> list[str]:
+    """Each path as named from the folder down: an absolute path inside one
+    of ``roots`` loses that root (a folder that itself sits under a "tests"
+    folder never makes every file a test file); an absolute path outside
+    them keeps only its file name; a relative path is kept. Pure."""
+    def norm(value: str) -> str:
+        return os.path.normcase(os.path.normpath(value)).replace("\\", "/")
+
+    keys = []
+    for r in roots or ():
+        r = str(r or "").strip()
+        if r:
+            keys.append(norm(r).rstrip("/") + "/")
+    out: list[str] = []
+    for raw in paths or ():
+        p = str(raw or "").strip()
+        if not p:
+            continue
+        if not (p.startswith(("/", "\\")) or _DRIVE.match(p)):
+            out.append(p)
+            continue
+        k = norm(p)
+        hit = next((k[len(r):] for r in keys if k.startswith(r)), None)
+        out.append(hit if hit is not None else k.rsplit("/", 1)[-1])
+    return out
+
+
+_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def chat_details(line: dict[str, Any], roots: Iterable[Any] = ()) -> "tuple[str, float | None, dict[str, Any]]":
+    """``(kind, seconds, usage)`` of a Chat › Code reply line: its files
+    (``documents``: what its own file tools made or changed) and its
+    helpers' roles; its own clock (``timing.ms``, else ``endedAt -
+    startedAt``); each billed call (``calls``) and each helper's usage,
+    sorted by :func:`usage_part` (an older line with no ``calls``: the
+    reply's ``usage`` and served provider). Pure; never raises."""
+    try:
+        if not isinstance(line, dict):
+            return "", None, {}
+        helpers = [h for h in line.get("helpers") or [] if isinstance(h, dict)]
+        kind = kind_of(names_under([p for p in line.get("documents") or [] if isinstance(p, str)], roots),
+                       [h.get("role") for h in helpers])
+        timing = line.get("timing") if isinstance(line.get("timing"), dict) else {}
+        secs = _seconds(timing.get("ms"), ms=True)
+        if secs is None and isinstance(timing.get("startedAt"), int) and isinstance(timing.get("endedAt"), int):
+            secs = _seconds(timing["endedAt"] - timing["startedAt"], ms=True)
+        parts: list[dict[str, Any]] = []
+        calls = [c for c in line.get("calls") or [] if isinstance(c, dict) and isinstance(c.get("usage"), dict)]
+        if calls:
+            parts += [usage_part(c.get("provider"), c.get("model"), c["usage"]) for c in calls]
+        elif isinstance(line.get("usage"), dict):
+            route = line.get("route") if isinstance(line.get("route"), dict) else {}
+            parts.append(usage_part(route.get("provider"), route.get("model"), line["usage"]))
+        parts += [usage_part(h.get("provider"), h.get("model"), h["usage"])
+                  for h in helpers if isinstance(h.get("usage"), dict)]
+        return kind, secs, usage_of_parts(parts)
+    except Exception:  # noqa: BLE001 — details never break a record
+        return "", None, {}
+
+
+def attempt_details(item: dict[str, Any]) -> "tuple[str, float | None, dict[str, Any]]":
+    """``(kind, seconds, usage)`` of one attempt on its card: its files, its
+    ``ms``, its usage with the provider that served it. Pure; never raises."""
+    try:
+        provider = item.get("served_provider") or item.get("provider")
+        model = item.get("served_model") or item.get("model")
+        usage = usage_of_parts([usage_part(provider, model, item["usage"])]) \
+            if isinstance(item.get("usage"), dict) else {}
+        return (kind_of([f for f in item.get("files") or [] if isinstance(f, str)]),
+                _seconds(item.get("ms"), ms=True), usage)
+    except Exception:  # noqa: BLE001
+        return "", None, {}
+
+
+def _iso(value: Any) -> "datetime | None":
+    if isinstance(value, datetime):
+        when = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            when = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def hosted_usage(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A Build › Code reply's usage from its own ``usage`` events (``input``,
+    ``output``, ``cost_usd?``, ``list_price``): the tool's plan (its dollars a
+    list-price equivalent: tokens only), the tool's OWN reported figure on a
+    key (``cost_reported_by``: measured) or a figure it gave with no mark
+    (estimated), else tokens with no price. Pure; never raises."""
+    parts: list[dict[str, Any]] = []
+    try:
+        for ev in events or ():
+            if not isinstance(ev, dict) or ev.get("type") != "usage":
+                continue
+            tokens = _count(ev.get("input")) + _count(ev.get("output"))
+            cost = _money(ev.get("cost_usd"))
+            if ev.get("list_price") is True:
+                parts.append({PLAN_TOKENS: tokens})
+            elif cost is not None:
+                parts.append({PAY_USD: cost, PAY_MEASURED: bool(str(ev.get("cost_reported_by") or "").strip())})
+            else:
+                parts.append({UNPRICED_TOKENS: tokens})
+    except Exception:  # noqa: BLE001
+        return {}
+    return usage_of_parts(parts)
+
+
+def hosted_seconds(events: Iterable[dict[str, Any]], started: Any = None, ended: Any = None) -> "float | None":
+    """A Build › Code reply's length: ``started`` (the turn's own start, else
+    its first event's ``at``) to ``ended`` (its ``done``'s ``at``). None when
+    either is not known. Pure."""
+    evs = [e for e in events or () if isinstance(e, dict)]
+    begin = _iso(started) or next((t for t in (_iso(e.get("at")) for e in evs) if t is not None), None)
+    end = _iso(ended) or next((_iso(e.get("at")) for e in reversed(evs) if e.get("type") == "done"), None)
+    if begin is None or end is None:
+        return None
+    return _seconds((end - begin).total_seconds())
+
+
+def _usage_text(usage: Any) -> str:
+    if not isinstance(usage, dict) or not usage:
+        return ""
+    try:
+        return json.dumps(usage, sort_keys=True)[:2000]
+    except (TypeError, ValueError):
+        return ""
+
+
+def usage_of(row: Any) -> dict[str, Any]:
+    """A row's ``usage_json`` read back (``{}`` when not known). Pure."""
+    raw = getattr(row, "usage_json", None)
+    if not raw:
+        return {}
+    try:
+        got = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+# --------------------------------------------------------------------------- #
 # writes (BLOCKING, never raise)
 # --------------------------------------------------------------------------- #
 
@@ -216,24 +519,30 @@ def _checked(value: Any) -> str:
 def note(engine: Any, *, session_id: str, ref: str, folder: str, surface: str, tool: str,
          unit: str = UNIT_REPLY, provider: str = "", model: str = "", checked: str = "",
          verdict: str = "", how: str = "", source: str = SOURCE_WORK,
-         local_only: bool = False) -> bool:
+         local_only: bool = False, kind: str = "", seconds: "float | None" = None,
+         usage: "dict[str, Any] | None" = None) -> bool:
     """One piece of work, ONCE per ``ref``. A row that exists only takes a
     ``checked`` it did not have yet (a check that finished after the reply
-    was noted); its verdict is never changed here. True when a row was
-    written. BLOCKING; never raises."""
+    was noted) and, 28-b, a ``kind``, ``seconds`` or ``usage`` it did not
+    have yet (a check's row written before the reply's end was read); its
+    verdict is never changed here. True when a row was written. BLOCKING;
+    never raises."""
     key = folder_key(folder)
     if engine is None or not key or not ref or not session_id:
         return False
+    kind = kind if kind in KINDS else ""
+    secs = _seconds(seconds)
+    used = _usage_text(usage)
     try:
         with _LOCK, session_scope(engine) as db:
             row = db.exec(select(CodingOutcome).where(CodingOutcome.ref == ref)).first()
             if row is not None:
-                got = _checked(checked)
-                if got and not row.checked:
-                    row.checked = got
+                if _fill(row, checked=_checked(checked), kind=kind, seconds=secs, usage_json=used):
                     db.add(row)
                     db.commit()
                 return False
+            if _FILL_ONLY.get():
+                return False  # 28-b's one-time pass gives facts, never a new piece
             decided = verdict in (KEPT, THROWN)
             db.add(CodingOutcome(
                 folder_key=key, folder=str(folder or "").strip()[:4096],
@@ -244,6 +553,7 @@ def note(engine: Any, *, session_id: str, ref: str, folder: str, surface: str, t
                 source=source if source in (SOURCE_WORK, SOURCE_BACKFILL, SOURCE_REPLAY) else SOURCE_WORK,
                 local_only=bool(local_only), app_version=_version(),
                 decided_at=utcnow() if decided else None,
+                kind=kind, seconds=secs, usage_json=used,
             ))
             db.commit()
             return True
@@ -252,6 +562,23 @@ def note(engine: Any, *, session_id: str, ref: str, folder: str, surface: str, t
     except Exception:  # noqa: BLE001 — a record never breaks the work
         log.warning("the coding record could not note %s", ref, exc_info=True)
         return False
+
+
+def _fill(row: Any, *, checked: str = "", kind: str = "", seconds: "float | None" = None,
+          usage_json: str = "") -> bool:
+    """Give ``row`` each fact it does not have yet (never one it has: the
+    first reading stands). Called with the row read under :data:`_LOCK` in
+    the same transaction that writes it. True when anything changed."""
+    changed = False
+    if checked and not row.checked:
+        row.checked, changed = checked, True
+    if kind and not row.kind:
+        row.kind, changed = kind, True
+    if seconds is not None and row.seconds is None:
+        row.seconds, changed = seconds, True
+    if usage_json and not row.usage_json:
+        row.usage_json, changed = usage_json, True
+    return changed
 
 
 def settle_session(engine: Any, session_id: str, verdict: str, how: str) -> int:
@@ -427,12 +754,15 @@ def note_chat_reply(engine: Any, thread_id: str, turn_id: str, line: dict[str, A
             return False
         folder, setup, local_only = _chat_facts(row)
         provider, model = _served(line, setup)
+        from . import sessions as S
+
+        kind, secs, usage = chat_details(line, (S.folder_of(row), folder))
         return note(
             engine, session_id=thread_id, ref=reply_ref(thread_id, turn_id), folder=folder,
             surface=SURFACE_CODE, tool=TOOL_JARVIS,
             unit=UNIT_NIGHT if _night_thread(engine, thread_id) else UNIT_REPLY,
             provider=provider, model=model, checked=_check_of(line), local_only=local_only,
-            source=source, verdict=verdict, how=how,
+            source=source, verdict=verdict, how=how, kind=kind, seconds=secs, usage=usage,
         )
     except Exception:  # noqa: BLE001 — a record never breaks a reply
         log.warning("the coding record could not read reply %s of %s", turn_id, thread_id, exc_info=True)
@@ -467,12 +797,14 @@ def note_attempts(engine: Any, thread_id: str, turn_id: str, card: dict[str, Any
                 verdict, how = THROWN, HOW_ATTEMPT_DROPPED
             else:
                 continue
+            kind, secs, usage = attempt_details(it)
             n += int(note(
                 engine, session_id=thread_id, ref=attempt_ref(thread_id, turn_id, aid), folder=folder,
                 surface=SURFACE_CODE, tool=TOOL_JARVIS, unit=UNIT_ATTEMPT,
                 provider=str(it.get("served_provider") or it.get("provider") or setup.get("provider") or ""),
                 model=str(it.get("served_model") or it.get("model") or ""),
                 checked=_checked(it.get("tests")), verdict=verdict, how=how, local_only=local_only, source=source,
+                kind=kind, seconds=secs, usage=usage,
             ))
         return n
     except Exception:  # noqa: BLE001 — a record never breaks Keep
@@ -896,7 +1228,9 @@ def hosted_changed(events: list[dict[str, Any]], folder: str) -> bool:
 
 def note_hosted_reply(engine: Any, sid: str, turn_id: str, *, checked: str = "",
                       source: str = SOURCE_WORK, verdict: str = "", how: str = "",
-                      tool: "str | None" = None, model: "str | None" = None) -> bool:
+                      tool: "str | None" = None, model: "str | None" = None,
+                      kind: str = "", seconds: "float | None" = None,
+                      usage: "dict[str, Any] | None" = None) -> bool:
     """A Build › Code reply that changed files is one piece (its tool and the
     model the session chose: "" is the tool's own default). ``tool`` /
     ``model``: the tool and model the message was sent to (:func:`writer_of`),
@@ -913,24 +1247,50 @@ def note_hosted_reply(engine: Any, sid: str, turn_id: str, *, checked: str = "",
             engine, session_id=sid, ref=reply_ref(sid, turn_id), folder=SG.checkout_of(row),
             surface=SURFACE_TOOL, tool=str(getattr(row, "harness", "") or "") if tool is None else str(tool),
             model=str(getattr(row, "model", "") or "") if model is None else str(model),
-            checked=checked, source=source, verdict=verdict, how=how,
+            checked=checked, source=source, verdict=verdict, how=how, kind=kind, seconds=seconds, usage=usage,
         )
     except Exception:  # noqa: BLE001 — a record never breaks a reply
         log.warning("the coding record could not read Build › Code reply %s", turn_id, exc_info=True)
         return False
 
 
-def note_hosted_turn(engine: Any, sid: str, turn_id: str, events: list[dict[str, Any]]) -> bool:
+def hosted_details(events: list[dict[str, Any]], folder: str, started: Any = None,
+                   ended: Any = None) -> "tuple[str, float | None, dict[str, Any]]":
+    """``(kind, seconds, usage)`` of a Build › Code reply (28-b): the files
+    its own finished edit/write steps changed inside ``folder``, its length
+    (:func:`hosted_seconds`) and its ``usage`` events (:func:`hosted_usage`).
+    Pure; never raises."""
+    try:
+        from ..hosted import panes as PN
+
+        where = str(folder or "").strip()
+        inside: list[str] = []
+        if where:
+            root = os.path.normcase(os.path.normpath(where)).rstrip("\\/") + os.sep
+            # Named from the folder down: a folder that itself sits under a
+            # "tests" folder never makes every file a test file.
+            inside = [k[len(root):] for k in PN.tool_paths(list(events or []), where) if k.startswith(root)]
+        return kind_of(inside), hosted_seconds(events, started, ended), hosted_usage(events)
+    except Exception:  # noqa: BLE001
+        return "", None, {}
+
+
+def note_hosted_turn(engine: Any, sid: str, turn_id: str, events: list[dict[str, Any]],
+                     started: Any = None) -> bool:
     """A Build › Code reply ENDED: noted when the tool's own steps changed
-    files in the session's folder. BLOCKING; never raises."""
+    files in the session's folder, with its kind, length and usage (28-b;
+    ``started``: the turn's own start). BLOCKING; never raises."""
     try:
         row = _hosted_row(engine, sid)
-        if row is None or not hosted_changed(events, str(getattr(row, "folder", "") or "")):
+        folder = str(getattr(row, "folder", "") or "") if row is not None else ""
+        if row is None or not hosted_changed(events, folder):
             return False
+        kind, secs, usage = hosted_details(events, folder, started)
         writer = writer_of(sid, turn_id)
         if writer is None:
-            return note_hosted_reply(engine, sid, turn_id)
-        return note_hosted_reply(engine, sid, turn_id, tool=writer[0], model=writer[1])
+            return note_hosted_reply(engine, sid, turn_id, kind=kind, seconds=secs, usage=usage)
+        return note_hosted_reply(engine, sid, turn_id, tool=writer[0], model=writer[1],
+                                 kind=kind, seconds=secs, usage=usage)
     except Exception:  # noqa: BLE001 — a record never breaks a reply
         log.warning("the coding record could not read Build › Code reply %s", turn_id, exc_info=True)
         return False
@@ -953,7 +1313,10 @@ def after_hosted_turn(svc: Any, live: Any, turn: Any, done: dict[str, Any]) -> N
         sid, tid = str(getattr(live, "sid", "") or ""), str(getattr(turn, "id", "") or "")
         if not sid or not tid:
             return
-        keep(asyncio.ensure_future(asyncio.to_thread(note_hosted_turn, engine, sid, tid, events)))
+        if isinstance(done, dict) and not any(e is done for e in events) and done.get("type") == "done":
+            events.append(done)
+        started = getattr(turn, "started_at", None)
+        keep(asyncio.ensure_future(asyncio.to_thread(note_hosted_turn, engine, sid, tid, events, started)))
     except Exception:  # noqa: BLE001 — a record never breaks a reply's end
         log.debug("the coding record could not read a Build › Code reply's end", exc_info=True)
 
@@ -1295,9 +1658,10 @@ def _backfill_hosted(engine: Any, home: Any) -> int:
                     if tool not in parked:
                         continue
                     model = str(parked[tool].get("model") or "")
+                kind, secs, usage = hosted_details(evs, folder)
                 n += int(note_hosted_reply(engine, row.id, tid, checked=checks.get(tid, ""),
                                            source=SOURCE_BACKFILL, verdict=verdict, how=how,
-                                           tool=tool, model=model))
+                                           tool=tool, model=model, kind=kind, seconds=secs, usage=usage))
         except Exception:  # noqa: BLE001 — one session never stops the rest
             log.warning("the coding record could not read Build › Code session %s", getattr(row, "id", "?"),
                         exc_info=True)
@@ -1324,12 +1688,46 @@ def backfill(engine: Any, home: Any = None) -> int:
         return 0
 
 
+def fill_details(engine: Any, home: Any = None) -> int:
+    """ONCE per database (28-b): the rows already on record are given the
+    kind, time and usage the same facts say (:func:`_backfill_chat` and
+    :func:`_backfill_hosted` read again with :data:`_FILL_ONLY` set, so
+    :func:`note` only fills a fact a row lacks, under :data:`_LOCK` in the
+    transaction that writes it, and never writes a new row or changes a
+    verdict). Returns 0, or -1 when it had run. BLOCKING; never raises."""
+    if engine is None:
+        return 0
+    try:
+        if _meta_get(engine, DETAILS_KEY):
+            return -1
+        CodingOutcome.__table__.create(bind=engine, checkfirst=True)
+        mark = _FILL_ONLY.set(True)
+        try:
+            _backfill_chat(engine)
+            _backfill_hosted(engine, home)
+        finally:
+            _FILL_ONLY.reset(mark)
+        _meta_set(engine, DETAILS_KEY, utcnow().isoformat())
+        log.info("the coding record's earlier pieces were given their kind, time and usage")
+        return 0
+    except Exception:  # noqa: BLE001 — tried again at the next start
+        log.warning("the coding record's details pass failed; it is tried again at the next start", exc_info=True)
+        return 0
+
+
+def _at_start(engine: Any, home: Any) -> int:
+    n = backfill(engine, home)
+    fill_details(engine, home)
+    return n
+
+
 async def backfill_at_start(platform: Any) -> int:
-    """The daemon's start: :func:`backfill` off the loop. Boot never waits."""
+    """The daemon's start: :func:`backfill`, then 28-b's :func:`fill_details`,
+    off the loop. Boot never waits."""
     import asyncio
 
     return await asyncio.to_thread(
-        backfill, getattr(platform, "engine", None), getattr(getattr(platform, "config", None), "home", None),
+        _at_start, getattr(platform, "engine", None), getattr(getattr(platform, "config", None), "home", None),
     )
 
 
@@ -1337,7 +1735,8 @@ __all__ = [
     "CHECK_FAILED", "CHECK_PASSED", "CodingOutcome", "HOW_ATTEMPT_DROPPED", "HOW_ATTEMPT_KEPT",
     "HOW_COMMITTED", "HOW_DISCARDED", "HOW_MERGED", "HOW_PULL_REQUEST", "HOW_REWOUND", "KEPT",
     "MIN_SAMPLES", "SOURCE_BACKFILL", "SOURCE_REPLAY", "SOURCE_WORK", "SURFACE_CODE", "SURFACE_TOOL",
-    "THROWN", "TOOL_JARVIS", "TOO_FEW", "after_hosted_turn", "backfill", "backfill_at_start", "folder_key",
+    "THROWN", "TOOL_JARVIS", "TOO_FEW", "after_hosted_turn", "attempt_details", "backfill", "backfill_at_start",
+    "chat_details", "fill_details", "folder_key", "hosted_details", "kind_of", "usage_of_parts", "usage_part",
     "folders", "has_git", "install", "keep_own_commits", "note", "note_attempts", "note_chat_reply",
     "note_hosted_reply", "note_hosted_turn", "on_proof",
     "reply_changed", "rewound", "sent_to", "settle_session", "spellings", "summary", "unrewound", "words",

@@ -61,7 +61,8 @@ import { launchInstall } from "@/lib/cliInstall";
 // v1.445.0 (ease-of-use review item 2): the menu's way out of the demo.
 import { CONNECT_A_MODEL_ROW, CONNECTIONS_HREF, NOT_CONNECTED_YET } from "@/lib/demoExit";
 import { matchModels, readRecentModels, rememberRecentModel } from "@/lib/recentModels";
-import { jarvisLine, useCodingRecord } from "@/lib/scoreboard";
+import { RECORD_PANEL_TITLE, jarvisLine, useCodingRecord } from "@/lib/scoreboard";
+import { CodingRecordPanel } from "@/components/CodingRecordPanel";
 import {
   levelWords,
   reasoningChipLabel,
@@ -578,6 +579,9 @@ export function ModelMenu({
   const popRef = useRef<HTMLDivElement>(null);
   // Next leaps 28-a: read once per opening (never while closed).
   const record = useCodingRecord(recordFolder, open);
+  // Next leaps 28-b: "This folder's record", opened from the menu's quiet
+  // press (a coding session's menu only, and only when there is a record).
+  const [recordOpen, setRecordOpen] = useState(false);
   /** A model row's name — and, in a coding session's menu, the muted line
    *  under it ("" on record = none). Without `recordFolder` the chat's own
    *  markup, exactly as before. */
@@ -1388,9 +1392,35 @@ export function ModelMenu({
                 </Link>
               </div>
             )}
+            {recordFolder && record && record.rows.length > 0 && (
+              <div className="mt-1 border-t border-white/[0.06] pt-1">
+                <button
+                  type="button"
+                  data-testid="model-record-open"
+                  onClick={() => {
+                    onOpenChange(false);
+                    setSub(null);
+                    setRecordOpen(true);
+                  }}
+                  className="w-full rounded-lg px-2.5 py-1.5 text-left text-[12px] text-zinc-300 hover:bg-white/[0.06] focus-visible:bg-white/[0.06] focus-visible:outline-none"
+                >
+                  {RECORD_PANEL_TITLE}
+                </button>
+              </div>
+            )}
           </div>,
           document.body,
         )}
+      {recordFolder ? (
+        <CodingRecordPanel
+          folder={recordFolder}
+          open={recordOpen}
+          onClose={() => {
+            setRecordOpen(false);
+            chipRef.current?.focus();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -235,6 +235,22 @@ def register(app: FastAPI, d: Any) -> None:
         SB.keep_own_commits(engine_of(), where)
         return SB.summary(engine_of(), where)
 
+    @app.get("/build/scoreboard/panel")
+    def coding_record_panel(folder: str = "") -> dict[str, Any]:
+        """Next leaps 28-b: "This folder's record", opened from either model
+        menu: each tool and model split by the kind of work, the usual time
+        and cost of a kept piece (pay per use, your plan and free kept apart,
+        never added), the one comparison sentence when the counts allow it,
+        and the model team's members beside it
+        (``harness/scoreboard_panel.panel``). Read once per opening; a plain
+        def (SQLite, and the git reads of ``keep_own_commits``)."""
+        from ...harness import scoreboard as SB
+        from ...harness import scoreboard_panel as SP
+
+        where = str(folder or "")[:4096]
+        SB.keep_own_commits(engine_of(), where)
+        return SP.panel(engine_of(), where, platform=d.platform)
+
     @app.post("/build/git/init")
     async def git_init(body: InitBody) -> Any:
         """v1.449.0 (Wave D item 36): "Make this folder a repository" — one
