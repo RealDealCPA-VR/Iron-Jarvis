@@ -163,9 +163,10 @@ your folder directly is never fixed or pushed by itself (the line says so);
 reply runs, a card waits for you, or a message waits its turn. If you write
 to the session while a fix is being made, Iron Jarvis does not push it: the
 fix stays in the session's folder for you to look at. If the session has
-changes you have not committed yet, Iron Jarvis does not fix the checks by
-itself (your changes would go out with the fix): the line says so and offers
-**Fix it**, and once you commit and push them the checks are watched again.
+changes you have not committed yet, or commits you have not pushed yet,
+Iron Jarvis does not fix the checks by itself (the reviewer would read your
+work as part of the fix): the line says so and offers **Fix it**, and once
+you push them the checks of that push are watched again.
 The same holds in Chat › Code. While Iron Jarvis
 commits and pushes a reviewed fix, a message you send is turned away with
 *try again in a moment*. **Emergency stop**
