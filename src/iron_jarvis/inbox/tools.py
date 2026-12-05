@@ -407,11 +407,8 @@ class ChangeResultsTool(Tool):
     name = RESULTS
     description = (
         "Say whether a change the user ACCEPTED from the Improvements page helped: for each accepted change to "
-        "an agent's instructions, each new or improved skill, each working habit of a team member, each lesson "
-        "for coding sessions, each kept preference, each tool made and each extension added for something the "
-        "user asked for (the last 60 days), its result counted from Iron Jarvis's own records, the work before "
-        "and after the accept. A memory tidy-up or a fix to Iron Jarvis reads \"Not measured\" and why: never "
-        "give it a number. "
+        "an agent's instructions, each new or improved skill and each working habit of a team member (the last "
+        "60 days), its result counted from Iron Jarvis's own records, the tasks before and after the accept. "
         "`about` (optional) is an agent's, skill's or team member's name, to show only its changes. Repeat "
         "each result's words as they are: they say \"since\" and \"before\", never \"because\" (the work "
         "itself may have changed), and \"Not enough work yet\" means there is no answer yet. A result that reads "

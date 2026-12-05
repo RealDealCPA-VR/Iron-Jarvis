@@ -407,7 +407,9 @@ def test_a_store_that_fails_after_its_results_exist_holds_each_one_back(desk, mo
         assert json.loads(db.get(ChangeResultRecord, f"skill:{settled}").after_json)["final"] is True
 
     # The next count cannot read the coach store nor the skill store.
-    stores = tuple((kinds, reader if kinds == (R.KIND_HABIT,) else _boom) for kinds, reader in R.STORES)
+    # (18-c added more stores: only these two fail, as before.)
+    failing = ((R.KIND_COACH,), (R.KIND_SKILL, R.KIND_REFINE))
+    stores = tuple((kinds, _boom if kinds in failing else reader) for kinds, reader in R.STORES)
     monkeypatch.setattr(R, "STORES", stores)
     second = ACCEPTED_AT + timedelta(days=5)
     out = R.refresh(desk.engine, now=second)
