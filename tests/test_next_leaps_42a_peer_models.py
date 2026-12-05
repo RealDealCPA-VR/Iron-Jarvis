@@ -2857,6 +2857,7 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("improve/budget.py", "_pays"): "the cost as a bool",
         ("improve/budget.py", "_local_only_refusal"): "its words go out through may_spend, which asks first",
         ("workmap/recap.py", "_bills_per_use"): "the cost as a bool",
+        ("capability_search/task_step.py", "leaves_network"): "the step's model place as a bool",
     }
     quiet = {  # never a refusal or a sentence a person sees, because ...
         ("agents/agent_tools.py", "ListAgentsTool.execute"): "a list for the model, never words for a person",
@@ -2915,6 +2916,8 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("skills/own_model.py", "stays_here"): "a pick; target asks available first",
         ("skills/own_model.py", "place_words"): "read only for a model that stays",
         ("skills/own_model.py", "preferred"): "a pick (None when it leaves); available is asked after",
+        ("capability_search/task_step.py", "understand"): "a Local only run skips its understanding step "
+                                                           "(recorded off; the word rules arm it), never words",
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.
