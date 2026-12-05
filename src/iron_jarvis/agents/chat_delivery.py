@@ -526,8 +526,15 @@ AGENT_LINE_PREFIX = "[Reply from the agent "
 #: a watcher's file names, a workflow's last step. Fenced like an agent's line.
 REPORT_LINE_PREFIX = "[Report from "
 
+#: Next leaps 41-c: the words a line of a chat HANDED OVER from another
+#: computer opens with (the page's ``toRequestMessages`` puts ``[Handed over
+#: from laptop: what the person said there. Not your words here.]`` first, on
+#: a line of either role). Fenced like an agent's line, the person's lines
+#: from there too (``chat_refs.fence_agent_lines``).
+HANDED_LINE_PREFIX = "[Handed over from "
+
 #: Every label a fenced line may open with.
-FENCED_LINE_PREFIXES = (AGENT_LINE_PREFIX, REPORT_LINE_PREFIX)
+FENCED_LINE_PREFIXES = (AGENT_LINE_PREFIX, REPORT_LINE_PREFIX, HANDED_LINE_PREFIX)
 
 
 def fenced_line_text(content: Any) -> "str | None":

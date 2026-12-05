@@ -1289,6 +1289,22 @@ def _reply_message(session: Any, caller: str = "", lead: str = "") -> str:
     return text + demo
 
 
+def _handed_over(engine: Any, session_id: str) -> bool:
+    """Is the run ``session_id`` a whole chat handed over (next leaps 41-c)?
+    BLOCKING; never raises."""
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+        from .hand_over import HAND_OVER_OPTION
+
+        with session_scope(engine) as db:
+            row = db.get(Session, session_id)
+            opts = json.loads(getattr(row, "options_json", "") or "{}") if row is not None else {}
+        return isinstance(opts, dict) and bool(str(opts.get(HAND_OVER_OPTION) or ""))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _reply_files(engine: Any, session_id: str) -> tuple[list[dict[str, str]], list[str]]:
     """What the run made, as ``[{name, content_b64}]`` within the caps, and the
     names left behind (BLOCKING). Never raises.
@@ -1305,10 +1321,14 @@ def _reply_files(engine: Any, session_id: str) -> tuple[list[dict[str, str]], li
 
         # v1.503.0 (north-star 3.13): the files the run's workers made too.
         # 10-b: the ONE reading the phone's reply uses too (agents/reply_files).
-        picked = files_made(
-            engine, session_id,
-            Caps(count=REPLY_FILES_MAX, each=REPLY_FILE_BYTES, total=REPLY_FILES_TOTAL_BYTES),
-        )
+        caps = Caps(count=REPLY_FILES_MAX, each=REPLY_FILE_BYTES, total=REPLY_FILES_TOTAL_BYTES)
+        if _handed_over(engine, session_id):
+            # Next leaps 41-c: a whole chat's answer brings its files home
+            # under that phase's caps (``agents/hand_over.BACK_FILES_*``).
+            from .hand_over import BACK_FILE_BYTES, BACK_FILES_MAX, BACK_TOTAL_BYTES
+
+            caps = Caps(count=BACK_FILES_MAX, each=BACK_FILE_BYTES, total=BACK_TOTAL_BYTES)
+        picked = files_made(engine, session_id, caps)
     except Exception:  # noqa: BLE001
         return [], []
     left.extend(safe_filename(name) for name, _why in picked.left)

@@ -412,6 +412,13 @@ class AnswerBody(BaseModel):
     text: str
 
 
+class HandOverBody(BaseModel):
+    """Next leaps 41-c: the chat's "Send to <computer>" press."""
+
+    model_config = ConfigDict(extra="forbid")
+    thread_id: str
+
+
 def _ip(text: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         ip = ipaddress.ip_address(str(text or "").strip().strip("[]"))
@@ -981,6 +988,36 @@ def register(app: FastAPI, d: Any) -> None:
         except Exception:  # noqa: BLE001 — bookkeeping only
             pass
         return {"ok": True}
+
+    # Next leaps 41-c: "Send this chat to my desk". The chat's card reads
+    # what would go (GET) and sends it (POST); both are this PC's page's
+    # (install bearer). The other computer's door is ``peers/hand_over_door``.
+    @app.get("/peers/{name}/hand-over")
+    async def hand_over_preview(name: str, thread_id: str = "") -> dict[str, Any]:
+        """What "Send to <name>" would send from the saved chat
+        ``thread_id``: its messages (and how many are left out), its files
+        with their sizes, the folder's name, whether it is Local only, the
+        line about the unencrypted link, and ``refusal`` (words) when it may
+        not go. Nothing is sent."""
+        from ...agents import hand_over as HO
+
+        return await HO.preview(d.platform, thread_id, name)
+
+    @app.post("/peers/{name}/hand-over")
+    async def hand_over_send(name: str, body: HandOverBody) -> dict[str, Any]:
+        """Send the saved chat to the paired computer ``name``
+        (``agents/hand_over.send_chat``): refused in words before anything is
+        sent, or sent whole and started there."""
+        from ...agents import hand_over as HO
+
+        out = await HO.send_chat(d.platform, body.thread_id, name)
+        if not out.get("ok"):
+            raise HTTPException(status_code=int(out.get("status") or 502), detail=out.get("words") or "")
+        return out
+
+    from ...peers import hand_over_door as HD
+
+    HD.register(app, d)
 
     # Next leaps 42-a: "Use my models" — the list this computer shares and
     # its relay (``peers/model_relay``), behind the same peer door.

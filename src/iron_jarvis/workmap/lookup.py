@@ -93,7 +93,7 @@ from ..core.db import session_scope
 from . import collect, keys
 from . import index as _index
 from .index import LIGHT_MAX, work_map
-from .models import KIND_CHAT, KIND_CODE, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE
+from .models import KIND_CHAT, KIND_CODE, KIND_HANDED, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +103,8 @@ KIND_ARGS: dict[str, frozenset[str]] = {
     "coding_session": frozenset({KIND_CODE, KIND_TOOL_CODE}),
     "agent_run": frozenset({KIND_RUN}),
     "other_tool": frozenset({KIND_OUTSIDE}),
+    # Next leaps 41-c: "what did I send to the desk?"
+    "hand_over": frozenset({KIND_HANDED}),
 }
 #: Folders of one client read for a ``client`` lookup, at most.
 CLIENT_FOLDERS_READ = 8

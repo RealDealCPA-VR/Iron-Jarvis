@@ -75,3 +75,46 @@ class PeerRecord(SQLModel, table=True):
     #: pairing from before this version); "" once it has been seen or a
     #: switch was changed.
     kept_note: str = ""
+
+
+class HandOverRecord(SQLModel, table=True):
+    """Next leaps 41-c: a whole chat handed to, or from, a paired computer.
+
+    One row on EACH side: ``direction`` "out" on the computer that sent the
+    chat (the laptop), "in" on the one that took it (the desk). The row is
+    the hand-over's own record: the laptop's chat reads "Working on desk"
+    from it, both work records read their ``handed`` rows from it
+    (``workmap/collect.handed_candidates``), and "what did I send to the
+    desk?" is answered from it. Never a token, never the chat's words."""
+
+    __tablename__ = "handoverrecord"
+
+    id: str = Field(default_factory=lambda: new_id("ho"), primary_key=True)
+    #: "out" (sent from here) or "in" (taken here).
+    direction: str = Field(default="out", index=True)
+    #: The pairing it went to or came from, by id, and its name at the time.
+    peer_id: str = ""
+    peer_name: str = ""
+    #: The chat on THIS computer: the one sent (out) or the new one (in).
+    chat_id: str = Field(default="", index=True)
+    title: str = ""
+    #: The folder on THIS computer: the chat's (out, "" when it has none) or
+    #: the new folder its files landed in (in).
+    folder: str = ""
+    #: Out: the room the answer comes home through. In: the run on this
+    #: computer.
+    room_id: str = ""
+    session_id: str = ""
+    #: Out: the other computer's id for it.
+    their_id: str = ""
+    #: sending | working | back | failed
+    state: str = Field(default="sending", index=True)
+    local_only: bool = False
+    #: ``[{"name", "size"}]`` of the files that went with it.
+    files_json: str = "[]"
+    #: How the run ended (out: as the answer said; in: the run's status).
+    outcome: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    sent_at: datetime | None = None
+    back_at: datetime | None = None
+    updated_at: datetime = Field(default_factory=utcnow, index=True)

@@ -2041,6 +2041,14 @@ def build_platform(
         platform.registry.register(_ask_tool)
     platform.permissions._base.setdefault(ASK_SENDER, "allow")
     platform.config.permissions.setdefault(ASK_SENDER, "allow")
+    # NEXT LEAPS 41-c: "send this chat to my desk" (peers/hand_over_tool).
+    # "ask", and its own check asks every time it is called.
+    from .peers.hand_over_tool import TOOL_NAME as _SEND_TO_COMPUTER
+    from .peers.hand_over_tool import SendToComputerTool
+
+    platform.registry.register(SendToComputerTool(platform))
+    platform.permissions._base.setdefault(_SEND_TO_COMPUTER, "ask")
+    platform.config.permissions.setdefault(_SEND_TO_COMPUTER, "ask")
     # Release 2 (v1.606.0): a worker's note for the rest of its team
     # (harness/team_talk). The same arming and the same tier: it changes
     # nothing and calls no model.

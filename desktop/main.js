@@ -4888,6 +4888,9 @@ const TOOL_WORDS = {
   // Next leaps 41-a: a paired computer's switch, turned off from chat
   // (lib/toolWords.ts, pinned equal).
   peer_allow_off: "turn off something a paired computer may do here",
+  // Next leaps 41-c: this chat sent to a paired computer (lib/toolWords.ts,
+  // pinned equal).
+  send_to_computer: "send this chat to another computer",
   app_tasks_off: "stop an app handing Jarvis tasks",
   // Next leaps 43-a: a model downloaded into a model server (lib/toolWords.ts,
   // pinned equal).
@@ -5206,6 +5209,7 @@ const TOOL_WORDS_BUILTIN = {
   schedule_update: "change a schedule",
   secret_list: "list your saved keys",
   secret_set: "save a key",
+  send_to_computer: "send this chat to another computer",
   sentinel_add: "set up a watcher",
   sentinel_delete: "remove a watcher",
   sentinel_update: "pause or resume a watcher",

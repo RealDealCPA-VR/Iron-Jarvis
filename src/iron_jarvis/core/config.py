@@ -540,6 +540,9 @@ def default_permissions() -> dict[str, str]:
         # Undo is the user's press). Turning one ON is never a tool (D-41.2).
         "peer_allows": "allow",
         "peer_allow_off": "allow",
+        # Next leaps 41-c (peers/hand_over_tool): a whole chat sent to a
+        # paired computer. Its own check asks every time ("Allow once").
+        "send_to_computer": "ask",
         # Next leaps 44-a (settings/records_app_tasks): which other apps may
         # hand Jarvis tasks. Listing reads only; turning one OFF only narrows
         # (its Undo is the user's press). Turning one ON is never a tool.

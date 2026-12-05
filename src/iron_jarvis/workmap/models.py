@@ -29,7 +29,11 @@ KIND_RUN = "run"              # an agent run
 #: Codex), read from that tool's own files (``workmap/outside.py``). Its
 #: ``ref`` is ``<tool>:<the tool's chat id>``.
 KIND_OUTSIDE = "outside"
-KINDS = (KIND_CHAT, KIND_CODE, KIND_TOOL_CODE, KIND_RUN, KIND_OUTSIDE)
+#: Next leaps 41-c: a whole chat sent to, or taken from, a paired computer
+#: (``peers.models.HandOverRecord``). Its ``ref`` is the chat on THIS
+#: computer; ``origin`` is ``to:<computer>`` or ``from:<computer>``.
+KIND_HANDED = "handed"
+KINDS = (KIND_CHAT, KIND_CODE, KIND_TOOL_CODE, KIND_RUN, KIND_OUTSIDE, KIND_HANDED)
 
 
 class WorkEntry(SQLModel, table=True):

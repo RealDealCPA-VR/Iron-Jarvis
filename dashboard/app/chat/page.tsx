@@ -105,6 +105,7 @@ import {
   VolumeX,
   Wrench,
   X,
+  MonitorUp,
 } from "lucide-react";
 import { get, post, put, del, ApiError, API_BASE, ijToken } from "@/lib/api";
 import { deleteArmedWords } from "@/lib/deleteWords";
@@ -333,6 +334,18 @@ import {
 } from "@/lib/composerFold";
 import { HomeLine } from "@/components/chat/HomeLine";
 import { ChatMoreMenu } from "@/components/chat/ChatMoreMenu";
+import { SendToComputer } from "@/components/chat/SendToComputer";
+import {
+  computersThatTakeChats,
+  decodeHandedFrom,
+  decodeHandedTo,
+  handedFromLabel,
+  handedRequestContent,
+  handedToWords,
+  hint as handOverHint,
+  sendToLabel,
+} from "@/lib/handOver";
+import { decodePeers } from "@/lib/otherComputers";
 import { ChatUsageLine } from "@/components/chat/ChatUsageLine";
 import { ChatFilling } from "@/components/chat/ChatFilling";
 import { FILLING_TITLE, fillingMeterLabel, overWords } from "@/lib/chatFilling";
@@ -870,6 +883,14 @@ interface ChatMessage {
    *  `state` records the answer, so a reopened chat shows the answer, never
    *  the box again. */
   peerQuestion?: unknown;
+  /** Next leaps 41-c: this chat was sent to another computer
+   *  ({peer, id, state, at?, backAt?}; lib/handOver decodes it). The daemon
+   *  writes it and settles it when the result comes back. */
+  handedTo?: unknown;
+  /** Next leaps 41-c: a line of a chat handed over FROM another computer
+   *  ({peer, id, at?, note?}). Its words go to the model labelled and
+   *  fenced: the person there is not the person here. */
+  handedFrom?: unknown;
   /** Next leaps 15-a: what the reply was given from memory (the daemon's
    *  `used`, lib/memoryUsed) — the "From memory: N" line and its pop-up. */
   used?: MemoryUsedItem[];
@@ -1343,7 +1364,12 @@ interface RoomEntry {
  *  Jarvis answer as if it had made the agent's claims. Both Jarvis-lane
  *  request builders (the turn and compaction) go through here. */
 function toRequestMessages(msgs: ChatMessage[]): ChatRequestMessage[] {
-  return msgs.map((m) => ({
+  return msgs.map((m) => {
+    // Next leaps 41-c: a line of a chat handed over from another computer
+    // (not its arrival note, which is Iron Jarvis's own words here).
+    const handed = decodeHandedFrom(m.handedFrom);
+    if (handed && !handed.note) return { role: m.role, content: handedRequestContent(handed, m.content) };
+    return {
     role: m.role,
     content:
       // Idea 39 (39-a): a report is outside words (a run's summary, a
@@ -1354,7 +1380,8 @@ function toRequestMessages(msgs: ChatMessage[]): ChatRequestMessage[] {
         : m.role === "assistant" && m.panelWho
         ? `[Reply from the agent ${agentDisplayName(m.panelWho)}, on the agent panel — not Iron Jarvis]\n${m.content}`
         : m.content,
-  }));
+    };
+  });
 }
 
 /** Validate a wire `workflow_run` payload (v1.170.0, contract 2) into the
@@ -3515,9 +3542,19 @@ const MessageRow = memo(function MessageRow({
     );
   const when = messageTime(m.at);
   const versions = branchInfo(m);
+  // Next leaps 41-c: a line of a chat handed over from another computer says
+  // whose it was there ("From laptop"); its arrival note says it in words.
+  const handedFrom = decodeHandedFrom(m.handedFrom);
+  const handedLabel =
+    handedFrom && !handedFrom.note ? (
+      <p data-testid="handed-from" className="mb-0.5 text-[11px] text-zinc-500">
+        {handedFromLabel(handedFrom)}
+      </p>
+    ) : null;
   if (m.role === "user") {
     return (
       <div className="group/msg">
+        {handedLabel && <div className="flex justify-end">{handedLabel}</div>}
         <Bubble role="user">
           {/* v1.278.0: a mid-turn note is a user message the model read; the
               label says why it sits between a question and its answer. */}
@@ -3626,6 +3663,15 @@ const MessageRow = memo(function MessageRow({
   // disk held). Only on another computer's line, which returns in the branch
   // below: the card is drawn there.
   const peerQuestion = m.role === "assistant" && m.panelWho ? decodePeerQuestion(m.peerQuestion) : null;
+  // Next leaps 41-c: this chat was sent to another computer; the line says
+  // when, and when the result came back (the daemon settles it).
+  const handedTo = m.role === "assistant" ? decodeHandedTo(m.handedTo) : null;
+  if (handedTo)
+    return (
+      <p data-testid="handed-to" data-state={handedTo.state} role="status" className="text-[12px] text-zinc-500">
+        {handedToWords(handedTo)}
+      </p>
+    );
   if (m.panelWho)
     return (
       <div className="group/msg space-y-1">
@@ -3847,6 +3893,7 @@ const MessageRow = memo(function MessageRow({
     });
   return (
     <div className="group/msg" data-testid="reply">
+      {handedLabel}
       {/* Calm chat W1-5 (v1.326.0): the work behind the answer — tools, steps,
           the model's reasoning — folded into ONE quiet line above it ("Worked
           for 3.2 s · read 2 files"). Nothing at all for a reply with none. */}
@@ -8177,6 +8224,20 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // night review writes a skill from this chat and tries it on a copy of the
   // files; the daemon's own words say so.
   const [teachingId, setTeachingId] = useState<string | null>(null);
+  // Next leaps 41-c: "Send to <computer>" — the paired computers whose own
+  // card lets this one hand them a chat, read when the More menu opens, and
+  // the card open for one of them.
+  const [handOverPeers, setHandOverPeers] = useState<string[]>([]);
+  const [sendToPeer, setSendToPeer] = useState<string | null>(null);
+  const [sentWords, setSentWords] = useState<string | null>(null);
+  async function readHandOverPeers() {
+    try {
+      const view = decodePeers(await get<unknown>("/peers"));
+      setHandOverPeers(computersThatTakeChats(view.peers).map((p) => p.name));
+    } catch {
+      setHandOverPeers([]);
+    }
+  }
   async function teachThread(id: string) {
     if (teachingId) return;
     setTeachingId(id);
@@ -13024,10 +13085,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         <ChatMoreMenu
           // A fresh visit never opens with Delete already half-pressed, and
           // leaving the menu disarms it (the list row's menu does the same).
-          onOpenChange={() => {
+          onOpenChange={(open) => {
             setDeleteArmedId(null);
             // v1.329.0 (W5 G1): every visit opens with the project list folded.
             setMoreProjectsOpen(false);
+            if (open) void readHandOverPeers();
           }}
         >
           {(closeMenu, menuTrigger) => (
@@ -13143,6 +13205,28 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     )}
                     <span className="min-w-0 flex-1">Teach this to Iron Jarvis</span>
                   </button>
+                  {/* Next leaps 41-c: one row per paired computer whose own
+                      card lets this one hand it a whole chat. Not while a
+                      reply is on its way (the chat would go half-told). */}
+                  {handOverPeers.map((name) => (
+                    <button
+                      key={`send-to-${name}`}
+                      type="button"
+                      data-testid={`chat-more-send-to-${name}`}
+                      title={handOverHint(name)}
+                      disabled={busy}
+                      onClick={() => {
+                        menuTrigger()?.focus();
+                        closeMenu();
+                        setSentWords(null);
+                        setSendToPeer(name);
+                      }}
+                      className={menuRow}
+                    >
+                      <MonitorUp size={15} className="shrink-0 text-zinc-400" />
+                      <span className="min-w-0 flex-1">{sendToLabel(name)}</span>
+                    </button>
+                  ))}
                   <button
                     type="button"
                     data-testid="chat-more-project"
@@ -17721,6 +17805,27 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       {/* v1.328.0 (calm chat W3-3): the chat is still working. The dialog
           lists what would stop; confirming re-sends the archive with
           {stop: true}, the same stop the Stop button sends. */}
+      {/* Next leaps 41-c: what "Send to <computer>" sends, before it goes. */}
+      {sendToPeer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSendToPeer(null);
+          }}
+        >
+          <SendToComputer
+            peer={sendToPeer}
+            threadId={threadId ?? ""}
+            onClose={() => setSendToPeer(null)}
+            onSent={(words) => setSentWords(words)}
+          />
+        </div>
+      )}
+      {sentWords && !sendToPeer && (
+        <p role="status" data-testid="send-to-sent" className="sr-only">
+          {sentWords}
+        </p>
+      )}
       {archiveAsk && (
         <ArchiveChatDialog
           title={archiveAsk.title}

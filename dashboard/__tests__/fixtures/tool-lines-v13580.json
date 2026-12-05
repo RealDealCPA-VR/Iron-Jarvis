@@ -864,6 +864,10 @@
       "ok": "saved a key",
       "failed": "tried a key save and it failed"
     },
+    "send_to_computer": {
+      "ok": "sent this chat to another computer",
+      "failed": "tried a chat sent to another computer and it failed"
+    },
     "sentinel_add": {
       "ok": "set up a watcher",
       "failed": "tried a watcher setup and it failed"

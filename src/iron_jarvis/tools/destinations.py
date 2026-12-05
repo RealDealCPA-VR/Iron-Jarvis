@@ -99,6 +99,9 @@ DESTINATION_TOOLS: dict[str, Destination] = _rows(
     ("rest_call", FIXED, "A path under a web service the user saved; anything but GET asks every time."),
     ("notify", FIXED, "A destination the user set up, by name."),
     ("delegate_remote", FIXED, "A remote agent registered on its own page, by name."),
+    # Next leaps 41-c: a paired computer, by name; its own check asks EVERY
+    # time all the same (Allow once), naming what goes.
+    ("send_to_computer", FIXED, "Sends this chat to a paired computer, by name; asks every time (Allow once)."),
     ("mcp_read_resource", FIXED, "An app or server already connected."),
     ("mcp_list_resources", FIXED, "An app or server already connected."),
     ("model_server_remove", FIXED, "Removes a server already added; sends nothing."),

@@ -50,6 +50,7 @@ from iron_jarvis.daemon.auth import (
     PEER_ALLOWS_PATH,
     PEER_ANSWER_PATH,
     PEER_DOOR_PATHS,
+    PEER_HAND_OVER_PATH,
     TASK_DOOR_PATH,
     _is_exempt,
 )
@@ -492,12 +493,14 @@ def test_an_older_iron_jarvis_probe_reads_as_taking_tasks():
 
 
 def test_the_peer_door_is_exempt_for_exactly_its_own_paths():
-    # 41-b: the answer to a question a task asked (tests/test_next_leaps_41b_ask_back.py).
-    assert PEER_DOOR_PATHS == frozenset({PEER_ALLOWS_PATH, PEER_ANSWER_PATH})
+    # 41-b: the answer to a question a task asked (tests/test_next_leaps_41b_ask_back.py);
+    # 41-c: a whole chat handed over (tests/test_next_leaps_41c_hand_over.py).
+    assert PEER_DOOR_PATHS == frozenset({PEER_ALLOWS_PATH, PEER_ANSWER_PATH, PEER_HAND_OVER_PATH})
     for path in PEER_DOOR_PATHS:
         assert path.startswith(PD.PREFIX) and _is_exempt(path)
     for guarded in ("/peer/v1", "/peer/v1/", "/peer/v1/allows/", "/peer/v1/allowsx", "/peer/v1/allows/x",
-                    "/peer/v2/allows", "/x/peer/v1/allows", "/peer/v1/hand-over"):
+                    "/peer/v2/allows", "/x/peer/v1/allows", "/peer/v1/hand-over/",
+                    "/peer/v1/hand-overs"):
         assert not _is_exempt(guarded), guarded
 
 
@@ -524,6 +527,10 @@ async def test_only_a_paired_computers_own_token_opens_the_peer_door(tmp_path, l
                 r = await raw.post(path, json=body, headers={"Authorization": f"Bearer {_laptop_token(a)}"})
                 if path == PEER_ANSWER_PATH:
                     assert r.status_code == 403 and r.json()["detail"] == A.tasks_off_words("desk", "laptop")
+                elif path == PEER_HAND_OVER_PATH:
+                    # 41-c: its switch, "Hand me a whole chat", is off here.
+                    assert r.status_code == 403
+                    assert r.json()["detail"] == A.switch_off_words(A.HAND_OVER, "desk", "laptop")
                 else:
                     assert r.status_code == 200, r.text
         assert _view_of((await cb.get("/peers")).json(), "laptop")["they_allow"]["allows"] == [A.SEND_TASKS]

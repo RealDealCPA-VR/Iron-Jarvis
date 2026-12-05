@@ -4275,6 +4275,10 @@ ASK_TIER_TOOLS: frozenset[str] = frozenset(
         # v1.444.0: rename / move / copy ONE file the browser downloaded -
         # outside the work folder, so a card every time (tools/download_tools).
         "download_manage",
+        # Next leaps 41-c: send THIS chat to a paired computer
+        # (peers/hand_over_tool). It sends the chat's words and files away,
+        # so a card every time ("Allow once" only).
+        "send_to_computer",
     }
 )
 
@@ -4480,6 +4484,21 @@ _ASK_RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
             re.IGNORECASE,
         ),
         {"generate_media": 8},
+    ),
+    (
+        # Next leaps 41-c: "send this chat to my desk", "hand this conversation
+        # over to my laptop". The chat (or conversation) must be named beside
+        # the verb and a TO must follow, so "send the file to Ana" and "move
+        # this chat to the Archive" (no computer word, no "my") arm nothing.
+        re.compile(
+            _imperative()
+            + r"(?:send|hand|move|pass|transfer|continue|carry\s+on\s+with)\b[^.!?\n]{0,12}?"
+            r"\b(?:this|the|our)\s+(?:chat|conversation|thread)\b[^.!?\n]{0,12}?"
+            r"\b(?:over\s+)?(?:to|on)\s+(?:(?:my|our)\s+(?:other\s+)?[\w-]{2,40}"
+            r"|the\s+other\s+(?:computer|pc|machine|laptop|desktop))\b",
+            re.IGNORECASE,
+        ),
+        {"send_to_computer": 8},
     ),
 ]
 

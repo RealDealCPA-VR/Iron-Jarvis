@@ -37,7 +37,9 @@ from sqlmodel import select
 
 from ..core.db import session_scope
 from . import collect, keys
-from .models import KIND_CHAT, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE, WorkEntry, WorkForgotten, WorkRecap
+from .models import (
+    KIND_CHAT, KIND_HANDED, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE, WorkEntry, WorkForgotten, WorkRecap,
+)
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +64,8 @@ _ATTR_LOCK = threading.Lock()
 
 def link_for(kind: str, ref: str) -> str:
     """Where the dashboard opens this piece of work."""
-    if kind == KIND_CHAT:
+    if kind in (KIND_CHAT, KIND_HANDED):
+        # Next leaps 41-c: a hand-over opens its chat on this computer.
         return CHAT_HREF + quote(str(ref), safe="")
     if kind == KIND_RUN:
         return RUN_HREF + quote(str(ref), safe="")
