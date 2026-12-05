@@ -154,7 +154,7 @@ reads: it never presses, types or moves anything there.
   In any other program, password and payment fields are listed by name
   only: the contents of a password field, or of a field named like a card
   number, a security code, a bank account number or a one-time code, are
-  never read. A part of a window drawn by a program on this list (a sign-in
+  never read, and neither is anything inside such a field. A part of a window drawn by a program on this list (a sign-in
   prompt over another program's window) is not read either.
 - **Settings › Permissions & ledger › Programs** lists each program you
   answered about, with **May read** or **Switched off** and its switch, and

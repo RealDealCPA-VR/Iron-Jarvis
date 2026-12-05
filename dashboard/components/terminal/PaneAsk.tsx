@@ -22,7 +22,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { ApprovalCard, type UseExtension } from "@/components/chat/ApprovalCard";
 import {
   ENTER_BLOCKED_MS,
-  ENTER_BLOCKED_NOTE,
+  enterBlockedNote,
   dockAskKeyHint,
   dockKeyAction,
   enterAllows,
@@ -159,7 +159,7 @@ export function PaneAsk({
       <div role="status" data-testid="pane-ask-enter-live">
         {enterBlockedOn !== null && enterBlockedOn === approval.id && (
           <p data-testid="pane-ask-enter-blocked" className="px-2 text-[12px] font-medium text-tone-warn">
-            {ENTER_BLOCKED_NOTE}
+            {enterBlockedNote(item)}
           </p>
         )}
       </div>

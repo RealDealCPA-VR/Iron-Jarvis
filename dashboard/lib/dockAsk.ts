@@ -25,6 +25,7 @@ import type { McpAsk, McpElicitationAsk, McpSamplingAsk } from "@/lib/mcpInterac
 import type { CloudAsk } from "@/lib/localOnly";
 import type { AskUserAsk } from "@/lib/buildSessions";
 import { isSafetyOnceReason } from "@/lib/onceReason";
+import { ALLOW_PROGRAM, DENY_PROGRAM } from "@/lib/approvalWords";
 
 export type DockAskItem =
   | { kind: "approval"; id: string; approval: PendingApproval }
@@ -113,6 +114,26 @@ export const ENTER_BLOCKED_MS = 2500;
 /** The keys line for a card whose Enter does not allow it (enterAllows). */
 export const CLICK_TO_ALLOW_HINT = "Click Allow once to run it · Esc to decline";
 
+/** Next leaps 35-a (review round 2): "Let Jarvis read windows of <program>?"
+ *  is a safety card too, but its answer is KEPT for the program and its
+ *  buttons are ALLOW_PROGRAM / DENY_PROGRAM (lib/approvalWords), so its
+ *  note and keys line name THOSE buttons, never "Allow once" (which that
+ *  card does not have). Built from the button words so they cannot drift. */
+export const PROGRAM_ENTER_BLOCKED_NOTE = `Click ${ALLOW_PROGRAM} to let Jarvis read it`;
+export const PROGRAM_CLICK_TO_ALLOW_HINT = `${PROGRAM_ENTER_BLOCKED_NOTE} · Esc for ${DENY_PROGRAM}`;
+
+/** Whether this is the once-per-program card (ApprovalCard `programAsk`). */
+function programAsk(item: DockAskItem | null | undefined): boolean {
+  return item?.kind === "approval" && item.approval.onceOnly === true && item.approval.onceReason === "program";
+}
+
+/** The note an Enter refused on this card shows (DockAsk, PaneAsk): every
+ *  surface that says it reads it HERE, so the words match the card's own
+ *  buttons. */
+export function enterBlockedNote(item: DockAskItem | null | undefined): string {
+  return programAsk(item) ? PROGRAM_ENTER_BLOCKED_NOTE : ENTER_BLOCKED_NOTE;
+}
+
 /** v1.448.0 (Wave A, A3): the ONE line under every docked question that says
  *  where the composer went — it is hidden (`inert`) while a question is up,
  *  and a user who has not met the dock reads that as the box gone. */
@@ -142,7 +163,10 @@ export function dockAskKeyHint(
   { escAnswers = true }: { escAnswers?: boolean } = {},
 ): string {
   const line = (enter: string, esc: string) => (escAnswers ? [enter, esc] : [enter]).filter(Boolean).join(" · ");
-  if (item && !enterAllows(item)) return escAnswers ? CLICK_TO_ALLOW_HINT : ENTER_BLOCKED_NOTE;
+  if (item && !enterAllows(item)) {
+    if (programAsk(item)) return escAnswers ? PROGRAM_CLICK_TO_ALLOW_HINT : PROGRAM_ENTER_BLOCKED_NOTE;
+    return escAnswers ? CLICK_TO_ALLOW_HINT : ENTER_BLOCKED_NOTE;
+  }
   if (kind === "cloud") {
     // v1.428.0: a chat held Local only offers no "Send once".
     return item?.kind === "cloud" && (item.ask.held?.length ?? 0) > 0

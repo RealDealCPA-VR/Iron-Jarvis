@@ -72,6 +72,19 @@ vi.mock("@/lib/useEvents", () => ({
 
 import { DesktopPrograms } from "@/components/settings/DesktopPrograms";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
+import { DockAsk } from "@/components/chat/DockAsk";
+import { PaneAsk } from "@/components/terminal/PaneAsk";
+import {
+  CLICK_TO_ALLOW_HINT,
+  ENTER_BLOCKED_NOTE,
+  PROGRAM_CLICK_TO_ALLOW_HINT,
+  PROGRAM_ENTER_BLOCKED_NOTE,
+  dockAskKeyHint,
+  enterBlockedNote,
+  type DockAskItem,
+} from "@/lib/dockAsk";
+import { ALLOW_PROGRAM, DENY_PROGRAM } from "@/lib/approvalWords";
+import type { PendingApproval } from "@/lib/useChatStream";
 import { isSafetyOnceReason, onceReasonOf } from "@/lib/onceReason";
 import { readingSteps, READING_FRESH_MS } from "@/components/DesktopReadingBridge";
 import type { IJEvent } from "@/lib/types";
@@ -259,5 +272,63 @@ describe("the card that asks once per program", () => {
   it("is a safety reason: Enter never allows it", () => {
     expect(onceReasonOf("program")).toBe("program");
     expect(isSafetyOnceReason("program")).toBe(true);
+  });
+});
+
+describe("the dock and the pane around the once-per-program card (review round 2)", () => {
+  const PROGRAM: PendingApproval = {
+    id: "apr_p2",
+    callId: "c9",
+    tool: "desktop_look",
+    args: { program: "Notes" },
+    onceOnly: true,
+    onceReason: "program",
+  };
+  const EXTENSION: PendingApproval = { id: "apr_e2", callId: "c8", tool: "extension_add", args: {}, onceOnly: true, onceReason: "extension" };
+  const asItem = (a: PendingApproval): DockAskItem => ({ kind: "approval", id: a.id, approval: a });
+
+  it("the keys line and the Enter note name the card's own buttons, never Allow once", () => {
+    const line = dockAskKeyHint("approval", asItem(PROGRAM));
+    expect(line).toBe(PROGRAM_CLICK_TO_ALLOW_HINT);
+    expect(line).toBe(`Click ${ALLOW_PROGRAM} to let Jarvis read it · Esc for ${DENY_PROGRAM}`);
+    expect(line).not.toMatch(/once/i);
+    // Quick Ask's answer window (Esc is the window's): the note alone.
+    expect(dockAskKeyHint("approval", asItem(PROGRAM), { escAnswers: false })).toBe(PROGRAM_ENTER_BLOCKED_NOTE);
+    expect(enterBlockedNote(asItem(PROGRAM))).toBe(PROGRAM_ENTER_BLOCKED_NOTE);
+    expect(PROGRAM_ENTER_BLOCKED_NOTE).not.toMatch(/once/i);
+    // Control: every other safety card keeps its words.
+    expect(dockAskKeyHint("approval", asItem(EXTENSION))).toBe(CLICK_TO_ALLOW_HINT);
+    expect(enterBlockedNote(asItem(EXTENSION))).toBe(ENTER_BLOCKED_NOTE);
+  });
+
+  it("in the chat dock, Enter says the program card's words and allows nothing; the Allow it names is a real button", async () => {
+    api.posts.length = 0;
+    render(
+      <DockAsk
+        asks={[asItem(PROGRAM)]}
+        onAnswerElicitation={vi.fn(async () => ({ ok: true }) as const)}
+        onDecideSampling={vi.fn(async () => true)}
+        onConversation={vi.fn()}
+        armDelayMs={0}
+      />,
+    );
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(screen.getByTestId("dock-ask-enter-blocked").textContent).toBe(PROGRAM_ENTER_BLOCKED_NOTE);
+    expect(document.body.textContent || "").not.toMatch(/Allow once/);
+    expect(api.posts).toEqual([]);
+    const labels = screen.getAllByRole("button").map((b) => b.textContent || "");
+    expect(labels).toContain(ALLOW_PROGRAM);
+    expect(labels).toContain(DENY_PROGRAM);
+    fireEvent.click(screen.getByRole("button", { name: ALLOW_PROGRAM }));
+    await waitFor(() => expect(api.posts.map((x) => x.body)).toEqual([{ decision: "once" }]));
+  });
+
+  it("in a terminal pane's chat, the keys line and the Enter note are the program card's too", () => {
+    render(<PaneAsk approval={PROGRAM} armDelayMs={0} />);
+    expect(screen.getByText(PROGRAM_CLICK_TO_ALLOW_HINT)).toBeTruthy();
+    fireEvent.keyDown(screen.getByTestId("pane-ask"), { key: "Enter" });
+    expect(screen.getByTestId("pane-ask-enter-blocked").textContent).toBe(PROGRAM_ENTER_BLOCKED_NOTE);
+    expect(document.body.textContent || "").not.toMatch(/Allow once/);
   });
 });

@@ -69,6 +69,11 @@ ROLES = (
 )
 #: Roles whose text is read through the text pattern when they have no value.
 _TEXT_ROLES = frozenset({"document", "edit"})
+#: Roles that hold a field (35-a review round 2): what is inside one whose
+#: name reads as private is not read either, and a child's name is read with
+#: its holder's ("Card" + "Number"). Never a window, pane or document: their
+#: names are titles ("passwords.txt - Notepad"), not a field's label.
+FIELD_HOLDERS = frozenset({"group", "combo box", "edit", "custom", "spinner", "data item", "list item"})
 
 
 def role_name(control_type: Any) -> str:
@@ -431,9 +436,13 @@ def op_look(req: dict) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         ours = {int(facts["pid"])}
     others: dict[int, bool] = {}
-    stack: list[tuple[Any, int]] = [(root, 0)]
+    # Each entry: the element, its depth, whether a field around it reads as
+    # private (its value is then not read either: an unnamed box inside a
+    # box named "Account number"), and its parent's name (a field named just
+    # "Number" inside a group named "Card" reads as "Card Number").
+    stack: list[tuple[Any, int, bool, str]] = [(root, 0, False, "")]
     while stack:
-        el, depth = stack.pop()
+        el, depth, inside_private, parent_name = stack.pop()
         if len(nodes) >= MAX_NODES:
             truncated = True
             break
@@ -455,7 +464,13 @@ def op_look(req: dict) -> dict[str, Any]:
             continue
         node: dict[str, Any] = {"depth": depth, "role": role, "name": name, "enabled": enabled,
                                 "id": _runtime_id(el)}
-        if is_password or sensitive_field(name, auto_id, is_password):
+        private = (
+            inside_private
+            or is_password
+            or sensitive_field(name, auto_id, is_password)
+            or (bool(parent_name) and bool(name) and sensitive_field(f"{parent_name} {name}"))
+        )
+        if private:
             # NEVER READ: the value is not asked for at all.
             node["password"] = bool(is_password)
             node["value"] = NOT_READ
@@ -467,6 +482,7 @@ def op_look(req: dict) -> dict[str, Any]:
         nodes.append(node)
         if depth + 1 > depth_max:
             continue
+        holder = role in FIELD_HOLDERS
         children: list[Any] = []
         try:
             child = walker.GetFirstChildElement(el)
@@ -476,7 +492,7 @@ def op_look(req: dict) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
         for child in reversed(children):
-            stack.append((child, depth + 1))
+            stack.append((child, depth + 1, inside_private or (private and holder), name if holder else ""))
     if not nodes or (len(nodes) == 1 and not nodes[0].get("name")):
         return refuse("no_controls", "This program does not show its controls to Windows, so it cannot be read this way.")
     return {"ok": True, "window": {k: facts[k] for k in ("id", "title", "product", "rect")},

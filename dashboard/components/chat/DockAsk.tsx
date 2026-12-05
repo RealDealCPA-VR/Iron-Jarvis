@@ -23,7 +23,8 @@
 // declines; "Allow once" is a click there (the keys line says so).
 // v1.417.0 (C1.7): that Enter is no longer SILENT: it puts one brief line in
 // the warn tone under the card ("Click Allow once to run it", role=status)
-// and still allows nothing.
+// and still allows nothing. The once-per-program card (35-a) names its own
+// buttons there instead (lib/dockAsk.enterBlockedNote).
 //
 // LETTERS (v1.348.0): an app's question with one fixed set of choices draws
 // them as rows lettered A, B, C… (components/chat/ElicitationCard), and the
@@ -61,7 +62,7 @@ import {
   BOX_COMES_BACK_NOTE,
   dockKeyAction,
   ENTER_BLOCKED_MS,
-  ENTER_BLOCKED_NOTE,
+  enterBlockedNote,
   enterAllows,
   escAnswersCard,
   withHeadFirst,
@@ -451,7 +452,7 @@ export function DockAsk({
             data-testid="dock-ask-enter-blocked"
             className="-mt-2 px-4 pb-3 text-[12px] font-medium text-tone-warn"
           >
-            {ENTER_BLOCKED_NOTE}
+            {enterBlockedNote(head)}
           </p>
         )}
       </div>

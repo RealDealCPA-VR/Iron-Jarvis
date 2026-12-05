@@ -340,6 +340,42 @@ def test_a_password_value_is_never_asked_for_and_never_in_the_answer(worker: Any
     assert "their contents were not read" in rendered
 
 
+GROUP, COMBO, PANE, DOCUMENT = 50026, 50003, 50033, 50030
+
+
+def test_a_field_inside_a_private_field_is_never_read_either(worker: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """35-a review round 2: a field is judged with what holds it. A box named
+    just "Number" in a group named "Card" reads as "Card Number"; an unnamed
+    box inside a box named "Account number" (even through a pane) is inside
+    a private field. A window's or a document's name is a title, never a
+    field's label, so "passwords.txt - Notepad" still has its text read."""
+    card_no = _El(EDIT, "Number", value=SECRET + "-a")
+    inner = _El(EDIT, "", value=SECRET + "-b")
+    deeper = _El(EDIT, "", value=SECRET + "-c")
+    account = _El(COMBO, "Account number", kids=[inner, _El(PANE, "", kids=[deeper])])
+    house_no = _El(EDIT, "Number", value="42")
+    doc = _El(DOCUMENT, "Text editor", value="milk, eggs")
+    root = _El(WINDOW, "passwords.txt - Notepad", kids=[
+        _El(GROUP, "Card", kids=[card_no]), account, _El(GROUP, "Shipping", kids=[house_no]), doc,
+    ])
+    monkeypatch.setattr(worker, "_window_facts", lambda hwnd: _facts(H.NOTES))
+    monkeypatch.setattr(worker, "_automation", lambda: (SimpleNamespace(UIA_ValueValuePropertyId=30045,
+                                                                         UIA_TextPatternId=10014), _Uia(root)))
+    out = worker.op_look({"op": "look", "window": H.NOTES["id"], "pid": H.NOTES["pid"], "path": H.NOTES["path"]})
+    assert out["ok"] is True, out
+    assert SECRET not in json.dumps(out)
+    assert (card_no.value_asked, inner.value_asked, deeper.value_asked) == (0, 0, 0)
+    assert house_no.value_asked >= 1 and doc.value_asked >= 1
+    values = [(n["name"], n.get("value")) for n in out["nodes"]]
+    assert ("Number", worker.NOT_READ) in values
+    assert ("Number", "42") in values
+    assert ("Text editor", "milk, eggs") in values
+    # Listed by name only: the private box keeps its name, the boxes inside it
+    # are listed with nothing read.
+    assert ("Account number", worker.NOT_READ) in values
+    assert values.count(("", worker.NOT_READ)) == 3  # the box, the pane and the box in it
+
+
 @pytest.mark.parametrize(
     ("name", "auto_id", "hidden"),
     [
