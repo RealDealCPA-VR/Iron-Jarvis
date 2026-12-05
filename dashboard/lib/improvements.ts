@@ -234,7 +234,7 @@ const DECISION_PATHS: RegExp[] = [
   /^\/problem-reports\/[0-9a-f]{12}\/(send|dismiss)$/,
   // Next leaps 18-b: Undo this change or Keep it on a result that may be
   // making things worse (the result's id is `<kind>:<ref>`).
-  new RegExp(`^/changes/results/(coach|skill|skill_refine|habit):${ID}/(undo|keep)$`),
+  new RegExp(`^/changes/results/(coach|skill|skill_refine|habit|lesson|preference):${ID}/(undo|keep)$`),
   // Next leaps 21-a: Fix it tonight (refused in this version, in one sentence
   // shown before the press) and Not now on a fix to Iron Jarvis itself.
   new RegExp(`^/self-fixes/${ID}/(queue|decline)$`),

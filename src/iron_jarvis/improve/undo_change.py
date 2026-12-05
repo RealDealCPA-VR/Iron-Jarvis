@@ -121,15 +121,27 @@ REPLACED = ("A later change you accepted replaced this one, so there is nothing 
             "its history.")
 
 WAY_COACH, WAY_ARCHIVE, WAY_JOURNAL, WAY_HABIT, WAY_NONE = "coach", "archive", "journal", "habit", "none"
+#: 18-c: a lesson for coding sessions is forgotten (the library's own
+#: Forget); a kept preference is forgotten as the Memory page forgets one.
+WAY_LESSON, WAY_PREFERENCE = "lesson", "preference"
 #: The ways an Undo can be performed by (``none`` cannot).
-WAYS = (WAY_COACH, WAY_ARCHIVE, WAY_JOURNAL, WAY_HABIT)
+WAYS = (WAY_COACH, WAY_ARCHIVE, WAY_JOURNAL, WAY_HABIT, WAY_LESSON, WAY_PREFERENCE)
 #: What pressing Undo does, by way (the button's own sentence).
 UNDO_NOTES = {
     WAY_COACH: "Puts back the instructions it had before you accepted this.",
     WAY_ARCHIVE: "Moves the skill to the archive, where Restore on the Skills page brings it back.",
     WAY_JOURNAL: "Puts back the version of the skill from before this improvement.",
     WAY_HABIT: "Removes the habit, as Remove does on the Model team page. It asks twice.",
+    WAY_LESSON: ("Forgets the lesson, as Forget does for that folder's lessons. A forgotten lesson can't be put "
+                 "back, so it asks twice."),
+    WAY_PREFERENCE: "Forgets the preference, as Forget does on the Memory page. Activity › Your day lists it, with Undo.",
 }
+#: 18-c: the ways whose Undo asks twice (what it does cannot be put back,
+#: or its own page asks twice).
+CONFIRM_WAYS = (WAY_HABIT, WAY_LESSON)
+#: 18-c: a lesson or preference already forgotten (no longer in force).
+LESSON_GONE = "This lesson was already forgotten."
+PREFERENCE_GONE = "This preference was already forgotten."
 #: Why an improved skill has no way back here.
 NO_COPY_KEPT = "the version before this improvement was not kept"
 #: Where the undo of an agent's instructions is recorded (Activity names it
@@ -214,6 +226,14 @@ def way_of(db: Any, kind: str, ref: str, key: str = "") -> dict[str, Any]:
     if kind == M.KIND_HABIT:
         note = str(key or "") or _note_of(db, ref)
         return {"way": WAY_HABIT, "note": note} if note else {"way": WAY_NONE, "why": ""}
+    if kind == M.KIND_LESSON:
+        return {"way": WAY_LESSON}
+    if kind == M.KIND_PREFERENCE:
+        return {"way": WAY_PREFERENCE}
+    if kind == M.KIND_EXTENSION and key:
+        # 18-c: no way back here (an extension is removed on its own page);
+        # its id is kept so the result links to it.
+        return {"way": WAY_NONE, "why": "", "extension": str(key)}
     return {"way": WAY_NONE, "why": ""}
 
 
@@ -328,6 +348,17 @@ def taken_back(db: Any, row: Any, way: "dict[str, Any] | None" = None) -> str:
     kind = str(getattr(row, "kind", "") or "")
     ref = str(getattr(row, "ref", "") or "")
     way = way or {}
+    if kind == M.KIND_LESSON:
+        from ..harness.library_models import ACCEPTED as LIB_ACCEPTED
+        from ..harness.library_models import HarnessLibraryRecord
+
+        lesson = db.get(HarnessLibraryRecord, ref)
+        return LESSON_GONE if lesson is None or str(lesson.status or "") != LIB_ACCEPTED else ""
+    if kind == M.KIND_PREFERENCE:
+        from ..learning.models import STATUS_CONFIRMED, LessonRecord, lesson_status
+
+        pref = db.get(LessonRecord, ref)
+        return PREFERENCE_GONE if pref is None or lesson_status(pref) != STATUS_CONFIRMED else ""
     if kind == M.KIND_HABIT:
         from ..agents.team_notes import TeamNote
 
@@ -387,7 +418,7 @@ def answers(result_id: str, way: dict[str, Any], warning: bool, home: "dict[str,
     keep = _press(result_id, "keep", KEEP_LABEL, KEEP_NOTE)
     w = str(way.get("way") or "")
     if w in WAYS:
-        undo = _press(result_id, "undo", UNDO_LABEL, UNDO_NOTES[w], confirm=w == WAY_HABIT)
+        undo = _press(result_id, "undo", UNDO_LABEL, UNDO_NOTES[w], confirm=w in CONFIRM_WAYS)
         return {"undo": undo, "keep": keep, "cannot": None}
     if not w:
         return {"undo": None, "keep": keep, "cannot": None}
@@ -623,6 +654,56 @@ def _undo_habit(platform: Any, row: ChangeResultRecord, way: dict[str, Any]) -> 
     return (f"{words} {extra}" if extra else words), ""
 
 
+def _undo_lesson(platform: Any, row: ChangeResultRecord) -> tuple[str, str]:
+    """18-c: forget a lesson for coding sessions, through the library's own
+    Forget (``harness/library.forget``, what ``DELETE /build/library/{id}``
+    does). ``(words, "")``: the library keeps no copy, and the words say
+    so."""
+    from ..harness import library as L
+
+    home = _home(row)
+    try:
+        L.forget(platform.engine, str(row.ref or ""))
+    except L.LibraryRefused as refused:
+        words = LESSON_GONE if int(getattr(refused, "status", 409) or 409) == 404 else str(refused)
+        raise Refused(words, int(getattr(refused, "status", 409) or 409), home) from None
+    folder = str(row.target or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or "that folder"
+    return (f"Forgot the lesson: it no longer rides coding sessions in {folder}. A forgotten lesson can't be put "
+            "back."), ""
+
+
+def _undo_preference(platform: Any, row: ChangeResultRecord) -> tuple[str, str]:
+    """18-c: forget a kept preference exactly as ``DELETE
+    /memory/preferences/{id}`` does: its snapshot first, the forget, then
+    ONE ledger row with its Undo (``settings/page_records``), so Activity ›
+    Your day lists it and its Undo puts the preference back."""
+    from ..learning import preferences as prefs
+    from ..settings import page_records as PR
+
+    home = _home(row)
+    pid = str(row.ref or "")
+    try:
+        prior = PR.snapshot(platform, "preference", pid)
+    except Exception:  # noqa: BLE001 — no snapshot: nothing could be recorded, so nothing is changed
+        log.warning("change results: the preference %s could not be read before its undo", pid, exc_info=True)
+        raise Refused("The preference could not be read just now, so nothing was changed.", 503, home) from None
+    if prior is None:
+        raise Refused(PREFERENCE_GONE, 409, home)
+    try:
+        prefs.forget(platform.engine, pid)
+    except KeyError:
+        raise Refused(PREFERENCE_GONE, 409, home) from None
+    except prefs.PreferenceConflict:
+        raise Refused(PREFERENCE_GONE, 409, home) from None
+    said = " ".join(str((prior or {}).get("text") or "").split())[:200]
+    inv = PR.journal_removal(platform, tool="preference_forget", record="preference", name=pid, prior=prior,
+                             summary=f"Forgot the preference “{said}”.", extra={"after": None})
+    words = f"Forgot the preference “{said}”."
+    words += (" Activity › Your day lists it, with Undo." if inv else
+              " It could not be recorded in Activity › Your day, so it can't be put back from there.")
+    return words, inv
+
+
 #: ``routes/undo.perform_undo``'s short refusals, in plain words.
 _ONE_UNDO_WORDS = {"action already undone": ALREADY_UNDONE, "unknown action": CANNOT}
 
@@ -697,6 +778,10 @@ async def undo_accepted_change(d: Any, result_id: str) -> dict[str, Any]:
             words, journal = await asyncio.to_thread(_undo_coach, platform, row)
         elif w == WAY_ARCHIVE:
             words, journal = await asyncio.to_thread(_undo_new_skill, platform, row)
+        elif w == WAY_LESSON:
+            words, journal = await asyncio.to_thread(_undo_lesson, platform, row)
+        elif w == WAY_PREFERENCE:
+            words, journal = await asyncio.to_thread(_undo_preference, platform, row)
         else:
             words, journal = await asyncio.to_thread(_undo_habit, platform, row, way)
     except Refused:
@@ -744,7 +829,8 @@ def keep_accepted_change(engine: Any, result_id: str, *, now: Any = None) -> dic
 
 
 __all__ = [
-    "AGENT_GONE", "ALREADY_PUT_BACK", "ALREADY_REMOVED", "ALREADY_UNDONE", "CANNOT", "ENDS_OUT_OF_FORCE",
+    "AGENT_GONE", "ALREADY_PUT_BACK", "CONFIRM_WAYS", "LESSON_GONE", "PREFERENCE_GONE", "WAY_LESSON",
+    "WAY_PREFERENCE", "ALREADY_REMOVED", "ALREADY_UNDONE", "CANNOT", "ENDS_OUT_OF_FORCE",
     "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NOT_WARNING", "NO_COPY_KEPT", "REPLACED", "Refused", "SKILL_GONE",
     "UNDO_FAILED", "UNDO_LABEL", "UNDO_NOTES", "UNDO_UNCONFIRMED", "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT",
     "WAY_JOURNAL", "WAY_NONE", "WAY_NOT_READ", "answers", "ended_words", "keep_accepted_change", "loads",

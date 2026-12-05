@@ -72,7 +72,7 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -105,9 +105,21 @@ ID_CHUNK = 500
 TITLE_CHARS = 200
 
 KIND_COACH, KIND_SKILL, KIND_REFINE, KIND_HABIT = M.KIND_COACH, M.KIND_SKILL, M.KIND_REFINE, M.KIND_HABIT
-KINDS = (KIND_COACH, KIND_SKILL, KIND_REFINE, KIND_HABIT)
-#: What each kind counts.
-METRIC = {KIND_COACH: M.HANDS_OFF, KIND_SKILL: M.ENDED_WELL, KIND_REFINE: M.ENDED_WELL, KIND_HABIT: M.TEAM_RECORD}
+# 18-c: every other kind.
+KIND_LESSON, KIND_PREFERENCE, KIND_TOOL = M.KIND_LESSON, M.KIND_PREFERENCE, M.KIND_TOOL
+KIND_EXTENSION, KIND_SELF_FIX, KIND_TIDY_UP = M.KIND_EXTENSION, M.KIND_SELF_FIX, M.KIND_TIDY_UP
+KINDS = (KIND_COACH, KIND_SKILL, KIND_REFINE, KIND_HABIT, KIND_LESSON, KIND_PREFERENCE, KIND_TOOL, KIND_EXTENSION,
+         KIND_SELF_FIX, KIND_TIDY_UP)
+#: What each kind counts ("" for a kind with nothing honest to count).
+METRIC = {KIND_COACH: M.HANDS_OFF, KIND_SKILL: M.ENDED_WELL, KIND_REFINE: M.ENDED_WELL, KIND_HABIT: M.TEAM_RECORD,
+          KIND_LESSON: M.HANDS_OFF, KIND_PREFERENCE: M.CORRECTIONS, KIND_TOOL: M.CALLS_WORKED,
+          KIND_EXTENSION: M.MISSES, KIND_SELF_FIX: "", KIND_TIDY_UP: ""}
+#: 18-c: one read of coding sessions or chats, of a tool's calls, at most
+#: (past that the read says nothing rather than a part of the truth), and
+#: the groups of misses with an extension read for one count.
+THREADS_MAX = 500
+CALLS_MAX = 20_000
+GROUPS_MAX = 500
 
 
 class Truncated(RuntimeError):
@@ -197,11 +209,183 @@ def _habit_changes(engine: Any, since: datetime) -> list[Change]:
     return out
 
 
-#: ``(the kinds a store answers for, its reader)``. 18-c adds rows.
+def _lesson_changes(engine: Any, since: datetime) -> list[Change]:
+    """18-c: a lesson for coding sessions the owner accepted (the
+    experience library's ``lesson`` rows, ``decided_at``); ``target`` its
+    folder, ``key`` the folder's key (``harness.sessions.folder_key``)."""
+    from ..harness.library_models import ACCEPTED as LIB_ACCEPTED
+    from ..harness.library_models import KIND_LESSON as LIB_LESSON
+    from ..harness.library_models import HarnessLibraryRecord as H
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(H.id, H.folder, H.folder_key, H.text, H.decided_at)
+            .where(H.kind == LIB_LESSON, H.status == LIB_ACCEPTED)
+            .where(H.decided_at >= since)  # type: ignore[operator]
+        ).all()
+    out = []
+    for lid, folder, key, text, decided in rows:
+        at = M.naive(decided)
+        if at is not None and key:
+            out.append(Change(KIND_LESSON, str(lid), str(folder or key), at, about=" ".join(str(text or "").split()),
+                              key=str(key)))
+    return out
+
+
+def _preference_changes(engine: Any, since: datetime) -> list[Change]:
+    """18-c: a preference the owner KEPT from a suggestion (``origin``
+    noticed: a correction said again, ``decided_at``); ``key`` its
+    signature, the one the preference noticer matches a correction by."""
+    from ..learning.models import STATUS_CONFIRMED
+    from ..learning.models import LessonRecord as L
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(L.id, L.text, L.signature, L.decided_at)
+            .where(L.status == STATUS_CONFIRMED, L.origin == "noticed")
+            .where(L.decided_at >= since)  # type: ignore[operator]
+        ).all()
+    out = []
+    for pid, text, sig, decided in rows:
+        at = M.naive(decided)
+        words = " ".join(str(text or "").split())
+        if at is not None and sig and words:
+            out.append(Change(KIND_PREFERENCE, str(pid), words, at, about=words, key=str(sig)))
+    return out
+
+
+def _tool_changes(engine: Any, since: datetime) -> list[Change]:
+    """18-c: a tool that was made (``DynamicToolRecord``, its
+    ``created_at``); ``target`` its name, the name its calls are kept by."""
+    from ..core.models import DynamicToolRecord as D
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(D.id, D.name, D.description, D.created_at).where(D.created_at >= since)  # type: ignore[operator]
+        ).all()
+    out = []
+    for tid, name, about, created in rows:
+        at = M.naive(created)
+        if at is not None and name:
+            out.append(Change(KIND_TOOL, str(tid), str(name), at, about=" ".join(str(about or "").split())))
+    return out
+
+
+#: An extension's tools are kept in the ledger as ``mcp__<its name>__<tool>``
+#: (``mcp/tools.MCPRemoteTool``); a Directory extension's name is its id.
+_EXT_PREFIX = "mcp__"
+
+
+def _extension_changes(engine: Any, since: datetime) -> list[Change]:
+    """18-c: an extension added for something the owner asked for and Iron
+    Jarvis had no way to do (20-b: a group of misses names the Directory
+    extensions that can do it, ``MissGroup.extensions_json``). No record
+    keeps when an extension was ADDED, so the change is dated by the first
+    time Iron Jarvis USED one of its tools (the ledger), only when that came
+    after the group's first miss: an extension in use before the asks began
+    was not added for them. ``ref`` the group, ``target`` the extension's
+    name, ``key`` its id. Two reads: the groups, then each extension's first
+    call."""
+    from sqlalchemy import func
+
+    from ..capability_search.misses import _read_extensions
+    from ..capability_search.miss_models import MissGroup as G
+    from ..core.models import ToolInvocation as T
+
+    with session_scope(engine) as db:
+        groups = db.exec(
+            select(G.id, G.title, G.extensions_json, G.first_at)
+            .where(G.extensions_json != "[]")
+            .order_by(G.last_at.desc()).limit(GROUPS_MAX)  # type: ignore[attr-defined]
+        ).all()
+        if not groups:
+            return []
+        firsts = db.exec(
+            select(T.tool, func.min(T.created_at))
+            .where(T.tool.like(_EXT_PREFIX.replace("_", "\\_") + "%", escape="\\"))  # type: ignore[attr-defined]
+            .where(T.undo_of.is_(None))  # type: ignore[union-attr]
+            .group_by(T.tool)
+        ).all()
+    first_of: dict[str, datetime] = {}
+    for tool, at in firsts:
+        when = M.naive(at)
+        parts = str(tool or "").split("__")
+        if when is None or len(parts) < 3 or not parts[1]:
+            continue
+        if parts[1] not in first_of or when < first_of[parts[1]]:
+            first_of[parts[1]] = when
+    out = []
+    for gid, title, raw, began in groups:
+        start = M.naive(began)
+        best: "tuple[datetime, dict[str, str]] | None" = None
+        for ext in _read_extensions(raw):
+            used = first_of.get(ext["id"])
+            if used is None or start is None or used < start or used < since:
+                continue
+            if best is None or used < best[0]:
+                best = (used, ext)
+        if best is not None:
+            out.append(Change(KIND_EXTENSION, str(gid), best[1]["name"], best[0],
+                              about=" ".join(str(title or "").split()), key=best[1]["id"]))
+    return out
+
+
+def _tidy_up_changes(engine: Any, since: datetime) -> list[Change]:
+    """18-c: a memory tidy-up the owner approved (``MemoryProposalRecord``).
+    Not measured: it changes notes, not how work goes."""
+    from ..memory.proposals import MemoryProposalRecord as P
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(P.id, P.rationale, P.suggested_action, P.decided_at)
+            .where(P.status == "approved")
+            .where(P.decided_at >= since)  # type: ignore[operator]
+        ).all()
+    out = []
+    for pid, why, action, decided in rows:
+        at = M.naive(decided)
+        if at is not None:
+            about = " ".join(str(action or why or "").split())
+            out.append(Change(KIND_TIDY_UP, str(pid), "memory", at, about=about))
+    return out
+
+
+#: 21-b: a fix to Iron Jarvis the owner kept, with its commit.
+SELF_FIX_KEPT = "kept"
+
+
+def _self_fix_changes(engine: Any, since: datetime) -> list[Change]:
+    """18-c: a fix to Iron Jarvis itself the owner kept (``selffix`` rows
+    with a commit, 21-b). Not measured here: a fix is counted once a version
+    that contains it is installed (21-c)."""
+    from .models import SelfFixRecord as F
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(F.id, F.title, F.decided_at)
+            .where(F.status == SELF_FIX_KEPT, F.commit_sha != "")
+            .where(F.decided_at >= since)  # type: ignore[operator]
+        ).all()
+    out = []
+    for fid, title, decided in rows:
+        at = M.naive(decided)
+        if at is not None:
+            words = " ".join(str(title or "").split())
+            out.append(Change(KIND_SELF_FIX, str(fid), words or "Iron Jarvis", at, about=words))
+    return out
+
+
+#: ``(the kinds a store answers for, its reader)``.
 STORES: tuple[tuple[tuple[str, ...], Callable[[Any, datetime], list[Change]]], ...] = (
     ((KIND_COACH,), _coach_changes),
     ((KIND_SKILL, KIND_REFINE), _skill_changes),
     ((KIND_HABIT,), _habit_changes),
+    ((KIND_LESSON,), _lesson_changes),
+    ((KIND_PREFERENCE,), _preference_changes),
+    ((KIND_TOOL,), _tool_changes),
+    ((KIND_EXTENSION,), _extension_changes),
+    ((KIND_TIDY_UP,), _tidy_up_changes),
+    ((KIND_SELF_FIX,), _self_fix_changes),
 )
 
 #: The kinds whose NEXT accepted change ends the after side of the one
@@ -452,12 +636,266 @@ def _measure_habits(engine: Any, changes: list[Change], now: datetime) -> dict[s
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 18-c: coding lessons, kept preferences, made tools, added extensions
+# --------------------------------------------------------------------------- #
+def _when(start: Any) -> "datetime | None":
+    """A task's start (``eval.autonomy`` epoch seconds) as a naive UTC
+    stamp; None when it is not known."""
+    if not isinstance(start, (int, float)) or isinstance(start, bool) or not 0 < start < 1e11:
+        return None
+    return datetime.fromtimestamp(float(start), tz=timezone.utc).replace(tzinfo=None)
+
+
+class _Setup:
+    """What ``harness.sessions.checkout_of`` reads of a coding session."""
+
+    def __init__(self, setup_json: Any) -> None:
+        self.setup_json = setup_json
+
+
+def _answered_in_threads(db: Any, ids: list[str], since: datetime) -> dict[str, list[dict[str, Any]]]:
+    """``{coding session id: [answered ask payloads]}``: the cards and
+    questions the PERSON answered in those coding sessions
+    (``interrupt.answered``, an actor in ``eval.autonomy.PERSON_ACTORS``),
+    by the payload's ``thread_id`` (``build:<id>`` or ``<id>``). RAISES when
+    the read hit its bound."""
+    from sqlalchemy import case, func
+
+    from ..core.models import EventRecord as E
+    from ..eval.autonomy import PERSON_ACTORS
+
+    valid = func.json_valid(E.payload_json) == 1
+    thread = case((valid, func.json_extract(E.payload_json, "$.thread_id")), else_=None)
+    actor = case((valid, func.json_extract(E.payload_json, "$.actor")), else_=None)
+    out: dict[str, list[dict[str, Any]]] = {}
+    seen = 0
+    for chunk in _chunks(ids):
+        both = [*chunk, *(f"build:{i}" for i in chunk)]
+        rows = db.exec(
+            select(E.payload_json, E.created_at)
+            .where(E.type == "interrupt.answered")
+            .where(E.created_at >= since)  # type: ignore[operator]
+            .where(thread.in_(both))
+            .where(actor.in_(PERSON_ACTORS))
+            .limit(EVENTS_MAX + 1)
+        ).all()
+        seen += len(rows)
+        if seen > EVENTS_MAX:
+            raise Truncated("too many answered questions to read")
+        for raw, created in rows:
+            try:
+                p = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(p, dict):
+                th = str(p.get("thread_id") or "")
+                th = th[len("build:"):] if th.startswith("build:") else th
+                out.setdefault(th, []).append({**p, "_created": created})
+    return out
+
+
+def lesson_outcomes(engine: Any, key: str, since: datetime, until: datetime) -> list[M.Outcome]:
+    """18-c: the coding tasks of the coding sessions in the folder ``key``
+    (``harness.sessions.folder_key`` of the folder the session belongs to,
+    ``checkout_of``), as ``eval.autonomy`` splits a coding session into
+    tasks (surface ``build``), good = it ended well (``reply_succeeded``)
+    and the person did not have to help (``autonomy.helped``: no nudge, no
+    retry, no Continue press, no note typed while it worked, no card or
+    question they answered). RAISES on a failed read, and when a read hit
+    its bound."""
+    from ..core.models import ChatThreadRecord as T
+    from ..eval import autonomy as A
+    from ..harness.sessions import BUILD_SURFACE, checkout_of, folder_key
+
+    with session_scope(engine) as db:
+        heads = db.exec(
+            select(T.id, T.setup_json)
+            .where(T.surface == BUILD_SURFACE)
+            .where(T.updated_at >= since, T.created_at < until)  # type: ignore[operator]
+            .limit(THREADS_MAX + 1)
+        ).all()
+        if len(heads) > THREADS_MAX:
+            raise Truncated("too many coding sessions to read")
+        ids = [str(tid) for tid, setup in heads if folder_key(checkout_of(_Setup(setup))) == key]
+        convs: list[Any] = []
+        for chunk in _chunks(ids):
+            convs += db.exec(
+                select(T.id, T.messages_json, T.created_at).where(T.id.in_(chunk))  # type: ignore[attr-defined]
+            ).all()
+        answered = _answered_in_threads(db, ids, since) if ids else {}
+    out: list[M.Outcome] = []
+    for tid, blob, created in convs:
+        try:
+            msgs = json.loads(blob or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(msgs, list):
+            continue
+        tasks = A.split_conversation(msgs, surface="build", key=str(tid), fallback_at=A._epoch(created))  # noqa: SLF001
+        for p in answered.get(str(tid), []):
+            at = A._epoch(p.get("at")) or A._epoch(p.get("_created"))  # noqa: SLF001
+            task = A._task_at(tasks, at) if at is not None else None  # noqa: SLF001
+            if task is not None:
+                task.answered.append(p)
+        for t in tasks:
+            when = _when(t.start)
+            if when is not None and t.whole:
+                out.append(M.Outcome(when, bool(t.success) and not A.helped(t)))
+    return out
+
+
+def chat_work(engine: Any, since: datetime, until: datetime) -> list[tuple[list[Any], list[tuple[str, Any]]]]:
+    """18-c: the owner's chats (chat and phone, never a coding session:
+    ``chat_surface_only``) touched in ``[since, until)``: per chat, its
+    tasks as ``eval.autonomy`` splits them, and its OWN typed lines
+    ``(words, when)`` (``when`` None when the line has no time). RAISES on a
+    failed read, and when the read hit its bound."""
+    from ..core.models import ChatThreadRecord as T
+    from ..core.models import chat_surface_only
+    from ..eval import autonomy as A
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(T.id, T.messages_json, T.created_at)
+            .where(chat_surface_only(T.surface))
+            .where(T.updated_at >= since, T.created_at < until)  # type: ignore[operator]
+            .limit(THREADS_MAX + 1)
+        ).all()
+    if len(rows) > THREADS_MAX:
+        raise Truncated("too many chats to read")
+    out: list[tuple[list[Any], list[tuple[str, Any]]]] = []
+    for tid, blob, created in rows:
+        try:
+            msgs = json.loads(blob or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(msgs, list):
+            continue
+        tasks = A.split_conversation(msgs, surface="chat", key=str(tid), fallback_at=A._epoch(created))  # noqa: SLF001
+        said = [(" ".join(str(m.get("content") or "").split()), M.naive(m.get("at")))
+                for m in msgs if isinstance(m, dict) and m.get("role") == "user" and not m.get("steer")]
+        out.append((tasks, said))
+    return out
+
+
+def _task_outcomes(tasks: list[Any], hits: list[datetime]) -> list[M.Outcome]:
+    """Each task with a start, good = none of ``hits`` fell inside it."""
+    stamps = [h.replace(tzinfo=timezone.utc).timestamp() for h in hits]
+    out: list[M.Outcome] = []
+    for t in tasks:
+        when = _when(t.start)
+        if when is not None and t.whole:
+            out.append(M.Outcome(when, not any(t.start <= h < t.end for h in stamps)))
+    return out
+
+
+def preference_outcomes(engine: Any, sig: str, since: datetime,
+                        until: datetime) -> tuple[list[M.Outcome], list[datetime]]:
+    """18-c: ``(tasks, corrections)``: the owner's chat tasks in ``[since,
+    until)`` (good = the same correction was not made in it) and when the
+    SAME correction was made again: a line of theirs the preference noticer
+    itself would count (``learning.preferences._matches``: a correction, by
+    its evidence signature). RAISES on a failed read."""
+    from ..learning.preferences import _matches
+
+    tasks: list[M.Outcome] = []
+    hits: list[datetime] = []
+    for conv_tasks, said in chat_work(engine, since, until):
+        mine = [at for words, at in said if at is not None and _matches(words, sig)]
+        hits += mine
+        tasks += _task_outcomes(conv_tasks, mine)
+    return tasks, hits
+
+
+def extension_outcomes(engine: Any, group_id: str, since: datetime,
+                       until: datetime) -> tuple[list[M.Outcome], list[datetime]]:
+    """18-c: ``(tasks, misses)``: the owner's chat tasks in ``[since,
+    until)`` (the work) and when the group's own misses were kept (an ask
+    for that thing with no way to do it, ``CapabilityMiss``). RAISES on a
+    failed read, and when a read hit its bound."""
+    from ..capability_search.miss_models import CapabilityMiss as X
+
+    tasks: list[M.Outcome] = []
+    for conv_tasks, _said in chat_work(engine, since, until):
+        tasks += _task_outcomes(conv_tasks, [])
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(X.created_at).where(X.group_id == str(group_id))
+            .where(X.created_at >= since, X.created_at < until)  # type: ignore[operator]
+            .limit(USES_MAX + 1)
+        ).all()
+    if len(rows) > USES_MAX:
+        raise Truncated("too many misses to read")
+    return tasks, [at for at in (M.naive(r) for r in rows) if at is not None]
+
+
+def tool_outcomes(engine: Any, name: str, since: datetime, until: datetime) -> list[M.Outcome]:
+    """18-c: each call of the tool ``name`` in ``[since, until)`` (the
+    ledger, an undo never counted), good = it worked (``ok``). RAISES on a
+    failed read, and when the read hit its bound."""
+    from ..core.models import ToolInvocation as T
+
+    with session_scope(engine) as db:
+        rows = db.exec(
+            select(T.created_at, T.ok).where(T.tool == str(name))
+            .where(T.created_at >= since, T.created_at < until)  # type: ignore[operator]
+            .where(T.undo_of.is_(None))  # type: ignore[union-attr]
+            .limit(CALLS_MAX + 1)
+        ).all()
+    if len(rows) > CALLS_MAX:
+        raise Truncated("too many calls to read")
+    return [M.Outcome(at, bool(ok)) for at, ok in ((M.naive(a), o) for a, o in rows) if at is not None]
+
+
+def _count_window(c: Change) -> tuple[datetime, datetime]:
+    """The two equal stretches of days a count kind reads."""
+    return c.accepted_at - timedelta(days=M.AFTER_DAYS), M.after_end(c.accepted_at, c.until)[0]
+
+
+def _measure_lessons(engine: Any, changes: list[Change], now: datetime) -> dict[str, M.Counted]:
+    def read(c: Change) -> M.Counted:
+        lo, hi = _window([c])
+        return M.count_lesson(lesson_outcomes(engine, c.key, lo, hi), c.accepted_at, until=c.until)
+
+    return _each(changes, read, "coding sessions")
+
+
+def _measure_preferences(engine: Any, changes: list[Change], now: datetime) -> dict[str, M.Counted]:
+    def read(c: Change) -> M.Counted:
+        tasks, hits = preference_outcomes(engine, c.key, *_count_window(c))
+        return M.count_times(tasks, hits, c.accepted_at, until=c.until)
+
+    return _each(changes, read, "chats")
+
+
+def _measure_extensions(engine: Any, changes: list[Change], now: datetime) -> dict[str, M.Counted]:
+    def read(c: Change) -> M.Counted:
+        tasks, misses = extension_outcomes(engine, c.ref, *_count_window(c))
+        return M.count_times(tasks, misses, c.accepted_at, until=c.until, graded=False)
+
+    return _each(changes, read, "asks with no way to do them")
+
+
+def _measure_tools(engine: Any, changes: list[Change], now: datetime) -> dict[str, M.Counted]:
+    def read(c: Change) -> M.Counted:
+        hi = M.after_end(c.accepted_at, c.until)[0]
+        return M.count_tool(tool_outcomes(engine, c.target, c.accepted_at, hi), c.accepted_at, until=c.until)
+
+    return _each(changes, read, "a tool's calls")
+
+
 #: ``(the kinds, the measurer)``: ``{change id: Counted}`` for the changes
-#: of those kinds, RAISING when their record cannot be read.
+#: of those kinds, RAISING when their record cannot be read. The kinds in
+#: ``metrics.NOT_MEASURED_WHY`` have none: nothing honest to count.
 MEASURERS: tuple[tuple[tuple[str, ...], Callable[[Any, list[Change], datetime], dict[str, M.Counted]]], ...] = (
     ((KIND_COACH,), _measure_coach),
     ((KIND_SKILL, KIND_REFINE), _measure_skills),
     ((KIND_HABIT,), _measure_habits),
+    ((KIND_LESSON,), _measure_lessons),
+    ((KIND_PREFERENCE,), _measure_preferences),
+    ((KIND_TOOL,), _measure_tools),
+    ((KIND_EXTENSION,), _measure_extensions),
 )
 
 
@@ -489,9 +927,14 @@ def _rows(engine: Any, ids: list[str]) -> dict[str, ChangeResultRecord]:
 
 
 def _name(c_kind: str, target: str) -> str:
-    """The thing's own name: ``custom:research`` -> ``research``."""
+    """The thing's own name: ``custom:research`` -> ``research``; a coding
+    lesson's folder by its last part (``C:/work/site`` -> ``site``: never a
+    whole path on screen)."""
     if c_kind == KIND_COACH and ":" in target:
         return target.split(":", 1)[1]
+    if c_kind == KIND_LESSON:
+        text = str(target or "").replace("\\", "/").rstrip("/")
+        return text.rsplit("/", 1)[-1] or text
     return target
 
 
@@ -541,6 +984,12 @@ def _write(engine: Any, changes: list[Change], measured: dict[str, M.Counted], e
                 # 18-b: the way back, read from the record once.
                 row.undo_json = json.dumps(ways[c.id])  # type: ignore[index]
                 db.add(row)
+            if c.kind in M.NOT_MEASURED_WHY:
+                # 18-c: nothing honest to count: one sentence, never a number.
+                row.state, row.verdict = M.NOT_MEASURED, ""
+                row.about = c.about[:TITLE_CHARS]
+                db.add(row)
+                continue
             counted = measured.get(c.id)
             if counted is None and c.id in existing:
                 continue  # not measured this time: it keeps what it had
@@ -683,7 +1132,9 @@ def refreshed_within(engine: Any, *, hours: float = 24.0, now: Any = None) -> bo
 
 #: What each kind is called where its record could not be read.
 _KIND_WORDS = {KIND_COACH: "agent instructions", KIND_SKILL: "skills", KIND_REFINE: "skills",
-               KIND_HABIT: "working habits"}
+               KIND_HABIT: "working habits", KIND_LESSON: "lessons for coding sessions",
+               KIND_PREFERENCE: "preferences", KIND_TOOL: "tools", KIND_EXTENSION: "extensions",
+               KIND_TIDY_UP: "memory tidy-ups", KIND_SELF_FIX: "fixes to Iron Jarvis"}
 
 
 def unreadable_labels(check: "dict[str, Any] | None") -> list[str]:
@@ -716,10 +1167,22 @@ def _title(row: ChangeResultRecord) -> str:
         return f"New skill: {name}"
     if row.kind == KIND_REFINE:
         return f"Updated skill: {name}"
+    text = " ".join(str(row.about or "").split())
+    text = text if len(text) <= TITLE_CHARS else text[: TITLE_CHARS - 1].rstrip() + "…"
     if row.kind == KIND_HABIT:
-        text = " ".join(str(row.about or "").split())
-        text = text if len(text) <= TITLE_CHARS else text[: TITLE_CHARS - 1].rstrip() + "…"
         return f"Working habit for {name}: {text}" if text else f"Working habit for {name}"
+    if row.kind == KIND_LESSON:
+        return f"Lesson for coding in {name}: {text}" if text else f"Lesson for coding in {name}"
+    if row.kind == KIND_PREFERENCE:
+        return f"Preference: {text or name}"
+    if row.kind == KIND_TOOL:
+        return f"New tool: {name}"
+    if row.kind == KIND_EXTENSION:
+        return f"Extension {name}, for “{text}”" if text else f"Extension {name}"
+    if row.kind == KIND_TIDY_UP:
+        return f"Memory tidy-up: {text}" if text else "Memory tidy-up"
+    if row.kind == KIND_SELF_FIX:
+        return f"Fix to Iron Jarvis: {text}" if text else "Fix to Iron Jarvis"
     return name
 
 
@@ -728,7 +1191,24 @@ def _home(row: ChangeResultRecord) -> dict[str, str]:
         return {"href": f"/agents?view=team&agent={_seg(row.target)}", "label": OPEN_LABEL}
     if row.kind == KIND_HABIT:
         return {"href": f"/agents?view=team&agent={_seg('custom:' + row.target)}", "label": OPEN_LABEL}
+    if row.kind in _HOMES:
+        return {"href": _HOMES[row.kind], "label": OPEN_LABEL}
+    if row.kind == KIND_EXTENSION:
+        from ..capability_search.extensions import connect_href
+
+        return {"href": connect_href(_ext_id(row)), "label": OPEN_LABEL}
     return {"href": "/skills", "label": OPEN_LABEL}
+
+
+#: 18-c: where each other kind lives (its own page).
+_HOMES = {KIND_LESSON: "/chat?view=code", KIND_PREFERENCE: "/memory#prefs-kept", KIND_TOOL: "/tools",
+          KIND_TIDY_UP: "/memory", KIND_SELF_FIX: "/improvements"}
+
+
+def _ext_id(row: ChangeResultRecord) -> str:
+    """An extension result's own id (kept in its way back), else its name."""
+    got = str(UC.loads(row.undo_json).get("extension") or "")
+    return got or str(row.target or "")
 
 
 def result_home(row: ChangeResultRecord) -> dict[str, str]:
@@ -737,6 +1217,8 @@ def result_home(row: ChangeResultRecord) -> dict[str, str]:
     return _home(row)
 
 
+#: 18-c: a result marked not measured whose kind names no reason.
+NOT_MEASURED_ELSE = "Not measured: there is nothing here Iron Jarvis can count honestly."
 #: What a result that was never measured says (no numbers, never zeros).
 NOT_MEASURED_YET = "Not measured yet. Iron Jarvis counts the work before and after once a day."
 #: …and one whose record the last count could not read (never the words
@@ -786,6 +1268,11 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
         "warning": warning, "kept": row.kept_at is not None, "undone": row.undone_at is not None,
         **UC.answers(row.id, UC.loads(row.undo_json) or dict(way or {}), warning, home),
     }
+    if row.state == M.NOT_MEASURED or row.kind in M.NOT_MEASURED_WHY:
+        # 18-c: nothing honest to count: one sentence why, never a number.
+        return {**base, "state": M.NOT_MEASURED, "verdict": "", "warning": False, "before": None, "after": None,
+                "undo": None, "keep": None, "cannot": None,
+                "words": M.NOT_MEASURED_WHY.get(row.kind, NOT_MEASURED_ELSE)}
     if row.state == M.WAITING or before is None or after is None:
         words = (NOT_READ_YET.format(day=M.day_words((check or {}).get("at"), moment)) if unread
                  else NOT_MEASURED_YET)
@@ -797,7 +1284,7 @@ def result_view(row: ChangeResultRecord, now: Any = None, check: "dict[str, Any]
     words = M.warning_words(row.kind, before, after) if warning else judged.words
     if unread and row.checked_at is not None:
         words += NOT_READ_SINCE.format(day=M.day_words(row.checked_at, moment))
-    two_sided = row.kind != KIND_SKILL
+    two_sided = row.kind not in (KIND_SKILL, KIND_TOOL)
     return {
         **base,
         "before": before.view() if two_sided else None,
