@@ -10077,7 +10077,16 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   function askBeforeSplit(proceed: () => void, keep: () => void = () => {}): boolean {
     const working = splitAskDue();
     if (!working) return false;
+    // Review (41-c): the question belongs to the chat it was asked in.
+    // Leaving it (New chat, another chat) answers it "no" (leaveConversation)
+    // and moves convGenRef, so neither answer runs here: "Send here" would
+    // start a reply in the next chat with this chat's history, and Cancel
+    // would put this chat's words in the next chat's box (they are already
+    // in this chat's draft). convGenRef, not chatGenRef: Stop moves
+    // chatGenRef inside the same chat, and must not make "Send here" dead.
+    const conv = convGenRef.current;
     void splitQuestion.ask(splitAskWords(working.peer), { yes: SEND_HERE, no: HAND_OVER_CANCEL }).then((yes) => {
+      if (convGenRef.current !== conv) return;
       if (!yes) {
         keep();
         return;
@@ -12826,6 +12835,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // answered "no" — its file belongs to that conversation, and a "yes"
     // pressed in the next one would undo a change the user is not looking at.
     undoQuestion.answer(false);
+    // Review (41-c): so is the question before a reply that would split a
+    // chat working on another computer (askBeforeSplit: its answers check
+    // convGenRef, moved above, so neither runs in the next chat), and a key
+    // held back from sending ("Send anyway" would send it from the next chat,
+    // "Save it securely" would put the rest in the next chat's box; the
+    // words stay in this chat's box and its draft).
+    splitQuestion.answer(false);
+    setHeldSecret(null);
     // v1.324.0: an app resource picked for one conversation is not sent in
     // another.
     setAppResources([]);
