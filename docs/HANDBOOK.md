@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.671.1 (2026-11-19).*
+holds itself to. Current as of v1.672.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Jarvis can read a program's window, with your permission per program (v1.670.0)
+## Jarvis can read a program's window, with your permission per program (v1.672.0)
 
 In a chat in Iron Jarvis on Windows you can now ask about another program's
 window: "what does the export screen in my notes program say?",

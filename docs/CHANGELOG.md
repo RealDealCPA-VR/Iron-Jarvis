@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.672.0
+
+**Jarvis can read a program's window, with your permission per program.** In a chat in Iron Jarvis on Windows you can now ask about another program's window: "what does the export screen in my notes program say?", "which programs are open?".
+
 ## v1.671.0
 
 **Load, unload and remove your models, with the room set for you.** Model servers › Models now has an **Installed** card: each model your model server has, whether it is **Loaded** now, and the presses **Load**, **Unload** and **Remove**.
@@ -77,7 +81,3 @@
 ## v1.656.0
 
 **Ask for one PDF and get it, and copy any chat reply as a fix request.** Asking chat to put several documents "into one PDF" now gives the reply the tool that merges PDFs, and every chat reply has a small button, **Copy as a fix request**, for a reply that went wrong.
-
-## v1.655.0
-
-**Jarvis finds your extensions, and the Directory's.** When Iron Jarvis looks up what it can do for a request (**Feature lookup**, on by default), it now also looks at the tools of the extensions you have connected and at the extensions in the **Directory** you have not.
