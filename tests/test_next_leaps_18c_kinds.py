@@ -1005,8 +1005,24 @@ def test_a_forgotten_preference_whose_source_was_never_kept_is_not_told(desk, mo
     assert "bullet points" not in out and IT.RESULT_WALLED_PREFERENCE in out, out
 
 
-def test_a_wall_that_cannot_be_read_tells_its_kind_neutrally(desk, monkeypatch):
-    """Every kind in ``RESULT_WALLS`` fails closed when its wall raises."""
+def _wall_raises(_platform, _rows):
+    raise RuntimeError("unreadable")
+
+
+def _wall_answers_too_few(_platform, rows):
+    return [True] * (len(rows) - 1)
+
+
+def _wall_answers_too_many(_platform, rows):
+    return [True] * (len(rows) + 1)
+
+
+@pytest.mark.parametrize("bad_wall", [_wall_raises, _wall_answers_too_few, _wall_answers_too_many],
+                         ids=["raises", "too_few", "too_many"])
+def test_a_wall_that_cannot_be_read_tells_its_kind_neutrally(desk, monkeypatch, bad_wall):
+    """Every kind in ``RESULT_WALLS`` fails closed when its wall raises or
+    answers out of step (fewer or more verdicts than rows): ``zip`` would
+    stop early or pair a stray verdict, so the guard walls the whole kind."""
     from iron_jarvis.inbox import tools as IT
 
     e = desk.engine
@@ -1015,13 +1031,11 @@ def test_a_wall_that_cannot_be_read_tells_its_kind_neutrally(desk, monkeypatch):
     R.refresh(e, now=SOON)
     monkeypatch.setattr(R, "utcnow", lambda: SOON)
 
-    def boom(*_a, **_k):
-        raise RuntimeError("unreadable")
-
-    monkeypatch.setattr(IT, "RESULT_WALLS", tuple((k, boom) for k, _w in IT.RESULT_WALLS))
+    monkeypatch.setattr(IT, "RESULT_WALLS", tuple((k, bad_wall) for k, _w in IT.RESULT_WALLS))
     assert {k for k, _w in IT.RESULT_WALLS} == {"lesson", "preference"}
     out = _told(desk, IT.RESULTS)
     titles = {r["id"]: r["title"] for r in out.data["results"]}
     assert titles[f"preference:{pid}"] == IT.RESULT_WALLED_PREFERENCE, titles
     assert titles[f"lesson:{lid}"] == IT.RESULT_WALLED_TITLE, titles
     assert "bullet points" not in out.output, out.output
+    assert "Run the page tests" not in out.output, out.output
