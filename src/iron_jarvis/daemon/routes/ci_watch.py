@@ -461,11 +461,16 @@ def stop_all(reason: str = EMERGENCY_WORDS) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
+#: How many Chat › Code sessions one pass reads, at most (the newest).
+MAX_THREADS = 200
+
+
 def _candidates(engine: Any) -> list[tuple[str, str, dict[str, Any]]]:
     """``(thread_id, title, setup)`` of every coding session that opened a
     pull request and is not archived. BLOCKING; bounded."""
     import json
 
+    from sqlalchemy import literal_column
     from sqlmodel import col, select
 
     from ...core.db import session_scope
@@ -473,12 +478,16 @@ def _candidates(engine: Any) -> list[tuple[str, str, dict[str, Any]]]:
 
     out: list[tuple[str, str, dict[str, Any]]] = []
     with session_scope(engine) as db:
+        # 22-c review: the NEWEST first (ties: the later insert). The bound
+        # once took whichever rows came first, so a newer pull request could
+        # go unwatched behind old ones with no word.
         rows = db.exec(
             select(ChatThreadRecord.id, ChatThreadRecord.title, ChatThreadRecord.setup_json)
             .where(ChatThreadRecord.surface == BUILD_SURFACE)
             .where(col(ChatThreadRecord.archived_at).is_(None))
             .where(col(ChatThreadRecord.setup_json).contains('"pr_url"'))
-            .limit(200)
+            .order_by(col(ChatThreadRecord.created_at).desc(), literal_column("chatthreadrecord.rowid").desc())
+            .limit(MAX_THREADS)
         ).all()
     for tid, title, raw in rows:
         try:
