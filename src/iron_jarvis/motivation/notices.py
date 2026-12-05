@@ -76,13 +76,24 @@ SOURCE = "notice"
 KIND_OPEN = "open_item"
 KIND_STALLED = "stalled_work"
 KIND_FILES = "new_files"
-KINDS: tuple[str, ...] = (KIND_OPEN, KIND_STALLED, KIND_FILES)
+#: 03-c: mail you sent that has had no reply; a meeting coming up for a
+#: folder that still has open items (``motivation/outside``).
+KIND_NO_REPLY = "no_reply"
+KIND_COMING_UP = "coming_up"
+KINDS: tuple[str, ...] = (KIND_OPEN, KIND_STALLED, KIND_FILES, KIND_NO_REPLY, KIND_COMING_UP)
 #: Each kind's own switch (``settings/schema``), and the master switch.
+#: 03-c (D-03.4): one switch per connection, the mail's and the calendar's.
 SETTING_OF: dict[str, str] = {
     KIND_OPEN: "notice_open_items",
     KIND_STALLED: "notice_stalled_work",
     KIND_FILES: "notice_new_files",
+    KIND_NO_REPLY: "notice_mail",
+    KIND_COMING_UP: "notice_calendar",
 }
+#: 03-c (D-03.4, G10): the kinds that read past the PC's own record. Each is
+#: OFF until the owner turns it on (``None`` = never answered: offered once
+#: on Improvements; only ``True`` is on).
+OFF_UNTIL_ON: frozenset[str] = frozenset({KIND_NO_REPLY, KIND_COMING_UP})
 MASTER = "notice_work"
 LIMIT_SETTING = "notice_max_per_day"
 DEFAULT_PER_DAY = 3
@@ -105,13 +116,17 @@ EVERY_S = 4 * 3600.0
 #: What a Yes does.
 HOW_CHAT = "chat"
 HOW_RUN = "run"
+#: 03-c: a new chat with a request waiting in the box (it never sends).
+HOW_ASK = "ask"
 #: Statuses that are an ANSWER (the subject is never suggested again).
 ANSWERED: tuple[str, ...] = ("approved", "rejected", "executed", "executing")
 #: What each kind is, in words (the Stop answer and the inbox say it).
 KIND_WORDS: dict[str, str] = {
     KIND_OPEN: "open items that have waited a while",
     KIND_STALLED: "work that did not finish",
-    KIND_FILES: "new files a watcher saw",
+    KIND_FILES: "new files in your folders",
+    KIND_NO_REPLY: "mail that is waiting for a reply",
+    KIND_COMING_UP: "meetings coming up",
 }
 #: The task of a new_files run when the watcher has none of its own.
 RUN_SENTENCE = (
@@ -145,6 +160,9 @@ def kind_on(platform: Any, kind: str) -> bool:
     name = SETTING_OF.get(kind)
     if not name or not master_on(platform):
         return False
+    if kind in OFF_UNTIL_ON:
+        # 03-c: only a real yes turns on a reading of the mail or calendar.
+        return getattr(_cfg(platform), name, None) is True
     return getattr(_cfg(platform), name, True) is not False
 
 
@@ -442,6 +460,350 @@ def stalled_candidates(platform: Any, now: datetime) -> list[Candidate]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 03-c: mail, calendar and any folder you work in
+# --------------------------------------------------------------------------- #
+#: Folders worked in this recently are looked at for new files (D-03.3)...
+FOLDER_DAYS = 30
+#: ...at most this many of them a pass (the newest work first)...
+FOLDERS_MAX = 20
+#: ...each read for at most this many names (its own top level only).
+SCAN_MAX = 500
+#: A folder is suggested about only when its last work is at least this old.
+FILES_QUIET = timedelta(days=1)
+#: A file written within this of the last work belongs to that work.
+FILE_GRACE = timedelta(minutes=2)
+#: Names that are never "a new file" (temporary, a lock, a part download).
+_SKIP_NAME = re.compile(r"^(?:[.~]|desktop\.ini$|thumbs\.db$)|\.(?:tmp|temp|part|crdownload|partial|lock|swp)$", re.I)
+#: Folder names too common to say a meeting is about them.
+_GENERIC_NAMES = frozenset("""
+    documents desktop downloads projects project clients client work home src code files notes temp tmp misc
+    inbox archive shared users public data docs new old test tests main admin general team meeting meetings
+""".split())
+
+
+@dataclass
+class Reading:
+    """What one outside reader found this pass: its suggestions, the
+    ``present`` subject keys (what is still true now) and the subject-key
+    prefixes it can JUDGE (a waiting row under one of them that is not
+    present is no longer true). A source that could not be read judges
+    nothing."""
+
+    cands: list[Candidate] = field(default_factory=list)
+    present: set[str] = field(default_factory=set)
+    judged: tuple[str, ...] = ()
+
+    def no_longer_true(self, subject_key: str) -> bool:
+        key = str(subject_key or "")
+        return any(key.startswith(p) for p in self.judged) and key not in self.present
+
+
+def _parse_at(value: Any) -> "datetime | None":
+    try:
+        return _naive(datetime.fromisoformat(str(value or "")))
+    except ValueError:
+        return None
+
+
+def _when_words(at: datetime) -> str:
+    """"Thursday, Dec 10, 2026 at 10:00" in this PC's time; an all-day event
+    (midnight UTC) has no time."""
+    from ..workmap.block import _local_zone, date_words
+
+    aware = at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+    if aware.hour == 0 and aware.minute == 0:
+        return f"{aware:%A}, {aware:%b} {aware.day}, {aware.year}"
+    try:
+        local = aware.astimezone(_local_zone())
+    except (ValueError, OSError, OverflowError):  # pragma: no cover
+        local = aware
+    return f"{local:%A}, {date_words(aware)} at {local:%H:%M}"
+
+
+def no_reply_reading(platform: Any, now: datetime) -> Reading:
+    """``no_reply``: mail you sent whose thread has had no reply
+    (``outside.unanswered``: headers only). The facts are a subject line, a
+    name and a date, never a message's text. A Yes opens a NEW chat with a
+    request for a follow-up waiting in the box (``how`` "ask"); a draft is
+    still the card the owner sends. Kept on this PC (``local_only``)."""
+    from . import outside as O
+
+    ok, rows = O.unanswered(platform, now)
+    out = Reading(judged=("mail:",) if ok else ())
+    for h in rows:
+        out.present.add(h.key)
+        subject = _safe(h.subject, 120)
+        who = _safe(h.facts.get("to") or "", 60)
+        if not subject or not who:
+            continue  # a subject or a name that reads as an instruction is never suggested
+        days = _days(h.when, now)
+        sent = _day(h.when)
+        title = _safe(f"“{subject}” to {who} has had no reply for {days} days. Want a follow-up drafted?", 240)
+        ask = _safe(f"Draft a follow-up to {who} about “{subject}”, which I sent on {sent} and which has "
+                    "had no reply yet.", 300)
+        if not title or not ask:
+            continue
+        out.cands.append(Candidate(
+            kind=KIND_NO_REPLY, subject_key=h.key, folder="", title=title,
+            evidence=_facts(
+                _fact(f"Sent to {who} on {sent}", at=h.when),
+                _fact(f"Subject: “{subject}”"),
+                _fact("No reply has arrived since then"),
+            ),
+            rationale=f"Mail you sent {days} days ago has had no reply.",
+            local_only=True, how=HOW_ASK, extra={"ask": ask, "sent_at": _iso(h.when)},
+            order=h.when,
+        ))
+    return out
+
+
+def _open_folders(platform: Any) -> dict[str, tuple[str, list[Any]]]:
+    """Folders with open items whose work is still on record (not archived,
+    not forgotten): ``{folder key: (folder, [items oldest first])}``."""
+    from ..workmap.models import OPEN_ITEM_OPEN, WorkEntry, WorkOpenItem
+
+    out: dict[str, tuple[str, list[Any]]] = {}
+    with session_scope(platform.engine) as db:
+        items = list(db.exec(
+            select(WorkOpenItem).where(WorkOpenItem.status == OPEN_ITEM_OPEN)
+            .order_by(WorkOpenItem.opened_at, WorkOpenItem.id)  # type: ignore[arg-type]
+            .limit(READ_MAX)
+        ))
+        if not items:
+            return out
+        forgotten = _forgotten_keys(db)
+        live = {e.id for e in db.exec(
+            select(WorkEntry).where(WorkEntry.id.in_(sorted({i.entry_id for i in items})))  # type: ignore[attr-defined]
+            .where(WorkEntry.archived == False)  # noqa: E712
+        )}
+        for it in items:
+            if it.entry_id not in live or not it.folder_key or _is_forgotten(it.folder_key, forgotten):
+                continue
+            db.expunge(it)
+            out.setdefault(it.folder_key, (it.folder or it.folder_key, []))[1].append(it)
+    return out
+
+
+def coming_up_reading(platform: Any, now: datetime) -> Reading:
+    """``coming_up``: an event in the next few days (``outside.coming_up``:
+    its title and time only) whose title names a folder that still has open
+    items. A Yes opens a chat in that folder (its card lists them). Kept on
+    this PC (``local_only``)."""
+    from . import outside as O
+
+    ok, rows = O.coming_up(platform, now)
+    out = Reading(judged=("coming:",) if ok else ())
+    if not rows:
+        return out
+    folders = _open_folders(platform)
+    names: list[tuple[re.Pattern[str], str, str]] = []
+    for fkey, (folder, _items) in folders.items():
+        name = _folder_name(folder).strip()
+        if len(name) < 3 or name.lower() in _GENERIC_NAMES:
+            continue
+        names.append((re.compile(r"(?<![\w])" + re.escape(name) + r"(?![\w])", re.I), fkey, name))
+    names.sort(key=lambda n: -len(n[2]))
+    for h in rows:
+        match = next(((fkey, name) for rx, fkey, name in names if rx.search(h.subject)), None)
+        if match is None:
+            continue
+        fkey, name = match
+        folder, items = folders[fkey]
+        event = _safe(h.subject, 120)
+        if not event:
+            continue  # a title that reads as an instruction is never suggested
+        n = len(items)
+        when = _when_words(h.when)
+        title = _safe(f"“{event}” is on {when}, and {name} still has {n} open item{'' if n == 1 else 's'}. "
+                      "Look at them first?", 240)
+        if not title:
+            continue
+        out.present.add(h.key)
+        lines = [_fact(f"Open in {name}: “{_safe(it.text, _TEXT_CHARS)}”", at=it.opened_at)
+                 for it in items[:2] if _safe(it.text, _TEXT_CHARS)]
+        out.cands.append(Candidate(
+            kind=KIND_COMING_UP, subject_key=h.key, folder=folder, title=title,
+            evidence=_facts(
+                _fact(f"In your calendar: “{event}”, {when}", at=h.when),
+                *lines,
+                _fact(f"Open since {_day(items[0].opened_at)}", at=items[0].opened_at),
+            ),
+            rationale=f"A meeting coming up names {name}, which still has open items.",
+            local_only=True, how=HOW_CHAT, extra={"starts": _iso(h.when), "folder_key": fkey},
+            order=h.when,
+        ))
+    return out
+
+
+def _watched_keys(db: Any) -> list[str]:
+    from ..sentinels.models import SentinelRecord
+    from ..workmap import keys
+
+    out: list[str] = []
+    for w in db.exec(select(SentinelRecord).where(SentinelRecord.enabled == True)):  # noqa: E712
+        try:
+            path = str((w.decoded_config() or {}).get("path") or "")
+        except Exception:  # noqa: BLE001
+            path = ""
+        if path:
+            out.append(keys.folder_key(path))
+    return [k for k in out if k]
+
+
+def _on_this_pc(folder: str, home: Any) -> bool:
+    """A folder on a drive of this PC, not a network share, not the root of
+    a drive, not the owner's home folder itself and not Iron Jarvis's own
+    folder (D-03.3: "on this PC")."""
+    import os
+
+    from ..workmap import keys
+
+    raw = str(folder or "").strip()
+    if not raw or raw.startswith(("\\\\", "//")):
+        return False
+    key = keys.folder_key(raw)
+    if not key or key.rstrip("/").endswith(":") or key == "/":
+        return False
+    if key == keys.folder_key(os.path.expanduser("~")):
+        return False
+    if home and keys.inside(key, keys.folder_key(str(home))):
+        return False
+    return True
+
+
+def _new_names(folder: str, after: datetime, now: datetime) -> "list[tuple[str, datetime]] | None":
+    """The files at the TOP of ``folder`` changed after ``after`` (names and
+    dates only, at most :data:`SCAN_MAX` names read), newest first; None when
+    the folder cannot be read. Hidden and system files, temporary files and
+    folders are left out."""
+    import os
+    import stat as _stat
+
+    found: list[tuple[str, datetime]] = []
+    try:
+        with os.scandir(folder) as it:
+            for n, entry in enumerate(it):
+                if n >= SCAN_MAX:
+                    break
+                try:
+                    if not entry.is_file(follow_symlinks=False) or _SKIP_NAME.search(entry.name):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                attrs = getattr(st, "st_file_attributes", 0) or 0
+                if attrs & (_stat.FILE_ATTRIBUTE_HIDDEN | _stat.FILE_ATTRIBUTE_SYSTEM):
+                    continue  # Windows' hidden and system files
+                at = datetime.fromtimestamp(st.st_mtime, timezone.utc).replace(tzinfo=None)
+                if after < at <= now:
+                    found.append((entry.name, at))
+    except OSError:
+        return None
+    found.sort(key=lambda f: f[1], reverse=True)
+    return found
+
+
+def folder_files_reading(platform: Any, now: datetime) -> Reading:
+    """``new_files`` for a folder WITHOUT a watcher (D-03.3): a folder you
+    worked in during the last :data:`FOLDER_DAYS` days, on this PC, whose top
+    holds files that arrived after your last work there (at least
+    :data:`FILES_QUIET` ago). Names and dates only; no file is opened. A Yes
+    opens a chat in that folder. One subject per folder and last work (a No
+    holds until you work there again). RAISES when the record cannot be
+    read."""
+    from ..workmap import block as B
+    from ..workmap import keys
+    from ..workmap.index import covered, link_for
+    from ..workmap.models import WorkEntry as W
+
+    home = getattr(_cfg(platform), "home", None)
+    out = Reading()
+    with session_scope(platform.engine) as db:
+        latest = list(db.exec(
+            select(W.folder_key, func.max(W.updated_at))
+            .where(W.folder_key != "", W.archived == False)  # noqa: E712
+            .where(W.updated_at >= now - timedelta(days=FOLDER_DAYS))  # type: ignore[operator]
+            .group_by(W.folder_key)
+            .order_by(func.max(W.updated_at).desc())
+            .limit(FOLDERS_MAX * 3)
+        ))
+        forgotten = _forgotten_keys(db)
+        watched = _watched_keys(db)
+        picks: list[tuple[str, Any]] = []
+        for fkey, last in latest:
+            if len(picks) >= FOLDERS_MAX:
+                break
+            if _is_forgotten(fkey, forgotten) or any(covered(fkey, w) for w in watched):
+                continue
+            e = db.exec(select(W).where(W.folder_key == fkey, W.archived == False)  # noqa: E712
+                        .order_by(W.updated_at.desc(), W.id).limit(1)).first()  # type: ignore[attr-defined]
+            if e is None or not _on_this_pc(e.folder, home):
+                continue
+            db.expunge(e)
+            picks.append((fkey, e))
+    judged: list[str] = []
+    for fkey, e in picks:
+        last = _naive(e.updated_at)
+        if last is None:
+            continue
+        prefix = f"seen:{fkey}@"
+        if last > now - FILES_QUIET:
+            judged.append(prefix)  # worked there today: nothing to suggest yet
+            continue
+        names = _new_names(e.folder, last + FILE_GRACE, now)
+        if names is None:
+            continue  # unreachable just now: what waits for it stays as it is
+        judged.append(prefix)
+        if not names:
+            continue
+        key = f"{prefix}{last:%Y%m%d%H%M%S}"
+        shown = [m for m in (_safe(n, 120) for n, _at in names) if m]
+        if not shown:
+            continue
+        out.present.add(key)
+        where = _folder_name(e.folder)
+        n = len(shown)
+        title = _safe(f"{n} new file{'' if n == 1 else 's'} in {where} since you last worked there on "
+                      f"{_day(last)}. Look at {'it' if n == 1 else 'them'}?", 240)
+        if not title:
+            continue
+        more = n - _FILES_SHOWN
+        work = _safe(e.title, B.TITLE_CHARS)
+        out.cands.append(Candidate(
+            kind=KIND_FILES, subject_key=key, folder=e.folder, title=title,
+            evidence=_facts(
+                _fact("New: " + ", ".join(shown[:_FILES_SHOWN]) + (f" and {more} more" if more > 0 else "")),
+                _fact(f"Last work in {where}: {work} ({_day(last)})", link=link_for(e.kind, e.ref), at=last)
+                if work else _fact(f"Last work in {where}: {_day(last)}", at=last),
+                _fact(f"Newest file: {_day(names[0][1])}", at=names[0][1]),
+            ),
+            rationale=f"Files arrived in {where} after your last work there.",
+            local_only=bool(e.local_only or e.keep_home), how=HOW_CHAT,
+            extra={"since": _iso(last), "scan": True},
+            order=names[-1][1],
+        ))
+    out.judged = tuple(judged)
+    return out
+
+
+#: 03-c: the readers that look past the record (each ONLY while its kind is
+#: on), and what each judges: ``(kind, reader)``.
+OUTSIDE_READERS: tuple[tuple[str, Callable[[Any, datetime], Reading]], ...] = (
+    (KIND_NO_REPLY, no_reply_reading),
+    (KIND_COMING_UP, coming_up_reading),
+    (KIND_FILES, folder_files_reading),
+)
+
+
+def read_outside(platform: Any, now: "datetime | None" = None) -> dict[str, Reading]:
+    """Every outside reader whose kind is on, once. A mail or calendar
+    source that cannot be read judges nothing (never raises for it); the
+    record not being readable RAISES (the pass's health row)."""
+    when = _naive(now) or _now()
+    return {kind: reader(platform, when) for kind, reader in OUTSIDE_READERS if kind_on(platform, kind)}
+
+
 #: The record readers a pass asks, in order (``new_files`` comes from the
 #: watcher's own sweep, :func:`mint_watcher`).
 READERS: tuple[tuple[str, Callable[[Any, datetime], list[Candidate]]], ...] = (
@@ -450,15 +812,22 @@ READERS: tuple[tuple[str, Callable[[Any, datetime], list[Candidate]]], ...] = (
 )
 
 
-def candidates(platform: Any, now: "datetime | None" = None) -> list[Candidate]:
+def candidates(platform: Any, now: "datetime | None" = None, *,
+               outside: "dict[str, Reading] | None" = None) -> list[Candidate]:
     """Every suggestion the record supports now, kind by kind (a kind that is
-    switched off is not read). Pure reads; RAISES when the record cannot be
-    read (the pass's health row says so)."""
+    switched off is not read), then what the outside readers found
+    (``outside``, read once by the pass; read here when not given). Reads
+    only; RAISES when the record cannot be read (the pass's health row says
+    so)."""
     when = _naive(now) or _now()
     out: list[Candidate] = []
     for kind, reader in READERS:
         if kind_on(platform, kind):
             out += reader(platform, when)
+    found = read_outside(platform, when) if outside is None else outside
+    for kind, _reader in OUTSIDE_READERS:
+        if kind in found and kind_on(platform, kind):
+            out += found[kind].cands
     return out
 
 
@@ -478,7 +847,7 @@ def _shown_chat(platform: Any, p: ProposalRecord) -> str:
 
 
 def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str],
-                ignore: "tuple[str, ...]" = ()) -> bool:
+                ignore: "tuple[str, ...]" = (), now: "datetime | None" = None) -> bool:
     """``ignore`` (03-b): work entries that never count as "work resumed in
     its folder": the chat a line is about to ride in (being in that chat is
     the moment the line is for, not a sign it was picked up). The chat a line
@@ -498,6 +867,34 @@ def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str],
     subject = p.subject_key or ""
     if p.folder and _is_forgotten(keys.folder_key(p.folder), forgotten):
         return False
+    when = _naive(now) or _now()
+    act = p.decoded_action()
+    if p.kind == KIND_NO_REPLY:
+        # 03-c: read from the row (no mail server is asked here): true while
+        # the message is young enough to chase. A reply that arrived is
+        # read by the pass (``Reading.no_longer_true``).
+        from .outside import NO_REPLY_MAX_DAYS
+
+        sent = _parse_at(act.get("sent_at"))
+        return sent is not None and when - sent <= timedelta(days=NO_REPLY_MAX_DAYS)
+    if p.kind == KIND_COMING_UP:
+        # 03-c: true until the meeting starts, while its folder still has an
+        # open item on record.
+        from ..workmap.models import OPEN_ITEM_OPEN as _OPEN
+        from ..workmap.models import WorkOpenItem as _Item
+
+        starts = _parse_at(act.get("starts"))
+        fkey = str(act.get("folder_key") or "")
+        if starts is None or starts <= when or not fkey:
+            return False
+        return db.exec(select(_Item.id).where(_Item.status == _OPEN)
+                       .where(_Item.folder_key == fkey)).first() is not None
+    if p.kind == KIND_FILES and subject.startswith("seen:"):
+        # 03-c: files in a folder without a watcher: true until you work in
+        # that folder again (this chat, where the line rode, never counts).
+        since = _parse_at(act.get("since"))
+        later = _latest_in(db, {keys.folder_key(p.folder)}, besides=tuple(ignore))
+        return since is not None and not (later is not None and later > since)
     if p.kind == KIND_FILES:
         from ..sentinels.models import SentinelRecord
 
@@ -530,11 +927,16 @@ def _still_true(platform: Any, db: Any, p: ProposalRecord, forgotten: list[str],
     return False
 
 
-def withdraw_stale(platform: Any, now: "datetime | None" = None) -> int:
+def withdraw_stale(platform: Any, now: "datetime | None" = None, *,
+                   fresh: "dict[str, Reading] | None" = None) -> int:
     """Withdraw every WAITING suggestion from the record that is no longer
     true (see the module docstring). Returns how many. A row that cannot be
-    checked is left as it is. RAISES when the rows cannot be read."""
+    checked is left as it is. ``fresh`` (03-c): what the outside readers
+    found this pass; a waiting row a reader JUDGES and did not find again
+    (the mail was answered, the meeting moved, the files went) is no longer
+    true. RAISES when the rows cannot be read."""
     when = _naive(now) or _now()
+    readings = list((fresh or {}).values())
     done = 0
     with session_scope(platform.engine) as db:
         rows = list(db.exec(
@@ -545,7 +947,8 @@ def withdraw_stale(platform: Any, now: "datetime | None" = None) -> int:
         forgotten = _forgotten_keys(db)
         for p in rows:
             try:
-                if _still_true(platform, db, p, forgotten):
+                if _still_true(platform, db, p, forgotten, now=when) and not any(
+                        r.no_longer_true(p.subject_key) for r in readings):
                     continue
             except Exception:  # noqa: BLE001 — unsure: leave it as it is
                 log.debug("work notices: one suggestion could not be checked", exc_info=True)
@@ -674,15 +1077,19 @@ def pass_once(platform: Any, now: "datetime | None" = None) -> dict[str, Any]:
     if stopped(platform):
         return out
     out["ran"] = True
+    fresh: dict[str, Reading] = {}
     if master_on(platform):
         # The record as it is now (a deleted chat, a run that finished
         # since), so the withdraw step and the readers see the same truth.
         _refresh_record(platform)
-    out["withdrawn"] = withdraw_stale(platform, when)
+        # 03-c: the mail, the calendar and the folders, read ONCE a pass
+        # (each only while its kind is on), before the withdraw step.
+        fresh = read_outside(platform, when)
+    out["withdrawn"] = withdraw_stale(platform, when, fresh=fresh)
     if not master_on(platform):
         return out
     made = 0
-    for cand in candidates(platform, when):
+    for cand in candidates(platform, when, outside=fresh):
         if made >= PER_PASS:
             break
         row, new = mint(platform, cand, when)
@@ -790,14 +1197,88 @@ def mint_watcher(platform: Any, rec: Any, changed: list[dict], now: "datetime | 
 
 
 # --------------------------------------------------------------------------- #
+# 03-c: the mail's and the calendar's switch, offered ONCE (D-03.4)
+# --------------------------------------------------------------------------- #
+#: ``which`` (the route's word) -> the setting it answers.
+OFFER_SETTING: dict[str, str] = {"mail": SETTING_OF[KIND_NO_REPLY], "calendar": SETTING_OF[KIND_COMING_UP]}
+OFFER_WORDS: dict[str, dict[str, str]] = {
+    "mail": {
+        "title": "Suggest follow-ups from your mail?",
+        "why": (
+            "Every few hours Iron Jarvis can look at the mailbox of your email destination and suggest a "
+            "follow-up when something you sent has had no reply for 3 days. It reads subjects and dates "
+            "only, no message text. It calls no model, sends nothing and marks nothing as read, and the "
+            "suggestions stay on this PC."
+        ),
+        "on_note": ("Iron Jarvis looks at your mail from its next look, every few hours. Settings › Automation "
+                    "can turn it off again, with Undo."),
+        "no_note": ("Not now. Iron Jarvis won't offer it again; Settings › Automation › Suggest follow-ups "
+                    "from your mail can turn it on."),
+    },
+    "calendar": {
+        "title": "Suggest meetings coming up?",
+        "why": (
+            "Every few hours Iron Jarvis can read your calendar link and, when a meeting in the next 3 days "
+            "names a folder that still has open items, suggest a look at them first. It reads titles and "
+            "dates only, no event text. It calls no model and sends nothing, and the suggestions stay on "
+            "this PC."
+        ),
+        "on_note": ("Iron Jarvis looks at your calendar from its next look, every few hours. Settings › "
+                    "Automation can turn it off again, with Undo."),
+        "no_note": ("Not now. Iron Jarvis won't offer it again; Settings › Automation › Suggest meetings "
+                    "coming up can turn it on."),
+    },
+}
+
+
+def offer_views(platform: Any) -> list[dict[str, Any]]:
+    """The offers that show: a switch NEVER ANSWERED (``None``), while
+    suggestions about your work are on and its connection exists (a mailbox
+    Iron Jarvis can read; a calendar link in the vault). A look at the
+    destinations and the vault only: no network, no model. Never raises."""
+    from . import outside as O
+
+    out: list[dict[str, Any]] = []
+    try:
+        if not master_on(platform):
+            return out
+        cfg = _cfg(platform)
+        for which, setting in OFFER_SETTING.items():
+            if getattr(cfg, setting, None) is not None:
+                continue
+            if which == "mail":
+                boxes = O.mailboxes(platform)
+                if not boxes:
+                    continue
+                evidence = ["Mailbox: " + ", ".join(sorted(n for n, _ch in boxes))[:120]]
+            else:
+                if not O.has_calendar(platform):
+                    continue
+                evidence = ["Your calendar link is set up on Rules."]
+            out.append({"which": which, "setting": setting, "evidence": evidence, **OFFER_WORDS[which]})
+    except Exception:  # noqa: BLE001 — no offer beats a broken list
+        log.debug("work notices: the mail and calendar offers could not be read", exc_info=True)
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # what a Yes does
 # --------------------------------------------------------------------------- #
 CHAT_DOOR = "/chat?new=1&folder="
+#: 03-c: a NEW chat with a request waiting in the box (``chatAsk``: the page
+#: fills the box and never sends).
+CHAT_ASK_DOOR = "/chat?new=1&ask="
 
 
 def door_for(p: ProposalRecord) -> str:
     """A Yes to a ``chat`` suggestion: a NEW chat in its folder (the chat page
-    sets the folder and sends nothing)."""
+    sets the folder and sends nothing). 03-c: a Yes to an ``ask`` one (mail
+    waiting for a reply): a new chat with its request in the box, never
+    sent."""
+    act = p.decoded_action()
+    if act.get("how") == HOW_ASK:
+        ask = " ".join(str(act.get("ask") or "").split())[:300]
+        return CHAT_ASK_DOOR + quote(ask, safe="") if ask else "/chat?new=1"
     folder = (p.folder or "").strip()
     return CHAT_DOOR + quote(folder, safe="") if folder else "/chat?new=1"
 
@@ -900,7 +1381,7 @@ def still_true(platform: Any, proposal_id: str, now: "datetime | None" = None) -
             p = db.get(ProposalRecord, str(proposal_id or ""))
             if p is None or p.source != SOURCE or p.status != "pending":
                 return False
-            if _still_true(platform, db, p, _forgotten_keys(db)):
+            if _still_true(platform, db, p, _forgotten_keys(db), now=when):
                 return True
             _withdraw_row(db, p, when)
             db.commit()
@@ -1030,7 +1511,7 @@ def line_for_turn(
             if not kind_on(platform, p.kind):
                 continue
             try:
-                true = _still_true(platform, db, p, forgotten, ignore)
+                true = _still_true(platform, db, p, forgotten, ignore, now=when)
             except Exception:  # noqa: BLE001 — unsure: not shown (it keeps waiting)
                 log.debug("work notices: a suggestion could not be checked for a line", exc_info=True)
                 continue
@@ -1075,7 +1556,8 @@ def line_for_turn(
 
 
 __all__ = [
-    "ANSWERED", "Candidate", "DAY", "EVERY_S", "FIRST_PASS_S", "HOW_CHAT", "HOW_RUN", "KINDS", "KIND_FILES",
+    "ANSWERED", "CHAT_ASK_DOOR", "Candidate", "DAY", "HOW_ASK", "KIND_COMING_UP", "KIND_NO_REPLY", "OFF_UNTIL_ON",
+    "OFFER_SETTING", "OFFER_WORDS", "OUTSIDE_READERS", "Reading", "offer_views", "coming_up_reading", "folder_files_reading", "no_reply_reading", "read_outside", "EVERY_S", "FIRST_PASS_S", "HOW_CHAT", "HOW_RUN", "KINDS", "KIND_FILES",
     "KIND_OPEN", "KIND_STALLED", "KIND_WORDS", "LINE_ID_RE", "LINE_STATES", "MASTER", "PER_PASS", "READERS",
     "RUN_SENTENCE", "SETTING_OF", "SOURCE", "answered", "candidates", "clean_line", "day_limit", "door_for",
     "kind_on", "kind_words", "limit_holds", "line_for_turn", "line_of", "made_today", "master_on", "mint",

@@ -957,11 +957,13 @@ class IntentEngine:
             raise KeyError(f"unknown proposal '{proposal_id}'")
         if proposal.status not in ("pending", "approved"):
             raise ValueError(f"proposal is already {proposal.status}")
-        if getattr(proposal, "source", "") == "notice" and proposal.decoded_action().get("how") == "chat":
+        if getattr(proposal, "source", "") == "notice" and proposal.decoded_action().get("how") != "run":
             # Next leaps 03-a: a Yes to "pick it up" STARTS NOTHING. It opens
             # a new chat in that folder (the route answers the door), where
             # the folder's card and Continue wait for the owner's own press.
-            # So Emergency stop does not refuse it: nothing runs.
+            # So Emergency stop does not refuse it: nothing runs. 03-c: "ask"
+            # (mail waiting for a reply) opens a new chat with its request
+            # in the box, never sent; any "how" but "run" starts nothing.
             from .notices import door_for
 
             door = door_for(proposal)
