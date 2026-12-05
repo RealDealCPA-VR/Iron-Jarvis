@@ -215,7 +215,7 @@ function runs.
 | `filesearch` | documents | 4 | **2**: daemon, platform | core, tools | documents, memory |
 | `meaning_model` | memory | 1 | **2**: daemon, memory | none | core |
 | `secrets` | tools | 4 | **2**: core, platform | core, tools | none |
-| `voice_speak` | chat | 1 | **2**: daemon, onboarding | __init__, voice_model | core |
+| `voice_speak` | chat | 1 | **2**: daemon, onboarding | __init__, voice_model | core, providers |
 | `audio_worker` | messaging | 1 | **1**: daemon | none | core |
 | `backgrounds` | dashboard | 3 | **1**: daemon | __init__ | core |
 | `changelog` | ci | 1 | **1**: daemon | none | none |

@@ -156,13 +156,26 @@ How to use this file: read the contents list, then read only the entries your ch
     could not start"; a reply stopped while it streams stays stopped until `resetStream()`),
     `lib/useTalkOver.ts` (talking over it works only in Voice Chat with the natural voice: this
     computer's own voice plays outside the page, where echo cancelling cannot hear it, so the
-    mic is held then). Settings › Voice draws `components/settings/NaturalVoiceLine.tsx` through
-    `SECTION_LINES`; it reads once a second only while a download runs and is on screen.
+    mic is held then). `useTTS` owns Esc while something is read, so every page that reads
+    aloud stops on it, a run's page too (`Esc stops a reply being read aloud on any page that
+    reads one, not only the chat page`). Settings › Voice draws `components/settings/NaturalVoiceLine.tsx` through
+    `SECTION_LINES`; it reads once a second only while a download runs and is on screen. Its
+    Hear a sample sends `sample: true`, read once the files are here whichever voice reads
+    replies (`test_hear_a_sample_reads_once_the_files_are_here_whichever_voice_reads_replies`).
+  - **Plain words only.** The worker answers a failure with a kind (`tts_worker.KINDS`); only
+    `voice_speak.REASONS` reaches the screen (the chat's line, Settings' "The last time it could
+    not start", the doctor); an exception's name or a runtime's text goes to the log
+    (`test_a_failed_sentence_is_said_in_plain_words_never_the_workers_raw_text`). A download that
+    stops says why the same way (`test_a_download_that_stops_says_why_in_plain_words`).
   - **Pins:** `tests/test_leap37a_tts_worker.py`, `tests/test_leap37a_speak_route.py`,
     `dashboard/__tests__/leap-37a-tts-engine.test.tsx`; `tests/test_north_star_voice_v1502.py`
     stays green.
-  - **NOT verified:** the real model never runs in a test (a stand-in worker answers); the frozen
-    build and Linux were not tried by the doer.
+  - **The real model, in the build that ships.** `release.yml` (windows-installer) fetches the
+    pinned files with the app's own downloader and runs `scripts/probe_natural_voice.py`: one
+    sentence per accent through `SpeakService`, from source before the freeze and through the
+    frozen exe's `tts-worker` after it; it passes only on real sound
+    (`test_every_release_reads_a_sentence_with_the_real_model_from_source_and_the_frozen_exe`).
+    The unit tests use a stand-in worker; Linux is not probed.
 
 - **The intent yardstick's sealed half is opened only to score a release: build against the practice half, and check a fix found in sealed misses on newly written rows** (v1.661.1).
   `tests/fixtures/intent_yardstick_v1/` holds 60 made-up everyday jobs, each
