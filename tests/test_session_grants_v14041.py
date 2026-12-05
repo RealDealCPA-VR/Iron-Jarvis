@@ -113,7 +113,13 @@ def _pending(platform, sid: str) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_one_helpers_grant_wakes_the_sessions_other_helpers_and_never_a_once_only_card(rt):
+async def test_one_helpers_grant_wakes_the_sessions_other_helpers_and_never_a_once_only_card(rt, monkeypatch):
+    # No card here ends by the clock: a 1.5 s bound let a's own card time out
+    # on a busy CI runner before the answer came (passed only on the retry).
+    # The cards the grant must NOT wake are read as still waiting right after
+    # the answer, then answered no by hand.
+    monkeypatch.setattr(runtime_mod, "ATTENDED_APPROVAL_TIMEOUT_S", 60.0)
+    monkeypatch.setattr(runtime_mod, "SESSION_APPROVAL_TIMEOUT_S", 60.0)
     thread = new_session(rt.app, rt.work)["id"]
     other_thread = new_session(rt.app, rt.work)["id"]
     a, b, c = (_helper(f"session_{x}", thread) for x in "abc")
@@ -124,9 +130,16 @@ async def test_one_helpers_grant_wakes_the_sessions_other_helpers_and_never_a_on
     allows = {s.id: set() for s in (a, b, c, stranger)}
 
     async def answer_a():
-        assert await _until(lambda: all(_pending(rt.platform, s.id) for s in (a, b, c, stranger)))
+        assert await _until(lambda: all(_pending(rt.platform, s.id) for s in (a, b, c, stranger)), tries=3000)
         first = _pending(rt.platform, a.id)[0]
         assert rt.platform.approvals.resolve(first["approval_id"], "conversation")
+        assert await _until(lambda: not _pending(rt.platform, a.id) and not _pending(rt.platform, b.id), tries=3000)
+        held = [_pending(rt.platform, s.id) for s in (c, stranger)]
+        for cards in held:
+            for card in cards:
+                rt.platform.approvals.resolve(card["approval_id"], "deny")
+        assert held[0], "a once-only card is never woken by another card's wider answer"
+        assert held[1], "another coding session's helper keeps its own card"
 
     answerer = asyncio.create_task(answer_a())
     results = await asyncio.gather(
