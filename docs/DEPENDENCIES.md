@@ -169,14 +169,13 @@ function runs.
 | `workflows` | automations | 10 | **11**: agents, comm, daemon, goals, guide, platform, reflex, scheduling, settings, tools, triggers | core, tools | agents, checks, comm, computeruse, mcp, providers, reflex, scheduling, settings |
 | `reflex` | automations | 6 | **9**: agents, daemon, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, comm, computeruse, goals, harness, providers, scheduling, tools, triggers, workflows |
 | `terminals` | build | 18 | **9**: daemon, harness_bench, hosted, mcp, onboarding, platform, profile, providers, tools | browser, core, detections, hosted, iron_proxy, providers | connectors, daemon |
-| `motivation` | automations | 6 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, workmap |
+| `motivation` | automations | 7 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, triggers, workmap |
 | `projects` | memory | 7 | **8**: agents, daemon, harness, hosted, mcp, mcpserver, scheduling, workmap | core | agents, assignments, goals, harness, hosted, memory, providers, tools, workmap |
 | `capability_search` | chat | 11 | **7**: agents, daemon, guide, inbox, mcp, platform, tools | core, tools | agents, connectors, context, daemon, mcp, providers, settings |
 | `connectors` | connections | 7 | **7**: capability_search, daemon, mcp, onboarding, settings, terminals, tools | core, mcp | daemon, detections, ltm, providers, tools |
 | `ltm` | memory | 16 | **7**: brain, connectors, daemon, memory, platform, providers, settings | core, documents, tools | detections, mcp, providers |
 | `mcpserver` | connections | 7 | **7**: agents, daemon, hosted, onboarding, platform, settings, workmap | __init__, core, hosted, mcp, tools, workmap | agents, browser, computeruse, daemon, detections, platform, projects |
 | `profile` | memory | 8 | **7**: agents, core, daemon, learning, memory, platform, settings | core | detections, iron_proxy, learning, terminals |
-| `triggers` | automations | 6 | **7**: comm, daemon, guide, platform, reflex, settings, webhooks | core, tools | agents, browser, comm, providers, reflex, scheduling, workflows |
 | `assignments` | agents | 6 | **6**: agents, daemon, learning, platform, projects, settings | core, tools | agents, iron_proxy, providers |
 | `checks` | chat | 7 | **6**: agents, daemon, hosted, platform, settings, workflows | core, tools | agents, computeruse, daemon, deliverables, detections, documents, eval, harness, iron_proxy, providers |
 | `deliverables` | chat | 5 | **6**: agents, checks, daemon, harness, reflex, tools | none | core, detections |
@@ -365,6 +364,7 @@ path assembled from pieces, so search before you delete a route.
 | `/metrics` | `daemon/routes/system.py` | none |
 | `/missions` | `daemon/routes/sessions.py` | app/chat, components/agents |
 | `/models` | `daemon/routes/connections.py` | app/terminals, lib |
+| `/notices` | `daemon/routes/autonomy.py` | none |
 | `/oauth` | `daemon/routes/connections.py` | components/settings |
 | `/office` | `daemon/routes/documents.py` | components/chat |
 | `/onboarding` | `daemon/routes/settings.py` | app/chat, components, components/overview, components/settings, lib |

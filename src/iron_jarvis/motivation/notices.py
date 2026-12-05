@@ -953,10 +953,7 @@ def withdraw_stale(platform: Any, now: "datetime | None" = None, *,
             except Exception:  # noqa: BLE001 — unsure: leave it as it is
                 log.debug("work notices: one suggestion could not be checked", exc_info=True)
                 continue
-            p.status = "withdrawn"
-            p.decided_at = when
-            db.add(p)
-            done += 1
+            done += _withdraw_row(db, p, when)
         if done:
             db.commit()
     return done
@@ -964,21 +961,19 @@ def withdraw_stale(platform: Any, now: "datetime | None" = None, *,
 
 def withdraw_kind(platform: Any, kind: str, now: "datetime | None" = None) -> int:
     """Withdraw every waiting suggestion of ``kind`` (its Stop answer)."""
+    from sqlalchemy import update
+
     when = _naive(now) or _now()
     with session_scope(platform.engine) as db:
-        rows = list(db.exec(
-            select(ProposalRecord)
-            .where(ProposalRecord.source == SOURCE)
-            .where(ProposalRecord.kind == kind)
-            .where(ProposalRecord.status == "pending")
-        ))
-        for p in rows:
-            p.status = "withdrawn"
-            p.decided_at = when
-            db.add(p)
-        if rows:
-            db.commit()
-    return len(rows)
+        res = db.exec(
+            update(ProposalRecord)  # type: ignore[call-overload]
+            .where(ProposalRecord.source == SOURCE, ProposalRecord.kind == kind,
+                   ProposalRecord.status == "pending")
+            .values(status="withdrawn", decided_at=when)
+        )
+        done = int(getattr(res, "rowcount", 0) or 0)
+        db.commit()
+    return done
 
 
 def withdraw_switched_off(platform: Any, now: "datetime | None" = None) -> int:
@@ -1362,10 +1357,18 @@ _LINE_FACT_MAX = 200
 _LINE_NOTE_MAX = 300
 
 
-def _withdraw_row(db: Any, p: ProposalRecord, when: datetime) -> None:
-    p.status = "withdrawn"
-    p.decided_at = when
-    db.add(p)
+def _withdraw_row(db: Any, p: ProposalRecord, when: datetime) -> int:
+    """Withdraw ``p`` ONLY while it still waits (a compare-and-set on its
+    status, in the caller's transaction): a Yes or a No pressed since it was
+    read is never written over. 1 when it was withdrawn."""
+    from sqlalchemy import update
+
+    res = db.exec(
+        update(ProposalRecord)  # type: ignore[call-overload]
+        .where(ProposalRecord.id == p.id, ProposalRecord.status == "pending")
+        .values(status="withdrawn", decided_at=when)
+    )
+    return int(getattr(res, "rowcount", 0) or 0)
 
 
 def still_true(platform: Any, proposal_id: str, now: "datetime | None" = None) -> bool:

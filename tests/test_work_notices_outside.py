@@ -684,3 +684,31 @@ def test_the_chat_door_for_a_mail_suggestion_is_the_ask_door_only():
     for bad in (door + "&folder=x", "/chat?new=1&ask=a b", "https://example.test/chat?new=1&ask=x"):
         assert doors.door_for("suggestion_answer", SimpleNamespace(data={"door": bad})) == {
             "href": "/improvements", "label": "Open Improvements"}
+
+
+def test_an_answer_given_while_the_pass_checks_is_never_written_over(desk, monkeypatch):
+    """Every withdraw is a compare-and-set on "still waiting": a Yes pressed
+    between the pass's read and its write stays a Yes."""
+    server = _unanswered(desk)
+    desk.platform.config.notice_mail = True
+    N.pass_once(desk.platform)
+    (row,) = _rows(desk)
+    server.folders["INBOX"].append(
+        _mail("<r1@example.test>", "Pat Baker <pat@baker.example>", ME, f"Re: {SUBJECT}", 0.5,
+              reply_to="<a1@example.test>"))
+    real = N._still_true
+
+    def answered_meanwhile(platform, db, p, *a, **k):
+        with session_scope(desk.engine) as other:
+            got = other.get(ProposalRecord, p.id)
+            got.status = "approved"
+            other.add(got)
+            other.commit()
+        return real(platform, db, p, *a, **k)
+
+    monkeypatch.setattr(N, "_still_true", answered_meanwhile)
+    assert N.pass_once(desk.platform)["withdrawn"] == 0
+    assert _rows(desk)[0].status == "approved"
+    # And the Stop answer's sweep of a kind spares an answered row too.
+    assert N.withdraw_kind(desk.platform, "no_reply") == 0
+    assert _rows(desk)[0].status == "approved"
