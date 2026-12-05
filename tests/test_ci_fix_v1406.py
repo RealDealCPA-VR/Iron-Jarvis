@@ -606,6 +606,26 @@ async def test_a_running_reply_blocks_a_new_fix_turn(app, tmp_path, fake, model,
     assert w.rec()["state"] == CI.FIXING
 
 
+async def test_work_not_committed_yet_is_never_fixed_over_nor_pushed(app, tmp_path, fake, model, monkeypatch):
+    """22-c review (the same kind as Build › Code's): the user's own work not
+    committed yet sat in the session's folder when a check failed. The push
+    step commits the WHOLE folder, so a fix turn started over it would have
+    sent it to the reviewer and to the pull request. No fix turn starts."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake)
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    for _ in range(3):
+        await w.step()
+    await w.settle_review()
+    rec = w.rec()
+    assert rec["state"] == CI.ASKING and int(rec.get("rounds") or 0) == 0, rec
+    assert model.fix_prompts == [] and reviewer.jobs == [] and w.remote_sha() == w.sha0
+    lines = w.ci_lines()
+    assert len(lines) == 1 and W.NOT_CLEAN_WORDS in lines[0]["content"], lines
+    assert (w.wt / "mine.txt").exists() and "mine.txt" in git("status", "--porcelain", cwd=w.wt)
+
+
 async def test_turning_it_off_watches_nothing(app, tmp_path, fake, model, monkeypatch):
     w = await _world(app, tmp_path, fake)
     app.state.platform.config.ci_autofix = False

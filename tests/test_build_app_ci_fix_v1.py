@@ -23,6 +23,8 @@ Pinned, each guard mutation-checked:
 * Emergency stop: nothing is read or started, a running fix message is
   stopped, a review in flight is cancelled, nothing is pushed;
 * a message the user sends after the fix: nothing is reviewed or pushed;
+* the user's own work not committed yet: no fix is started over it (nothing
+  sent, read again, reviewed or pushed), said once, fixed once it is clean;
 * one watch per pull request; a deleted session's watch goes with it.
 """
 
@@ -491,6 +493,64 @@ async def test_a_long_reply_the_user_started_after_the_fix_still_stops_the_push(
     await w.step()
     assert w.rec()["state"] == CI.ASKING, w.rec()
     assert reviewer.jobs == [] and w.pushes == [] and w.remote_sha() == w.sha0
+    await stop_all(app)
+
+
+async def test_work_not_committed_yet_is_never_fixed_over_nor_pushed(app, tmp_path, fake, monkeypatch):
+    """22-c review: the user's own work, not committed yet, sat in the
+    session's copy when a check failed; the fix was started over it, the
+    reviewer read it as part of the fix and the push step's ``git add -A``
+    committed and pushed it. Now nothing is sent, read again, reviewed or
+    pushed; the failure waits with Fix it, said once, and is fixed once the
+    copy is clean."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    await w.step()
+    assert w.rec()["state"] == CI.HELD, w.rec()
+    assert w.sent() == [] and w.carries() == [] and int(w.rec().get("rounds") or 0) == 0
+    reads = len(fake.calls("pr", "view"))
+    for _ in range(3):
+        await w.step()
+    await w.settle_review()
+    assert w.rec()["state"] == CI.HELD
+    assert len(fake.calls("pr", "view")) == reads, "GitHub was read again while the copy was not clean"
+    assert w.sent() == [] and reviewer.jobs == [] and w.pushes == [] and w.remote_sha() == w.sha0
+    lines = w.ci_lines()
+    assert len(lines) == 1, "said ONCE"
+    assert APP.NOT_CLEAN_WORDS in lines[0]["text"] and "Checks failed" in lines[0]["text"]
+    assert lines[0]["ci"]["offer"].startswith("Fix the failing checks") and "ask" not in lines[0]["ci"]
+    # The user commits it: the copy is clean, and the same failure is fixed.
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    await w.step()
+    assert w.rec()["state"] == CI.FIXING, w.rec()
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    assert len(w.sent()) == 1
+    await stop_all(app)
+
+
+async def test_a_yes_given_over_work_not_committed_yet_sends_nothing(app, tmp_path, fake, monkeypatch):
+    """The HELD way in: the yes came after the user's own changes (Fix it's
+    reply, say) were left uncommitted. The fix is not sent on top of them,
+    nothing is read from GitHub, and why is said once."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD and len(w.ci_lines()) == 1
+    (w.wt / "app.py").write_bytes(b"x = 5\n")  # a tracked file, changed and not committed
+    w.config.ci_autofix_build_code = True
+    reads = len(fake.calls("pr", "view"))
+    for _ in range(3):
+        await w.step()
+    await w.settle_review()
+    assert w.rec()["state"] == CI.HELD, w.rec()
+    assert len(fake.calls("pr", "view")) == reads, "GitHub was read while the copy was not clean"
+    assert w.sent() == [] and w.carries() == [] and reviewer.jobs == [] and w.pushes == []
+    lines = w.ci_lines()
+    assert len(lines) == 2 and APP.NOT_CLEAN_WORDS in lines[1]["text"], [x["text"] for x in lines]
     await stop_all(app)
 
 

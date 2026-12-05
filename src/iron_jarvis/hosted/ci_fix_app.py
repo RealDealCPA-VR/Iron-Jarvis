@@ -21,7 +21,10 @@ which ``ci_watch`` asks through ``_SEATS``):
 * WHO IS FIXED BY ITSELF: only a session on its OWN ``ij/`` branch
   (``session_git.facts_of``), only while ``ci_autofix`` is on AND the user
   said yes to ``ci_autofix_build_code`` (D-22.1; the master plan's calm note:
-  it asks ONCE before automatic check fixing covers Build › Code). Every other
+  it asks ONCE before automatic check fixing covers Build › Code). NEVER
+  over the user's own work: a session whose copy of the folder has changes
+  not committed yet is not fixed by itself (it waits :data:`HELD`, said
+  once, and is fixed once the copy is clean). Every other
   session (one in the folder directly, or before the yes, or after a no) gets
   the failed checks said on its line with **Fix it**, an ordinary message the
   user sends (:data:`HELD` waits for it; nothing more is read from GitHub).
@@ -86,6 +89,13 @@ USER_STEER_WORDS = (
 )
 LIMIT_WORDS = "The fix stopped at its account's limit, so nothing was reviewed or pushed."
 NO_START_WORDS = "The fix could not start: {why}"
+#: 22-c review: the session's copy of the folder has changes not committed
+#: yet, so the fix is not started by itself (the push step commits the whole
+#: copy: the user's work would be reviewed and pushed as the fix).
+NOT_CLEAN_WORDS = (
+    "This session has changes that are not committed yet, so Iron Jarvis did not fix them by itself: your "
+    "changes would have gone out with the fix. Commit and push them first, or press Fix it."
+)
 #: The folder's confirmed tests were due on the fix and could not be made.
 CHECK_NOT_MADE_WORDS = (
     "Iron Jarvis could not run this folder's tests on the fix, so it did not have the fix reviewed or push it. "
@@ -429,7 +439,14 @@ async def _tend(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dic
     elif state == CI.HELD:
         # The yes came (the card, Settings or chat): the failure the line
         # named is fixed now — its pull request is read again first.
-        if may_fix(config, w) and rec.get("base_sha"):
+        if may_fix(config, w) and rec.get("base_sha") and not _emergency(d) and not seat.busy():
+            # 22-c review: the copy of the folder must be clean first (read
+            # locally, nothing from GitHub); until it is, the failure waits
+            # with that said once.
+            if not await asyncio.to_thread(W.folder_clean, w.sid, w.facts):
+                if str(rec.get("words") or "") != not_clean_words(w, [str(x) for x in rec.get("failed") or []]):
+                    await _hold_not_clean(w, seat, rec, expect=CI.HELD, rounds=int(rec.get("rounds") or 0))
+                return
             if await asyncio.to_thread(CI.save, engine, w.sid, expect_state=CI.HELD, state=CI.FIX_DUE):
                 rec = await asyncio.to_thread(CI.get, engine, w.sid) or rec
                 await _start_fix(d, w, seat, rec, out)
@@ -465,6 +482,27 @@ async def _due(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dict
     if w.branch and asks_once(config):
         extra["ask"] = True
     await seat.say(CI.KIND_FAILED, words, round_=int(rec.get("rounds") or 0), extra=extra)
+
+
+def not_clean_words(w: Watched, names: list[str]) -> str:
+    """The HELD line of a failure not fixed by itself because the session's
+    copy of the folder has changes not committed yet."""
+    return (f"Checks failed on this session's pull request{_number(w)}: {CI.names_words(names)}. "
+            f"{NOT_CLEAN_WORDS}")
+
+
+async def _hold_not_clean(w: Watched, seat: AppSeat, rec: dict[str, Any], *, expect: str, rounds: int) -> None:
+    """The failure waits HELD for the user (Fix it, or a commit: the HELD
+    step fixes it once the copy is clean), said ONCE: a pass that finds the
+    same copy still not clean says nothing again."""
+    engine = seat.d.platform.engine
+    names = [str(x) for x in rec.get("failed") or []]
+    words = not_clean_words(w, names)
+    if not await asyncio.to_thread(CI.save, engine, w.sid, expect_state=expect, state=CI.HELD, words=words,
+                                   turn_id="", rounds=rounds, due_text="", due_note="", due_low_trust=""):
+        return
+    if str(rec.get("words") or "") != words:
+        await seat.say(CI.KIND_FAILED, words, round_=rounds, extra={"offer": fix_it_text(w, names)})
 
 
 async def _start_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dict[str, list[str]]) -> None:
@@ -532,6 +570,18 @@ async def _start_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
                 due_text=CI.revise_text() if revising else "", due_note=note if revising else "",
                 due_low_trust=low if revising else "")
 
+    # 22-c review: never over the user's own work not committed yet (the push
+    # step commits the WHOLE copy of the folder, ``git add -A``: it would be
+    # reviewed and pushed as the fix). Read AFTER the claim, right before the
+    # start (which refuses a session that got busy meanwhile).
+    if not await asyncio.to_thread(W.folder_clean, w.sid, w.facts):
+        if revising:
+            await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING,
+                         f"{W.NOT_CLEAN_WORDS} The fix so far is on the side branch "
+                         f"{rec.get('side_branch') or 'of this session'}; nothing was pushed.", rounds=round_ - 1)
+            return
+        await _hold_not_clean(w, seat, rec, expect=CI.FIXING, rounds=round_ - 1)
+        return
     svc = seat.svc
     # Read again right before the start (the user may turn it on meanwhile):
     # every start Iron Jarvis makes by itself reads it (``carry_on._start``).
@@ -820,6 +870,6 @@ def forget(engine: Any, sid: str) -> None:
 
 
 __all__ = [
-    "ACTIVE", "AppSeat", "CLAIM", "SETTING", "WHY", "Watched", "asks_once", "candidates", "fix_it_text", "forget",
-    "may_fix", "read_fix", "tend", "view_facts",
+    "ACTIVE", "AppSeat", "CLAIM", "NOT_CLEAN_WORDS", "SETTING", "WHY", "Watched", "asks_once", "candidates",
+    "fix_it_text", "forget", "may_fix", "not_clean_words", "read_fix", "tend", "view_facts",
 ]
