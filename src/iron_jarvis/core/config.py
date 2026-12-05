@@ -888,6 +888,12 @@ class Config(BaseModel):
     notice_open_items: bool = True
     notice_stalled_work: bool = True
     notice_new_files: bool = True
+    #: Next leaps 03-c (D-03.4, G10): one switch per connection, OFF until
+    #: the owner turns it on (``None`` = never answered: offered once on
+    #: Improvements). Mail: subjects and dates only; calendar: titles and
+    #: dates only (``motivation/outside``).
+    notice_mail: bool | None = None
+    notice_calendar: bool | None = None
     #: New suggestions about your work in any 24 hours (0 to 10; D-03.1: 3).
     notice_max_per_day: int = 3
     #: Next leaps 03-b (D-03.2): each NEW suggestion about your work also goes,
@@ -1669,6 +1675,13 @@ class Config(BaseModel):
         # 17-a: a hand edit never stops a boot. Only a real true/false is an
         # answer; anything else is "not answered yet" (the offer shows, and
         # nothing is spent).
+        return v if isinstance(v, bool) else None
+
+    @field_validator("notice_mail", "notice_calendar", mode="before")
+    @classmethod
+    def _clean_notice_outside(cls, v: Any) -> "bool | None":
+        # 03-c: only a real true/false is an answer; anything else is "not
+        # answered yet" (off; the offer shows).
         return v if isinstance(v, bool) else None
 
     @field_validator("notice_max_per_day", mode="before")

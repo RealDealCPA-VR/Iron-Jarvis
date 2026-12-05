@@ -96,6 +96,11 @@ KIND_WANTS = "wants"
 #: answer, Stop suggesting this kind (``stop``: the reject route with
 #: ``stop_kind``).
 KIND_NOTICED = "noticed"
+#: Next leaps 03-c (D-03.4, G10): the mail's and the calendar's switch,
+#: each OFFERED ONCE while it was never answered and its connection exists
+#: (``motivation/notices.offer_views``); each answer presses its own route
+#: (``/notices/{mail|calendar}/{on|decline}``).
+KIND_NOTICE_OFFER = "notice_offer"
 KIND_UNASKED = "unasked"
 #: Next leaps 20-a: something the owner asked for, twice or more in 30 days,
 #: that Iron Jarvis had no feature for (``capability_search/misses``).
@@ -131,6 +136,7 @@ KINDS: tuple[tuple[str, str], ...] = (
     (KIND_MISSING, "Things you asked for that Iron Jarvis can't do yet"),
     (KIND_REPORT, "Problems you can send to the Iron Jarvis team"),
     (KIND_SELF_FIX, "Fixes to Iron Jarvis itself"),
+    (KIND_NOTICE_OFFER, "Suggestions from your mail and calendar"),
     (KIND_NOTICED, "Things Iron Jarvis noticed in your work"),
     (KIND_WANTS, "Things Iron Jarvis wants to do"),
     (KIND_UNASKED, "Offers to stop asking"),
@@ -902,7 +908,9 @@ def wants_item(row: Any, *, stopped: bool = False, self_dev_on: bool = True) -> 
 NOTICED_ABOUT = {
     "open_item": "An open item that has waited",
     "stalled_work": "Work that did not finish",
-    "new_files": "New files a watcher saw",
+    "new_files": "New files in your folders",
+    "no_reply": "Mail waiting for a reply",
+    "coming_up": "A meeting coming up",
 }
 NOTICED_YES = "Yes"
 NOTICED_NO = "No"
@@ -911,6 +919,8 @@ NOTICED_NO_NOTE = "Iron Jarvis won't suggest this again."
 NOTICED_LOCAL_TITLE = "a suggestion about Local only work (its words are on the Improvements page)"
 NOTICED_CHAT_NOTE = "Opens a new chat in {where}. Nothing starts until you send."
 NOTICED_RUN_NOTE = "Starts an agent run in {where} now, with these facts as its record."
+#: 03-c: a Yes to mail waiting for a reply.
+NOTICED_ASK_NOTE = "Opens a new chat with a request for a follow-up in the box. Nothing is sent until you send it."
 
 
 def noticed_item(row: Any, *, stopped: bool = False) -> dict[str, Any]:
@@ -933,6 +943,9 @@ def noticed_item(row: Any, *, stopped: bool = False) -> dict[str, Any]:
                         note=NOTICED_RUN_NOTE.format(where=where),
                         blocked=STOPPED_BLOCK if stopped else "")
         door = ""
+    elif how == N.HOW_ASK:
+        accept = action(NOTICED_YES, f"/proposals/{_seg(pid)}/approve", note=NOTICED_ASK_NOTE)
+        door = N.door_for(row)
     else:
         accept = action(NOTICED_YES, f"/proposals/{_seg(pid)}/approve",
                         note=NOTICED_CHAT_NOTE.format(where=where))
@@ -940,12 +953,13 @@ def noticed_item(row: Any, *, stopped: bool = False) -> dict[str, Any]:
     # 03-a review 3: what a turn told the suggestion only neutrally (Local
     # only work, a folder its client wall keeps out) hears after a Yes: the
     # same sentence with no folder name (``inbox/tools.suggestion_answer``).
-    chat_note = (NOTICED_RUN_NOTE if how == N.HOW_RUN else NOTICED_CHAT_NOTE).format(where="that folder")
+    chat_note = (NOTICED_ASK_NOTE if how == N.HOW_ASK else
+                 (NOTICED_RUN_NOTE if how == N.HOW_RUN else NOTICED_CHAT_NOTE).format(where="that folder"))
     link = next((str(f.get("link") or "") for f in facts if str(f.get("link") or "").startswith("/")), "")
     return item(
         KIND_NOTICED, pid, title=str(getattr(row, "title", "") or "Something Iron Jarvis noticed"),
         about=NOTICED_ABOUT.get(kind, ""),
-        why="" if kind == N.KIND_FILES else str(getattr(row, "rationale", "") or ""),
+        why="" if kind == N.KIND_FILES and how == N.HOW_RUN else str(getattr(row, "rationale", "") or ""),
         evidence=[str(f.get("text") or "") for f in facts],
         created_at=getattr(row, "created_at", None),
         accept=accept,
@@ -1323,6 +1337,30 @@ def _wants(d: Any) -> Read:
     return read
 
 
+def notice_offer_item(view: dict[str, Any]) -> dict[str, Any]:
+    """03-c: the ONE offer of a mail or calendar switch (D-03.4), while it was
+    never answered and its connection exists (``notices.offer_views``). Turn
+    it on / Not now press its own routes, which change the setting through
+    the settings writer (one ledger row, with Undo)."""
+    which = str(view.get("which") or "")
+    return item(
+        KIND_NOTICE_OFFER, which, title=str(view.get("title") or ""), why=str(view.get("why") or ""),
+        evidence=[str(e) for e in view.get("evidence") or []],
+        accept=action("Turn it on", f"/notices/{_seg(which)}/on", note=str(view.get("on_note") or "")),
+        decline=action("Not now", f"/notices/{_seg(which)}/decline", note=str(view.get("no_note") or "")),
+        home=f"/settings?focus={_seg(view.get('setting') or '')}",
+    )
+
+
+def _notice_offers(d: Any) -> Read:
+    """03-c: the offers of the mail's and the calendar's switch (a look at
+    the destinations and the vault; no network, no model)."""
+    from ..motivation import notices as N
+
+    views = N.offer_views(d.platform)
+    return Read({KIND_NOTICE_OFFER: ([notice_offer_item(v) for v in views], len(views))})
+
+
 def _noticed(d: Any) -> Read:
     """03-a: the suggestions Iron Jarvis made from its own record that wait."""
     from ..motivation.models import ProposalRecord as R
@@ -1564,6 +1602,7 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_MISSING,), _missing),
     ((KIND_REPORT,), _reports),
     ((KIND_SELF_FIX,), _self_fixes),
+    ((KIND_NOTICE_OFFER,), _notice_offers),
     ((KIND_NOTICED,), _noticed),
     ((KIND_WANTS,), _wants),
     ((KIND_UNASKED,), _unasked),

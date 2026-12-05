@@ -285,6 +285,13 @@ def seed_run_recaps(desk) -> str:
     return "offer"
 
 
+def seed_notice_offer(desk) -> str:
+    """Next leaps 03-c: a calendar link in the vault and its switch never
+    answered (the one offer; no mailbox, so only the calendar's)."""
+    desk.platform.secrets.set("calendar_ics_url", "https://calendar.example.test/feed.ics")
+    return "calendar"
+
+
 def seed_missing(desk) -> str:
     """Next leaps 20-a: two asks for one thing Iron Jarvis has no feature for
     (the kind is listed from two asks in 30 days)."""
@@ -352,6 +359,7 @@ def seed_everything(desk):
         "memory": seed_memory(desk), "tool": seed_tool(desk), "missing": seed_missing(desk),
         "report": seed_report(desk),
         "self_fix": seed_self_fix(desk),
+        "notice_offer": seed_notice_offer(desk),
         "noticed": seed_noticed(desk),
         "wants": seed_wants(desk),
         "unasked": seed_goal_with_approved_asks(desk),

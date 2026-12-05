@@ -112,8 +112,12 @@ def register(app: FastAPI, d) -> None:
         if isinstance(door, str):
             # Next leaps 03-a: a Yes that starts nothing opens a new chat in
             # the suggestion's folder (the page goes there; nothing is sent).
-            return {"status": "opened", "door": door, "session_id": None,
-                    "note": "A new chat opens in that folder. Nothing starts until you send."}
+            from ...motivation.notices import CHAT_ASK_DOOR
+
+            note = ("A new chat opens with the request in the box. Nothing is sent until you send it."
+                    if door.startswith(CHAT_ASK_DOOR)
+                    else "A new chat opens in that folder. Nothing starts until you send.")
+            return {"status": "opened", "door": door, "session_id": None, "note": note}
         return {"status": "executed", "session_id": session.id if session else None}
 
     @app.post("/proposals/{proposal_id}/reject")
@@ -138,6 +142,35 @@ def register(app: FastAPI, d) -> None:
                 out["note"] = (f"Iron Jarvis won't suggest {notices.kind_words(rec.kind)} again. "
                                "Turn them back on in Settings › Automation.")
         return out
+
+    def _notice_offer_answer(which: str, value: bool) -> dict[str, Any]:
+        """Next leaps 03-c (D-03.4): the mail's or the calendar's switch,
+        answered on its offer: through the ONE settings writer (a ledger row,
+        with Undo). A sync route: the threadpool, where the writer belongs."""
+        from ...motivation import notices
+        from ...settings.writer import SettingError
+        from .settings import config_writer
+
+        key = notices.OFFER_SETTING.get(which)
+        if key is None:
+            raise HTTPException(status_code=404, detail="There is no such offer.")
+        try:
+            change = config_writer(d).apply({key: value}, actor="improvements")
+        except SettingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        words = notices.OFFER_WORDS[which]
+        return {"ok": True, "note": words["on_note"] if value else words["no_note"],
+                "action_id": change.action_id}
+
+    @app.post("/notices/{which}/on")
+    def notice_offer_on(which: str) -> dict[str, Any]:
+        """03-c: Turn it on (the offer's Yes)."""
+        return _notice_offer_answer(which, True)
+
+    @app.post("/notices/{which}/decline")
+    def notice_offer_decline(which: str) -> dict[str, Any]:
+        """03-c: Not now: answered (off), never offered again."""
+        return _notice_offer_answer(which, False)
 
     @app.get("/autonomy")
     def autonomy_status() -> dict[str, Any]:

@@ -961,11 +961,35 @@ SETTINGS: tuple[SettingDef, ...] = (
       "happened in its folder for 2 days (work up to 30 days old).",
       tier="allow", section="Suggestions about your work",
       aliases=("failed work suggestions", "unfinished work suggestions")),
-    S("notice_new_files", "Suggest work for new files a watcher saw", "automation", "bool",
+    S("notice_new_files", "Suggest new files in your folders", "automation", "bool",
       "When one of your folder watchers sees new or changed files, suggest the work it was set up "
-      "for, with the file names beside it. Off: watchers still watch, and nothing is suggested.",
+      "for, with the file names beside it. In a folder you worked in during the last 30 days that "
+      "has no watcher, suggest a look when files arrive after your last work there: only the names "
+      "and dates at the top of that folder are read, on this PC, and no file is opened. Off: "
+      "watchers still watch, and nothing is suggested.",
       tier="allow", section="Suggestions about your work",
-      aliases=("watcher suggestions", "new file suggestions")),
+      aliases=("watcher suggestions", "new file suggestions", "new files in my folders")),
+    # Next leaps 03-c (build-out plan R5.1; D-03.4, G10): one switch per
+    # connection, the mail's and the calendar's. Each reads past the PC's own
+    # record, so it starts NOT SET (off) and is offered once on Improvements
+    # ("reads subjects and dates only, no message text"); turning it on from
+    # chat asks every time. No model; the words stay on this PC.
+    S("notice_mail", "Suggest follow-ups from your mail", "automation", "bool",
+      "Every few hours Iron Jarvis looks at the mailbox of your email destination and suggests a "
+      "follow-up when something you sent has had no reply for 3 days (up to 30 days back). It reads "
+      "subjects and dates only, no message text, calls no model, sends nothing and marks nothing as "
+      "read. The suggestion stays on this PC: it is never sent to your phone or told to a model. A Yes "
+      "opens a new chat with the request in the box; nothing is sent until you send it. Not set: "
+      "Iron Jarvis asks you once on Improvements.",
+      tier="allow", floor_when=(True,), section="Suggestions about your work", unset_ok=True,
+      aliases=("mail suggestions", "suggest follow ups", "mail waiting for a reply", "unanswered email")),
+    S("notice_calendar", "Suggest meetings coming up", "automation", "bool",
+      "Every few hours Iron Jarvis reads your calendar link and, when a meeting in the next 3 days "
+      "names a folder that still has open items, suggests a look at them first. It reads titles and "
+      "dates only, never an event's notes, place or people, calls no model and sends nothing. The "
+      "suggestion stays on this PC. Not set: Iron Jarvis asks you once on Improvements.",
+      tier="allow", floor_when=(True,), section="Suggestions about your work", unset_ok=True,
+      aliases=("calendar suggestions", "meeting suggestions", "meetings coming up")),
     S("notice_max_per_day", "Suggestions about your work: most in a day", "automation", "number",
       "The most new suggestions about your work in any 24 hours (0 to 10). 0 makes none.",
       tier="allow", section="Suggestions about your work", check=_range(0, 10),
@@ -980,8 +1004,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("notice_to_destination", "Send suggestions to my two-way destination", "automation", "bool",
       "Each new suggestion about your work is also sent, once, to the two-way destinations you talk to "
       "Iron Jarvis from: its one sentence, never its facts. Answer with a number: 1 Yes (only for work it "
-      "can start there), 2 No, 3 Stop suggesting this kind. Never for Local only work or a client's "
-      "folder. Off until you turn it on.",
+      "can start there), 2 No, 3 Stop suggesting this kind. Never for Local only work, a client's "
+      "folder, or a suggestion from your mail or calendar. Off until you turn it on.",
       tier="allow", floor_when=(True,), section="Suggestions about your work",
       aliases=("send suggestions to slack", "suggestions on telegram", "work suggestions to my phone",
                "text me suggestions")),
