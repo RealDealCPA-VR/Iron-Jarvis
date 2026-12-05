@@ -479,14 +479,76 @@ def _handed_table(db: Any) -> bool:
         return False
 
 
-#: The outcome a hand-over's row reads, by its state (out) or run (in).
-_HANDED_OUTCOME = {"back": "completed", "failed": "failed"}
+#: The work record's outcome words a run's ending reads as (the run's status,
+#: then its ``Session.outcome`` verdict when it completed: ``agents/outcome.
+#: run_ending``'s reading).
+_HANDED_VERDICTS = ("completed_with_failures", "needs_you", "did_nothing")
+#: How a hand-over ended, said in its row's note, by that outcome word.
+#: ``{where}`` is "there" (sent from here) or "here" (taken here).
+_HANDED_ENDED = {
+    "completed": "it finished {where}",
+    "completed_with_failures": "it finished {where}, but part of it failed",
+    "needs_you": "it finished {where}, but part of it waited for an OK nobody gave",
+    "did_nothing": "it finished {where} without doing anything",
+    "failed": "it failed {where}",
+    "cancelled": "it was stopped {where}",
+}
+#: A sent chat that ended with no answer, by its row's ``outcome``
+#: (``agents/hand_over``: NOT_SENT, INTERRUPTED, NOT_REPORTED).
+_HANDED_NO_ANSWER = {
+    "not sent": ("failed", "it was not sent"),
+    "interrupted": ("failed", "Iron Jarvis closed while it was being sent"),
+    "not reported": ("", "no result has come back from {peer}"),
+}
+
+
+def _handed_ending(status: str, verdict: str) -> str:
+    """One run's ending as a work record outcome word ("" while it runs).
+    Pure."""
+    if status == "completed":
+        return verdict if verdict in _HANDED_VERDICTS else "completed"
+    return status if status in ("failed", "cancelled") else ""
+
+
+def _handed_out_ending(state: str, said: str, peer: str) -> tuple[str, str]:
+    """``(outcome, how it ended)`` of a chat sent from here, from ITS row:
+    the other computer's own word for how its run ended (``task_door.
+    REPLY_OUTCOMES``, kept by ``hand_over.note_back``), never the row's state
+    alone. Pure."""
+    from ..agents.task_door import _WIRE_ENDING
+
+    if state == "back":
+        pair = _WIRE_ENDING.get(said)
+        if pair is None:
+            return "", "an answer came back"
+        ended = _handed_ending(*pair)
+        return ended, _HANDED_ENDED[ended].format(where="there") + "; the result came back"
+    if state == "failed":
+        outcome, words = _HANDED_NO_ANSWER.get(said, ("failed", "it was not sent"))
+        return outcome, words.format(peer=peer)
+    return "", f"still working on {peer}"
+
+
+def _handed_runs(db: Any, ids: list[str]) -> dict[str, tuple[str, str]]:
+    """``{session id: (status, verdict)}`` of the runs hand-overs taken here
+    started, in one read per chunk."""
+    out: dict[str, tuple[str, str]] = {}
+    for i in range(0, len(ids), _IN_CHUNK):
+        stmt = select(RunRow.id, RunRow.status, RunRow.outcome).where(  # type: ignore[attr-defined]
+            RunRow.id.in_(ids[i : i + _IN_CHUNK])  # type: ignore[attr-defined]
+        )
+        for sid, status, verdict in db.exec(stmt):
+            out[str(sid)] = (str(getattr(status, "value", status) or ""), str(verdict or ""))
+    return out
 
 
 def handed_candidates(db: Any) -> tuple[list[Candidate], bool]:
     """Next leaps 41-c: one row per chat handed to or from a paired computer
     (the newest hand-over of that chat), read from
-    ``peers.models.HandOverRecord``. ``ref`` is the chat on this computer."""
+    ``peers.models.HandOverRecord``. ``ref`` is the chat on this computer.
+    Its outcome is how the work ended: a sent chat's, as the other computer
+    said (:func:`_handed_out_ending`); a taken chat's, its run's status and
+    verdict here, which are in the row's stamp so the row follows the run."""
     if not _handed_table(db):
         return [], True
     from ..peers.models import HandOverRecord as H
@@ -494,6 +556,7 @@ def handed_candidates(db: Any) -> tuple[list[Candidate], bool]:
     rows = list(db.exec(
         select(H).order_by(H.updated_at.desc()).limit(SCAN_MAX)  # type: ignore[attr-defined]
     ))
+    runs = _handed_runs(db, sorted({str(r.session_id) for r in rows if r.direction == "in" and r.session_id}))
     out: list[Candidate] = []
     seen: set[str] = set()
     for rec in rows:
@@ -502,7 +565,9 @@ def handed_candidates(db: Any) -> tuple[list[Candidate], bool]:
             continue
         seen.add(ref)
         rid, direction, peer = str(rec.id), str(rec.direction), str(rec.peer_name or "")
-        stamp = f"{rid}|{rec.state}|{_iso(rec.updated_at)}|{rec.session_id or ''}"
+        run_now = runs.get(str(rec.session_id or ""), ("", ""))
+        stamp = (f"{rid}|{rec.state}|{_iso(rec.updated_at)}|{rec.session_id or ''}|{rec.outcome or ''}"
+                 f"|{run_now[0]}|{run_now[1]}")
 
         def build(db2: Any, *, rid=rid, direction=direction, peer=peer) -> "dict[str, Any] | None":
             got = db2.get(H, rid)
@@ -513,17 +578,22 @@ def handed_candidates(db: Any) -> tuple[list[Candidate], bool]:
             pairs = [(_under(folder, str(f.get("name") or "")), "made" if direction == "in" else "changed")
                      for f in (names if isinstance(names, list) else []) if isinstance(f, dict)] if folder else []
             files_json, total = _files_value(pairs)
-            outcome = _HANDED_OUTCOME.get(str(got.state or ""), "")
-            if direction == "in" and got.session_id:
-                run = db2.get(RunRow, got.session_id)
-                status = getattr(getattr(run, "status", None), "value", "") if run is not None else ""
-                outcome = status if status in ("completed", "failed", "cancelled") else ""
             title = _one_line(got.title, TITLE_CHARS) or UNTITLED
-            words = f"Sent to {peer}" if direction == "out" else f"Handed over from {peer}"
-            if direction == "out" and got.state == "back":
-                words += "; the result came back"
-            elif direction == "out" and got.state in ("sending", "working"):
-                words += f"; still working on {peer}"
+            state = str(got.state or "")
+            if direction == "out":
+                outcome, how = _handed_out_ending(state, str(got.outcome or "").strip().lower(), peer)
+                words = f"Sent to {peer}; {how}"
+            else:
+                outcome, how = "", ""
+                if got.session_id:
+                    run = db2.get(RunRow, got.session_id)
+                    if run is not None:
+                        outcome = _handed_ending(str(getattr(run.status, "value", run.status) or ""),
+                                                 str(run.outcome or ""))
+                        how = _HANDED_ENDED[outcome].format(where="here") if outcome else "still working here"
+                elif state == "failed":
+                    outcome, how = "failed", "it could not start here"
+                words = f"Handed over from {peer}" + (f"; {how}" if how else "")
             return {
                 "title": (f"Sent to {peer}: " if direction == "out" else f"From {peer}: ") + title,
                 "folder": storable_text(folder),

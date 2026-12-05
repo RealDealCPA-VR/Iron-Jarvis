@@ -513,13 +513,20 @@ answer a Local only chat with a model off its network. Each says why in words.
 A file that arrives broken is sent again; the desk starts nothing until every
 file arrived whole.
 
+**If no answer comes.** If nothing comes back from the desk for 12 hours, the chat
+says so, its line reads **No result has come back from desk.**, and you can
+send it again. An answer that still comes lands in the chat as usual. If Iron
+Jarvis closes while a chat is still being sent, the chat is not left waiting:
+you can send it again.
+
 **In the work record.** Both computers keep it: **Sent to desk: <title>** on the
 laptop and **From laptop: <title>** on the desk, so "what did I send to the
-desk?" is answered from the record.
+desk?" is answered from the record. It says how the work ended there, as the
+desk said it: finished, part of it failed, stopped or failed.
 
 **What this version does not do yet.** A coding session (Chat › Code) is not
 sent this way. A chat whose files are still arriving when the desk restarts
-has to be sent again. Files that come back are at most 20, 25 MB each and 70 MB
+has to be sent again. Files that come back are at most 20, 25 MB each and 60 MB
 in all.
 
 ---

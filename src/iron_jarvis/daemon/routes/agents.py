@@ -3940,7 +3940,7 @@ def register(app: FastAPI, d) -> None:
                 from ...agents.hand_over import note_back as _note_back
 
                 await asyncio.to_thread(
-                    _note_back, d.platform, room.id, str((ending or {}).get("outcome") or "done")
+                    _note_back, d.platform, room.id, str((ending or {}).get("outcome") or "")
                 )
         if daemon_owned:
             try:

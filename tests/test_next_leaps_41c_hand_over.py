@@ -165,16 +165,39 @@ async def _pair(ca, cb, *, hand_over: bool = True) -> None:
     await R.drain_tells()
 
 
-class _DeskModel:
-    """The desk's scripted model: looks in its memory first (refused: the
-    run is another computer's), then answers, recording what it read."""
+#: The file the desk's run makes in its folder (it comes home with the answer).
+MADE_NAME = "newsletter-final.txt"
+MADE_TEXT = "Spring newsletter\n\nSeedlings, the calendar and the photo captions.\n" * 20
 
-    def __init__(self) -> None:
+
+class _DeskModel:
+    """The desk's scripted model: the run looks in its memory first (refused:
+    the run is another computer's), then (with ``write``) hands the writing to
+    a builder, which makes a file in the run's folder, then answers; it
+    records what the run read. ``fail`` makes every call fail (the run there
+    fails)."""
+
+    def __init__(self, *, write: bool = False, fail: bool = False) -> None:
         self.read: list[str] = []
         self.tools: list[list[str]] = []
         self.systems: list[str] = []
+        self.builder: list[str] = []
+        self.write = write
+        self.fail = fail
 
     async def stream(self, *, system, messages, tools, session_id=None, **kw):
+        if self.fail:
+            raise RuntimeError("the desk's model is not answering")
+        if "As the Supervisor" not in str(system):
+            # The builder the run handed the writing to.
+            self.builder.append(_text_of(messages))
+            if len(self.builder) == 1:
+                resp = LLMResponse(text="", tool_calls=[ToolCall(id="w1", name="write_file", arguments={
+                    "path": MADE_NAME, "content": MADE_TEXT})])
+            else:
+                resp = LLMResponse(text=f"Wrote {MADE_NAME}.")
+            yield {"type": "final", "response": resp, "provider": "openai", "model": "gpt-5"}
+            return
         self.systems.append(str(system))
         self.read.append(_text_of(messages))
         self.tools.append([t.get("name") if isinstance(t, dict) else getattr(t, "name", "")
@@ -182,6 +205,9 @@ class _DeskModel:
         if len(self.read) == 1:
             resp = LLMResponse(text="", tool_calls=[ToolCall(id="m1", name="ltm_search",
                                                              arguments={"query": "newsletter"})])
+        elif len(self.read) == 2 and self.write:
+            resp = LLMResponse(text="", tool_calls=[ToolCall(id="d1", name="delegate", arguments={
+                "agent_type": "builder", "task": f"Write the finished newsletter to {MADE_NAME}."})])
         else:
             resp = LLMResponse(text=DONE)
         yield {"type": "final", "response": resp, "provider": "openai", "model": "gpt-5"}
@@ -333,7 +359,7 @@ async def test_a_forty_message_chat_with_three_files_goes_to_the_desk_and_its_an
     monkeypatch.setattr(HO, "PIECE_BYTES", 100_000)
     a, b = _two(tmp_path)
     net = lan({A_HOST: a, B_HOST: b})
-    desk = _DeskModel()
+    desk = _DeskModel(write=True)
     b.state.platform.router.stream = desk.stream
     folder, files, outside = _files(tmp_path)
     tid = _save_chat(a, _chat_lines(40, [str(p) for p in [*files, outside]]), folder=str(folder))
@@ -368,9 +394,10 @@ async def test_a_forty_message_chat_with_three_files_goes_to_the_desk_and_its_an
         row = await _settled(b)
         assert row.status is SessionStatus.COMPLETED
 
-        # The desk: a NEW folder with exactly the three files, whole.
+        # The desk: a NEW folder with exactly the three files, whole (and the
+        # one its run made there).
         landed = Path(b.state.platform.config.home) / HO.HANDED_DIR / "laptop" / TITLE
-        assert sorted(p.name for p in landed.iterdir()) == ["calendar.txt", "notes.txt", "photo.bin"]
+        assert sorted(p.name for p in landed.iterdir()) == ["calendar.txt", MADE_NAME, "notes.txt", "photo.bin"]
         for p in files:
             assert hashlib.sha256((landed / p.name).read_bytes()).hexdigest() == \
                 hashlib.sha256(p.read_bytes()).hexdigest()
@@ -414,20 +441,36 @@ async def test_a_forty_message_chat_with_three_files_goes_to_the_desk_and_its_an
         assert to_line[HO.LINE_TO]["peer"] == "desk" and to_line[HO.LINE_TO]["backAt"]
         homed = [m for m in msgs if m.get("panelWho") == "remote:desk" and DONE in str(m.get("content"))]
         assert len(homed) == 1
+        # The file the run made came home with it, whole, into this chat's line.
+        assert f"Files from desk:" in homed[0]["content"]
+        (doc,) = homed[0]["documents"]
+        assert Path(doc).name == MADE_NAME
+        assert Path(doc).read_text(encoding="utf-8").replace("\r\n", "\n") == MADE_TEXT
 
         # Both records: the laptop's out (back), the desk's in.
         (out,) = _records(a)
         assert out.direction == "out" and out.state == HO.BACK and out.chat_id == tid and out.back_at
+        assert out.outcome == "done", "how the desk said its run ended"
+        assert out.id not in HO._LIVE, "the send let go of its row"
+        # The room waited for the answer as every job sent away does, and the
+        # answer ended that wait (the 12-hour limit never fires on it).
+        from iron_jarvis.agents.threads import AgentThreads, remote_wait
+
+        room = AgentThreads(a.state.platform.engine).get(out.room_id)
+        assert remote_wait(json.loads(room.messages_json), "remote:desk")[0] == "reported"
+        assert any(m.get("pending") for m in json.loads(room.messages_json))
         (inn,) = _records(b)
         assert inn.direction == "in" and inn.chat_id == dchat.id and inn.session_id == row.id
 
         # The work record shows it on both computers.
         (wa,) = _work_rows(a)
         assert wa["title"] == f"Sent to desk: {TITLE}" and wa["origin"] == "to:desk" and wa["ref"] == tid
-        assert "the result came back" in wa["note"]
+        assert wa["outcome"] == "completed"
+        assert wa["note"] == "Sent to desk; it finished there; the result came back"
         (wb,) = _work_rows(b)
         assert wb["title"] == f"From laptop: {TITLE}" and wb["origin"] == "from:laptop"
         assert wb["outcome"] == "completed" and wb["ref"] == dchat.id
+        assert wb["note"] == "Handed over from laptop; it finished here"
 
 
 # --------------------------------------------------------------------------- #
@@ -493,20 +536,58 @@ async def test_a_local_only_chat_is_not_sent_to_a_computer_off_the_users_network
         assert view["local_only"] is True and view["refusal"] == HO.local_only_words("desk")
 
 
+def _nothing_arrived(net: _Network, b) -> None:
+    """No piece of any file travelled, and the desk made no staging folder,
+    no folder for the chat, no chat and no run."""
+    assert [c for c in net.calls if c["method"] == "PUT"] == [], "no file travelled"
+    handed = Path(b.state.platform.config.home) / HO.HANDED_DIR
+    staged = list((handed / HO.INCOMING_DIR).iterdir()) if (handed / HO.INCOMING_DIR).exists() else []
+    assert staged == [], "nothing was staged"
+    assert not handed.exists() or [p.name for p in handed.iterdir()] in ([], [HO.INCOMING_DIR])
+    assert _remote_sessions(b) == [] and HD.waiting() == []
+    assert [c for c in _chats(b) if c.title.startswith("From laptop")] == []
+
+
+# Every refusal the desk's door makes BEFORE a file travels, each with a chat
+# that has a file in its folder, so a refusal that moved later (once the files
+# arrived) goes red here: Local only (the desk would answer off its network),
+# Emergency stop, and the desk's own switch.
 async def test_a_local_only_chat_the_desk_would_answer_off_its_network_is_refused_at_its_door(tmp_path, lan):
     a, b = _two(tmp_path)
     net = lan({A_HOST: a, B_HOST: b})
-    tid = _save_chat(a, _chat_lines(6, []), local_only=True)
+    folder, files, _outside = _files(tmp_path)
+    tid = _save_chat(a, _chat_lines(10, [str(files[0])]), folder=str(folder), local_only=True)
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb)
         b.state.platform.config.default_provider = "anthropic"
         r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
         assert r.status_code == 409, r.text
-        assert HO.local_only_here_words() in r.json()["detail"]
-        assert [c for c in net.calls if c["method"] == "PUT"] == []
-        assert _remote_sessions(b) == [] and HD.waiting() == []
+        assert r.json()["detail"] == HO._their_words(409, HO.local_only_here_words(), "desk")
+        (sent,) = _hand_overs_sent(net)
+        assert [f["name"] for f in sent["files"]] == ["notes.txt"], "the chat had a file to send"
+        _nothing_arrived(net, b)
         (rec,) = _records(a)
-        assert rec.state == HO.FAILED
+        assert rec.state == HO.FAILED and rec.outcome == HO.NOT_SENT
+
+
+async def test_emergency_stop_on_the_desk_refuses_at_its_door_before_any_file_travels(tmp_path, lan):
+    from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL
+
+    a, b = _two(tmp_path)
+    net = lan({A_HOST: a, B_HOST: b})
+    folder, files, _outside = _files(tmp_path)
+    tid = _save_chat(a, _chat_lines(10, [str(files[0])]), folder=str(folder))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        b.state.platform.config.autonomy_kill_switch = True
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == HO._their_words(409, EMERGENCY_STOP_REFUSAL, "desk")
+        (sent,) = _hand_overs_sent(net)
+        assert [f["name"] for f in sent["files"]] == ["notes.txt"], "the chat had a file to send"
+        _nothing_arrived(net, b)
+        (rec,) = _records(a)
+        assert rec.state == HO.FAILED and rec.outcome == HO.NOT_SENT
 
 
 async def test_a_local_only_chat_whose_desk_model_is_no_longer_shared_is_not_refused_as_off_the_network(
@@ -677,7 +758,8 @@ def test_the_door_paths_are_exact():
 async def test_without_the_desks_switch_nothing_is_sent_and_its_door_refuses_too(tmp_path, lan):
     a, b = _two(tmp_path)
     net = lan({A_HOST: a, B_HOST: b})
-    tid = _save_chat(a, _chat_lines(4, []))
+    folder, files, _outside = _files(tmp_path)
+    tid = _save_chat(a, _chat_lines(10, [str(files[0])]), folder=str(folder))
     async with _client(A_HOST) as ca, _client(B_HOST) as cb:
         await _pair(ca, cb, hand_over=False)
         r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
@@ -695,7 +777,9 @@ async def test_without_the_desks_switch_nothing_is_sent_and_its_door_refuses_too
         r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
         assert r.status_code == 403, r.text
         assert r.json()["detail"].startswith("desk did not take the chat")
-        assert HD.waiting() == [] and _remote_sessions(b) == []
+        (sent,) = _hand_overs_sent(net)
+        assert [f["name"] for f in sent["files"]] == ["notes.txt"], "the chat had a file to send"
+        _nothing_arrived(net, b)
         (rec,) = _records(a)
         assert rec.state == HO.FAILED
 
@@ -755,6 +839,15 @@ async def test_send_to_computer_asks_every_time_and_never_runs_unattended_or_fro
     assert select_ask_tools("send this chat to my desk") == [TOOL_NAME]
     assert select_ask_tools("why did sending this chat to my desk fail?") == []
     assert select_ask_tools("send the file to Ana") == []
+    # A computer has the name its owner gave it, so "my <name>" arms it; the
+    # places and people a chat is moved or sent to that are never a computer
+    # do not.
+    assert select_ask_tools("send this chat to my studio") == [TOOL_NAME]
+    assert select_ask_tools("hand this conversation over to my other laptop") == [TOOL_NAME]
+    for words in ("move this chat to my archive", "move this chat to my project folder",
+                  "send this chat to my boss", "move the chat to my notes", "send this chat to my phone",
+                  "send this conversation to my email"):
+        assert select_ask_tools(words) == [], words
     out = await tool.execute({"computer": "desk"}, SimpleNamespace(thread_id=""))
     assert out.ok is False and out.error == "Only a saved chat can be sent to another computer. This one is not saved yet."
 
@@ -779,3 +872,271 @@ def test_a_handed_line_of_either_role_is_fenced_as_data_and_an_own_line_is_not()
         encoding="utf-8").replace("\r\n", "\n")
     assert f'export const HANDED_LINE_PREFIX = "{HANDED_LINE_PREFIX}";' in ts
     assert r": said on that computer, not by the person here]\n${content}" in ts
+
+
+# --------------------------------------------------------------------------- #
+# H10 — how it ended comes from the record, on both computers
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_laptops_record_says_the_desks_run_failed_when_it_failed(tmp_path, lan):
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel(fail=True).stream
+    tid = _save_chat(a, _chat_lines(6, []))
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        row = await _settled(b)
+        assert row.status is SessionStatus.FAILED
+
+        async def _back():
+            (rec,) = await asyncio.to_thread(_records, a)
+            return rec if rec.state == HO.BACK else None
+
+        out = await _until(_back)
+        assert out is not None, "the answer came home"
+        assert out.outcome == "failed", "the desk said its run failed"
+        (wa,) = _work_rows(a)
+        assert wa["outcome"] == "failed"
+        assert wa["note"] == "Sent to desk; it failed there; the result came back"
+        (wb,) = _work_rows(b)
+        assert wb["outcome"] == "failed" and wb["note"] == "Handed over from laptop; it failed here"
+
+
+def _out_row(app, *, state: str, outcome: str = "", chat_id: str = "", room_id: str = "",
+             title: str = TITLE) -> str:
+    with session_scope(app.state.platform.engine) as db:
+        rec = HandOverRecord(direction="out", peer_id="p1", peer_name="desk",
+                             chat_id=chat_id or f"c-{state}-{outcome}", title=title, state=state,
+                             outcome=outcome, room_id=room_id)
+        db.add(rec)
+        db.commit()
+        return rec.id
+
+
+# Every word a sent chat's row can hold, and what the work record says of it.
+# The wire words are task_door.REPLY_OUTCOMES (each one is here: the test
+# below checks the table covers them all).
+_OUT_ENDINGS = [
+    ("back", "done", "completed", "Sent to desk; it finished there; the result came back"),
+    ("back", "part_failed", "completed_with_failures",
+     "Sent to desk; it finished there, but part of it failed; the result came back"),
+    ("back", "needs_you", "needs_you",
+     "Sent to desk; it finished there, but part of it waited for an OK nobody gave; the result came back"),
+    ("back", "did_nothing", "did_nothing",
+     "Sent to desk; it finished there without doing anything; the result came back"),
+    ("back", "failed", "failed", "Sent to desk; it failed there; the result came back"),
+    ("back", "stopped", "cancelled", "Sent to desk; it was stopped there; the result came back"),
+    ("back", "", "", "Sent to desk; an answer came back"),
+    ("failed", HO.NOT_SENT, "failed", "Sent to desk; it was not sent"),
+    ("failed", HO.INTERRUPTED, "failed", "Sent to desk; Iron Jarvis closed while it was being sent"),
+    ("failed", HO.NOT_REPORTED, "", "Sent to desk; no result has come back from desk"),
+    ("working", "", "", "Sent to desk; still working on desk"),
+    ("sending", "", "", "Sent to desk; still working on desk"),
+]
+
+
+def test_every_way_a_sent_chat_ends_reads_in_the_work_record(tmp_path):
+    a = create_app(str(tmp_path / "laptop"))
+    assert {said for st, said, *_ in _OUT_ENDINGS if st == "back" and said} == set(td.REPLY_OUTCOMES)
+    want = {}
+    for i, (state, said, outcome, note) in enumerate(_OUT_ENDINGS):
+        _out_row(a, state=state, outcome=said, chat_id=f"chat-{i}")
+        want[f"chat-{i}"] = (outcome, note)
+    got = {r["ref"]: (r["outcome"], r["note"]) for r in _work_rows(a)}
+    assert got == want
+
+
+def _run(app, status: SessionStatus, outcome: str | None) -> str:
+    with session_scope(app.state.platform.engine) as db:
+        s = Session(task="a chat handed over", status=status, outcome=outcome, origin="remote:laptop")
+        db.add(s)
+        db.commit()
+        return s.id
+
+
+def test_a_taken_chats_row_follows_its_run_to_how_it_ended(tmp_path):
+    b = create_app(str(tmp_path / "desk"))
+    sid = _run(b, SessionStatus.ACTIVE, None)
+    with session_scope(b.state.platform.engine) as db:
+        db.add(HandOverRecord(direction="in", peer_id="p1", peer_name="laptop", chat_id="desk-chat",
+                              title=TITLE, state="working", session_id=sid))
+        db.commit()
+    (row,) = _work_rows(b)
+    assert (row["outcome"], row["note"]) == ("", "Handed over from laptop; still working here")
+    # The run ends: the row follows (its stamp holds the run's status and
+    # verdict), though the hand-over's own row is unchanged.
+    for status, verdict, outcome, how in [
+        (SessionStatus.COMPLETED, "completed_with_failures", "completed_with_failures",
+         "it finished here, but part of it failed"),
+        (SessionStatus.COMPLETED, "needs_you", "needs_you",
+         "it finished here, but part of it waited for an OK nobody gave"),
+        (SessionStatus.COMPLETED, "did_nothing", "did_nothing", "it finished here without doing anything"),
+        (SessionStatus.COMPLETED, "completed", "completed", "it finished here"),
+        (SessionStatus.CANCELLED, None, "cancelled", "it was stopped here"),
+        (SessionStatus.FAILED, None, "failed", "it failed here"),
+    ]:
+        with session_scope(b.state.platform.engine) as db:
+            s = db.get(Session, sid)
+            s.status, s.outcome = status, verdict
+            db.add(s)
+            db.commit()
+        (row,) = _work_rows(b)
+        assert (row["outcome"], row["note"]) == (outcome, f"Handed over from laptop; {how}"), status
+
+
+# --------------------------------------------------------------------------- #
+# H11 — a chat is never held "already with desk" by a send or an answer
+#       that will not come
+# --------------------------------------------------------------------------- #
+
+
+def test_a_send_left_by_a_closed_iron_jarvis_does_not_hold_its_chat(tmp_path):
+    a = create_app(str(tmp_path / "laptop"))
+    engine = a.state.platform.engine
+    tid = _save_chat(a, _chat_lines(4, []))
+    pkg = HO.build_package(engine, tid)
+    peer = SimpleNamespace(id="p1", name="desk")
+    # A row an Iron Jarvis that closed mid-send left SENDING (no send in this
+    # process holds it).
+    left = _out_row(a, state=HO.SENDING, chat_id=tid)
+    assert HO.working_on(engine, tid) is None, "not out: nothing is sending it"
+    first = HO.claim_out(engine, pkg, peer)
+    assert first and first != left
+    old = HO.record_of(engine, left)
+    assert (old.state, old.outcome) == (HO.FAILED, HO.INTERRUPTED), "settled in the claim's own transaction"
+    # A send this process holds is out, and is never settled under it.
+    assert HO.settle_left_sends(engine) == 0
+    assert HO.working_on(engine, tid)["id"] == first and HO.claim_out(engine, pkg, peer) is None
+    # Once nothing holds it (the send stopped before its row moved on), the
+    # pass settles it.
+    HO._done_sending(first)
+    assert HO.settle_left_sends(engine) == 1
+    assert HO.record_of(engine, first).outcome == HO.INTERRUPTED
+    assert HO.working_on(engine, tid) is None
+
+
+async def test_the_periodic_pass_settles_a_send_left_by_a_closed_iron_jarvis(tmp_path):
+    a = create_app(str(tmp_path / "laptop"))
+    left = _out_row(a, state=HO.SENDING, chat_id="some-chat")
+    await td.periodic_pass(a.state.platform)
+    assert HO.record_of(a.state.platform.engine, left).state == HO.FAILED
+    (row,) = _work_rows(a)
+    assert (row["outcome"], row["note"]) == ("failed", "Sent to desk; Iron Jarvis closed while it was being sent")
+
+
+def _room_for(app, chat_id: str) -> str:
+    from iron_jarvis.agents.threads import AgentThreads
+
+    room = AgentThreads(app.state.platform.engine).create(
+        "desk: Hand-over", [{"key": "remote:desk", "source": "remote", "name": "desk", "role": "helper"}],
+        "", chat_id, "",
+    )
+    return room.id
+
+
+def _chat_by_id(app, tid: str) -> ChatThreadRecord:
+    (c,) = [c for c in _chats(app) if c.id == tid]
+    return c
+
+
+async def test_an_answer_that_never_comes_ends_the_wait_and_frees_the_chat(tmp_path):
+    from datetime import timedelta
+
+    from iron_jarvis.agents.threads import end_overdue_waits, not_reported_words
+    from iron_jarvis.core.ids import utcnow
+
+    a = create_app(str(tmp_path / "laptop"))
+    p = a.state.platform
+    lines = _chat_lines(4, [])
+    tid = _save_chat(a, lines)
+    room_id = _room_for(a, tid)
+    rid = _out_row(a, state=HO.WORKING, chat_id=tid, room_id=room_id)
+    with session_scope(p.engine) as db:
+        r = db.get(ChatThreadRecord, tid)
+        r.messages_json = json.dumps([*lines, {"role": "assistant", "content": HO.sent_line("desk"),
+                                               HO.LINE_TO: {"peer": "desk", "id": rid, "state": HO.WORKING}}])
+        db.add(r)
+        db.commit()
+    assert HO._note_waiting(p.engine, room_id, "desk") is True
+    # Within the limit nothing ends.
+    p.reply_clock = lambda: utcnow() + timedelta(hours=11)
+    assert await end_overdue_waits(p, force=True) == 0
+    assert HO.record_of(p.engine, rid).state == HO.WORKING
+    # Past it: the chat says so, the row and its line stop saying "Working on".
+    p.reply_clock = lambda: utcnow() + timedelta(hours=13)
+    assert await end_overdue_waits(p, force=True) == 1
+    rec = HO.record_of(p.engine, rid)
+    assert (rec.state, rec.outcome) == (HO.FAILED, HO.NOT_REPORTED)
+    msgs = json.loads(_chat_by_id(a, tid).messages_json)
+    (to_line,) = [m for m in msgs if isinstance(m.get(HO.LINE_TO), dict)]
+    assert to_line[HO.LINE_TO]["state"] == HO.FAILED and "backAt" not in to_line[HO.LINE_TO]
+    assert any(m.get("content") == not_reported_words("desk", paired=False) for m in msgs)
+    # The chat is free to send again.
+    assert HO.working_on(p.engine, tid) is None
+    # An answer that still comes settles it: back, and the line says when.
+    assert HO.note_back(p, room_id, "done") is True
+    rec = HO.record_of(p.engine, rid)
+    assert (rec.state, rec.outcome) == (HO.BACK, "done")
+    msgs = json.loads(_chat_by_id(a, tid).messages_json)
+    (to_line,) = [m for m in msgs if isinstance(m.get(HO.LINE_TO), dict)]
+    assert to_line[HO.LINE_TO]["state"] == HO.BACK and to_line[HO.LINE_TO]["backAt"]
+    # A row that was never sent is not settled by an answer.
+    other_room = _room_for(a, "c2")
+    other = _out_row(a, state=HO.FAILED, outcome=HO.NOT_SENT, chat_id="c2", room_id=other_room)
+    assert HO.note_back(p, other_room, "done") is False
+    assert HO.record_of(p.engine, other).state == HO.FAILED
+
+
+def test_a_wait_is_not_noted_after_the_answer_already_came(tmp_path):
+    from iron_jarvis.agents.threads import AgentThreads, remote_wait
+
+    a = create_app(str(tmp_path / "laptop"))
+    threads = AgentThreads(a.state.platform.engine)
+    room_id = _room_for(a, "c1")
+    threads._append(room_id, [{"who": "remote:desk", "role": "participant", "source": "remote",
+                               "content": DONE, "inbound": True, "kind": "done", "at": "2026-12-05T10:00:00"}])
+    assert HO._note_waiting(a.state.platform.engine, room_id, "desk") is False
+    msgs = json.loads(threads.get(room_id).messages_json)
+    assert remote_wait(msgs, "remote:desk")[0] == "reported" and not any(m.get("pending") for m in msgs)
+
+
+# --------------------------------------------------------------------------- #
+# H12 — the answer's files come home under the hand-over's caps
+# --------------------------------------------------------------------------- #
+
+
+def test_the_answers_files_come_home_under_the_hand_overs_caps_and_fit_the_door_that_takes_them(
+    tmp_path, monkeypatch
+):
+    from iron_jarvis.agents import remote_files as rf
+    from iron_jarvis.agents import reply_files
+
+    # The caps a sent answer is cut to are the ones the asking computer's
+    # message-back door keeps, so nothing sent home is dropped there for size.
+    assert (HO.BACK_FILES_MAX, HO.BACK_FILE_BYTES, HO.BACK_TOTAL_BYTES) == (
+        rf.MAX_FILES, rf.MAX_FILE_BYTES, rf.MAX_TOTAL_BYTES)
+    assert HO.BACK_FILES_MAX > td.REPLY_FILES_MAX, "the two caps differ, so the test tells them apart"
+    b = create_app(str(tmp_path / "desk"))
+    seen: list[Any] = []
+
+    def _made(engine, session_id, caps):
+        seen.append(caps)
+        return SimpleNamespace(files=[], left=[])
+
+    monkeypatch.setattr(reply_files, "files_made", _made)
+    with session_scope(b.state.platform.engine) as db:
+        handed = Session(task="t", options_json=json.dumps({HO.HAND_OVER_OPTION: "ho_1"}))
+        plain = Session(task="t", options_json=json.dumps({}))
+        db.add(handed)
+        db.add(plain)
+        db.commit()
+        ids = (handed.id, plain.id)
+    td._reply_files(b.state.platform.engine, ids[0])
+    td._reply_files(b.state.platform.engine, ids[1])
+    assert [(c.count, c.each, c.total) for c in seen] == [
+        (HO.BACK_FILES_MAX, HO.BACK_FILE_BYTES, HO.BACK_TOTAL_BYTES),
+        (td.REPLY_FILES_MAX, td.REPLY_FILE_BYTES, td.REPLY_FILES_TOTAL_BYTES),
+    ]

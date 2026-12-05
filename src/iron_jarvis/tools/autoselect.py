@@ -4346,6 +4346,15 @@ ASK_TIER_TOOLS: frozenset[str] = frozenset(
 #: choosing `shell` while `read_file` sits beside it (the v1.178.0 lesson).
 #: Bare "run"/"start" are everyday office words ("run through the numbers"),
 #: so each rule needs a second word that names the HOST, not the errand.
+#: Next leaps 41-c: what follows "my" in "send this chat to my ..." that is
+#: never a paired computer (a place in this app or the files, or a person).
+_NOT_A_COMPUTER = (
+    r"(?!(?:archives?|folders?|projects?|notes?|notebooks?|inbox|drafts?|files?|documents?|docs|"
+    r"downloads|lists?|team|teams|boss|manager|colleagues?|friends?|wife|husband|partner|clients?|"
+    r"customers?|e-?mail|mail|phone|drive|onedrive|dropbox|calendar|workspace|memory|favou?rites|"
+    r"bookmarks|trash|bin|records?)\b)"
+)
+
 _ASK_RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
     # v1.444.0: rename / move / copy / organize a file the browser downloaded.
     (_DOWNLOAD_ACT_RX, {"download_manage": 9}),
@@ -4548,11 +4557,15 @@ _ASK_RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
         # over to my laptop". The chat (or conversation) must be named beside
         # the verb and a TO must follow, so "send the file to Ana" and "move
         # this chat to the Archive" (no computer word, no "my") arm nothing.
+        # A paired computer has the name its owner gave it, so any "my <name>"
+        # arms it, except the places and people a chat is moved or sent to
+        # that are never a computer (_NOT_A_COMPUTER): "move this chat to my
+        # archive / folder / project" arms nothing.
         re.compile(
             _imperative()
             + r"(?:send|hand|move|pass|transfer|continue|carry\s+on\s+with)\b[^.!?\n]{0,12}?"
             r"\b(?:this|the|our)\s+(?:chat|conversation|thread)\b[^.!?\n]{0,12}?"
-            r"\b(?:over\s+)?(?:to|on)\s+(?:(?:my|our)\s+(?:other\s+)?[\w-]{2,40}"
+            r"\b(?:over\s+)?(?:to|on)\s+(?:(?:my|our)\s+(?:other\s+)?" + _NOT_A_COMPUTER + r"[\w-]{2,40}"
             r"|the\s+other\s+(?:computer|pc|machine|laptop|desktop))\b",
             re.IGNORECASE,
         ),

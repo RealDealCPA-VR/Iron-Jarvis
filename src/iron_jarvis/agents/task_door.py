@@ -1824,6 +1824,14 @@ async def periodic_pass(platform: Any) -> None:
         await end_overdue_waits(platform)
     except Exception:  # noqa: BLE001
         log.warning("task door: the overdue waits pass failed", exc_info=True)
+    try:
+        # Next leaps 41-c: a chat this computer was still sending when Iron
+        # Jarvis closed (an update, a crash, sleep) is no longer "sending".
+        from .hand_over import settle_left_sends
+
+        await asyncio.to_thread(settle_left_sends, platform.engine)
+    except Exception:  # noqa: BLE001
+        log.warning("task door: the hand-over pass failed", exc_info=True)
 
 
 # --- tracked background replies -------------------------------------------

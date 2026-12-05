@@ -126,7 +126,9 @@ export function handedToWords(h: HandedTo, fmt: (iso: string | undefined) => str
     const back = fmt(h.backAt);
     s += back ? `, back at ${back}.` : ", and the result came back.";
   } else if (h.state === "failed") {
-    s += ". It did not finish there.";
+    // The daemon's note_unheard: no answer came within the asking side's
+    // limit. The chat can be sent again; a late answer turns this to back.
+    s += `. No result has come back from ${h.peer}.`;
   } else {
     s += `. Working on ${h.peer}; the result comes back here.`;
   }

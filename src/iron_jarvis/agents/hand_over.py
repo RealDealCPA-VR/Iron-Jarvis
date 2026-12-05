@@ -66,6 +66,9 @@ from typing import Any
 
 from ..core.logging import get_logger
 from ..peers import allows as A
+from .remote_files import MAX_FILE_BYTES as _RF_MAX_FILE_BYTES
+from .remote_files import MAX_FILES as _RF_MAX_FILES
+from .remote_files import MAX_TOTAL_BYTES as _RF_MAX_TOTAL_BYTES
 
 log = get_logger(__name__)
 
@@ -97,14 +100,16 @@ PIECE_TRIES = 3
 #: A chat's title on the wire and on the other computer.
 TITLE_CHARS = 80
 
-#: The answer coming home: the other computer's message-back door takes a
-#: body of at most 96 MB, base64 inside JSON (``routes/agents.
-#: _INBOUND_MAX_BODY_BYTES``), so the files of one answer are capped to fit
-#: it: 20 files, 25 MB each, 70 MB in all. What does not fit is named in the
-#: answer ("Not sent") and stays on that computer.
-BACK_FILES_MAX = 20
-BACK_FILE_BYTES = 25 * 1024 * 1024
-BACK_TOTAL_BYTES = 70 * 1024 * 1024
+#: The answer coming home: the files of one answer are capped to what the
+#: sending computer's message-back door keeps (``agents/remote_files``:
+#: 20 files, 25 MB each, 60 MB in all; base64 inside JSON that fits the
+#: door's 96 MB body, ``routes/agents._INBOUND_MAX_BODY_BYTES``). They are
+#: the SAME numbers, so a file sent home is never dropped there for size.
+#: What does not fit is named in the answer ("Not sent") and stays on the
+#: computer that made it.
+BACK_FILES_MAX = _RF_MAX_FILES
+BACK_FILE_BYTES = _RF_MAX_FILE_BYTES
+BACK_TOTAL_BYTES = _RF_MAX_TOTAL_BYTES
 
 #: On the taking computer's run: its :class:`HandOverRecord` id.
 HAND_OVER_OPTION = "hand_over"
@@ -117,6 +122,19 @@ OUT, IN = "out", "in"
 SENDING, WORKING, BACK, FAILED = "sending", "working", "back", "failed"
 STATES = (SENDING, WORKING, BACK, FAILED)
 
+#: A FAILED row's ``outcome``: how it ended without an answer.
+NOT_SENT = "not sent"
+#: Iron Jarvis closed (an update, a crash, sleep) while the chat was still
+#: being sent: no send outlives its process (:data:`_LIVE`).
+INTERRUPTED = "interrupted"
+#: The other computer did not report back within the asking side's limit
+#: (``threads.REMOTE_REPORT_LIMIT_S``, the wait every job sent away has).
+NOT_REPORTED = "not reported"
+#: The taking computer could not start it.
+NOT_STARTED = "not started"
+#: A FAILED row an answer may still settle (it may have started there).
+LATE_ANSWER_OK = (INTERRUPTED, NOT_REPORTED)
+
 #: Where the taking computer keeps handed-over chats' files.
 HANDED_DIR = "handed-over"
 #: A file still arriving, kept apart until every file is whole.
@@ -125,6 +143,11 @@ INCOMING_DIR = ".incoming"
 #: One lock for every hand-over row written here: a claim is checked and
 #: written under it, in one transaction.
 _LOCK = threading.Lock()
+#: The ids of the hand-overs this process is sending right now. A SENDING row
+#: whose id is not here was left by an Iron Jarvis that closed mid-send: it
+#: is settled as :data:`INTERRUPTED` (:func:`settle_left_sends`), never left
+#: to hold its chat "already with desk". Read and written under :data:`_LOCK`.
+_LIVE: set[str] = set()
 
 # --------------------------------------------------------------------------- #
 # words (VOCABULARY.md: "Send to", "Working on")
@@ -476,7 +499,16 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _working_for(db: Any, chat_id: str, peer_id: str = "") -> Any:
+def _left_send(rec: Any) -> bool:
+    """A SENDING row no send in this process holds (its Iron Jarvis closed
+    mid-send). Read under :data:`_LOCK` where it decides a write."""
+    return str(rec.state) == SENDING and str(rec.id) not in _LIVE
+
+
+def _working_for(db: Any, chat_id: str, peer_id: str = "", *, settle: bool = False) -> Any:
+    """The hand-over of ``chat_id`` still out. A send left by a closed Iron
+    Jarvis is not "out": with ``settle`` (the caller holds :data:`_LOCK` and
+    commits) it is marked :data:`INTERRUPTED` in the same transaction."""
     from sqlmodel import select
 
     from ..peers.models import HandOverRecord as H
@@ -484,7 +516,45 @@ def _working_for(db: Any, chat_id: str, peer_id: str = "") -> Any:
     stmt = select(H).where(H.direction == OUT, H.chat_id == chat_id, H.state.in_([SENDING, WORKING]))  # type: ignore[attr-defined]
     if peer_id:
         stmt = stmt.where(H.peer_id == peer_id)
-    return db.exec(stmt).first()
+    for rec in db.exec(stmt):
+        if _left_send(rec):
+            if settle:
+                _settle_left(db, rec)
+            continue
+        return rec
+    return None
+
+
+def _settle_left(db: Any, rec: Any) -> None:
+    rec.state = FAILED
+    rec.outcome = INTERRUPTED
+    rec.updated_at = _now()
+    db.add(rec)
+
+
+def settle_left_sends(engine: Any) -> int:
+    """Every SENDING row no send in this process holds becomes FAILED
+    (:data:`INTERRUPTED`): checked and written under :data:`_LOCK` in one
+    transaction. The periodic pass calls it, so the work record never says
+    "still working" of a send that ended with its Iron Jarvis. Returns how
+    many. BLOCKING; never raises."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..peers.models import HandOverRecord as H
+
+    try:
+        with _LOCK, session_scope(engine) as db:
+            rows = [r for r in db.exec(select(H).where(H.direction == OUT, H.state == SENDING).limit(500))
+                    if _left_send(r)]
+            for rec in rows:
+                _settle_left(db, rec)
+            if rows:
+                db.commit()
+            return len(rows)
+    except Exception:  # noqa: BLE001 — the next pass tries again
+        log.warning("hand-over: the sends left by a closed Iron Jarvis could not be settled", exc_info=True)
+        return 0
 
 
 def working_on(engine: Any, chat_id: str) -> dict[str, Any] | None:
@@ -511,7 +581,8 @@ def claim_out(engine: Any, pkg: Package, peer: Any) -> Any:
     from ..peers.models import HandOverRecord
 
     with _LOCK, session_scope(engine) as db:
-        if _working_for(db, pkg.thread_id) is not None:
+        if _working_for(db, pkg.thread_id, settle=True) is not None:
+            db.commit()  # a send left by a closed Iron Jarvis, settled
             return None
         rec = HandOverRecord(
             direction=OUT, peer_id=str(peer.id), peer_name=str(peer.name), chat_id=pkg.thread_id,
@@ -519,8 +590,20 @@ def claim_out(engine: Any, pkg: Package, peer: Any) -> Any:
             files_json=json.dumps([{"name": f.name, "size": f.size} for f in pkg.files]),
         )
         db.add(rec)
-        db.commit()
+        _LIVE.add(str(rec.id))
+        try:
+            db.commit()
+        except BaseException:
+            _LIVE.discard(str(rec.id))
+            raise
         return rec.id
+
+
+def _done_sending(rec_id: str) -> None:
+    """This process no longer sends ``rec_id`` (its row moved on, or is left
+    SENDING for :func:`settle_left_sends`). Under :data:`_LOCK`. BLOCKING."""
+    with _LOCK:
+        _LIVE.discard(str(rec_id))
 
 
 def _set(engine: Any, rec_id: str, **fields: Any) -> dict[str, Any] | None:
@@ -736,9 +819,7 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str) -> dict[str, 
     Returns ``{ok, status, words, id?}``; never raises. Nothing starts on the
     other computer until every file arrived whole; a refusal here sends
     nothing at all."""
-    from ..peers import link as L
     from ..peers.store import store_for
-    from .remote import RemoteAgentRegistry, open_handoff_room
 
     try:
         store = await asyncio.to_thread(store_for, platform)
@@ -754,6 +835,21 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str) -> dict[str, 
     if rec_id is None:
         return {"ok": False, "status": 409, "words": already_words(name)}
     try:
+        return await _send_claimed(platform, store, peer, pkg, rec_id)
+    finally:
+        # Whatever happened, this process no longer sends it: a row still
+        # SENDING now (a fault before it could be marked) is settled as
+        # interrupted by the next pass, never left holding the chat.
+        await asyncio.to_thread(_done_sending, rec_id)
+
+
+async def _send_claimed(platform: Any, store: Any, peer: Any, pkg: Package, rec_id: str) -> dict[str, Any]:
+    """:func:`send_chat` once its row is claimed (``rec_id`` in :data:`_LIVE`)."""
+    from ..peers import link as L
+    from .remote import RemoteAgentRegistry, open_handoff_room
+
+    name = str(peer.name)
+    try:
         record = await asyncio.to_thread(RemoteAgentRegistry(platform.engine).get, name)
         room = await open_handoff_room(platform, record, f"Hand-over: {pkg.title}", chat_thread_id=pkg.thread_id) \
             if record is not None else {}
@@ -762,7 +858,8 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str) -> dict[str, 
             raise _NotSent(no_answer_way_words(name), 409)
         # The room is on the row BEFORE anything goes: an answer that comes
         # home fast (a short job) finds its hand-over by it.
-        await asyncio.to_thread(_set, platform.engine, rec_id, room_id=str(room.get("room_id") or ""))
+        room_id = str(room.get("room_id") or "")
+        await asyncio.to_thread(_set, platform.engine, rec_id, room_id=room_id)
         token = await asyncio.to_thread(store.out_token, peer)
         if not token:
             raise _NotSent(no_answer_way_words(name), 409)
@@ -797,15 +894,20 @@ async def send_chat(platform: Any, thread_id: str, peer_name: str) -> dict[str, 
         if not started:
             raise _NotSent(f"{name} did not start the chat. Nothing is running there.", 502)
     except _NotSent as exc:
-        await asyncio.to_thread(_set, platform.engine, rec_id, state=FAILED, outcome="not sent")
+        await asyncio.to_thread(_set, platform.engine, rec_id, state=FAILED, outcome=NOT_SENT)
         return {"ok": False, "status": exc.status, "words": exc.words}
     except Exception:  # noqa: BLE001 — in words, never the exception's text
         log.warning("hand-over: the chat could not be sent", exc_info=True)
-        await asyncio.to_thread(_set, platform.engine, rec_id, state=FAILED, outcome="not sent")
+        await asyncio.to_thread(_set, platform.engine, rec_id, state=FAILED, outcome=NOT_SENT)
         return {"ok": False, "status": 502, "words": f"The chat could not be sent to {name}. Nothing started there."}
     at = _now()
     # SENDING → WORKING only: an answer that already came home (BACK) stays.
     await asyncio.to_thread(_mark_working, platform.engine, rec_id, hid, at)
+    # The room waits for the answer as every job sent away does: past the
+    # asking side's limit the wait ends in words in this chat, and the row
+    # with it (:func:`note_unheard`), so a chat is never held "already with
+    # desk" by an answer that never comes.
+    await asyncio.to_thread(_note_waiting, platform.engine, room_id, name)
     rec_now = await asyncio.to_thread(record_of, platform.engine, rec_id)
     state_now = str(getattr(rec_now, "state", WORKING) or WORKING)
     back_at = getattr(rec_now, "back_at", None)
@@ -877,51 +979,136 @@ def clean_from(raw: Any) -> dict[str, Any] | None:
     return out
 
 
+def _note_waiting(engine: Any, room_id: str, name: str) -> bool:
+    """The room's wait for the answer (``remote.note_accepted_in_room``'s
+    ``pending`` line, which ``threads.end_overdue_waits`` ends past its
+    limit), unless the answer is already in the room: checked and written
+    under the conversation lock, so an answer that came home first is never
+    followed by a wait that cannot end. BLOCKING; never raises."""
+    from ..core.ids import utcnow
+    from .remote import accepted_words
+    from .threads import _APPEND_LOCK, REPORT_KINDS, AgentThreads
+
+    rid = str(room_id or "").strip()
+    if not rid:
+        return False
+    who = f"remote:{name}"
+    try:
+        threads = AgentThreads(engine)
+        with _APPEND_LOCK:
+            room = threads.get(rid)
+            if room is None:
+                return False
+            try:
+                msgs = json.loads(room.messages_json or "[]")
+            except ValueError:
+                msgs = []
+            for m in msgs if isinstance(msgs, list) else []:
+                if (isinstance(m, dict) and str(m.get("who") or "") == who and m.get("inbound")
+                        and str(m.get("kind") or "message") in REPORT_KINDS):
+                    return False
+            threads._append(rid, [{"who": who, "role": "participant", "source": "remote",
+                                   "content": accepted_words(name), "at": utcnow().isoformat(),
+                                   "pending": True}])
+            return True
+    except Exception:  # noqa: BLE001 — the answer still comes home; only the limit is lost
+        log.warning("hand-over: the room's wait could not be noted", exc_info=True)
+        return False
+
+
+def _settle_line(platform: Any, chat_id: str, hid: str, state: str, at: datetime | None) -> None:
+    """The chat's ``handedTo`` line of ``hid`` says ``state`` (and when it
+    came back). Under the conversation lock. BLOCKING."""
+    from ..peers.ask_back import _publish, _write
+
+    def change(msgs: list) -> tuple[bool, None]:
+        for m in reversed(msgs):
+            h = m.get(LINE_TO) if isinstance(m, dict) else None
+            if isinstance(h, dict) and h.get("id") == hid:
+                h["state"] = state
+                if state == BACK and at is not None:
+                    h["backAt"] = at.isoformat() + "+00:00"
+                else:
+                    h.pop("backAt", None)
+                return True, None
+        return False, None
+
+    wrote, _ = _write(platform.engine, chat_id, change)
+    if wrote:
+        _publish(getattr(platform, "event_bus", None), chat_id)
+
+
 def note_back(platform: Any, room_id: str, outcome: str = "") -> bool:
     """The answer of a hand-over came home through its room: the row is
-    BACK, and the chat's ``handedTo`` line says when. Under :data:`_LOCK`
+    BACK, its ``outcome`` how the other computer said its run ended (a wire
+    word of ``task_door.REPLY_OUTCOMES``, else ""), and the chat's
+    ``handedTo`` line says when. A row that ended without an answer it may
+    still get (:data:`LATE_ANSWER_OK`) is settled too. Under :data:`_LOCK`
     and the conversation lock, one transaction each. True when a hand-over
     was settled. BLOCKING; never raises."""
     from sqlmodel import select
 
     from ..core.db import session_scope
-    from ..peers.ask_back import _write
+    from ..peers.models import HandOverRecord as H
+    from .task_door import REPLY_OUTCOMES
+
+    rid = str(room_id or "").strip()
+    if not rid:
+        return False
+    said = str(outcome or "").strip().lower()
+    try:
+        at = _now()
+        with _LOCK, session_scope(platform.engine) as db:
+            rec = db.exec(select(H).where(H.direction == OUT, H.room_id == rid)).first()
+            if rec is None:
+                return False
+            late = rec.state == FAILED and str(rec.outcome or "") in LATE_ANSWER_OK
+            if rec.state not in (SENDING, WORKING) and not late:
+                return False
+            rec.state = BACK
+            rec.back_at = at
+            rec.outcome = said if said in REPLY_OUTCOMES else ""
+            rec.updated_at = at
+            db.add(rec)
+            db.commit()
+            chat_id, hid = rec.chat_id, rec.id
+        _settle_line(platform, chat_id, hid, BACK, at)
+        return True
+    except Exception:  # noqa: BLE001 — the answer is home either way
+        log.warning("hand-over: could not note the answer came back", exc_info=True)
+        return False
+
+
+def note_unheard(platform: Any, room_id: str) -> bool:
+    """The room's wait for the answer ended past its limit
+    (``threads.end_overdue_waits``, which already said so in the chat): the
+    row is FAILED (:data:`NOT_REPORTED`) and the chat's ``handedTo`` line
+    stops saying "Working on". The chat can be sent again; an answer that
+    still comes settles it (:func:`note_back`). Under :data:`_LOCK`, one
+    transaction. True when a hand-over was settled. BLOCKING; never raises."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
     from ..peers.models import HandOverRecord as H
 
     rid = str(room_id or "").strip()
     if not rid:
         return False
     try:
-        at = _now()
         with _LOCK, session_scope(platform.engine) as db:
             rec = db.exec(select(H).where(H.direction == OUT, H.room_id == rid)).first()
-            if rec is None or rec.state not in (SENDING, WORKING):
+            if rec is None or rec.state != WORKING:
                 return False
-            rec.state = BACK
-            rec.back_at = at
-            rec.outcome = str(outcome or "done")[:40]
-            rec.updated_at = at
+            rec.state = FAILED
+            rec.outcome = NOT_REPORTED
+            rec.updated_at = _now()
             db.add(rec)
             db.commit()
             chat_id, hid = rec.chat_id, rec.id
-
-        def change(msgs: list) -> tuple[bool, None]:
-            for m in reversed(msgs):
-                h = m.get(LINE_TO) if isinstance(m, dict) else None
-                if isinstance(h, dict) and h.get("id") == hid:
-                    h["state"] = BACK
-                    h["backAt"] = at.isoformat() + "+00:00"
-                    return True, None
-            return False, None
-
-        wrote, _ = _write(platform.engine, chat_id, change)
-        if wrote:
-            from ..peers.ask_back import _publish
-
-            _publish(getattr(platform, "event_bus", None), chat_id)
+        _settle_line(platform, chat_id, hid, FAILED, None)
         return True
-    except Exception:  # noqa: BLE001 — the answer is home either way
-        log.warning("hand-over: could not note the answer came back", exc_info=True)
+    except Exception:  # noqa: BLE001 — the chat already has the words
+        log.warning("hand-over: could not note that no answer came", exc_info=True)
         return False
 
 
@@ -1115,7 +1302,7 @@ async def start_here(platform: Any, inc: Any, d: Any = None) -> dict[str, Any]:
     async def _undo(words: str) -> dict[str, Any]:
         await asyncio.to_thread(_drop_chat, platform.engine, tid)
         await asyncio.to_thread(shutil.rmtree, folder, True)
-        await asyncio.to_thread(_set, platform.engine, rec_id, state=FAILED, outcome="not started")
+        await asyncio.to_thread(_set, platform.engine, rec_id, state=FAILED, outcome=NOT_STARTED)
         return {"ok": False, "words": words}
 
     orchestrator = getattr(d, "orchestrator", None) if d is not None else None
@@ -1155,6 +1342,7 @@ def local_only_here_words() -> str:
 __all__ = [
     "BACK_FILES_MAX", "BACK_FILE_BYTES", "BACK_TOTAL_BYTES", "FILES_MAX", "FILE_BYTES",
     "HAND_OVER_OPTION", "HISTORY_CHARS", "LINE_FROM", "LINE_TO", "PIECE_BYTES", "PLAIN_HTTP",
-    "Package", "TOTAL_BYTES", "build_package", "clean_from", "clean_to", "note_back", "plan_rows",
+    "Package", "TOTAL_BYTES", "build_package", "clean_from", "clean_to", "note_back", "note_unheard",
+    "plan_rows", "settle_left_sends",
     "preview", "refusal_for", "run_task_text", "send_chat", "start_here",
 ]
