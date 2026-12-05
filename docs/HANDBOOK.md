@@ -162,7 +162,11 @@ your folder directly is never fixed or pushed by itself (the line says so);
 **It stays out of your way.** Nothing is read from GitHub or sent while a
 reply runs, a card waits for you, or a message waits its turn. If you write
 to the session while a fix is being made, Iron Jarvis does not push it: the
-fix stays in the session's folder for you to look at. While Iron Jarvis
+fix stays in the session's folder for you to look at. If the session has
+changes you have not committed yet, Iron Jarvis does not fix the checks by
+itself (your changes would go out with the fix): the line says so and offers
+**Fix it**, and once you commit and push them the checks are watched again.
+The same holds in Chat › Code. While Iron Jarvis
 commits and pushes a reviewed fix, a message you send is turned away with
 *try again in a moment*. **Emergency stop**
 stops the fix message, cancels a review in flight and pushes nothing. The

@@ -99,6 +99,16 @@ USER_REPLY_WORDS = (
     "You sent a message after the fix turn, so Iron Jarvis did not have the fix reviewed or push it. "
     "The fix is in the session's folder: look at it, then commit and push it yourself."
 )
+#: 22-c review: the session's folder held changes not committed yet when a
+#: fix was due. The push step commits the WHOLE folder (``git add -A``), so
+#: the user's own work would have been reviewed and pushed as the fix: no fix
+#: is started by itself (``folder_clean``, read after the fix is claimed).
+NOT_CLEAN_WORDS = (
+    "This session has changes that are not committed yet, so Iron Jarvis did not fix the checks by itself: "
+    "your changes would have gone out with the fix."
+)
+#: …what the user can do (Chat › Code: the next push is watched again).
+NOT_CLEAN_NEXT = "Commit and push them yourself, or ask for the fix in a message of your own."
 #: v1.406.0 review: the session changed while the fix was reviewed.
 GONE_WORDS = "The session was archived or removed while the fix was reviewed, so nothing was pushed."
 OFF_WORDS = ("Fixing a pull request's checks was turned off while the fix was reviewed, so nothing was "
@@ -266,6 +276,18 @@ def _release(thread_id: str) -> None:
 
     _GIT_ACTING.discard(thread_id)
     _STARTING.discard(thread_id)
+
+
+def folder_clean(thread_id: str, facts: dict[str, str]) -> bool:
+    """BLOCKING, under the session's git lock: nothing in the session's copy
+    of the folder waits to be committed (22-c review). A fix started over the
+    user's uncommitted work would carry it into the review and the push.
+    FAILS CLOSED: git could not say = not clean."""
+    try:
+        return bool(_git_locked(thread_id, lambda: _worktree_clean(facts)))
+    except Exception:  # noqa: BLE001 — cannot tell = never fixed by itself
+        log.warning("could not tell whether the folder of %s has changes", thread_id, exc_info=True)
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -718,6 +740,14 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
                                       turn_id=turn_id, rounds=round_, due_text="", due_note="", due_low_trust="",
                                       words=words)
     if not claimed:
+        return
+    # 22-c review: never over the user's own work not committed yet (the push
+    # step commits the whole folder). Read AFTER the claim, right before the
+    # start (which refuses a session that got busy meanwhile).
+    if not await asyncio.to_thread(folder_clean, thread_id, facts):
+        side = f" The fix so far is on the side branch {rec.get('side_branch')}." if rec.get("side_branch") else ""
+        await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, f"{NOT_CLEAN_WORDS} {NOT_CLEAN_NEXT}{side}",
+                   rounds=round_ - 1, local_only=local_only)
         return
     await _say(d, thread_id, title, kind, words, round_=round_)
     try:
