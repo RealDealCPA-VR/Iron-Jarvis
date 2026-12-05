@@ -152,51 +152,6 @@ def _session_folder(engine: Any, thread_id: str) -> str:
         return ""
 
 
-def _rows_for(engine: Any, key: str, *, withhold: bool) -> tuple[list[dict[str, Any]], int]:
-    """The folder's rows; Local only work left out when ``withhold`` (and
-    how many pieces that was). BLOCKING."""
-    from sqlmodel import select
-
-    from ..core.db import session_scope
-    from ..harness import scoreboard as SB
-
-    if not withhold:
-        return SB.summary(engine, key)["rows"], 0
-    with session_scope(engine) as db:
-        held = len(db.exec(SB._real(select(SB.CodingOutcome.id).where(  # noqa: SLF001
-            SB.CodingOutcome.folder_key == key, SB.CodingOutcome.local_only == True,  # noqa: E712
-        ))).all())
-    if not held:
-        return SB.summary(engine, key)["rows"], 0
-    return summary_without_local(engine, key), held
-
-
-def summary_without_local(engine: Any, key: str) -> list[dict[str, Any]]:
-    """:func:`scoreboard.summary`'s rows with no Local only piece in any
-    figure. BLOCKING."""
-    from sqlmodel import select
-
-    from ..core.db import session_scope
-    from ..harness import scoreboard as SB
-
-    with session_scope(engine) as db:
-        rows = db.exec(SB._real(select(SB.CodingOutcome).where(  # noqa: SLF001
-            SB.CodingOutcome.folder_key == key, SB.CodingOutcome.local_only == False,  # noqa: E712
-        ))).all()
-    groups: dict[tuple[str, str, str, str], dict[str, int]] = {}
-    for r in rows:
-        g = groups.setdefault((r.surface, r.tool, r.provider, r.model),
-                              {"kept": 0, "thrown": 0, "undecided": 0, "passed": 0, "failed": 0})
-        g["kept" if r.verdict == SB.KEPT else "thrown" if r.verdict == SB.THROWN else "undecided"] += 1
-        if r.checked in (SB.CHECK_PASSED, SB.CHECK_FAILED):
-            g["passed" if r.checked == SB.CHECK_PASSED else "failed"] += 1
-    out = [{"surface": s, "tool": t, "provider": p, "model": m, **g, "samples": g["kept"] + g["thrown"],
-            "words": SB.words(g["kept"], g["thrown"], g["undecided"], g["passed"], g["failed"])}
-           for (s, t, p, m), g in groups.items()]
-    out.sort(key=lambda x: (-x["samples"], -(x["samples"] + x["undecided"]), x["tool"], x["provider"], x["model"]))
-    return out
-
-
 def _may_tell(engine: Any, turn: Any, cmap: Any, key: str, asked: str) -> bool:
     """May this turn be told the record of the folder ``key``? The wall is
     asked about the key, the spelling the turn named and EVERY spelling the
@@ -245,11 +200,15 @@ def report(platform: Any, turn: Any, named: str, thread_id: str, *, phone: bool,
         # rehearsal.
         if settle:
             SB.keep_own_commits(engine, key)
-        _rows, local = _rows_for(engine, key, withhold=withhold)
-        local_held += local
         # 28-b: the same rows as the panel "This folder's record" reads, by
-        # kind of work, with the usual time and cost of a kept piece.
-        rows = SP.build(SP.rows_of(engine, key, withhold_local=bool(withhold and local)))
+        # kind of work, with the usual time and cost of a kept piece. ONE
+        # read: the Local only pieces held back and the pieces told come from
+        # the same rows, so a piece written meanwhile is never told.
+        got = SP.rows_of(engine, key)
+        if withhold:
+            local_held += sum(1 for r in got if r.local_only)
+            got = [r for r in got if not r.local_only]
+        rows = SP.build(got)
         said = SP.comparison(rows)
         rows = [r for r in rows if r.get("words")][:ROWS_MAX]
         shown = PHONE_FOLDER if phone else key

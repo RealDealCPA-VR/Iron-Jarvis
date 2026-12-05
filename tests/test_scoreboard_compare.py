@@ -7,7 +7,9 @@ Pinned:
   sentence with BOTH counts; the pair said is the one that clears the rule by
   most; two models of one tool are named with their models;
 * the kind of work is ONE fixed rule over the changed files (named from the
-  folder down) and the helpers' team roles;
+  folder down) and the helpers' team roles; a test class's name
+  (``FooTest.java``) is read case-sensitively, in the file's own spelling,
+  through every seam, so ``Latest.java`` is never a test file;
 * the cost of a piece keeps pay per use, your plan, free and "cost not
   known" apart: METERED MONEY AND A LIST-PRICE EQUIVALENT ARE NEVER ADDED,
   a plan is never said in money, a missing price is never $0, and money is
@@ -19,7 +21,8 @@ Pinned:
   writes no new row and changes no verdict;
 * the panel's words: every figure carries its count, no percentage and no
   "best"; the nightly test's rows are never read; the route through the REAL
-  app; chat's ``coding_record`` says the same.
+  app; chat's ``coding_record`` says the same, and holds Local only pieces
+  back from the SAME read it tells (a piece written meanwhile is never told).
 """
 
 from __future__ import annotations
@@ -27,7 +30,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from pathlib import Path
 
 import pytest
 from sqlmodel import create_engine, select
@@ -134,6 +136,13 @@ def test_two_models_of_one_tool_are_told_apart_in_the_sentence(engine):
     (["app.py", "util.py", "tests/test_app.py"], [], SB.KIND_FIX),
     (["tests/test_app.py", "src/__tests__/a.test.tsx", "b_test.go", "c.spec.ts", "conftest.py"], [], SB.KIND_TEST),
     (["FooTest.java"], [], SB.KIND_TEST),
+    (["src/UserTests.cs", "ui/CartTest.swift"], [], SB.KIND_TEST),
+    # A test class's name is case-sensitive: an ordinary word ending in
+    # "test" is never a test file.
+    (["Latest.java"], [], SB.KIND_FIX),
+    (["Contest.kt"], [], SB.KIND_FIX),
+    (["Protest.swift"], [], SB.KIND_FIX),
+    (["FooTest.java", "Latest.java"], [], SB.KIND_FIX),
     ([], ["test"], SB.KIND_TEST),
     ([], ["test", "code"], ""),
     ([], ["review"], ""),
@@ -151,6 +160,23 @@ def test_files_are_named_from_the_folder_down():
     assert got == ["app.py", "tests/test_app.py", "rel.py", "x.py"]
     # A folder that sits under a "tests" folder never makes its files tests.
     assert SB.kind_of(got[:1]) == SB.KIND_FIX
+
+
+def test_a_test_class_is_read_in_its_own_spelling_through_every_seam(tmp_path):
+    """Every caller of the rule hands it the file's OWN spelling (a folder
+    that folds case must not turn ``FooTest.java`` into ``footest.java``):
+    the folder-down names, a Chat › Code reply line, an attempt, a Build ›
+    Code reply's events."""
+    root = str(tmp_path / "Shop")
+    assert SB.names_under([f"{root}/src/FooTest.java"], [root]) == ["src/FooTest.java"]
+    line = {"documents": [f"{root}/src/FooTest.java"]}
+    assert SB.chat_details(line, [root])[0] == SB.KIND_TEST
+    assert SB.attempt_details({"files": ["src/FooTest.java"]})[0] == SB.KIND_TEST
+    evs = [{"type": "tool", "kind": "write", "status": "done", "path": f"{root}/src/FooTest.java"},
+           {"type": "tool", "kind": "edit", "status": "done", "path": "src/BarTests.kt"}]
+    assert SB.hosted_details(evs, root)[0] == SB.KIND_TEST
+    evs[0]["path"] = f"{root}/src/Latest.java"
+    assert SB.hosted_details(evs, root)[0] == SB.KIND_FIX
 
 
 # --------------------------------------------------------------------------- #
@@ -406,6 +432,28 @@ def test_chat_says_the_kinds_the_time_the_cost_and_the_sentence(engine):
     assert "  - Your plan: usually 2,000 tokens a kept piece (9 pieces)" in text
     assert "Here, Codex's work was kept more often than Claude Code's (9 of 10 against 2 of 10)." in text
     assert out.data["sentences"] == ["Here, Codex's work was kept more often than Claude Code's (9 of 10 against 2 of 10)."]
+
+
+def test_a_local_only_piece_written_while_the_answer_reads_is_never_told_to_a_cloud_turn(engine, monkeypatch):
+    """The Local only pieces held back and the pieces told come from ONE
+    read: a Local only piece written just before the record is read (after
+    any earlier count) is held back, never told."""
+    from types import SimpleNamespace
+
+    record(engine, "codex", "gpt-x", 1, 1)
+    real = SP.rows_of
+
+    def written_meanwhile(eng, key, **kw):
+        if not any(r.local_only for r in real(eng, key)):
+            assert SB.note(eng, session_id="lo1", ref="lo1:t1", folder=FOLDER, surface=SB.SURFACE_TOOL,
+                           tool="pi", model="own-model", verdict=SB.KEPT, how=SB.HOW_COMMITTED, local_only=True)
+        return real(eng, key, **kw)
+
+    monkeypatch.setattr(SP, "rows_of", written_meanwhile)
+    out = RS.report(SimpleNamespace(engine=engine), None, FOLDER, "", phone=False, withhold=True, settle=False)
+    assert "own-model" not in out.output
+    assert [r["tool"] for r in out.data["rows"]] == ["codex"]
+    assert RS.LOCAL_HELD in out.output
 
 
 def test_this_folders_record_arms_the_chat_tool():
