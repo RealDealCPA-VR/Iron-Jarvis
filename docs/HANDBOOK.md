@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.668.0 (2026-11-19).*
+holds itself to. Current as of v1.669.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## The night review looks at more of the day, and catches up a night your PC slept through (v1.663.0)
+## The night review looks at more of the day, and catches up a night your PC slept through (v1.669.0)
 
 If the night review is on, it now does three more things. There is nothing
 to set up: each one follows the night review's own switch, its limit of
