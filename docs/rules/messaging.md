@@ -24,7 +24,7 @@ How to use this file: read the contents list, then read only the entries your ch
 - L514: **A file from the phone is fetched only after the guards, kept in the chat's own folder, and handed to the turn as an attachment, never as the user's words** (v1.558.0)
 - L581: **A finished file goes back to the phone only from the work's own record, inside its folder, after a yes asked once per destination; a button press is a message, read after the guards, through the one answer path**
 - L662: **A paired computer uses this computer's models only through its "Use my models" switch, only a model that stays on this computer's network, with this computer's own work first, and never with this computer's keys leaving it** (v1.658.0)
-- L670: **A paired computer's task may ask the computer that sent it a question only while that computer's "Ask me questions about tasks I send it" switch is on, only from the task's own run, one question at a time and three a task, and the answer is fenced data from the sending computer only, never an OK** (v1.663.0)
+- L670: **A paired computer's task may ask the computer that sent it a question only while that computer's "Ask me questions about tasks I send it" switch is on, only from the task's own run, one question at a time and three a task, and the answer is fenced data from the sending computer only, never an OK** (v1.664.0)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
