@@ -54,7 +54,8 @@ import {
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Code2, Search } from "lucide-react";
 import { effortsFor, modelGroups, toolUnavailable, type CodingTool } from "@/lib/buildApp";
-import { recordLine, useCodingRecord } from "@/lib/scoreboard";
+import { RECORD_PANEL_TITLE, recordLine, useCodingRecord } from "@/lib/scoreboard";
+import { CodingRecordPanel } from "@/components/CodingRecordPanel";
 import {
   MENU_EDGE_PX,
   appTopLimit,
@@ -298,6 +299,11 @@ export function ModelPicker({
   const [place, setPlace] = useState<ModelMenuPlacement | null>(null);
   // Next leaps 28-a: read once per opening (never while closed).
   const record = useCodingRecord(recordFolder, open);
+  // Next leaps 28-b: "This folder's record", opened from the menu's quiet
+  // press (shown only when the folder has a record).
+  const [recordOpen, setRecordOpen] = useState(false);
+  const recordDoorRef = useRef<HTMLButtonElement | null>(null);
+  const hasRecord = !!recordFolder && !!record && record.rows.length > 0;
 
   const tool = useMemo(() => tools?.find((t) => t.id === value.tool) ?? null, [tools, value.tool]);
   const shownId = lockTool ? value.tool : browse || value.tool;
@@ -626,6 +632,12 @@ export function ModelPicker({
                 (foot.querySelector<HTMLElement>("button:not([disabled])") ?? foot.querySelector<HTMLElement>("[tabindex]"))?.focus();
                 return;
               }
+              // 28-b: then the quiet "This folder's record" press, once.
+              const door = recordDoorRef.current;
+              if (door && e.target !== door) {
+                door.focus();
+                return;
+              }
               // The panel lives at the end of the page: Tab leaves it and
               // goes back to the chip (arrows move inside it).
               close();
@@ -807,6 +819,20 @@ export function ModelPicker({
               {footer}
             </div>
           ) : null}
+          {hasRecord ? (
+            <button
+              ref={recordDoorRef}
+              type="button"
+              data-testid={`${testId}-record-open`}
+              onClick={() => {
+                close(false);
+                setRecordOpen(true);
+              }}
+              className="mx-1 mt-1 rounded-lg px-1.5 py-1 text-left text-[12px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+            >
+              {RECORD_PANEL_TITLE}
+            </button>
+          ) : null}
           <p data-testid={`${testId}-hint`} className="px-2.5 pb-1 pt-1.5 text-[11px] text-zinc-600">
             {footer ? PICKER_HINT_WITH_QUESTION : PICKER_HINT}
           </p>
@@ -814,6 +840,16 @@ export function ModelPicker({
           document.body,
         )
         : null}
+      {recordFolder ? (
+        <CodingRecordPanel
+          folder={recordFolder}
+          open={recordOpen}
+          onClose={() => {
+            setRecordOpen(false);
+            chipRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

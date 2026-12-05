@@ -1,0 +1,110 @@
+"use client";
+
+/**
+ * Next leaps 28-b (R4.32): THIS FOLDER'S RECORD — the panel the quiet press
+ * of the same name opens from either model menu of a coding session
+ * (Build › Code's ModelPicker, Chat › Code's ModelMenu). Read once each time
+ * it opens (`useRecordPanel`), never on a timer.
+ *
+ * For each tool and model: its 28-a line, then the same split by the kind of
+ * work ("Small fix: kept 3 of 4 (too few to judge)"), the usual time of a
+ * kept piece and its usual cost (pay per use, your plan and free on their
+ * own lines, never added). Above them, the one sentence the daemon says only
+ * when the counts allow it; below them, the model team's members with each
+ * role's record. Every word is the daemon's, every figure with its count.
+ * It chooses nothing: the menu is where the model is picked.
+ *
+ * One column top to bottom (it reads the same at 390 px); one quiet Close.
+ */
+
+import { Modal } from "@/components/Modal";
+import { RECORD_PANEL_TITLE, useRecordPanel } from "@/lib/scoreboard";
+
+export function CodingRecordPanel({
+  folder,
+  open,
+  onClose,
+}: {
+  folder: string | null | undefined;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const got = useRecordPanel(folder, open);
+  if (!open) return null;
+  return (
+    <Modal label={RECORD_PANEL_TITLE} onClose={onClose} testId="record-panel" className="w-full max-w-xl">
+      <div className="flex max-h-[85vh] min-w-0 flex-col gap-3 overflow-y-auto p-4 text-[13px] text-zinc-300">
+        <h2 className="text-[14px] font-medium text-zinc-100">{RECORD_PANEL_TITLE}</h2>
+        {got === "loading" ? (
+          <p data-testid="record-panel-loading" className="text-zinc-500">
+            Reading the record…
+          </p>
+        ) : got === "failed" ? (
+          <p data-testid="record-panel-failed" className="text-zinc-500">
+            The record could not be read just now.
+          </p>
+        ) : (
+          <>
+            {got.sentence ? (
+              <p data-testid="record-panel-sentence" className="break-words text-zinc-200">
+                {got.sentence}
+              </p>
+            ) : null}
+            {got.rows.length === 0 ? (
+              <p data-testid="record-panel-empty" className="text-zinc-500">
+                Nothing in this folder&apos;s record yet.
+              </p>
+            ) : (
+              <ul className="flex min-w-0 flex-col gap-2.5">
+                {got.rows.map((r, i) => (
+                  <li key={`${r.label}:${i}`} data-testid="record-panel-row" className="min-w-0">
+                    <p data-testid="record-panel-label" className="break-words font-medium text-zinc-200">
+                      {r.label}
+                    </p>
+                    <p className="break-words text-[12px] text-zinc-400">{r.words}</p>
+                    {[...r.kinds, ...(r.time ? [r.time] : []), ...r.cost].map((t) => (
+                      <p key={t} data-testid="record-panel-line" className="break-words text-[12px] text-zinc-500">
+                        {t}
+                      </p>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {got.team.length > 0 ? (
+              <div data-testid="record-panel-team" className="min-w-0 border-t border-white/[0.06] pt-2.5">
+                {got.teamNote ? <p className="text-[12px] text-zinc-500">{got.teamNote}</p> : null}
+                <ul className="mt-1 flex min-w-0 flex-col gap-1.5">
+                  {got.team.map((m) => (
+                    <li key={m.name} data-testid="record-panel-member" className="min-w-0">
+                      <p data-testid="record-panel-member-name" className="break-words text-zinc-200">
+                        {m.name}
+                        {m.model ? <span className="text-zinc-500">{` · ${m.model}`}</span> : null}
+                      </p>
+                      {m.roles.map((x) => (
+                        <p key={x.label} className="break-words text-[12px] text-zinc-500">
+                          {`${x.label}: ${x.words}`}
+                        </p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {got.note ? <p className="text-[12px] text-zinc-500">{got.note}</p> : null}
+          </>
+        )}
+        <div className="flex justify-end">
+          <button
+            type="button"
+            data-testid="record-panel-close"
+            onClick={onClose}
+            className="rounded-lg px-2.5 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

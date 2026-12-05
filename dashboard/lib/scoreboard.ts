@@ -123,3 +123,109 @@ export function useCodingRecord(folder: string | null | undefined, open: boolean
   }, [open, where]);
   return where && got?.folder === where ? got.record : null;
 }
+
+/* ------------------------------------------------------------------------ *
+ * Next leaps 28-b: THIS FOLDER'S RECORD, the panel a quiet press in either
+ * model menu opens (`GET /build/scoreboard/panel?folder=`,
+ * `harness/scoreboard_panel`). Each tool and model split by the kind of
+ * work, the usual time and cost of a kept piece (pay per use, your plan and
+ * free kept apart, never added), one comparison sentence when the counts
+ * allow it, and the model team's members beside it. The daemon writes every
+ * word (each figure with its count); this file only decodes them. Read once
+ * per opening of the panel, never on a timer (G7).
+ * ------------------------------------------------------------------------ */
+
+/** The press in both menus, and the panel's heading (VOCABULARY.md). */
+export const RECORD_PANEL_TITLE = "This folder's record";
+
+export interface RecordPanelRow {
+  label: string;
+  words: string;
+  kinds: string[];
+  time: string;
+  cost: string[];
+}
+
+export interface RecordPanelMember {
+  name: string;
+  model: string;
+  roles: { label: string; words: string }[];
+}
+
+export interface RecordPanel {
+  folder: string;
+  rows: RecordPanelRow[];
+  sentence: string;
+  team: RecordPanelMember[];
+  teamNote: string;
+  note: string;
+}
+
+function strings(v: unknown, cap = 400): string[] {
+  return Array.isArray(v) ? v.map((x) => str(x, cap)).filter((x) => x.trim() !== "") : [];
+}
+
+/** The daemon's answer, defensively: anything malformed reads as nothing. */
+export function decodeRecordPanel(raw: unknown): RecordPanel {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const rows = Array.isArray(o.rows) ? o.rows : [];
+  const team = Array.isArray(o.team) ? o.team : [];
+  return {
+    folder: str(o.folder, 4096),
+    rows: rows
+      .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
+      .map((r) => ({
+        label: str(r.label, 400),
+        words: str(r.words),
+        kinds: (Array.isArray(r.kinds) ? r.kinds : [])
+          .map((k) => (k && typeof k === "object" ? str((k as Record<string, unknown>).words) : ""))
+          .filter((k) => k.trim() !== ""),
+        time: str(r.time),
+        cost: strings(r.cost),
+      }))
+      .filter((r) => r.words.trim() !== ""),
+    sentence: str(o.sentence),
+    team: team
+      .filter((m): m is Record<string, unknown> => !!m && typeof m === "object")
+      .map((m) => ({
+        name: str(m.name, 120),
+        model: str(m.model, 320),
+        roles: (Array.isArray(m.roles) ? m.roles : [])
+          .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+          .map((x) => ({ label: str(x.label, 120), words: str(x.words, 200) }))
+          .filter((x) => x.label !== "" && x.words !== ""),
+      }))
+      .filter((m) => m.name !== ""),
+    teamNote: str(o.team_note),
+    note: str(o.note),
+  };
+}
+
+/** The panel's answer: "loading", the record, or "failed". Read each time
+ *  `open` turns true (and the folder is known), once; another folder's
+ *  answer, or the answer of an earlier opening, is never shown. */
+export function useRecordPanel(
+  folder: string | null | undefined,
+  open: boolean,
+): RecordPanel | "loading" | "failed" {
+  const [got, setGot] = useState<{ folder: string; panel: RecordPanel | "failed" } | null>(null);
+  const where = (folder || "").trim();
+  useEffect(() => {
+    if (!open || !where) return;
+    let live = true;
+    setGot(null);
+    Promise.resolve()
+      .then(() => get<unknown>(`/build/scoreboard/panel?folder=${encodeURIComponent(where)}`))
+      .then((raw) => {
+        if (live) setGot({ folder: where, panel: decodeRecordPanel(raw) });
+      })
+      .catch(() => {
+        if (live) setGot({ folder: where, panel: "failed" });
+      });
+    return () => {
+      live = false;
+    };
+  }, [open, where]);
+  if (!where) return "failed";
+  return got && got.folder === where ? got.panel : "loading";
+}
