@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Open Iron Jarvis on your phone (v1.663.0)
+## Open Iron Jarvis on your phone (v1.673.0)
 
 A **paired phone** opens Iron Jarvis itself: the chat, its cards, the bell
 and replies as they are written. It reaches your PC through **Tailscale**
