@@ -432,8 +432,23 @@ eval(decl("STARTUP_TIMEOUT_MS"));
 let clock = 1.7e12;
 Date.now = () => clock;
 const realSetImmediate = setImmediate;
-global.setTimeout = (fn, ms) => { const h = { fake: true }; realSetImmediate(fn); return h; };
+// Every fake timer runs on a later turn of the loop. A real timer that reads
+// the result must wait for those turns, never for a fixed time: node runs a
+// due real timer BEFORE that turn's immediates, so on a loaded runner a fixed
+// 100 ms read the state after one death of the chain (spawns 1, not 3: a
+// tests run that passed only on its retry). whenSettled(fn) runs fn once no
+// fake timer is pending, checked from the loop (the first death is a
+// nextTick after the script), at most 20 s.
+let fakePending = 0;
+global.setTimeout = (fn, ms) => {
+  const h = { fake: true }; fakePending += 1;
+  realSetImmediate(() => { fakePending -= 1; fn(); });
+  return h;
+};
 global.clearTimeout = () => {};
+const whenSettled = (fn, left = 2000) => {
+  realSetTimeout(() => (fakePending === 0 || left <= 0 ? fn() : whenSettled(fn, left - 1)), 10);
+};
 """
 
 _RESET_THEN_CAP = _CLOCK + r"""
@@ -449,13 +464,13 @@ const spawnFn = () => {
   return c;
 };
 startService("daemon", spawnFn);
-realSetTimeout(() => {
+whenSettled(() => {
   const rec = _services.daemon;
   const toast = notes.filter((n) => n.startsWith("toast:") && n.includes("no longer being restarted")).pop() || null;
   process.stdout.write(JSON.stringify({ spawns, rec: { restarts: rec.restarts, capped: !!rec.capped },
     daemon: shellState().services.daemon, toast, capMax: RESTART_CAP_MAX,
     windowMin: Math.round(RESTART_CAP_WINDOW_MS / 60000) }) + "\n");
-}, 200);
+});
 """
 
 
@@ -487,7 +502,7 @@ const spawnFn = () => {
 };
 const out = {};
 startService("daemon", spawnFn);
-realSetTimeout(() => {
+whenSettled(() => {
   out.fresh = shellState().services.daemon;
   clock += 3 * 60 * 60 * 1000;
   out.hoursLater = shellState().services.daemon;
@@ -499,7 +514,7 @@ realSetTimeout(() => {
     out.afterRestart = shellState().services.daemon;
     process.stdout.write(JSON.stringify(out) + "\n");
   }, 30);
-}, 100);
+});
 """
 
 
