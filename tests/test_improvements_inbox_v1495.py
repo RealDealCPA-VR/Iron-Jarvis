@@ -567,6 +567,8 @@ def test_every_home_link_is_the_screen_the_suggestion_lives_on(desk):
         # 21-a: the page that changes why Fix it tonight waits (Self-development
         # is off in a fresh install).
         "self_fix": "/settings?focus=self_dev_enabled",
+        # 03-c: the setting the offer answers.
+        "notice_offer": "/settings?focus=notice_calendar",
         # 03-a: the piece of work the suggestion is about.
         "noticed": "/chat?thread=t1",
         "wants": "/autonomy",
