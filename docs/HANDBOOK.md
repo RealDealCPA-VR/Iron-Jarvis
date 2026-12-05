@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.663.0 (2026-11-19).*
+holds itself to. Current as of v1.664.0 (2026-11-19).*
 
 ---
 
@@ -574,7 +574,7 @@ A client your goal names is read exactly as before.
 
 ---
 
-## Undo under the reply that made the change (v1.663.0)
+## Undo under the reply that made the change (v1.664.0)
 
 Under a chat reply that changed something, one quiet line now says what it
 changed: **Changed 3 things: 2 files, 1 setting**. It covers

@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.664.0
+
+**Undo under the reply that made the change.** Under a chat reply that changed something, one quiet line now says what it changed: **Changed 3 things: 2 files, 1 setting**.
+
 ## v1.663.0
 
 **Ask about earlier work from your phone.** Text "what did we finish this week?" from your phone (Telegram, Slack or email, whichever you set up) and the answer lists the week's work from Iron Jarvis's own record, one plain line per piece: its title, its day and how it stands.
@@ -77,7 +81,3 @@
 ## v1.649.0
 
 **A goal has an owner, finishes itself, and stops at its budget.** Say "keep chasing the suppliers until every quote is in" in chat and Iron Jarvis offers to **start a goal**, on a card you approve once.
-
-## v1.648.0
-
-**A change that may be making things worse says so, and offers to undo.** When a change you accepted on Improvements (an agent's new instructions, an improved skill, a working habit) is followed by worse work, its result under **Results of changes you accepted** now says so: **This change may be making things worse: 4 of 10 without help since, 7 of 10 before.**
