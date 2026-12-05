@@ -148,8 +148,10 @@ everything the record knows about each tool and model in this folder:
   added together: **Pay per use** in money (**measured** when it was the
   vendor's own figure, **estimated** when Iron Jarvis priced it), **Your
   plan** in tokens (a plan's work is never said in money) and **Free** for
-  your own models. A price that is not known is counted as **Cost not
-  known**, never as $0. Money for Chat › Code work is always said as
+  your own models. Work a model server of yours passed on to a cloud service
+  is not free: it is counted as pay per use, or as cost not known, the same
+  way **What it cost** counts it. A price that is not known is counted as
+  **Cost not known**, never as $0. Money for Chat › Code work is always said as
   estimated: its reply keeps no vendor figure.
 - **One plain sentence**, only when the counts allow it, for example "Here,
   Codex's work was kept more often than Claude Code's (9 of 10 against 2 of
