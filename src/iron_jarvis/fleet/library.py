@@ -982,6 +982,14 @@ LOAD_TIMEOUT_S = 300.0
 UNLOAD_TIMEOUT_S = 60.0
 REMOVE_TIMEOUT_S = 60.0
 PS_TIMEOUT_S = 3.0
+#: Ollama unloads in its scheduler AFTER it answers the request (``ollama ps``
+#: shows such a model as "Stopping..."), so one read straight after can still
+#: list it. Unload reads again, up to this many times, this far apart, before
+#: it says the server still lists it.
+UNLOAD_READS = 6
+UNLOAD_READ_GAP_S = 0.5
+#: The pause between those reads (a test hands in its own, never a sleep).
+_pause = time.sleep
 #: Ollama's ``keep_alive`` for Load: kept until Unload or Ollama restarts (a
 #: chat that reaches it later sends none, so Ollama keeps this one).
 KEEP_LOADED = -1
@@ -1015,7 +1023,8 @@ DOWNLOADING_WORDS = "{name} is downloading into {server} now. Cancel it first, o
 NOT_ANSWERING_WORDS = "{server} did not answer ({why}), so nothing was changed."
 TOO_BIG_ADVICE = (
     "Loaded, it uses {used} and this PC had {free} free, so it may answer slowly. "
-    "{fit} Ollama's own setting Context length changes it for every program."
+    "{fit} Ollama's own setting Context length changes it for every program; "
+    "then press Load again so chat plans for the new room at once."
 )
 
 
@@ -1257,6 +1266,76 @@ def pin_keys(node_id: str, model: str) -> list[str]:
     return [f"{p}::{n}" for p in pin_providers(node_id) for n in names]
 
 
+#: Which ``model_context_windows`` entries Load wrote (``{key: tokens}``),
+#: kept beside the settings file. A window Load wrote is the room the server
+#: HAD; the moment the server reports another one (its own Context length
+#: changed, an update changed its default), the live reading wins over it
+#: (``daemon/chat_turn._ladder_window_source``), while a window the user
+#: typed still wins over everything. An entry counts as Load's only while the
+#: setting still holds the very number Load wrote: Undo, or the user's own
+#: edit, makes it theirs again.
+SET_BY_LOAD_FILE = "model_windows_set_by_load.json"
+_set_by_load_guard = threading.Lock()
+_set_by_load: dict[str, dict[str, int]] = {}
+
+
+def _set_by_load_path(home: Any) -> Path | None:
+    try:
+        return Path(home) / SET_BY_LOAD_FILE if home else None
+    except TypeError:
+        return None
+
+
+def set_by_load(home: Any) -> dict[str, int]:
+    """The windows Load wrote under *home* (read once, then kept). Never
+    raises: a missing or unreadable file is "none"."""
+    path = _set_by_load_path(home)
+    if path is None:
+        return {}
+    key = str(path)
+    with _set_by_load_guard:
+        got = _set_by_load.get(key)
+        if got is None:
+            got = {}
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+                if isinstance(raw, dict):
+                    got = {str(k): v for k, v in raw.items()
+                           if isinstance(v, int) and not isinstance(v, bool) and v > 0}
+            except Exception:  # noqa: BLE001
+                got = {}
+            _set_by_load[key] = got
+        return dict(got)
+
+
+def _record_set_by_load(home: Any, keys: list[str], tokens: int) -> None:
+    """Remember that Load wrote *tokens* under *keys* (atomic write). Never
+    raises: not remembered = treated as the user's own window, as before."""
+    path = _set_by_load_path(home)
+    if path is None:
+        return
+    now = set_by_load(home)
+    for k in keys:
+        now[k] = tokens
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(now, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001
+        return
+    with _set_by_load_guard:
+        _set_by_load[str(path)] = now
+
+
+def written_by_load(config: Any, key: str, tokens: Any) -> bool:
+    """Is *config*'s window *tokens* under *key* the one Load wrote (and not
+    one the user typed or put back)? Never raises."""
+    try:
+        return set_by_load(getattr(config, "home", None)).get(str(key)) == tokens
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def pin_context(d: Any, node_id: str, model: str, tokens: int, *, actor: str = "model_library") -> bool:
     """Write *tokens* as *model*'s window on *node_id* through the settings
     writer (journaled, so Undo puts it back). Read, compared and written
@@ -1277,6 +1356,7 @@ def pin_context(d: Any, node_id: str, model: str, tokens: int, *, actor: str = "
         for k in keys:
             now[k] = tokens
         writer.apply({"model_context_windows": now}, actor=actor)
+        _record_set_by_load(getattr(writer.platform.config, "home", None), keys, tokens)
     return True
 
 
@@ -1390,6 +1470,14 @@ def unload(d: Any, node_id: str, model: str) -> dict[str, Any]:
             _ollama_call(d, target, "POST", "/api/generate", {"model": name, "keep_alive": 0}, UNLOAD_TIMEOUT_S)
         after, why = loaded_on(target, auth_headers(d, target))
         still = next((x for x in after if same_model(x["id"], name)), None)
+        # Taken but not done yet: Ollama stops the model after it answers.
+        # Read again (bounded) before saying it is still there.
+        reads = 1
+        while was is not None and (still is not None or why) and reads < UNLOAD_READS:
+            _pause(UNLOAD_READ_GAP_S)
+            after, why = loaded_on(target, auth_headers(d, target))
+            still = next((x for x in after if same_model(x["id"], name)), None)
+            reads += 1
     _check_again(d)
     shown = entry_for(name).name if entry_for(name) is not None else name
     if was is None:
@@ -1506,13 +1594,15 @@ def remove(d: Any, node_id: str, model: str, *, confirmed: bool = False) -> dict
 
 async def announce(d: Any, action: str, result: dict[str, Any], *, by: str) -> None:
     """One event for an action that changed something (a model loaded, one
-    that was loaded unloaded, one removed); nothing for one that changed
-    nothing. Never raises."""
+    the server no longer lists as loaded, one removed); nothing for one that
+    changed nothing or that the server did not confirm. Never raises."""
     from ..core.events import EventType
 
     changed = {
         LOAD: result.get("loaded") is True,
-        UNLOAD: result.get("was_loaded") is True,
+        # Only an unload the server's own list confirms (never one it took
+        # but still lists: Activity says what really happened).
+        UNLOAD: result.get("unloaded") is True,
         REMOVE: result.get("removed") is True,
     }.get(action, False)
     bus = getattr(getattr(d, "platform", None), "event_bus", None)

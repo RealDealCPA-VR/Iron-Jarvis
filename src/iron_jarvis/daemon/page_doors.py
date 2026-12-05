@@ -877,7 +877,11 @@ STEPS: tuple[PageStep, ...] = (
         "Cancel. From chat, model_library says what fits and model_download downloads one: the user approves "
         "it on a card that shows its size and the free space after, every time, and a download that would "
         "leave less than a tenth of the drive free is refused. Iron Jarvis cannot download for LM Studio, "
-        "llama.cpp or vLLM: those download models in their own app. A downloaded model is then picked in the "
+        "llama.cpp or vLLM: those download models in their own app. On the library's Installed list each "
+        "model on Ollama can be loaded (kept in memory; the room Ollama gave it is read back and written for "
+        "chat), unloaded, or removed one at a time; from chat model_load, model_unload and model_remove do the "
+        "same, and Remove asks on a card every time because it cannot be undone. Only Ollama can do this for "
+        "now: for vLLM, LiteLLM, LM Studio and llama.cpp the list says why. A downloaded model is then picked in the "
         f"model menu above the message box, or made the default in {CONNECTIONS_PLACE}. The small starter "
         f"model ({STARTER_MODEL_NAME}) is also offered by a new chat's \"{CONNECT_DOORS_WORDS}\" choices while "
         "no model is set up. Say so plainly and point there.",

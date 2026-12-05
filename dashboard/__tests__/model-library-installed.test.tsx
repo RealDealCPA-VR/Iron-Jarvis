@@ -66,7 +66,14 @@ vi.mock("@/lib/api", () => ({
   patch: vi.fn(() => Promise.resolve({})),
   del: vi.fn(() => Promise.resolve({})),
 }));
-vi.mock("@/lib/useEvents", () => ({ useEvents: () => ({ events: hooks.events, connected: true }) }));
+// Filters by `types` as the real hook does (it subscribes to those types
+// only), so a tab that stops listening for model.loaded misses it here too.
+vi.mock("@/lib/useEvents", () => ({
+  useEvents: (_limit?: number, opts?: { types?: readonly string[] }) => ({
+    events: opts?.types ? hooks.events.filter((e) => opts.types!.includes(e.type)) : hooks.events,
+    connected: true,
+  }),
+}));
 
 import { ModelLibrary } from "@/components/fleet/ModelLibrary";
 
@@ -210,14 +217,17 @@ describe("Model servers › Models › Installed", () => {
     expect(screen.getByTestId("installed-unload-qwen3:8b")).toBeTruthy();
   });
 
-  it("a model loaded elsewhere (chat) reads the list again", async () => {
-    const { rerender } = render(<ModelLibrary />);
-    await screen.findByTestId("installed-list");
-    expect(libraryReads()).toBe(1);
-    hooks.events = [
-      { id: "e1", type: "model.loaded", payload: { node_id: "box", model: "qwen3:8b", by: "chat" }, session_id: null, ts: "" },
-    ];
-    rerender(<ModelLibrary />);
-    await waitFor(() => expect(libraryReads()).toBe(2));
-  });
+  it.each(["model.loaded", "model.unloaded", "model.removed"])(
+    "a %s event from elsewhere (chat) reads the list again",
+    async (type) => {
+      const { rerender } = render(<ModelLibrary />);
+      await screen.findByTestId("installed-list");
+      expect(libraryReads()).toBe(1);
+      hooks.events = [
+        { id: "e1", type, payload: { node_id: "box", model: "qwen3:8b", by: "chat" }, session_id: null, ts: "" },
+      ];
+      rerender(<ModelLibrary />);
+      await waitFor(() => expect(libraryReads()).toBe(2));
+    },
+  );
 });

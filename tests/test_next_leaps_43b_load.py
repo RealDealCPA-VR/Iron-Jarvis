@@ -54,9 +54,12 @@ class Ollama:
         self.loaded: dict[str, int] = {}
         #: The room Ollama gives a model loaded with no size of its own.
         self.auto_ctx = 32768
-        #: "ok" | "sticky" (an unload it takes but does not do) | "no_context"
-        #: (an older Ollama that does not report context_length)
+        #: "ok" | "sticky" (an unload it takes but does not do) | "slow" (an
+        #: unload it does after it answers, as Ollama's scheduler does: the
+        #: next /api/ps still lists the model, the one after does not) |
+        #: "no_context" (an older Ollama that does not report context_length)
         self.mode = "ok"
+        self.stopping: set[str] = set()
         self.pull_started = threading.Event()
         self.release = threading.Event()
         outer = self
@@ -94,6 +97,9 @@ class Ollama:
                         if outer.mode != "no_context":
                             row["context_length"] = ctx
                         rows.append(row)
+                    for n in list(outer.stopping):  # "Stopping...": gone after this read
+                        outer.loaded.pop(n, None)
+                    outer.stopping.clear()
                     return self._json(200, {"models": rows})
                 return self._json(404, {})
 
@@ -105,7 +111,9 @@ class Ollama:
                     if name not in outer.installed:
                         return self._json(404, {"error": f"model '{name}' not found"})
                     if body.get("keep_alive") == 0:
-                        if outer.mode != "sticky":
+                        if outer.mode == "slow":
+                            outer.stopping.add(name)
+                        elif outer.mode != "sticky":
                             outer.loaded.pop(name, None)
                         return self._json(200, {"model": name, "done": True, "done_reason": "unload"})
                     ctx = (body.get("options") or {}).get("num_ctx") or outer.auto_ctx
@@ -305,8 +313,60 @@ def test_a_model_that_needs_more_than_was_free_says_so_and_names_what_fits(tmp_p
     assert f"uses {L.fmt_room(used)} and this PC had 10 GB free" in out["advice"]
     assert "Holds about 39 pages at once (32k) would fit." in out["advice"]
     assert "Context length" in out["advice"] and out["advice"] in out["words"]
+    assert "then press Load again" in out["advice"]
     # It still loaded, and the window written is the room it REALLY has.
     assert d.platform.config.model_context_windows["fleet-box::qwen3:8b"] == 65536
+
+
+class _Sampler:
+    """The sampler's last snapshot of each node: what the Model servers page's
+    own probe read (``probes.probe_node`` against the stand-in)."""
+
+    def __init__(self) -> None:
+        self.snaps: dict[str, Any] = {}
+
+    def read(self, node: FleetNode) -> None:
+        from iron_jarvis.fleet import probes
+
+        self.snaps[node.id], _ = probes.probe_node(node)
+
+    def latest(self, node_id: str):
+        return self.snaps.get(node_id)
+
+
+def test_a_window_load_wrote_yields_when_the_server_reports_another_room(tmp_path, ollama, monkeypatch):
+    # A 16 GB PC: Ollama gives 64k; the user then lowers Ollama's own Context
+    # length and Ollama reloads the model at 32k. The window Load wrote must
+    # not keep chat planning for 64k (Ollama would cut the start silently).
+    from iron_jarvis.daemon.chat_turn import _ladder_window_source
+    from iron_jarvis.daemon.routes.settings import config_writer
+
+    ollama.auto_ctx = 65536
+    node = _box(ollama.url)
+    d, *_ = _wire(tmp_path, [node], monkeypatch=monkeypatch)
+    sampler = _Sampler()
+    d.platform.fleet, d.platform.fleet_sampler = d.fleet, sampler
+    assert L.load(d, "box", QWEN)["pinned"] is True
+    sampler.read(node)
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (65536, "pin")
+    # The server's room shrinks (Ollama reloaded it at its new setting).
+    ollama.loaded[QWEN] = 32768
+    sampler.read(node)
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (32768, "endpoint")
+    # Remembered across a restart (read again from the file beside the settings).
+    L._set_by_load.clear()
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (32768, "endpoint")
+    # Not loaded now: the server says nothing, the window Load wrote answers.
+    ollama.loaded.clear()
+    sampler.read(node)
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (65536, "pin")
+    # A window the user typed is theirs: it wins over the live reading.
+    ollama.loaded[QWEN] = 32768
+    sampler.read(node)
+    wins = dict(d.platform.config.model_context_windows)
+    wins["fleet-box::qwen3:8b"] = 40960
+    config_writer(d).apply({"model_context_windows": wins}, actor="settings")
+    assert _ladder_window_source(d, "fleet-box", QWEN) == (40960, "pin")
 
 
 def test_load_refuses_a_model_that_is_not_installed_before_any_load(tmp_path, ollama, monkeypatch):
@@ -336,11 +396,40 @@ def test_unload_frees_it_and_says_so_only_when_it_is_gone(tmp_path, ollama, monk
     assert [e[0] for e in seen if e[0].startswith("model.") and "download" not in e[0]] == [
         EventType.MODEL_UNLOADED
     ]
-    # A server that takes the request but keeps it loaded is said so.
+    # A server that takes the request but keeps it loaded is said so, after
+    # reading again a bounded number of times (an injected pause, no sleep).
+    pauses: list[float] = []
+    monkeypatch.setattr(L, "_pause", pauses.append)
     ollama.mode = "sticky"
     L.load(d, "box", QWEN)
     sticky = L.unload(d, "box", QWEN)
     assert sticky["unloaded"] is False and "still lists it as loaded" in sticky["words"]
+    assert pauses == [L.UNLOAD_READ_GAP_S] * (L.UNLOAD_READS - 1)
+
+
+async def test_an_unload_the_server_does_a_moment_later_is_confirmed_and_only_a_confirmed_one_is_announced(
+    tmp_path, ollama, monkeypatch
+):
+    # Ollama stops a model in its scheduler AFTER it answers: the first read
+    # still lists it. Unload reads again and says "Unloaded" once it is gone.
+    d, _, seen = _wire(tmp_path, [_box(ollama.url)], monkeypatch=monkeypatch)
+    pauses: list[float] = []
+    monkeypatch.setattr(L, "_pause", pauses.append)
+    ollama.mode = "slow"
+    L.load(d, "box", QWEN)
+    out = L.unload(d, "box", QWEN)
+    assert out["unloaded"] is True and out["words"].startswith("Unloaded Qwen3 8B"), out
+    assert pauses == [L.UNLOAD_READ_GAP_S] and ollama.loaded == {}
+    await L.announce(d, L.UNLOAD, out, by="page")
+    assert [e[0] for e in seen if e[0] == EventType.MODEL_UNLOADED] == [EventType.MODEL_UNLOADED]
+    # One the server took but still lists: words say so, and NO event (Activity
+    # never claims an unload the server did not confirm).
+    ollama.mode = "sticky"
+    L.load(d, "box", QWEN)
+    stuck = L.unload(d, "box", QWEN)
+    assert stuck["was_loaded"] is True and stuck["unloaded"] is False
+    await L.announce(d, L.UNLOAD, stuck, by="page")
+    assert len([e for e in seen if e[0] == EventType.MODEL_UNLOADED]) == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -619,3 +708,15 @@ def test_activity_has_one_line_for_each_load_unload_and_removal(tmp_path, ollama
     # A load of a model already loaded is still a load (kept until Unload); an
     # unload of one that was not loaded changed nothing and is not a line.
     assert sorted(shown) == sorted(["model.loaded", "model.loaded", "model.unloaded", "model.removed"]), shown
+
+
+def test_the_feature_lookup_line_for_local_models_names_load_unload_and_remove():
+    # Chat answers "can Iron Jarvis unload a model for me?" from the library's
+    # page step (a question arms the reader only): it must name the presses.
+    from iron_jarvis.daemon import page_doors
+
+    (step,) = [s for s in page_doors.STEPS if s.id == "local_model"]
+    line = page_doors.line_without_reply_press(step)
+    for word in ("model_load", "model_unload", "model_remove", "cannot be undone", "Only Ollama"):
+        assert word in line, word
+    assert LT.library_tools_for("can Iron Jarvis unload a model for me?") == [LT.READER]

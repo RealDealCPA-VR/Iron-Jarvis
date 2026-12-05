@@ -11957,6 +11957,31 @@ def _context_window_source(d, provider: str, model: str) -> "tuple[int | None, s
     return n, src
 
 
+def _live_room_over_load_pin(d, provider: str, model: str, key: str, n: int) -> "int | None":
+    """The server's own reading of *model*'s room when the pin *key* = *n*
+    is one the model library's Load wrote and the reading differs; else
+    ``None``. A cached read (the sampler's last snapshot), never a request.
+    Never raises."""
+    if key != f"{provider}::{model}":
+        return None
+    try:
+        from ..fleet.library import written_by_load
+
+        if not written_by_load(d.platform.config, key, n):
+            return None
+        fleet = getattr(d.platform, "fleet", None)
+        if fleet is None:
+            return None
+        from ..fleet.windows import probed_window
+
+        live = probed_window(fleet, getattr(d.platform, "fleet_sampler", None), provider, model)
+    except Exception:  # noqa: BLE001 — the pin answers as before
+        return None
+    if isinstance(live, int) and not isinstance(live, bool) and live > 0 and live != n:
+        return int(live)
+    return None
+
+
 def _ladder_window_source(d, provider: str, model: str) -> "tuple[int | None, str]":
     """``(window, source)`` — the SAME ladder as :func:`_context_window`
     (which delegates here; every existing caller keeps the plain-int shape),
@@ -11994,6 +12019,16 @@ def _ladder_window_source(d, provider: str, model: str) -> "tuple[int | None, st
             except (TypeError, ValueError):
                 continue
             if n > 0:
+                # Next leaps 43-b: a window the model library's Load wrote
+                # is the room the server HAD. When the server's own reading
+                # (the fleet probe, below) now says another room, that
+                # reading wins: planning for the old, larger room would let
+                # Ollama cut the start without a word. A window the user
+                # typed still wins over everything (fleet/library
+                # ``written_by_load``).
+                live = _live_room_over_load_pin(d, provider, model, key, n)
+                if live:
+                    return live, "endpoint"
                 return n, "pin"
     # v1.201.0 (envelope Wave A3): the MEASURED envelope speaks between the
     # pin and the fleet probe. An explicit user pin still wins above; only a
