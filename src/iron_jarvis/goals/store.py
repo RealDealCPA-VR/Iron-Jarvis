@@ -234,6 +234,7 @@ class GoalStore:
         done_when: str = "",
         local_only: bool = False,
         mode: str = "live",
+        understood_json: str = "",
     ) -> GoalContractRecord:
         """Validate + persist one goal (raises ``ValueError`` with the reason).
         ``chat_thread_id`` (idea 39, 39-a): the chat it was set up from, where
@@ -276,6 +277,8 @@ class GoalStore:
             local_only=local_only is True,
             # Leap 06-c: a goal from chat waits to be kept (rehearse_first).
             mode="rehearse_first" if str(mode or "live") == "rehearse_first" else "live",
+            # Intent-first release 5: the understanding step's kept list.
+            understood_json=str(understood_json or "") if isinstance(understood_json, str) else "",
         )
         with session_scope(self.engine) as db:
             db.add(record)

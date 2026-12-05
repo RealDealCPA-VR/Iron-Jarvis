@@ -538,6 +538,11 @@ async def _open_session(d, body: SessionCreate):
     # runtime arms it for every lease of the run (and a continue keeps
     # it). None named: exactly as before.
     run_options: dict[str, Any] = {"local_only": True} if body.local_only else {}
+    # Intent-first release 5: the user's own words for the run's
+    # understanding step (``capability_search/task_step``).
+    from ...capability_search.task_step import door_words as _door_words
+
+    run_options.update(_door_words(body))
     account = " ".join(str(body.account or "").split())
     if account:
         from ...iron_proxy import choice as _choice

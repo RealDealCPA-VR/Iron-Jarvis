@@ -717,7 +717,16 @@ class GoalEngine:
         if getattr(goal, "local_only", False) is True:
             options = dict(kw.get("options") or {})
             options["local_only"] = True
-            return {"options": options}
+            kw = {"options": options}
+        # Intent-first release 5: the list the understanding step named when
+        # the user described the goal rides every try; the step is never
+        # asked on the try's task (it holds the goal's progress). A goal
+        # made before release 5 has none: the word rules, as before.
+        from ..capability_search import task_step as _task_step
+
+        kept = _task_step.stored(getattr(goal, "understood_json", "") or "")
+        if kept is not None:
+            kw = {"options": {**dict(kw.get("options") or {}), _task_step.STEP_TOOLS_OPTION: kept}}
         return kw
 
     async def run_iteration(
@@ -1007,6 +1016,11 @@ class GoalEngine:
         options: dict[str, Any] = {_rehearsal.REHEARSAL_OPTION: rehearsal}
         if (report_kw.get("options") or {}).get("local_only"):
             options["local_only"] = True  # Local only stays local
+        from ..capability_search.task_step import STEP_TOOLS_OPTION as _STEP_TOOLS
+
+        if (report_kw.get("options") or {}).get(_STEP_TOOLS):
+            # Intent-first release 5: a rehearsed try is armed as a real one.
+            options[_STEP_TOOLS] = report_kw["options"][_STEP_TOOLS]
         if await asyncio.to_thread(_cd.report_target_of, self.p.engine, "goal", goal.id):
             # A side door: the real try writes one report into the goal's chat.
             await asyncio.to_thread(

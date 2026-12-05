@@ -268,8 +268,17 @@ class GoalStartTool(Tool):
 
         # Idea 39 (39-a): made in a chat, each try reports there.
         report_chat = await asyncio.to_thread(report_chat_for, self.platform, ctx)
+        # Intent-first release 5: what THIS chat reply's own step read in the
+        # user's message is kept with the goal for every try (never the
+        # contract text the model wrote).
+        import json as _json
+
+        from ..capability_search.task_step import chat_step_list
+
+        _kept = chat_step_list(ctx)
         try:
             record = await engine.create_goal(
+                understood_json=_json.dumps(_kept, ensure_ascii=True, sort_keys=True) if _kept else "",
                 name=text[:60],
                 contract_text=text,
                 agent_name=agent,

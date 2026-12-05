@@ -242,6 +242,17 @@ class SessionCreate(BaseModel):
     #: (``agents.hand_off_guard``). Stored on the row, so it holds across a
     #: restart.
     handed_from_turn: str = ""
+    #: Intent-first release 5: the user's OWN words for this run (a chat's
+    #: hand-off sends the message the user typed; the task it sends also
+    #: holds a recap the model wrote). Kept in the run's options for the
+    #: understanding step (``capability_search/task_step``); "" = the task
+    #: itself when the run is unattributed (the New task box), else none.
+    own_words: str = ""
+
+    @field_validator("own_words", mode="before")
+    @classmethod
+    def _own_words_text(cls, v: Any) -> str:
+        return "" if not isinstance(v, str) else v[:4000]
 
     @field_validator("account", mode="before")
     @classmethod
@@ -2329,6 +2340,13 @@ class SpawnBody(BaseModel):
     # Same contract as SessionCreate.handed_from_turn (v1.529.0): a turn that
     # hands off to one of YOUR agents, posted by two windows, starts one run.
     handed_from_turn: str = ""
+    # Same contract as SessionCreate.own_words (intent-first release 5).
+    own_words: str = ""
+
+    @field_validator("own_words", mode="before")
+    @classmethod
+    def _own_words_text(cls, v: Any) -> str:
+        return "" if not isinstance(v, str) else v[:4000]
 
     @field_validator("origin")
     @classmethod

@@ -2185,6 +2185,17 @@ async def _first_spawn(d, turn: str) -> dict[str, Any] | None:
     return None if row is None else _session_view(row, d)
 
 
+def _spawn_options(body: Any) -> "dict[str, Any] | None":
+    """The spawned run's options: Local only (v1.332.0) and the user's own
+    words for its understanding step (intent-first release 5). None when
+    neither (exactly as before)."""
+    from ...capability_search.task_step import door_words
+
+    out: dict[str, Any] = {"local_only": True} if getattr(body, "local_only", False) else {}
+    out.update(door_words(body))
+    return out or None
+
+
 async def spawn_door(d, name: str, body: SpawnBody, *, before_start: Any = None) -> dict[str, Any]:
     """The whole ``POST /agents/{name}/spawn`` door (lifted out of the route in
     fourth plan G28, DT1, behaviour unchanged): the hand-off guard, the run
@@ -2304,7 +2315,7 @@ async def spawn_door(d, name: str, body: SpawnBody, *, before_start: Any = None)
             max_steps=getattr(rec, "max_steps", None) if rec is not None else None,
             # LOCAL ONLY RIDES THE ESCALATION (v1.332.0): stored on the row; a
             # provider off this network is refused inside create_session (409).
-            options={"local_only": True} if getattr(body, "local_only", False) else None,
+            options=_spawn_options(body),
             # v1.344.0: what the chat already ran this turn rides the
             # custom-agent escalation too (SpawnBody.prior_tool_results).
             prior_tool_results=getattr(body, "prior_tool_results", None),

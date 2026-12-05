@@ -2719,6 +2719,17 @@ def build_platform(
             )
             if knob["skip_memory"]:
                 fire_options["skip_memory"] = True
+            # Intent-first release 5: the list the understanding step named
+            # when the user described this schedule rides every run of it;
+            # the step is never asked again on the task this run reads (by
+            # now it may hold an earlier job's result or a script's output).
+            # A schedule made before release 5 has none: the word rules, as
+            # before.
+            from .capability_search import task_step as _task_step
+
+            _kept_list = _task_step.stored(payload.get(_task_step.PAYLOAD_KEY))
+            if _kept_list is not None:
+                fire_options[_task_step.STEP_TOOLS_OPTION] = _kept_list
             if knob["workspace_root"]:
                 # Only a run that ASKED for a folder has its rules file read.
                 fire_options["folder_rules"] = True

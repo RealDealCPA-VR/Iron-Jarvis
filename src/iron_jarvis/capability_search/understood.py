@@ -242,6 +242,10 @@ OFF_WORDS = {
     "short": "the message has too few words",
     "error": "the check whether to look it up failed",
     "surface": "this place (such as the browser sidebar) cannot use anything it would name",
+    # Intent-first release 5: an agent run's reasons.
+    "not_typed": "this run was not typed by the user (a schedule or goal made before it kept a list, the phone, "
+                 "or another tool), so it is armed by the word rules alone",
+    "helper": "this run is a coding session's helper, which works with the session's own tools",
 }
 FAILED_WORDS = {
     "no_words": "the message has no words of its own",
@@ -415,7 +419,12 @@ def _report_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
                 + (f" (it only touches on: {touched})" if touched else "")
                 + ", so nothing it named was offered to the reply.", *tail]
     used = str(rec.get("used") or "")
-    if state == STATE_LATE:
+    if rec.get("kept") and state == STATE_ANSWERED:
+        # Intent-first release 5: a schedule's or goal's run carries the list
+        # the step named when the user described it (not asked again).
+        head = (f"The understanding step answered{took} when the schedule or goal was described, and its list "
+                "was kept for every run (it is not asked again on a run's task).")
+    elif state == STATE_LATE:
         head = (f"The understanding step answered{took}, but only after the reply could use it: nothing it named "
                 "reached the reply.")
     elif used == USED_FIRST:

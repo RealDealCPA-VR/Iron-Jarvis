@@ -388,6 +388,10 @@ def _working(d, live_sessions: "list[Any]", writing: int, chat_replies: int, wor
     return bool(replies_working or sessions_working or writing or working_panes)
 
 
+#: Intent-first release 5: "leave the schedule's kept list as it is".
+_KEEP_UNDERSTOOD: Any = object()
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
     # v1.420.0 (C6.10): the daemon-owned chat turns (``durable_turns``, made
@@ -815,12 +819,33 @@ def register(app: FastAPI, d) -> None:
         except ScheduleRefused as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
 
+    async def _understood_for(kind: str, payload: dict) -> "dict[str, Any] | None":
+        """Intent-first release 5: the understanding step, ONCE, on the words
+        the user typed for a TASK schedule, on the model its runs will use;
+        the list it names is kept with the schedule for every run. None
+        when the step gave no usable answer (its runs arm on the word rules,
+        and it is not asked again). Never raises."""
+        from ...capability_search import task_step as _ts
+
+        if kind != "task" or not isinstance(payload, dict):
+            return None
+        provider = payload.get("provider") if isinstance(payload.get("provider"), str) else None
+        model = payload.get("model") if isinstance(payload.get("model"), str) else None
+        routed, record = await _ts.understand(d.platform, payload.get("task"), provider, model,
+                                              wait_s=_ts.SAVE_STEP_WAIT_S)
+        return _ts.kept_list(_ts.tools_of(routed), record)
+
     @app.post("/schedules")
     async def add_schedule(body: ScheduleAdd) -> dict[str, Any]:
-        payload = body.payload or {}
+        from ...capability_search import task_step as _ts
+
+        payload = _ts.scrub(dict(body.payload or {}))
         # Off the loop (v1.299.0): the knob check may probe a folder and
         # add_task writes SQLite — this is the daemon's ONE event loop.
         await asyncio.to_thread(_check_schedule_payload, body.name, body.kind, payload)
+        kept = await _understood_for(body.kind, payload)
+        if kept is not None:
+            payload[_ts.PAYLOAD_KEY] = kept
         try:
             rec = await asyncio.to_thread(
                 d.platform.scheduler.add_task,
@@ -829,7 +854,7 @@ def register(app: FastAPI, d) -> None:
                 run_at=body.run_at,
                 interval_seconds=body.interval_seconds,
                 kind=body.kind,
-                payload=body.payload,
+                payload=payload,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That schedule could not be saved.", exc))
@@ -856,10 +881,20 @@ def register(app: FastAPI, d) -> None:
                 status_code=400, detail="set only one of cron, run_at, interval_seconds"
             )
         kind = body.kind if body.kind is not None else rec.kind
+        before = rec.decoded_payload()
         merged = _knobs.merge_payload(
-            rec.decoded_payload(), body.payload_set, body.payload_unset
+            before, body.payload_set, body.payload_unset
         )
         await asyncio.to_thread(_check_schedule_payload, name, kind, merged)
+        # Intent-first release 5: the user typed NEW words for what it does,
+        # so the understanding step reads them once (the old list described
+        # the old words); any other edit keeps the stored list as it is.
+        from ...capability_search import task_step as _ts
+
+        understood: Any = _KEEP_UNDERSTOOD
+        old_task = before.get("task") if isinstance(before, dict) else None
+        if kind == "task" and isinstance(merged, dict) and merged.get("task") != old_task:
+            understood = await _understood_for(kind, merged)
         try:
             rec = await asyncio.to_thread(
                 lambda: d.platform.scheduler.update_task(
@@ -870,6 +905,7 @@ def register(app: FastAPI, d) -> None:
                     kind=body.kind,
                     payload=merged,
                     enabled=body.enabled,
+                    **({} if understood is _KEEP_UNDERSTOOD else {"understood": understood}),
                 )
             )
         except ValueError as exc:

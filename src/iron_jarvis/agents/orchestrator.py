@@ -3259,6 +3259,13 @@ class Orchestrator:
         from ..providers.background_call import RUN_OPTION as _BG_OPTION
 
         options.pop(_BG_OPTION, None)
+        # Intent-first release 5: the understanding step of a follow-up on a
+        # run the user typed reads the NEW message (the follow-up's task is a
+        # recap holding the earlier result); any other run keeps none.
+        from ..capability_search.task_step import OWN_WORDS_OPTION as _OWN, own_words as _own_words
+
+        if options.pop(_OWN, None) and _own_words(message):
+            options[_OWN] = _own_words(message)
         if getattr(prev, "origin", None) == MISSION_ORIGIN:
             # A MISSION'S FOLLOW-UP KEEPS THE USER'S OWN WORDS (v1.309.0). The
             # recap above is MODEL-facing (it must carry the earlier task and

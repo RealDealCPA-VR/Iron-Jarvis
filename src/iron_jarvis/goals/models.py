@@ -215,6 +215,13 @@ class GoalContractRecord(SQLModel, table=True):
     #: a try nobody asked for starts nothing until it is kept. Additive;
     #: NULL reads as live.
     mode: str | None = Field(default="live")
+    #: Intent-first release 5: what the understanding step named when the
+    #: user described the goal (``capability_search/task_step``: ``{"tools",
+    #: "record"}``, feature names only), kept for every try; the step is not
+    #: asked again on a try's task (it holds the goal's progress). "" = none
+    #: (a goal made before release 5: its tries arm on the word rules).
+    #: Additive column.
+    understood_json: str = ""
 
     # -- never-raising decoded views ---------------------------------------
     # (the store's loads must not die on a hand-edited or half-written row)

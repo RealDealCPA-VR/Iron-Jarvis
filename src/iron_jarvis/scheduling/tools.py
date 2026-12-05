@@ -113,6 +113,16 @@ class ScheduleCreateTool(Tool):
             payload = dict(payload or {})
             if task:
                 payload["task"] = task
+            # Intent-first release 5: a kept list is written only by the
+            # understanding step, never by the model's payload. What this
+            # chat reply's own step read in the USER's message is kept with
+            # the schedule for every run (never the task the model wrote).
+            from ..capability_search import task_step as _ts
+
+            _ts.scrub(payload)
+            _kept = _ts.chat_step_list(ctx)
+            if _kept is not None:
+                payload[_ts.PAYLOAD_KEY] = _kept
             if not str(payload.get("task") or "").strip():
                 return ToolResult(ok=False, error=(
                     "a task schedule needs `task`: what to do each time, in the user's own words"))

@@ -4162,6 +4162,18 @@ class RouteFirst:
         return (int(usage.get("input_tokens", 0) or 0), int(usage.get("output_tokens", 0) or 0), 1)
 
 
+def _set_chat_step(first: Any) -> None:
+    """Intent-first release 5: the turn's own step, for a schedule or goal a
+    tool of this reply makes (``capability_search/task_step.chat_step_list``).
+    Never raises."""
+    try:
+        from ..capability_search.task_step import CHAT_STEP
+
+        CHAT_STEP.set(first)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *,
                       low_trust: bool, plain_chat: bool, record: Any = None,
                       tool_ceiling: Any = None) -> "RouteFirst | None":
@@ -4185,6 +4197,10 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
     (``route.pick_limit`` of its ``max_tools``), and a model of the user's OWN
     (``providers.is_own_model_provider``) gets the longer head start."""
     off = "error"
+    # Intent-first release 5: a schedule or goal this reply makes keeps what
+    # THIS reply's step read in the user's message (``task_step.CHAT_STEP``);
+    # cleared first so no other reply's step is ever read.
+    _set_chat_step(None)
     try:
         from ..capability_search import route as _route
 
@@ -4209,6 +4225,7 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
                 d, body, provider, model, window=window, only=only, limit=limit)
             if record is not None:
                 record.route = first
+            _set_chat_step(first)
             return first
     except Exception:  # noqa: BLE001 — nothing is looked up; the turn goes on
         log.debug("route-first start failed", exc_info=True)

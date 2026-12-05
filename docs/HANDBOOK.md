@@ -129,6 +129,16 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A task, schedule or goal described in plain words starts with what it needs (v1.681.0)
+
+A task you type, and a schedule or goal you describe in your own words, now
+starts with the tools the job needs even when your words do not name them.
+A schedule or goal works this out once, when you describe it, and keeps it
+for every run. Nothing to set up: messages from your phone, Local only, Ask
+first and approval cards work as before.
+
+---
+
 ## Drag steps into and out of an If or a For each (v1.680.0)
 
 On the Workflows page you can now build an **If** or a **For each** on the

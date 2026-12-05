@@ -326,6 +326,14 @@ def task_of(plan: dict[str, Any]) -> str:
     return InboundPoller.recap_task(msgs, skill_line + str(request) + attach)
 
 
+def own_words_of(plan: dict[str, Any]) -> str:
+    """The user's own newest message in the turn's body (intent-first
+    release 5): the words the run's understanding step reads. Pure."""
+    msgs = list(plan.get("messages") or [])
+    got = next((m.get("content") for m in reversed(msgs) if isinstance(m, dict) and m.get("role") == "user"), "")
+    return got if isinstance(got, str) else ""
+
+
 # --------------------------------------------------------------------------- #
 # the hand-off
 # --------------------------------------------------------------------------- #
@@ -394,6 +402,9 @@ class HandOff:
                 "prior_tool_results": esc.get("prior_tool_results") or [],
                 "chat_thread_id": str(thread_id or ""),
                 "handed_from_turn": turn_id,
+                # Intent-first release 5: the message the user typed, for the
+                # run's understanding step (the task holds the chat's recap).
+                "own_words": own_words_of(self.plan),
             }
             if tgt["slug"]:
                 from .routes.agents import spawn_door

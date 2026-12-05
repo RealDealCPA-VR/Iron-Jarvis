@@ -280,9 +280,12 @@ describe("v1.344.0 — the escalation carries what the chat already ran", () => 
     // new chat "t1"), so the daemon can append the run's final line to it.
     // v1.529.0: and the name of the chat turn that handed off, so two windows
     // on one chat start one run (pinned in one-run-per-hand-off-v1529).
+    // Intent-first release 5: and the words the user typed (`own_words`),
+    // for the run's understanding step (the task also holds the recap).
     expect(Object.keys(body).sort()).toEqual([
-      "agent_type", "chat_thread_id", "handed_from_turn", "origin", "task", "wait",
+      "agent_type", "chat_thread_id", "handed_from_turn", "origin", "own_words", "task", "wait",
     ]);
+    expect(body.own_words).toBe("do the long thing");
     expect(body.chat_thread_id).toBe("t1");
     expect(H.api.puts.some((p) => p.path === "/chat/threads/new")).toBe(true); // the PUT that minted it
     expect("prior_tool_results" in body).toBe(false);

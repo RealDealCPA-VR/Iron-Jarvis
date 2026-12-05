@@ -408,6 +408,7 @@ class Scheduler:
         payload: dict | None = None,
         enabled: bool | None = None,
         resume_at: datetime | str | None = _KEEP,
+        understood: Any = _KEEP,
     ) -> ScheduledTaskRecord:
         """PARTIAL update of a persisted task (v1.299.0, ``PATCH /schedules``).
 
@@ -514,6 +515,19 @@ class Scheduler:
                 payload.pop("mode", None)
                 if isinstance(was, dict) and "mode" in was:
                     payload["mode"] = was["mode"]
+                # Intent-first release 5: what the understanding step kept
+                # when the user described it is never an edit's either (a
+                # model's payload cannot write or drop it): kept as stored
+                # unless the caller passes ``understood`` (the page, after
+                # the step read the user's new words; None clears it).
+                from ..capability_search.task_step import PAYLOAD_KEY as _UNDERSTOOD
+
+                payload.pop(_UNDERSTOOD, None)
+                if understood is not _KEEP:
+                    if isinstance(understood, dict):
+                        payload[_UNDERSTOOD] = understood
+                elif isinstance(was, dict) and isinstance(was.get(_UNDERSTOOD), dict):
+                    payload[_UNDERSTOOD] = was[_UNDERSTOOD]
                 from ..tools.rehearse_first import schedule_task_changed
 
                 if schedule_task_changed(kind_before, was, rec.kind, payload):

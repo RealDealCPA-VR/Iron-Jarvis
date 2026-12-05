@@ -1363,8 +1363,20 @@ def arm_for_task(
     cap: int = _AUTO_ARM_CAP,
     max_tools: int | None = None,
     adaptations: "list[str] | None" = None,
+    picked: "list[str] | None" = None,
 ):
     """*roster* plus up to *cap* capability-selected tools for THIS task.
+
+    ``picked`` (intent-first release 5): the tools the UNDERSTANDING STEP
+    named for this run (``capability_search/task_step``: the user's own
+    words when a typed run starts, or the list a schedule or goal kept from
+    when the user described it). They take the FIRST places and are not cut
+    to *cap* (release 4's "the whole job"), but they pass exactly the gates
+    a word-rule pick passes: only ``AUTO_SAFE_TOOLS``, never a chat-only
+    tool, never a writer for a definition that holds none, only a tool this
+    install serves, and the envelope's ``max_tools``. So what the step names
+    grants nothing the word rules could not; the word rules fill what is
+    left and stay the floor (``picked`` None or empty: byte-identical).
 
     ``max_tools`` (v1.202.0, Wave B1) is the CAPABILITY ENVELOPE's arming
     budget — ``CapabilityProfile.max_tools()`` for the model this run will
@@ -1450,12 +1462,24 @@ def arm_for_task(
         # still fills with `cap` tools this run may actually use instead of
         # quietly returning fewer.
         skip |= _WRITE_TIER
+    step: list[str] = []
+    try:
+        from ..tools.autoselect import AUTO_SAFE_TOOLS
+
+        for name in picked or ():
+            # The same gates as a word-rule pick (see above): the step names,
+            # it never grants.
+            if (isinstance(name, str) and name in AUTO_SAFE_TOOLS and name not in skip
+                    and name not in step and platform.registry.get(name) is not None):
+                step.append(name)
+    except Exception:  # noqa: BLE001 — a bad list arms on the word rules alone
+        step = []
     try:
         from ..tools.autoselect import select_auto_tools
 
-        extra = [
+        extra = step + [
             name
-            for name in select_auto_tools(task or "", exclude=skip, cap=cap)
+            for name in select_auto_tools(task or "", exclude=skip | set(step), cap=cap)
             # Drop anything this install does not actually serve. `registry
             # .specs` already filters by `t.name in allow`, so an unknown name
             # cannot produce a spec — this keeps the returned LIST honest too,
@@ -1465,6 +1489,10 @@ def arm_for_task(
     except Exception:  # noqa: BLE001 — arming is an optimisation; a failure
         # must leave the run with exactly the roster it had before.
         return roster
+    if step:
+        # The step's picks are not cut to `cap`; the word rules fill what is
+        # left of it.
+        extra = extra[:max(cap, len(step))]
     if max_tools is not None and extra:
         # THE ENVELOPE CAP (v1.202.0, B1). Roster = consent, never dropped —
         # even when the roster alone already exceeds the budget the additions
@@ -3344,6 +3372,54 @@ class AgentRuntime:
         except Exception:  # noqa: BLE001
             return 0.0
 
+    async def _understanding_step(self, session: Session, provider: Any, model: Any,
+                                  max_tools: Any) -> "tuple[list[str], dict | None]":
+        """Intent-first release 5: ``(the tools the understanding step named
+        for this run, release 2's record)``. A schedule's or goal's kept list
+        (``task_step.STEP_TOOLS_OPTION``) is read, never asked again; a run
+        the user typed asks the step on the words the door kept; any other
+        run gets none (its record says why). Never raises; a cancel passes
+        through."""
+        from ..capability_search import task_step as _ts
+
+        try:
+            from ..scheduling.knobs import session_options
+
+            kept = _ts.stored(session_options(session).get(_ts.STEP_TOOLS_OPTION))
+            if kept is not None:
+                record = dict(kept["record"] or {"v": 1, "state": "answered"})
+                record["kept"] = True
+                return list(kept["tools"]), record
+            words, why = _ts.run_words(session)
+            if not words:
+                return [], {"v": 1, "state": "off", "why": why or _ts.OFF_NOT_TYPED}
+            routed, record = await _ts.understand(self.p, words, provider or None, model or None,
+                                                  max_tools=max_tools)
+            return _ts.tools_of(routed), record
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — the word rules stay the floor
+            logging.getLogger("iron_jarvis.agents.runtime").debug("run understanding step failed", exc_info=True)
+            return [], {"v": 1, "state": "failed", "why": "error"}
+
+    async def _keep_understood(self, run: AgentRun, record: Any, picked: Any, armed: Any,
+                               roster: Any) -> None:
+        """Release 2's record for this run on its usage row
+        (``AgentRun.understood_json``), each pick's outcome read from what
+        the run was armed with. Feature names and codes only. Never raises."""
+        try:
+            import json as _json
+
+            from ..capability_search import task_step as _ts
+
+            out = _ts.run_record(record, list(picked or ()), list(armed or ()), list(roster or ()))
+            if out is None:
+                return
+            run.understood_json = _json.dumps(out, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+            await asyncio.to_thread(self._save, run)
+        except Exception:  # noqa: BLE001 — a record never breaks a run
+            logging.getLogger("iron_jarvis.agents.runtime").debug("run understanding record not kept", exc_info=True)
+
     async def _run_body(
         self,
         session: Session,
@@ -3449,6 +3525,14 @@ class AgentRuntime:
         if str(getattr(session, "origin", "") or "") == _HELPER_ORIGIN:
             armed_names = list(agent_def.tools or [])
         else:
+            # INTENT-FIRST RELEASE 5: the understanding step for this run
+            # (``capability_search/task_step``): a schedule's or goal's kept
+            # list (never asked again), or the step on the user's own words
+            # for a run they typed, on the run's own model, bounded. A failed
+            # or slow step leaves the word rules alone; it never fails a run.
+            step_picked, step_record = await self._understanding_step(
+                session, env_provider, env_model, env_profile.max_tools(),
+            )
             armed_names = list(
                 await asyncio.to_thread(
                     arm_for_task,
@@ -3457,8 +3541,10 @@ class AgentRuntime:
                     agent_def.tools,
                     max_tools=env_profile.max_tools(),
                     adaptations=adaptations,
+                    picked=step_picked,
                 )
             )
+            await self._keep_understood(run, step_record, step_picked, armed_names, agent_def.tools)
         # THE FOLDER (v1.297.0): a custom agent's notebook tool rides every
         # one of its runs — it is the agent's own file, so it is armed here
         # (after the capability cap, which must not drop it) rather than put

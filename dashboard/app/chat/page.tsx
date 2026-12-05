@@ -11860,6 +11860,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
               `/agents/${encodeURIComponent(customSlug)}/spawn`,
               {
                 task: openingTask,
+                // Intent-first release 5: the words the user typed, for the
+                // run's understanding step (the task also holds the recap).
+                own_words: message,
                 wait: false,
                 // GRANTS RIDE THE ESCALATION (v1.187.0) — see the POST
                 // /sessions branch below for why this is the same consent.
@@ -11881,6 +11884,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             )
           : await post<SessionView>("/sessions", {
               task: openingTask,
+              // Intent-first release 5 — see the spawn branch above.
+              own_words: message,
               // The escalating turn's builtin pick (already roster-validated
               // by the daemon); absent keeps the builder default (v1.139.0).
               agent_type: builtinPick || "builder",

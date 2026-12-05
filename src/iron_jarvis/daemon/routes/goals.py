@@ -610,6 +610,17 @@ def register(app: FastAPI, d) -> None:
                     default_verifier, d.platform, str(done_when), agent_name=str(fields.get("agent_name") or "")
                 )
                 fields["verifier"] = verifier
+        # Intent-first release 5: the understanding step, ONCE, on the words
+        # the user typed (or kept from the card's template over their own
+        # message), on the model its tries use; the list is kept for every
+        # try. No usable answer: none kept (word rules), never asked again.
+        from ...capability_search import task_step as _ts
+
+        _routed, _rec = await _ts.understand(d.platform, fields.get("contract_text"),
+                                             wait_s=_ts.SAVE_STEP_WAIT_S)
+        _kept = _ts.kept_list(_ts.tools_of(_routed), _rec)
+        if _kept is not None:
+            fields["understood_json"] = json.dumps(_kept, ensure_ascii=True, sort_keys=True)
         try:
             record = await _engine().create_goal(**fields, origin="api")
         except ValueError as exc:
