@@ -62,6 +62,9 @@ export interface FolderPicker {
   asking: boolean;
   /** The in-app tree's dialog, or null while closed. */
   dialog: ReactNode;
+  /** Withdraw the question: the tree closes, and an answer of Windows'
+   *  picker still on its way picks nothing (what it was asked for is gone). */
+  close: () => void;
 }
 
 /**
@@ -90,6 +93,8 @@ export function useFolderPicker({
   const pickRef = useRef(onPick);
   pickRef.current = onPick;
   const askingRef = useRef(false);
+  // Moved by close(): an answer asked for before it picks nothing.
+  const askSeqRef = useRef(0);
 
   async function choose() {
     if (disabled || askingRef.current) return;
@@ -101,10 +106,13 @@ export function useFolderPicker({
     }
     askingRef.current = true;
     setAsking(true);
+    const seq = askSeqRef.current;
     try {
       const got = await bridge(folder || startAt || "");
+      if (seq !== askSeqRef.current) return;
       if ("path" in got && got.path) pickRef.current(got.path);
     } catch {
+      if (seq !== askSeqRef.current) return;
       // The dialog could not open: the in-app tree is the way instead.
       setTreePick(folder);
       setTreeOpen(true);
@@ -154,7 +162,12 @@ export function useFolderPicker({
     </Modal>
   ) : null;
 
-  return { choose, asking, dialog };
+  function close() {
+    askSeqRef.current += 1;
+    setTreeOpen(false);
+  }
+
+  return { choose, asking, dialog, close };
 }
 
 export function FolderChip({

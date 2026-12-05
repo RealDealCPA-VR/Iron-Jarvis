@@ -500,6 +500,8 @@ ask again for this hand-over until you reload or leave the page. **Cancel** keep
 your words in the box and sends nothing. Try again, Retry and Keep going ask the
 same question. Leave the chat while it asks (New chat, or another chat) and the
 question goes with it: nothing is sent, and your words wait in that chat's box.
+Leave it while its **Send to desk** card is open and the card closes too:
+nothing is sent.
 
 **What goes.** The chat's first message and its newest messages, as many as
 fit in about 60,000 characters; the card says how many older ones are left

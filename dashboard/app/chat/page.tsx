@@ -8239,6 +8239,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   const [handOverPeers, setHandOverPeers] = useState<string[]>([]);
   const [sendToPeer, setSendToPeer] = useState<string | null>(null);
   const [sentWords, setSentWords] = useState<string | null>(null);
+  // The chat the card was opened in (convGenRef when it opened).
+  const sendToGenRef = useRef(-1);
   async function readHandOverPeers() {
     try {
       const view = decodePeers(await get<unknown>("/peers"));
@@ -12796,6 +12798,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // words stay in this chat's box and its draft).
     splitQuestion.answer(false);
     setHeldSecret(null);
+    // Review 6 (41-c): so is the "Send to <computer>" card (it read THIS
+    // chat; left open, Send would post the next chat's id under this one's
+    // preview), its last words, the Share card (its cached preview is this
+    // chat's) and the in-app folder tree (a pick would land in the next chat).
+    setSendToPeer(null);
+    setSentWords(null);
+    setShareOpen(false);
+    chatFolderPicker.close();
     // v1.324.0: an app resource picked for one conversation is not sent in
     // another.
     setAppResources([]);
@@ -13304,6 +13314,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         menuTrigger()?.focus();
                         closeMenu();
                         setSentWords(null);
+                        sendToGenRef.current = convGenRef.current;
                         setSendToPeer(name);
                       }}
                       className={menuRow}
@@ -17913,7 +17924,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             peer={sendToPeer}
             threadId={threadId ?? ""}
             onClose={() => setSendToPeer(null)}
-            onSent={(words) => setSentWords(words)}
+            onSent={(words) => {
+              // Words of a send that lands after the chat was left belong to
+              // that chat, not the one shown now.
+              if (sendToGenRef.current === convGenRef.current) setSentWords(words);
+            }}
           />
         </div>
       )}

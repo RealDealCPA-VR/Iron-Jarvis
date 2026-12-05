@@ -59,13 +59,19 @@ export interface SendToComputerProps {
 }
 
 export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComputerProps) {
-  const [view, setView] = useState<HandOverView | null>(null);
+  // What was read, and for which computer and chat: the card shows (and Send
+  // posts) only a read of the chat and computer it is open for now, so a
+  // card whose chat changed under it never shows one chat and sends another.
+  const [read, setRead] = useState<{ peer: string; threadId: string; view: HandOverView } | null>(null);
   const [reading, setReading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const view = read && read.peer === peer && read.threadId === threadId ? read.view : null;
 
   useEffect(() => {
     let live = true;
+    setRead(null);
+    setError(null);
     if (!threadId) {
       setReading(false);
       setError(NOT_SAVED);
@@ -76,7 +82,7 @@ export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComput
       .then((raw) => {
         if (!live) return;
         const v = decodeView(raw, peer);
-        if (v) setView(v);
+        if (v) setRead({ peer, threadId, view: v });
         else setError(NOT_READ);
       })
       .catch(() => {
@@ -91,11 +97,12 @@ export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComput
   }, [peer, threadId]);
 
   async function send() {
-    if (!view || view.refusal || sending) return;
+    if (!read || !view || view.refusal || sending || reading) return;
     setSending(true);
     setError(null);
     try {
-      const res = await post<{ words?: unknown }>(handOverPath(peer), { thread_id: threadId }, { timeoutMs: SEND_TIMEOUT_MS });
+      // The chat that was read and shown, never a newer prop.
+      const res = await post<{ words?: unknown }>(handOverPath(read.peer), { thread_id: read.threadId }, { timeoutMs: SEND_TIMEOUT_MS });
       onSent?.(typeof res?.words === "string" ? res.words : "");
       onClose();
     } catch (e) {
@@ -167,7 +174,7 @@ export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComput
             type="button"
             data-testid="send-to-send"
             onClick={() => void send()}
-            disabled={sending}
+            disabled={sending || reading}
             className="inline-flex items-center gap-1.5 rounded-md bg-white/90 px-3 py-1 font-medium text-zinc-900 hover:bg-white disabled:opacity-40"
           >
             {sending && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
