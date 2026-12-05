@@ -145,8 +145,8 @@ suggestions (3 unless you changed it).
   them?*. Only names and dates are read, on this PC; no file is opened, and
   hidden, temporary and part-downloaded files are left out. A folder on
   another computer (a \\server address, a mapped network drive, a network
-  mount on Linux, or a link to one of them), your home folder itself and a
-  drive's top are never looked at. **Yes** opens
+  mount on Linux, or a folder that is, or sits inside, a link to one of
+  them), your home folder itself and a drive's top are never looked at. **Yes** opens
   a new chat in that folder. Work there again and the suggestion goes by
   itself; **No** holds until you have worked there again.
 - **Your mail: mail waiting for a reply.** Off until you turn it on. If an
@@ -180,7 +180,8 @@ suggestions (3 unless you changed it).
 (the mail server refuses the sign-in, the mailbox has no Sent folder, the
 calendar link gives nothing back), the bell and Status say so, *Your mail
 can't be read for suggestions* or *Your calendar can't be read for
-suggestions*, with the reason, and open Channels.
+suggestions*, with the reason, and open the page that fixes it: Channels
+for the mail, Rules for the calendar link.
 
 **What stays where.** Noticing calls no model and sends nothing. A
 suggestion from your mail or calendar stays on this PC: it is never sent to
