@@ -13,8 +13,11 @@
  * settles the line (`POST /peers/{peer}/answer`); the answer is handed to
  * `onSettle` too, so the page stores it ON THE MESSAGE and a reopened chat
  * shows the answer, never the box again. A question that can no longer be
- * answered (409: the task ended, the wait ran out, it was answered from
- * another window) shows its words instead. Nothing here moves by itself: no
+ * answered (410: the task ended or the wait ran out; 404: it is not in this
+ * chat) shows its words instead. A press refused because ANOTHER press got
+ * there first (409: answered, or being sent, from another window) only says
+ * so: it never ends the question here, because the line on the daemon says
+ * how it stands and the chat's re-read brings it. Nothing here moves by itself: no
  * timer, no refresh (the time it waits until is a fact, not a countdown).
  *
  * Stacks at 390 px: the choices wrap, the box takes the row's width.
@@ -57,6 +60,7 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [said, setSaid] = useState("");
+  const [note, setNote] = useState<string | null>(null);
   const q = local ?? question;
 
   function settle(next: ChatPeerQuestion) {
@@ -69,6 +73,7 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
     if (!words || pending) return;
     setPending(words);
     setError(null);
+    setNote(null);
     try {
       const res = await post<{ said?: unknown }>(peerAnswerPath(q.peer), {
         thread_id: chatThreadId(),
@@ -81,8 +86,14 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
     } catch (e) {
       const f = failureOf(e);
       const message = (f.message ?? "").trim();
-      if (f.status === 409 || f.status === 404) {
+      if (f.status === 410 || f.status === 404) {
         settle({ ...q, state: "gone", words: message || goneWords(q.peer) });
+        return;
+      }
+      if (f.status === 409) {
+        // Another press got there first: its words, and the line is left as
+        // the daemon keeps it (never saved as gone from here).
+        setNote(message || PEER_ANSWER_FAILED);
         return;
       }
       // A 4xx says why in the user's words; so does this route's 502 (the
@@ -161,6 +172,11 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
           {PEER_ANSWER_SEND}
         </button>
       </form>
+      {note && (
+        <p role="status" data-testid="peer-question-note" className="min-w-0 break-words text-[11px] text-zinc-500">
+          {note}
+        </p>
+      )}
       {error && (
         <p role="alert" data-testid="peer-question-error" className="text-[11px] text-tone-danger">
           {error}

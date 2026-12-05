@@ -921,14 +921,16 @@ def register(app: FastAPI, d: Any) -> None:
         """Next leaps 41-b: the question card's Send (install bearer: the
         chat page is its caller). The question is claimed on its chat line
         under the conversation lock, sent to that computer, and settled
-        (``peers/ask_back.answer``): answered, gone (409, its words) or open
+        (``peers/ask_back.answer``): answered, gone for good (410, its
+        words), answered or being sent already from another press (409, its
+        words: the line says how it stands, the card never ends it) or open
         again (502, why). One answer per question, whoever presses."""
         from ...peers import ask_back as AB
 
         out = await AB.answer(d.platform, name, body.thread_id, body.question_id, body.text)
         if out["ok"]:
             return out
-        status = 409 if out["state"] in (AB.GONE, "") else 502
+        status = {AB.GONE: 410, AB.ANSWERED: 409, AB.SENDING: 409}.get(out["state"], 502)
         if out["said"] in (AB.NO_SUCH_PEER, AB.NO_SUCH_QUESTION):
             status = 404
         elif out["said"] in (AB.EMPTY, AB.TOO_LONG):

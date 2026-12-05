@@ -406,6 +406,11 @@ class AskSenderTool(Tool):
     }
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    #: Its own bound (the send's 10 s, then ``ASK_WAIT_S`` on :data:`CLOCK`):
+    #: the run's per-call deadline (``tool_call_timeout_s``, 600 s by default)
+    #: would end the 30-minute wait at minute 10. Not ``deadline_exempt``, so
+    #: a Build session's Stop still reaches it.
+    bounds_itself = True
 
     def __init__(self, platform: Any) -> None:
         self.platform = platform

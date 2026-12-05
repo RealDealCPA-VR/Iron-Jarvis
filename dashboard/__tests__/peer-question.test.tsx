@@ -10,8 +10,10 @@
  *    the person's own words, both to `POST /peers/{computer}/answer` with
  *    this chat's id and the question's id;
  *  - once answered it shows the answer and never the box again; a question
- *    that can no longer be answered (409/404) shows its words; any other
- *    failure says so and keeps the box;
+ *    that can no longer be answered (410/404) shows its words; a press that
+ *    another press beat (409: answered or being sent already) only says so
+ *    and never ends the question here; any other failure says so and keeps
+ *    the box;
  *  - a settled answer is kept for every later save of the chat;
  *  - it wraps at 390 px (no fixed widths) and the chat page draws it only
  *    under another computer's line.
@@ -154,13 +156,30 @@ describe("the card", () => {
     await waitFor(() => expect(screen.getByTestId("peer-question-answer")).toHaveTextContent("Use the blue one from March"));
   });
 
-  it("a question that can no longer be answered shows its words", async () => {
-    postMock.mockRejectedValueOnce(new ApiError(goneWords("desk"), 409));
+  it.each([
+    [410, goneWords("desk")],
+    [404, "That question is not in this chat."],
+  ])("a question that can no longer be answered (%i) shows its words", async (status, words) => {
+    postMock.mockRejectedValueOnce(new ApiError(words, status));
     const onSettle = draw();
     fireEvent.click(screen.getByRole("button", { name: "The blue list" }));
     await waitFor(() => expect(screen.getByTestId("peer-question")).toHaveAttribute("data-state", "gone"));
-    expect(screen.getByTestId("peer-question")).toHaveTextContent(goneWords("desk"));
-    expect(onSettle).toHaveBeenCalledWith({ ...Q, state: "gone", words: goneWords("desk") });
+    expect(screen.getByTestId("peer-question")).toHaveTextContent(words);
+    expect(onSettle).toHaveBeenCalledWith({ ...Q, state: "gone", words });
+  });
+
+  // The daemon's words for a press another press beat (peers/ask_back).
+  it.each([
+    ["That question already has an answer."],
+    ["That answer is being sent already."],
+  ])("a press another press beat (409: %s) says so and never ends the question", async (words) => {
+    postMock.mockRejectedValueOnce(new ApiError(words, 409));
+    const onSettle = draw();
+    fireEvent.click(screen.getByRole("button", { name: "The blue list" }));
+    await waitFor(() => expect(screen.getByTestId("peer-question-note")).toHaveTextContent(words));
+    expect(screen.getByTestId("peer-question")).toHaveAttribute("data-state", "open");
+    expect(onSettle).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("peer-question-error")).toBeNull();
   });
 
   it("any other failure says so and keeps the box", async () => {
@@ -217,8 +236,11 @@ describe("the page and the width", () => {
 
   it("the chat page draws it only under another computer's line, and keeps its answer", () => {
     const page = readSrc("app/chat/page.tsx");
-    expect(page).toMatch(/decodePeerQuestion\(/);
-    expect(page).toMatch(/panelWho/);
+    // The one guard: an assistant line from another computer, nothing else.
+    expect(page).toMatch(
+      /const peerQuestion = m\.role === "assistant" && m\.panelWho \? decodePeerQuestion\(m\.peerQuestion\) : null;/,
+    );
+    expect(page.match(/decodePeerQuestion\(m\.peerQuestion\)/g)).toHaveLength(1);
     expect(page).toMatch(/applySettledPeerQuestions\(/);
     expect(page).toMatch(/<PeerQuestion\b/);
   });

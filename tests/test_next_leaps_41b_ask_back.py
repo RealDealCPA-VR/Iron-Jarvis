@@ -307,6 +307,21 @@ async def test_the_desks_question_arrives_in_the_chat_and_the_answer_reaches_its
         assert RA.ASK_SENDER in desk.tools[0]
         assert RA.ask_note("laptop") in desk.systems[0]
 
+        # Another window is sending an answer right now (its claim on the
+        # line): this press is told so (409), and the line is left to that
+        # claim, never ended as gone.
+        why, held = await asyncio.to_thread(AB.claim, a.state.platform.engine, tid, "desk", q["id"])
+        assert why == "" and held is not None
+        busy = await ca.post("/peers/desk/answer", json={"thread_id": tid, "question_id": q["id"],
+                                                         "text": "the red one"})
+        assert busy.status_code == 409 and busy.json()["detail"] == AB.BEING_SENT
+        (mid,) = [m for m in await _messages(ca, tid) if isinstance(m.get("peerQuestion"), dict)]
+        assert mid["peerQuestion"]["state"] == AB.SENDING
+        # That window's send did not reach: its claim opens the line again.
+        assert await asyncio.to_thread(AB.settle, a.state.platform.engine, tid, "desk", q["id"],
+                                       held["claim"], AB.OPEN)
+        assert RA.waiting(q["session"]) == [q["id"]], "nothing reached the desk from that claim"
+
         # The laptop answers from the card (the install bearer: this PC's page).
         r = await ca.post("/peers/desk/answer", json={"thread_id": tid, "question_id": q["id"],
                                                       "text": ANSWER})
@@ -338,6 +353,8 @@ async def test_the_desks_question_arrives_in_the_chat_and_the_answer_reaches_its
         again = await ca.post("/peers/desk/answer", json={"thread_id": tid, "question_id": q["id"],
                                                           "text": "the red one"})
         assert again.status_code == 409 and again.json()["detail"] == AB.ALREADY
+        (kept,) = [m for m in await _messages(ca, tid) if isinstance(m.get("peerQuestion"), dict)]
+        assert kept["peerQuestion"]["state"] == AB.ANSWERED and kept["peerQuestion"]["answer"] == ANSWER
     assert RA.waiting() == []
     # One question went, the answer's way, with the key the laptop gave.
     (sent,) = _questions_sent(net)
@@ -486,8 +503,12 @@ async def test_no_answer_in_time_ends_in_words_and_a_late_answer_is_gone(tmp_pat
         # The card still shows the box; a press now says the question is gone.
         r = await ca.post("/peers/desk/answer", json={"thread_id": tid, "question_id": q["id"],
                                                       "text": ANSWER})
-        assert r.status_code == 409, r.text
+        assert r.status_code == 410, r.text
         assert r.json()["detail"] == AB.gone_words("desk")
+        # A second press on the line now gone: the same 410, from the line.
+        r2 = await ca.post("/peers/desk/answer", json={"thread_id": tid, "question_id": q["id"],
+                                                       "text": ANSWER})
+        assert r2.status_code == 410 and r2.json()["detail"] == AB.gone_words("desk")
         (line,) = [m for m in await _messages(ca, tid) if isinstance(m.get("peerQuestion"), dict)]
         assert line["peerQuestion"]["state"] == AB.GONE
     assert RA.waiting() == []
@@ -511,6 +532,48 @@ async def test_the_wait_is_measured_on_the_clock_not_on_how_long_it_slept(monkey
     now[0] = 100.0
     assert await asyncio.wait_for(task, 5) is None
     RA._close("qclock")
+
+
+async def test_the_per_call_deadline_does_not_cut_the_wait_short(tmp_path, lan):
+    """The run's per-call deadline (``tool_call_timeout_s``, 600 s by default)
+    is a guard for a wedged call; ``ask_sender`` keeps its own 30-minute bound
+    (``Tool.bounds_itself``). Through the real runtime and registry, with a
+    deadline far shorter than the wait: an answer pressed after that deadline
+    is still taken and read by the run."""
+    deadline_s = 1  # whole seconds: the setting is an integer
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    b.state.platform.config.tool_call_timeout_s = deadline_s
+    desk = _Desk()
+    b.state.platform.router.stream = desk.stream
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb, ask_back=True)
+        tid = await _send_from_chat(ca)
+        q = (await _question_line(ca, tid))["peerQuestion"]
+        # Wait on the loop's own clock (the one the deadline is kept on) until
+        # the deadline is well past: a sleep that ends early is waited again.
+        loop = asyncio.get_running_loop()
+        past = loop.time() + deadline_s * 2.5
+        while loop.time() < past:
+            await asyncio.sleep(0.05)
+        for _ in range(5):
+            await asyncio.sleep(0.02)
+        assert RA.waiting(q["session"]) == [q["id"]], "the per-call deadline ended the wait"
+        r = await ca.post("/peers/desk/answer", json={"thread_id": tid, "question_id": q["id"],
+                                                      "text": ANSWER})
+        assert r.status_code == 200, r.text
+        row = await _settled(b)
+        assert row.status is SessionStatus.COMPLETED
+        assert any(wrap_untrusted(ANSWER) in s for s in desk.results)
+        asked = [i for i in _invocations(b, row.id) if i.tool == RA.ASK_SENDER]
+        assert len(asked) == 1 and asked[0].ok is True
+    assert RA.waiting() == []
+
+
+def test_ask_sender_bounds_itself_and_stays_in_the_stop_race():
+    tool = RA.AskSenderTool(None)
+    assert tool.bounds_itself is True
+    assert tool.deadline_exempt is False, "a Build session's Stop must still reach it"
 
 
 # --------------------------------------------------------------------------- #

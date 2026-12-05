@@ -14,10 +14,11 @@ computer's message-back door for that remote (``POST
 * the line lands in that chat (the one writer, ``daemon/chat_append``) with
   ``peerQuestion`` beside it, which the chat page draws as a question card
   with a box to answer (``components/chat/PeerQuestion``);
-* the person's answer, from the card (``POST /peers/{name}/answer``) or from
-  chat (``peer_answer``), goes through :func:`answer`: the line is CLAIMED
-  under the conversation lock first (open -> sending: two presses, or a press
-  and chat, never send two answers), the answer is sent to the desk with this
+* the person's answer, from the card (``POST /peers/{name}/answer``; answering
+  in words through Jarvis is not built yet, see the rules entry's "Left
+  open"), goes through :func:`answer`: the line is CLAIMED under the
+  conversation lock first (open -> sending: two presses, from two windows,
+  never send two answers), the answer is sent to the desk with this
   computer's token for it (``link.answer``), and the line is SETTLED under the
   same lock (answered, gone when the desk says the question is no longer
   waiting, or back to open when the desk could not be reached), only by the
@@ -341,7 +342,11 @@ async def answer(platform: Any, peer_name: str, thread_id: str, question_id: str
     name = str(peer.name)
     why, q = await asyncio.to_thread(claim, platform.engine, thread_id, name, question_id)
     if q is None:
-        return {"ok": False, "state": "", "said": why}
+        # The line's own state, so the card can tell "gone for good" from
+        # "answered already" and "being sent already" (those two never end
+        # the question on the card: the line says how it stands).
+        state = {ALREADY: ANSWERED, BEING_SENT: SENDING, NO_SUCH_QUESTION: ""}.get(why, GONE)
+        return {"ok": False, "state": state, "said": why}
     claim_id = str(q.get("claim") or "")
     bus = getattr(platform, "event_bus", None)
     token = await asyncio.to_thread(store.out_token, peer)
