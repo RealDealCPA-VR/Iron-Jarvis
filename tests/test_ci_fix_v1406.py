@@ -685,6 +685,93 @@ async def test_a_push_from_the_sessions_folder_is_watched_again(app, tmp_path, f
     assert len(model.fix_prompts) == 1
 
 
+async def _asking_on_commits_not_pushed(w: World) -> None:
+    """The user's commit is not pushed: the watch rests ASKING, said once."""
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    for _ in range(3):
+        await w.step()
+    assert w.rec()["state"] == CI.ASKING and W.NOT_PUSHED_WORDS in w.ci_lines()[-1]["content"], w.rec()
+
+
+def _pushed_elsewhere(w: World) -> str:
+    """A push that reached ANOTHER address (a mirror, a push address that is
+    not the pull request's repository): the folder's remote-tracking ref
+    moves to HEAD, GitHub's pull-request head does not."""
+    git("update-ref", f"refs/remotes/origin/{w.branch}", "HEAD", cwd=w.wt)
+    return git("rev-parse", "HEAD", cwd=w.wt)
+
+
+async def test_a_push_that_never_reached_the_pull_request_is_counted_once(app, tmp_path, fake, model, monkeypatch):
+    """22-c review 5: the folder's pushed head moved past the failing head,
+    GitHub's did not. Five passes: GitHub is read ONCE for that head, no
+    line and no bell row is said, nothing is started, the watch rests ASKING
+    on every pass (it once said a line every second pass and read GitHub
+    every second pass, for as long as the daemon ran)."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake)
+    await _asking_on_commits_not_pushed(w)
+    lines, bells, reads = len(w.ci_lines()), len(w.events), len(fake.calls("pr", "view"))
+    tip = _pushed_elsewhere(w)
+    states = []
+    for _ in range(5):
+        await w.step()
+        states.append(w.rec()["state"])
+    assert states == [CI.ASKING] * 5, states
+    assert len(fake.calls("pr", "view")) == reads + 1
+    assert len(w.ci_lines()) == lines and len(w.events) == bells
+    rec = w.rec()
+    assert rec["seen_tip"] == tip and rec["tip_reads"] == 1 and int(rec.get("rounds") or 0) == 0, rec
+    assert model.fix_prompts == [] and reviewer.jobs == [] and w.remote_sha() == w.sha0
+
+
+async def test_github_is_read_for_one_pushed_head_at_most_three_times(app, tmp_path, fake, model, monkeypatch):
+    """The same, with each wait over at once: one pushed head is read
+    ``TIP_READS_MAX`` (3) times in all, never more; a NEW pushed head is
+    counted (and read) once more."""
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake)
+    await _asking_on_commits_not_pushed(w)
+    lines, reads = len(w.ci_lines()), len(fake.calls("pr", "view"))
+    _pushed_elsewhere(w)
+    for _ in range(5):
+        CI.save(w.engine, w.sid, tip_next_at=None)
+        await w.step()
+    assert W.TIP_READS_MAX == 3
+    assert len(fake.calls("pr", "view")) == reads + 3 and len(w.ci_lines()) == lines
+    assert w.rec()["state"] == CI.ASKING
+    (w.wt / "more.txt").write_text("more\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "More of mine", cwd=w.wt)
+    _pushed_elsewhere(w)
+    await w.step()
+    assert len(fake.calls("pr", "view")) == reads + 4 and len(w.ci_lines()) == lines
+    assert w.rec()["state"] == CI.ASKING
+
+
+async def test_the_same_asking_line_is_said_once_for_one_failing_head(app, tmp_path, fake, model, monkeypatch):
+    """The row's ``pushed_at`` moved five times and GitHub's head never did
+    (the Push pressed with nothing new): each value starts one streak and
+    one read, the same failure is found over the same commits, and its line
+    is NOT said again."""
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake)
+    await _asking_on_commits_not_pushed(w)
+    lines, bells, reads = len(w.ci_lines()), len(w.events), len(fake.calls("pr", "view"))
+    for n in range(5):
+        facts = setup_of(app, w.sid)["git"]
+        S.update(w.engine, w.sid, setup={"git": {**facts, "pushed_at": f"2026-10-29T12:00:0{n}"}})
+        await w.step()
+        assert w.rec()["state"] == CI.FIX_DUE, w.rec()
+        await w.step()
+        assert w.rec()["state"] == CI.ASKING, w.rec()
+    assert len(fake.calls("pr", "view")) == reads + 5
+    assert len(w.ci_lines()) == lines and len(w.events) == bells
+    assert model.fix_prompts == []
+
+
 async def test_a_commit_of_the_users_on_the_side_branch_stops_the_next_round(
         app, tmp_path, fake, model, monkeypatch):
     """The same kind in a later round: Iron Jarvis's own side-branch commit
