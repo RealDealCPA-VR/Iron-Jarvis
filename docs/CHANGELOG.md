@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.671.0
+
+**Load, unload and remove your models, with the room set for you.** Model servers › Models now has an **Installed** card: each model your model server has, whether it is **Loaded** now, and the presses **Load**, **Unload** and **Remove**.
+
 ## v1.670.0
 
 **What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**.
@@ -77,7 +81,3 @@
 ## v1.655.0
 
 **Jarvis finds your extensions, and the Directory's.** When Iron Jarvis looks up what it can do for a request (**Feature lookup**, on by default), it now also looks at the tools of the extensions you have connected and at the extensions in the **Directory** you have not.
-
-## v1.654.0
-
-**A client's page shows where things stand.** A client's page (**Clients**, then the client) now opens with **Where things stand**: each of the client's folders that holds earlier work, with the last piece of work there and everything still open there.

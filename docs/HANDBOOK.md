@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.670.0 (2026-11-19).*
+holds itself to. Current as of v1.671.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Load, unload and remove your models, with the room set for you (v1.663.0)
+## Load, unload and remove your models, with the room set for you (v1.671.0)
 
 Model servers › Models now has an **Installed** card: each model your model
 server has, whether it is **Loaded** now, and the presses **Load**,
