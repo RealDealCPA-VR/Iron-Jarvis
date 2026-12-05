@@ -15,6 +15,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { __resetApiCache } from "@/lib/apiCache";
 
 const api = vi.hoisted(() => {
   class FakeApiError extends Error {
@@ -318,6 +319,13 @@ describe("the notice, the Always button, the watcher and search", () => {
     const missing = await screen.findByTestId("reflex-watcher-missing-reflex_1");
     expect(missing.textContent).toContain("Its folder is not being watched, so no file can start it.");
     cleanup();
+    // The page's first paint is seeded from the last answer /reflex/rules
+    // gave (lib/apiCache), and setup.ts empties that cache only BETWEEN
+    // tests. Left as is, the second mount paints the watcher-less row above
+    // again, the lines wait below is met by that stale paint, and the
+    // assertion races the refetch. Emptied, the lines can only come from the
+    // answer this mount asked for: the row whose folder IS watched.
+    __resetApiCache();
     mountRules([ruleRow()]);
     await screen.findByTestId("reflex-lines-reflex_1");
     expect(screen.queryByTestId("reflex-watcher-missing-reflex_1")).toBeNull();
