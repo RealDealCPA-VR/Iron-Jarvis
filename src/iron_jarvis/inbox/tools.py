@@ -408,9 +408,12 @@ class ChangeResultsTool(Tool):
     name = RESULTS
     description = (
         "Say whether a change the user ACCEPTED from the Improvements page helped: for each accepted change to "
-        "an agent's instructions, each new or improved skill and each working habit of a team member (the last "
-        "60 days), its result counted from Iron Jarvis's own records, the tasks before and after the accept. "
-        "`about` (optional) is an agent's, skill's or team member's name, to show only its changes. Repeat "
+        "an agent's instructions, each new or improved skill, each working habit of a team member, each lesson "
+        "for coding sessions, each kept preference, each tool Iron Jarvis made, each extension added for "
+        "something asked for, each memory tidy-up and each fix to Iron Jarvis (the last 60 days), its result "
+        "counted from Iron Jarvis's own records, the tasks before and after the accept (a tidy-up or a fix says "
+        "\"Not measured\" and why). `about` (optional) is a name or words from its title (an agent, skill, team "
+        "member, tool, extension, coding folder or preference), to show only its changes. Repeat "
         "each result's words as they are: they say \"since\" and \"before\", never \"because\" (the work "
         "itself may have changed), and \"Not enough work yet\" means there is no answer yet. A result that reads "
         "\"This change may be making things worse\" is answered with suggestion_answer (its id, answer \"undo\" "
@@ -419,7 +422,8 @@ class ChangeResultsTool(Tool):
     input_schema = {
         "type": "object",
         "properties": {
-            "about": {"type": "string", "description": "Only the changes to this agent, skill or team member."},
+            "about": {"type": "string", "description": ("Only the changes to this agent, skill, team member, "
+                                                         "tool, extension, coding folder or preference.")},
         },
     }
     reversibility = Reversibility.READONLY
@@ -677,7 +681,7 @@ _ANSWER_WORDS = re.compile(
 _RESULT_WORDS = re.compile(
     r"\b(?:did|has|have|is|are|was|were)\s+(?:that|the|this|my|those|these|your)\s+(?:[\w'’-]+\s+){0,3}?"
     r"(?:change|changes|edit|edits|skill|skills|habit|habits|instructions?|suggestion|suggestions|lessons?"
-    r"|preferences?|extensions?)\b"
+    r"|preferences?|extensions?|tools?|tidy[\s-]?ups?|fix|fixes)\b"
     r"[^.!?\n]{0,48}?\b(?:help(?:ed|ing|s)?|work(?:ed|ing|s)?|(?:make|made)\s+(?:a\s+|any\s+)?difference"
     r"|pa(?:y|id)\s+off|improve[ds]?|better|worse)\b"
     r"|\bresults?\s+of\s+(?:the\s+|my\s+|those\s+|these\s+)?(?:changes?|suggestions?)\b"
@@ -692,7 +696,8 @@ _RESULT_WORDS = re.compile(
 #: answer to a result that may be making things worse (the results, and the
 #: answer on a card). Never a bare "undo that" (Activity's own Undo).
 _RESULT_ANSWER_WORDS = re.compile(
-    r"\b(?:undo|take\s+back|roll\s+back|reverse)\b[^.!?\n]{0,30}?\b(?:change|changes|edit|instructions?|skill|habit)"
+    r"\b(?:undo|take\s+back|roll\s+back|reverse)\b[^.!?\n]{0,30}?\b(?:change|changes|edit|instructions?|skill|habit"
+    r"|lessons?|preferences?)"
     r"\b[^.!?\n]{0,48}?\b(?:I\s+(?:accepted|approved|kept)|you\s+suggested|(?:making|made)\s+(?:things\s+|it\s+)?"
     r"worse)\b"
     r"|\b(?:it['’]?s|that['’]?s|is|was)\s+(?:making|made)\s+(?:things|it)\s+worse\b[^.!?\n]{0,30}?"

@@ -123,6 +123,10 @@ class PreferenceInvalid(ValueError):
     """The sentence cannot be kept (-> 400)."""
 
 
+class PreferenceChanged(PreferenceConflict):
+    """18-c: its sentence is no longer the one the caller expected (-> 409)."""
+
+
 # --------------------------------------------------------------------------- #
 # views
 # --------------------------------------------------------------------------- #
@@ -419,14 +423,18 @@ def edit(engine, pref_id: str, text: Any) -> LessonRecord:
     return out
 
 
-def forget(engine, pref_id: str) -> str:
-    """Delete a kept preference."""
+def forget(engine, pref_id: str, *, expect_text: "str | None" = None) -> str:
+    """Delete a kept preference. 18-c: with ``expect_text``, only while its
+    sentence still reads so (checked in the same transaction as the delete;
+    :class:`PreferenceChanged` otherwise)."""
     with session_scope(engine) as db:
         row = _get(db, pref_id)
         if lesson_status(row) != STATUS_CONFIRMED:
             raise PreferenceConflict(
                 "Only a kept preference can be forgotten here — a suggestion is answered with Not this."
             )
+        if expect_text is not None and " ".join(str(row.text or "").split()) != " ".join(expect_text.split()):
+            raise PreferenceChanged("The preference was changed since.")
         db.delete(row)
         db.commit()
     _shared_changed()
@@ -1130,6 +1138,7 @@ def chat_evidence(quote: str, thread_id: str, *, at: str = "") -> dict[str, Any]
 
 __all__ = [
     "MAX_OPEN",
+    "PreferenceChanged",
     "PreferenceConflict",
     "add_lesson",
     "PreferenceInvalid",

@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Every kind of change you accepted shows its result (v1.673.0)
+## Every kind of change you accepted shows its result (v1.677.0)
 
 Under **Results of changes you accepted** on Improvements, more kinds of
 change now show a before and after, counted from Iron Jarvis's own records.

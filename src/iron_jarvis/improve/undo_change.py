@@ -149,6 +149,9 @@ CONFIRM_WAYS = (WAY_HABIT, WAY_LESSON)
 #: 18-c: a lesson or preference already forgotten (no longer in force).
 LESSON_GONE = "This lesson was already forgotten."
 PREFERENCE_GONE = "This preference was already forgotten."
+#: 18-c: a kept preference whose sentence was changed after the accept.
+PREFERENCE_CHANGED = ("The preference was changed after you accepted it, so Undo would take those changes with it. "
+                      "Forget it on the Memory page if you still want it gone.")
 #: Why an improved skill has no way back here.
 NO_COPY_KEPT = "the version before this improvement was not kept"
 #: Where the undo of an agent's instructions is recorded (Activity names it
@@ -236,12 +239,22 @@ def way_of(db: Any, kind: str, ref: str, key: str = "") -> dict[str, Any]:
     if kind == M.KIND_LESSON:
         return {"way": WAY_LESSON}
     if kind == M.KIND_PREFERENCE:
-        return {"way": WAY_PREFERENCE}
+        # Its sentence as it read when its way back was first read (the
+        # count after the accept): its Undo refuses once it was changed
+        # since. (A lesson has no edit: the library only accepts or forgets.)
+        from ..learning.models import LessonRecord
+
+        pref = db.get(LessonRecord, str(ref or ""))
+        return {"way": WAY_PREFERENCE, "text": _sentence(pref.text)} if pref is not None else {"way": WAY_PREFERENCE}
     if kind == M.KIND_EXTENSION and key:
         # 18-c: no way back here (an extension is removed on its own page);
         # its id is kept so the result links to it.
         return {"way": WAY_NONE, "why": "", "extension": str(key)}
     return {"way": WAY_NONE, "why": ""}
+
+
+def _sentence(text: Any) -> str:
+    return " ".join(str(text or "").split())
 
 
 def loads(text: Any) -> dict[str, Any]:
@@ -473,11 +486,17 @@ def _give_back(engine: Any, result_id: str) -> None:
         log.warning("change results: the undo claim of %s could not be given back", result_id, exc_info=True)
 
 
-def _done(engine: Any, result_id: str, words: str) -> None:
+def _done(engine: Any, result_id: str, words: str, journal: str = "",
+          way: "dict[str, Any] | None" = None) -> None:
+    """What the undo did, kept on the result; 18-c: with the ledger row of
+    the undo (``undone_by`` in its way back), so :func:`put_back` can tell
+    when Activity's Undo of it brought the change back."""
     with session_scope(engine) as db:
         row = db.get(ChangeResultRecord, result_id)
         if row is not None:
             row.undone_words = words[:600]
+            if journal:
+                row.undo_json = json.dumps({**(loads(row.undo_json) or dict(way or {})), "undone_by": str(journal)})
             db.add(row)
             db.commit()
 
@@ -491,6 +510,62 @@ def _way(engine: Any, row: ChangeResultRecord) -> dict[str, Any]:
         return way
     with session_scope(engine) as db:
         return way_of(db, row.kind, row.ref)
+
+
+def put_back(db: Any, row: Any) -> bool:
+    """18-c: a change Undo this change took back that is IN FORCE AGAIN,
+    read from its own record in ``db``: the undo's ledger row
+    (``undone_by``, a preference's forget or an agent's instructions put
+    back) was itself undone from Activity › Your day and the change reads as
+    in force (:func:`taken_back` says nothing); or a new skill Undo moved to
+    the archive is back in the skills folder (Restore on the Skills page).
+    False while the undo's own outcome is not written yet (it is still
+    running), and for a kind with no way back to it (a lesson, a habit, an
+    improved skill's version before). BLOCKING; RAISES when the record
+    cannot be read."""
+    if getattr(row, "undone_at", None) is None or not str(getattr(row, "undone_words", "") or "").strip():
+        return False
+    way = loads(getattr(row, "undo_json", None))
+    by = str(way.get("undone_by") or "")
+    if by:
+        from ..core.models import ToolInvocation
+
+        inv = db.get(ToolInvocation, by)
+        return inv is not None and inv.undone_at is not None and not taken_back(db, row, way)
+    if str(way.get("way") or "") == WAY_ARCHIVE:
+        path = _skill_file(db, row, way)
+        return path is not None and path.is_file()
+    return False
+
+
+def reopen_put_back(engine: Any, ids: list[str], now: Any) -> list[str]:
+    """18-c: each result among ``ids`` whose change is back in force
+    (:func:`put_back`) is no longer undone: counted again, its warning gone
+    as Keep it does (``kept_at``), ``put_back_at`` kept in its way back.
+    Checked and written in ONE session, each row by a compare-and-set on its
+    ``undone_at`` (an undo pressed meanwhile is never reopened). Returns the
+    ids reopened. BLOCKING; RAISES when the results cannot be read."""
+    from sqlalchemy import update
+
+    at = M.naive(now) or utcnow()
+    out: list[str] = []
+    with session_scope(engine) as db:
+        for rid in ids:
+            row = db.get(ChangeResultRecord, str(rid))
+            if row is None or not put_back(db, row):
+                continue
+            way = loads(row.undo_json)
+            way.pop("undone_by", None)
+            way["put_back_at"] = at.isoformat()
+            res = db.exec(
+                update(ChangeResultRecord)  # type: ignore[call-overload]
+                .where(ChangeResultRecord.id == row.id, ChangeResultRecord.undone_at == row.undone_at)
+                .values(undone_at=None, undone_words=None, kept_at=at, undo_json=json.dumps(way))
+            )
+            if getattr(res, "rowcount", 0):
+                out.append(row.id)
+        db.commit()
+    return out
 
 
 def _taken_back_now(engine: Any, row: ChangeResultRecord, way: dict[str, Any]) -> str:
@@ -679,16 +754,21 @@ def _undo_lesson(platform: Any, row: ChangeResultRecord) -> tuple[str, str]:
             "back."), ""
 
 
-def _undo_preference(platform: Any, row: ChangeResultRecord) -> tuple[str, str]:
+def _undo_preference(platform: Any, row: ChangeResultRecord, way: "dict[str, Any] | None" = None) -> tuple[str, str]:
     """18-c: forget a kept preference exactly as ``DELETE
     /memory/preferences/{id}`` does: its snapshot first, the forget, then
     ONE ledger row with its Undo (``settings/page_records``), so Activity ›
-    Your day lists it and its Undo puts the preference back."""
+    Your day lists it and its Undo puts the preference back. Refused
+    (:data:`PREFERENCE_CHANGED`) when its sentence is no longer the one its
+    way back kept (``way["text"]``): checked in the forget's own
+    transaction (``preferences.forget(expect_text=)``)."""
     from ..learning import preferences as prefs
     from ..settings import page_records as PR
 
     home = _home(row)
     pid = str(row.ref or "")
+    kept = (way or {}).get("text")
+    expect = _sentence(kept) if isinstance(kept, str) and kept.strip() else None
     try:
         prior = PR.snapshot(platform, "preference", pid)
     except Exception:  # noqa: BLE001 — no snapshot: nothing could be recorded, so nothing is changed
@@ -697,7 +777,9 @@ def _undo_preference(platform: Any, row: ChangeResultRecord) -> tuple[str, str]:
     if prior is None:
         raise Refused(PREFERENCE_GONE, 409, home)
     try:
-        prefs.forget(platform.engine, pid)
+        prefs.forget(platform.engine, pid, expect_text=expect)
+    except prefs.PreferenceChanged:
+        raise Refused(PREFERENCE_CHANGED, 409, home) from None
     except KeyError:
         raise Refused(PREFERENCE_GONE, 409, home) from None
     except prefs.PreferenceConflict:
@@ -788,7 +870,7 @@ async def undo_accepted_change(d: Any, result_id: str) -> dict[str, Any]:
         elif w == WAY_LESSON:
             words, journal = await asyncio.to_thread(_undo_lesson, platform, row)
         elif w == WAY_PREFERENCE:
-            words, journal = await asyncio.to_thread(_undo_preference, platform, row)
+            words, journal = await asyncio.to_thread(_undo_preference, platform, row, way)
         else:
             words, journal = await asyncio.to_thread(_undo_habit, platform, row, way)
     except Refused:
@@ -801,7 +883,7 @@ async def undo_accepted_change(d: Any, result_id: str) -> dict[str, Any]:
 
         raise Refused(plain_failure(UNDO_FAILED, exc), 409, _home(row)) from None
     try:
-        await asyncio.to_thread(_done, engine, rid, words)
+        await asyncio.to_thread(_done, engine, rid, words, journal, way)
     except Exception:  # noqa: BLE001 — undone; only its words on the result are lost
         log.warning("change results: what the undo of %s did could not be kept", rid, exc_info=True)
     return {"ok": True, "id": rid, "words": words, "journal": journal}
@@ -836,7 +918,8 @@ def keep_accepted_change(engine: Any, result_id: str, *, now: Any = None) -> dic
 
 
 __all__ = [
-    "AGENT_GONE", "ALREADY_PUT_BACK", "CONFIRM_WAYS", "LESSON_GONE", "PREFERENCE_GONE", "WAY_LESSON",
+    "AGENT_GONE", "ALREADY_PUT_BACK", "CONFIRM_WAYS", "LESSON_GONE", "PREFERENCE_CHANGED", "PREFERENCE_GONE",
+    "WAY_LESSON", "put_back", "reopen_put_back",
     "WAY_PREFERENCE", "ALREADY_REMOVED", "ALREADY_UNDONE", "CANNOT", "ENDS_OUT_OF_FORCE",
     "KEEP_LABEL", "KEEP_NOTE", "KEPT_WORDS", "NOT_WARNING", "NO_COPY_KEPT", "REPLACED", "Refused", "SKILL_GONE",
     "UNDO_FAILED", "UNDO_LABEL", "UNDO_NOTES", "UNDO_UNCONFIRMED", "WAYS", "WAY_ARCHIVE", "WAY_COACH", "WAY_HABIT",

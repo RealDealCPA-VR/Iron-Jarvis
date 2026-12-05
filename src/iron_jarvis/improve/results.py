@@ -79,7 +79,7 @@ import logging
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import quote
 
 from sqlmodel import select
@@ -122,8 +122,11 @@ METRIC = {KIND_COACH: M.HANDS_OFF, KIND_SKILL: M.ENDED_WELL, KIND_REFINE: M.ENDE
           KIND_EXTENSION: M.MISSES, KIND_SELF_FIX: "", KIND_TIDY_UP: ""}
 #: 18-c: one read of coding sessions or chats, of a tool's calls, at most
 #: (past that the read says nothing rather than a part of the truth), and
-#: the groups of misses with an extension read for one count.
-THREADS_MAX = 500
+#: the groups of misses with an extension read for one count. The chats and
+#: coding sessions are listed by id (and set-up) first; their conversations
+#: are read :data:`CHAT_PAGE` at a time and only what is counted is kept.
+THREADS_MAX = 5000
+CHAT_PAGE = 100
 CALLS_MAX = 20_000
 GROUPS_MAX = 500
 
@@ -278,8 +281,28 @@ def _tool_changes(engine: Any, since: datetime) -> list[Change]:
 
 
 #: An extension's tools are kept in the ledger as ``mcp__<its name>__<tool>``
-#: (``mcp/tools.MCPRemoteTool``); a Directory extension's name is its id.
+#: (``mcp/tools.MCPRemoteTool``); a Directory extension runs under its id or
+#: under the name of the pack it comes in (its ``tools_id``).
 _EXT_PREFIX = "mcp__"
+
+
+def _extension_names() -> dict[str, tuple[str, ...]]:
+    """``{Directory id: the server names its tools are kept under}``: its id
+    and its ``tools_id`` (``connectors/service.PACK_ALIASES``), as
+    ``capability_search.extensions.connected_apps`` reads a connected one.
+    Only an extension that runs its own tools (``connect_via`` mcp): a
+    sign-in or key service has no such tools, so it is never dated here (the
+    Handbook says it is not counted)."""
+    from ..capability_search.extensions import directory_rows
+
+    out: dict[str, tuple[str, ...]] = {}
+    for row in directory_rows():
+        if getattr(row, "connect_via", "") != "mcp":
+            out[row.id] = ()
+            continue
+        alias = str(getattr(row, "tools_id", "") or "")
+        out[row.id] = (row.id, alias) if alias and alias != row.id else (row.id,)
+    return out
 
 
 def _extension_changes(engine: Any, since: datetime) -> list[Change]:
@@ -320,12 +343,16 @@ def _extension_changes(engine: Any, since: datetime) -> list[Change]:
             continue
         if parts[1] not in first_of or when < first_of[parts[1]]:
             first_of[parts[1]] = when
+    names = _extension_names()
     out = []
     for gid, title, raw, began in groups:
         start = M.naive(began)
         best: "tuple[datetime, dict[str, str]] | None" = None
         for ext in _read_extensions(raw):
-            used = first_of.get(ext["id"])
+            # Its id, or the name its pack runs under (``tools_id``,
+            # ``connectors/service.PACK_ALIASES``): the first use of either.
+            seen = [first_of[n] for n in names.get(ext["id"], (ext["id"],)) if n in first_of]
+            used = min(seen) if seen else None
             if used is None or start is None or used < start or used < since:
                 continue
             if best is None or used < best[0]:
@@ -660,43 +687,100 @@ class _Setup:
         self.setup_json = setup_json
 
 
+def _bare_sql(col: Any) -> Any:
+    """``eval.autonomy._bare_thread`` in SQL: no ``build:`` prefix, no
+    attempt's ``~try<n>`` (``harness/attempts.attempt_sid``). The result is
+    checked again in Python by ``_bare_thread`` itself."""
+    from sqlalchemy import case, func
+
+    t1 = case((func.substr(col, 1, 6) == "build:", func.substr(col, 7)), else_=col)
+    cut = func.instr(t1, "~try")
+    return case((cut > 0, func.substr(t1, 1, cut - 1)), else_=t1)
+
+
+def _helpers_of(db: Any, ids: list[str]) -> dict[str, str]:
+    """``{helper run's session id: its coding session}``: the runs a coding
+    session started as helpers (origin ``harness/helpers.HELPER_ORIGIN``,
+    ``options.build_session`` naming the session, either spelling), whose
+    asks ``eval.autonomy`` counts as that session's. RAISES when the read hit
+    its bound."""
+    from sqlalchemy import case, func
+
+    from ..core.models import Session as S
+    from ..eval.autonomy import _bare_thread
+    from ..harness.helpers import BUILD_SESSION_OPTION, HELPER_ORIGIN
+
+    valid = func.json_valid(S.options_json) == 1
+    build = _bare_sql(case((valid, func.json_extract(S.options_json, f"$.{BUILD_SESSION_OPTION}")), else_=None))
+    wanted = set(ids)
+    out: dict[str, str] = {}
+    for chunk in _chunks(ids):
+        rows = db.exec(
+            select(S.id, S.options_json).where(S.origin == HELPER_ORIGIN).where(build.in_(chunk))
+            .limit(EVENTS_MAX + 1)
+        ).all()
+        if len(out) + len(rows) > EVENTS_MAX:
+            raise Truncated("too many helper runs to read")
+        for sid, raw in rows:
+            bare = _bare_thread(_loads(raw).get(BUILD_SESSION_OPTION))
+            if bare in wanted:
+                out[str(sid)] = bare
+    return out
+
+
 def _answered_in_threads(db: Any, ids: list[str], since: datetime) -> dict[str, list[dict[str, Any]]]:
     """``{coding session id: [answered ask payloads]}``: the cards and
     questions the PERSON answered in those coding sessions
     (``interrupt.answered``, an actor in ``eval.autonomy.PERSON_ACTORS``),
-    by the payload's ``thread_id`` (``build:<id>`` or ``<id>``). RAISES when
-    the read hit its bound."""
-    from sqlalchemy import case, func
+    placed where ``eval.autonomy`` places an ask (its WHERE AN ASK BELONGS
+    rule): its ``thread_id`` read bare (``<id>``, ``build:<id>``, an
+    attempt's ``build:<id>~try<n>``); with no thread, its tool session read
+    the same way, else the coding session of the HELPER run that asked
+    (``options.build_session``). RAISES when a read hit its bound."""
+    from sqlalchemy import case, func, or_
 
     from ..core.models import EventRecord as E
-    from ..eval.autonomy import PERSON_ACTORS
+    from ..eval.autonomy import PERSON_ACTORS, _bare_thread
 
     valid = func.json_valid(E.payload_json) == 1
     thread = case((valid, func.json_extract(E.payload_json, "$.thread_id")), else_=None)
+    sid = case((valid, func.json_extract(E.payload_json, "$.session_id")), else_=None)
     actor = case((valid, func.json_extract(E.payload_json, "$.actor")), else_=None)
+    wanted = set(ids)
+    helpers = _helpers_of(db, ids)
     out: dict[str, list[dict[str, Any]]] = {}
+    taken: set[str] = set()
     seen = 0
-    for chunk in _chunks(ids):
-        both = [*chunk, *(f"build:{i}" for i in chunk)]
+    # The sessions' own asks (any spelling), then their helpers' asks.
+    reads = [(_bare_sql(thread).in_(c), _bare_sql(sid).in_(c)) for c in _chunks(ids)]
+    reads += [(sid.in_(c),) for c in _chunks(sorted(helpers))]
+    for where in reads:
         rows = db.exec(
-            select(E.payload_json, E.created_at)
+            select(E.id, E.payload_json, E.created_at)
             .where(E.type == "interrupt.answered")
             .where(E.created_at >= since)  # type: ignore[operator]
-            .where(thread.in_(both))
+            .where(or_(*where))
             .where(actor.in_(PERSON_ACTORS))
             .limit(EVENTS_MAX + 1)
         ).all()
         seen += len(rows)
         if seen > EVENTS_MAX:
             raise Truncated("too many answered questions to read")
-        for raw, created in rows:
+        for eid, raw, created in rows:
+            if str(eid) in taken:
+                continue
             try:
                 p = json.loads(raw or "{}")
             except (TypeError, ValueError):
                 continue
-            if isinstance(p, dict):
-                th = str(p.get("thread_id") or "")
-                th = th[len("build:"):] if th.startswith("build:") else th
+            if not isinstance(p, dict):
+                continue
+            th = _bare_thread(p.get("thread_id"))
+            if not th:
+                own = _bare_thread(p.get("session_id"))
+                th = own if own in wanted else helpers.get(str(p.get("session_id") or ""), "")
+            if th in wanted:
+                taken.add(str(eid))
                 out.setdefault(th, []).append({**p, "_created": created})
     return out
 
@@ -724,20 +808,9 @@ def lesson_outcomes(engine: Any, key: str, since: datetime, until: datetime) -> 
         if len(heads) > THREADS_MAX:
             raise Truncated("too many coding sessions to read")
         ids = [str(tid) for tid, setup in heads if folder_key(checkout_of(_Setup(setup))) == key]
-        convs: list[Any] = []
-        for chunk in _chunks(ids):
-            convs += db.exec(
-                select(T.id, T.messages_json, T.created_at).where(T.id.in_(chunk))  # type: ignore[attr-defined]
-            ).all()
         answered = _answered_in_threads(db, ids, since) if ids else {}
     out: list[M.Outcome] = []
-    for tid, blob, created in convs:
-        try:
-            msgs = json.loads(blob or "[]")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(msgs, list):
-            continue
+    for tid, msgs, created in _conversations(engine, ids):
         tasks = A.split_conversation(msgs, surface="build", key=str(tid), fallback_at=A._epoch(created))  # noqa: SLF001
         for p in answered.get(str(tid), []):
             at = A._epoch(p.get("at")) or A._epoch(p.get("_created"))  # noqa: SLF001
@@ -751,6 +824,27 @@ def lesson_outcomes(engine: Any, key: str, since: datetime, until: datetime) -> 
     return out
 
 
+def _conversations(engine: Any, ids: list[str]) -> Iterator[tuple[str, list[Any], Any]]:
+    """``(id, messages, created_at)`` of those chats, :data:`CHAT_PAGE` at a
+    time (one page of conversations in memory at once). A conversation that
+    cannot be read as a list is skipped. RAISES on a failed read."""
+    from ..core.models import ChatThreadRecord as T
+
+    for i in range(0, len(ids), CHAT_PAGE):
+        with session_scope(engine) as db:
+            rows = db.exec(
+                select(T.id, T.messages_json, T.created_at)
+                .where(T.id.in_(ids[i:i + CHAT_PAGE]))  # type: ignore[attr-defined]
+            ).all()
+        for tid, blob, created in rows:
+            try:
+                msgs = json.loads(blob or "[]")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(msgs, list):
+                yield str(tid), msgs, created
+
+
 def chat_work(engine: Any, since: datetime, until: datetime) -> list[tuple[list[Any], list[tuple[str, Any]]]]:
     """18-c: the owner's chats (chat and phone, never a coding session:
     ``chat_surface_only``) touched in ``[since, until)``: per chat, its
@@ -762,22 +856,16 @@ def chat_work(engine: Any, since: datetime, until: datetime) -> list[tuple[list[
     from ..eval import autonomy as A
 
     with session_scope(engine) as db:
-        rows = db.exec(
-            select(T.id, T.messages_json, T.created_at)
+        ids = db.exec(
+            select(T.id)
             .where(chat_surface_only(T.surface))
             .where(T.updated_at >= since, T.created_at < until)  # type: ignore[operator]
             .limit(THREADS_MAX + 1)
         ).all()
-    if len(rows) > THREADS_MAX:
+    if len(ids) > THREADS_MAX:
         raise Truncated("too many chats to read")
     out: list[tuple[list[Any], list[tuple[str, Any]]]] = []
-    for tid, blob, created in rows:
-        try:
-            msgs = json.loads(blob or "[]")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(msgs, list):
-            continue
+    for tid, msgs, created in _conversations(engine, [str(i) for i in ids]):
         tasks = A.split_conversation(msgs, surface="chat", key=str(tid), fallback_at=A._epoch(created))  # noqa: SLF001
         said = [(" ".join(str(m.get("content") or "").split()), M.naive(m.get("at")))
                 for m in msgs if isinstance(m, dict) and m.get("role") == "user" and not m.get("steer")]
@@ -1048,6 +1136,15 @@ def _refresh(engine: Any, moment: datetime) -> dict[str, Any]:
         log.warning("change results: the results could not be read", exc_info=True)
         out["unreadable"] = unreadable + ["results"]
         return out
+    undone = [rid for rid, row in existing.items() if _undone(row)]
+    if undone:
+        # 18-c: a change Undo took back that is in force again (Activity's
+        # Undo of that undo, a skill restored) is counted again.
+        try:
+            if UC.reopen_put_back(engine, undone, moment):
+                existing = _rows(engine, [c.id for c in changes])
+        except Exception:  # noqa: BLE001 — it stays undone until the next count
+            log.warning("change results: whether an undone change is back could not be read", exc_info=True)
     todo = [c for c in changes if not _settled(existing.get(c.id)) and not _undone(existing.get(c.id))]
     measured: dict[str, M.Counted] = {}
     not_read: list[str] = []
@@ -1314,6 +1411,22 @@ def _undone_words(row: ChangeResultRecord, moment: Any) -> str:
     return f"Undone on {day}. {did}"
 
 
+def _put_back_now(db: Any, row: ChangeResultRecord) -> bool:
+    """``undo_change.put_back`` for an undone row; False when it cannot be
+    read (logged: it keeps its "Undone" words). BLOCKING; never raises."""
+    if not _undone(row):
+        return False
+    try:
+        return UC.put_back(db, row)
+    except Exception:  # noqa: BLE001
+        log.warning("change results: whether %s is back in force could not be read", row.id, exc_info=True)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
 def _missing_ways(db: Any, rows: list[ChangeResultRecord]) -> dict[str, dict[str, Any]]:
     """18-b: ``{result id: its way back}`` for each WARNING result whose row
     has none yet (``{}``: a row 18-a made before 18-b, until the next count
@@ -1466,6 +1579,12 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
         ))
         for row in rows:
             db.expunge(row)
+        # 18-c: an undone change that is in force again (read live; the
+        # next count writes it): shown as counted, kept, never "Undone".
+        # The rows are detached: nothing here is written.
+        for row in rows:
+            if _put_back_now(db, row):
+                row.undone_at, row.undone_words, row.kept_at = None, None, row.kept_at or moment
         ways = _missing_ways(db, rows)
         # Review round 2: no longer in force (read live): no warning. A read
         # that fails keeps the warning (its stored half says it warns); the

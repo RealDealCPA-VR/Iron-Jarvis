@@ -263,6 +263,39 @@ def test_a_coding_task_the_person_helped_along_is_not_without_help(engine):
     assert (view["before"]["n"], view["before"]["good"]) == (10, 10)
 
 
+def test_an_ask_in_an_attempt_or_a_helper_run_is_the_coding_session_s_help(engine):
+    """Every place ``eval.autonomy`` puts a coding session's ask: an
+    attempt's (``build:<id>~try<n>``), a tool session's with no thread
+    (``build:<id>``), and a HELPER run's (``options.build_session``, both
+    spellings). Each one costs its task its "without help"."""
+    from iron_jarvis.core.models import EventRecord, Session
+    from iron_jarvis.harness.helpers import BUILD_SESSION_OPTION, HELPER_ORIGIN
+
+    lid = _accept_lesson(engine)
+    _coding(engine, ACCEPTED_AT - timedelta(days=5), 10, 10)
+    start = ACCEPTED_AT + timedelta(hours=1)
+    threads = [_chat(engine, start + timedelta(hours=6 * i), surface="build", folder=FOLDER) for i in range(10)]
+    _add(engine,
+         Session(id="sess18c-help1", origin=HELPER_ORIGIN, options_json=json.dumps({BUILD_SESSION_OPTION: threads[2]})),
+         Session(id="sess18c-help2", origin=HELPER_ORIGIN,
+                 options_json=json.dumps({BUILD_SESSION_OPTION: f"build:{threads[3]}"})))
+    places = [
+        {"thread_id": f"build:{threads[0]}~try1"},
+        {"session_id": f"build:{threads[1]}~try2"},
+        {"session_id": "sess18c-help1"},
+        {"session_id": "sess18c-help2"},
+    ]
+    events = []
+    for i, where in enumerate(places):
+        at = start + timedelta(hours=6 * i, seconds=10)
+        events.append(EventRecord(id=f"ev18c-try-{i}", type="interrupt.answered", created_at=at, payload_json=json.dumps(
+            {**where, "actor": "app", "decision": "once", "ask_id": f"ask18c-try-{i}", "at": _iso(at)})))
+    _add(engine, *events)
+    R.refresh(engine, now=LATER)
+    view = _view(engine, f"lesson:{lid}", LATER)
+    assert (view["after"]["n"], view["after"]["good"]) == (10, 6), view["after"]
+
+
 def test_a_worse_lesson_warns_and_its_undo_asks_twice(engine):
     lid = _accept_lesson(engine)
     _coding(engine, ACCEPTED_AT - timedelta(days=5), 8, 10)
@@ -296,14 +329,15 @@ def test_a_tool_that_was_made_reads_its_calls_that_worked(engine):
         "Used 12 times in the two weeks after it was made on 12 March; 11 worked.")
 
 
-def _seed_extension(engine, first_use: datetime) -> str:
+def _seed_extension(engine, first_use: datetime, *, ext: str = "faxer", name: str = "Faxer",
+                    tool: str = "mcp__faxer__send_fax") -> str:
     group = MissGroup(title="send a fax", key="fax send", count=5, first_at=ACCEPTED_AT - timedelta(days=13),
                       last_at=ACCEPTED_AT - timedelta(days=1),
-                      extensions_json=json.dumps([{"id": "faxer", "name": "Faxer"}]))
+                      extensions_json=json.dumps([{"id": ext, "name": name}]))
     _add(engine, group)
     _add(engine, *[CapabilityMiss(words="send this as a fax", query="send fax", group_id=group.id,
                                   created_at=ACCEPTED_AT - timedelta(days=1 + 2 * i)) for i in range(5)])
-    _add(engine, ToolInvocation(session_id="s1", agent_run_id="r1", tool="mcp__faxer__send_fax", ok=True,
+    _add(engine, ToolInvocation(session_id="s1", agent_run_id="r1", tool=tool, ok=True,
                                 created_at=first_use))
     _work(engine, ACCEPTED_AT - timedelta(days=10), 6)
     _work(engine, ACCEPTED_AT + timedelta(hours=1), 6)
@@ -319,6 +353,27 @@ def test_an_added_extension_counts_its_asks_before_and_since(engine):
     assert view["verdict"] == "" and view["warning"] is False
     assert view["title"] == "Extension Faxer, for “send a fax”"
     assert "faxer" in view["home"]["href"]
+
+
+def test_an_extension_that_runs_under_its_pack_s_name_is_dated_by_it(engine):
+    """The Directory's ``sequential_thinking`` runs as ``sequentialthinking``
+    (its ``tools_id``): its first use under that name dates the change."""
+    gid = _seed_extension(engine, ACCEPTED_AT, ext="sequential_thinking", name="Step-by-step reasoning",
+                          tool="mcp__sequentialthinking__sequentialthinking")
+    R.refresh(engine, now=SOON)
+    view = _view(engine, f"extension:{gid}", SOON)
+    assert view["words"].startswith("You asked for this 5 times in the two weeks before Iron Jarvis first used "
+                                    "Step-by-step reasoning on 12 March"), view["words"]
+
+
+def test_a_sign_in_service_is_never_dated_by_a_tool_name(engine):
+    """A Directory row that is signed in to (``connect_via`` oauth) runs no
+    extension tools: a ledger name that happens to spell its id never dates
+    it."""
+    gid = _seed_extension(engine, ACCEPTED_AT, ext="google_drive", name="Google Drive",
+                          tool="mcp__google_drive__list")
+    R.refresh(engine, now=SOON)
+    assert not [r for r in R.page(engine, now=SOON) if r["id"] == f"extension:{gid}"]
 
 
 def test_an_extension_in_use_before_the_asks_began_is_not_a_change(engine):
@@ -406,6 +461,129 @@ def test_undo_forgets_a_worse_preference_with_its_undo_in_activity(desk):
         assert db.get(LessonRecord, pid) is not None
 
 
+def _worse_preference(e) -> str:
+    pid = _keep_preference(e)
+    _work(e, ACCEPTED_AT - timedelta(days=10), 10)
+    _work(e, ACCEPTED_AT + timedelta(hours=1), 3, corrected=True)
+    _work(e, ACCEPTED_AT + timedelta(days=1), 2)
+    R.refresh(e, now=SOON)
+    return pid
+
+
+def test_a_preference_put_back_from_activity_is_counted_again(desk):
+    """Undo this change, then Activity's Undo of it: the preference is in
+    force again, so its result no longer says "Undone" (on the page at once,
+    and in its row at the next count), its warning is gone as Keep it does,
+    and it is counted again."""
+    e = desk.engine
+    pid = _worse_preference(e)
+    rid = f"preference:{pid}"
+    body = desk.client.post(f"/changes/results/{rid}/undo").json()
+    assert _view(e, rid, SOON)["words"].startswith("Undone on ")
+    assert desk.client.post(f"/undo/{body['journal']}").status_code == 200
+    view = _view(e, rid, SOON)
+    assert view["undone"] is False and not view["words"].startswith("Undone"), view["words"]
+    assert view["warning"] is False and view["undo"] is None
+    R.refresh(e, now=SOON + timedelta(days=1))
+    with session_scope(e) as db:
+        row = db.get(ChangeResultRecord, rid)
+        assert row.undone_at is None and row.undone_words is None and row.kept_at is not None
+        assert UC.loads(row.undo_json).get("put_back_at")
+        assert row.checked_at == SOON + timedelta(days=1)  # counted again
+    view = _view(e, rid, SOON + timedelta(days=1))
+    assert view["kept"] is True and view["undone"] is False and view["warning"] is False
+    assert "corrected this 3 times" in view["words"] or "Since: 3" in view["words"], view["words"]
+
+
+def test_every_change_put_back_after_undo_is_counted_again_and_only_then(desk):
+    """The same for every kind whose Undo here can itself be taken back: an
+    agent's instructions (Activity's Undo of the undo) and a new skill
+    (Restore on the Skills page). An agent's instructions edited by hand
+    after the undo are NOT the change back in force: it stays undone."""
+    import os
+
+    from tests.test_next_leaps_18b_undo import (
+        AFTER_TEXT,
+        _approve,
+        _instructions,
+        _proposal,
+        _skill_file,
+        _worse_coach,
+    )
+    from tests.test_next_leaps_18a_results import ACCEPTED_AT as ACCEPTED_18A
+    from tests.test_next_leaps_18a_results import LATER as LATER_18A
+
+    e = desk.engine
+    rid = _worse_coach(desk)
+    out = desk.client.post(f"/changes/results/{rid}/undo").json()
+    # A hand edit after the undo: not the accepted text, not Activity's Undo.
+    assert desk.client.put("/agents/Research/files/instructions", json={"text": "My own words now."}).status_code == 200
+    R.refresh(e, now=LATER_18A + timedelta(days=1))
+    with session_scope(e) as db:
+        assert db.get(ChangeResultRecord, rid).undone_at is not None
+    # Put back exactly, from Activity: counted again.
+    desk.client.put("/agents/Research/files/instructions", json={"text": "Sort the reports by client.\nAsk before "
+                                                                           "deleting anything."})
+    back = desk.client.post(f"/undo/{out['journal']}")
+    assert back.status_code == 200, back.text
+    assert _instructions(desk) == AFTER_TEXT
+    R.refresh(e, now=LATER_18A + timedelta(days=2))
+    with session_scope(e) as db:
+        row = db.get(ChangeResultRecord, rid)
+        assert row.undone_at is None and row.kept_at is not None
+
+    pid = _proposal(desk, kind="create", name="weekly-report", body="Write the weekly report.")
+    _approve(desk, pid)
+    path = _skill_file(desk, "weekly-report")
+    os.utime(path, (path.stat().st_atime, (ACCEPTED_18A - timedelta(minutes=1)).replace(
+        tzinfo=timezone.utc).timestamp()))
+    R.refresh(e, now=LATER_18A + timedelta(days=3))
+    sid = f"skill:{pid}"
+    r = desk.client.post(f"/changes/results/{sid}/undo")
+    assert r.status_code == 200, r.text
+    R.refresh(e, now=LATER_18A + timedelta(days=4))
+    with session_scope(e) as db:
+        assert db.get(ChangeResultRecord, sid).undone_at is not None
+    assert desk.client.post("/skills/curator/weekly-report/restore").status_code == 200
+    R.refresh(e, now=LATER_18A + timedelta(days=5))
+    with session_scope(e) as db:
+        row = db.get(ChangeResultRecord, sid)
+        assert row.undone_at is None and row.kept_at is not None
+
+
+def test_an_undone_preference_still_forgotten_stays_undone(desk):
+    """Only the put-back reopens it: a count after Undo this change, with
+    the preference still forgotten, keeps "Undone"."""
+    e = desk.engine
+    pid = _worse_preference(e)
+    rid = f"preference:{pid}"
+    assert desk.client.post(f"/changes/results/{rid}/undo").status_code == 200
+    R.refresh(e, now=SOON + timedelta(days=1))
+    with session_scope(e) as db:
+        assert db.get(ChangeResultRecord, rid).undone_at is not None
+    assert _view(e, rid, SOON + timedelta(days=1))["words"].startswith("Undone on ")
+
+
+def test_a_preference_changed_since_the_accept_is_not_forgotten_by_undo(desk):
+    """Its sentence was edited after its result was made: Undo refuses in
+    words, and the preference stays."""
+    from iron_jarvis.learning import preferences as prefs
+
+    e = desk.engine
+    pid = _worse_preference(e)
+    rid = f"preference:{pid}"
+    prefs.edit(e, pid, "Use numbered lists instead of bullet points.")
+    r = desk.client.post(f"/changes/results/{rid}/undo")
+    assert r.status_code == 409 and r.json()["detail"] == UC.PREFERENCE_CHANGED, r.text
+    with session_scope(e) as db:
+        assert db.get(LessonRecord, pid) is not None
+        assert db.get(ChangeResultRecord, rid).undone_at is None
+    # The forget's own transaction refuses too (the edit lands between the
+    # route's read and the forget).
+    with pytest.raises(prefs.PreferenceChanged):
+        prefs.forget(e, pid, expect_text="Answer without bullet points.")
+
+
 def test_a_lesson_or_preference_forgotten_on_its_own_page_never_warns(engine):
     lid = _accept_lesson(engine)
     _coding(engine, ACCEPTED_AT - timedelta(days=5), 8, 10)
@@ -450,6 +628,31 @@ def test_a_store_that_cannot_be_read_is_named_by_its_kind(engine, monkeypatch, k
     assert R.unreadable_labels(R.last_check(engine)) == [f"{R.LABEL} ({label})"]
 
 
+def test_a_read_past_its_bound_is_named_never_a_part_count(engine, monkeypatch):
+    """More chats or coding sessions in a change's days than one read takes:
+    the result is named as not read (its kind in ``unreadable``), never a
+    count of part of them. Each bound is reached by its own kind."""
+    pid = _seed_preference(engine)
+    lid = _accept_lesson(engine)
+    _coding(engine, ACCEPTED_AT - timedelta(days=5), 6, 6)
+    _coding(engine, ACCEPTED_AT + timedelta(hours=1), 6, 6)
+    gid = _seed_extension(engine, ACCEPTED_AT)
+    monkeypatch.setattr(R, "THREADS_MAX", 5)
+    out = R.refresh(engine, now=SOON)
+    assert set(out["unreadable"]) == {"preference", "lesson", "extension"}, out
+    assert set(out["not_read"]) == {f"preference:{pid}", f"lesson:{lid}", f"extension:{gid}"}
+    for rid in out["not_read"]:
+        assert _view(engine, rid, SOON)["before"] is None, rid
+
+
+def test_conversations_read_a_page_at_a_time_count_the_same(engine, monkeypatch):
+    """Paging the conversations (``CHAT_PAGE``) changes no number."""
+    pid = _seed_preference(engine)
+    monkeypatch.setattr(R, "CHAT_PAGE", 2)
+    R.refresh(engine, now=SOON)
+    assert _view(engine, f"preference:{pid}", SOON)["words"] == DONE_SENTENCE
+
+
 def test_every_kind_has_a_store_and_a_measure_or_a_reason():
     stored = {k for kinds, _ in R.STORES for k in kinds}
     measured = {k for kinds, _ in R.MEASURERS for k in kinds}
@@ -492,8 +695,17 @@ def test_the_page_and_chat_carry_every_kind(desk):
     assert body["total"] == 0  # a result is not a suggestion
 
     for words in ("did that preference help?", "has the lesson made a difference?",
-                  "did the extension help"):
+                  "did the extension help", "did the tool you made help?", "has the memory tidy-up helped?",
+                  "did that fix help?"):
         assert IT.RESULTS in record_tools_for(words), words
+    # The answer to a worse result, for the kinds with an Undo here.
+    for words in ("undo the preference I kept", "undo the lesson, it's making things worse",
+                  "take back that preference you suggested, it made things worse"):
+        assert {IT.RESULTS, IT.ANSWER} <= set(record_tools_for(words)), words
+    # The model is told every kind is in scope.
+    for kind_words in ("lesson for coding sessions", "kept preference", "tool Iron Jarvis made", "extension",
+                       "memory tidy-up", "fix to Iron Jarvis"):
+        assert kind_words in IT.ChangeResultsTool.description, kind_words
     tool = desk.platform.registry.get(IT.RESULTS)
     out = asyncio.run(tool.execute({}, SimpleNamespace()))
     assert out.ok, out.error
