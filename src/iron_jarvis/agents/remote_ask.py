@@ -432,6 +432,9 @@ class AskSenderTool(Tool):
         if not question:
             return ToolResult(ok=False, error=NO_QUESTION)
         choices = [c for c in (_masked(c).strip() for c in clean_choices(args.get("choices"))) if c]
+        # _claim_slot and _open take the lock separately: one question at a
+        # time holds only because nothing awaits between them (every run of
+        # the task shares one event loop). Never add an await in between.
         why = _claim_slot(sid)
         if why == "waiting":
             return ToolResult(ok=False, error=ONE_AT_A_TIME)

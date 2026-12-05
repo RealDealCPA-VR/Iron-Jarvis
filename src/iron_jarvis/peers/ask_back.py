@@ -78,6 +78,8 @@ EMPTY = "Write an answer first."
 TOO_LONG = f"An answer can be up to {ANSWER_CHARS} characters."
 NO_SUCH_PEER = "No paired computer has that name."
 NO_TOKEN = "This computer lost its token for that one. Remove it and pair again."
+# NONE_OPEN, newest_open() and read_lines() have no caller yet: they wait for
+# the "answer in words" chat tool named under the rules entry's "Left open".
 NONE_OPEN = "No question from another computer is waiting in this chat."
 
 

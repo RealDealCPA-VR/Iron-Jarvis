@@ -305,8 +305,10 @@ class Tool(ABC):
     #: reaches it through the parent). ``ToolRegistry.invoke`` reads this — the
     #: one place — so every lane (agent runtime, both chat lanes) obeys it.
     deadline_exempt: bool = False
-    #: BOUNDS ITSELF (v1.471.0). True only for a tool that runs OTHER tools
-    #: one after another (``tool_script``): each of its calls gets the
+    #: BOUNDS ITSELF (v1.471.0). True for a tool that runs OTHER tools
+    #: one after another (``tool_script``), and (v1.667.0) for a tool that
+    #: keeps its own longer bound on an injected clock (``ask_sender``'s
+    #: 30-minute wait for an answer). For ``tool_script`` each of its calls gets the
     #: per-call deadline in full, so cutting the whole tool at one call's
     #: deadline stopped a script that read forty slow PDFs at minute ten. The
     #: tool keeps its own overall bound. Unlike :attr:`deadline_exempt` it
