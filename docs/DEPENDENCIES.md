@@ -185,7 +185,7 @@ function runs.
 | `peers` | messaging | 9 | **6**: agents, comm, daemon, fleet, phone, settings | core, daemon, fleet | agents, comm, detections, providers |
 | `personas` | memory | 5 | **6**: agents, daemon, guide, harness_bench, platform, settings | core | none |
 | `coach` | agents | 5 | **5**: agents, daemon, improve, inbox, platform | agents, core, detections, goals, improvement, learning | iron_proxy, providers, tools |
-| `improve` | memory | 13 | **5**: comm, daemon, improvement, inbox, platform | core, harness, tools | __init__, agents, coach, daemon, eval, goals, improvement, iron_proxy, learning, memory, motivation, providers, sandbox, scheduling, settings, skills, workmap |
+| `improve` | memory | 13 | **5**: comm, daemon, improvement, inbox, platform | core, harness, tools | __init__, agents, capability_search, coach, daemon, eval, goals, improvement, iron_proxy, learning, memory, motivation, providers, sandbox, scheduling, settings, skills, workmap |
 | `improvement` | agents | 3 | **5**: coach, improve, inbox, platform, skills | core, harness, learning | agents, goals, improve, providers |
 | `maintenance` | daemon | 1 | **5**: agents, daemon, harness, onboarding, settings | core | browser, iron_proxy |
 | `sentinels` | automations | 5 | **5**: agents, daemon, motivation, platform, settings | core, tools | agents, harness, motivation, providers, scheduling, settings |

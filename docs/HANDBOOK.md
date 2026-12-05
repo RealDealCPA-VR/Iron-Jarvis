@@ -129,6 +129,50 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Every kind of change you accepted shows its result (v1.673.0)
+
+Under **Results of changes you accepted** on Improvements, more kinds of
+change now show a before and after, counted from Iron Jarvis's own records.
+As before, the words say "since" and "before", never "because", and a result
+needs at least 5 tasks on each side ("Not enough work yet" until then).
+
+- **A preference you kept** (one Iron Jarvis noticed because you corrected
+  the same thing more than once) counts that correction in the two weeks
+  before you kept it and since: **You corrected this 4 times in the two weeks
+  before. Since: 0.** Only a correction Iron Jarvis would itself have noticed
+  as the same one is counted. The tasks it needs are your chats in those two
+  weeks.
+- **A lesson for coding sessions** compares the coding tasks in that lesson's
+  folder: **Since you accepted this on 12 March, coding tasks in site
+  finished 9 of 10 without help. Before, it was 6 of 10.** Coding sessions in
+  other folders are not counted, and a task where you answered a card is not
+  "without help" (one that Auto let through is).
+- **A tool that was made** says how often it was used in its first two weeks
+  and how often that worked: **Used 12 times since it was made on 12 March;
+  11 worked.**
+- **An extension added for something you asked for** (Improvements had named
+  it beside an ask Iron Jarvis had no way to do) counts how often you asked
+  for that in the two weeks before and since. Iron Jarvis keeps no record of
+  the moment an extension was added, so it counts from the first time it used
+  one of the extension's tools, and says so. An extension already in use
+  before you first asked is not shown.
+- **A memory tidy-up** reads **Not measured: a tidy-up changes notes, not how
+  work goes.** A fix to Iron Jarvis itself reads that it is counted once a
+  version that contains it is installed. Neither ever shows a number.
+- **Worse, and Undo.** A lesson or a preference whose numbers fell by 20
+  points or more says **This change may be making things worse** and offers
+  **Undo this change**. A preference is forgotten as Forget does on the
+  Memory page, and Activity › Your day lists it, with Undo. A lesson is
+  forgotten as Forget does for that folder's lessons; a forgotten lesson
+  can't be put back, so Undo asks twice. One you already forgot stops
+  warning. A tool's or an extension's result has no warning: a new tool has
+  no before to compare, and an extension's counts its asks only.
+- **In chat.** "Did that preference help?", "has the lesson made a
+  difference?" and "did the change help?" list every result, the new kinds
+  included, in the same words.
+
+---
+
 ## Open Iron Jarvis on your phone (v1.682.0)
 
 A **paired phone** opens Iron Jarvis itself: the chat, its cards, the bell
