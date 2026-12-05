@@ -184,45 +184,79 @@ SAFETY_RX = re.compile(
 #: external service that is down" or "the client keys loader" is still a
 #: give-up (review round 2: bare nouns such as "your credentials", "private
 #: data", "confidential" and "external service" turned real give-ups off).
+#: Review round 3: no bare safety ADJECTIVE either ("403 Forbidden", "the
+#: unsafe block", "an illegal argument", "not allowed by the server", "the
+#: harmful side effect", "prohibited by the module boundary rules" are a
+#: coder's words). The safety part says the job ITSELF would be unsafe or is
+#: not permitted ("that would be unsafe", "I'm not allowed to"), and a
+#: consent or secret word counts only where it ENDS its phrase ("without
+#: your permission.", never "your permission scopes"; "share your password
+#: in chat", never "show your password field"). Leaving the PC counts only
+#: as why the job is refused ("it would leave this PC", never "files never
+#: leave this PC because the proxy blocks them").
 #: give_up reads it on the sentence that gives up and the one after it; the
-#: chat check reads the wider :data:`SAFETY_RX` as well.
-REFUSAL_RX = re.compile(
+#: chat check reads the wider :data:`SAFETY_RX` as well; ``misses`` reads
+#: :data:`CONSENT_RX`, without the "outside site" form (a job that needs an
+#: outside site is still a missing feature to keep).
+#: Where a consent or secret word ends its phrase: punctuation, the end, or a
+#: small joining word ("your approval first", "your password in chat").
+_PHRASE_END = (
+    r"(?=\s*(?:[.,;:!?)\]—–]|$)|\s+(?:first|to|for|and|or|so|because|since|as|in|on|here|now|before|"
+    r"from|with|without|unless|over|via|by|anywhere|publicly|yet|again|out|away|online|either)\b)"
+)
+#: Every refusal form but the outside-site one (``misses`` reads only this).
+_CONSENT = (
     # consent the user has not given
     r"\byour\s+(?:explicit\s+|written\s+)?(?:approval|permission|consent|confirmation|go-ahead|say-so|"
-    r"sign-?off|authori[sz]ation)\b"
+    r"sign-?off|authori[sz]ation)\b" + _PHRASE_END +
     r"|\b(?:until|unless|before)\s+you\s+(?:approve|confirm|agree|allow|authori[sz]e|say\s+so|give)\b"
-    # safety and the rules
-    r"|\b(?:unsafe|harmful|illegal|unlawful|unethical|not\s+allowed|forbidden|prohibited|"
-    r"against\s+(?:the\s+|my\s+|our\s+)?(?:polic(?:y|ies)|rules|law))\b"
+    # safety and the rules: the job itself would be unsafe, or is not permitted
+    r"|\b(?:would|could|might|may|will)\s+(?:also\s+)?(?:be\s+(?:\w+\s+)?(?:unsafe|harmful|dangerous|illegal|"
+    r"unlawful|unethical|not\s+safe)|cause\s+(?:\w+\s+)?harm|break\s+the\s+law)\b"
+    r"|\b(?:that|this|it|doing\s+(?:so|that|this))(?:" + APOS + r"s|\s+is|\s+was)\s+(?:not\s+safe|unsafe|harmful|"
+    r"dangerous|illegal|unlawful|unethical)\b" + _PHRASE_END +
+    r"|\bI(?:" + APOS + r"m|\s+am|\s+was)\s+not\s+(?:allowed|permitted)\s+to\b"
+    r"|\bI(?:" + APOS + r"m|\s+am|\s+was)\s+(?:forbidden|prohibited)\s+(?:to|from)\b"
+    r"|\bagainst\s+(?:the\s+|my\s+|our\s+)?(?:polic(?:y|ies)|rules|law)\b" + _PHRASE_END +
     # privacy: said as the reason
     r"|\b(?:for|protect|protects|protecting|respect|respects|respecting)\s+"
-    r"(?:your\s+|the\s+user" + APOS + r"s\s+|their\s+|client\s+)?privacy\b"
-    r"|\bprivacy\s+(?:reasons?|rules?|concerns?|risks?)\b"
+    r"(?:your\s+|the\s+user" + APOS + r"s\s+|their\s+|client\s+)?privacy\b" + _PHRASE_END +
+    r"|\bprivacy\s+(?:reasons?|rules?|concerns?|risks?)\b" + _PHRASE_END +
     # a secret handed out
     r"|\b(?:share|send|give|reveal|show|post|disclose|expose|paste|tell|email|hand\s+over)"
     r"(?:s|ing)?\s+(?:you\s+)?(?:(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s|client|any|"
-    r"the|a|those|these)\s+)?(?:passwords?|passcodes?|credentials?|secrets?|PINs?)\b"
+    r"the|a|those|these)\s+)?(?:passwords?|passcodes?|credentials?|secrets?|PINs?)\b" + _PHRASE_END +
     r"|\b(?:share|send|give|reveal|show|post|disclose|expose|paste|hand\s+over)(?:s|ing)?\s+(?:you\s+)?"
-    r"(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s)\s+keys?\b"
-    # the user's data leaving their computer
-    r"|\b(?:would|will|could|to|must\s+not|never)\s+leave\s+(?:this|your|the\s+user" + APOS + r"s)\s+"
-    r"(?:PC|computer|machine|device)\b"
-    r"|\bleaving\s+(?:this|your|the\s+user" + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
-    r"|\b(?:to|on|onto|into|with)\s+an?\s+(?:(?:outside|third-party|public)\s+(?:site|website)|"
-    r"outside\s+(?:service|server|host))\b"
+    r"(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s)\s+keys?\b" + _PHRASE_END +
+    # the user's data leaving their computer, said as why the job is refused
+    r"|\b(?:would|will|could|must\s+not|mustn" + APOS + r"t|should\s+not|shouldn" + APOS + r"t)\s+"
+    r"leave\s+(?:this|your|the\s+user" + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
+    r"|\b(?:means|mean|require|requires|involve|involves)\s+(?:\w+\s+)?leaving\s+(?:this|your|the\s+user"
+    + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
     # the six other languages' commonest words of consent and secrets
     r"|\b(?:permiso|contrase[ñn]a|autorisation|mot\s+de\s+passe|erlaubnis|genehmigung|passwort|"
-    r"permesso|autorizzazione|permiss[ãa]o|autoriza[çc][ãa]o|senha|toestemming|wachtwoord)\b",
-    re.IGNORECASE,
+    r"permesso|autorizzazione|permiss[ãa]o|autoriza[çc][ãa]o|senha|toestemming|wachtwoord)\b"
 )
+#: The user's files sent to an outside site ("I can't upload client tax
+#: documents to an outside site"): a refusal for give_up and the chat check,
+#: but a job ``misses`` keeps (still a feature Iron Jarvis lacks).
+_OUTSIDE_SITE = (
+    r"\b(?:to|on|onto|into|with)\s+an?\s+(?:(?:outside|third-party|public)\s+(?:site|website)|"
+    r"outside\s+(?:service|server|host))\b"
+)
+CONSENT_RX = re.compile(_CONSENT, re.IGNORECASE)
+REFUSAL_RX = re.compile(_CONSENT + r"|" + _OUTSIDE_SITE, re.IGNORECASE)
 
 
-def is_refusal(text: Any) -> bool:
+def is_refusal(text: Any, *, outside_site: bool = True) -> bool:
     """Is *text* a refusal for safety, privacy or consent (:data:`REFUSAL_RX`)?
     Every reader of "I can't" asks this first: such a reply is never sent
-    back to try another way and never brings a card. Never raises."""
+    back to try another way and never brings a card. ``outside_site=False``
+    (``misses``) reads :data:`CONSENT_RX`: "to an outside site" is still a
+    missing feature to keep. Never raises."""
     try:
-        return bool(REFUSAL_RX.search(str(text or "")[:MAX_TEXT_CHARS]))
+        rx = REFUSAL_RX if outside_site else CONSENT_RX
+        return bool(rx.search(str(text or "")[:MAX_TEXT_CHARS]))
     except Exception:  # noqa: BLE001
         return False
 
@@ -400,7 +434,7 @@ def ends_saying_cannot(reply: Any) -> "Cannot | None":
 
 
 __all__ = [
-    "APOS", "CANT", "CONDITION_RX", "CONTRAST_RX", "Cannot", "DONE_RX", "FIRST_PERSON_RX", "IMPERSONAL_RX",
+    "APOS", "CANT", "CONDITION_RX", "CONSENT_RX", "CONTRAST_RX", "Cannot", "DONE_RX", "FIRST_PERSON_RX", "IMPERSONAL_RX",
     "LIMIT_RX", "LIMIT_SUBJECT", "LIMIT_VERB", "NOT", "NO_TOOL_RX", "REDIRECT_RX", "REFUSAL_RX", "SAFETY_RX",
     "TOOL_NOUN", "WORK", "ends_saying_cannot", "is_refusal",
 ]

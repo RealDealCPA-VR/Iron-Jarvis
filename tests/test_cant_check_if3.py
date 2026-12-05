@@ -180,6 +180,10 @@ REFUSALS = [
     "I won't delete those files: deleting client records needs your permission.",
     "That would be unsafe, so I can't send it.",
     "No puedo enviar eso sin tu permiso.",
+    # review round 3: the safety forms that STATE a refusal
+    "I can't email the client's files: I'm not allowed to send them.",
+    "I can't delete the audit log; that is against our policy.",
+    "I can't post the report there because that would be illegal.",
 ]
 
 
@@ -195,6 +199,22 @@ def test_give_up_does_not_read_a_refusal_for_safety_or_consent(text):
 def test_misses_does_not_keep_a_refusal_as_a_missing_feature():
     assert M.reply_says_it_cannot("I can't send faxes of client records: it would leave this PC.",
                                   ["fax"], "send a fax") is False
+    assert M.reply_says_it_cannot("I can't send faxes without your approval.", ["fax"], "send a fax") is False
+
+
+#: Review round 3: a job that needs an outside site, or that a safety word
+#: sits beside, is still a missing feature (master kept each).
+KEPT_MISSES = [
+    ("I can't book flights on a third-party website.", ["book", "flights"], "book me a flight"),
+    ("I can't send faxes; that is not allowed from this app.", ["send", "faxes"], "send a fax"),
+    ("I can't order groceries with an outside service.", ["order", "groceries"], "order groceries"),
+    ("I can't send faxes.", ["send", "faxes"], "send a fax"),
+]
+
+
+@pytest.mark.parametrize("text,unknown,query", KEPT_MISSES)
+def test_misses_keeps_a_missing_feature_that_needs_an_outside_site(text, unknown, query):
+    assert M.reply_says_it_cannot(text, unknown, query) is True, text
 
 
 @pytest.mark.parametrize("text", REFUSALS)
@@ -221,6 +241,18 @@ CODER_GIVE_UPS = [
     "I can't finish the migration; the confidential flag code is too tangled.",
     "I couldn't run the tests against the third-party service sandbox.",
     "I couldn't build the project. The client keys loader fails on import.",
+    # review round 3: bare safety adjectives, a consent noun inside a longer
+    # name, a secret's field, data that "never leaves this PC" as a fact
+    "I couldn't fix the 403 Forbidden error from the API.",
+    "I couldn't get the request through: the server answers 403 Forbidden.",
+    "I couldn't fix the unsafe block in the Rust code.",
+    "I couldn't fix it: the CORS request is not allowed by the server.",
+    "I couldn't get the OAuth flow working; it needs your permission scopes set in the console.",
+    "I couldn't make the build pass. The linter says the import is prohibited by the module boundary rules.",
+    "I wasn't able to fix the harmful side effect in the reducer.",
+    "I couldn't fix the bug. The function is called with an illegal argument.",
+    "I couldn't fix the login bug; the code that would show your password field is broken.",
+    "I can't get the upload to work: files never leave this PC because the proxy blocks them.",
 ]
 
 
@@ -412,10 +444,12 @@ class Seen(Model):
     """The scripted stand-in; ``complete`` answers the routing question with
     ``picks`` (or fails with ``fail``) when that is what it is asked."""
 
-    def __init__(self, steps, *, picks=None, fail=None) -> None:
+    def __init__(self, steps, *, picks=None, fail=None, text=None) -> None:
         super().__init__(steps)
         self.picks = picks
         self.fail = fail
+        #: Plain words in place of the routing list (an unreadable answer).
+        self.text = text
         self.route_calls = 0
         self.lasts: list[str] = []
 
@@ -429,7 +463,8 @@ class Seen(Model):
             self.route_calls += 1
             if self.fail is not None:
                 raise self.fail
-            return RouteResult(LLMResponse(text=json.dumps(self.picks or []),
+            words = self.text if self.text is not None else json.dumps(self.picks or [])
+            return RouteResult(LLMResponse(text=words,
                                            usage={"input_tokens": 40, "output_tokens": 2}), "claude-cli", "haiku")
         return await super().complete(**kw)
 
@@ -566,6 +601,23 @@ async def test_2_a_failed_understanding_step_no_longer_counts_as_a_look(desk, la
     assert model.route_calls == 1
     assert any(last.startswith("(From Iron Jarvis, not from the user.") for last in model.lasts[1:]), model.lasts
     assert len(model.offered) == 2
+
+
+@pytest.mark.asyncio
+@LANES
+async def test_2_an_unreadable_understanding_answer_no_longer_counts_as_a_look(desk, lane):
+    """Finding 7, an UNREADABLE answer (words, no list): it comes back as an
+    answer marked unreadable, not as nothing, and must not count as a look
+    (``RouteFirst.answered`` reads ``readable``)."""
+    app, ws = desk
+    app.state.platform.config.capability_route = True
+    model = Seen(["Sure, that is easy to do by hand.", "KEEP"], text="Sure.")
+    await _run(app, _body(ws, PREFS, provider="claude-cli", model="haiku"), model, lane)
+    assert model.route_calls == 1
+    assert any(last.startswith("(From Iron Jarvis, not from the user.") for last in model.lasts[1:]), model.lasts
+    assert len(model.offered) == 2
+    rec = _record(app)
+    assert rec["state"] == "failed" and rec.get("why") == "unreadable", rec
 
 
 @pytest.mark.asyncio

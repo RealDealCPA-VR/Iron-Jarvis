@@ -457,8 +457,10 @@ def reply_says_it_cannot(reply: Any, unknown: Iterable[str], query: Any = "") ->
         verbs = wanted | set(search_words(query))
         for spot in _reply_spots(reply):
             for sentence in _SENTENCE.split(spot):
-                if _is_refusal(sentence):
-                    continue  # a refusal for safety, privacy or consent (core/cannot)
+                if _is_refusal(sentence, outside_site=False):
+                    # A refusal for safety, privacy or consent (core/cannot). Not
+                    # "on an outside site": that job is still a miss to keep.
+                    continue
                 for found in _LIMIT_RX.finditer(sentence):
                     after = _CONTRAST_RX.search(sentence, found.end())
                     if after and not _REDIRECT_RX.match(sentence[after.end():]):
