@@ -156,6 +156,39 @@ describe("the card", () => {
   });
 });
 
+describe("a card whose chat changes under it (review 6)", () => {
+  it("never shows one chat and sends another: the old read goes, Send waits for the new one and posts it", async () => {
+    getMock.mockResolvedValueOnce(view({ messages: 40, sent_messages: 40 }));
+    let answer: (v: unknown) => void = () => {};
+    getMock.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    postMock.mockResolvedValue({ words: "Sent." });
+    const { rerender } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe("40 messages"));
+    rerender(<SendToComputer peer="desk" threadId="chat_2" onClose={() => {}} />);
+    // chat_2 is still being read: chat_1's lines are gone and there is no Send.
+    await waitFor(() => expect(getMock).toHaveBeenCalledWith("/peers/desk/hand-over?thread_id=chat_2"));
+    expect(screen.queryByTestId("send-to-messages")).toBeNull();
+    expect(screen.queryByTestId("send-to-send")).toBeNull();
+    answer(view({ messages: 7, sent_messages: 7, files: [], total_bytes: 0, outside: 0 }));
+    await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe("7 messages"));
+    fireEvent.click(screen.getByTestId("send-to-send"));
+    await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+    expect(postMock).toHaveBeenCalledWith(handOverPath("desk"), { thread_id: "chat_2" }, expect.anything());
+  });
+
+  it("a new chat whose read fails keeps no old lines and no Send", async () => {
+    getMock.mockResolvedValueOnce(view());
+    getMock.mockRejectedValueOnce(new ApiError("down", 500));
+    const { rerender } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={() => {}} />);
+    await screen.findByTestId("send-to-send");
+    rerender(<SendToComputer peer="desk" threadId="chat_2" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-refusal")).toBeTruthy());
+    expect(screen.queryByTestId("send-to-messages")).toBeNull();
+    expect(screen.queryByTestId("send-to-send")).toBeNull();
+    expect(postMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("the lines", () => {
   it("the sent chat's line says when it went and when it came back", () => {
     const fmt = (iso: string | undefined) => (iso ? iso.slice(11, 16) : "");
