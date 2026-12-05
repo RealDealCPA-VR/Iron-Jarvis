@@ -334,16 +334,79 @@ def test_the_details_pass_on_its_own_sorts_with_the_manager_it_is_given(engine, 
 
 def test_money_is_measured_only_when_every_paid_part_was_the_vendors_own_figure():
     evs = [{"type": "usage", "input": 10, "output": 5, "cost_usd": 0.3, "list_price": False,
-            "cost_reported_by": "Claude Code"}]
+            "cost_reported_by": "Claude Code", "per_use": True}]
     assert SB.hosted_usage(evs) == {SB.PAY_USD: 0.3, SB.PAY_MEASURED: True}
+    legacy = [{k: v for k, v in evs[0].items() if k != "per_use"}]  # stored before the mark
+    assert SB.hosted_usage(legacy) == {SB.PAY_USD: 0.3, SB.PAY_MEASURED: True}
     mixed = evs + [{"type": "usage", "input": 1, "output": 1, "cost_usd": 0.1, "list_price": False}]
-    assert SB.hosted_usage(mixed)[SB.PAY_MEASURED] is False
+    assert SB.hosted_usage(mixed) == {SB.PAY_USD: 0.3, SB.PAY_MEASURED: True, SB.UNPRICED_TOKENS: 2},         "a figure with no per-use mark is never money"
     sub = [{"type": "usage", "input": 900, "output": 100, "cost_usd": 4.0, "list_price": True}]
     assert SB.hosted_usage(sub) == {SB.PLAN_TOKENS: 1000}
     assert SP.cost_lines([{SB.PAY_USD: 0.3, SB.PAY_MEASURED: True}]) == \
         ["Pay per use: usually $0.30 a kept piece, measured (1 piece)"]
     assert SP.cost_lines([{SB.PAY_USD: 0.3, SB.PAY_MEASURED: True}, {SB.PAY_USD: 0.1, SB.PAY_MEASURED: False}]) == \
         ["Pay per use: usually $0.20 a kept piece, estimated (2 pieces)"]
+
+
+def _tool_usage_events(tool: str) -> list[dict]:
+    """The usage event each Build › Code tool's OWN driver emits for a reply
+    that cost $0.41 by its own figure (the real driver, not a hand-made shape)."""
+    got: list = []
+
+    async def write(obj):
+        return None
+
+    common = {"write": write, "emit": got.append, "ask": lambda a: None, "on_session_id": lambda s: None}
+    if tool == "pi":
+        from iron_jarvis.hosted import pi as P
+
+        d = P.PiDriver(mode="own", **common)
+        d.turn_open = True
+        d.on_message({"type": "message_end", "message": {
+            "role": "assistant", "stopReason": "stop", "content": [],
+            "usage": {"input": 9000, "output": 1000, "cost": {"total": 0.41}}}})
+        d.on_message({"type": "agent_settled", "aborted": False})
+    elif tool in ("grok", "opencode", "antigravity"):
+        from iron_jarvis.hosted.antigravity import AntigravityDriver
+        from iron_jarvis.hosted.grok import GrokDriver
+        from iron_jarvis.hosted.opencode import OpenCodeDriver
+
+        cls = {"grok": GrokDriver, "opencode": OpenCodeDriver, "antigravity": AntigravityDriver}[tool]
+        d = cls(mode="ask", **common)
+        d.turn_open = True
+        d._usage.update(input=9000, output=1000)
+        d.turn_cost = lambda: 0.41
+        d._end("completed")
+    else:
+        from iron_jarvis.hosted import claude as C
+        from tests.test_second_review_account_secrets_v1515 import _init
+
+        d = C.ClaudeDriver(mode="ask", cwd="", **common)
+        d.on_message(_init("ANTHROPIC_API_KEY" if tool == "claude-key" else "none"))
+        d.on_message({"type": "result", "subtype": "success", "result": "ok", "total_cost_usd": 0.41,
+                      "usage": {"input_tokens": 9000, "output_tokens": 1000}})
+    return [e for e in got if e.get("type") == "usage"]
+
+
+@pytest.mark.parametrize("tool", ["pi", "grok", "opencode", "antigravity"])
+def test_a_tools_own_price_table_figure_is_never_pay_per_use(tool):
+    """Pi and the ACP tools price every call from their own tables and cannot
+    tell a sign-in plan from a key: their figure is never money in the record."""
+    evs = _tool_usage_events(tool)
+    assert evs and evs[0]["cost_usd"] == 0.41 and "per_use" not in evs[0], evs
+    got = SB.hosted_usage(evs)
+    assert got == {SB.UNPRICED_TOKENS: 10000}, got
+    assert SP.cost_lines([got]) == ["Cost not known: 1 piece"]
+
+
+def test_claude_code_on_a_pay_per_use_key_is_measured_money_and_its_plan_is_tokens(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-token-value")
+    key = _tool_usage_events("claude-key")
+    assert key[0]["per_use"] is True, "the driver itself says the cost was billed per use"
+    assert SB.hosted_usage(key) == {SB.PAY_USD: 0.41, SB.PAY_MEASURED: True}
+    plan = _tool_usage_events("claude-plan")
+    assert "per_use" not in plan[0]
+    assert SB.hosted_usage(plan) == {SB.PLAN_TOKENS: 10000}
 
 
 # --------------------------------------------------------------------------- #
