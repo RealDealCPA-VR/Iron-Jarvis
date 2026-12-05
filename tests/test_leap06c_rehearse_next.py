@@ -594,3 +594,75 @@ async def test_run_again_carries_what_the_old_rehearsal_ran_never_the_edit_since
     fresh = store.renew(rec.id)
     assert fresh.subject_shape == rec.subject_shape
     assert fresh.subject_shape != RF.subject_shape("schedule", p.scheduler.get("Again"))
+
+
+# --------------------------------------------------------------------------- #
+# A rehearsal a REAL signal or time starts has nobody there: it is not
+# started by a person, so Emergency stop refuses it at the one refusal every
+# run passes (``orchestrator.create_session``). Proved through that layer:
+# the switch is turned on AFTER the door's own first check and before the
+# run starts (inside ``rehearse_first.claim``), and the rehearsal is refused.
+# --------------------------------------------------------------------------- #
+
+
+def _stop_after_the_claim(p, monkeypatch) -> list:
+    """Turn Emergency stop on right after the door claimed its rehearsal
+    (its own Emergency stop check already passed). Returns the claims seen."""
+    real = RF.claim
+    seen: list = []
+
+    def claim_then_stop(*a, **k):
+        got = real(*a, **k)
+        seen.append(got)
+        p.config.autonomy_kill_switch = True
+        return got
+
+    monkeypatch.setattr(RF, "claim", claim_then_stop)
+    return seen
+
+
+async def test_emergency_stop_after_a_rules_first_check_refuses_the_rehearsal_its_signal_started(
+    daemon, monkeypatch,
+):
+    from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL
+
+    app, p, events, folder = daemon
+    router = app.state.reflex_router
+    rule = p.reflex.add(name="Late stop", source="webhook", match="late-stop", action="session",
+                        task_template="Write the notes", enabled=True, mode=RF.NEXT)
+    seen = _stop_after_the_claim(p, monkeypatch)
+    out = await router.on_webhook("late-stop", {"version": "3"})
+    assert len(seen) == 1 and seen[0].rehearsal is not None, "the door's own check let it through"
+    assert [r.get("waiting") for r in out] == [True], out
+    # Refused where every run starts: no run of any kind exists.
+    assert _runs(p, "reflex:Late stop") == ([], [])
+    assert [r.status for r in _next_rows(p, "rule", rule.id)] == ["failed"]
+    words = p.reflex.get(rule.id).last_error
+    assert words.startswith("Not run: its rehearsal on a real one could not start: "), words
+    assert EMERGENCY_STOP_REFUSAL.split(",")[0] in words, words
+    assert p.reflex.get(rule.id).fire_count == 0
+
+
+async def test_emergency_stop_after_a_schedules_first_check_refuses_the_rehearsal_its_time_started(
+    daemon, monkeypatch,
+):
+    from iron_jarvis.agents.orchestrator import EMERGENCY_STOP_REFUSAL
+
+    app, p, events, folder = daemon
+    tid = _chat(p)
+    made = await _invoke(p, folder, "schedule_create", {
+        "name": "Late stop", "cron": "0 8 * * *", "task": "Write the list to list.txt",
+        "payload": {"workspace_root": str(folder), "notify": False},
+    }, tid)
+    assert made.ok, made.error
+    sid = p.scheduler.get("Late stop").id
+    seen = _stop_after_the_claim(p, monkeypatch)
+    await asyncio.to_thread(p.scheduler._fire, "Late stop")
+    assert len(seen) == 1 and seen[0].rehearsal is not None, "the door's own check let it through"
+    assert _runs(p, "schedule:Late stop") == ([], [])
+    assert [r.status for r in _next_rows(p, "schedule", sid)] == ["failed"]
+    rec = p.scheduler.get("Late stop")
+    assert rec.last_status == "skipped"
+    assert rec.last_detail.startswith("Not run: its rehearsal on a real one could not start: "), rec.last_detail
+    assert EMERGENCY_STOP_REFUSAL.split(",")[0] in rec.last_detail, rec.last_detail
+    assert not (folder / "list.txt").exists()

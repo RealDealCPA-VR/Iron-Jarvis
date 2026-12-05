@@ -64,16 +64,22 @@ def _budget_of(raw: Any) -> "float | None":
     return budget if budget > 0 else None
 
 
-def goal_cost_words(budget: float, *, checker: bool) -> str:
+def goal_cost_words(budget: float, *, checker: bool, first_try_now: bool = True) -> str:
     """G10: the card's words on what a goal from chat may spend, in plain
     words and only what the engine does: its budget in dollars, checked
     BEFORE each try (review 4: no try has a dollar cap of its own, so the try
-    that reaches the budget can go past it), that its first try starts on the
-    yes, and (when a real model checks it, D-08.1) that the check after each
-    try is one small model call counted in that budget. Pure."""
+    that reaches the budget can go past it), when its first try starts (on
+    the yes; leap 06-c review: a goal that waits to be kept starts none until
+    it is rehearsed or kept, ``first_try_now`` False), and (when a real model
+    checks it, D-08.1) that the check after each try is one small model call
+    counted in that budget. Pure."""
+    when = (
+        "Its first try starts as soon as you say yes" if first_try_now
+        else "Its first try waits for you to rehearse it or keep it"
+    )
     words = (
         f"This goal's budget is ${budget:.2f}, checked before each try, so the try that reaches it "
-        "may go past it. Its first try starts as soon as you say yes"
+        f"may go past it. {when}"
     )
     if checker:
         words += ", and the check after each try is one small model call, counted in that budget"
@@ -198,10 +204,17 @@ class GoalStartTool(Tool):
             checker = C.real_model(provider)
         except Exception:  # noqa: BLE001 — unsure: say the checker's cost too
             checker = True
+        # Leap 06-c (review): "start it for real now" (``rehearse_first:
+        # false``) is the person's yes on THIS card, which says so; the
+        # model's argument alone never skips the rehearsal.
+        from ..tools import rehearse_first as RF
+
+        now = RF.asks_to_skip("goal", None, args)
+        words = goal_cost_words(budget, checker=checker, first_try_now=now)
         return SpendCheck(
             ask=True,
-            words=goal_cost_words(budget, checker=checker),
-            cost_note=goal_cost_note(budget),
+            words=f"{words} {RF.KEEP_LIVE_NEW_WORDS}." if now else words,
+            cost_note=f"{goal_cost_note(budget)}; {RF.KEEP_LIVE_NOTE}" if now else goal_cost_note(budget),
             dont_ask_skips=True,
             attended_only=True,
         )

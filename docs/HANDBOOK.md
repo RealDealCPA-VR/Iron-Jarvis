@@ -129,6 +129,31 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Skipping a rehearsal is always your own yes (v1.674.0)
+
+When you ask Jarvis in chat to make a rule, a schedule or a goal live at
+once ("no rehearsal"), or to keep one that waits without rehearsing it,
+a card now asks you first. It says **Keep it without rehearsing**, and
+what that means: it runs for real from the start (or from now on), with
+no rehearsal first. One press on that card makes it live. Say no, and
+nothing runs for real: what Jarvis makes is **Ready to rehearse**, as
+usual.
+
+- Jarvis can no longer skip the rehearsal by itself. Before, a schedule
+  made by one of your agents' runs could be made live with no card at all.
+- On **Auto** this card still shows: Auto does not decide it for you. Only
+  **Don't ask** skips it, as it skips every card.
+- Where nobody can answer a card (a phone message, a schedule's or a rule's
+  own run), the request is refused in words, and nothing is made live.
+- A goal's card says when its first try starts: as soon as you say yes
+  when you keep it without rehearsing, otherwise when you rehearse it or
+  keep it.
+- A rehearsal that a rule's signal or a schedule's time starts by itself is
+  refused while **Emergency stop** is on, even when the switch is turned on
+  a moment after the signal arrived.
+
+---
+
 ## Your coding tools start with the story, and can leave a recap (v1.673.0)
 
 Claude Code and Codex in Build now share Iron Jarvis's record of earlier work.

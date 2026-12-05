@@ -206,6 +206,38 @@ def create_mode(kind: str, row: Any, rehearse_first: Any) -> str:
     return NEXT if kind in ("rule", "schedule") else FIRST
 
 
+# --- skipping the rehearsal is the PERSON's yes, on a card ------------------
+
+#: The approval card's line when a create tool is asked to make something
+#: run for real at once (``rehearse_first: false``).
+KEEP_LIVE_NEW_WORDS = "Keep it without rehearsing: it runs for real from the start, with no rehearsal first"
+#: ... and when an update tool is asked to keep one that waits
+#: (``keep_without_rehearsing: true``).
+KEEP_LIVE_NOW_WORDS = "Keep it without rehearsing: it runs for real from now on, with no rehearsal first"
+#: The short form the ledger row and the bell carry.
+KEEP_LIVE_NOTE = "kept without rehearsing"
+
+
+def asks_to_skip(kind: str, row: Any, args: Any) -> bool:
+    """Does this CREATE call ask for a record that would be rehearsed first
+    to run for real at once (``rehearse_first: false``)? A subject that
+    cannot be rehearsed is live anyway, so its flag asks for nothing. Pure."""
+    return isinstance(args, dict) and args.get("rehearse_first") is False and rehearsable(kind, row)
+
+
+def keep_live_check(words: str = KEEP_LIVE_NEW_WORDS, *, note: str = KEEP_LIVE_NOTE) -> Any:
+    """The tool's OWN check (``Tool.spend_check``) for a call that skips the
+    rehearsal: the model's argument alone never does it. Every lane reads it
+    (``tools/base.spend_checks_for``): the chat page shows the card with
+    ``words`` in every level but "Don't ask" (the person's own standing
+    choice, as for every card), Auto's judge never answers it, and a run
+    nobody is watching, the POST lane, a workflow step and a script refuse
+    the call in words (nothing is made live). Pure."""
+    from .base import SpendCheck
+
+    return SpendCheck(ask=True, words=words, cost_note=note, dont_ask_skips=True, attended_only=True)
+
+
 def waiting_words(kind: str, mode: str) -> str:
     """The row's line for a subject that waits ("" for a live one). Pure."""
     if mode == LIVE:

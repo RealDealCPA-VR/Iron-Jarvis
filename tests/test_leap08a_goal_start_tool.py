@@ -112,9 +112,12 @@ async def test_it_asks_first_and_its_goal_is_the_row_get_goals_returns(tmp_path,
     # Review (G10): the card says what it may spend, in dollars, every time,
     # and (review 4) only what the engine does: the budget is checked before
     # each try, so the try that reaches it may go past it.
+    # Leap 06-c review: and, asked to start it for real now, that the yes
+    # keeps it without rehearsing.
     assert asked[0].get("cost_note") == (
         "This goal's budget is $3.00, checked before each try, so the try that reaches it may go past it. "
-        "Its first try starts as soon as you say yes."
+        "Its first try starts as soon as you say yes. "
+        "Keep it without rehearsing: it runs for real from the start, with no rehearsal first."
     ), asked[0]
     assert "up to" not in asked[0]["cost_note"] and "in all" not in asked[0]["cost_note"]
     assert asked[0].get("can_always") is False
@@ -257,13 +260,24 @@ async def test_a_goal_made_in_chat_for_a_custom_agent_ends_itself_as_satisfied(t
     # every time (no Always), and an unattended run is refused, not asked.
     check = await p.registry.get("goal_start").spend_check(dict(call), _ctx(p, ws))
     assert check is not None and check.ask is True and check.attended_only is True, check
+    # Leap 06-c review: a goal that waits to be kept starts no try on the yes.
     assert check.words == (
         "This goal's budget is $4.00, checked before each try, so the try that reaches it may go past it. "
-        "Its first try starts as soon as you say yes, "
+        "Its first try waits for you to rehearse it or keep it, "
         "and the check after each try is one small model call, counted in that budget."
     ), check.words
     # The short form the ledger row and the bell carry makes the same promise.
     assert check.cost_note == "budget $4.00, checked before each try", check.cost_note
+    # Started for real now (as ``_invoke`` below runs it): the try starts on
+    # the yes, and the card says the yes keeps it without rehearsing.
+    now = await p.registry.get("goal_start").spend_check({**call, "rehearse_first": False}, _ctx(p, ws))
+    assert now.words == (
+        "This goal's budget is $4.00, checked before each try, so the try that reaches it may go past it. "
+        "Its first try starts as soon as you say yes, "
+        "and the check after each try is one small model call, counted in that budget. "
+        "Keep it without rehearsing: it runs for real from the start, with no rehearsal first."
+    ), now.words
+    assert now.cost_note == "budget $4.00, checked before each try; kept without rehearsing", now.cost_note
     res = await _invoke(p, ws, call)
     assert res.ok, res.error
     assert res.data["verifier"] == "adversarial"

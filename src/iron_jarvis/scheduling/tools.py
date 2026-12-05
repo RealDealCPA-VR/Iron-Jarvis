@@ -63,6 +63,28 @@ class ScheduleCreateTool(Tool):
     def __init__(self, platform) -> None:
         self.platform = platform
 
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> Any:
+        """Leap 06-c (review): this tool runs unasked, so a TASK schedule the
+        model asks to make live at once (``rehearse_first: false``) asks the
+        person on a card first (``rehearse_first.keep_live_check``): the
+        model's argument alone never skips the rehearsal. Every other call
+        has no opinion (no card, as before)."""
+        import json as _json
+        from types import SimpleNamespace
+
+        from ..tools import rehearse_first as RF
+
+        task = args.get("task")
+        task = task.strip() if isinstance(task, str) else ""
+        if (args.get("kind") or ("task" if task else "workflow")) != "task":
+            return None
+        payload = args.get("payload")
+        if payload is not None and not isinstance(payload, dict):
+            return None  # refused in words by execute
+        payload = {**(payload or {}), **({"task": task} if task else {})}
+        row = SimpleNamespace(kind="task", payload_json=_json.dumps(payload, default=str))
+        return RF.keep_live_check() if RF.asks_to_skip("schedule", row, args) else None
+
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         from ..settings.records import capture_create_undo
 

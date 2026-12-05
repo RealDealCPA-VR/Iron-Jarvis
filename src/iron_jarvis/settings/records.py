@@ -2992,6 +2992,19 @@ KEEP_WITHOUT_ARG_WORDS = (
 )
 
 
+async def keep_live_check(args: dict[str, Any]) -> SpendCheck | None:
+    """Leap 06-c (review): an update tool's ``keep_without_rehearsing`` asks
+    the person on its OWN card in every lane (``rehearse_first.
+    keep_live_check``: no Auto judge, refused where nobody can answer), so
+    the model's argument alone never makes a record run for real. ``None``
+    for every other call (the tool's ordinary card)."""
+    if not isinstance(args, dict) or args.get("keep_without_rehearsing") is not True:
+        return None
+    from ..tools import rehearse_first as RF
+
+    return RF.keep_live_check(RF.KEEP_LIVE_NOW_WORDS)
+
+
 async def keep_without_rehearsing(
     tool: Any, kind: str, subject_id: str, label: str, key: str, args: dict[str, Any]
 ) -> ToolResult:
@@ -3051,6 +3064,10 @@ class ScheduleUpdateTool(_RecordTool):
         },
         "required": ["name"],
     }
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        # Leap 06-c (review): Keep it without rehearsing is the person's yes.
+        return await keep_live_check(args)
 
     def _until(self, args: dict[str, Any]) -> tuple[Any, str]:
         """Next leaps 38-a: ``(resume_at, why)``: the day a pause ends, as the
@@ -4565,6 +4582,10 @@ class GoalUpdateTool(_GoalTool):
         "required": ["goal"],
     }
 
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        # Leap 06-c (review): Keep it without rehearsing is the person's yes.
+        return await keep_live_check(args)
+
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         """Idea 39 (39-a): a ``report_here`` change marks its snapshot, so its
         Undo puts back the chat the goal reported to (and only then). Leap
@@ -4799,6 +4820,18 @@ class ReflexCreateTool(_ReflexTool):
             except Exception:  # noqa: BLE001 — a fault asks nothing
                 return {}
         return dict(self.user_details)
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        """Leap 06-c (review): a rule the model asks to make live at once
+        (``rehearse_first: false``) asks on its OWN card in every lane
+        (``rehearse_first.keep_live_check``: no Auto judge, refused where
+        nobody can answer). ``None`` otherwise (the ordinary card)."""
+        from types import SimpleNamespace
+
+        from ..tools import rehearse_first as RF
+
+        row = SimpleNamespace(action=str(args.get("action") or "workflow"))
+        return RF.keep_live_check() if RF.asks_to_skip("rule", row, args) else None
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         # The store mints the rule's id, so the capture is named after the write.
@@ -5041,6 +5074,10 @@ class ReflexUpdateTool(_ReflexTool):
         },
         "required": ["rule"],
     }
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        # Leap 06-c (review): Keep it without rehearsing is the person's yes.
+        return await keep_live_check(args)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         rid = await asyncio.to_thread(self._resolve, args)
