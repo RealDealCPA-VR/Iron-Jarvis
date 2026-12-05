@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.678.0
+
+**A failed check on a Build › Code pull request is fixed by the same tool.** When a Build › Code session has opened a pull request, Iron Jarvis now watches its checks on GitHub, the way it already did for Chat › Code.
+
 ## v1.677.0
 
 **Suggestions from your mail, your calendar and the folders you work in.** Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things about your work") now look a little further, in three places.
@@ -77,7 +81,3 @@
 ## v1.660.1
 
 **Your own models get the tools a job needs.** A model on a server of your own is no longer held to three tools a reply because of a check that never ran.
-
-## v1.660.0
-
-**Auto no longer asks about everyday git and GitHub work.** In **Chat › Code** and **Build › Code**, with the approval level on **Auto**, a commit, a push, a pull request, a change on GitHub (running a workflow again, turning on Pages, closing an issue) and taking work out of git's stash now go ahead without a card.
