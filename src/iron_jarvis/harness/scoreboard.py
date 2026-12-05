@@ -250,9 +250,13 @@ KIND_PATHS_MAX = 400
 #: A test file, by its folder or its name (any language's usual spelling).
 _TEST_DIR = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?|e2e|testing)/", re.IGNORECASE)
 _TEST_NAME = re.compile(
-    r"(?:^test_.+|.+_test\.[^./]+|.+\.(?:test|spec)\.[^./]+|.+Tests?\.(?:java|kt|cs|swift|scala)|conftest\.py)$",
+    r"(?:^test_.+|.+_test\.[^./]+|.+\.(?:test|spec)\.[^./]+|conftest\.py)$",
     re.IGNORECASE,
 )
+#: A test class's file (``FooTest.java``, ``UserTests.cs``): a capital
+#: ``Test`` after a capital-led name, CASE-SENSITIVE, so ``Latest.java``,
+#: ``Contest.kt`` or ``Protest.swift`` are never test files.
+_TEST_CLASS = re.compile(r"^[A-Z][A-Za-z0-9_]*Tests?\.(?i:java|kt|cs|swift|scala)$")
 
 #: ``usage_json`` keys (:func:`usage_of_parts`).
 PAY_USD = "pay_usd"
@@ -267,7 +271,8 @@ def is_test_path(path: Any) -> bool:
     p = str(path or "").strip().replace("\\", "/")
     if not p:
         return False
-    return bool(_TEST_DIR.search(p) or _TEST_NAME.match(p.rsplit("/", 1)[-1]))
+    name = p.rsplit("/", 1)[-1]
+    return bool(_TEST_DIR.search(p) or _TEST_NAME.match(name) or _TEST_CLASS.match(name))
 
 
 def kind_of(paths: Iterable[Any], roles: Iterable[Any] = ()) -> str:
@@ -278,13 +283,15 @@ def kind_of(paths: Iterable[Any], roles: Iterable[Any] = ()) -> str:
     :data:`TEST_ROLE` and none that wrote code makes it ``test``; else ""
     (not said). Pure; never raises."""
     try:
-        seen: set[str] = set()
+        # One file once (case folded where the system folds it), read in its
+        # OWN spelling: a test class's name is case-sensitive.
+        seen: dict[str, str] = {}
         for raw in list(paths or ())[:KIND_PATHS_MAX]:
-            p = os.path.normcase(str(raw or "").strip().replace("\\", "/"))
+            p = str(raw or "").strip().replace("\\", "/")
             if p:
-                seen.add(p)
+                seen.setdefault(os.path.normcase(p), p)
         if seen:
-            other = [p for p in seen if not is_test_path(p)]
+            other = [p for p in seen.values() if not is_test_path(p)]
             if not other:
                 return KIND_TEST
             return KIND_FEATURE if len(other) >= FEATURE_FILES else KIND_FIX
@@ -374,6 +381,11 @@ def names_under(paths: Iterable[Any], roots: Iterable[Any] = ()) -> list[str]:
     def norm(value: str) -> str:
         return os.path.normcase(os.path.normpath(value)).replace("\\", "/")
 
+    def own(value: str, key: str) -> str:
+        """``value`` as the user spelled it (matched on ``key``)."""
+        mine = os.path.normpath(value).replace("\\", "/")
+        return mine if len(mine) == len(key) else key
+
     keys = []
     for r in roots or ():
         r = str(r or "").strip()
@@ -388,8 +400,9 @@ def names_under(paths: Iterable[Any], roots: Iterable[Any] = ()) -> list[str]:
             out.append(p)
             continue
         k = norm(p)
-        hit = next((k[len(r):] for r in keys if k.startswith(r)), None)
-        out.append(hit if hit is not None else k.rsplit("/", 1)[-1])
+        o = own(p, k)
+        hit = next((o[len(r):] for r in keys if k.startswith(r)), None)
+        out.append(hit if hit is not None else o.rsplit("/", 1)[-1])
     return out
 
 
@@ -1267,9 +1280,16 @@ def hosted_details(events: list[dict[str, Any]], folder: str, started: Any = Non
         inside: list[str] = []
         if where:
             root = os.path.normcase(os.path.normpath(where)).rstrip("\\/") + os.sep
-            # Named from the folder down: a folder that itself sits under a
-            # "tests" folder never makes every file a test file.
-            inside = [k[len(root):] for k in PN.tool_paths(list(events or []), where) if k.startswith(root)]
+            # Named from the folder down (a folder that itself sits under a
+            # "tests" folder never makes every file a test file), in the
+            # step's OWN spelling (a test class's name is case-sensitive).
+            mine: list[str] = []
+            for k, evs in PN.tool_paths(list(events or []), where).items():
+                if not k.startswith(root):
+                    continue
+                raw = str((evs[0] if evs else {}).get("path") or "").strip()
+                mine.append(raw if os.path.isabs(raw) else os.path.join(where, raw))
+            inside = names_under(mine, [where])
         return kind_of(inside), hosted_seconds(events, started, ended), hosted_usage(events)
     except Exception:  # noqa: BLE001
         return "", None, {}
@@ -1313,8 +1333,8 @@ def after_hosted_turn(svc: Any, live: Any, turn: Any, done: dict[str, Any]) -> N
         sid, tid = str(getattr(live, "sid", "") or ""), str(getattr(turn, "id", "") or "")
         if not sid or not tid:
             return
-        if isinstance(done, dict) and not any(e is done for e in events) and done.get("type") == "done":
-            events.append(done)
+        # (``done`` is already in ``turn.events``: ``_end_turn`` adds it
+        # before this hook runs.)
         started = getattr(turn, "started_at", None)
         keep(asyncio.ensure_future(asyncio.to_thread(note_hosted_turn, engine, sid, tid, events, started)))
     except Exception:  # noqa: BLE001 — a record never breaks a reply's end

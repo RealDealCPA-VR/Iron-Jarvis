@@ -17,7 +17,8 @@ Pinned:
 * Keep on several attempts: the kept one is kept, the other thrown; a second
   Keep counts nothing; Discard all throws them;
 * Build › Code: a reply whose own file steps changed files is one row (its
-  tool, the session's model); Commit settles it; a finished check gives its
+  tool, the session's model), with its kind, time and usage from its own
+  events at the reply's end (28-b); Commit settles it; a finished check gives its
   ``checked``; a rewind WITH the files throws the dropped message's row
   away (Undo rewind puts it back), one without the files leaves it
   undecided;
@@ -40,6 +41,7 @@ from iron_jarvis.harness import branches as B
 from iron_jarvis.harness import scoreboard as SB
 from iron_jarvis.harness import sessions as HS
 from iron_jarvis.hosted import service as S
+from iron_jarvis.hosted.events import make
 from iron_jarvis.providers.adapters.base import ToolCall
 from tests._build_app_helpers_v1409 import client, stop_all
 from tests.test_build_app_git_v1 import message, patient_start, reply, wrote
@@ -297,11 +299,16 @@ async def test_a_build_code_reply_that_changed_files_is_one_row_and_commit_keeps
         sid = made["id"]
         await message(svc, sid, drivers)
         wrote(svc, sid, repo, "api/limits.py", "LIMIT = 4\n")
+        svc._emit(svc.live[sid], make("usage", input=300, output=100, list_price=True))  # noqa: SLF001
         await reply(svc, sid)
-        await _settled(lambda: rows_of(app, sid))
+        # 28-b: the reply's end (service._end_turn's hook, note_hosted_turn)
+        # gives the piece its kind, time and usage from its own events.
+        await _settled(lambda: [r for r in rows_of(app, sid) if r.kind])
         (row,) = rows_of(app, sid)
         assert row.ref == f"{sid}:t1" and row.surface == SB.SURFACE_TOOL and row.tool == "codex"
         assert row.folder_key == SB.folder_key(str(repo)) and row.verdict == ""
+        assert row.kind == SB.KIND_FIX and row.seconds is not None and row.seconds >= 0
+        assert SB.usage_of(row) == {SB.PLAN_TOKENS: 400}
         r = await c.post(f"/build/app/sessions/{sid}/git/commit", json={"message": "limits", "paths": ["api/limits.py"]})
         assert r.status_code == 200, r.text
         (row,) = rows_of(app, sid)
