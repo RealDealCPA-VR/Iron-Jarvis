@@ -28,6 +28,10 @@ accepted. ``suggestion_list`` lists them under their own heading after the
 waiting ones, and ``change_results`` (allow, reads only) answers "did that
 change help?": each result's words are built by code from the numbers, and a
 table that cannot be read is said, never answered as "no results".
+18-c: every chat reader of a result tells it through ``result_title`` and
+``result_words``: a lesson only where the client wall lets the turn be told
+its folder (``wall_results``), an extension's ask said only in Local only
+chats only to a turn that stays home.
 
 18-b: a result that may be making things worse is answered like a
 suggestion: ``suggestion_answer`` with its result id (``coach:…``) and the
@@ -287,6 +291,7 @@ class SuggestionListTool(Tool):
         # heading (they wait for nothing, so they are in no count above).
         results = [r for r in got.get("results") or [] if isinstance(r, dict)]
         if results:
+            await asyncio.to_thread(wall_results, self.platform, results)
             lines.append("")
             lines.append(RESULTS_HEAD)
             lines += [result_line(n, r) for n, r in enumerate(results[:LIST_RESULTS_MAX], 1)]
@@ -358,12 +363,77 @@ class SuggestionListTool(Tool):
         return ToolResult(ok=True, output=out, data={"suggestion": rid, "report_chars": len(text)})
 
 
+#: 18-c review: what a turn the client wall keeps from a lesson's folder is
+#: told of its result (the folder's name and the lesson's words are in the
+#: title, the folder's name in the words).
+RESULT_WALLED_TITLE = "A lesson for coding in a client's folder"
+RESULT_WALLED_WORDS = "Its result is on the Improvements page."
+RESULT_WALLED_WORSE = "This change may be making things worse; its numbers are on the Improvements page."
+#: …and an extension result whose ask's words were said only in Local only
+#: chats (``improve/results.page`` sends the neutral title as ``chat_title``).
+RESULT_LOCAL_ONLY_TITLE = "An extension, for a request made in a Local only chat"
+
+
+def wall_results(platform: Any, results: list[dict[str, Any]]) -> None:
+    """18-c review (03-a's rule, as :func:`wall_noticed`): a lesson for
+    coding sessions is about work in ONE folder, so its result is told to
+    THIS turn's model only where the client wall lets the turn be told about
+    that folder (``wall.may_tell``); any other is marked ``walled`` and
+    named neutrally (:func:`result_title`, :func:`result_words`). Unsure:
+    walled (fail closed). BLOCKING (reads the client map)."""
+    from ..improve.metrics import KIND_LESSON
+
+    lessons = [r for r in results if r.get("kind") == KIND_LESSON]
+    if not lessons:
+        return
+    try:
+        from ..workmap.clients import store, wall
+
+        turn = wall.current()
+        cmap = store.load_map(platform.engine)
+        verdicts = [wall.may_tell(turn, cmap, folder=str(r.get("target") or ""), title=str(r.get("title") or ""))
+                    for r in lessons]
+    except Exception:  # noqa: BLE001 — unsure: told neutrally
+        verdicts = [False] * len(lessons)
+    for r, ok in zip(lessons, verdicts):
+        if not ok:
+            r["walled"] = True
+
+
+def result_title(r: dict[str, Any]) -> str:
+    """A result's title as THIS turn's model may be told it: a walled
+    lesson's neutrally; an extension whose ask was said only in Local only
+    chats (``local_only``) only to a turn that itself stays on this network
+    (``egress.may_recall_local_only_chats``, 20-a's rule); unsure: neutral."""
+    if r.get("walled"):
+        return RESULT_WALLED_TITLE
+    title = str(r.get("title") or "")
+    if not r.get("local_only"):
+        return title
+    try:
+        from ..providers.egress import may_recall_local_only_chats
+
+        if may_recall_local_only_chats():
+            return title
+    except Exception:  # noqa: BLE001 — unsure: the words stay home (fail closed)
+        pass
+    return str(r.get("chat_title") or RESULT_LOCAL_ONLY_TITLE)
+
+
+def result_words(r: dict[str, Any]) -> str:
+    """A result's words as THIS turn's model may be told them: a walled
+    lesson's say only whether it may be making things worse."""
+    if r.get("walled"):
+        return RESULT_WALLED_WORSE if r.get("warning") else RESULT_WALLED_WORDS
+    return str(r.get("words") or "")
+
+
 def result_line(n: int, r: dict[str, Any]) -> str:
     """"1. New instructions for research: Since you accepted this on 12
     March, research finished 9 of 10 tasks without help. Before, it was 6 of
     10." (the words are the result's own, built from its numbers). 18-b: a
     result that may be making things worse says how it is answered."""
-    line = f"{n}. {r.get('title') or ''}: {r.get('words') or ''}"
+    line = f"{n}. {result_title(r)}: {result_words(r)}"
     if not r.get("warning"):
         return line
     opts = []
@@ -379,10 +449,12 @@ def result_line(n: int, r: dict[str, Any]) -> str:
 
 def _results(platform: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """``(results, what the last count could not read)``, as the page reads
-    them. BLOCKING; RAISES when the results cannot be read."""
+    them, a lesson's walled for THIS turn (:func:`wall_results`). BLOCKING;
+    RAISES when the results cannot be read."""
     from ..improve import results as R
 
     rows = R.page(platform.engine)
+    wall_results(platform, rows)
     try:
         labels = R.unreadable_labels(R.last_check(platform.engine))
     except Exception:  # noqa: BLE001 — named, never "nothing went wrong"
@@ -395,9 +467,15 @@ RESULTS_NOT_READ = "Could not be read when Iron Jarvis last counted, so some res
 
 
 def _about(r: dict[str, Any], about: str) -> bool:
+    """``about`` is in the result's name or in its title AS THIS TURN IS
+    TOLD IT: a walled lesson's folder, and words said only in Local only
+    chats, are never matched (a match would say they are there)."""
     words = about.casefold().strip()
+    title = result_title(r)
+    if r.get("walled") or title != str(r.get("title") or ""):
+        return words in title.casefold()
     target = str(r.get("target") or "").casefold()
-    return words in target or words in str(r.get("title") or "").casefold()
+    return words in target or words in title.casefold()
 
 
 class ChangeResultsTool(Tool):
@@ -450,7 +528,7 @@ class ChangeResultsTool(Tool):
                               data={"results": [], "total": 0, "unreadable": not_read})
         lines = [RESULTS_HEAD] + [result_line(n, r) for n, r in enumerate(results, 1)] + tail
         rows = [
-            {"id": r.get("id"), "kind": r.get("kind"), "title": r.get("title"), "state": r.get("state"),
+            {"id": r.get("id"), "kind": r.get("kind"), "title": result_title(r), "state": r.get("state"),
              "verdict": r.get("verdict"), "before": r.get("before"), "after": r.get("after"),
              "warning": bool(r.get("warning"))}
             for r in results
@@ -617,7 +695,7 @@ class SuggestionAnswerTool(Tool):
 
         status, detail = await answer_through_route(d, str(press.get("method") or "POST").upper(), path,
                                                     press.get("body") or {})
-        title = str(r.get("title") or rid)
+        title = result_title(r) or rid
         if not 200 <= status < 300:
             return ToolResult(ok=False, error=f"Not done: {detail or 'the answer was refused'}", data={"door": HREF})
         # What it did, in the result's own words now (the route wrote them:
@@ -626,7 +704,7 @@ class SuggestionAnswerTool(Tool):
         try:
             after, _labels = await asyncio.to_thread(_results, self.platform)
             now = next((x for x in after if str(x.get("id") or "") == rid), None)
-            said = str((now or {}).get("words") or "") if answer == "undo" else ""
+            said = result_words(now or {}) if answer == "undo" else ""
         except Exception:  # noqa: BLE001 — done; only the words are missing
             said = ""
         if answer == "keep":

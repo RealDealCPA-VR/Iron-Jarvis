@@ -1427,6 +1427,48 @@ def _put_back_now(db: Any, row: ChangeResultRecord) -> bool:
         return False
 
 
+#: 18-c review: an extension result's title as a turn that may not be told
+#: Local only words is told it (the ask's own words stay on the page).
+LOCAL_ONLY_ASK = "a request made in a Local only chat (its words are on the Improvements page)"
+
+
+def _local_only_asks(db: Any, rows: list[ChangeResultRecord]) -> set[str]:
+    """18-c review: the ids of the extension results whose ask's words
+    (``about``, the group's title when it was counted) may have been said
+    only in Local only chats: the group says so now
+    (``MissGroup.title_local_only``, 20-a), or it is gone, or its title is
+    no longer the words the row holds (whether THOSE were Local only is not
+    known). A read that fails marks them all (fail closed). BLOCKING; never
+    raises."""
+    ext = [r for r in rows if r.kind == KIND_EXTENSION]
+    if not ext:
+        return set()
+    try:
+        from ..capability_search.miss_models import MissGroup as G
+
+        got = {
+            str(gid): (str(title or ""), bool(local))
+            for gid, title, local in db.exec(
+                select(G.id, G.title, G.title_local_only)
+                .where(G.id.in_([str(r.ref) for r in ext]))  # type: ignore[attr-defined]
+            ).all()
+        }
+    except Exception:  # noqa: BLE001 — unsure: the words stay home
+        log.warning("change results: whether an ask was said only in Local only chats could not be read",
+                    exc_info=True)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return {r.id for r in ext}
+    out: set[str] = set()
+    for r in ext:
+        title, local = got.get(str(r.ref), ("", True))
+        if local or " ".join(title.split())[:TITLE_CHARS] != " ".join(str(r.about or "").split()):
+            out.add(r.id)
+    return out
+
+
 def _missing_ways(db: Any, rows: list[ChangeResultRecord]) -> dict[str, dict[str, Any]]:
     """18-b: ``{result id: its way back}`` for each WARNING result whose row
     has none yet (``{}``: a row 18-a made before 18-b, until the next count
@@ -1590,6 +1632,9 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
         # that fails keeps the warning (its stored half says it warns); the
         # press reads it again.
         gone = _gone(db, rows, ways)
+        # 18-c review: an ask's words said only in Local only chats are
+        # named by chat only to a turn that stays home (``inbox/tools``).
+        local_only = _local_only_asks(db, rows)
     try:
         check = last_check(engine)
     except Exception:  # noqa: BLE001 — the inbox names it (its own read of the check)
@@ -1598,7 +1643,11 @@ def page(engine: Any, *, now: Any = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
         try:
-            out.append(result_view(row, moment, check, ways.get(row.id), gone=row.id in gone))
+            view = result_view(row, moment, check, ways.get(row.id), gone=row.id in gone)
+            if row.id in local_only:
+                view.update(local_only=True,
+                            chat_title=f"Extension {_name(row.kind, row.target)}, for {LOCAL_ONLY_ASK}")
+            out.append(view)
         except Exception:  # noqa: BLE001 — one odd row never hides the rest
             log.warning("change results: one result could not be shown", exc_info=True)
     return out

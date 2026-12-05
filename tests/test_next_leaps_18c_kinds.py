@@ -738,3 +738,165 @@ def test_the_page_and_chat_carry_every_kind(desk):
     assert "Memory tidy-up: Merge the two notes: Not measured: a tidy-up changes notes, not how work goes." in out.output
     tidy_row = next(r for r in out.data["results"] if r["id"] == f"tidy_up:{tidy.id}")
     assert tidy_row["before"] is None and tidy_row["after"] is None and tidy_row["state"] == M.NOT_MEASURED
+
+
+# --------------------------------------------------------------------------- #
+# review: an undone change stays undone until it is really put back
+# --------------------------------------------------------------------------- #
+def test_an_improved_skills_undo_still_reads_undone_on_the_page_and_after_the_next_count(desk):
+    """The improvement's own ledger row is what its Undo undoes, so that
+    row's ``undone_at`` is set by the Undo itself: only ``taken_back``
+    (already undone) keeps the result from reading as put back."""
+    from tests.test_next_leaps_18a_results import LATER as LATER_18A
+    from tests.test_next_leaps_18b_undo import _worse_refine
+
+    e = desk.engine
+    rid, _original = _worse_refine(desk)
+    r = desk.client.post(f"/changes/results/{rid}/undo")
+    assert r.status_code == 200, r.text
+    day = LATER_18A + timedelta(days=1)
+    view = _view(e, rid, day)
+    assert view["undone"] is True and view["words"].startswith("Undone on "), view["words"]
+    R.refresh(e, now=day)
+    with session_scope(e) as db:
+        assert db.get(ChangeResultRecord, rid).undone_at is not None
+    view = _view(e, rid, day)
+    assert view["undone"] is True and view["words"].startswith("Undone on "), view["words"]
+
+
+def test_a_preference_put_back_then_forgotten_on_the_memory_page_stays_undone(desk):
+    """Undo this change, Activity's Undo of it, then Forget on the Memory
+    page before any count: the forget's ledger row is undone, but the
+    preference is gone again, so the result stays "Undone"."""
+    e = desk.engine
+    pid = _worse_preference(e)
+    rid = f"preference:{pid}"
+    body = desk.client.post(f"/changes/results/{rid}/undo").json()
+    assert desk.client.post(f"/undo/{body['journal']}").status_code == 200
+    assert desk.client.delete(f"/memory/preferences/{pid}").status_code == 200
+    with session_scope(e) as db:
+        assert db.get(ToolInvocation, body["journal"]).undone_at is not None
+    assert _view(e, rid, SOON)["words"].startswith("Undone on ")
+    R.refresh(e, now=SOON + timedelta(days=1))
+    with session_scope(e) as db:
+        assert db.get(ChangeResultRecord, rid).undone_at is not None
+    assert _view(e, rid, SOON + timedelta(days=1))["words"].startswith("Undone on ")
+
+
+# --------------------------------------------------------------------------- #
+# review: chat tells a result's words only to a turn that may be told them
+# --------------------------------------------------------------------------- #
+def _chat_ctx(desk):
+    from iron_jarvis.tools.base import ToolContext
+
+    return ToolContext(workspace=Path(desk.platform.config.home), session_id="chat", agent_run_id="",
+                       config=desk.platform.config, event_bus=desk.platform.event_bus, engine=desk.engine)
+
+
+def _told(desk, tool: str, args: "dict | None" = None):
+    import asyncio
+
+    out = asyncio.run(desk.platform.registry.get(tool).execute(args or {}, _chat_ctx(desk)))
+    assert out.ok, out.error
+    return out
+
+
+def test_an_ask_said_only_in_local_only_chats_is_named_only_to_a_turn_that_stays_home(desk, monkeypatch):
+    """20-a's rule for the same words (``MissGroup.title_local_only``): an
+    extension result's title carries the ask; chat names it only to a turn
+    that itself stays on this network, in change_results, its data rows,
+    its ``about`` filter and suggestion_list's results. A group whose title
+    changed since the count is unsure: neutral too."""
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.providers import egress
+
+    e = desk.engine
+    gid = _seed_extension(e, ACCEPTED_AT)
+    with session_scope(e) as db:
+        g = db.get(MissGroup, gid)
+        g.title_local_only = True
+        db.add(g)
+        db.commit()
+    R.refresh(e, now=SOON)
+    monkeypatch.setattr(R, "utcnow", lambda: SOON)
+    rid = f"extension:{gid}"
+    # The page is the owner's own: the ask as it was asked.
+    page = {r["id"]: r for r in desk.client.get("/improvements").json()["results"]}
+    assert page[rid]["title"] == "Extension Faxer, for “send a fax”"
+
+    def said(withheld: bool) -> None:
+        out = _told(desk, IT.RESULTS)
+        assert ("send a fax" in out.output) is not withheld, out.output
+        titles = [str(r["title"]) for r in out.data["results"]]
+        assert any("send a fax" in t for t in titles) is not withheld, titles
+        if withheld:
+            assert "Extension Faxer, for " + R.LOCAL_ONLY_ASK in out.output, out.output
+            # Its words never match a filter (a match would say they are there).
+            assert _told(desk, IT.RESULTS, {"about": "send a fax"}).data["results"] == []
+        listed = _told(desk, IT.LIST).output
+        assert ("send a fax" in listed) is not withheld, listed
+
+    said(withheld=True)
+    with egress.local_only_scope(True):
+        said(withheld=False)
+    with egress.local_only_scope(True, "anthropic"):
+        said(withheld=True)
+    # Said outside Local only too: told to any turn.
+    with session_scope(e) as db:
+        g = db.get(MissGroup, gid)
+        g.title_local_only = False
+        db.add(g)
+        db.commit()
+    said(withheld=False)
+    # Its title changed after the count: whether the old words were Local
+    # only is not known, so they stay home.
+    with session_scope(e) as db:
+        g = db.get(MissGroup, gid)
+        g.title = "fax the form"
+        db.add(g)
+        db.commit()
+    said(withheld=True)
+
+
+CLIENT = "D:/Clients/Hartleys"
+OTHER_CLIENT = "D:/Clients/Smith"
+
+
+def test_a_lesson_in_a_clients_folder_is_told_only_where_the_client_wall_lets_it(desk, monkeypatch):
+    """03-a's rule (``wall.may_tell``): a lesson's result names its folder and
+    the lesson's words. Asked from another client's chat, change_results,
+    its ``about`` filter, suggestion_list and suggestion_answer's undo name
+    it neutrally (the Undo still works, by its id); asked in its own folder,
+    it is told whole."""
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.workmap.clients import wall
+
+    e = desk.engine
+    lid = _accept_lesson(e, folder=CLIENT)
+    _coding(e, ACCEPTED_AT - timedelta(days=5), 8, 10, folder=CLIENT)
+    _coding(e, ACCEPTED_AT + timedelta(hours=1), 4, 10, folder=CLIENT)
+    R.refresh(e, now=LATER)
+    monkeypatch.setattr(R, "utcnow", lambda: LATER)
+    rid = f"lesson:{lid}"
+
+    def leaks(text: str) -> bool:
+        return "Hartleys" in text or "Run the page tests" in text
+
+    with wall.turn_scope(wall.turn_wall(e, CLIENT, "did the lesson help?")):
+        own = _told(desk, IT.RESULTS).output
+    assert "Lesson for coding in Hartleys: Run the page tests" in own, own
+    assert "4 of 10 coding tasks without help since, 8 of 10 before" in own
+
+    with wall.turn_scope(wall.turn_wall(e, OTHER_CLIENT, "did the lesson help?")):
+        out = _told(desk, IT.RESULTS)
+        assert not leaks(out.output), out.output
+        assert not any(leaks(str(r["title"])) for r in out.data["results"]), out.data
+        assert f"{IT.RESULT_WALLED_TITLE}: {IT.RESULT_WALLED_WORSE}" in out.output, out.output
+        assert f"[{rid}]" in out.output and "undo = Undo this change" in out.output
+        assert _told(desk, IT.RESULTS, {"about": "Hartleys"}).data["results"] == []
+        listed = _told(desk, IT.LIST).output
+        assert not leaks(listed) and IT.RESULT_WALLED_TITLE in listed, listed
+        done = _told(desk, IT.ANSWER, {"id": rid, "answer": "undo"})
+        assert not leaks(done.output) and not leaks(str(done.data)), done.output
+    with session_scope(e) as db:
+        assert db.get(HarnessLibraryRecord, lid) is None

@@ -175,12 +175,17 @@ needs at least 5 tasks on each side ("Not enough work yet" until then).
   took it out (Undo in Activity › Your day for a preference or an agent's
   instructions, Restore on the Skills page for a new skill), its result stops
   saying "Undone", is counted again, and does not warn again, as if you had
-  pressed Keep it.
+  pressed Keep it. It is still counted from the day you first accepted it, so
+  its "since" includes the days it was undone.
 - **In chat.** "Did that preference help?", "has the lesson made a
   difference?", "did the tool you made help?" and "did the change help?"
   list every result, the new kinds included, in the same words. "Undo the
   preference I kept" or "undo the lesson, it's making things worse" answers a
-  result that warns, as its Undo does.
+  result that warns, as its Undo does. Asked in a chat for another client's
+  folder, a lesson from a client's folder is named only as "A lesson for
+  coding in a client's folder" (its result is on Improvements). An extension
+  added for something you asked only in Local only chats is named without
+  your words, unless the chat asking is itself Local only.
 - **A coding task counts as helped** when you answered a card in it, also
   one raised by a try on another model or by a helper the session started.
 
