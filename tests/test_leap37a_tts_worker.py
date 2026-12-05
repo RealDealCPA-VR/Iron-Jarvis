@@ -634,3 +634,39 @@ def test_the_frozen_exe_serves_the_worker_without_the_cli(monkeypatch):
     assert 'TTS_WORKER_SUBCOMMAND = "tts-worker"' in entry
     assert "if argv == [TTS_WORKER_SUBCOMMAND]:\n" in entry
     assert "from iron_jarvis.tts_worker import main as tts_main" in entry
+
+
+def test_every_release_reads_a_sentence_with_the_real_model_from_source_and_the_frozen_exe():
+    """The real model is proven where a user would get it: release.yml fetches
+    the pinned files with the app's own downloader and reads one sentence per
+    accent from source, then through the frozen exe's own ``tts-worker``,
+    before anything is published."""
+    root = Path(__file__).parents[1]
+    wf = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    job = wf.split("\n  windows-installer:\n", 1)[1].split("\n  publish:\n", 1)[0]
+    assert 'run: uv run python scripts/probe_natural_voice.py "${{ runner.temp }}/ij-voice-home"\n' in job
+    assert "scripts/probe_natural_voice.py $voiceHome --no-fetch --exe $exe" in job
+    assert 'if ($LASTEXITCODE -ne 0) { throw "the frozen natural voice probe failed' in job
+    # The source probe runs before the freeze, the frozen one after it.
+    assert job.index("probe_natural_voice.py \"${{") < job.index("build_daemon.ps1") < job.index("--exe $exe")
+
+
+def test_the_probe_counts_only_real_sound_as_spoken():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "probe_natural_voice_l37a", Path(__file__).parents[1] / "scripts" / "probe_natural_voice.py"
+    )
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    silent = probe.measure(W.wav_bytes([0.0] * 24000))
+    assert silent["audio_s"] == 1.0 and silent["peak"] < probe.MIN_PEAK
+    import math
+
+    tone = probe.measure(W.wav_bytes([0.5 * math.sin(i / 10) for i in range(24000)]))
+    assert tone["rate"] == 24000 and tone["channels"] == 1 and tone["peak"] >= probe.MIN_PEAK
+    # One sentence per accent, through the daemon's own SpeakService.
+    assert {M.VOICES[v][1] for v, _ in probe.SENTENCES} == {"us", "gb"}
+    assert "SpeakService(home, argv=lambda: argv)" in (
+        Path(__file__).parents[1] / "scripts" / "probe_natural_voice.py"
+    ).read_text(encoding="utf-8")

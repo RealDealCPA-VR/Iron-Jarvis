@@ -353,6 +353,22 @@ jobs:
       - name: Fetch or check the search model
         run: uv run python scripts/fetch_meaning_model.py desktop/resources/meaning-model
 
+      # Next leaps 37-a: the natural voice is downloaded by the user, never
+      # bundled (D-37.1). Before anything is published its pinned files,
+      # fetched by the app's OWN downloader, are read aloud by the REAL model:
+      # here from source, and after the freeze by the frozen exe's own
+      # `tts-worker` (scripts/probe_natural_voice.py), so a wrong input, a
+      # missing runtime or a dropped module never reaches a user who presses
+      # Download.
+      - name: The natural voice's files (kept between runs)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ij-voice-home/models/voice
+          key: natural-voice-${{ hashFiles('src/iron_jarvis/voice_model.py') }}
+
+      - name: The natural voice reads a sentence per accent (from source)
+        run: uv run python scripts/probe_natural_voice.py "${{ runner.temp }}/ij-voice-home"
+
       # Freeze the daemon and BOOT it before anything can be published.
       # PyInstaller has silently dropped bundled binaries before
       # (OpenConsole.exe / winpty; a native wheel), shipping a daemon that dies
@@ -407,6 +423,13 @@ jobs:
           $probe = $probeLine | ConvertFrom-Json
           if ($m.ExitCode -ne 0 -or -not $probe.ok -or $probe.dim -ne 384) { throw "the frozen search model probe failed (exit $($m.ExitCode)): '$probeLine'" }
           Write-Host "search model ok in the frozen build: $probeLine"
+          # Next leaps 37-a: the frozen exe's own `tts-worker` (the packaged
+          # daemon's path, through core/procs) reads one sentence per accent
+          # with the real model, within the first sentence's budget.
+          $voiceHome = Join-Path $env:RUNNER_TEMP "ij-voice-home"
+          $voiceLine = (uv run python scripts/probe_natural_voice.py $voiceHome --no-fetch --exe $exe | Select-Object -Last 1)
+          if ($LASTEXITCODE -ne 0) { throw "the frozen natural voice probe failed (exit $LASTEXITCODE): '$voiceLine'" }
+          Write-Host "natural voice ok in the frozen build: $voiceLine"
 
       # NOT published from here: build-installer.ps1 without -Publish runs
       # electron-builder with `--publish never`.
