@@ -1349,6 +1349,10 @@ def notice_offer_item(view: dict[str, Any]) -> dict[str, Any]:
         accept=action("Turn it on", f"/notices/{_seg(which)}/on", note=str(view.get("on_note") or "")),
         decline=action("Not now", f"/notices/{_seg(which)}/decline", note=str(view.get("no_note") or "")),
         home=f"/settings?focus={_seg(view.get('setting') or '')}",
+        # 03-c review: a Yes from chat is a settings change, through the
+        # settings tool that asks every time (``inbox/tools`` refuses the
+        # route's press and names the setting).
+        extra={"setting": str(view.get("setting") or "")},
     )
 
 
