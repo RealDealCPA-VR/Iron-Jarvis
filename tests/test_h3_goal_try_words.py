@@ -321,6 +321,10 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("assignments/store.py", "retry"): (_NOT_A_RUN,),
     ("capability/store.py", "proposal_view"): (_NOT_A_RUN + " (the model's own words on its request)",),
     ("capability_search/understood.py", "_record"): (_NOT_A_RUN + " (the routing call's asyncio task)",),
+    # Intent-first release 5: the chat step's asyncio task, and a door's
+    # request body (the user's own words for the step; never shown).
+    ("capability_search/task_step.py", "chat_step_list"): (_NOT_A_RUN + " (the chat step's asyncio task)",),
+    ("capability_search/task_step.py", "door_words"): (_NOT_A_RUN + " (a door's request body, kept for the step)",),
     ("checks/second.py", "for_run"): (_MODEL,),
     ("coach/signals.py", "run_signals"): (
         _MATCH + " (finding a follow-up by its recap)",
