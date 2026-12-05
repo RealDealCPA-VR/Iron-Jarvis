@@ -633,3 +633,73 @@ def test_a_schedule_asks_on_the_model_its_runs_use(platform, step, schedules, mo
     schedules.post("/schedules", json={"name": "Pinned", "cron": "0 9 * * 1", "kind": "task",
                                        "payload": {"task": JOB, "provider": "claude-cli", "model": "stand-in-model"}})
     assert got["pair"] == ("claude-cli", "stand-in-model")
+
+
+def _scope_spy(monkeypatch):
+    """A stand-in step that records whether it was asked inside the Local
+    only scope: with no provider named the router's pin does not apply, so
+    the scope is the only guard against a failover to a cloud model."""
+    from iron_jarvis.providers import egress
+
+    got: list[bool] = []
+
+    async def spy(d, body, provider, model, **kw):
+        got.append(egress.local_only_now())
+        return await Step()(d, body, provider, model, **kw)
+
+    monkeypatch.setattr(RT, "route_request", spy)
+    monkeypatch.setattr(egress, "stays_on_this_network", lambda *a, **k: True)
+    return got
+
+
+async def test_a_local_only_step_is_asked_inside_the_local_only_scope(platform, step, monkeypatch):
+    got = _scope_spy(monkeypatch)
+    await TS.understand(platform, JOB, local_only=True)
+    await TS.understand(platform, JOB)
+    assert got == [True, False]
+
+
+def test_a_local_only_schedules_step_runs_inside_the_local_only_scope(platform, step, schedules, monkeypatch):
+    from iron_jarvis.scheduling import offers
+
+    monkeypatch.setattr(offers, "_model_stays_home", lambda *a, **k: True)
+    got = _scope_spy(monkeypatch)
+    res = schedules.post("/schedules", json={"name": "Local scoped", "cron": "0 9 * * 1", "kind": "task",
+                                              "payload": {"task": JOB, "local_only": True}})
+    assert res.status_code == 200, res.text
+    assert got == [True]
+
+
+def test_a_local_only_goals_step_runs_inside_the_local_only_scope(platform, step, orchestrator, monkeypatch):
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.daemon.routes import goals as goals_routes
+    from iron_jarvis.goals import tools as goal_tools
+
+    monkeypatch.setattr(goal_tools, "local_only_refusal", lambda *a, **k: "")
+    got = _scope_spy(monkeypatch)
+    with session_scope(platform.engine) as db:
+        db.add(ChatThreadRecord(id="t-scoped", title="Chat", messages_json="[]", setup_json='{"local_only": true}'))
+        db.commit()
+    platform.goal_engine._orch = orchestrator
+    app = FastAPI()
+    goals_routes.register(app, SimpleNamespace(platform=platform))
+    res = TestClient(app).post("/goals", json={"name": "scoped", "contract_text": JOB, "chat_thread_id": "t-scoped",
+                                               "budget": {"max_tokens": 1000}})
+    assert res.status_code in (200, 201), res.text
+    assert got == [True]
+
+
+def test_a_schedule_naming_a_custom_agent_asks_on_that_agents_model(platform, step, schedules, monkeypatch):
+    got = {}
+
+    async def spy(d, body, provider, model, **kw):
+        got["pair"] = (provider, model)
+        return await Step()(d, body, provider, model, **kw)
+
+    monkeypatch.setattr(RT, "route_request", spy)
+    platform.agents_registry.register("scout", "Stand-in prompt.", ["read_file"], provider="claude-cli",
+                                      model="stand-in-agent-model")
+    res = schedules.post("/schedules", json={"name": "Scout weekly", "cron": "0 9 * * 1", "kind": "task",
+                                              "payload": {"task": JOB, "agent_type": "scout"}})
+    assert res.status_code == 200, res.text
+    assert got["pair"] == ("claude-cli", "stand-in-agent-model")
