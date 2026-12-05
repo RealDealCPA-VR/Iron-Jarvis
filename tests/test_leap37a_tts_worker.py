@@ -149,7 +149,7 @@ def test_a_hung_worker_is_killed_at_its_deadline_and_the_next_sentence_starts_a_
         assert hung.value.status == 503
         assert "did not answer within 10 seconds" in hung.value.words
         assert "this computer's own voice read it" in hung.value.words  # D-37.4's words
-        # Reaped when it is ended (v1.668.1): on Linux a killed child that
+        # Reaped when it is ended (v1.671.1): on Linux a killed child that
         # nobody waits for stays a zombie, and its pid still answers.
         assert waits and all(t is not None and t <= S.REAP_S for t in waits)  # waited for, bounded
         assert first_proc.returncode is not None

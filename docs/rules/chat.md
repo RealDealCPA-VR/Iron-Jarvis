@@ -139,7 +139,7 @@ How to use this file: read the contents list, then read only the entries your ch
     lists (Apache-2.0) in `voice_g2p.py`, never espeak-ng (GPL): a word in neither list is
     spelled out. A worker past its deadline is killed as a tree and the next sentence starts a
     fresh one (`test_a_hung_worker_is_killed_at_its_deadline_and_the_next_sentence_starts_a_new_one`).
-    v1.668.1: `SpeakService._end` waits for every worker it ends, at most `REAP_S` (2 s): on Linux
+    v1.671.1: `SpeakService._end` waits for every worker it ends, at most `REAP_S` (2 s): on Linux
     a killed child nobody waits for stays a zombie whose pid still answers (the same test records
     the bounded wait; with the wait cut it went red, 1 failed);
     the call runs in `asyncio.to_thread` (`test_nothing_blocks_the_loop_while_a_worker_sleeps`).
