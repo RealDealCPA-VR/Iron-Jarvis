@@ -19,6 +19,16 @@ counter per kind:
   else the run's status);
 * :func:`habit_sides` (a working habit, ``team_record``):
   ``agents/team_measure.measure`` exactly as Settings › Model team shows it.
+* 18-c: :func:`count_lesson` (a lesson for coding sessions, ``hands_off``:
+  the coding tasks in its folder, split as an agent's runs);
+  :func:`count_tool` (a tool that was made, ``calls_worked``: every call in
+  its two weeks, no before, no verdict); :func:`count_times` (a kept
+  preference, ``corrections``, and an added extension, ``misses``: how
+  often, in the :data:`AFTER_DAYS` days before the accept and since, with
+  the owner's chat tasks there as the work; an extension has no verdict).
+  :data:`NOT_MEASURED_WHY`: the kinds with nothing honest to count (a
+  memory tidy-up, a fix to Iron Jarvis), each with its one sentence and
+  never a number.
 
 THE RULES, FIXED HERE BEFORE ANY RECORD IS READ (the held-out rule: they are
 never moved after reading which changes they flag):

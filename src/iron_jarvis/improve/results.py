@@ -11,8 +11,14 @@ suggestions ("Results of changes you accepted"): "Since you accepted this on
 THE KINDS (18-a): ``coach`` (an agent's instructions, accepted from the
 coach), ``skill`` (a new skill, approved from its draft), ``skill_refine``
 (an improved skill), ``habit`` (a working habit for a team member). 18-c
-registers ``lesson``, ``preference``, ``tool``, ``extension`` and
-``self_fix`` here; ideas 19, 20 and 21 add theirs the same way.
+(``tests/test_next_leaps_18c_kinds.py``): ``lesson`` (a lesson for coding
+sessions, its folder's coding tasks), ``preference`` (a kept preference,
+the same correction again), ``tool`` (a tool that was made, its calls that
+worked), ``extension`` (an extension added for an ask with no way to do it,
+dated by its first use: the group's asks before and since), and the kinds
+with nothing honest to count, ``tidy_up`` and ``self_fix`` (``not_measured``,
+one sentence, never a number). A new kind adds a row to :data:`STORES` and
+one to :data:`MEASURERS` or to ``metrics.NOT_MEASURED_WHY``.
 
 THE RULES, each pinned in ``tests/test_next_leaps_18a_results.py``:
 
