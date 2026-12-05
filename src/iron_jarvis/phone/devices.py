@@ -139,7 +139,10 @@ class PhoneDevices:
     def __init__(self, engine: Any, clock: Callable[[], datetime] = utcnow) -> None:
         from .models import PhoneDevice, PhonePairedOnce
 
-        self.engine = engine
+        # Sixth review: the store is the value of a weak table keyed by its
+        # engine (:data:`_STORES`); a strong reference here would keep the
+        # engine, and every platform built on it, alive for ever.
+        self._engine_ref = weakref.ref(engine)
         self._clock = clock
         self._lock = threading.RLock()
         self._rows: dict[str, _Row] | None = None
@@ -153,6 +156,11 @@ class PhoneDevices:
                 table.create(engine, checkfirst=True)
             except Exception:  # noqa: BLE001 — made concurrently / already there
                 pass
+
+    @property
+    def engine(self) -> Any:
+        """The database (held weakly: see ``__init__``)."""
+        return self._engine_ref()
 
     # ------------------------------------------------------------- reading
     def _load(self) -> dict[str, _Row]:
