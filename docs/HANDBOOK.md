@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.672.0 (2026-11-19).*
+holds itself to. Current as of v1.673.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Your coding tools start with the story, and can leave a recap (v1.668.0)
+## Your coding tools start with the story, and can leave a recap (v1.673.0)
 
 Claude Code and Codex in Build now share Iron Jarvis's record of earlier work.
 
