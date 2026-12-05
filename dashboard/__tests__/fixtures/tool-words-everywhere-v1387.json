@@ -207,6 +207,8 @@
     "persona_create",
     "persona_delete",
     "persona_update",
+    "phone_status",
+    "phone_switch_off",
     "pixio_generate",
     "pixio_models",
     "pixio_params",
@@ -507,6 +509,8 @@
     "persona_create": "make a chat persona",
     "persona_delete": "remove or reset a chat persona",
     "persona_update": "change a chat persona",
+    "phone_status": "look at your paired phones",
+    "phone_switch_off": "switch off a paired phone",
     "pixio_generate": "make an image, video or sound",
     "pixio_models": "list the media models",
     "pixio_params": "check a media model's options",
@@ -1261,6 +1265,14 @@
       "Changed a chat persona",
       "Changing a chat persona"
     ],
+    "phone_status": [
+      "Looked at your paired phones",
+      "Looking at your paired phones"
+    ],
+    "phone_switch_off": [
+      "Switched off a paired phone",
+      "Switching off a paired phone"
+    ],
     "pixio_generate": [
       "Made an image, video or sound",
       "Making an image, video or sound"
@@ -1781,6 +1793,8 @@
     "persona_create": "",
     "persona_delete": "",
     "persona_update": "",
+    "phone_status": "",
+    "phone_switch_off": "",
     "pixio_generate": "",
     "pixio_models": "",
     "pixio_params": "",

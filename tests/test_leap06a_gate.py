@@ -378,6 +378,10 @@ LETS_RUN: dict[str, str] = {
         "lists the paired computers and what each may do here (41-a); turns no switch on or "
         "off (peer_allow_off is a write, so it is held)"
     ),
+    "phone_status": (
+        "lists the paired phones and whether the door for them is open (11-a); switches no "
+        "phone off (phone_switch_off is a write, so it is held)"
+    ),
     "pixio_models": "lists media models; generates nothing and spends nothing",
     "pixio_params": "lists one media model's settings; generates nothing and spends nothing",
     "plan_update": "a coding session's own step list; changes nothing outside it",

@@ -139,6 +139,15 @@ const SUB_DEFS: Record<string, SubDef[]> = {
       requiresKey: "lan_access",
     },
     {
+      // Next leaps 11-a: a paired phone opens the real app through Tailscale.
+      // It is also the control for `phone_access` (below).
+      id: "connections-phone",
+      label: "Your phone",
+      blurb: "Open Iron Jarvis on your phone through Tailscale: add your phone, see when it was used, switch it off.",
+      Comp: named(() => import("@/components/settings/YourPhone"), "YourPhone"),
+      requiresKey: "phone_access",
+    },
+    {
       id: "connections-secrets",
       formerly: "Keys & secrets",
       blurb: "The encrypted vault: values are write-only, never shown back.",
@@ -289,6 +298,9 @@ export const CONTROLLED_IN_SECTION: Record<string, string> = {
   // turned on and off by the Your other computers card, which restarts Iron
   // Jarvis to apply it (a plain switch here would save it and apply nothing).
   lan_access: "connections-computers",
+  // Next leaps 11-a: "Let a paired phone reach this PC" is the Your phone
+  // card's own switch (the door opens and closes at once, beside its phones).
+  phone_access: "connections-phone",
   // 17-a: the night review's bell switch is a Notifications row, drawn on the
   // Notifications card (settings/BellNotices), never as a second
   // "Notifications" heading beside that card.

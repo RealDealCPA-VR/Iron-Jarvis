@@ -5881,6 +5881,15 @@ def register(app: FastAPI, d: Any) -> None:
         both): the running reply keeps the model it started with. Everything
         else here (model, account, effort, the reply limit, the team) applies
         from the next reply, as before."""
+        from ...phone.context import from_phone
+
+        if from_phone() and "local_only" in body.model_fields_set and body.local_only is False:
+            # Next leaps 11-a: Local only is turned off on the PC, never from
+            # a paired phone (turning it on is allowed).
+            raise HTTPException(
+                status_code=403,
+                detail="Local only is turned off on your PC, not from your phone. Open this on your PC: Chat › Code.",
+            )
         running = thread_id in _STARTING or bool(_running_turn(d, thread_id))
         before, view = await asyncio.to_thread(_patch_session_now, thread_id, body)
         if running and ({"approval_mode", "mode"} & body.model_fields_set):

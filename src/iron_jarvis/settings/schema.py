@@ -195,6 +195,15 @@ class SecretDef:
         }
 
 
+def _phone_port(value: Any) -> None:
+    """Next leaps 11-a: the phone's door never takes Iron Jarvis's own ports."""
+    from ..phone.door import port_problem
+
+    problem = port_problem(value)
+    if problem:
+        raise ValueError(problem)
+
+
 def _range(lo: float, hi: float | None = None) -> Callable[[Any], None]:
     def check(v: Any) -> None:
         if isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -738,6 +747,21 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="ask-floor", restart=True, section="Another computer",
       aliases=("lan access", "network access", "another computer", "other computers",
                "reach from another computer", "local network")),
+    # Next leaps 11-a: a paired phone opens the real app, through Tailscale
+    # only (D-11.1). Off until the user turns it on; turning it ON from chat
+    # asks every time (it opens this PC to a phone), OFF applies at once. The
+    # phone's door starts and stops with it (settings/writer re-arms
+    # ``phone``), no restart. Never changed from the phone itself.
+    S("phone_access", "Let a paired phone reach this PC", "connections", "bool",
+      "Off unless you turn it on. When on, a phone you pair in Settings, Connections, Your phone can open "
+      "Iron Jarvis through Tailscale (it is encrypted and works away from home). Each phone has its own key "
+      "that you switch off in one press. Windows may ask once whether to allow Iron Jarvis on your network.",
+      tier="allow", floor_when=(True,), section="Your phone",
+      aliases=("phone access", "phone app", "your phone", "paired phone", "reach from my phone",
+               "use iron jarvis on my phone")),
+    S("phone_port", "Port for your phone", "connections", "number",
+      "The port your phone reaches Iron Jarvis on (8789 unless another program uses it).",
+      tier="ask", section="Your phone", advanced=True, check=_phone_port),
     # Media in chat (v1.346.0): which service makes images/video/audio, and
     # when a generation asks before spending. The rows are config fields;
     # the Settings page draws them from here.

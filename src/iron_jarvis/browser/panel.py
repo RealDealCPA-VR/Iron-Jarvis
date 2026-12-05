@@ -2511,6 +2511,14 @@ class PanelTurns:
         """
         from ..daemon.chat_stream import stream_chat_turn
         from ..daemon.schemas import ChatBody, ChatMessageBody
+        from ..phone.context import PC_STARTED
+
+        # Next leaps 11-a (fifth review): the sidebar is a person at this PC.
+        # Its socket is the paired add-on's (paired by a press on this PC,
+        # refused to the phone's door), and a socket never passes the token
+        # check that marks a request from this PC's own app, so the mark is
+        # given here, in this turn's own task (every task it starts keeps it).
+        PC_STARTED.set(True)
 
         # v1.270.0: THE CONVERSATION RIDES EVERY TURN. The lane's own history
         # planner fits it to the model's window and reports what it dropped,

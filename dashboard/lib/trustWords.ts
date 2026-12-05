@@ -131,6 +131,9 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       "peer_allow_off",
       // Next leaps 44-a: an app's "hand Jarvis tasks" switch turned off.
       "app_tasks_off",
+      // Next leaps 11-a: a paired phone switched off (flagged content
+      // must not shut the owner out of their own phone).
+      "phone_switch_off",
       // Next leaps 43-a: a model downloaded (it fills the drive).
       "model_download",
       // Next leaps 43-b: a model removed (its files are deleted).

@@ -1,0 +1,869 @@
+"""The phone's door (next leaps 11-a): a paired phone opens the real app.
+
+A second ``uvicorn.Server`` inside the daemon, on its own port (setting
+``phone_port``, 8789 by default; never 8787 or 8788), started only while the
+setting ``phone_access`` is on (off by default) and stopped when it goes off.
+It binds every address and serves a request only when the socket's own local
+address AND the caller are on Tailscale (``phone/network.both_ends_allowed``,
+D-11.1). In order:
+
+* ``/pair``: the door's own small page (no scripts at all) and its form post,
+  checked by a pairing code of its own (``PairingCodes``: six digits, ten
+  minutes, one use, five wrong tries, ten tries a minute, memory only). On
+  success a ``phonedevice`` row and the cookie ``ij_phone=<id>.<key>``:
+  HttpOnly, SameSite=Strict, Path=/, Secure on https, kept
+  :data:`devices.IDLE_DAYS` days from its last use.
+* Every other request needs that cookie, checked on every request (the key's
+  hash, not switched off, not idle). No cookie: a page goes to ``/pair``,
+  ``/api`` is a 401 in words, a socket is closed.
+* Every request that changes something, and every socket, must carry an
+  ``Origin`` equal to the door's own origin (no other site can use the
+  cookie).
+* ``/api/<path>`` is handed to the daemon's own app in this process, after
+  ``phone/allowed.verdict`` (refused routes and the route census). The door
+  drops the phone's ``Authorization``, ``Cookie``, ``Origin``, ``Host`` and
+  ``Referer`` headers and any ``token`` query value, adds the install token
+  inside the process and a loopback Host, and marks the request as the
+  phone's (``scope["ij_phone"]`` and ``context.FROM_PHONE``). The install
+  token never leaves the PC: it is never in a response (masked if a route
+  ever put it in one) and never in a URL. Sockets go the same way, so
+  ``/api/events`` works with the cookie alone; switching the phone off
+  closes them at once.
+* Everything else is a page or a file of the dashboard (127.0.0.1:8788),
+  GET and HEAD only, streamed; the cookie is never forwarded. A page not yet
+  checked at 390 px answers "Open this on your PC" (``allowed.page_allowed``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import os
+import socket
+from http.cookies import SimpleCookie
+from typing import Any, Awaitable, Callable
+from urllib.parse import parse_qs, parse_qsl, urlencode
+
+from . import allowed as A
+from . import devices as D
+from . import network as N
+from .context import FROM_PHONE
+
+log = logging.getLogger("iron_jarvis.phone")
+
+DEFAULT_PORT = 8789
+#: Ports the door never takes: the daemon, the dashboard, the Iron-Proxy.
+RESERVED_PORTS = frozenset({8787, 8788, 8765})
+#: The largest pairing form read.
+PAIR_MAX_BODY = 4096
+#: Seconds the door waits for its server to start or stop.
+START_MAX_S = 10.0
+STOP_MAX_S = 5.0
+
+Send = Callable[[dict[str, Any]], Awaitable[None]]
+Receive = Callable[[], Awaitable[dict[str, Any]]]
+
+# ----------------------------------------------------------------- the words
+NOT_ON_TAILSCALE = (
+    "Iron Jarvis answers your phone only through Tailscale. Turn Tailscale on on this phone, signed in "
+    "to the same account as your PC, and open the address shown on your PC."
+)
+NO_COOKIE = "This phone is not paired with this PC. Open the pairing page and type the code shown on your PC."
+SWITCHED_OFF = "This phone was switched off on your PC. To use it again, add it again on your PC."
+IDLE_WORDS = (
+    f"This phone has not been used for {D.IDLE_DAYS} days, so it was signed out. Add it again on your PC."
+)
+OTHER_ORIGIN = "That request did not come from this page, so it was refused."
+NOT_SHOWING = (
+    "Your PC is not showing a code. On your PC open Settings › Connections › Your phone and press Add your "
+    "phone, then type the code shown there."
+)
+CODE_EXPIRED = "That code has run out (a code works for 10 minutes). Press Add your phone on your PC again."
+CODE_WRONG = "That code is not right. Check the six digits shown on your PC."
+CODE_USED_UP = "That code was typed wrong too many times and no longer works. Press Add your phone on your PC again."
+TOO_MANY = "Too many tries. Wait a minute and try again."
+ONLY_READS = "Your phone can only open pages here."
+
+
+#: What the pairing page says to a phone the door signed out.
+PAIR_WHY = {D.OFF: SWITCHED_OFF, D.IDLE: IDLE_WORDS}
+
+
+def why_words(why: str) -> str:
+    return {D.OFF: SWITCHED_OFF, D.IDLE: IDLE_WORDS}.get(why, NO_COOKIE)
+
+
+def port_problem(port: Any) -> str:
+    """Words when ``port`` cannot be the door's port, else ""."""
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        return "The phone's port must be a number."
+    if isinstance(port, bool) or not 1024 <= p <= 65535:
+        return "The phone's port must be between 1024 and 65535."
+    if p in RESERVED_PORTS:
+        return f"Port {p} is Iron Jarvis's own. Choose another port for your phone (8789 is the usual one)."
+    return ""
+
+
+def _install_token() -> str:
+    return (os.environ.get("IRONJARVIS_TOKEN") or "").strip()
+
+
+def _daemon_port() -> int:
+    for name in ("IRONJARVIS_PORT", "IJ_DAEMON_PORT"):
+        try:
+            return int(os.environ.get(name) or "")
+        except ValueError:
+            continue
+    return 8787
+
+
+def _dashboard_port() -> int:
+    try:
+        return int(os.environ.get("IJ_DASHBOARD_PORT") or "8788")
+    except ValueError:
+        return 8788
+
+
+def _headers(scope: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in scope.get("headers") or []:
+        try:
+            out[k.decode("latin-1").lower()] = v.decode("latin-1")
+        except Exception:  # noqa: BLE001 — a header that cannot be read is dropped
+            continue
+    return out
+
+
+def _cookie_value(headers: dict[str, str]) -> str:
+    raw = headers.get("cookie", "")
+    if not raw:
+        return ""
+    jar = SimpleCookie()
+    try:
+        jar.load(raw)
+    except Exception:  # noqa: BLE001 — an unreadable cookie is no cookie
+        return ""
+    morsel = jar.get(D.COOKIE)
+    return morsel.value if morsel is not None else ""
+
+
+def own_origin(scope: dict[str, Any], headers: dict[str, str]) -> str:
+    """The door's own origin as the phone reached it: scheme and Host."""
+    host = headers.get("host", "").strip()
+    if not host:
+        return ""
+    scheme = "https" if scope.get("scheme") in ("https", "wss") else "http"
+    return f"{scheme}://{host}".lower()
+
+
+def origin_ok(scope: dict[str, Any], headers: dict[str, str]) -> bool:
+    """Does this request carry the door's own Origin? Asked of every request
+    that changes something and of every socket; a missing Origin fails."""
+    origin = headers.get("origin", "").strip().rstrip("/").lower()
+    mine = own_origin(scope, headers)
+    return bool(origin) and bool(mine) and origin == mine
+
+
+def host_ok(headers: dict[str, str]) -> bool:
+    """Is the Host the phone dialled one of this PC's own names on the
+    allowed network? An address on it (``phone/network.allowed``), a
+    Tailscale name (``*.ts.net``) or a one-word name (Tailscale's short
+    names). Anything else, such as another site's name pointed at this PC's
+    address, is refused."""
+    host = headers.get("host", "").strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        name = host[1:host.find("]")] if "]" in host else ""
+    else:
+        name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if N.plain_ip(name) is not None:
+        return N.allowed(name)
+    name = name.rstrip(".")
+    if not name:
+        return False
+    return name.endswith(".ts.net") or "." not in name
+
+
+def set_cookie_header(scope: dict[str, Any], value: str) -> tuple[bytes, bytes]:
+    parts = [f"{D.COOKIE}={value}", "HttpOnly", "SameSite=Strict", "Path=/",
+             f"Max-Age={D.IDLE_DAYS * 86400}"]
+    if scope.get("scheme") in ("https", "wss"):
+        parts.append("Secure")
+    return b"set-cookie", "; ".join(parts).encode("latin-1")
+
+
+def clear_cookie_header() -> tuple[bytes, bytes]:
+    return b"set-cookie", f"{D.COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0".encode("latin-1")
+
+
+class _Masker:
+    """Replaces the install token with stars, same length, wherever a
+    response would carry it (a header value, a body chunk, a socket frame)."""
+
+    def __init__(self, token: str) -> None:
+        self.raw = token.encode("utf-8") if token else b""
+        self.text = token
+
+    def bytes(self, data: bytes) -> bytes:
+        if self.raw and self.raw in data:
+            return data.replace(self.raw, b"*" * len(self.raw))
+        return data
+
+    def str(self, data: str) -> str:
+        if self.text and self.text in data:
+            return data.replace(self.text, "*" * len(self.text))
+        return data
+
+
+# ----------------------------------------------------------------- the pages
+#: The door's own pages send a Referer to the door only, never off-site. Not
+#: ``no-referrer``: under it a browser's form post carries ``Origin: null``,
+#: and the pairing form (which must carry the door's own Origin) could never
+#: be sent from a real phone (second review; ``tests/test_leap11a_phone_real
+#: _browser.py`` submits the real form in a real browser).
+REFERRER_POLICY = b"same-origin"
+
+_STYLE = (
+    "body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#070809;color:#e8eaed}"
+    "main{max-width:26rem;margin:0 auto;padding:2rem 1.25rem}h1{font-size:1.35rem;margin:0 0 1rem}"
+    "label{display:block;margin:1rem 0 .35rem;font-size:.95rem}"
+    "input{box-sizing:border-box;width:100%;font:inherit;padding:.7rem .8rem;border-radius:.6rem;"
+    "border:1px solid #3a3f47;background:#111317;color:inherit}"
+    "button,a.b{display:inline-block;margin-top:1.25rem;font:inherit;padding:.7rem 1.1rem;border-radius:.6rem;"
+    "border:0;background:#e8eaed;color:#070809;text-decoration:none}"
+    "p.w{color:#f4b4b4}p.q{color:#a9aeb6;font-size:.95rem}"
+)
+
+
+def _page(title: str, body: str) -> bytes:
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        f"<meta name=\"referrer\" content=\"same-origin\"><title>{html.escape(title)}</title>"
+        f"<style>{_STYLE}</style></head><body><main>{body}</main></body></html>"
+    ).encode("utf-8")
+
+
+def pair_page(words: str = "") -> bytes:
+    """The pairing page: the six digits and a name for the phone. No script."""
+    warn = f"<p class=\"w\" role=\"alert\">{html.escape(words)}</p>" if words else ""
+    return _page(
+        "Pair this phone with Iron Jarvis",
+        "<h1>Pair this phone with Iron Jarvis</h1>"
+        "<p class=\"q\">Type the six digits shown on your PC, in Settings › Connections › Your phone.</p>"
+        f"{warn}<form method=\"post\" action=\"/pair\">"
+        "<label for=\"code\">Code from your PC</label>"
+        "<input id=\"code\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" maxlength=\"9\" required>"
+        "<label for=\"name\">Name this phone</label>"
+        f"<input id=\"name\" name=\"name\" maxlength=\"{D.NAME_MAX}\" placeholder=\"Phone\">"
+        "<button type=\"submit\">Pair</button></form>",
+    )
+
+
+def on_your_pc_page() -> bytes:
+    """A page that has not been checked at 390 px yet."""
+    return _page(
+        A.ON_YOUR_PC,
+        f"<h1>{A.ON_YOUR_PC}</h1>"
+        "<p class=\"q\">This page has not been checked on a phone yet, so it opens on your PC only.</p>"
+        "<a class=\"b\" href=\"/chat\">Back to chat</a>",
+    )
+
+
+# ----------------------------------------------------------------- the server
+def _quiet_server_class() -> Any:
+    import uvicorn
+
+    class _Server(uvicorn.Server):
+        """The door's server: it never takes the process's signals (the
+        daemon's own server does) and never reconfigures logging."""
+
+        def capture_signals(self):  # type: ignore[override]
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    return _Server
+
+
+class PhoneDoor:
+    """The phone's door and its server. One per daemon (``platform.phone_door``)."""
+
+    def __init__(self, platform: Any, app: Any, *, tick: Callable[..., None] | None = None) -> None:
+        from ..peers.codes import PairingCodes
+
+        self.platform = platform
+        self.app = app
+        self.matcher = A.RouteMatcher(app)
+        #: The phone's own pairing code (separate from the paired computers').
+        self.codes = PairingCodes()
+        self._tick = tick
+        self._apply_lock = asyncio.Lock()
+        self._server: Any = None
+        self._task: asyncio.Task[Any] | None = None
+        self._sock: socket.socket | None = None
+        self._http: Any = None
+        self.port: int | None = None
+        #: Why the door could not start, in words ("" = it is fine).
+        self.error = ""
+
+    # -------------------------------------------------------------- state
+    def store(self) -> D.PhoneDevices:
+        return D.store_for(self.platform)
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done() and self._server is not None
+
+    def wanted(self) -> tuple[bool, int]:
+        cfg = getattr(self.platform, "config", None)
+        on = bool(getattr(cfg, "phone_access", False))
+        try:
+            port = int(getattr(cfg, "phone_port", DEFAULT_PORT) or DEFAULT_PORT)
+        except (TypeError, ValueError):
+            port = DEFAULT_PORT
+        return on, port
+
+    def view(self) -> dict[str, Any]:
+        on, port = self.wanted()
+        return {"on": on, "running": self.running, "port": self.port or port, "error": self.error}
+
+    # -------------------------------------------------------------- start/stop
+    async def apply(self) -> None:
+        """Bring the door in line with the settings: start it when
+        ``phone_access`` is on, stop it when off, restart it on a new port.
+        One at a time. Never raises."""
+        async with self._apply_lock:
+            try:
+                on, port = self.wanted()
+                if self.running and (not on or port != self.port):
+                    await self._stop()
+                if on and not self.running:
+                    await self._start(port)
+                if not on:
+                    self.error = ""
+                    self._report(None)
+            except Exception as exc:  # noqa: BLE001 — a door that fails says so on its card
+                log.warning("the phone's door could not be changed", exc_info=True)
+                self.error = "The door for your phone could not start. Restart Iron Jarvis and try again."
+                self._report(exc)
+
+    def _report(self, exc: BaseException | None) -> None:
+        tick = self._tick
+        if tick is None:
+            return
+        try:
+            on, _port = self.wanted()
+            if not on:
+                tick("phone_door", None)
+            elif exc is None and self.running:
+                tick("phone_door", True)
+            else:
+                tick("phone_door", False, exc or RuntimeError(self.error or "not running"))
+        except Exception:  # noqa: BLE001 — reporting never breaks the door
+            pass
+
+    async def _start(self, port: int) -> None:
+        problem = port_problem(port)
+        if problem:
+            self.error = problem
+            self._report(RuntimeError(problem))
+            return
+        try:
+            sock = await asyncio.to_thread(_bind, port)
+        except OSError:
+            self.error = (
+                f"Another program is using port {port}, so your phone cannot reach Iron Jarvis. Choose another "
+                "port for your phone in Settings › Connections › Your phone."
+            )
+            self._report(RuntimeError(self.error))
+            return
+        # The paired phones are read into memory before the first request
+        # (the store itself is built in the thread too: it creates its table).
+        await asyncio.to_thread(lambda: self.store().list())
+        import httpx
+        import uvicorn
+
+        config = uvicorn.Config(
+            self, host="0.0.0.0", port=port, lifespan="off", log_config=None, access_log=False,
+            proxy_headers=False, server_header=False, date_header=False, ws_max_size=16 * 1024 * 1024,
+        )
+        server = _quiet_server_class()(config)
+        self._http = httpx.AsyncClient(base_url=f"http://127.0.0.1:{_dashboard_port()}", timeout=30.0,
+                                       follow_redirects=False, trust_env=False)
+
+        async def _serve() -> None:
+            try:
+                await server.serve(sockets=[sock])
+            except (SystemExit, KeyboardInterrupt):  # uvicorn exits on a failed start
+                log.warning("the phone's door stopped while starting")
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.warning("the phone's door stopped", exc_info=True)
+
+        self._server, self._sock, self.port = server, sock, port
+        self._task = asyncio.create_task(_serve(), name="phone-door")
+        waited = 0.0
+        while not server.started and not self._task.done() and waited < START_MAX_S:
+            await asyncio.sleep(0.05)
+            waited += 0.05
+        if not server.started:
+            await self._stop()
+            self.error = "The door for your phone could not start. Restart Iron Jarvis and try again."
+            self._report(RuntimeError(self.error))
+            return
+        self.error = ""
+        self._report(None)
+        log.info("the phone's door is open on port %s (Tailscale only)", port)
+
+    async def _stop(self) -> None:
+        server, task, sock, http = self._server, self._task, self._sock, self._http
+        self._server = self._task = self._sock = self._http = None
+        self.port = None
+        # Every phone socket is closed first: uvicorn waits for them otherwise.
+        try:
+            store = await asyncio.to_thread(self.store)
+            closers: list[Callable[[], None]] = []
+            for phone in await asyncio.to_thread(store.list):
+                closers += await asyncio.to_thread(_take_sockets, store, phone["id"])
+            D.close_all(closers)
+        except Exception:  # noqa: BLE001
+            log.debug("closing the phone sockets failed", exc_info=True)
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=STOP_MAX_S)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                if server is not None:
+                    server.force_exit = True
+                task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=STOP_MAX_S)
+                except Exception:  # noqa: BLE001
+                    pass
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if http is not None:
+            try:
+                await http.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def stop(self) -> None:
+        """Close the door (the daemon is going down). Never raises."""
+        async with self._apply_lock:
+            try:
+                await self._stop()
+            except Exception:  # noqa: BLE001
+                log.debug("stopping the phone's door failed", exc_info=True)
+
+    async def switch_off(self, phone_id: str) -> dict[str, Any] | None:
+        """Switch one phone off and close its open sockets at once."""
+        view, closers = await asyncio.to_thread(lambda: self.store().switch_off(phone_id))
+        D.close_all(closers)
+        return view
+
+    async def remove(self, phone_id: str) -> dict[str, Any] | None:
+        view, closers = await asyncio.to_thread(lambda: self.store().remove(phone_id))
+        D.close_all(closers)
+        return view
+
+    # -------------------------------------------------------------- ASGI
+    async def __call__(self, scope: dict[str, Any], receive: Receive, send: Send) -> None:
+        kind = scope.get("type")
+        if kind not in ("http", "websocket"):
+            return
+        if not N.both_ends_allowed(scope):
+            await _refuse(scope, receive, send, 403, NOT_ON_TAILSCALE)
+            return
+        headers = _headers(scope)
+        if not host_ok(headers):
+            # A page of another site that points its own name at this PC's
+            # address (DNS rebinding) is refused before anything is read.
+            await _refuse(scope, receive, send, 403, NOT_ON_TAILSCALE)
+            return
+        path = scope.get("path") or "/"
+        method = scope.get("method", "GET") if kind == "http" else "WS"
+        if path == "/pair":
+            await self._pair(scope, receive, send, headers, method)
+            return
+        cookie = _cookie_value(headers)
+        address = str((scope.get("client") or ("",))[0] or "")
+        if kind == "websocket":
+            await self._socket(scope, receive, send, headers, cookie, path)
+            return
+        phone_id, why, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
+        if not phone_id:
+            # A cookie this PC does not know is cleared; a switched-off or idle
+            # phone keeps its cookie, so each later visit still says why.
+            await self._no_cookie(scope, receive, send, path, why, bool(cookie) and why == D.NONE)
+            return
+        if method not in ("GET", "HEAD", "OPTIONS") and not origin_ok(scope, headers):
+            await _json(send, 403, {"detail": OTHER_ORIGIN, "code": A.CODE})
+            return
+        extra = [set_cookie_header(scope, cookie)] if renew else []
+        if path == "/api" or path.startswith("/api/"):
+            await self._api(scope, receive, send, path[4:] or "/", phone_id, extra)
+            return
+        await self._page(scope, receive, send, headers, method, path, extra)
+
+    # -------------------------------------------------------------- /pair
+    async def _pair(self, scope, receive, send, headers, method) -> None:  # noqa: ANN001
+        if method in ("GET", "HEAD"):
+            # A phone the door signed out comes back here as ``?why=off`` or
+            # ``?why=idle`` (``_no_cookie``) and is told why.
+            query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+            why = (query.get("why") or [""])[-1]
+            await _html(send, 200, pair_page(PAIR_WHY.get(why, "")))
+            return
+        if method != "POST":
+            await _html(send, 405, pair_page(ONLY_READS))
+            return
+        if not origin_ok(scope, headers):
+            await _html(send, 403, pair_page(OTHER_ORIGIN))
+            return
+        if not self.codes.take_try():
+            await _html(send, 429, pair_page(TOO_MANY))
+            return
+        raw = await _read_body(receive, PAIR_MAX_BODY)
+        if raw is None:
+            await _html(send, 413, pair_page("That was too long."))
+            return
+        try:
+            form = {k: v[-1] for k, v in parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True).items()}
+        except Exception:  # noqa: BLE001
+            form = {}
+        from ..peers import codes as C
+
+        verdict = self.codes.check(form.get("code"))
+        if verdict != C.OK:
+            if verdict == C.USED_UP:
+                await self._publish("phone.code_ended", {"why": "wrong_tries"})
+            words = {C.NO_CODE: NOT_SHOWING, C.EXPIRED: CODE_EXPIRED, C.USED_UP: CODE_USED_UP}.get(verdict, CODE_WRONG)
+            await _html(send, 401 if verdict == C.WRONG else 403, pair_page(words))
+            return
+        address = str((scope.get("client") or ("",))[0] or "")
+        try:
+            view, value = await asyncio.to_thread(
+                lambda: self.store().add(form.get("name"), user_agent=headers.get("user-agent", ""), address=address)
+            )
+        except D.PhoneError as exc:
+            await _html(send, 409, pair_page(str(exc)))
+            return
+        await self._publish("phone.paired", {"phone_id": view["id"], "name": view["name"]})
+        await send({
+            "type": "http.response.start", "status": 303,
+            "headers": [(b"location", b"/chat"), set_cookie_header(scope, value),
+                        (b"cache-control", b"no-store"), (b"content-length", b"0")],
+        })
+        await send({"type": "http.response.body", "body": b""})
+
+    async def _publish(self, kind: str, payload: dict[str, Any]) -> None:
+        try:
+            await self.platform.event_bus.publish(kind, payload)
+        except Exception:  # noqa: BLE001 — the pairing stands either way
+            log.debug("could not publish %s", kind, exc_info=True)
+
+    async def _no_cookie(self, scope, receive, send, path, why, clear) -> None:  # noqa: ANN001
+        words = why_words(why)
+        if path == "/api" or path.startswith("/api/"):
+            await _json(send, 401, {"detail": words, "code": "phone_signed_out"},
+                        extra=[clear_cookie_header()] if clear else [])
+            return
+        if A.is_asset(path):
+            await _plain(send, 401, words)
+            return
+        await send({
+            "type": "http.response.start", "status": 303,
+            "headers": [(b"location", b"/pair" + (f"?why={why}".encode() if why in (D.OFF, D.IDLE) else b"")),
+                        (b"cache-control", b"no-store"), (b"content-length", b"0"),
+                        *([clear_cookie_header()] if clear else [])],
+        })
+        await send({"type": "http.response.body", "body": b""})
+
+    # -------------------------------------------------------------- /api
+    def _inner_scope(self, scope: dict[str, Any], inner: str, phone_id: str) -> dict[str, Any]:
+        drop = {b"authorization", b"cookie", b"origin", b"host", b"referer", b"forwarded",
+                b"x-forwarded-for", b"x-forwarded-host", b"x-forwarded-proto", b"x-real-ip"}
+        headers = [(k, v) for k, v in (scope.get("headers") or []) if k.lower() not in drop]
+        headers.append((b"host", f"127.0.0.1:{_daemon_port()}".encode("latin-1")))
+        token = _install_token()
+        if token:
+            headers.append((b"authorization", f"Bearer {token}".encode("latin-1")))
+        try:
+            pairs = parse_qsl((scope.get("query_string") or b"").decode("latin-1"), keep_blank_values=True)
+        except Exception:  # noqa: BLE001
+            pairs = []
+        query = urlencode([(k, v) for k, v in pairs if k.lower() != "token"]).encode("latin-1")
+        out = {k: v for k, v in scope.items() if k not in ("app", "router", "endpoint", "route", "path_params")}
+        out.update({
+            "path": inner, "raw_path": inner.encode("utf-8"), "root_path": "", "query_string": query,
+            "headers": headers, "server": ("127.0.0.1", _daemon_port()), "client": ("127.0.0.1", 0),
+            "scheme": "ws" if scope.get("type") == "websocket" else "http", "state": {}, "ij_phone": phone_id,
+        })
+        return out
+
+    async def _api(self, scope, receive, send, inner, phone_id, extra) -> None:  # noqa: ANN001
+        verdict, body = A.verdict(self.matcher, "http", scope.get("method", "GET"), inner)
+        if verdict != "ok":
+            await _json(send, 403, body or A.not_yet())
+            return
+        mask = _Masker(_install_token())
+
+        async def _send(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                hdrs = [(k, mask.bytes(v)) for k, v in message.get("headers") or [] if k.lower() != b"set-cookie"]
+                message = {**message, "headers": hdrs + list(extra)}
+            elif message.get("type") == "http.response.body":
+                message = {**message, "body": mask.bytes(message.get("body") or b"")}
+            await send(message)
+
+        token = FROM_PHONE.set(phone_id)
+        try:
+            await self.app(self._inner_scope(scope, inner, phone_id), receive, _send)
+        finally:
+            FROM_PHONE.reset(token)
+
+    # -------------------------------------------------------------- sockets
+    async def _socket(self, scope, receive, send, headers, cookie, path) -> None:  # noqa: ANN001
+        if not (path == "/api" or path.startswith("/api/")):
+            await _refuse(scope, receive, send, 403, ONLY_READS)
+            return
+        if not origin_ok(scope, headers):
+            await _refuse(scope, receive, send, 403, OTHER_ORIGIN)
+            return
+        inner = path[4:] or "/"
+        verdict, _body = A.verdict(self.matcher, "websocket", "WS", inner)
+        if verdict != "ok":
+            await _refuse(scope, receive, send, 403, A.NOT_YET)
+            return
+        mask = _Masker(_install_token())
+        loop = asyncio.get_running_loop()
+        killed = asyncio.Event()
+        send_lock = asyncio.Lock()
+        state = {"accepted": False, "closed": False}
+
+        async def _send(message: dict[str, Any]) -> None:
+            async with send_lock:
+                if state["closed"]:
+                    if message.get("type") == "websocket.close":
+                        return
+                    raise OSError("this phone was switched off")
+                t = message.get("type")
+                if t == "websocket.accept":
+                    message = {**message, "headers": [(k, v) for k, v in message.get("headers") or []
+                                                      if k.lower() != b"set-cookie"]}
+                    state["accepted"] = True
+                elif t == "websocket.send":
+                    if message.get("text") is not None:
+                        message = {**message, "text": mask.str(message["text"])}
+                    elif message.get("bytes") is not None:
+                        message = {**message, "bytes": mask.bytes(message["bytes"])}
+                elif t == "websocket.close":
+                    state["closed"] = True
+                await send(message)
+
+        async def _close_now() -> None:
+            killed.set()
+            async with send_lock:
+                if state["closed"]:
+                    return
+                state["closed"] = True
+                try:
+                    await send({"type": "websocket.close", "code": 1008})
+                except Exception:  # noqa: BLE001 — already gone
+                    pass
+
+        def closer() -> None:
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_close_now()))
+
+        address = str((scope.get("client") or ("",))[0] or "")
+        phone_id, why, number = await asyncio.to_thread(lambda: self.store().admit_socket(cookie, closer))
+        if not phone_id:
+            await _refuse(scope, receive, send, 403, why_words(why))
+            return
+        await asyncio.to_thread(lambda: self.store().touch(phone_id, address))
+
+        async def _receive() -> dict[str, Any]:
+            if killed.is_set():
+                return {"type": "websocket.disconnect", "code": 1008}
+            got = asyncio.ensure_future(receive())
+            stop = asyncio.ensure_future(killed.wait())
+            try:
+                done, _ = await asyncio.wait({got, stop}, return_when=asyncio.FIRST_COMPLETED)
+            except asyncio.CancelledError:
+                got.cancel()
+                stop.cancel()
+                raise
+            if got in done:
+                stop.cancel()
+                return got.result()
+            got.cancel()
+            return {"type": "websocket.disconnect", "code": 1008}
+
+        token = FROM_PHONE.set(phone_id)
+        try:
+            await self.app(self._inner_scope(scope, inner, phone_id), _receive, _send)
+        finally:
+            FROM_PHONE.reset(token)
+            await asyncio.to_thread(lambda: self.store().drop_socket(phone_id, number))
+
+    # -------------------------------------------------------------- pages
+    async def _page(self, scope, receive, send, headers, method, path, extra) -> None:  # noqa: ANN001
+        if method not in ("GET", "HEAD"):
+            await _plain(send, 405, ONLY_READS)
+            return
+        query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+        if not A.is_asset(path) and not A.page_allowed(path, query):
+            await _html(send, 200, on_your_pc_page(), extra=extra)
+            return
+        http = self._http
+        if http is None:
+            await _plain(send, 503, "Iron Jarvis is starting. Try again in a moment.")
+            return
+        drop = {"cookie", "authorization", "host", "origin", "referer", "connection", "keep-alive",
+                "proxy-authorization", "te", "upgrade", "forwarded", "x-forwarded-for", "x-forwarded-host",
+                "x-forwarded-proto"}
+        fwd = {k: v for k, v in headers.items() if k not in drop}
+        qs = (scope.get("query_string") or b"").decode("latin-1")
+        url = path + (f"?{qs}" if qs else "")
+        try:
+            req = http.build_request(method, url, headers=fwd)
+            resp = await http.send(req, stream=True)
+        except Exception:  # noqa: BLE001 — the dashboard is down or starting
+            await _plain(send, 502, "Iron Jarvis's pages are not answering yet. Try again in a moment.")
+            return
+        try:
+            hop = {b"connection", b"keep-alive", b"transfer-encoding", b"te", b"trailer", b"upgrade",
+                   b"set-cookie", b"proxy-authenticate"}
+            out: list[tuple[bytes, bytes]] = []
+            for k, v in resp.headers.raw:
+                kl = k.lower()
+                if kl in hop:
+                    continue
+                if kl == b"location":
+                    v = _local_location(v)
+                out.append((kl, v))
+            await send({"type": "http.response.start", "status": resp.status_code, "headers": out + list(extra)})
+            if method == "HEAD":
+                await send({"type": "http.response.body", "body": b""})
+                return
+            async for chunk in resp.aiter_raw():
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            await send({"type": "http.response.body", "body": b""})
+        finally:
+            await resp.aclose()
+
+
+# --------------------------------------------------------------------- helpers
+def _bind(port: int) -> socket.socket:
+    """The door's listening socket on every address (BLOCKING). Raises
+    OSError when the port is taken."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", 0) or socket.SO_REUSEADDR, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", int(port)))
+        sock.listen(64)
+        sock.setblocking(False)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def _check_and_touch(store: D.PhoneDevices, cookie: str, address: str) -> tuple[str, str, bool]:
+    """BLOCKING: ``(phone id, why, cookie renewed)``."""
+    phone_id, why = store.check(cookie)
+    if not phone_id:
+        return "", why, False
+    return phone_id, why, store.touch(phone_id, address)
+
+
+def _take_sockets(store: D.PhoneDevices, phone_id: str) -> list[Callable[[], None]]:
+    with store._lock:  # noqa: SLF001 — the store's own lock, the same step as a switch-off
+        row = (store._rows or {}).get(phone_id)  # noqa: SLF001
+        if row is None:
+            return []
+        closers = list(row.sockets.values())
+        row.sockets.clear()
+        return closers
+
+
+def _local_location(value: bytes) -> bytes:
+    """A redirect the dashboard sent with its own loopback address is made
+    relative, so the phone stays on the door."""
+    text = value.decode("latin-1")
+    for prefix in (f"http://127.0.0.1:{_dashboard_port()}", f"http://localhost:{_dashboard_port()}"):
+        if text.startswith(prefix):
+            text = text[len(prefix):] or "/"
+            break
+    return text.encode("latin-1")
+
+
+async def _read_body(receive: Receive, cap: int) -> bytes | None:
+    data = bytearray()
+    while True:
+        message = await receive()
+        if message.get("type") == "http.disconnect":
+            break
+        data += message.get("body") or b""
+        if len(data) > cap:
+            return None
+        if not message.get("more_body"):
+            break
+    return bytes(data)
+
+
+async def _json(send: Send, status: int, body: dict[str, Any], extra: list[tuple[bytes, bytes]] | None = None) -> None:
+    import json
+
+    raw = json.dumps(body).encode("utf-8")
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(raw)).encode()),
+                            (b"cache-control", b"no-store"), *(extra or [])]})
+    await send({"type": "http.response.body", "body": raw})
+
+
+async def _html(send: Send, status: int, raw: bytes, extra: list[tuple[bytes, bytes]] | None = None) -> None:
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"text/html; charset=utf-8"),
+                            (b"content-length", str(len(raw)).encode()), (b"cache-control", b"no-store"),
+                            (b"x-frame-options", b"DENY"), (b"referrer-policy", REFERRER_POLICY),
+                            (b"content-security-policy",
+                             b"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"),
+                            *(extra or [])]})
+    await send({"type": "http.response.body", "body": raw})
+
+
+async def _plain(send: Send, status: int, words: str) -> None:
+    raw = words.encode("utf-8")
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"text/plain; charset=utf-8"),
+                            (b"content-length", str(len(raw)).encode()), (b"cache-control", b"no-store")]})
+    await send({"type": "http.response.body", "body": raw})
+
+
+async def _refuse(scope: dict[str, Any], receive: Receive, send: Send, status: int, words: str) -> None:
+    if scope.get("type") == "websocket":
+        try:
+            await receive()  # the connect, before the close
+        except Exception:  # noqa: BLE001
+            pass
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    if (scope.get("path") or "").startswith("/api"):
+        await _json(send, status, {"detail": words, "code": A.CODE})
+        return
+    await _plain(send, status, words)

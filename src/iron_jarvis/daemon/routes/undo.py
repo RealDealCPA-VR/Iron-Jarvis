@@ -376,6 +376,17 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
             ),
         )
 
+    # 2b) Next leaps 11-a (third review): an Undo pressed on a paired phone
+    # runs only for a record kind on the phone's list; a key, and every other
+    # kind (one added later included), waits for the PC (phone/allowed
+    # .undo_refusal, fail closed). Here, so every Undo route and chat's
+    # config_undo / change_undo are covered at once.
+    from ...phone.allowed import undo_refusal
+
+    _no_phone = undo_refusal(journal_kind, desc.get("pre_inline"))
+    if _no_phone:
+        raise HTTPException(status_code=403, detail=_no_phone)
+
     # 3) Settings changes are reversed against the live config, not a tool
     # (a config.toml rewrite + an endpoint re-point: off the loop).
     already = False

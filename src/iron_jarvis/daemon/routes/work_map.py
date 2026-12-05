@@ -208,6 +208,13 @@ async def _apps_change(d, name: str, *, connect: bool) -> dict[str, Any]:
     return {**row, "words": words}
 
 
+#: Next leaps 11-a (second review): the phone's answer to "Let <app> hand
+#: Jarvis tasks" turned on.
+PHONE_APP_TASKS_WORDS = (
+    "Letting another app hand Jarvis tasks is turned on on your PC, not from your phone. Open this on your "
+    "PC: Other tools, at the foot of the chat list."
+)
+
 #: Next leaps 44-a: what the switch's press says.
 APP_TASKS_ON = (
     "{label} can now hand Jarvis tasks. They run on this PC at low trust, and anything risky waits for "
@@ -258,6 +265,13 @@ def register(app: FastAPI, d) -> None:
         """Next leaps 44-a: the owner's switch "Let <app> hand Jarvis tasks"
         (off until turned on, D-44.2), and "Stop requests from <app>" on a
         card in the bell (``on`` false). See :func:`change_app_tasks`."""
+        from ...phone.context import from_phone
+
+        if body.on and from_phone():
+            # Next leaps 11-a (second review): letting another app hand Jarvis
+            # tasks is turned on on the PC, never from a paired phone; turning
+            # it off is allowed (it only narrows).
+            raise HTTPException(status_code=403, detail=PHONE_APP_TASKS_WORDS)
         return await change_app_tasks(d, name, body.on)
 
     @app.get("/work-record/other-tools")

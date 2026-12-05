@@ -930,7 +930,7 @@ export default function HelpPage() {
             The way to use Iron Jarvis from your phone is to{" "}
             <span className="text-zinc-300">message it</span>: a Telegram bot becomes a two-way
             conversation with the same Iron Jarvis, and when a task needs your OK it asks you there.
-            Opening this dashboard itself on a phone is an advanced setup, further down.
+            A paired phone can also open Iron Jarvis itself, further down.
           </p>
 
           {/* Start here: a two-way destination (v1.136.0) */}
@@ -1002,7 +1002,11 @@ export default function HelpPage() {
             </div>
           </div>
 
-          {/* The full dashboard on a phone: advanced, with what it really takes */}
+          {/* Next leaps 11-a: Iron Jarvis itself on a paired phone, through
+              Tailscale. It replaced the four manual steps (two servers on the
+              network, a rebuilt dashboard, two allow lists and a token typed
+              on the phone): the phone's own door (phone/door.py) answers it
+              with a key of its own, and the install token never leaves the PC. */}
           <div
             className="relative mt-4 rounded-2xl border border-white/[0.05] bg-white/[0.02] px-4 py-4"
             data-testid="help-phone-dashboard"
@@ -1011,65 +1015,35 @@ export default function HelpPage() {
               <span className="grid h-9 w-9 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-accent-soft">
                 <KeyRound size={17} />
               </span>
-              <div>
-                <div className="text-sm font-semibold text-zinc-100">
-                  The full dashboard on a phone
-                </div>
-                <div className="text-[11px] font-medium uppercase tracking-[0.12em] text-zinc-500">
-                  Advanced
-                </div>
-              </div>
+              <div className="text-sm font-semibold text-zinc-100">Your phone</div>
             </div>
             <p className="mt-3 text-[13px] leading-relaxed text-zinc-400">
-              The desktop app keeps both of its servers on this PC only: Iron Jarvis&apos;s
-              background service listens on <Code>127.0.0.1:8787</Code> and this dashboard on{" "}
-              <Code>127.0.0.1:8788</Code>, and the dashboard calls that service at{" "}
-              <Code>http://127.0.0.1:8787</Code> — which, on a
-              phone, is the phone itself. (Turning on &ldquo;Let other computers on my network
-              reach this Iron Jarvis&rdquo; in Settings › Connections opens only the background
-              service on your network, for another computer running Iron Jarvis, and every request
-              still needs its token; it never opens this dashboard.) So the
-              installed app cannot be opened from a phone, over Wi-Fi or a VPN, until all of this
-              is in place (nothing here is applied for you):
+              A paired phone opens Iron Jarvis itself: the chat, its cards and the live progress.
+              It reaches this PC through Tailscale only, which is encrypted and works away from
+              home. It is off until you turn it on.
             </p>
             <ol className="mt-3 space-y-2 text-[13px] leading-relaxed text-zinc-400">
               <li>
-                <span className="text-zinc-300">1.</span>{" "}
-                <span className="text-zinc-200">Both servers listening beyond 127.0.0.1.</span> Run
-                Iron Jarvis from source (<Code>ironjarvis serve --host 0.0.0.0</Code>, and the
-                dashboard started with <Code>-H 0.0.0.0</Code>), or put a tunnel or reverse proxy
-                in front of both.
+                <span className="text-zinc-300">1.</span> Install Tailscale on this PC and on your
+                phone, and sign in to both with the same account.
               </li>
               <li>
-                <span className="text-zinc-300">2.</span>{" "}
-                <span className="text-zinc-200">The dashboard&apos;s API address pointing at the PC.</span>{" "}
-                Build the dashboard with <Code>NEXT_PUBLIC_IJ_API=http://&lt;your PC&gt;:8787</Code>,
-                or serve both under one address through the proxy.
+                <span className="text-zinc-300">2.</span> Open{" "}
+                <Link href="/settings?section=connections-phone" className="text-accent-soft hover:text-accent">
+                  Settings › Connections › Your phone
+                </Link>
+                , turn on &ldquo;Let a paired phone reach this PC&rdquo; and press{" "}
+                <span className="text-zinc-200">Add your phone</span>.
               </li>
               <li>
-                <span className="text-zinc-300">3.</span>{" "}
-                <span className="text-zinc-200">Iron Jarvis letting the phone in.</span> Add the
-                PC&apos;s name or address to <Kbd>IRONJARVIS_HOST_ALLOWLIST</Kbd> and the phone&apos;s
-                page address to <Kbd>IRONJARVIS_CORS_ORIGINS</Kbd>.
-              </li>
-              <li>
-                <span className="text-zinc-300">4.</span>{" "}
-                <span className="text-zinc-200">A token.</span> Set <Kbd>IRONJARVIS_TOKEN</Kbd>{" "}
-                before you start Iron Jarvis and enter it on the phone: started without one, it
-                answers anyone who can reach it.
+                <span className="text-zinc-300">3.</span> On your phone, open the address shown (or
+                scan its QR code) and type the six digits.
               </li>
             </ol>
-            <pre className="mt-3 overflow-x-auto rounded-xl border border-white/[0.06] bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
-              <span className="text-zinc-500"># set these, then start Iron Jarvis</span>
-              {"\n"}IRONJARVIS_HOST_ALLOWLIST=my-pc.local,192.168.1.42
-              {"\n"}IRONJARVIS_CORS_ORIGINS=http://192.168.1.42:8788
-              {"\n"}IRONJARVIS_TOKEN=&lt;a long random string&gt;
-            </pre>
             <p className="mt-3 text-[12px] leading-relaxed text-zinc-500">
-              A private network such as Tailscale keeps this off the internet (the PC is then
-              reached at its <Code>100.x.y.z</Code> address), but it does not remove any step
-              above. This setup has not been tried from a phone yet; messaging your bot is the
-              supported way.
+              Each paired phone has its own key, kept on that phone only. Switch it off on the same
+              card and it is refused at its next tap. Secrets, terminals and adding accounts or apps
+              stay on your PC: those pages say &ldquo;Open this on your PC&rdquo;.
             </p>
           </div>
 

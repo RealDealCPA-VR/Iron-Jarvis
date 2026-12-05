@@ -123,6 +123,10 @@ export const RETIRED_ON_SCREEN: readonly Retired[] = [
   // (`/proposals`) and the Autonomy door's sentence in daemon/page_doors.py
   // still carry the word.
   onScreen("proposal", /\bproposals?\b/i, "suggestion (the page that lists them all is Improvements)"),
+  // Next leaps 11-a (v1.663.0): one name for the phone that opens Iron Jarvis
+  // (VOCABULARY.md "paired phone"). Dashboard-only: a user's own words ("is my
+  // phone app connected?") are still read by the daemon's matchers.
+  onScreen("phone app", /\bphone (?:app|access)\b/i, "paired phone (Settings › Connections › Your phone)"),
 ];
 
 /** A retired word read on SOME dashboard surfaces only (see RETIRED_ON_SURFACES). */

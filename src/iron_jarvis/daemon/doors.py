@@ -153,6 +153,9 @@ _CATALOG: dict[str, dict[str, str]] = {
     # Next leaps 35-a: which programs Jarvis may read, and the never list.
     "desktop_programs": {"href": "/settings?section=permissions-programs", "label": "Open Programs"},
     "desktop_program_off": {"href": "/settings?section=permissions-programs", "label": "Open Programs"},
+    # Next leaps 11-a: the paired phones are on the Your phone card.
+    "phone_status": {"href": "/settings?section=connections-phone", "label": "Open Your phone"},
+    "phone_switch_off": {"href": "/settings?section=connections-phone", "label": "Open Your phone"},
     # Next leaps 43-a: the model library is the Models tab on Model servers.
     "model_library": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},
     "model_download": {"href": "/fleet?view=models", "label": "Open Model servers › Models"},

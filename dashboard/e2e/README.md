@@ -196,3 +196,16 @@ variable.
 It never touches the live app (8787/8788). It uses the Edge installed on
 this PC (`channel: "msedge"`, no browser download); set `IJ_E2E_CHANNEL`
 to use another installed channel.
+
+`e2e/phone-door.spec.ts` (next leaps 11-a) stands a real browser in for a
+paired phone at 375 × 812. It starts a daemon of its own
+(`e2e/phone-door-daemon.py`: its own root under `e2e/.home-phone`, ports
+`IJ_E2E_PHONE_DAEMON_PORT` / `IJ_E2E_PHONE_PORT`, default 8817 / 8819, its
+own made-up token, no provider keys), in which loopback stands in for
+Tailscale and the phone's door listens on 127.0.0.1 only. The browser reaches
+the door by a Tailscale-shaped name mapped to 127.0.0.1. The PC turns phone
+access on and shows a code; the phone pairs through the door's real `/pair`
+form (the browser sends its own Origin), lands on the real chat with no
+sideways pan, sends a message the demo model answers through the door, makes
+no request to the daemon's own port and sends no token; then the PC switches
+it off, the next request is refused and the door's page says why.

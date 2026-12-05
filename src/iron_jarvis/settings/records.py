@@ -195,6 +195,10 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # Next leaps 35-a (settings/records_desktop): a program switched OFF from
     # chat. Allow: it only narrows what Jarvis reads; its Undo is a press.
     "desktop_program_off": "allow",
+    # Next leaps 11-a (settings/records_phone): a paired phone switched OFF
+    # from chat. Allow: it only narrows who may reach this PC (like
+    # peer_allow_off); its Undo is a person's press on this PC only.
+    "phone_switch_off": "allow",
     # Next leaps 15-b (settings/records_memory): That's wrong from chat — one
     # item the last reply was given from memory, fixed where it is kept. It
     # asks on the card (quoting the item and the owner's words) and has an Undo.
@@ -2483,8 +2487,18 @@ def _desktop_program_snap(platform: Any, name: str) -> Any:
     return snap(platform, name)
 
 
+def _phone_snap(platform: Any, name: str) -> Any:
+    from .records_phone import snap
+
+    return snap(platform, name)
+
+
 #: Next leaps 35-a: what Jarvis may read in a program (settings/records_desktop).
 _SNAP["desktop_program"] = _desktop_program_snap
+
+#: Next leaps 11-a: which paired phones may open Iron Jarvis
+#: (settings/records_phone).
+_SNAP["phone"] = _phone_snap
 
 
 def _memory_fix_snap(platform: Any, name: str) -> Any:
@@ -2925,6 +2939,12 @@ def restore(platform: Any, desc: dict[str, Any]) -> str:
         from .records_desktop import restore_kind as _desktop_restore
 
         return _desktop_restore(platform, name, prior, desc)
+    if record == "phone":
+        # Next leaps 11-a: a switched-off phone back in only on a person's
+        # Undo press on this PC (settings/records_phone).
+        from .records_phone import restore_kind as _phone_restore
+
+        return _phone_restore(platform, name, prior, desc)
     if record == "memory_fix":
         # Next leaps 15-b: a That's wrong from the box, chat or the Memory
         # page's Use again (memory/fix: its steps, undone in reverse).
@@ -5503,6 +5523,7 @@ def record_tools(platform: Any) -> list[Tool]:
         *_app_task_tools(platform),
         # Next leaps 35-a: a program Jarvis may read, switched off from chat.
         *_desktop_record_tools(platform),
+        *_phone_tools(platform),
         # Next leaps 43-a: the model library (what fits; download one).
         *_library_tools(platform),
         # The intelligence plan, release 9: what your own model is good at;
@@ -5551,6 +5572,12 @@ def _peer_tools(platform: Any) -> list[Tool]:
     from .records_peers import peer_tools
 
     return peer_tools(platform)
+
+
+def _phone_tools(platform: Any) -> list[Tool]:
+    from .records_phone import phone_tools
+
+    return phone_tools(platform)
 
 
 def _app_task_tools(platform: Any) -> list[Tool]:

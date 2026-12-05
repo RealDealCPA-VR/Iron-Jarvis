@@ -402,6 +402,14 @@ class EventType:
     # model, ok, waited_s?, place?, refused?, said?} — said in plain words.
     # Never a token, a key or an address.
     PEER_MODEL_CALL = "peer.model_call"
+    # Next leaps 11-a (phone/door.py, daemon/routes/phone.py): a phone was
+    # paired with this PC {phone_id, name}; a paired phone was switched off,
+    # renamed or removed {phone_id, what}; the code shown for the phone was
+    # typed wrong too often {why: "wrong_tries"}. Never a key, a code or an
+    # address.
+    PHONE_PAIRED = "phone.paired"
+    PHONE_CHANGED = "phone.changed"
+    PHONE_CODE_ENDED = "phone.code_ended"
     # Next leaps 43-a (fleet/pulls): a model download from the library moved
     # or ended. {id, node_id, model, bytes_done, bytes_total, percent} at most
     # once per whole percent and once a second; ENDED adds state ("done" |

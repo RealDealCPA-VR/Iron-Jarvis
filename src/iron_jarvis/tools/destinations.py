@@ -118,6 +118,8 @@ DESTINATION_TOOLS: dict[str, Destination] = _rows(
     ("night_task_move", NOT_AN_ADDRESS, "`to` is a slot in the night queue."),
     ("chat_record", NOT_AN_ADDRESS, "`chat_id` and `link` label another app's chat in the work record."),
     ("secret_set", NOT_AN_ADDRESS, "Stores nothing from chat; the user types the value on the page."),
+    ("phone_switch_off", NOT_AN_ADDRESS, "`phone` names a paired phone on this PC's own list; it only switches "
+                                         "that phone off and sends nothing."),
 )
 
 

@@ -438,6 +438,12 @@ _OFF_ROSTER_BY_DESIGN = {
     # arms them (autoselect.wants_desktop, settings.records_desktop). An
     # agent run's roster never carries them. Pinned by tests/test_leap35a_*.
     "desktop_windows", "desktop_look", "desktop_programs", "desktop_program_off",
+    # Next leaps 11-a: the paired phones, shown and switched OFF from chat,
+    # where the owner is present (letting one in again is the owner's own
+    # press on the PC); chat arms them (settings.records_phone). An agent
+    # run has no business switching a phone off. Pinned by
+    # tests/test_leap11a_phone_records.py.
+    "phone_status", "phone_switch_off",
     # Next leaps 43-a: the model library from chat, where the owner is
     # present (a download asks on its own once-only card, every time); chat
     # arms them (settings.records_library.library_tools_for). Pinned by

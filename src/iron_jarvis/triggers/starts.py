@@ -119,9 +119,16 @@ class StartHub:
         ``on_download``. A router failure propagates to the caller, as it did
         (each caller keeps its own guard)."""
         kind = kind_of(str(kind or ""))
-        fired = await self._route(kind, context, fields)
-        if self._waiters:
-            await self._tell_waiters(kind, self._context_for(kind, context, fields))
+        # Next leaps 11-a (fourth review): what a signal starts runs on its
+        # own, even when the signal is sent inside a request or a run a person
+        # started (a run that ended, a file saved): it carries neither the
+        # PC's mark nor a phone's (``phone/context.nobodys_work``).
+        from ..phone.context import nobodys_work
+
+        with nobodys_work():
+            fired = await self._route(kind, context, fields)
+            if self._waiters:
+                await self._tell_waiters(kind, self._context_for(kind, context, fields))
         return fired
 
     async def _route(self, kind: str, context: dict | None, fields: dict | None) -> list[dict[str, Any]]:

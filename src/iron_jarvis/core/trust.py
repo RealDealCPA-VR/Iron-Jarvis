@@ -236,6 +236,9 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         "desktop_windows",
         "desktop_look",
         "desktop_program_off",
+        # Next leaps 11-a: nor a paired phone switched off (flagged content
+        # must not shut the owner out of their own phone).
+        "phone_switch_off",
         # Next leaps 43-a: nor a model downloaded (it fills the drive and
         # reaches a registry on the internet). What fits stays allowed.
         "model_download",
@@ -307,6 +310,8 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         "client_list",
         # Next leaps 41-a: this computer's other pairings and their switches.
         "peer_allows",
+        # Next leaps 11-a: this PC's paired phones, their names and addresses.
+        "phone_status",
         # Next leaps 46-a: what this computer's folders, clients and
         # automations cost (their names would leave with the answer).
         "usage_report",

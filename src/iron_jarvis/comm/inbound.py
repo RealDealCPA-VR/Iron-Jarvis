@@ -1417,6 +1417,24 @@ class InboundPoller:
         # Loop protection: never act on a bot's message (incl. our own echoes).
         if msg.is_bot:
             return {"channel": name, "status": "ignored_bot"}
+        # Next leaps 11-a (fifth review): what this message starts came from a
+        # destination, whichever door it arrived through (the poll, Slack's
+        # socket, Slack's events): a tool held for the PC is refused in those
+        # words (``phone/allowed.away_words``), and every task it starts keeps
+        # the mark. Never a person at this PC, whatever request handed it in.
+        from ..phone.context import FROM_DESTINATION, PC_STARTED, STARTED_FROM
+
+        _from = STARTED_FROM.set(FROM_DESTINATION)
+        _pc = PC_STARTED.set(False)
+        try:
+            return await self._handle_marked(name, ch, msg)
+        finally:
+            PC_STARTED.reset(_pc)
+            STARTED_FROM.reset(_from)
+
+    async def _handle_marked(
+        self, name: str, ch: Channel, msg: InboundMessage
+    ) -> dict[str, Any]:
         # v1.333.0 (D9): a sender the allowlist refuses never mints a lock —
         # one lock per (channel, sender) is kept for the daemon's life, and a
         # spammed bot used to add one per stranger. `_dispatch` refuses it.
@@ -2886,6 +2904,25 @@ class InboundPoller:
                 name, ch, msg, display, chat_on, original_text,
                 "I can't deliver approvals right now — use the dashboard bell.",
                 "answer_error",
+            )
+        _held = ""
+        if decision != "deny":
+            try:
+                # Seventh review: held for a destination only once a phone was
+                # ever paired here (``ChatApprovals.destination_held_words``).
+                _held = str(getattr(approvals, "destination_held_words", lambda _a: "")(prompt.ref_id) or "")
+            except Exception:  # noqa: BLE001 — not known: the registry decides
+                _held = ""
+        if _held:
+            # Next leaps 11-a (sixth review): a card for a tool held for the
+            # PC is allowed on the PC only (the registry refuses it too,
+            # ``ChatApprovals.resolve``); the prompt stays open for a no.
+            from ..phone.allowed import CARD_WAITS_FOR_PC
+
+            return await self._answer_reply(
+                name, ch, msg, display, chat_on, original_text,
+                CARD_WAITS_FOR_PC + _held, "approval_held",
+                prompt_id=prompt.id, approval_id=prompt.ref_id,
             )
         try:
             # v1.402.0 (the autonomy metrics): the phone answered it.

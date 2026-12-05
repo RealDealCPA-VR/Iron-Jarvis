@@ -769,6 +769,12 @@ class Orchestrator:
         # scheduler loop that is about to close.
         self._gov_lock = threading.RLock()
         self._home_loop: asyncio.AbstractEventLoop | None = None
+        # Next leaps 11-a (fourth review): where a parked coroutine came from
+        # (``phone/context.marks``: a phone's id, started at the PC), kept
+        # under ``_gov_lock`` with the entry. A promoted run starts in a fresh
+        # context (below) with THESE marks, never the marks of the run that
+        # freed the slot, so a run a phone asked for is still the phone's.
+        self._parked_marks: dict[str, tuple[str, bool, str]] = {}
         # The busy notice (v1.333.0): ids of UNATTENDED runs working right
         # now (every door, counted in run_session); whether this episode
         # already rang; when the last notice went out; "Not now" quiet until.
@@ -853,7 +859,10 @@ class Orchestrator:
                     "not queueing session %s: already %s", session_id, session.status.value
                 )
                 return None
+            from ..phone.context import marks as _phone_marks
+
             self._queued.append((session_id, coro, True))
+            self._parked_marks[session_id] = _phone_marks()
             session.status = SessionStatus.QUEUED
             self._save(session)
             position = len(self._queued)
@@ -1000,6 +1009,7 @@ class Orchestrator:
                 if limit > 0 and len(self._governed) >= limit:
                     return  # every governed slot still busy
                 session_id, coro, had_row = self._queued.popleft()
+                saved_marks = self._parked_marks.pop(session_id, ("", False, ""))
                 session = self.get_session(session_id)
                 if had_row and (
                     session is None or session.status is not SessionStatus.QUEUED
@@ -1016,10 +1026,12 @@ class Orchestrator:
                     # Its loop is gone, so no run will ever take the slot.
                     self._governed.discard(session_id)
                     continue
-                self._start_promoted(session_id, coro)
+                self._start_promoted(session_id, coro, saved_marks)
                 return  # one dequeue per freed slot
 
-    def _start_promoted(self, session_id: str, coro) -> None:
+    def _start_promoted(
+        self, session_id: str, coro, saved_marks: tuple = ("", False, ""),
+    ) -> None:
         """Start a promoted coroutine on the daemon loop (v1.333.0). Called on
         a scheduler thread, ``create_task`` would put the run on THAT loop,
         which ``asyncio.run`` closes (cancelling the run) the moment its fire
@@ -1032,13 +1044,15 @@ class Orchestrator:
             here = None
         if home is not None and home is not here and home.is_running():
             try:
-                home.call_soon_threadsafe(self._start_promoted_here, session_id, coro)
+                home.call_soon_threadsafe(self._start_promoted_here, session_id, coro, saved_marks)
                 return
             except RuntimeError:  # closed between the check and the call
                 pass
-        self._start_promoted_here(session_id, coro)
+        self._start_promoted_here(session_id, coro, saved_marks)
 
-    def _start_promoted_here(self, session_id: str, coro) -> None:
+    def _start_promoted_here(
+        self, session_id: str, coro, saved_marks: tuple = ("", False, ""),
+    ) -> None:
         # A FRESH context (v1.333.0 review). This runs in whatever context
         # freed the slot: ``register_running``'s done-callback captured the
         # context of the run that registered it, and a self-registered run
@@ -1047,8 +1061,18 @@ class Orchestrator:
         # (below-normal priority for every child it starts) and its
         # ``_IN_RUN`` mark. A promoted run is a root run: it starts clean and
         # ``run_session`` sets its own lane.
+        # Next leaps 11-a (fourth review): the fresh context gets back only the
+        # marks it was parked with (``_parked_marks``).
+        from ..phone.context import FROM_PHONE, PC_STARTED, STARTED_FROM
+
+        def _go() -> Any:
+            FROM_PHONE.set(str(saved_marks[0] or ""))
+            PC_STARTED.set(bool(saved_marks[1]))
+            STARTED_FROM.set(str(saved_marks[2] or "") if len(saved_marks) > 2 else "")
+            return self._start_managed(session_id, coro)
+
         try:
-            contextvars.Context().run(self._start_managed, session_id, coro)
+            contextvars.Context().run(_go)
         except RuntimeError:  # event loop gone (shutdown) — never started
             self._governed.discard(session_id)
             coro.close()  # reconcile marks the stranded row on next boot
@@ -1061,6 +1085,7 @@ class Orchestrator:
             for i, entry in enumerate(self._queued):
                 if entry[0] == session_id:
                     del self._queued[i]
+                    self._parked_marks.pop(session_id, None)
                     entry[1].close()
                     return True
         return False

@@ -9,10 +9,17 @@ import { OFFLINE_WORDS } from "./offlineWords";
 // envelope rides as `technical` (lib/pressFailure.ts, outside this module
 // because hundreds of tests mock it wholesale).
 import { pressWords, rememberServerProblem } from "./pressFailure";
+import { apiBase, onPhoneDoor } from "./phoneDoor";
 
-export const API_BASE = (
+const BUILT_API = (
   process.env.NEXT_PUBLIC_IJ_API || "http://127.0.0.1:8787"
 ).replace(/\/$/, "");
+
+// Next leaps 11-a: on a paired phone the daemon is this page's own origin
+// (lib/phoneDoor.ts, outside this module because many tests mock it whole).
+export { apiBase, onPhoneDoor } from "./phoneDoor";
+
+export const API_BASE = typeof window !== "undefined" ? apiBase() : BUILT_API;
 
 // Optional bearer token for deployed daemons that set IRONJARVIS_TOKEN.
 // Resolved at RUNTIME: a token saved in localStorage (via the Connections/login
@@ -21,6 +28,9 @@ export const API_BASE = (
 const IJ_TOKEN_KEY = "ij_token";
 
 export function ijToken(): string {
+  // On a paired phone the door adds what the daemon needs; the phone holds
+  // no token at all (next leaps 11-a).
+  if (onPhoneDoor()) return "";
   if (typeof window !== "undefined") {
     try {
       const stored = window.localStorage.getItem(IJ_TOKEN_KEY);
@@ -184,6 +194,20 @@ function isPageRead(method: string | undefined, pageRead?: boolean): boolean {
   return m === "GET" || m === "HEAD";
 }
 
+/** Next leaps 11-a: a paired phone the door signed out (switched off on the
+ *  PC, or unused for 30 days) goes back to the door's own page, which says
+ *  why. Exported for its test. */
+export function phoneSignedOut(
+  status: number,
+  body: unknown,
+  go: (to: string) => void = (to) => window.location.assign(to),
+): boolean {
+  const code = (body as { code?: unknown } | null | undefined)?.code;
+  if (status !== 401 || code !== "phone_signed_out") return false;
+  go("/");
+  return true;
+}
+
 export async function api<T>(path: string, init?: ApiInit): Promise<T> {
   const { timeoutMs, ifNoneMatch, pageRead, ...rest } = init || {};
   const controller = timeoutMs ? new AbortController() : null;
@@ -232,7 +256,10 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
     return NOT_MODIFIED as unknown as T;
   }
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) signalAuth(true);
+    // Next leaps 11-a: on a paired phone a 401/403 is the door's own answer
+    // (signed out, or "Open this on your PC"), never a wrong token.
+    const phone = onPhoneDoor();
+    if (!phone && (res.status === 401 || res.status === 403)) signalAuth(true);
     else if (res.status >= 500 && isPageRead(rest.method, pageRead)) signalError(true);
     // A SERVER error on a page READ surfaces globally ("Part of this page didn't
     // load"). v1.455.0 (Wave F, item 8): never for a PRESS (POST/PUT/PATCH/
@@ -253,6 +280,7 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
     } catch {
       /* ignore */
     }
+    if (phone) phoneSignedOut(res.status, parsed);
     const words = pressWords(res.status, detail, hadDetail);
     if (words.technical !== undefined) rememberServerProblem(words.technical);
     throw new ApiError(words.message, res.status, false, parsed, words.technical);

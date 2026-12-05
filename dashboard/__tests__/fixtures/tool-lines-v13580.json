@@ -740,6 +740,14 @@
       "ok": "changed a chat persona",
       "failed": "tried a persona change and it failed"
     },
+    "phone_status": {
+      "ok": "looked at your paired phones",
+      "failed": "tried a paired phones list and it failed"
+    },
+    "phone_switch_off": {
+      "ok": "switched off a paired phone",
+      "failed": "tried a paired phone switch and it failed"
+    },
     "pixio_generate": {
       "ok": "made an image, video or sound",
       "failed": "tried a media generation and it failed"

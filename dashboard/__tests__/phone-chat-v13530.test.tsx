@@ -410,20 +410,20 @@ describe("Help: from a phone, messaging first; the dashboard recipe says what it
     expect(within(chat).getByRole("link", { name: "Notifications" }).getAttribute("href")).toBe("/channels");
   });
 
-  it("the dashboard-on-phone recipe is Advanced and names its real requirements", async () => {
+  it("Iron Jarvis on a paired phone: three steps through Tailscale, no manual setup (next leaps 11-a)", async () => {
     render(<HelpPage />);
     const dash = await screen.findByTestId("help-phone-dashboard");
     const text = dash.textContent ?? "";
-    expect(text).toMatch(/Advanced/);
-    expect(text).toMatch(/127\.0\.0\.1:8787/);
-    expect(text).toMatch(/127\.0\.0\.1:8788/);
-    expect(text).toMatch(/Both servers listening beyond 127\.0\.0\.1/);
-    expect(text).toMatch(/NEXT_PUBLIC_IJ_API/);
-    expect(text).toMatch(/tunnel or reverse proxy/);
-    expect(text).toMatch(/IRONJARVIS_HOST_ALLOWLIST/);
-    expect(text).toMatch(/IRONJARVIS_TOKEN/);
-    expect(text).toMatch(/has not been tried from a phone yet/);
-    // The false promise is gone, and nothing calls the VPN path "Recommended".
+    expect(text).toMatch(/Your phone/);
+    expect(text).toMatch(/through Tailscale only/);
+    expect(text).toMatch(/Let a paired phone reach this PC/);
+    expect(text).toMatch(/Add your phone/);
+    expect(within(dash).getByRole("link", { name: /Your phone/ }).getAttribute("href")).toBe(
+      "/settings?section=connections-phone",
+    );
+    // The four manual steps are gone: nothing to rebuild, allow or type.
+    expect(text).not.toMatch(/IRONJARVIS_HOST_ALLOWLIST|IRONJARVIS_TOKEN|NEXT_PUBLIC_IJ_API|0\.0\.0\.0/);
+    expect(text).not.toMatch(/has not been tried from a phone yet/);
     expect(document.body.textContent).not.toMatch(/no daemon settings to change/);
     expect(dash.textContent).not.toMatch(/Recommended/);
   });

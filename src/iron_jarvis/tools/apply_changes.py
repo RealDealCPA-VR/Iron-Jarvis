@@ -311,10 +311,14 @@ class ApplyChangesTool(Tool):
                 return f"change {at} uses `{name}`, which cannot be undone"
             perms = getattr(scope, "perms", None)
             mode = getattr(
-                perms.mode_for(tool.perm_key(), getattr(scope, "agent_overrides", None)),
+                perms.mode_for(tool.perm_key(), getattr(scope, "agent_overrides", None), args=args),
                 "value", "ask",
             )
             if mode == "deny":
+                # Next leaps 11-a: a hold for the PC says so in its words.
+                held = perms.held(tool.perm_key(), args) if hasattr(perms, "held") else ""
+                if held:
+                    return f"change {at} uses `{name}`. {held}"
                 return f"change {at} uses `{name}`, which is set to never run here"
             check = await tool.spend_check(args, ctx)
             if check is not None and getattr(check, "ask", False):

@@ -115,6 +115,9 @@ hiddenimports += [
 ]
 hiddenimports += collect_submodules("websockets")
 hiddenimports += ["httptools"]  # optional fast HTTP parser (uvicorn standard)
+# Next leaps 11-a: the QR code of the phone's pairing address (pure Python,
+# imported inside routes/phone._qr_svg).
+hiddenimports += ["segno"]
 
 # --- Vosk: bundled OFFLINE speech-to-text (real-time voice dictation) --------
 # vosk ships a native libvosk shared library + its own data; collect_all pulls

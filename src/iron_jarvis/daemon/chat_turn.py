@@ -6655,6 +6655,11 @@ def settings_ask_tools(
         from ..settings.records_desktop import tools_for as _desktop_for
 
         names += _desktop_for(text, _desktop_names(d.platform))
+        # Next leaps 11-a: the paired phones, shown and switched OFF from
+        # chat (adding one is the card's press). Pure words; no read.
+        from ..settings.records_phone import tools_for as _phone_tools_for
+
+        names += _phone_tools_for(text)
         # Next leaps 43-a: the model library ("which models fit my PC",
         # "download the newest coding model that fits"). Pure words; the
         # download asks on its own once-only card.
@@ -16677,7 +16682,7 @@ async def run_chat_turn(
                         continue
                     _t = d.platform.registry.get(_atc.name)
                     _pk = _t.perm_key() if _t is not None else _atc.name
-                    if d.platform.permissions.mode_for(_pk, _auto_base) is not PermissionMode.ASK:
+                    if d.platform.permissions.mode_for(_pk, _auto_base, args=_atc.arguments) is not PermissionMode.ASK:
                         continue
                     _auto_cands.append((_ai, _atc, _t))
                 if _auto_cands:
@@ -16729,7 +16734,7 @@ async def run_chat_turn(
                         continue
                     _st = d.platform.registry.get(_stc.name)
                     _spk = _st.perm_key() if _st is not None else _stc.name
-                    if d.platform.permissions.mode_for(_spk, overrides) is PermissionMode.DENY:
+                    if d.platform.permissions.mode_for(_spk, overrides, args=_stc.arguments) is PermissionMode.DENY:
                         continue  # the registry refuses it in its own words
                     _strict_cands.append((_si, _stc))
                 if _strict_cands:
@@ -16771,7 +16776,7 @@ async def run_chat_turn(
                     continue
                 _ht = d.platform.registry.get(_htc.name)
                 _hpk = _ht.perm_key() if _ht is not None else _htc.name
-                if d.platform.permissions.mode_for(_hpk, overrides) is PermissionMode.DENY:
+                if d.platform.permissions.mode_for(_hpk, overrides, args=_htc.arguments) is PermissionMode.DENY:
                     continue  # the registry refuses it in its own words
                 # 20-b: an extension not on for this chat says so by its rule.
                 _h_rule = (

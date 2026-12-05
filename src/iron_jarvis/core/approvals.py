@@ -171,7 +171,12 @@ def _cost_sentence(cost_note: Any) -> str:
 class ChatApprovals:
     """Pending mid-turn approval requests, keyed by id."""
 
-    def __init__(self) -> None:
+    def __init__(self, engine: Any = None) -> None:
+        #: Next leaps 11-a (seventh review): the PC's database, asked whether a
+        #: phone was ever paired here (``phone/allowed.held_for_destinations``):
+        #: only then is a destination's Allow on a held card refused. None (a
+        #: registry with no database) reads as never paired.
+        self.engine: Any = engine
         #: id -> (future, THE LOOP THAT CREATED IT). The loop is recorded so an
         #: answer arriving on another loop/thread (main-loop route vs a
         #: scheduled fire's private ``asyncio.run`` loop) can be marshaled to
@@ -388,6 +393,49 @@ class ChatApprovals:
             return ""
         return str(meta.get("once_reason") or "once")
 
+    def held_words(self, approval_id: str) -> str:
+        """Next leaps 11-a (fourth review): the words a card for a tool held
+        for the PC (``phone/allowed.held_words``: it lets something in or
+        changes where data goes) is answered in on the PC only, "" for any
+        other card or an unknown id. Read-only; never raises."""
+        meta = self._meta.get(str(approval_id or ""))
+        if not meta:
+            return ""
+        from ..phone.allowed import held_words
+
+        return held_words(str(meta.get("tool") or ""), meta.get("args"))
+
+    def destination_held_words(self, approval_id: str) -> str:
+        """Next leaps 11-a (seventh review): :meth:`held_words` for an answer
+        from a destination (Slack, Telegram, email), which waits for the PC
+        only once a phone has ever been paired here
+        (``phone/allowed.held_for_destinations``); "" before. Never raises."""
+        meta = self._meta.get(str(approval_id or ""))
+        if not meta:
+            return ""
+        from ..phone.allowed import held_for_destinations
+
+        return held_for_destinations(str(meta.get("tool") or ""), meta.get("args"), self.engine)
+
+    def _held_away(self, approval_id: str, actor: Any) -> bool:
+        """Is an Allow on this card refused because it comes from away from
+        the PC? From a paired phone (``phone/context.from_phone``) for every
+        held card; from a destination (``actor="phone"``, the comm layer's
+        name for every destination, or a turn a destination's message
+        started) only once a phone was ever paired here. Fails closed."""
+        if not self.held_words(approval_id):
+            return False
+        try:
+            from ..phone.context import FROM_DESTINATION, from_phone, started_from
+
+            if from_phone():
+                return True
+            if _clean_actor(actor) != "phone" and started_from() != FROM_DESTINATION:
+                return False
+        except Exception:  # noqa: BLE001 — cannot tell: away (fails closed)
+            return True
+        return bool(self.destination_held_words(approval_id))
+
     def resolve(self, approval_id: str, decision: str, *, actor: str = "app") -> bool:
         """Answer a pending request. False = unknown/expired/already answered,
         or the asker's loop is already gone (a scheduled fire that ended).
@@ -418,6 +466,13 @@ class ChatApprovals:
             return False
         meta = self._meta.get(approval_id)
         if _clean_actor(actor) == "grant" and meta is not None and _one_at_a_time(meta):
+            return False
+        if decision != "deny" and self._held_away(approval_id, actor):
+            # Next leaps 11-a (fourth, sixth and seventh review): a card for a
+            # tool held for the PC is allowed on the PC only. A paired phone,
+            # or (once a phone was ever paired here) a destination (Slack,
+            # Telegram, email: a reply, ``/answer`` or a button, all answered
+            # as ``actor="phone"``), may deny it.
             return False
         if meta is not None and not entry[0].done():
             meta.setdefault("actor", _clean_actor(actor))

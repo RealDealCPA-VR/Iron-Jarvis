@@ -1,0 +1,159 @@
+/**
+ * Your phone (next leaps 11-a): the words and the reading of the card
+ * Settings › Connections › Your phone (components/settings/YourPhone.tsx).
+ *
+ * The daemon's side is `daemon/routes/phone.py` (GET /phone and its presses)
+ * and `phone/door.py` (the door a paired phone opens, through Tailscale
+ * only). One name for the thing: "paired phone" (VOCABULARY.md).
+ */
+
+import { API_BASE, ijToken } from "./api";
+
+/** The section this card is (SettingsHome, the doors, the loop row). */
+export const YOUR_PHONE_SECTION = "connections-phone";
+/** The setting the card turns on and off (settings/schema.py). */
+export const PHONE_SETTING_KEY = "phone_access";
+
+export const TITLE = "Your phone";
+export const TOGGLE_LABEL = "Let a paired phone reach this PC";
+export const INTRO =
+  "Open Iron Jarvis on your phone, with its chat, cards and live progress. Your phone reaches this PC through Tailscale only.";
+export const OFF_LINE = "Off. No phone can open Iron Jarvis.";
+export const OPENING = "Opening the door for your phone…";
+export const ADD = "Add your phone";
+export const STOP_CODE = "Stop showing the code";
+export const SWITCH_OFF = "Switch off";
+export const SWITCH_OFF_CONFIRM = "Switch it off?";
+export const REMOVE = "Remove";
+export const REMOVE_CONFIRM = "Remove it?";
+export const RENAME = "Rename";
+export const SAVE = "Save";
+export const NO_PHONES = "No phone is paired yet.";
+export const PHONES_HEADING = "Paired phones";
+export const CODE_LABEL = "Type this on your phone";
+export const CODE_TRIED_OUT = "That code was typed wrong too many times. Press Add your phone for a new one.";
+export const SAVED_ON = "On. A paired phone can reach this PC now.";
+export const SAVED_OFF = "Off. No phone can open Iron Jarvis now.";
+export const TAILSCALE_STEPS: readonly string[] = [
+  "Install Tailscale on this PC and on your phone.",
+  "Sign in to both with the same account.",
+  "Press Add your phone again.",
+];
+export const ADD_STEPS: readonly string[] = [
+  "On your phone, open the address below (or scan the code with its camera).",
+  "Type the six digits and give the phone a name.",
+];
+
+/** A page or view not yet checked at phone width answers this on a paired
+ *  phone (the door's own page says the same, phone/allowed.ON_YOUR_PC). */
+export const ON_YOUR_PC = "Open this on your PC";
+export const CODE_ON_YOUR_PC = "Coding sessions are not on your phone yet. Open Chat › Code on your PC.";
+
+/** The events that change what the card shows (core/events.py). */
+export const PHONE_EVENT_TYPES = ["phone.paired", "phone.changed", "phone.code_ended"];
+
+export interface PairedPhone {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastSeenAt: string | null;
+  lastAddress: string;
+  switchedOffAt: string | null;
+  idle: boolean;
+  userAgent: string;
+}
+
+export interface PhoneView {
+  on: boolean;
+  running: boolean;
+  port: number;
+  error: string;
+  addresses: string[];
+  pairUrls: string[];
+  code: { shown: string; expiresAt: string } | null;
+  phones: PairedPhone[];
+  tailscale: boolean;
+  words: string;
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function strs(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** GET /phone (and every press, which answers the same view), read safely. */
+export function decodeView(raw: unknown): PhoneView {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const c = r.code && typeof r.code === "object" ? (r.code as Record<string, unknown>) : null;
+  const phones = Array.isArray(r.phones) ? r.phones : [];
+  return {
+    on: r.on === true,
+    running: r.running === true,
+    port: typeof r.port === "number" ? r.port : 8789,
+    error: str(r.error),
+    addresses: strs(r.addresses),
+    pairUrls: strs(r.pair_urls),
+    code: c && str(c.shown) ? { shown: str(c.shown), expiresAt: str(c.expires_at) } : null,
+    phones: phones
+      .filter((p): p is Record<string, unknown> => !!p && typeof p === "object" && typeof (p as { id?: unknown }).id === "string")
+      .map((p) => ({
+        id: str(p.id),
+        name: str(p.name) || "Phone",
+        createdAt: str(p.created_at),
+        lastSeenAt: str(p.last_seen_at) || null,
+        lastAddress: str(p.last_address),
+        switchedOffAt: str(p.switched_off_at) || null,
+        idle: p.idle === true,
+        userAgent: str(p.user_agent),
+      })),
+    tailscale: r.tailscale === true,
+    words: str(r.words),
+  };
+}
+
+/** The one line under a phone's name. */
+export function phoneLine(p: PairedPhone, ago: (iso: string) => string): string {
+  if (p.switchedOffAt) return "Switched off. It can no longer open Iron Jarvis.";
+  if (p.idle) return "Signed out: not used for 30 days.";
+  if (!p.lastSeenAt) return "Paired.";
+  const from = p.lastAddress ? ` from ${p.lastAddress}` : "";
+  return `Last used ${ago(p.lastSeenAt)}${from}.`;
+}
+
+/** What the card says about the door, or "" when there is nothing to say. */
+export function doorLine(v: PhoneView): string {
+  if (!v.on) return OFF_LINE;
+  if (v.error) return v.error;
+  if (v.words) return v.words;
+  if (!v.running) return OPENING;
+  return "";
+}
+
+/** "Switch off Pocket" / "Remove Pocket": the buttons' names. */
+export function switchOffTitle(name: string): string {
+  return `Switch off ${name}: it can no longer open Iron Jarvis`;
+}
+
+export function removeTitle(name: string): string {
+  return `Remove ${name} from this PC`;
+}
+
+/** The QR code of one address's pairing page, as a picture the page can
+ *  show (the route needs this PC's own sign-in, which an <img> cannot send).
+ *  Returns "" when it cannot be had. */
+export async function qrPicture(address: string): Promise<string> {
+  try {
+    const t = ijToken();
+    const res = await fetch(`${API_BASE}/phone/qr.svg?address=${encodeURIComponent(address)}`, {
+      headers: t ? { Authorization: `Bearer ${t}` } : {},
+    });
+    if (!res.ok) return "";
+    const blob = await res.blob();
+    return typeof URL !== "undefined" && typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
+  } catch {
+    return "";
+  }
+}

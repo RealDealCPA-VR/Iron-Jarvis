@@ -54,6 +54,8 @@ ALLOWED: dict[str, str] = {
     "DELETE /triggers/calendar/url": "removes the saved calendar link (a secret); chat's app_disconnect keeps an Undo copy (follow-up)",
     "DELETE /iron-proxy/accounts/{account_id}": "removes an account on the Iron-Proxy service itself; nothing local to restore",
     "DELETE /peers/{name}": "removes a paired computer and its tokens; a token is never journaled",
+    # Next leaps 11-a: a phone's key is never journaled; it is added again with a new code.
+    "DELETE /phone/devices/{phone_id}": "forgets a paired phone and its key's fingerprint; a key is never journaled",
     "DELETE /agents/remote/{name}": "removes a remote agent and its saved token; a token is never journaled",
     # Next leaps 07-a: Forget on the Jarvis browser card. The site's row goes
     # (the next task that opens it asks again, by name) and its cookies and

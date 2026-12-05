@@ -650,6 +650,12 @@
       "desktop": "stop an app handing Jarvis tasks"
     },
     {
+      "tool": "phone_switch_off",
+      "kind": "table",
+      "card": "switch off a paired phone",
+      "desktop": "switch off a paired phone"
+    },
+    {
       "tool": "model_download",
       "kind": "table",
       "card": "download a model into your model server",

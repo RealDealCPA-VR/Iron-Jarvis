@@ -57,6 +57,7 @@ dependencies = [
     # apscheduler -> tzlocal. PyInstaller: hook-zoneinfo + hook-tzdata collect it.
     "tzdata>=2024.1 ; sys_platform == 'win32'",
     "comtypes>=1.4.8 ; sys_platform == 'win32'",
+    "segno>=1.6",
 ]
 
 [project.optional-dependencies]

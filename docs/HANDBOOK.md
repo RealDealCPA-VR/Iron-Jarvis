@@ -129,6 +129,67 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Open Iron Jarvis on your phone (v1.682.0)
+
+A **paired phone** opens Iron Jarvis itself: the chat, its cards, the bell
+and replies as they are written. It reaches your PC through **Tailscale**
+only, so it works away from home and nothing is opened to your home Wi-Fi or
+the internet. It is off until you turn it on.
+
+- **Set it up once.** Install Tailscale on your PC and on your phone, and
+  sign in to both with the same account. On the PC open **Settings ›
+  Connections › Your phone**, turn on **Let a paired phone reach this PC** and
+  press **Add your phone**. The card shows six digits and the address to open
+  on the phone, with a QR code of that address. Open it on the phone (or scan
+  the code), type the six digits and give the phone a name. The chat opens.
+  The code works once, for ten minutes; five wrong tries end it.
+- **Each phone has its own key.** It is kept on that phone only, and this PC
+  keeps only a fingerprint of it. A phone not used for 30 days is signed out
+  and is added again the same way; its pairing page says why. Up to ten
+  phones can be paired.
+- **Switch off** on a phone's row ends it at its next tap, and closes what
+  it has open at once. **Remove** forgets it. In chat, "is my phone
+  connected?" lists your phones and "switch my phone off" switches one off.
+  The change has an Undo that you press on this PC.
+- **Some things stay on your PC.** Secrets and keys, terminals, adding or
+  removing destinations, apps, model servers, accounts, paired computers and
+  phones, who may reach this PC, letting another computer or app send work
+  here, changing where your data goes (a model server's address, the backup
+  copy folder, webhooks), restoring a backup, updates and quitting.
+  A chat on the phone is held to the same: asked there to add, change or
+  remove a webhook, an app or a model server, to add or remove a
+  destination, to turn on two-way listening on a destination, or to add an
+  account or a key, it says that is done on your PC, and shows no card for
+  it. A card asking to do one of these, drawn in a chat at your PC, is
+  allowed on your PC; the phone may only deny it. Once a phone has been
+  paired, such a card is not sent to Slack, Telegram or email either, and an
+  approve sent from there allows nothing. An
+  **Undo** pressed on the phone puts back
+  your own work, but not one that changes who or what can reach this PC or
+  where your data goes, and not a key.
+  The phone may turn **Emergency stop** on but never off, and may not turn a
+  chat's **Local only** off. A card that asks before something that cannot be
+  taken back or that costs waits for your PC in this version. Each of these
+  says why and **Open this on your PC**. So does any page not made for a
+  phone yet; in this version that is every page but the chat (and the chat's
+  Code view).
+- **Work that runs on its own does not do these either.** Once a phone has
+  been paired with this PC, even after you remove it, those same changes
+  (webhooks, destinations, two-way listening, apps, model servers, accounts,
+  keys) are made only in work you started at your PC: a chat (in the app or
+  in the browser sidebar), or a Run you press there. A schedule, a rule, a
+  webhook, a watcher, a goal or a queued task that reaches one stops at that
+  step and says it is done at your PC, whether it was made on the phone or on
+  the PC; so does a message from a destination, or work sent by another
+  computer, app or service, each in words that say where it came from. None
+  of them shows a card for it. Before any phone is paired nothing changes.
+- **If something is wrong**, the card says it: Tailscale not running on this
+  PC, or another program using the phone's port (8789; change it under the
+  card's settings). The first time the door opens, Windows may ask whether
+  Iron Jarvis may accept connections: allow it for private networks.
+
+---
+
 ## A task, schedule or goal described in plain words starts with what it needs (v1.681.0)
 
 A task you type, and a schedule or goal you describe in your own words, now

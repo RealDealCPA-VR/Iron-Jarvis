@@ -191,6 +191,10 @@ DOOR_ROWS: list[tuple[str, str]] = [
     # the press on its row in Tools; never through the chat.
     ("sign in to my Notion extension again", "extension_sign_in"),
     ("the Linear extension wants me to log in", "extension_sign_in"),
+    # Next leaps 11-a: pairing a phone is the owner's press on the Your
+    # phone card (with the code it shows), never chat's.
+    ("pair my phone with Iron Jarvis", "pair_phone"),
+    ("I want to use Jarvis from my phone", "pair_phone"),
 ]
 
 #: (sentence, the thing it asks for that Iron Jarvis does not offer)
@@ -248,6 +252,10 @@ NEAR_MISSES: list[str] = [
     "don't let desk send me tasks anymore",
     # Next leaps 44-a: turning an app's switch OFF is chat's own (app_tasks_off).
     "don't let Claude desktop hand you tasks anymore",
+    # Next leaps 11-a: switching a phone off is chat's own (phone_switch_off),
+    # and a phone call is no paired phone.
+    "switch my phone off",
+    "call me on my phone later",
     "let me send the tasks to the team",
     "sign the letter",
     "I installed a new printer",

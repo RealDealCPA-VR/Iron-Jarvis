@@ -1579,7 +1579,7 @@ def _approvals(d) -> ChatApprovals:
     if ap is None:
         ap = getattr(d.platform, "_chat_approvals", None)
         if ap is None:
-            ap = ChatApprovals()
+            ap = ChatApprovals(engine=getattr(d.platform, "engine", None))
             try:
                 d.platform._chat_approvals = ap
             except Exception:  # noqa: BLE001 — a slotted double; d still caches
@@ -1888,6 +1888,27 @@ def search_chat_threads(
     return {"threads": out[:limit], "text": index is not None, "query": needle}
 
 
+#: Next leaps 11-a: a chat's Local only, turned off from a paired phone.
+PHONE_LOCAL_ONLY_WORDS = (
+    "Local only is turned off on your PC, not from your phone. Open this on your PC: Chat."
+)
+
+
+def _setup_local_only(setup_json: Any) -> bool:
+    """Is Local only on in a stored setup (a JSON text, or None)?"""
+    try:
+        return bool(json.loads(setup_json or "{}").get("local_only") is True)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+#: Next leaps 11-a: a card that always asks, pressed on a paired phone.
+PHONE_CARD_WAITS = (
+    "This card is answered on your PC: it asks before something that cannot be taken back or that "
+    "costs. Open Iron Jarvis on your PC to answer it."
+)
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -1909,6 +1930,20 @@ def register(app: FastAPI, d) -> None:
                 status_code=400,
                 detail=f"decision must be one of: {', '.join(DECISIONS)}",
             )
+        from ...phone.context import from_phone
+
+        if from_phone() and _approvals(d).once_kind(approval_id):
+            # Next leaps 11-a: a card that is answered one action at a time
+            # (a commit or push, a project's own command, a risky page click,
+            # a spend, Local only) waits for the PC in this version.
+            raise HTTPException(status_code=403, detail=PHONE_CARD_WAITS)
+        if from_phone() and decision != "deny":
+            held = _approvals(d).held_words(approval_id)
+            if held:
+                # Fourth review: a card for a tool held for the PC (it lets
+                # something in, or changes where data goes) is allowed on the
+                # PC; the phone may deny it.
+                raise HTTPException(status_code=403, detail=held)
         if not _approvals(d).resolve(approval_id, decision):
             raise HTTPException(
                 status_code=404, detail="no such pending approval"
@@ -2732,7 +2767,14 @@ def register(app: FastAPI, d) -> None:
                     merged = dict(raw_setup) if isinstance(raw_setup, dict) else {}
                     merged[HOLDS_KEY] = clean_holds([*kept_holds, *(merged.get(HOLDS_KEY) or [])])
                     raw_setup = merged
-                r.setup_json = _clean_setup(raw_setup)
+                new_setup = _clean_setup(raw_setup)
+                from ...phone.context import from_phone
+
+                if from_phone() and _setup_local_only(r.setup_json) and not _setup_local_only(new_setup):
+                    # Next leaps 11-a: a chat's Local only is turned off on
+                    # the PC, never from a paired phone (on is allowed).
+                    raise HTTPException(status_code=403, detail=PHONE_LOCAL_ONLY_WORDS)
+                r.setup_json = new_setup
             kept: list = []
             if not daemon_owned:
                 # v1.499.3: the newest _LIVE_MAX stay LIVE (what the page
@@ -7143,7 +7185,7 @@ async def chat_stream(
 
                     def _detail_skip(_c, _dt) -> bool:
                         _dp = _dt.perm_key() if _dt is not None else _c.name
-                        return d.platform.permissions.mode_for(_dp, overrides) is PermissionMode.DENY
+                        return d.platform.permissions.mode_for(_dp, overrides, args=_c.arguments) is PermissionMode.DENY
 
                     if any(getattr(d.platform.registry.get(_c.name), "user_details", None)
                            for _c in calls if _c.name in _turn_tools):
@@ -7246,18 +7288,18 @@ async def chat_stream(
                         # session's branch, harness/git_guard).
                         _ct = d.platform.registry.get(_c.name)
                         _cp = _ct.perm_key() if _ct is not None else _c.name
-                        if d.platform.permissions.mode_for(_cp, overrides) is PermissionMode.DENY:
+                        if d.platform.permissions.mode_for(_cp, overrides, args=_c.arguments) is PermissionMode.DENY:
                             return ""
                         return _ask_first_key(_c, _cp)
                     if _ask_first(_c):
                         _ct = d.platform.registry.get(_c.name)
                         _cp = _ct.perm_key() if _ct is not None else _c.name
-                        if d.platform.permissions.mode_for(_cp, overrides) is PermissionMode.DENY:
+                        if d.platform.permissions.mode_for(_cp, overrides, args=_c.arguments) is PermissionMode.DENY:
                             return ""
                         return _ask_first_key(_c, _cp)
                     _ct = d.platform.registry.get(_c.name)
                     _cp = _ct.perm_key() if _ct is not None else _c.name
-                    _cm = d.platform.permissions.mode_for(_cp, overrides)
+                    _cm = d.platform.permissions.mode_for(_cp, overrides, args=_c.arguments)
                     if _held_back(_c):
                         # PG1: its own card, in every posture (MIRROR NOTE:
                         # the per-call branch's `_held_card`).
@@ -7603,7 +7645,7 @@ async def chat_stream(
                         continue
                     _grant_extra: set[str] = set()
                     _perm_name = _t.perm_key() if _t is not None else tc.name
-                    _mode = d.platform.permissions.mode_for(_perm_name, overrides)
+                    _mode = d.platform.permissions.mode_for(_perm_name, overrides, args=tc.arguments)
                     # THE POSTURE DECIDES WHETHER A CARD RENDERS
                     # (v1.188.0). The engine's answer is unchanged in
                     # every mode — the posture only chooses when to put a

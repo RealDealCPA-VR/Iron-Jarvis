@@ -145,6 +145,17 @@ def _ws_token_ok(ws: WebSocket) -> bool:
         # one from another computer's address is refused, however the app
         # was served. The packaged app always has a token: unchanged there.
         return not _from_another_computer(ws)
+    # Next leaps 11-a: the phone's door hands a socket in with the install
+    # token in the Authorization header (added inside this process), so the
+    # token never rides a URL. A browser cannot set that header; the query
+    # form stays for the dashboard's own sockets.
+    headers = getattr(ws, "headers", None)
+    try:
+        header = str((headers.get("authorization") if headers is not None else "") or "")
+    except Exception:  # noqa: BLE001 — a header that cannot be read is no header
+        header = ""
+    if header.lower().startswith("bearer ") and _token_matches(header[7:].strip(), token):
+        return True
     return _token_matches(ws.query_params.get("token") or "", token)
 
 
@@ -1071,6 +1082,26 @@ def _route_reader_for(platform):
 
     return reader
 
+class _NobodysArms(dict):
+    """``_live_rearm`` (next leaps 11-a, fourth review): a callable stored
+    here is wrapped so it runs as nobody's work, whoever calls it."""
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        if callable(value):
+            import functools
+
+            from ..phone.context import as_nobodys_work
+
+            fn = value
+
+            @functools.wraps(fn)
+            def _arm(*args: Any, **kwargs: Any) -> Any:
+                return as_nobodys_work(fn, *args, **kwargs)
+
+            value = _arm
+        super().__setitem__(key, value)
+
+
 def create_app(project_root: str | None = None) -> FastAPI:
     # BOOT BREAKDOWN (v1.250.0, S-01 — see _boot_line). `_boot` spans THIS
     # function as well as the lifespan, because the gap the review blamed
@@ -1286,7 +1317,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     # LIVE re-arm bridge: lifespan drops its event loop + the autonomy/sentinel
     # arm functions in here so put_settings (which runs in a threadpool) can
     # re-arm the background loops the moment a toggle changes — no restart.
-    _live_rearm: dict[str, Any] = {}
+    # Next leaps 11-a (fourth review): every arm function kept here runs as
+    # nobody's work (``phone/context.as_nobodys_work``): a loop it starts
+    # from inside a settings change made on the PC (or the phone) must not
+    # carry that request's mark into all the work it later runs.
+    _live_rearm: dict[str, Any] = _NobodysArms()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -2686,6 +2721,34 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
         _live_rearm["browser"] = _arm_browser
 
+        # Next leaps 11-a: THE PHONE'S DOOR. A second server inside this
+        # process (phone/door.py), on ``phone_port``, open only while
+        # ``phone_access`` is on (off by default) and only to Tailscale. A
+        # settings change re-arms it here (settings/writer ``phone``), with
+        # no restart. It reports its own state: running, failing in words
+        # (a port another program holds), or nothing while it is off.
+        from ..phone.door import PhoneDoor
+
+        def _tick_phone(_name: str, ok: Any, err: BaseException | None = None) -> None:
+            if ok is None:
+                loop_health.pop("phone_door", None)
+            else:
+                _tick("phone_door", bool(ok), err)
+
+        _phone_door = PhoneDoor(platform, _app, tick=_tick_phone)
+        platform.phone_door = _phone_door
+
+        _phone_applies: set[asyncio.Future[Any]] = set()
+
+        def _arm_phone() -> None:
+            fut = asyncio.ensure_future(_phone_door.apply())
+            _phone_applies.add(fut)  # held until it ends (the loop keeps a weak one)
+            fut.add_done_callback(_phone_applies.discard)
+
+        _live_rearm["phone"] = _arm_phone
+        if bool(getattr(platform.config, "phone_access", False)):
+            _arm_phone()
+
         # Two-way comm inbound poller — the receive leg. The task is ALWAYS
         # created (v1.136.0 live re-arm) but each pass re-checks
         # poller.enabled() and IDLES when no channel is inbound-enabled +
@@ -2875,6 +2938,12 @@ def create_app(project_root: str | None = None) -> FastAPI:
             _remove_gc_watch(_gc_watch)  # v1.333.0: before the log closes
             _coding_record_off()  # 28-a: this daemon's checks are no longer heard
             _live_rearm.clear()  # daemon going down — no more live re-arms
+            # Next leaps 11-a: the phone's door closes first (its sockets
+            # with it), so no phone starts work while the rest stops.
+            try:
+                await asyncio.wait_for(_phone_door.stop(), timeout=10.0)
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                pass
             # Stop the session-queue governor FIRST (v1.166.0): cancelling a
             # running session below fires its slot-free hook, which would
             # otherwise promote a parked run and start a brand-new agent run
@@ -4969,6 +5038,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import peers as _peers_routes
 
     _peers_routes.register(app, d)
+    # Your phone (next leaps 11-a): pair a phone and switch it off, on the PC.
+    from .routes import phone as _phone_routes
+
+    _phone_routes.register(app, d)
     from .routes import followups as _followups_routes
 
     _followups_routes.register(app, d)

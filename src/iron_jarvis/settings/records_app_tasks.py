@@ -106,12 +106,23 @@ def snap(platform: Any, name: str) -> dict[str, Any] | None:
     return {"work": bool(apps.tasks_on(name))}
 
 
+#: Next leaps 11-a (second review): an Undo that turns a switch back on, from a phone.
+APP_TASKS_FROM_PHONE_UNDO = (
+    "Letting another app hand Jarvis tasks is turned back on on your PC, not from a phone. Nothing was changed."
+)
+
+
 def restore_kind(platform: Any, name: str, prior: dict[str, Any] | None, desc: dict[str, Any]) -> str:
     """Undo of ``app_tasks_off``: put the switch back ON, only on a person's
     Undo press (``desc["pressed"]``, set by ``perform_undo`` itself), only
     when it was on before and is still off. BLOCKING."""
     from ..mcpserver.apps import APPS, LABELS, AppConnectError
+    from ..phone.context import from_phone
 
+    if from_phone():
+        # Next leaps 11-a (second review): this Undo lets something in again,
+        # so it is pressed on the PC, never from a paired phone.
+        raise R.RecordError(APP_TASKS_FROM_PHONE_UNDO)
     if desc.get("pressed") is not True:
         raise R.RecordError(PRESS_TO_UNDO)
     apps = _apps(platform)

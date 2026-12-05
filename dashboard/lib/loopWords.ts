@@ -271,6 +271,14 @@ const ROWS: Readonly<Record<string, Row>> = {
     problem: "What computers paired before this version may do wasn't settled yet",
     href: "/settings?section=connections-computers",
   },
+  // Next leaps 11-a: the door a paired phone opens Iron Jarvis through
+  // (phone/door.py), running only while "Let a paired phone reach this PC"
+  // is on.
+  phone_door: {
+    label: "Your phone",
+    problem: "Your phone can't reach Iron Jarvis",
+    href: "/settings?section=connections-phone",
+  },
   // v1.538.0 (fourth review group 29): the program Claude desktop, Claude
   // Code and Codex start to reach Iron Jarvis is put in place at start.
   refresh_bridge: {
