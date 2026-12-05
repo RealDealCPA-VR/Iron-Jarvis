@@ -1673,7 +1673,9 @@ def collect(d: Any) -> dict[str, Any]:
     suggestions waiting that are left out on purpose and not counted (a "fix
     Iron Jarvis's own code" task where Self-development cannot run).
     ``results`` (18-a, :func:`change_results`): the results of changes the
-    owner already accepted; they wait for nothing, so no count holds them."""
+    owner already accepted; they wait for nothing, so no count holds them.
+    ``stopped_kinds`` (03-d, :func:`stopped_kinds`): the kinds of suggestion
+    the owner stopped, each with Suggest again; never counted either."""
     got: dict[str, tuple[list[dict[str, Any]], int]] = {}
     unreadable: list[dict[str, str]] = []
     hidden: list[dict[str, Any]] = []

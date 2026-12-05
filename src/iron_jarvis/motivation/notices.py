@@ -42,6 +42,11 @@ longer true is WITHDRAWN (status ``withdrawn``, never an answer): the item
 was closed, work in its folder resumed, the work or the watcher is gone,
 its folder was forgotten, or its kind was switched off.
 
+THE ORDER (03-d, ``motivation/notice_learning``): the kinds the owner says
+Yes to come first, in the pass (before :data:`PER_PASS` and the day's limit)
+and in :func:`line_for_turn`; inside a kind the order is as below. A No is
+written by ``notice_learning.answer_no`` (the third No in a row asks once).
+
 THE PASS (:func:`notices_loop`, ``bg_tasks["work_notices"]``): the first
 :data:`FIRST_PASS_S` after start, then every :data:`EVERY_S`; time from an
 injected clock and sleep; each pass through ``asyncio.to_thread``; NO pass
