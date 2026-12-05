@@ -3621,6 +3621,10 @@ const MessageRow = memo(function MessageRow({
   // conversation is an unreadable wall of anonymous assistant bubbles.
   // Calm chat W1-4: the name is a small muted line above the prose, no pill
   // and no icon; the reply itself has no box, like Jarvis's own.
+  // Next leaps 41-b: decoded again (a reopened thread hands back whatever the
+  // disk held). Only on another computer's line, which returns in the branch
+  // below: the card is drawn there.
+  const peerQuestion = m.role === "assistant" && m.panelWho ? decodePeerQuestion(m.peerQuestion) : null;
   if (m.panelWho)
     return (
       <div className="group/msg space-y-1">
@@ -3694,6 +3698,17 @@ const MessageRow = memo(function MessageRow({
           <div data-testid="panel-note" className="text-[12px] text-zinc-500">
             {m.panelNote}
           </div>
+        )}
+        {/* A PAIRED COMPUTER'S QUESTION (next leaps 41-b): the box to answer
+            it, under its line, in the chat that sent the task
+            (components/chat/PeerQuestion). Its answer is stored on the
+            message; the daemon settles the line too. */}
+        {peerQuestion && !readOnly && (
+          <PeerQuestion
+            question={peerQuestion}
+            chatThreadId={() => h.chatScope().threadId}
+            onSettle={(next) => h.settlePeerQuestion(i, next)}
+          />
         )}
         {/* HANDS (v1.284.0): a panel seat only advises. When the newest reply
             is from a LOCAL agent, one press has that agent DO it — a real
@@ -3810,9 +3825,6 @@ const MessageRow = memo(function MessageRow({
   const reviewLine = decodeReviewLine(m.reviewLine);
   // 03-b: decoded again too. The daemon never puts it beside another line.
   const workNotice = decodeWorkNotice(m.workNotice);
-  // Next leaps 41-b: decoded again (a reopened thread hands back whatever the
-  // disk held). Only on another computer's line.
-  const peerQuestion = m.role === "assistant" && m.panelWho ? decodePeerQuestion(m.peerQuestion) : null;
   // v1.351.0 (G15): an app card's `connected` (what its save did) rides
   // beside the whitelist decoder, which does not know it.
   const configCards = withAppConnected(decodeConfigCards(m.configCards), m.configCards);
@@ -4119,17 +4131,6 @@ const MessageRow = memo(function MessageRow({
           this folder's work, with Yes, No and Stop suggesting this kind
           (components/chat/WorkNotice), once, under one reply. Its answer is
           stored on the message; on screen it is its bell row read. */}
-      {/* A PAIRED COMPUTER'S QUESTION (next leaps 41-b): the box to answer
-          it, under its line, in the chat that sent the task
-          (components/chat/PeerQuestion). Its answer is stored on the
-          message; the daemon settles the line too. */}
-      {peerQuestion && !readOnly && (
-        <PeerQuestion
-          question={peerQuestion}
-          chatThreadId={() => h.chatScope().threadId}
-          onSettle={(next) => h.settlePeerQuestion(i, next)}
-        />
-      )}
       {workNotice && !readOnly && (
         <WorkNotice
           notice={workNotice}

@@ -241,6 +241,18 @@ describe("the page and the width", () => {
       /const peerQuestion = m\.role === "assistant" && m\.panelWho \? decodePeerQuestion\(m\.peerQuestion\) : null;/,
     );
     expect(page.match(/decodePeerQuestion\(m\.peerQuestion\)/g)).toHaveLength(1);
+    // Another computer's line RETURNS in its own branch (`if (m.panelWho)`),
+    // so the card is drawn inside that branch, or it is never drawn at all:
+    // once, between the branch's start and the next branch.
+    // (readSrc normalizes line endings, so "\n" holds on CRLF checkouts.)
+    const start = page.indexOf("  if (m.panelWho)\n    return (");
+    expect(start).toBeGreaterThan(-1);
+    const end = page.indexOf("\n  if (", start + 10);
+    expect(end).toBeGreaterThan(start);
+    const card = page.indexOf("<PeerQuestion");
+    expect(card).toBeGreaterThan(start);
+    expect(card).toBeLessThan(end);
+    expect(page.match(/<PeerQuestion\b/g)).toHaveLength(1);
     expect(page).toMatch(/applySettledPeerQuestions\(/);
     expect(page).toMatch(/<PeerQuestion\b/);
   });
