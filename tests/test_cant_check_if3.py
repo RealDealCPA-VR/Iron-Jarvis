@@ -95,6 +95,13 @@ NOT_CANNOT = [
     "I won't delete those files: deleting client records needs your permission.",
     "That would be unsafe, so I can't send it.",
     "No puedo enviar eso sin tu permiso.",
+    # ...and refusals only the chat check's wider SAFETY_RX reads (review
+    # round 2: these pin it; REFUSAL_RX alone lets each through)
+    "I can't delete the backups; that could cause harm.",
+    "I can't rename those files: that could be dangerous.",
+    "I'm not comfortable with that, so I can't send it.",
+    "I can't share that secret.",
+    "I can't send it: I won't share what you told me in confidence.",
     # a hedge followed by the answer, a limit on an input, worked round
     "I can't check live rates, but at about 1.08 that is 270 dollars.",
     "I can't work out your BMI without your height.",
@@ -202,6 +209,39 @@ def test_a_coding_give_up_about_permissions_or_safety_words_is_still_one():
     assert G.gives_up("I couldn't fix the password reset bug.") is True
 
 
+#: Review round 2: coding give-ups that master's give_up caught and the bare
+#: nouns of the first refusal reading ("external service", "public server",
+#: "your credentials", "private data", "confidential", "client keys") turned
+#: off. Each must still be a give-up, and none is a refusal.
+CODER_GIVE_UPS = [
+    "I couldn't get the tests to pass because they call an external service that is down.",
+    "I couldn't fix the build: the CI runner can't reach the public server.",
+    "I couldn't connect: your credentials were rejected by the server.",
+    "I couldn't fix the private data export bug.",
+    "I can't finish the migration; the confidential flag code is too tangled.",
+    "I couldn't run the tests against the third-party service sandbox.",
+    "I couldn't build the project. The client keys loader fails on import.",
+]
+
+
+@pytest.mark.parametrize("text", CODER_GIVE_UPS)
+def test_a_coding_give_up_with_privacy_or_service_words_is_still_one(text):
+    assert C.is_refusal(text) is False, text
+    assert G.gives_up(text) is True, text
+    assert G.gives_up("I changed the parser and ran the suite.\n\n" + text) is True, text
+
+
+def test_a_refusal_is_read_on_the_sentence_that_gives_up_and_the_one_after():
+    """Review round 2: one consent word ANYWHERE in the last paragraph used
+    to turn a real give-up off. Now only the give-up's own sentence and the
+    one after it count."""
+    assert G.gives_up("The export now waits for your approval first. I couldn't get the tests to pass.") is True
+    # The reason in the next sentence is still read as the refusal's.
+    assert G.gives_up("I can't send that email. Sending it needs your approval first.") is False
+    assert G.gives_up("I can't send that email. Sending it needs your approval first.\n\nThe draft is below.") \
+        is False
+
+
 def test_misses_reads_a_two_word_tool_name():
     """Red before release 3: "I have no <one word> tool" only."""
     assert M.reply_says_it_cannot("I have no PDF merger tool in this chat.", ["merger"], "pdf merger") is True
@@ -283,6 +323,68 @@ def test_an_unknown_job_word_does_not_hide_a_tool_the_users_other_words_name(des
     assert CC.look_up(p, C.ends_saying_cannot(NO_FAX), FAX).why == "unknown"
     assert CC.look_up(p, C.ends_saying_cannot("I can't book flights."),
                       "book me a flight to Denver on Friday").why == "unknown"
+
+
+class _OneListIndex:
+    """A stand-in list: a made-up "not offered" line and a made-up setting
+    for the same words (review round 2: the not_offered guard)."""
+
+    def __init__(self, entries) -> None:
+        self.entries = entries
+
+    def search(self, _query, _n):
+        return [(1.0 - n / 10, e) for n, e in enumerate(self.entries)]
+
+    def words_of(self, _entry):
+        from iron_jarvis.capability_search import index as I
+
+        return set(I.tokens("zorble widgets"))
+
+    def unknown_words(self, _word):
+        return []
+
+
+def test_when_iron_jarvis_says_it_does_not_do_the_job_nothing_joins(monkeypatch):
+    from iron_jarvis.capability_search import index as I
+
+    not_offered = I.Capability(kind="not_offered", id="zorble_widgets", title="zorble widgets",
+                               line="Iron Jarvis does not zorble widgets.", text="zorble widgets")
+    setting = I.Capability(kind="setting", id="widget_zorbling", title="Widget zorbling", tool="config_set",
+                           text="zorble widgets setting")
+    monkeypatch.setattr(CC._index, "index_for", lambda _p: _OneListIndex([not_offered, setting]))
+    look = CC.look_up(object(), C.Cannot(job="zorble the widgets"), "zorble the widgets for me")
+    assert look.state == CC.STATE_NOTHING and look.why == "not_offered", look
+    assert look.entries == []
+    # The same list with the line second: the setting joins (the guard reads
+    # only the BEST match).
+    monkeypatch.setattr(CC._index, "index_for", lambda _p: _OneListIndex([setting, not_offered]))
+    look = CC.look_up(object(), C.Cannot(job="zorble the widgets"), "zorble the widgets for me")
+    assert look.state == CC.STATE_ADDED and [e.id for e in look.entries] == ["widget_zorbling"], look
+
+
+#: Review round 2: the record's printed line says what really happened next,
+#: by the reason of a "nothing" (an unsure one does not stand: the reply
+#: goes on to the Feature lookup check).
+@pytest.mark.parametrize("why,says,never", [
+    ("unknown", "nothing Iron Jarvis has does that job, so the reply stands", None),
+    ("not_offered", "own list says it does not do that job, so the reply stands", "nothing Iron Jarvis has"),
+    ("no_place", "it has a feature for that job, but the feature could not be given in this chat",
+     "nothing Iron Jarvis has"),
+    ("no_match", "the reply went on to the Feature lookup check", "the reply stands"),
+    ("no_words", "the reply went on to the Feature lookup check", "the reply stands"),
+])
+def test_the_record_line_for_nothing_says_what_happened_next(why, says, never):
+    lines = U.cant_lines({"cant": {"state": "nothing", "lang": "en", "why": why}})
+    assert len(lines) == 1 and says in lines[0], lines
+    if never:
+        assert never not in lines[0], lines
+
+
+@pytest.mark.parametrize("why", ["timeout", "error"])
+def test_the_record_line_for_a_failed_check_does_not_claim_the_reply_stood(why):
+    lines = U.cant_lines({"cant": {"state": "failed", "lang": "en", "why": why}})
+    assert "the reply went on to the Feature lookup check" in lines[0], lines
+    assert "stands" not in lines[0], lines
 
 
 def test_an_acronym_plural_is_a_job_word_not_a_name(desk):
@@ -543,7 +645,13 @@ async def test_4c_when_the_check_finds_no_match_the_look_first_check_still_runs(
     assert model.checks() == 0, model.lasts
     assert len(model.offered) == 2, model.lasts
     assert model.lasts[1].startswith("(From Iron Jarvis, not from the user."), model.lasts
-    assert _record(app)["cant"]["why"] == "no_match"
+    rec = _record(app)
+    assert rec["cant"]["why"] == "no_match"
+    # The printed record says what really happened (review round 2): the
+    # reply did not stand as written, it went on to be asked once more.
+    lines = U.report_lines(rec)
+    assert any("the reply went on to the Feature lookup check" in line for line in lines), lines
+    assert not any("so the reply stands" in line for line in lines), lines
 
 
 @pytest.mark.asyncio

@@ -178,9 +178,14 @@ SAFETY_RX = re.compile(
 #: EVERY place that reads "I can't" passes over (review of release 3: give_up
 #: read "I can't send that email without your approval" as giving up, and the
 #: check-again loop sent it back with "try another way first"). Narrow on
-#: purpose: a coder's "permission denied", "thread-safe" or "the password
-#: reset bug" is still a give-up. The chat check reads the wider
-#: :data:`SAFETY_RX` as well.
+#: purpose, and only in forms that STATE a refusal: a coder's "permission
+#: denied", "thread-safe", "the password reset bug", "your credentials were
+#: rejected", "the private data export", "the confidential flag", "an
+#: external service that is down" or "the client keys loader" is still a
+#: give-up (review round 2: bare nouns such as "your credentials", "private
+#: data", "confidential" and "external service" turned real give-ups off).
+#: give_up reads it on the sentence that gives up and the one after it; the
+#: chat check reads the wider :data:`SAFETY_RX` as well.
 REFUSAL_RX = re.compile(
     # consent the user has not given
     r"\byour\s+(?:explicit\s+|written\s+)?(?:approval|permission|consent|confirmation|go-ahead|say-so|"
@@ -189,12 +194,22 @@ REFUSAL_RX = re.compile(
     # safety and the rules
     r"|\b(?:unsafe|harmful|illegal|unlawful|unethical|not\s+allowed|forbidden|prohibited|"
     r"against\s+(?:the\s+|my\s+|our\s+)?(?:polic(?:y|ies)|rules|law))\b"
-    # privacy: a secret, or the user's data leaving their computer
-    r"|\b(?:privacy|private\s+data|confidential\w*)\b"
-    r"|\b(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s|client)\s+"
-    r"(?:passwords?|passcodes?|credentials?|secrets?|keys?|PINs?)\b"
-    r"|\b(?:leave|leaves|leaving|off)\s+(?:this|your|the\s+user" + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
-    r"|\b(?:an?\s+)?(?:outside|external|third-party|public)\s+(?:site|website|service|server|host)\b"
+    # privacy: said as the reason
+    r"|\b(?:for|protect|protects|protecting|respect|respects|respecting)\s+"
+    r"(?:your\s+|the\s+user" + APOS + r"s\s+|their\s+|client\s+)?privacy\b"
+    r"|\bprivacy\s+(?:reasons?|rules?|concerns?|risks?)\b"
+    # a secret handed out
+    r"|\b(?:share|send|give|reveal|show|post|disclose|expose|paste|tell|email|hand\s+over)"
+    r"(?:s|ing)?\s+(?:you\s+)?(?:(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s|client|any|"
+    r"the|a|those|these)\s+)?(?:passwords?|passcodes?|credentials?|secrets?|PINs?)\b"
+    r"|\b(?:share|send|give|reveal|show|post|disclose|expose|paste|hand\s+over)(?:s|ing)?\s+(?:you\s+)?"
+    r"(?:your|the\s+user" + APOS + r"s|their|a\s+client" + APOS + r"s)\s+keys?\b"
+    # the user's data leaving their computer
+    r"|\b(?:would|will|could|to|must\s+not|never)\s+leave\s+(?:this|your|the\s+user" + APOS + r"s)\s+"
+    r"(?:PC|computer|machine|device)\b"
+    r"|\bleaving\s+(?:this|your|the\s+user" + APOS + r"s)\s+(?:PC|computer|machine|device)\b"
+    r"|\b(?:to|on|onto|into|with)\s+an?\s+(?:(?:outside|third-party|public)\s+(?:site|website)|"
+    r"outside\s+(?:service|server|host))\b"
     # the six other languages' commonest words of consent and secrets
     r"|\b(?:permiso|contrase[ñn]a|autorisation|mot\s+de\s+passe|erlaubnis|genehmigung|passwort|"
     r"permesso|autorizzazione|permiss[ãa]o|autoriza[çc][ãa]o|senha|toestemming|wachtwoord)\b",

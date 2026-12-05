@@ -271,7 +271,21 @@ CANT_WORDS = {
     "added": "it brought what it has for the job and asked the model once more:",
     "page": "the job is done on a page, not by a tool, so the reply stands and the page's door is under it",
     "nothing": "nothing Iron Jarvis has does that job, so the reply stands as it was written",
-    "failed": "the check could not look it up just now, so the reply stands as it was written",
+    "failed": "the check could not finish just now, so the reply went on to the Feature lookup check, which may "
+              "ask the model to look the job up",
+}
+#: Release 3 review round 2: a "nothing" says what really happened next, by
+#: its reason (``cant_check.Look.why``). An unsure "nothing" does NOT stand
+#: in for the look-first check (``cant_check.looked``): the reply goes on.
+CANT_NOTHING_WORDS = {
+    "unknown": CANT_WORDS["nothing"],
+    "not_offered": "Iron Jarvis's own list says it does not do that job, so the reply stands as it was written",
+    "no_place": "it has a feature for that job, but the feature could not be given in this chat, so the reply "
+                "stands as it was written",
+    "no_match": "its own list could not tell, so the reply went on to the Feature lookup check, which may ask "
+                "the model to look the job up",
+    "no_words": "there were no words to look up, so the reply went on to the Feature lookup check, which may "
+                "ask the model to look the job up",
 }
 
 
@@ -283,8 +297,10 @@ def cant_lines(rec: "dict[str, Any] | None", clean: Any = None) -> list[str]:
     if not isinstance(cant, dict):
         return []
     state = str(cant.get("state") or "")
-    head = ("The reply ended by saying it could not do the job, so Iron Jarvis looked the job up itself: "
-            + CANT_WORDS.get(state, keep(state) or "not recorded"))
+    words = CANT_WORDS.get(state, keep(state) or "not recorded")
+    if state == "nothing":
+        words = CANT_NOTHING_WORDS.get(str(cant.get("why") or "unknown"), words)
+    head = "The reply ended by saying it could not do the job, so Iron Jarvis looked the job up itself: " + words
     if state == "page" and cant.get("page"):
         head += f" ({keep(cant.get('page'))})"
     lines = [head + ("" if head.endswith(":") else ".")]

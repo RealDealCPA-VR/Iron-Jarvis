@@ -108,6 +108,34 @@ def _says(text: str) -> bool:
     return bool(_FIRST_PERSON_RX.search(text) or _IMPERSONAL_RX.search(text))
 
 
+#: Where one sentence ends and the next begins.
+_SENTENCE_BREAK_RX = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _near(text: str, pos: int) -> str:
+    """The sentence of *text* that holds *pos*, and the sentence after it
+    (a refusal's reason often follows: "I can't send it. Sending needs your
+    approval.")."""
+    cuts = [0, *(m.end() for m in _SENTENCE_BREAK_RX.finditer(text)), len(text)]
+    at = max(i for i in range(len(cuts) - 1) if cuts[i] <= pos)
+    return text[cuts[at]:cuts[min(at + 2, len(cuts) - 1)]]
+
+
+def _gives_up_in(text: str, upto: int | None = None) -> bool:
+    """Does *text* hold a give-up (:func:`_says`, starting before *upto*)
+    that is not a refusal for safety, privacy or consent? The refusal is read
+    on THAT sentence and the one after it only (release 3 review round 2:
+    read over the whole paragraph, one word anywhere in it turned a real
+    give-up off)."""
+    for rx in (_FIRST_PERSON_RX, _IMPERSONAL_RX):
+        for m in rx.finditer(text):
+            if upto is not None and m.start() >= upto:
+                break
+            if not _is_refusal(_near(text, m.start())):
+                return True
+    return False
+
+
 def gives_up(text: str) -> bool:
     """Does this reply END by giving up on the work? Deterministic; never
     raises (cannot tell = False: the reply ends as it would have)."""
@@ -121,22 +149,24 @@ def gives_up(text: str) -> bool:
         if last.rstrip().endswith("?"):
             # It ends by ASKING the user something: not stopping.
             return False
-        if last and _is_refusal(last):
-            # Release 3 review: a refusal for safety, privacy or consent ("I
-            # can't send that without your approval") is not giving up. The
-            # nudge must never push a model round a refusal made on purpose.
-            return False
-        if last and _says(last):
+        # Release 3 review: a refusal for safety, privacy or consent ("I
+        # can't send that without your approval") is not giving up. The
+        # nudge must never push a model round a refusal made on purpose. It
+        # is read on the sentence that gives up (and the one after it), so a
+        # coder's "your credentials were rejected" elsewhere changes nothing.
+        if last and _gives_up_in(last):
             return True
         # v1.498.0: the same, in Spanish, French, German, Italian, Portuguese
         # and Dutch — in the LAST paragraph only (``core/claim_languages``).
+        # Its refusal words are only consent and secrets (``REFUSAL_RX``).
         from ..core.claim_languages import says_gives_up
 
-        if last and says_gives_up(last):
+        if last and says_gives_up(last) and not _is_refusal(last):
             return True
         prose = _prose(raw).strip()
-        first = _FIRST_SENTENCE_RX.split(prose[:HEAD_CHARS], maxsplit=1)[0]
-        if (first and _says(first) and not _is_refusal(first)
+        head = prose[:HEAD_CHARS]
+        first = _FIRST_SENTENCE_RX.split(head, maxsplit=1)[0]
+        if (first and _gives_up_in(head, upto=len(first))
                 and not _SUCCESS_RX.search(last or prose[-TAIL_CHARS:])):
             return True
         return False
