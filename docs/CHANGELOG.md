@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.668.0
+
+**Replies read aloud in a natural voice made on this PC, that you can talk over.** Iron Jarvis can read its replies aloud in a **natural voice** that is made right here on this PC.
+
 ## v1.667.0
 
 **Your other computer can ask you a question.** A paired computer working on a task you sent it can now ask you a short question about it, in the chat you sent it from, and carry on with your answer.
@@ -77,7 +81,3 @@
 ## v1.653.0
 
 **A fix to Iron Jarvis is a suggestion with its evidence.** When a tool keeps failing because of Iron Jarvis's **own** code (the PDF reader failing on rotated pages five times this week, say), Improvements now shows it under **Fixes to Iron Jarvis itself**: "“extract pdf” failed 5 times this week", with the evidence lines (how often and where, the error as Iron Jarvis recorded its shape, and where in Iron Jarvis it was raised) and two answers, **Fix it tonight** and **Not now**.
-
-## v1.652.0
-
-**A suggestion about your work shows in the chat for that folder.** A suggestion Iron Jarvis noticed in your work (see "Iron Jarvis notices things about your work") now also comes to you where you are working.
