@@ -1305,8 +1305,10 @@ every time, naming what goes.
 it says **Working on desk**, the laptop asks first: **This chat is working on
 desk. Send this here anyway? The result from desk still comes back here.**
 **Send here** sends your message and answers on the laptop; that chat does not
-ask again for this hand-over. **Cancel** keeps your words in the box and sends
-nothing. Try again, Retry and Keep going ask the same question.
+ask again for this hand-over until you reload or leave the page. **Cancel** keeps
+your words in the box and sends nothing. Try again, Retry and Keep going ask the
+same question. Leave the chat while it asks (New chat, or another chat) and the
+question goes with it: nothing is sent, and your words wait in that chat's box.
 
 **What goes.** The chat's first message and its newest messages, as many as
 fit in about 60,000 characters; the card says how many older ones are left
