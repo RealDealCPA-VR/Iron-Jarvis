@@ -156,6 +156,12 @@ the internet. It is off until you turn it on.
   phones, who may reach this PC, letting another computer or app send work
   here, changing where your data goes (a model server's address, the backup
   copy folder, webhooks), restoring a backup, updates and quitting.
+  A chat on the phone is held to the same: asked there to add, change or
+  remove a webhook, an app or a model server, to add or remove a
+  destination, or to add an account or a key, it says that is done on your
+  PC. An **Undo** pressed on the phone puts back
+  your own work, but not one that changes who or what can reach this PC or
+  where your data goes, and not a key.
   The phone may turn **Emergency stop** on but never off, and may not turn a
   chat's **Local only** off. A card that asks before something that cannot be
   taken back or that costs waits for your PC in this version. Each of these

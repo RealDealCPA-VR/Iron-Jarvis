@@ -26,6 +26,11 @@ Two lists decide every request the phone's door hands to the daemon:
 
 The pages work the same way: :data:`PHONE_PAGES` are the pages checked at
 390 px; any other page answers "Open this on your PC".
+
+What a TURN from the phone may run (:data:`PHONE_HELD_TOOLS`, read by the
+tool registry and ``mode_for``) and what an UNDO pressed on the phone may put
+back (:func:`undo_refusal`, read by ``routes/undo.perform_undo``) are classed
+below, each with its census in ``tests/test_leap11a_phone_held.py``.
 """
 
 from __future__ import annotations

@@ -215,7 +215,6 @@ function runs.
 | `connections` | connections | 7 | **2**: daemon, platform | core | providers |
 | `filesearch` | documents | 4 | **2**: daemon, platform | core, tools | documents, memory |
 | `meaning_model` | memory | 1 | **2**: daemon, memory | none | core |
-| `phone` | messaging | 8 | **2**: daemon, settings | core | peers |
 | `secrets` | tools | 4 | **2**: core, platform | core, tools | none |
 | `voice_speak` | chat | 1 | **2**: daemon, onboarding | __init__, voice_model | core, providers |
 | `audio_worker` | messaging | 1 | **1**: daemon | none | core |
