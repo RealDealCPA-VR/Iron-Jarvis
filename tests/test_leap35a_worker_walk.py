@@ -119,3 +119,21 @@ def test_a_part_of_a_program_on_the_never_list_is_not_read(monkeypatch: pytest.M
     values = {n["name"]: n.get("value") for n in out["nodes"]}
     assert values["Note"] == "milk" and values["Title bar"] == "frame words"
     assert values["Paragraph"] == "helper words"
+
+
+def test_a_store_apps_frame_is_the_windows_own_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Store app's window is made by its frame host (on the never list as a
+    program that cannot be told by itself); the app draws the content. The
+    frame host that made THIS window is one of the window's own processes,
+    so the app's content under it is read."""
+    content = El("Display", PROGRAM_PID, value="42")
+    root = El("Calculator", HOST_PID, [content])
+    paths = {
+        PROGRAM_PID: r"C:\Program Files\WindowsApps\Calc\CalculatorApp.exe",
+        HOST_PID: r"C:\Windows\System32\ApplicationFrameHost.exe",
+    }
+    out = _look(monkeypatch, root, paths)
+    assert out["ok"] is True
+    values = {n["name"]: n.get("value") for n in out["nodes"]}
+    assert values.get("Display") == "42", out["nodes"]
+    assert W.OTHER_PART not in values
