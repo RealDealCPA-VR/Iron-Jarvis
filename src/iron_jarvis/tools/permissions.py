@@ -227,6 +227,13 @@ class PermissionEngine:
         ``ask``/unknown resolution upgrades to ``allow`` (an explicit ``deny``
         on them still wins).
         """
+        # Next leaps 11-a (third review): a tool held for the PC is DENY in a
+        # turn that came from a paired phone, so no lane shows a card whose
+        # Allow the registry would refuse (phone/allowed.tool_refusal).
+        from ..phone.allowed import tool_refusal
+
+        if tool_refusal(tool_name):
+            return PermissionMode.DENY
         raw = None
         if agent_overrides and tool_name in agent_overrides:
             candidate = agent_overrides[tool_name]

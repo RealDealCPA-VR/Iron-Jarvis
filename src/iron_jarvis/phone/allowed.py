@@ -257,3 +257,169 @@ def is_asset(path: str) -> bool:
         return True
     last = p.rsplit("/", 1)[-1]
     return "." in last
+
+
+# --------------------------------------------------------------------------- #
+# a turn that came from the phone: the tools held for the PC (third review)
+# --------------------------------------------------------------------------- #
+#
+# A chat or agent turn typed on the phone runs with ``from_phone()`` set (the
+# context is copied into every task it starts). The routes above refuse the
+# phone's PAGES; these refuse the same changes made by a TOOL in such a turn,
+# whatever the card, a tick or "for this conversation" said:
+# ``tools/registry.invoke`` refuses them in these words (ledgered), and
+# ``tools/permissions.mode_for`` answers ``deny`` so no lane shows a card an
+# Allow could not keep. Every record tool (``settings/records
+# .RECORD_TOOL_TIERS`` and ``RECORD_CREATE_TOOLS``) is classed here or in
+# :data:`PHONE_SAFE_RECORD_TOOLS`; ``tests/test_leap11a_phone_held.py`` fails
+# on one that is in neither.
+
+_WEBHOOKS_WORDS = "Webhooks are added, changed and removed on your PC. Open this on your PC: Webhooks."
+_DESTINATIONS_WORDS = (
+    "Destinations are added and removed on your PC. Open this on your PC: Settings › Connections."
+)
+_APPS_WORDS = "Apps are added, changed and removed on your PC. Open this on your PC: Apps."
+_MODEL_SERVERS_WORDS = (
+    "Model servers are added, changed and removed on your PC. Open this on your PC: Model servers."
+)
+_ACCOUNTS_WORDS = "Accounts are added on your PC. Open this on your PC: Settings › Connections."
+
+#: Tool name → the words it is refused in when the turn came from a phone.
+PHONE_HELD_TOOLS: dict[str, str] = {
+    # a webhook receives from, or sends to, an address of its own
+    "webhook_add": _WEBHOOKS_WORDS,
+    "webhook_update": _WEBHOOKS_WORDS,
+    "webhook_delete": _WEBHOOKS_WORDS,
+    # a destination is a place your notices and replies go
+    "channel_connect": _DESTINATIONS_WORDS,
+    "channel_remove": _DESTINATIONS_WORDS,
+    # an app, a tool server or a web service reaches this PC's tools
+    "app_connect": _APPS_WORDS,
+    "app_disconnect": _APPS_WORDS,
+    "app_import": _APPS_WORDS,
+    "app_switch": _APPS_WORDS,
+    "mcp_server_add": _APPS_WORDS,
+    "web_service_add": _APPS_WORDS,
+    # where a model's words are sent
+    "model_server_add": _MODEL_SERVERS_WORDS,
+    "model_server_default": _MODEL_SERVERS_WORDS,
+    "model_server_remove": _MODEL_SERVERS_WORDS,
+    "account_add": _ACCOUNTS_WORDS,
+    "memory_base_add": _ACCOUNTS_WORDS,
+    # a key is typed on the PC's secure card only
+    "config_secret": _SECRETS,
+    "secret_set": _SECRETS,
+}
+
+#: The record tools a turn from the phone may run (each still asks on its
+#: card as on the PC). Narrowing switches (``peer_allow_off``,
+#: ``app_tasks_off``, ``phone_switch_off``) are here; ``chat_local_only``'s
+#: OFF is a card answered one action at a time, which waits for the PC.
+PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
+    "agent_create", "agent_delete", "agent_pause", "agent_update",
+    "app_tasks_off",
+    "build_checks_set", "build_defaults_clear", "build_defaults_set", "build_folder_show",
+    "build_team_clear", "build_team_set",
+    "channel_alerts", "channel_toggle",
+    "chat_local_only",
+    "client_answer", "client_preference_add", "client_preference_change", "client_preference_forget",
+    "client_update",
+    "code_start", "coding_board", "coding_reply_check",
+    "goal_add", "goal_delete", "goal_start", "goal_update",
+    "grant_revoke",
+    "lesson_add",
+    "memory_fix",
+    "night_issues_set", "night_room_set", "night_task_add", "night_task_answer", "night_task_cancel",
+    "night_task_list", "night_task_move",
+    "peer_allow_off",
+    "persona_create", "persona_delete", "persona_update",
+    "phone_switch_off",
+    "pr_comments_list", "pr_comments_quiet",
+    "preference_edit", "preference_forget",
+    "project_archive", "project_create", "project_focus", "project_update",
+    "reflex_create", "reflex_delete", "reflex_update",
+    "schedule_create", "schedule_delete", "schedule_update",
+    "sentinel_add", "sentinel_delete", "sentinel_update",
+    "workflow_create", "workflow_delete", "workflow_put_back", "workflow_schedule", "workflow_update",
+    "workflow_versions",
+})
+
+
+def tool_refusal(name: str) -> str:
+    """The words tool ``name`` is refused in, when the work came from a
+    paired phone and the tool is held for the PC; else "". Never raises."""
+    from .context import from_phone
+
+    try:
+        if not from_phone():
+            return ""
+        return PHONE_HELD_TOOLS.get(str(name or ""), "")
+    except Exception:  # noqa: BLE001 — never raises
+        return ""
+
+
+# --------------------------------------------------------------------------- #
+# an Undo pressed on the phone (third review)
+# --------------------------------------------------------------------------- #
+#
+# Every Undo (``POST /undo/{id}``, ``/changes/undo``, ``/changes/results/{id}
+# /undo``, chat's ``config_undo`` and ``change_undo``) runs
+# ``routes/undo.perform_undo``, which asks :func:`undo_refusal` first. FAIL
+# CLOSED: from a phone, a record's Undo runs only for a kind in
+# :data:`PHONE_UNDO_KINDS`; every other kind, a kind added later included,
+# and a key put back, waits for the PC. ``tests/test_leap11a_phone_held.py``
+# lists every kind ``settings/records.restore`` serves and fails on one that
+# is in neither set.
+
+UNDO_ON_PC = (
+    "An Undo that changes who or what can reach this PC, or where your data goes, is pressed on your PC. "
+    "Nothing was changed. Open this on your PC: Activity › Your day."
+)
+UNDO_KEY_ON_PC = (
+    "A key is put back on your PC only, on its secure card. Nothing was changed. Open this on your PC: "
+    "Activity › Your day."
+)
+
+#: The record kinds whose Undo only puts back your own work here: it lets
+#: nothing in and sends nothing to a new place.
+PHONE_UNDO_KINDS: frozenset[str] = frozenset({
+    "agent", "build_checks", "build_defaults", "build_team", "client", "destination_alerts", "goal",
+    "goal_contract", "memory_fix", "night_answer", "night_issues", "night_order", "night_room",
+    "night_task", "persona", "pr_comments_quiet", "preference", "project", "reflex", "schedule",
+    "sentinel", "workflow",
+})
+
+#: The record kinds whose Undo is pressed on the PC: putting one back lets a
+#: computer, app, service or account in again, sends data to a place, puts
+#: back an "always allow", a tool's command or a chat's Local only.
+PC_UNDO_KINDS: frozenset[str] = frozenset({
+    "account", "app", "app_removed", "app_switched", "app_tasks", "channel", "channel_mode",
+    "chat_local_only", "custom_tool", "destination_removed", "grant", "memory_base", "model_default",
+    "model_server", "model_server_removed", "peer_allows", "phone", "tool_server", "web_service",
+    "webhook",
+})
+
+
+def undo_refusal(journal_kind: str, pre_inline: object) -> str:
+    """The words an Undo of a ``journal_kind`` change is refused in when it
+    was pressed on a paired phone, else "". ``pre_inline`` is the journal's
+    captured inverse (a record's kind is read from it). Never raises."""
+    from .context import from_phone
+
+    try:
+        if not from_phone():
+            return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    if journal_kind == "secret_restore":
+        return UNDO_KEY_ON_PC
+    if journal_kind != "record_restore":
+        return ""
+    import json
+
+    try:
+        rec = json.loads(str(pre_inline or "{}"))
+    except (TypeError, ValueError):
+        return UNDO_ON_PC
+    kind = str(rec.get("record") or "") if isinstance(rec, dict) else ""
+    return "" if kind in PHONE_UNDO_KINDS else UNDO_ON_PC

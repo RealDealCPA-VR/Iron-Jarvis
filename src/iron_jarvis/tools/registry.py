@@ -1263,6 +1263,16 @@ class ToolRegistry:
                 f"`{name}` is not one of this agent's tools — it was not run"
             )
             deny_label = "not armed"
+        # NEXT LEAPS 11-a (third review): a turn that came from a paired phone
+        # may not add or change what reaches this PC or where data goes
+        # (``phone/allowed.PHONE_HELD_TOOLS``), whatever a card, a tick or
+        # "for this conversation" said. Refused here, ledgered, in words.
+        if not deny_reason:
+            from ..phone.allowed import tool_refusal as _phone_refusal
+
+            _no_phone = _phone_refusal(name)
+            if _no_phone:
+                deny_reason, deny_label = _no_phone, "held for your PC"
 
         # `_store_as` (v1.159.0): put the RESULT IN A VARIABLE instead of in the
         # context window.
