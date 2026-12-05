@@ -347,8 +347,9 @@ def pushed_tip(thread_id: str, facts: dict[str, str], base_sha: str, rec: "dict[
     of the branch (``refs/remotes/<remote>/<branch>``, which a push from the
     copy moves) is read instead: its head when the failing head is a STRICT
     ancestor of it. 22-c review 5: never Iron Jarvis's own commit (``rec``'s
-    ``pushed_sha``, any of its ``own_commits``, the head of its side branch):
-    a tool that pushed the fix itself is not the user's push. A ref older
+    ``pushed_sha``, any of its ``own_commits``, and the head of its side
+    branch while no own commit is listed): a tool that pushed the fix itself
+    is not the user's push. A ref older
     than the failing head (not fetched since) is no push. Cannot tell = ""
     (the watch rests as it was; nothing is started)."""
     try:
@@ -377,11 +378,15 @@ def _pushed_tip(facts: dict[str, str], base_sha: str, rec: dict[str, Any]) -> st
     pushed_sha = str(rec.get("pushed_sha") or "").lower()
     if pushed_sha and tip.startswith(pushed_sha):
         return ""  # Iron Jarvis's own push
-    if tip in {str(x).lower() for x in rec.get("own_commits") or []}:
+    own = {str(x).lower() for x in rec.get("own_commits") or []}
+    if tip in own:
         return ""  # Iron Jarvis's own commit, pushed by the tool
     side = str(rec.get("side_branch") or "")
-    if side and CI.ref_sha(wt, f"refs/heads/{side}").lower() == tip:
-        return ""  # the head of Iron Jarvis's side branch
+    if side and not own and CI.ref_sha(wt, f"refs/heads/{side}").lower() == tip:
+        # The head of Iron Jarvis's side branch once its own commits are no
+        # longer listed (a new streak clears them). With them listed, a side
+        # head that is not one of them holds the user's commit on top.
+        return ""
     if B._g(["merge-base", "--is-ancestor", base_sha, tip], wt, reads=True).code != 0:
         return ""
     return tip
