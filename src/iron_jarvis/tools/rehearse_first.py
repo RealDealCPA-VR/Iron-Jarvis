@@ -255,8 +255,9 @@ def stored_mode(engine: Any, kind: str, subject_id: str) -> "str | None":
 
 def set_mode(engine: Any, kind: str, subject_id: str, mode: str) -> "str | None":
     """Write ``mode`` (compare under the lock): returns the mode it had, or
-    None when the subject is gone. The ONE writer of a mode after a record
-    is made (Keep it, Keep it without rehearsing, an Undo of that)."""
+    None when the subject is gone. Writes the mode after a record is made
+    for Keep it without rehearsing and an Undo of that; Keep it on a
+    rehearsal's report writes it through ``keep_subject`` instead."""
     mode = norm(mode)
     with _LOCK, session_scope(engine) as db:
         row = db.get(_model(kind), str(subject_id or ""))
