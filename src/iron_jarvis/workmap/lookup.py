@@ -576,7 +576,7 @@ def lookup(platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "
            exclude_ref: str = "", exclude_refs: Iterable[str] = (), limit: int = LIMIT,
            outside: bool = False, phone: bool = False, after: "datetime | None" = None,
            before: "datetime | None" = None, kinds: "Iterable[str] | None" = None,
-           client: str = "") -> Found:
+           client: str = "", withhold: "bool | None" = None) -> Found:
     """The work this turn may be told about: in ``folder`` (and under it),
     or that ``query``'s words point at, or both; with neither, the turn's own
     folder, else the newest work anywhere. ``turn`` None is the turn in
@@ -586,14 +586,16 @@ def lookup(platform: Any, *, turn: Any = None, cmap: Any = None, folder: str = "
     Next leaps 13-b: ``after`` / ``before`` (naive UTC, inclusive, from
     :func:`bound`), ``kinds`` (record kinds, None = all) and ``client`` (a
     name; see the module docstring). Any of them with no ``folder`` looks
-    everywhere the wall allows. BLOCKING. Never raises."""
+    everywhere the wall allows. ``withhold`` True (14-c: a coding tool's
+    model at its vendor) keeps Local only and kept-home work out whatever
+    the turn's own scope says; None asks the turn. BLOCKING. Never raises."""
     try:
         from .clients import wall
 
         if turn is None and not outside:
             turn = wall.current()
         reader = Reader.open(platform, turn=turn, cmap=cmap, folder=folder, query=query,
-                             outside=outside, phone=phone)
+                             outside=outside, phone=phone, withhold=True if withhold else None)
         if reader is None:
             return Found(unreadable=True)
         found = Found(in_client=reader.turn.owner is not None, wall_ok=bool(reader.turn.ok),

@@ -694,7 +694,7 @@ export function jarvisToolsWords(t: JarvisTools | null | undefined): string {
 /** What each box gives, and what it costs (said before the press). */
 export function jarvisToolHint(key: keyof JarvisTools, toolName: string, tool: string): string {
   if (key === "memory") {
-    return `${toolName} may search and read your memory and your memory profile (read-only). What it reads goes to ${toolVendor(tool)} with the conversation.`;
+    return `${toolName} may search and read your memory, your memory profile and the earlier work in this folder (read-only). What it reads goes to ${toolVendor(tool)} with the conversation.`;
   }
   if (key === "handoff") {
     return `${toolName} may start another coding tool you have here (Codex, Claude Code, Pi…) on part of the work, in this folder. The work it hands over goes to that tool's own service. Each helper is its own session you can open; it asks you before anything its own rules ask about, and never gets Full access.`;

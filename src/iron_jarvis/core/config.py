@@ -849,6 +849,12 @@ class Config(BaseModel):
     #: is sent for a run until the owner says yes; True = on; False = off
     #: (the offer is not shown again).
     work_recaps_runs: bool | None = None
+    #: Next leaps 14-c (build-out plan R4.24, D-14.1): a quiet Claude Code or
+    #: Codex session in Build › Code gets a recap too, on the session's own
+    #: model and its own account, under ``work_recaps`` and its limit of 30
+    #: a day. The owner's OWN switch, OFF until they turn it on (it spends
+    #: their coding plans' usage): never offered, never on by itself.
+    work_recaps_coding_tools: bool = False
     #: v1.499.0 (vision plan leap 3, Phase 3): notice names in the work
     #: record's own folder names that look like clients (no model call, no
     #: file read; ``workmap/clients/detect``) and ask about each ONCE, under

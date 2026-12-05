@@ -1122,6 +1122,16 @@ SETTINGS: tuple[SettingDef, ...] = (
       "turn it on are recapped. Not set: Iron Jarvis asks you once on Improvements.",
       tier="allow", unset_ok=True,
       aliases=("recaps of agent runs", "agent run recaps")),
+    # Next leaps 14-c (D-14.1): your own coding tools, their own switch, off.
+    S("work_recaps_coding_tools", "Work recaps: coding tools", "memory", "bool",
+      "When a Claude Code or Codex session in Build › Code has been quiet for 10 minutes, Iron "
+      "Jarvis writes a short recap of it too: what was done, what was decided and what is still "
+      "open, read from that session's own record. It sends one request to the session's own "
+      "model on the session's own account, so it counts toward that plan's limits. A model that "
+      "bills per use writes none. It is part of Work recaps and its limit of 30 a day, and only "
+      "sessions that change after you turn it on are recapped. Off until you turn it on.",
+      tier="allow",
+      aliases=("recaps of coding sessions", "coding tool recaps", "recaps of claude code and codex")),
     # v1.499.0 (vision plan leap 3, Phase 3): clients noticed in folder names.
     S("notice_clients", "Notice clients in your folders", "memory", "bool",
       "Iron Jarvis looks at the names of the folders your work is in, and when a name keeps coming "

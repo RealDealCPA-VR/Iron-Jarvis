@@ -570,7 +570,9 @@ def test_the_tool_is_a_walled_read_that_every_worker_agent_can_reach(platform):
         specs = platform.registry.specs(list(get_agent_definition(kind).tools))
         assert "work_history" in {s.get("name") for s in specs}, kind
     # Never another app (no connector box admits it), never another computer.
-    assert not any(box.admits("work_history") for box in CAPABILITY_TOOLS.values())
+    # Moved on purpose (14-c, D-14.2): the owner's OWN coding tools' Memory
+    # box admits it (one folder, behind its door); an app's boxes never do.
+    assert [name for name, box in CAPABILITY_TOOLS.items() if box.admits("work_history")] == ["memory"]
     assert "work_history" in REMOTE_RUN_DENY and "work_history" in deny_names(False, True)
     assert "work_history" not in deny_names(False)
     assert mission.step_line_words("work_history") == ("Looked up earlier work", "Looking up earlier work")

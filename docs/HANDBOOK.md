@@ -129,6 +129,53 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Your coding tools start with the story, and can leave a recap (v1.668.0)
+
+Claude Code and Codex in Build now share Iron Jarvis's record of earlier work.
+
+**They can look up what was done before in their folder.** Tick **Memory**
+under **Iron Jarvis tools** in a Build › Code session (or on a Build
+terminal), and the coding tool can ask Iron Jarvis for the earlier work in
+the folder it was opened in: the same list a new chat there is told. It is
+told to ask when it starts.
+
+- **That folder only.** A question about another folder is refused. A
+  session on its own branch reads the folder you picked, not its copy.
+- **Never another client's work**, whatever the coding tool asks for: its
+  own words never open a client's work, so only what that folder's own
+  rules allow is listed.
+- **Never your Local only work**, and never work from a coding tool that
+  keeps its work on this PC: the coding tool's model runs at its own
+  company.
+- **Untick Memory and it stops at once**, from the next request on. What it
+  reads goes to that coding tool's company with the conversation.
+
+**Recaps of your coding sessions: their own switch, off until you turn it
+on.** Settings › Memory & you › **Work recaps: coding tools** (or say "recap
+my coding sessions too" in chat; Undo puts it back). With it on, a Claude
+Code or Codex session in Build › Code that has been quiet for 10 minutes gets
+a short recap, like a chat: what was done, what was decided and what is still
+open. A later chat in the same folder is told it, and the Memory page shows
+it under the session.
+
+- **What it costs.** One request to the session's own model, on the
+  session's own account, so it counts toward that plan's limits. It shares
+  Work recaps' limit of 30 a day, and only sessions that change after you
+  turn it on are recapped.
+- **A model that bills per use writes none.** A session on this PC's own
+  sign-in writes none while Several accounts is on, because that request
+  could land on another account. Other coding tools (Pi, OpenCode…) write
+  none: Iron Jarvis cannot ask their model by itself.
+- **The record decides.** Every line is checked against what the session
+  said and did. How its newest reply ended comes from Iron Jarvis's own
+  record; a reply that was stopped or failed keeps a Done line only for a
+  file one of its steps actually wrote.
+- A session with a reply running, or one that changed in the last 10
+  minutes, waits. An archived session is not recapped.
+- Turning off Work recaps turns this off too.
+
+---
+
 ## Jarvis can read a program's window, with your permission per program (v1.672.0)
 
 In a chat in Iron Jarvis on Windows you can now ask about another program's

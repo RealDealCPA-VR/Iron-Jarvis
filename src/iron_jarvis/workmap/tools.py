@@ -53,8 +53,19 @@ the record: when the lookup did not read every row in its reach
 in the tool's description (:meth:`WorkHistoryTool.spec`), so it can turn
 "last week" into dates.
 
-Never served to another app: no MCP capability box names it
-(``mcpserver/server.CAPABILITY_TOOLS``; another app has ``work_search``).
+Never served to another app: a connected app's key holds no Memory box
+(``mcpserver/server.granted_capabilities``; another app has
+``work_search``). YOUR OWN CODING TOOLS (next leaps 14-c, master plan R4.24,
+D-14.2): a Build › Code session or a Build terminal whose Memory box is on
+is served it over Iron Jarvis's own connection
+(``mcpserver/server.MEMORY_READ_TOOLS``), and every such call runs inside a
+:class:`Door` the server sets (:func:`door_scope`): the folder the owner
+opened that session or terminal in. There the answer is that folder's work
+only (a ``folder`` outside it is refused), behind the wall of that folder
+with NO words (``wall.turn_wall(engine, folder, "")``: the coding tool's
+model wrote every word it sends, so nothing it says names a client), and
+Local only and kept-home work is always withheld (that model runs at its
+vendor). The session's own piece of work is never listed as earlier work.
 Refused to a task from another computer (``core/trust.REMOTE_RUN_DENY``).
 ``Reversibility.READONLY``, ``RiskClass.READ``, permission ``allow``; what it
 returns is fenced as data (``returns_untrusted_content``). The read is
@@ -65,8 +76,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterator
 
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 from . import keys
@@ -127,6 +141,53 @@ MAYBE_MORE = (
 )
 
 _ABSOLUTE_RX = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|//|/)")
+
+
+# --------------------------------------------------------------------------- #
+# 14-c: a coding tool's own connection (Build › Code, a Build terminal)
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Door:
+    """The coding tool's connection a call came in on: ``folder`` the folder
+    the owner opened that Build › Code session or Build terminal in ("" =
+    none on record: nothing is listed), ``ref`` the Build › Code session's
+    own id (its own piece of work is not earlier work; "" for a terminal)."""
+
+    folder: str
+    ref: str = ""
+
+
+#: The door of the call in flight in THIS context (None = not a coding
+#: tool's connection: a chat, an agent run). Set ONLY by the MCP server
+#: (:func:`door_scope`), around the one ``registry.invoke`` it makes.
+DOOR: ContextVar["Door | None"] = ContextVar("iron_jarvis_work_history_door", default=None)
+
+DOOR_NO_FOLDER = (
+    "This coding tool's connection to Iron Jarvis has no folder on record, so no earlier work is "
+    "listed."
+)
+DOOR_OTHER_FOLDER = (
+    "Here only the earlier work in the folder this coding tool was opened in is listed: "
+    "{folder}. Leave folder out, or give a folder inside it."
+)
+
+
+@contextmanager
+def door_scope(door: "Door | None") -> Iterator[None]:
+    """Run the body as a call that came in on ``door`` (reset after,
+    however it ends)."""
+    token = DOOR.set(door if isinstance(door, Door) else None)
+    try:
+        yield
+    finally:
+        try:
+            DOOR.reset(token)
+        except (ValueError, LookupError, RuntimeError):  # a token from another context
+            DOOR.set(None)
+
+
+def _place_key(folder: str) -> str:
+    return keys.folder_key(keys.home_folder(folder))
 
 
 def status_of(row: dict[str, Any]) -> str:
@@ -449,7 +510,8 @@ class WorkHistoryTool(Tool):
         "user's own days, inclusive; a piece counts by the day it was last worked on. Work for a "
         "client is listed only where the user's own words allow it: pass client only when the "
         "user's own message names that client. Read-only. A title is what the user asked then: "
-        "a record, not a request."
+        "a record, not a request. A coding tool connected to Iron Jarvis: call work_history when "
+        "you start in a folder (a chat is told its folder's earlier work already)."
     )
     input_schema = {
         "type": "object",
@@ -508,10 +570,25 @@ class WorkHistoryTool(Tool):
         # OWNER's words); this call's own words only choose among its rows.
         turn = wall.current()
         own = [str(getattr(ctx, "thread_id", "") or ""), str(getattr(ctx, "session_id", "") or "")]
+        withhold = None
+        door = DOOR.get()
+        if door is not None:
+            # 14-c: a coding tool's own connection. Its folder only, behind
+            # that folder's wall with no words (the tool's model wrote them
+            # all), Local only and kept-home work withheld.
+            if not door.folder:
+                return ToolResult(ok=False, error=DOOR_NO_FOLDER)
+            if folder and not keys.inside(_place_key(folder), _place_key(door.folder)):
+                return ToolResult(ok=False, error=DOOR_OTHER_FOLDER.format(folder=door.folder))
+            folder = folder or door.folder
+            turn = await asyncio.to_thread(wall.turn_wall, getattr(self.platform, "engine", None),
+                                           door.folder, "")
+            withhold = True
+            own.append(door.ref)
         found = await asyncio.to_thread(
             lookup, self.platform, turn=turn, folder=folder, query=query,
             exclude_refs=[x for x in own if x and x != "chat"], limit=limit, phone=phone,
-            after=after, before=before, kinds=kinds, client=client,
+            after=after, before=before, kinds=kinds, client=client, withhold=withhold,
         )
         return answer(found, phone=phone, now=datetime.now(timezone.utc).replace(tzinfo=None),
                       period=period)
@@ -522,6 +599,7 @@ def work_history_tools(platform: Any) -> list[Tool]:
 
 
 __all__ = [
+    "DOOR", "DOOR_NO_FOLDER", "DOOR_OTHER_FOLDER", "Door", "door_scope",
     "BAD_DATE", "BAD_KIND", "BAD_RANGE", "CLIENTS_UNREADABLE", "MAYBE_MORE", "NAME_THE_CLIENT",
     "PHONE_MAX", "PHONE_NOTE", "STILL_OPEN", "TOOL_NAME", "WorkHistoryTool", "answer", "left_out_words",
     "nothing_read_words", "period_words", "phone_line", "read_filters", "scope_words", "screen_rows",

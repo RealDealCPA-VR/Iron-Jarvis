@@ -536,7 +536,8 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
     ``{(kind, ref): {"local_only": bool, "archived": bool}}``, and for a
     conversation also ``"updated"`` (its ``updated_at``, the way a recap
     remembers it: a recap written before the latest change is not told; 14-b:
-    an agent run's is its ``finished_at``). A source row
+    an agent run's is its ``finished_at``; 14-c: a Build › Code session's is
+    its row's ``updated_at``). A source row
     that is gone is simply absent. Read by primary key, so a chat deleted or
     switched to Local only a moment ago is never told to another chat from a
     work row that has not been rebuilt yet. Raises when a source cannot be
@@ -576,9 +577,16 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
         from ..hosted.models import HostedSessionRecord as H
 
         for i in range(0, len(refs), _IN_CHUNK):
-            stmt = select(H.id, H.archived_at).where(H.id.in_(refs[i : i + _IN_CHUNK]))  # type: ignore[attr-defined]
-            for sid, archived in db.exec(stmt):
-                out[(KIND_TOOL_CODE, str(sid))] = {"local_only": False, "archived": archived is not None}
+            stmt = select(H.id, H.archived_at, H.updated_at).where(  # type: ignore[attr-defined]
+                H.id.in_(refs[i : i + _IN_CHUNK])  # type: ignore[attr-defined]
+            )
+            for sid, archived, updated in db.exec(stmt):
+                out[(KIND_TOOL_CODE, str(sid))] = {
+                    "local_only": False, "archived": archived is not None,
+                    # 14-c: a Build › Code session's recap is about the
+                    # session as it was at this ``updated_at``.
+                    "updated": _iso(updated),
+                }
     refs = by_kind.get(KIND_OUTSIDE) or []
     if refs:
         # v1.518.0: still on disk, its tool still switched on, and not an

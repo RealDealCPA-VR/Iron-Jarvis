@@ -5123,6 +5123,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'tell me what agents decided before',
         'let later chats know what agents did',
     ),
+    'work_recaps_coding_tools': (
+        'summarize my claude code sessions when they go quiet',
+        'keep a recap of my codex sessions',
+        'remember what my coding tool did in this folder',
+        'note what a build code session left open',
+        'write up my coding sessions when they end',
+        'save a summary of each claude code session',
+        'let later chats know what codex did',
+        'recap the work my coding tools finished',
+    ),
     'work_search': (
         'what did we already do in this folder',
         'look up my earlier work on this',

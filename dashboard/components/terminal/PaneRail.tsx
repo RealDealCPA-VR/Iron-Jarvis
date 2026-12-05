@@ -83,7 +83,7 @@ export const PANE_CAPABILITIES: {
   {
     key: "memory",
     label: "Memory",
-    hint: "search and read this install's memory (read-only)",
+    hint: "search and read this install's memory and the earlier work in this folder (read-only)",
   },
 ];
 

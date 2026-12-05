@@ -473,6 +473,8 @@ JARVIS_TOOL_TITLES: dict[str, tuple[str, str]] = {
     "ltm_search": ('Search your memory bases for "{q}"', "Search your memory bases"),
     "brain_search": ('Search your memory base for "{q}"', "Search your memory base"),
     "brain_read": ("Read a note from your memory base", "Read a note from your memory base"),
+    # Next leaps 14-c: the work record of the folder the session was opened in.
+    "work_history": ('Look up earlier work here on "{q}"', "Look up earlier work in this folder"),
     # v1.474.0 (Hand off): ``{q}`` is the piece of work (``task``).
     "code_handoff_start": ('Hand work to another coding tool: "{q}"', "Hand work to another coding tool"),
     "code_handoff_check": ("Check on a helper coding tool", "Check on a helper coding tool"),

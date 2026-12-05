@@ -153,6 +153,11 @@ describe("the Memory page's words about recaps", () => {
   it("name agent runs too, after the yes", () => {
     expect(RECAP_ABOUT).toContain("Once you say yes to recaps of agent runs, an agent run here gets one too");
   });
+  it("say coding tools have their own switch, off until it is turned on (14-c)", () => {
+    expect(RECAP_ABOUT).toContain(
+      "Recaps from your own coding tools have their own switch, off until you turn it on.",
+    );
+  });
 });
 
 describe("its decisions are its own two routes only", () => {
