@@ -380,7 +380,7 @@ def effect_of(name: str, args: Any, tool: Any = None) -> Effect:
         return Effect("change", target, words, "change", "setting")
     if name == "notebook":
         return Effect("write", "", _ask_words(name) or "update its notebook", "write", "note")
-    if name in ("delegate_remote", "assign_work"):
+    if name in ("delegate_remote", "assign_work", "send_to_computer"):
         return Effect("send", target, _ask_words(name) or "hand work on", "hand on", "task")
     words = _ask_words(name) or f"use {name.replace('_', ' ')}"
     return Effect("run", target, words, "run", "other step")

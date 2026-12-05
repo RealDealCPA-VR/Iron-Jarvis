@@ -250,6 +250,7 @@
     "schedule_update",
     "secret_list",
     "secret_set",
+    "send_to_computer",
     "sentinel_add",
     "sentinel_delete",
     "sentinel_update",
@@ -550,6 +551,7 @@
     "schedule_update": "change a schedule",
     "secret_list": "list your saved keys",
     "secret_set": "save a key",
+    "send_to_computer": "send this chat to another computer",
     "sentinel_add": "set up a watcher",
     "sentinel_delete": "remove a watcher",
     "sentinel_update": "pause or resume a watcher",
@@ -1401,6 +1403,10 @@
       "Saved a key",
       "Saving a key"
     ],
+    "send_to_computer": [
+      "Sent this chat to another computer",
+      "Sending this chat to another computer"
+    ],
     "sentinel_add": [
       "Set up a watcher",
       "Setting up a watcher"
@@ -1824,6 +1830,7 @@
     "schedule_update": "",
     "secret_list": "",
     "secret_set": "",
+    "send_to_computer": "",
     "sentinel_add": "",
     "sentinel_delete": "",
     "sentinel_update": "",

@@ -427,6 +427,11 @@ _OFF_ROSTER_BY_DESIGN = {
     # agent run has no business changing what another computer may do.
     # Pinned by tests/test_next_leaps_41a_peer_switches.py.
     "peer_allows", "peer_allow_off",
+    # Next leaps 41-c: this chat sent to a paired computer, from chat, where
+    # the owner is present (a card every time, "Allow once" only); chat arms
+    # it by its words (tools/autoselect._ASK_RULES). An agent run never sends
+    # a chat away. Pinned by tests/test_next_leaps_41c_hand_over.py.
+    "send_to_computer",
     # Next leaps 44-a: which other apps may hand Jarvis tasks, shown and
     # turned OFF from chat, where the owner is present (its Undo is the
     # owner's own press); chat arms them (settings.records_app_tasks). An

@@ -110,6 +110,11 @@ export const ASK_BACK_HINT =
   "“Ask me questions about tasks I send it” lets it ask one short question at a time in the chat " +
   "that sent the task. It waits up to 30 minutes for your answer, then decides by itself. An answer " +
   "is never an OK for anything that needs one there.";
+/** Next leaps 41-c: under "Hand me a whole chat". */
+export const HAND_OVER_HINT =
+  "“Hand me a whole chat” lets it send you a chat with its history and up to 20 files (100 MB in all). " +
+  "It carries on here as a new chat, in a new folder, and the result goes back. The chat and its files " +
+  "travel unencrypted unless both computers are on Tailscale.";
 export const KEPT_NOTE_OK = "OK";
 /** The switch's accessible name: "Send me tasks, for desk". */
 export function switchLabel(name: string, label: string): string {

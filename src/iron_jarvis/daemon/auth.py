@@ -357,7 +357,34 @@ PEER_ALLOWS_PATH = "/peer/v1/allows"
 #: asked it (``agents/remote_ask``), behind "Send me tasks" for that computer
 #: and only for a task it sent.
 PEER_ANSWER_PATH = "/peer/v1/answer"
-PEER_DOOR_PATHS = frozenset({PEER_ALLOWS_PATH, PEER_ANSWER_PATH})
+#: Next leaps 41-c: a whole chat handed over (its text parts), behind "Hand
+#: me a whole chat" for that computer (``peers/hand_over_door``). Its files
+#: follow in pieces: ``PUT /peer/v1/hand-over/<id>/files/<n>``, matched by
+#: shape (:func:`is_peer_hand_over_piece`), PUT only.
+PEER_HAND_OVER_PATH = "/peer/v1/hand-over"
+PEER_DOOR_PATHS = frozenset({PEER_ALLOWS_PATH, PEER_ANSWER_PATH, PEER_HAND_OVER_PATH})
+_HAND_OVER_ID = re.compile(r"^hin_[a-f0-9]{24}$")
+
+
+def is_peer_hand_over_piece(path: str) -> bool:
+    """``/peer/v1/hand-over/<id>/files/<n>`` with exactly one id segment in a
+    hand-over id's shape and a file number of at most two digits (next leaps
+    41-c)."""
+    parts = str(path or "").split("/")
+    return (
+        len(parts) == 7
+        and parts[0] == ""
+        and parts[1] == "peer"
+        and parts[2] == "v1"
+        and parts[3] == "hand-over"
+        and bool(_HAND_OVER_ID.match(parts[4]))
+        and parts[5] == "files"
+        and parts[6].isdigit()
+        and len(parts[6]) <= 2
+        and parts[6] == str(int(parts[6]))
+    )
+
+
 #: Next leaps 42-a ("Use my models", ``peers/model_relay``): the models this
 #: computer shares with a paired one. A GET, and the only peer door that is:
 #: EXACT MATCH, GET only (``_exempt_for``).
@@ -468,6 +495,9 @@ def _exempt_for(request: Request) -> bool:
     if path == PEER_MODELS_PATH and request.method != "GET":
         return False
     if is_peer_model_relay(path) and request.method != "POST":
+        return False
+    # Next leaps 41-c: a hand-over's file pieces are PUTs.
+    if is_peer_hand_over_piece(path) and request.method != "PUT":
         return False
     # The remote inbound door is a POST too (routes/agents.py); PATCH or
     # DELETE of a remote that happens to be named "inbound" stays guarded.
@@ -717,6 +747,11 @@ def _is_exempt(path: str) -> bool:
     # relay, each checked by the pairing's token and its switch in the
     # handler (``peers/model_relay``). Exactly these shapes.
     if path == PEER_MODELS_PATH or is_peer_model_relay(path):
+        return True
+    # Next leaps 41-c: a hand-over's file pieces, checked by the pairing's
+    # token and its "Hand me a whole chat" switch in the handler. Exactly
+    # this shape.
+    if is_peer_hand_over_piece(path):
         return True
     # An animated background (v1.410.0) drawn in a sandboxed <iframe>, which
     # cannot send the bearer header — and the token must never ride a URL the

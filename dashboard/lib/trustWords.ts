@@ -129,6 +129,8 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
       // Next leaps 41-a: a paired computer's switch turned off (it stops
       // that computer's tasks running here).
       "peer_allow_off",
+      // Next leaps 41-c: this chat sent to a paired computer.
+      "send_to_computer",
       // Next leaps 44-a: an app's "hand Jarvis tasks" switch turned off.
       "app_tasks_off",
       // Next leaps 43-a: a model downloaded (it fills the drive).

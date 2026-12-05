@@ -245,6 +245,9 @@ LOW_TRUST_DENY: frozenset[str] = frozenset(
         # Next leaps 04-b: nor a folder's open item closed (every later chat
         # there is told the list). Reopening one only puts it back.
         "open_item_close",
+        # Next leaps 41-c: nor a whole chat sent to another computer (its
+        # words and files would leave this one; it asks every time anyway).
+        "send_to_computer",
     }
 )
 
@@ -307,6 +310,8 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         "client_list",
         # Next leaps 41-a: this computer's other pairings and their switches.
         "peer_allows",
+        # Next leaps 41-c: a chat of this computer sent on to another one.
+        "send_to_computer",
         # Next leaps 46-a: what this computer's folders, clients and
         # automations cost (their names would leave with the answer).
         "usage_report",

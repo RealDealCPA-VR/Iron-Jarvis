@@ -143,6 +143,8 @@ EXTRA_READERS: frozenset[str] = frozenset({
 #: opens a page, or waits. A script has nobody to show anything to.
 NOT_FROM_A_SCRIPT: frozenset[str] = frozenset({
     "ask_user", "exit_plan_mode", "consult", "ask_lead", "ask_sender", "tell_team", "config_secret",
+    # Next leaps 41-c: it shows a card every time it is called.
+    "send_to_computer",
     "plan_update",
     "page_open", "page_read", "page_screenshot", "web_look", "pane_wait",
     "view_image", "excel_live_look", "word_live_look",

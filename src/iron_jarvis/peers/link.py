@@ -27,7 +27,7 @@ PROTOCOL = 1
 
 __all__ = [
     "PAIR_PATH", "UNPAIR_PATH", "PROTOCOL", "LinkFailed", "pair", "check", "they_allow", "tell_allows",
-    "answer", "unpair",
+    "answer", "unpair", "hand_over", "hand_over_piece",
 ]
 
 #: What the Host guard answers for an address this computer does not answer
@@ -40,6 +40,9 @@ CHECK_TIMEOUT_S = 6.0
 UNPAIR_TIMEOUT_S = 8.0
 TELL_TIMEOUT_S = 6.0
 ANSWER_TIMEOUT_S = 10.0
+#: Next leaps 41-c: a hand-over's text parts (up to 2 MB) and one piece of a
+#: file (4 MB) each get this long in all.
+HAND_OVER_TIMEOUT_S = 60.0
 
 #: The most of an answer read.
 MAX_ANSWER_BYTES = 64 * 1024
@@ -268,6 +271,79 @@ async def answer(address: str, token: str, session_id: str, question_id: str, te
         seconds=ANSWER_TIMEOUT_S,
     )
     return status, _detail(text_back)
+
+
+def _json_of(text: str) -> dict[str, Any]:
+    try:
+        got = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    if not isinstance(got, dict):
+        return {}
+    if isinstance(got.get("detail"), str):
+        got["detail"] = _detail(text)
+    return got
+
+
+async def _send_bytes(method: str, url: str, *, address: str, token: str, content: bytes,
+                      headers: dict[str, str], seconds: float) -> tuple[int, str]:
+    """One bounded request whose body is ``content`` as it is (a piece of a
+    file). Returns ``(status, text)``; raises LinkFailed when nothing
+    answered."""
+    sent = {"Authorization": f"Bearer {token}", **headers}
+    deadline = asyncio.timeout(seconds)
+    exc: BaseException | None = None
+    try:
+        async with deadline:
+            async with _client() as client:
+                async with client.stream(method, url, content=content, headers=sent) as resp:
+                    raw = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        raw += chunk
+                        if len(raw) >= MAX_ANSWER_BYTES:
+                            break
+                    return int(resp.status_code), bytes(raw[:MAX_ANSWER_BYTES]).decode(
+                        "utf-8", errors="replace"
+                    )
+    except TimeoutError as err:
+        exc = err
+        if deadline.expired():
+            raise _unreached(address, exc, True, seconds) from None
+    except Exception as err:  # noqa: BLE001
+        exc = err
+    log.info("paired computer at %s not reached (%s)", address, type(exc).__name__ if exc else "?")
+    raise _unreached(address, exc, False, seconds) from None
+
+
+async def hand_over(address: str, token: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Next leaps 41-c: hand the paired computer at ``address`` a whole chat's
+    text parts (its ``POST /peer/v1/hand-over``). ``(status, its answer)``,
+    the answer's ``detail`` masked; raises LinkFailed (in words) when nothing
+    answered."""
+    from ..daemon.auth import PEER_HAND_OVER_PATH
+
+    status, text = await _request(
+        "POST", address.rstrip("/") + PEER_HAND_OVER_PATH, address=address, token=token,
+        body=body, seconds=HAND_OVER_TIMEOUT_S,
+    )
+    return status, _json_of(text)
+
+
+async def hand_over_piece(address: str, token: str, hid: str, n: int, at: int, data: bytes,
+                          sha256: str) -> tuple[int, dict[str, Any]]:
+    """Next leaps 41-c: one piece of file ``n`` of hand-over ``hid``, from
+    byte ``at``, with its hash."""
+    from urllib.parse import quote
+
+    from ..daemon.auth import PEER_HAND_OVER_PATH
+
+    url = f"{address.rstrip('/')}{PEER_HAND_OVER_PATH}/{quote(hid, safe='')}/files/{int(n)}?at={int(at)}"
+    status, text = await _send_bytes(
+        "PUT", url, address=address, token=token, content=data,
+        headers={"Content-Type": "application/octet-stream", "X-Piece-Sha256": sha256},
+        seconds=HAND_OVER_TIMEOUT_S,
+    )
+    return status, _json_of(text)
 
 
 async def unpair(address: str, token: str) -> bool:

@@ -821,6 +821,9 @@ READER_FOR = {
     # Next leaps 41-a: a switch is turned off BY the computer's name, which
     # the list gives.
     "peer_allow_off": "peer_allows",
+    # Next leaps 41-c: a chat is sent to a computer BY its name, which the
+    # list gives.
+    "send_to_computer": "peer_allows",
     # Next leaps 44-a: an app's switch is turned off by its name, which the
     # list gives.
     "app_tasks_off": "app_tasks",
