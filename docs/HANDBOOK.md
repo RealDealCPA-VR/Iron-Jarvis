@@ -166,7 +166,8 @@ fix stays in the session's folder for you to look at. If the session has
 changes you have not committed yet, or commits you have not pushed yet,
 Iron Jarvis does not fix the checks by itself (the reviewer would read your
 work as part of the fix): the line says so and offers **Fix it**, and once
-you push them the checks of that push are watched again.
+you push them (with **Push**, or by asking the session to push) the checks
+of that push are watched again.
 The same holds in Chat › Code. While Iron Jarvis
 commits and pushes a reviewed fix, a message you send is turned away with
 *try again in a moment*. **Emergency stop**
