@@ -15,17 +15,27 @@ address (the door reads both ends off the socket, never a header).
   A5 a switched-off phone is refused on its very next request, and its
      ``/events`` socket is closed at once.
   A6 a POST or a socket with another Origin is refused; a GET is not.
+  A7 a signed-out phone is told why: the dashboard's 401 sends it to ``/``,
+     the door sends it to ``/pair?why=...`` and that page says why.
+  A8 the door answers only to its own names (an address on the allowed
+     network, a Tailscale name, a one-word name): another site's name
+     pointed at this PC (DNS rebinding) is refused, a socket too.
+  A9 the door's own pages never set a no-referrer policy (under it a
+     browser's form post carries ``Origin: null`` and pairing never works;
+     the real browser proves it in ``test_leap11a_phone_real_browser.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from datetime import timedelta
 from typing import Any
 
 import httpx
 import pytest
 
+from iron_jarvis.core.ids import utcnow
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.phone import devices as D
 from iron_jarvis.phone import door as PD
@@ -230,3 +240,101 @@ async def test_another_origin_is_refused_for_a_change_and_a_socket(setup):
     outbox, task, _ = await _open_socket(door, cookie, origin="http://elsewhere.example")
     assert (await _next(outbox)) == {"type": "websocket.close", "code": 1008}
     await asyncio.wait_for(task, 10.0)
+
+
+# --------------------------------------------------------------------------- #
+# A7 a signed-out phone is told why
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(("why", "words"), [(D.OFF, PD.SWITCHED_OFF), (D.IDLE, PD.IDLE_WORDS)])
+async def test_a_signed_out_phone_is_told_why_on_the_pairing_page(setup, monkeypatch, why, words):
+    app, door = setup
+    now = [utcnow()]
+    platform = app.state.platform
+    monkeypatch.setitem(D._STORES, platform.engine, D.PhoneDevices(platform.engine, clock=lambda: now[0]))
+    async with phone_client(door) as c:
+        cookie = await pair(door, c)
+        phone_id = cookie.split(".", 1)[0]
+        if why == D.OFF:
+            await door.switch_off(phone_id)
+        else:
+            now[0] += timedelta(days=D.IDLE_DAYS, seconds=1)
+        api = await c.get("/api/health")
+        assert api.status_code == 401 and api.json()["code"] == "phone_signed_out"
+        assert api.json()["detail"] == words
+        # the dashboard goes to "/" (lib/api phoneSignedOut); the door sends it on
+        home = await c.get("/")
+        assert home.status_code == 303 and home.headers["location"] == f"/pair?why={why}"
+        page = await c.get(home.headers["location"])
+        assert page.status_code == 200 and words in page.text.replace("&#x27;", "'")
+        assert "Code from your PC" in page.text  # and the form to pair again
+    async with phone_client(door) as fresh:
+        plain = await fresh.get("/pair")
+        assert plain.status_code == 200 and words not in plain.text and 'role="alert"' not in plain.text
+        other = await fresh.get("/pair?why=<script>")
+        assert other.status_code == 200 and 'role="alert"' not in other.text
+
+
+# --------------------------------------------------------------------------- #
+# A8 the door's own names only
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(("host", "ok"), [
+    (f"{PC}:8789", True),
+    (PC, True),
+    ("my-pc.tail1234.ts.net:8789", True),
+    ("my-pc:8789", True),
+    ("rebind.example:8789", False),
+    ("8.8.8.8:8789", False),
+    ("127.0.0.1:8789", False),
+    ("[::1]:8789", False),
+    ("", False),
+])
+async def test_the_door_answers_only_to_its_own_names(setup, host, ok):
+    _app, door = setup
+    async with phone_client(door) as c:
+        r = await c.get("/pair", headers={"Host": host})
+        if ok:
+            assert r.status_code == 200 and "Code from your PC" in r.text, (host, r.status_code)
+        else:
+            assert r.status_code == 403 and "only through Tailscale" in r.text, (host, r.status_code)
+    assert PD.host_ok({"host": host}) is ok
+
+
+async def test_a_socket_on_another_sites_name_is_refused(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        cookie = await pair(door, c)
+    outbox, task, _inbox = await _open_socket(door, cookie)
+    assert (await _next(outbox))["type"] == "websocket.accept"
+    task.cancel()
+    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    out: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    await inbox.put({"type": "websocket.connect"})
+    scope = {
+        "type": "websocket", "path": "/api/events", "raw_path": b"/api/events", "query_string": b"",
+        "headers": [(b"host", b"rebind.example:8789"), (b"origin", b"http://rebind.example:8789"),
+                    (b"cookie", f"{D.COOKIE}={cookie}".encode())],
+        "server": (PC, 8789), "client": (PHONE, 51000), "scheme": "ws", "subprotocols": [],
+        "asgi": {"version": "3.0"}, "root_path": "",
+    }
+    await asyncio.wait_for(door(scope, inbox.get, out.put), 10.0)
+    assert (await _next(out)) == {"type": "websocket.close", "code": 1008}
+
+
+# --------------------------------------------------------------------------- #
+# A9 the referrer policy
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_doors_pages_keep_the_origin_on_their_own_form_posts(setup):
+    _app, door = setup
+    async with phone_client(door) as c:
+        r = await c.get("/pair")
+    policy = r.headers["referrer-policy"]
+    assert policy == "same-origin", policy
+    assert '<meta name="referrer" content="same-origin">' in r.text
+    assert "no-referrer" not in r.text and "no-referrer" not in policy
+

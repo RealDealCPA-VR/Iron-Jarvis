@@ -6,13 +6,19 @@ Two lists decide every request the phone's door hands to the daemon:
   the PC page that does it. Secrets and keys, Terminals and every terminal
   socket, adding or removing destinations, apps, model servers, accounts,
   paired computers and phones, backup restore, app updates and quitting, the
-  cards that always ask (they wait for the PC in this version), and the doors
-  that belong to other computers and services. Body-dependent refusals live
-  where the body is read, each reading :func:`phone.context.from_phone`: the
-  ``lan_access`` / ``phone_access`` / ``phone_port`` settings
-  (``settings/writer``), turning Emergency stop off (``routes/autonomy``),
-  turning a chat's Local only off (``routes/build`` and ``chat_local_only``),
-  and a chat card that is answered one action at a time (``routes/chat``).
+  cards that always ask (they wait for the PC in this version), the doors
+  that belong to other computers and services, and every route that lets
+  another computer, app or service in (it mints or rotates a key: the task
+  door, another app's connector) or sends a key or data to a new place (a
+  webhook, a model server probe, a typed key, the calendar's private link).
+  Body-dependent refusals live where the body is read, each reading
+  :func:`phone.context.from_phone`: the ``lan_access`` / ``phone_access`` /
+  ``phone_port`` settings and every setting that sets where data goes
+  (``SettingDef.destination``, ``settings/writer``), turning Emergency stop
+  off (``routes/autonomy``), turning a chat's Local only off
+  (``routes/build`` and ``chat_local_only``), letting another app hand Jarvis
+  tasks (``routes/work_map``; turning it off is allowed), and a chat card
+  that is answered one action at a time (``routes/chat``).
 * The route census (:mod:`phone.census`): every route the phone MAY use. A
   route that is in neither list is refused ("This is not on the phone yet"),
   so a route added later is unreachable from the phone until it is classed;
@@ -104,6 +110,29 @@ REFUSED: tuple[Refusal, ...] = (
        _CONNECTIONS),
     _r("accounts", WRITES, r"^/agents/remote(/\{name\}(/inbound(/(enable|disable))?)?)?$",
        "Remote agents are added, changed and removed on your PC. Open this on your PC: Agents.", "/agents"),
+    # Second review (11-a): a route that lets another computer, app or service
+    # in (it mints or rotates a key, or opens a door) or sends a key or data
+    # to a new place is set up on the PC. ``tests/test_leap11a_phone_refusals
+    # .py`` R2b sends each through the door.
+    _r("computers", WRITES, r"^/agents/task-door/(enable|disable)$",
+       "Letting another computer send tasks here is turned on and off on your PC. Open this on your PC: "
+       "Agents.", "/agents"),
+    _r("apps", WRITES, r"^/work-record/other-apps/\{name\}/(connect|disconnect)$",
+       "Other apps are connected and disconnected on your PC. Open this on your PC: Other tools, at the foot "
+       "of the chat list.", "/chat"),
+    _r("destinations", {"POST"}, r"^/webhooks$",
+       "Webhooks are added on your PC. Open this on your PC: Webhooks.", "/webhooks"),
+    _r("destinations", {"DELETE"}, r"^/webhooks/\{slug\}$",
+       "Webhooks are removed on your PC. Open this on your PC: Webhooks.", "/webhooks"),
+    _r("other_doors", {"POST"}, r"^/webhooks/\{slug\}$",
+       "That door is for another computer or service, not for your phone.", "/settings"),
+    _r("secrets", {"POST"}, r"^/connections/endpoints/models$", _SECRETS, _CONNECTIONS),
+    _r("secrets", {"POST"}, r"^/triggers/calendar$",
+       "Your calendar's private link is set on your PC only. Open this on your PC: Rules.", "/reflex"),
+    _r("secrets", {"DELETE"}, r"^/triggers/calendar/url$",
+       "Your calendar's private link is removed on your PC. Open this on your PC: Rules.", "/reflex"),
+    _r("model_servers", {"POST"}, r"^/fleet/probe$",
+       "Model servers are added on your PC. Open this on your PC: Model servers.", "/fleet"),
     _r("computers", ANY, r"^/(peers|peer)(/|$)",
        "Paired computers are added and removed on your PC. Open this on your PC: Settings › Connections › "
        "Your other computers.", "/settings?section=connections-computers"),

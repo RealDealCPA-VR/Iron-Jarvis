@@ -131,6 +131,14 @@ _REARM_GROUPS = ("autonomy", "sentinels", "calendar", "fleet", "browser", "phone
 #: reach this PC). ``phone/allowed`` lists the routes; this is the one writer.
 PHONE_REFUSED_KEYS = frozenset({"lan_access", "phone_access", "phone_port"})
 PHONE_REFUSED_WORDS = "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings › Connections."
+#: Second review (11-a): a setting that sets WHERE data goes
+#: (``SettingDef.destination``: a model server's address, the backup copy
+#: folder) is changed on the PC: from a lost phone it would send chats, a key
+#: or the whole home to a new place.
+PHONE_PLACE_WORDS = (
+    "“{label}” sets where your data goes, so it is changed on your PC, not from your phone. Open this on "
+    "your PC: Settings."
+)
 PHONE_STOP_WORDS = (
     "Emergency stop is turned off on your PC, not from your phone. Open this on your PC: Autonomy."
 )
@@ -330,6 +338,8 @@ class ConfigWriter:
                 # The phone's door marks everything it hands in (PUT /settings,
                 # an Undo, chat's config_set in a turn typed on the phone).
                 raise SettingError(PHONE_REFUSED_WORDS.format(label=_label(key)))
+            if d.destination and from_phone() and value != getattr(cfg, d.field_name, None):
+                raise SettingError(PHONE_PLACE_WORDS.format(label=_label(key)))
             if key == "autonomy_kill_switch" and not value and from_phone():
                 # Next leaps 11-a: Emergency stop may be turned ON from the
                 # phone, never off (the Autonomy page, chat, an Undo alike).

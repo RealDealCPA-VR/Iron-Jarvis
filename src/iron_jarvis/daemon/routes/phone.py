@@ -111,7 +111,7 @@ async def switch_off(d: Any, phone_id: str) -> dict[str, Any]:
     if door is not None:
         got = await door.switch_off(phone_id)
     else:
-        got, closers = await asyncio.to_thread(D.store_for(d.platform).switch_off, phone_id)
+        got, closers = await asyncio.to_thread(lambda: D.store_for(d.platform).switch_off(phone_id))
         D.close_all(closers)
     if got is None:
         raise HTTPException(status_code=404, detail=NO_SUCH_PHONE)
@@ -164,7 +164,7 @@ def register(app: FastAPI, d: Any) -> None:
     @app.patch("/phone/devices/{phone_id}")
     async def phone_rename(request: Request, phone_id: str, body: RenameBody) -> dict[str, Any]:
         _refuse_phone(request)
-        got = await asyncio.to_thread(D.store_for(d.platform).rename, phone_id, body.name)
+        got = await asyncio.to_thread(lambda: D.store_for(d.platform).rename(phone_id, body.name))
         if got is None:
             raise HTTPException(status_code=404, detail=NO_SUCH_PHONE)
         await publish(d, "phone.changed", {"phone_id": got["id"], "what": "renamed"})
@@ -183,7 +183,7 @@ def register(app: FastAPI, d: Any) -> None:
         if door is not None:
             got = await door.remove(phone_id)
         else:
-            got, closers = await asyncio.to_thread(D.store_for(d.platform).remove, phone_id)
+            got, closers = await asyncio.to_thread(lambda: D.store_for(d.platform).remove(phone_id))
             D.close_all(closers)
         if got is None:
             raise HTTPException(status_code=404, detail=NO_SUCH_PHONE)

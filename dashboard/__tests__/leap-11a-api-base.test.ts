@@ -46,7 +46,7 @@ describe("lib/api on a paired phone", () => {
     vi.resetModules();
   });
 
-  async function onThePhone() {
+  async function onThePhone(answer?: (url: string) => Response) {
     vi.resetModules();
     const store: Record<string, string> = { ij_token: "left-over-desk-word" };
     const fetches: { url: string; init: RequestInit }[] = [];
@@ -65,6 +65,7 @@ describe("lib/api on a paired phone", () => {
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
         fetches.push({ url, init });
+        if (answer) return answer(url);
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
       }),
     );
@@ -92,5 +93,51 @@ describe("lib/api on a paired phone", () => {
     expect(api.phoneSignedOut(403, { code: "phone_refused" }, go)).toBe(false);
     expect(api.phoneSignedOut(401, { detail: "bad token" }, go)).toBe(false);
     expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  // Second review: the wiring inside api() itself, not only phoneSignedOut.
+  function answering(status: number, body: object) {
+    return () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  }
+
+  it("never raises the wrong-token signal on the phone, for the door's 403 or its 401", async () => {
+    for (const [status, body] of [
+      [403, { code: "phone_refused", detail: "Open this on your PC" }],
+      [401, { code: "phone_signed_out", detail: "switched off" }],
+    ] as const) {
+      const { api } = await onThePhone(answering(status, body));
+      const raised: boolean[] = [];
+      api.onUnauthorizedChange((on) => raised.push(on));
+      await expect(api.get("/agents/task-door")).rejects.toMatchObject({ status });
+      expect(raised).toEqual([]);
+    }
+  });
+
+  it("sends a signed-out phone back to the door's page from inside api(), and only for that 401", async () => {
+    const out = await onThePhone(answering(401, { code: "phone_signed_out", detail: "switched off" }));
+    await expect(out.api.get("/health")).rejects.toMatchObject({ status: 401 });
+    const assign = (window as unknown as { location: { assign: ReturnType<typeof vi.fn> } }).location.assign;
+    expect(assign).toHaveBeenCalledWith("/");
+    const refused = await onThePhone(answering(403, { code: "phone_refused", detail: "Open this on your PC" }));
+    await expect(refused.api.get("/health")).rejects.toMatchObject({ status: 403 });
+    const assign2 = (window as unknown as { location: { assign: ReturnType<typeof vi.fn> } }).location.assign;
+    expect(assign2).not.toHaveBeenCalled();
+  });
+
+  it("on the PC a 401 still raises the wrong-token signal (the phone's rule changes nothing there)", async () => {
+    vi.resetModules();
+    vi.stubGlobal("window", {
+      location: { ...PC, assign: vi.fn() },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      dispatchEvent: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => answering(401, { detail: "bad token" })()));
+    const api = await import("@/lib/api");
+    const raised: boolean[] = [];
+    api.onUnauthorizedChange((on) => raised.push(on));
+    await expect(api.get("/health")).rejects.toMatchObject({ status: 401 });
+    expect(raised).toEqual([true]);
   });
 });

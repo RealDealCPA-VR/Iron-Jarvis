@@ -86,6 +86,10 @@ TOO_MANY = "Too many tries. Wait a minute and try again."
 ONLY_READS = "Your phone can only open pages here."
 
 
+#: What the pairing page says to a phone the door signed out.
+PAIR_WHY = {D.OFF: SWITCHED_OFF, D.IDLE: IDLE_WORDS}
+
+
 def why_words(why: str) -> str:
     return {D.OFF: SWITCHED_OFF, D.IDLE: IDLE_WORDS}.get(why, NO_COOKIE)
 
@@ -163,6 +167,27 @@ def origin_ok(scope: dict[str, Any], headers: dict[str, str]) -> bool:
     return bool(origin) and bool(mine) and origin == mine
 
 
+def host_ok(headers: dict[str, str]) -> bool:
+    """Is the Host the phone dialled one of this PC's own names on the
+    allowed network? An address on it (``phone/network.allowed``), a
+    Tailscale name (``*.ts.net``) or a one-word name (Tailscale's short
+    names). Anything else, such as another site's name pointed at this PC's
+    address, is refused."""
+    host = headers.get("host", "").strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        name = host[1:host.find("]")] if "]" in host else ""
+    else:
+        name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if N.plain_ip(name) is not None:
+        return N.allowed(name)
+    name = name.rstrip(".")
+    if not name:
+        return False
+    return name.endswith(".ts.net") or "." not in name
+
+
 def set_cookie_header(scope: dict[str, Any], value: str) -> tuple[bytes, bytes]:
     parts = [f"{D.COOKIE}={value}", "HttpOnly", "SameSite=Strict", "Path=/",
              f"Max-Age={D.IDLE_DAYS * 86400}"]
@@ -195,6 +220,13 @@ class _Masker:
 
 
 # ----------------------------------------------------------------- the pages
+#: The door's own pages send a Referer to the door only, never off-site. Not
+#: ``no-referrer``: under it a browser's form post carries ``Origin: null``,
+#: and the pairing form (which must carry the door's own Origin) could never
+#: be sent from a real phone (second review; ``tests/test_leap11a_phone_real
+#: _browser.py`` submits the real form in a real browser).
+REFERRER_POLICY = b"same-origin"
+
 _STYLE = (
     "body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#070809;color:#e8eaed}"
     "main{max-width:26rem;margin:0 auto;padding:2rem 1.25rem}h1{font-size:1.35rem;margin:0 0 1rem}"
@@ -211,7 +243,7 @@ def _page(title: str, body: str) -> bytes:
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        f"<meta name=\"referrer\" content=\"no-referrer\"><title>{html.escape(title)}</title>"
+        f"<meta name=\"referrer\" content=\"same-origin\"><title>{html.escape(title)}</title>"
         f"<style>{_STYLE}</style></head><body><main>{body}</main></body></html>"
     ).encode("utf-8")
 
@@ -350,8 +382,9 @@ class PhoneDoor:
             )
             self._report(RuntimeError(self.error))
             return
-        # The paired phones are read into memory before the first request.
-        await asyncio.to_thread(self.store().list)
+        # The paired phones are read into memory before the first request
+        # (the store itself is built in the thread too: it creates its table).
+        await asyncio.to_thread(lambda: self.store().list())
         import httpx
         import uvicorn
 
@@ -394,7 +427,7 @@ class PhoneDoor:
         self.port = None
         # Every phone socket is closed first: uvicorn waits for them otherwise.
         try:
-            store = self.store()
+            store = await asyncio.to_thread(self.store)
             closers: list[Callable[[], None]] = []
             for phone in await asyncio.to_thread(store.list):
                 closers += await asyncio.to_thread(_take_sockets, store, phone["id"])
@@ -435,12 +468,12 @@ class PhoneDoor:
 
     async def switch_off(self, phone_id: str) -> dict[str, Any] | None:
         """Switch one phone off and close its open sockets at once."""
-        view, closers = await asyncio.to_thread(self.store().switch_off, phone_id)
+        view, closers = await asyncio.to_thread(lambda: self.store().switch_off(phone_id))
         D.close_all(closers)
         return view
 
     async def remove(self, phone_id: str) -> dict[str, Any] | None:
-        view, closers = await asyncio.to_thread(self.store().remove, phone_id)
+        view, closers = await asyncio.to_thread(lambda: self.store().remove(phone_id))
         D.close_all(closers)
         return view
 
@@ -453,6 +486,11 @@ class PhoneDoor:
             await _refuse(scope, receive, send, 403, NOT_ON_TAILSCALE)
             return
         headers = _headers(scope)
+        if not host_ok(headers):
+            # A page of another site that points its own name at this PC's
+            # address (DNS rebinding) is refused before anything is read.
+            await _refuse(scope, receive, send, 403, NOT_ON_TAILSCALE)
+            return
         path = scope.get("path") or "/"
         method = scope.get("method", "GET") if kind == "http" else "WS"
         if path == "/pair":
@@ -463,7 +501,7 @@ class PhoneDoor:
         if kind == "websocket":
             await self._socket(scope, receive, send, headers, cookie, path)
             return
-        phone_id, why, renew = await asyncio.to_thread(_check_and_touch, self.store(), cookie, address)
+        phone_id, why, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
         if not phone_id:
             # A cookie this PC does not know is cleared; a switched-off or idle
             # phone keeps its cookie, so each later visit still says why.
@@ -481,7 +519,11 @@ class PhoneDoor:
     # -------------------------------------------------------------- /pair
     async def _pair(self, scope, receive, send, headers, method) -> None:  # noqa: ANN001
         if method in ("GET", "HEAD"):
-            await _html(send, 200, pair_page())
+            # A phone the door signed out comes back here as ``?why=off`` or
+            # ``?why=idle`` (``_no_cookie``) and is told why.
+            query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+            why = (query.get("why") or [""])[-1]
+            await _html(send, 200, pair_page(PAIR_WHY.get(why, "")))
             return
         if method != "POST":
             await _html(send, 405, pair_page(ONLY_READS))
@@ -512,7 +554,7 @@ class PhoneDoor:
         address = str((scope.get("client") or ("",))[0] or "")
         try:
             view, value = await asyncio.to_thread(
-                self.store().add, form.get("name"), user_agent=headers.get("user-agent", ""), address=address,
+                lambda: self.store().add(form.get("name"), user_agent=headers.get("user-agent", ""), address=address)
             )
         except D.PhoneError as exc:
             await _html(send, 409, pair_page(str(exc)))
@@ -645,11 +687,11 @@ class PhoneDoor:
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_close_now()))
 
         address = str((scope.get("client") or ("",))[0] or "")
-        phone_id, why, number = await asyncio.to_thread(self.store().admit_socket, cookie, closer)
+        phone_id, why, number = await asyncio.to_thread(lambda: self.store().admit_socket(cookie, closer))
         if not phone_id:
             await _refuse(scope, receive, send, 403, why_words(why))
             return
-        await asyncio.to_thread(self.store().touch, phone_id, address)
+        await asyncio.to_thread(lambda: self.store().touch(phone_id, address))
 
         async def _receive() -> dict[str, Any]:
             if killed.is_set():
@@ -673,7 +715,7 @@ class PhoneDoor:
             await self.app(self._inner_scope(scope, inner, phone_id), _receive, _send)
         finally:
             FROM_PHONE.reset(token)
-            await asyncio.to_thread(self.store().drop_socket, phone_id, number)
+            await asyncio.to_thread(lambda: self.store().drop_socket(phone_id, number))
 
     # -------------------------------------------------------------- pages
     async def _page(self, scope, receive, send, headers, method, path, extra) -> None:  # noqa: ANN001
@@ -798,7 +840,7 @@ async def _html(send: Send, status: int, raw: bytes, extra: list[tuple[bytes, by
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"text/html; charset=utf-8"),
                             (b"content-length", str(len(raw)).encode()), (b"cache-control", b"no-store"),
-                            (b"x-frame-options", b"DENY"), (b"referrer-policy", b"no-referrer"),
+                            (b"x-frame-options", b"DENY"), (b"referrer-policy", REFERRER_POLICY),
                             (b"content-security-policy",
                              b"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"),
                             *(extra or [])]})

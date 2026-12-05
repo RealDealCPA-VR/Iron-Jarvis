@@ -13,6 +13,11 @@ address, as in ``test_leap11a_phone_door_auth.py``.
      who may reach this PC (``lan_access``, ``phone_access``, ``phone_port``),
      Emergency stop off (on is allowed), a chat's or a coding session's
      Local only off, and a card answered one action at a time.
+  R2b every route that lets another computer, app or service in (it mints or
+     rotates a key, or opens a door) or sends a key or data to a new place
+     is refused through the door, with no key in the answer and nothing
+     changed; the settings that set where data goes, turning "Let <app> hand
+     Jarvis tasks" on, and an Undo that lets something in again likewise.
   R5 the PC's own /phone routes refuse a phone again, behind the door.
   R6 pages: only the pages checked at 390 px open; any other page, and the
      coding view, answer "Open this on your PC".
@@ -148,6 +153,120 @@ def _template_of(app, method: str, path: str) -> tuple[str, str]:
     found = A.RouteMatcher(app).template("http", method, path[len("/api"):])
     assert found is not None, path
     return found
+
+
+# --------------------------------------------------------------------------- #
+# R2b the routes that let something in, or send a key or data somewhere new
+# --------------------------------------------------------------------------- #
+
+#: (class, method, path under /api, body): each would mint or rotate a key,
+#: open a door for another computer, app or service, or send a key or data to
+#: a place typed on the phone.
+LETS_IN: list[tuple[str, str, str, dict | None]] = [
+    ("computers", "POST", "/api/agents/task-door/enable", {"name": "laptop"}),
+    ("computers", "POST", "/api/agents/task-door/disable", {}),
+    ("accounts", "POST", "/api/agents/remote/helper/inbound/enable", {}),
+    ("accounts", "POST", "/api/agents/remote/helper/inbound/disable", {}),
+    ("apps", "POST", "/api/work-record/other-apps/codex/connect", None),
+    ("apps", "POST", "/api/work-record/other-apps/codex/disconnect", None),
+    ("destinations", "POST", "/api/webhooks",
+     {"slug": "out", "direction": "outbound", "target_url": "http://example.invalid/hook", "event_types": ["x"]}),
+    ("destinations", "DELETE", "/api/webhooks/out", None),
+    ("other_doors", "POST", "/api/webhooks/out", {"a": 1}),
+    ("secrets", "POST", "/api/connections/endpoints/models",
+     {"base_url": "http://example.invalid/v1", "protocol": "openai", "api_key": "made-up-word"}),
+    ("secrets", "POST", "/api/triggers/calendar", {"enabled": True, "ics_url": "http://example.invalid/cal.ics"}),
+    ("secrets", "DELETE", "/api/triggers/calendar/url", None),
+    ("model_servers", "POST", "/api/fleet/probe", {"base_url": "http://example.invalid/v1", "api_key_name": "x"}),
+    ("other_doors", "POST", "/api/agents/task-door/task", {"task": "x"}),
+]
+
+
+@pytest.mark.parametrize(("key", "method", "path", "body"), LETS_IN, ids=[f"{s[1]}:{s[2]}" for s in LETS_IN])
+async def test_a_route_that_lets_something_in_is_refused_with_no_key(setup, key, method, path, body):
+    app, door = setup
+    c = await paired(door)
+    async with aclosing(c):
+        r = await c.request(method, path, headers=SAME, content=None if body is None else json.dumps(body))
+        assert r.status_code == 403, (path, r.status_code, r.text)
+        got = r.json()
+        assert got["code"] == A.CODE and "token" not in got and "key" not in got
+        want = A.refusal_for(*_template_of(app, method, path))
+        assert want is not None and want.key == key and got["detail"] == want.words
+        # nothing was turned on behind the refusal
+        door_now = await c.get("/api/agents/task-door")
+        assert door_now.status_code == 200 and not door_now.json().get("enabled"), door_now.text
+        hooks = await c.get("/api/webhooks")
+        assert hooks.status_code == 200 and hooks.json()["webhooks"] == []
+
+
+async def test_the_task_door_still_turns_on_from_the_pc(setup):
+    """The same press from the PC's own port mints the key (the refusal is
+    the phone's, not the route's)."""
+    app, _door = setup
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 51000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787",
+                                 headers={"Authorization": f"Bearer {INSTALL}"}) as pc:
+        r = await pc.post("/agents/task-door/enable", json={"name": "laptop"})
+        assert r.status_code == 200, r.text
+        assert r.json().get("token")
+        await pc.post("/agents/task-door/disable", json={})
+
+
+def _place_settings() -> list[str]:
+    from iron_jarvis.tools.destinations import destination_settings
+
+    keys = sorted(destination_settings())
+    assert "custom_base_url" in keys and "backup_mirror_dir" in keys  # the table is read, not empty
+    return keys
+
+
+@pytest.mark.parametrize("key", _place_settings())
+async def test_a_setting_that_sets_where_data_goes_is_changed_on_the_pc(setup, key):
+    """Every row with ``SettingDef.destination`` (read from the schema, so a
+    new one is covered the day it is added)."""
+    app, door = setup
+    value = "http://example.invalid/somewhere-new"
+    cfg = app.state.platform.config
+    before = getattr(cfg, key)
+    c = await paired(door)
+    async with aclosing(c):
+        r = await c.put("/api/settings/values", json={"values": {key: value}}, headers=SAME)
+        assert r.status_code in (400, 403, 422), r.text
+        assert "sets where your data goes" in r.text and "on your PC, not from your phone" in r.text
+        assert getattr(cfg, key) == before
+        # the same value again is no change: it passes
+        same = await c.put("/api/settings/values", json={"values": {key: before}}, headers=SAME)
+        assert same.status_code == 200, same.text
+
+
+async def test_letting_another_app_hand_tasks_is_turned_on_on_the_pc_only(setup):
+    _app, door = setup
+    from iron_jarvis.daemon.routes.work_map import PHONE_APP_TASKS_WORDS
+
+    c = await paired(door)
+    async with aclosing(c):
+        on = await c.post("/api/work-record/other-apps/codex/tasks", json={"on": True}, headers=SAME)
+        assert on.status_code == 403 and on.json()["detail"] == PHONE_APP_TASKS_WORDS
+        off = await c.post("/api/work-record/other-apps/codex/tasks", json={"on": False}, headers=SAME)
+        assert off.status_code != 403, off.text  # turning it off reaches the switch's own answer
+
+
+@pytest.mark.parametrize("module", ["records_peers", "records_app_tasks", "records_phone"])
+def test_an_undo_that_lets_something_in_again_is_pressed_on_the_pc(setup, module):
+    import importlib
+
+    from iron_jarvis.settings import records as R
+
+    app, _door = setup
+    mod = importlib.import_module(f"iron_jarvis.settings.{module}")
+    token = FROM_PHONE.set("phone_1")
+    try:
+        with pytest.raises(R.RecordError) as got:
+            mod.restore_kind(app.state.platform, "x", {}, {"pressed": True, "now": "[]"})
+    finally:
+        FROM_PHONE.reset(token)
+    assert "on your PC, not from a phone" in str(got.value)
 
 
 # --------------------------------------------------------------------------- #
