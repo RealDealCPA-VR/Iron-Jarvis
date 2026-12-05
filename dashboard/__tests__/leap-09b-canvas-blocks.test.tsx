@@ -285,6 +285,13 @@ describe("a workflow built only by dragging", () => {
     fireEvent.change(screen.getByLabelText("Put it inside"), { target: { value: `${byName("Each name").id}:body` } });
     expect(byName("Tell").parentId).toBeUndefined();
     expect(moveThere().disabled).toBe(false);
+    // A choice belongs to the step it was made for: another step's panel
+    // (here Flag's, whose list offers the same box) starts with none chosen.
+    await select("Flag");
+    expect((screen.getByLabelText("Put it inside") as HTMLSelectElement).value).toBe("");
+    expect(moveThere().disabled).toBe(true);
+    await select("Tell");
+    fireEvent.change(screen.getByLabelText("Put it inside"), { target: { value: `${byName("Each name").id}:body` } });
     fireEvent.click(moveThere());
     expect(byName("Tell").parentId).toBe(byName("Each name").id);
     fireEvent.click(screen.getByRole("button", { name: "Take it out of “Each name”" }));

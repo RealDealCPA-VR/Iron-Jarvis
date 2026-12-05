@@ -129,6 +129,56 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Drag steps into and out of an If or a For each (v1.679.0)
+
+On the Workflows page you can now build an **If** or a **For each** on the
+canvas by hand, the same as one made in chat.
+
+- **Add one.** The small arrow beside **Add step** opens the add menu:
+  **Step**, **If** and **For each**. A new box goes where Add step would put
+  a step: at the end, or inside the box you have selected. Its panel opens
+  so you can say what it checks or works through.
+- **Drag a step into a box.** Drag any step (or a whole If or For each) over
+  a box: the list it would go into is outlined (for an If, **Then** or
+  **Otherwise**, by which half you are over). Let go and it joins that list,
+  at the place you dropped it. The steps it sat between are linked to each
+  other again.
+- **Drag a step out.** Drag a step out of its box onto the canvas: it joins
+  the workflow's own steps, in order by how far right you dropped it.
+- **Reorder inside a box.** Drag a step along its box. A box runs its steps
+  in the order shown, left to right.
+- **Without a mouse.** Tab to a step, an If or a For each and press Enter
+  (or Space) to open its panel; Escape closes it. The panel has **Where it
+  sits**: **Move earlier**, **Move later**, **Take it out of “…”** (it goes
+  just after the box), and **Put it inside…**, which lists every box and
+  lane it can go into: pick one, then press **Move it there** (looking
+  through the list with the arrow keys moves nothing, and the next
+  step's panel starts with nothing picked). A step inside a box
+  stays in its place there: the arrow keys that nudge a selected step on the
+  canvas put it straight back.
+- **What is refused.** A box cannot go inside itself, and blocks go at most
+  three deep (an If or a For each inside another). A drop like that says
+  so in one line and the step goes back where it was.
+- **Save keeps it.** Save sends the steps exactly as the boxes show them,
+  and loading the workflow again gives the same boxes in the same places.
+  A workflow built only by dragging saves and runs the same as the one chat
+  makes from the same words.
+- **The count.** The step count on the canvas, in the Load list, in
+  Saved workflows, on the starter cards, in Earlier versions and in chat
+  ("which workflows do I have?", a workflow saved or started from chat) now
+  counts the steps inside a box too: a For each holding four steps is
+  "5 steps", not "1 step".
+- **A new starter.** **Look at every file in a folder** is a For each with
+  an If inside it: it skips empty files and writes one line on each of the
+  others. Each file it reads is one model run.
+- **From chat.** "Put the Notify step inside the For each" changes the saved
+  workflow on a card you approve, with Undo, as any workflow change from
+  chat does.
+
+There is nothing to set up, no new page and no new notice.
+
+---
+
 ## This folder's record: by kind of work, with time and cost (v1.679.0)
 
 At the foot of a coding session's model menu (Chat › Code and Build › Code,
@@ -448,53 +498,6 @@ reads: it never presses, types or moves anything there.
   connected to Iron Jarvis, another computer's task, a schedule or an agent
   run. Acting in a program's window, and work with nobody there, come in
   later versions.
-
-## Drag steps into and out of an If or a For each (v1.678.0)
-
-On the Workflows page you can now build an **If** or a **For each** on the
-canvas by hand, the same as one made in chat.
-
-- **Add one.** The small arrow beside **Add step** opens the add menu:
-  **Step**, **If** and **For each**. A new box goes where Add step would put
-  a step: at the end, or inside the box you have selected. Its panel opens
-  so you can say what it checks or works through.
-- **Drag a step into a box.** Drag any step (or a whole If or For each) over
-  a box: the list it would go into is outlined (for an If, **Then** or
-  **Otherwise**, by which half you are over). Let go and it joins that list,
-  at the place you dropped it. The steps it sat between are linked to each
-  other again.
-- **Drag a step out.** Drag a step out of its box onto the canvas: it joins
-  the workflow's own steps, in order by how far right you dropped it.
-- **Reorder inside a box.** Drag a step along its box. A box runs its steps
-  in the order shown, left to right.
-- **Without a mouse.** Tab to a step, an If or a For each and press Enter
-  (or Space) to open its panel; Escape closes it. The panel has **Where it
-  sits**: **Move earlier**, **Move later**, **Take it out of “…”** (it goes
-  just after the box), and **Put it inside…**, which lists every box and
-  lane it can go into: pick one, then press **Move it there** (looking
-  through the list with the arrow keys moves nothing). A step inside a box
-  stays in its place there: the arrow keys that nudge a selected step on the
-  canvas put it straight back.
-- **What is refused.** A box cannot go inside itself, and blocks go at most
-  three deep (an If or a For each inside another). A drop like that says
-  so in one line and the step goes back where it was.
-- **Save keeps it.** Save sends the steps exactly as the boxes show them,
-  and loading the workflow again gives the same boxes in the same places.
-  A workflow built only by dragging saves and runs the same as the one chat
-  makes from the same words.
-- **The count.** The step count on the canvas, in the Load list, in
-  Saved workflows, on the starter cards, in Earlier versions and in chat
-  ("which workflows do I have?", a workflow saved or started from chat) now
-  counts the steps inside a box too: a For each holding four steps is
-  "5 steps", not "1 step".
-- **A new starter.** **Look at every file in a folder** is a For each with
-  an If inside it: it skips empty files and writes one line on each of the
-  others. Each file it reads is one model run.
-- **From chat.** "Put the Notify step inside the For each" changes the saved
-  workflow on a card you approve, with Undo, as any workflow change from
-  chat does.
-
-There is nothing to set up, no new page and no new notice.
 
 ---
 

@@ -2181,6 +2181,7 @@ function Canvas() {
             onClose={() => setSelectedId(null)}
           >
             <MoveControls
+              key={selected!.id}
               choices={moveChoices(nodes, edges, selected!.id)}
               onMove={(to) => moveSelected(selected!.id, to)}
             />
@@ -2198,6 +2199,7 @@ function Canvas() {
             problem={stepProblem && stepProblem.nodeId === selectedBlock.id ? stepProblem.words : null}
           >
             <MoveControls
+              key={selectedBlock.id}
               choices={moveChoices(nodes, edges, selectedBlock.id)}
               onMove={(to) => moveSelected(selectedBlock.id, to)}
             />
