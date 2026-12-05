@@ -310,6 +310,11 @@ describe("a workflow built only by dragging", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move earlier" }));
     steps = await saveBody();
     expect(steps[1].steps!.map((s) => s.name)).toEqual(["Big?", "Read"]);
+    // A step at the top dropped on no box only moves on the canvas.
+    const list = centerOf(nodes(), byName("List").id);
+    await drag("List", { x: list.x + 5000, y: list.y + 900 });
+    expect(centerOf(nodes(), byName("List").id).x).toBeGreaterThan(list.x + 4000);
+    expect((await saveBody()).map((s) => s.name)).toEqual(steps.map((s) => s.name));
   });
 
   it("a drop the engine would refuse is said, and the box goes back where it was", async () => {
@@ -329,6 +334,11 @@ describe("a workflow built only by dragging", () => {
     const before = { ...byName("Pair").position };
     const inside = { ...byName("Pair in").position };
     const was = await saveBody();
+    // Over a list it may not go into, nothing is outlined.
+    await drag("Pair", laneSpot("Mid", "body"), { during: true });
+    expect((byName("Mid").data as { dropLane?: string }).dropLane).toBeUndefined();
+    // (That drag is carried back to where it started before the real one.)
+    await moveOnCanvas(byName("Pair").id, before);
     await drag("Pair", laneSpot("Mid", "body"));
     expect(screen.getByTestId("edge-notice").textContent).toContain(MOVE_TOO_DEEP);
     expect(byName("Pair").parentId).toBeUndefined();
