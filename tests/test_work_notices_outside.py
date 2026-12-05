@@ -564,3 +564,123 @@ def test_the_day_limit_holds_across_every_kind(desk):
     desk.platform.config.notice_max_per_day = 0
     N.pass_once(desk.platform)
     assert _rows(desk) == []
+
+
+def test_no_on_a_folders_files_holds_until_you_work_there_again(desk):
+    garden = str(desk.tmp / "Projects" / "Garden")
+    _chat(desk, "Plan the beds", garden, days_ago=3)
+    _touch(os.path.join(garden, "soil-report.pdf"), hours_ago=5)
+    N.pass_once(desk.platform)
+    (row,) = _rows(desk, kind="new_files")
+    assert desk.client.post(f"/proposals/{row.id}/reject").status_code == 200
+    _touch(os.path.join(garden, "seed-list.pdf"), hours_ago=1)
+    N.pass_once(desk.platform)
+    assert len(_rows(desk, kind="new_files")) == 1  # the No holds: no new suggestion
+    # Work there again (two days ago), then a file arrives after it: a new one.
+    _chat(desk, "Plant the beds", garden, days_ago=2)
+    _touch(os.path.join(garden, "invoice-from-nursery.pdf"), hours_ago=1)
+    N.pass_once(desk.platform)
+    rows = _rows(desk, kind="new_files")
+    assert [r.status for r in rows] == ["rejected", "pending"]
+    # Every file newer than the LAST work there, newest first.
+    assert rows[1].decoded_evidence()[0]["text"] == "New: invoice-from-nursery.pdf, seed-list.pdf, soil-report.pdf"
+
+
+def test_a_folder_last_worked_in_more_than_30_days_ago_is_not_looked_at(desk):
+    old = str(desk.tmp / "Projects" / "Old")
+    _chat(desk, "Old work", old, days_ago=40)
+    _touch(os.path.join(old, "new.pdf"), hours_ago=2)
+    N.pass_once(desk.platform)
+    assert _rows(desk) == []
+
+
+def test_hidden_files_are_left_out(desk):
+    garden = str(desk.tmp / "Projects" / "Garden")
+    _chat(desk, "Plan the beds", garden, days_ago=3)
+    _touch(os.path.join(garden, ".hidden-note"), hours_ago=5)
+    marked = os.path.join(garden, "marked-hidden.txt")
+    _touch(marked, hours_ago=5)
+    if os.name == "nt":
+        import ctypes
+
+        assert ctypes.windll.kernel32.SetFileAttributesW(marked, 0x2)  # FILE_ATTRIBUTE_HIDDEN
+        t = time.time() - 5 * 3600
+        os.utime(marked, (t, t))
+    else:
+        os.rename(marked, os.path.join(garden, ".marked-hidden.txt"))
+    N.pass_once(desk.platform)
+    assert _rows(desk) == []
+
+
+def test_only_a_folder_on_this_pc_is_looked_at():
+    home = os.path.expanduser("~")
+    assert N._on_this_pc(r"\\server\share\Garden", None) is False
+    assert N._on_this_pc("//server/share/Garden", None) is False
+    assert N._on_this_pc("C:" + chr(92), None) is False
+    assert N._on_this_pc("D:", None) is False
+    assert N._on_this_pc("/", None) is False
+    assert N._on_this_pc(home, None) is False
+    assert N._on_this_pc(os.path.join(home, "ij-home", "workspaces", "x"), os.path.join(home, "ij-home")) is False
+    assert N._on_this_pc(os.path.join(home, "Projects", "Garden"), os.path.join(home, "ij-home")) is True
+
+
+def test_a_meeting_that_has_started_is_no_longer_true(desk):
+    baker = str(desk.tmp / "Clients" / "Baker")
+    tid = _chat(desk, "Garden plan", baker, days_ago=1)
+    _open_item(desk, tid, "Send the planting schedule")
+    starts = datetime.now(timezone.utc) + timedelta(days=2)
+    desk.platform.secrets.set("calendar_ics_url", "https://calendar.example.test/feed.ics")
+    desk.ics = _ics("Call with Baker", starts)
+    desk.platform.config.notice_calendar = True
+    N.pass_once(desk.platform)
+    (row,) = _rows(desk, kind="coming_up")
+    later = (starts + timedelta(minutes=1)).replace(tzinfo=None)
+    assert N.still_true(desk.platform, row.id, now=later) is False
+    assert _rows(desk, kind="coming_up")[0].status == "withdrawn"
+
+
+def test_mail_older_than_30_days_is_no_longer_chased(desk):
+    _unanswered(desk)
+    desk.platform.config.notice_mail = True
+    N.pass_once(desk.platform)
+    (row,) = _rows(desk)
+    assert N.still_true(desk.platform, row.id, now=(utcnow() + timedelta(days=25))) is False
+
+
+@pytest.mark.asyncio
+async def test_chat_lists_a_mail_suggestion_without_its_words_where_the_model_may_leave_the_pc(desk, monkeypatch):
+    from iron_jarvis.providers import egress
+
+    _unanswered(desk)
+    desk.platform.config.notice_mail = True
+    N.pass_once(desk.platform)
+    monkeypatch.setattr(egress, "may_recall_local_only_chats", lambda: False)
+    tool = desk.platform.registry.get("suggestion_list")
+    out = await tool.execute({}, SimpleNamespace(session_id="chat", turn_id="t"))
+    assert out.ok, out.error
+    assert "spring garden" not in out.output and "Pat Baker" not in out.output
+    # The offer of the calendar is not shown (no link), the mail's is answered.
+    monkeypatch.setattr(egress, "may_recall_local_only_chats", lambda: True)
+    out = await tool.execute({}, SimpleNamespace(session_id="chat", turn_id="t"))
+    assert "spring garden" in out.output
+
+
+def test_turning_the_mail_or_the_calendar_on_from_chat_asks_every_time():
+    from iron_jarvis.settings import schema
+
+    for key in ("notice_mail", "notice_calendar"):
+        row = schema.get(key)
+        assert row is not None and row.unset_ok is True
+        assert row.tier_for(True) == "ask-floor" and row.tier_for(False) == "allow"
+
+
+def test_the_chat_door_for_a_mail_suggestion_is_the_ask_door_only():
+    from iron_jarvis.daemon import doors
+
+    door = N.CHAT_ASK_DOOR + "Draft%20a%20follow-up"
+    got = doors.door_for("suggestion_answer", SimpleNamespace(data={"door": door}))
+    assert got == {"href": door, "label": "Open a chat with the request"}
+    # Any other shape opens Improvements, never the address it carried.
+    for bad in (door + "&folder=x", "/chat?new=1&ask=a b", "https://example.test/chat?new=1&ask=x"):
+        assert doors.door_for("suggestion_answer", SimpleNamespace(data={"door": bad})) == {
+            "href": "/improvements", "label": "Open Improvements"}
