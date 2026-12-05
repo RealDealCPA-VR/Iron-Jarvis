@@ -626,6 +626,97 @@ async def test_work_not_committed_yet_is_never_fixed_over_nor_pushed(app, tmp_pa
     assert (w.wt / "mine.txt").exists() and "mine.txt" in git("status", "--porcelain", cwd=w.wt)
 
 
+async def test_commits_not_pushed_yet_are_never_fixed_over(app, tmp_path, fake, model, monkeypatch):
+    """22-c review 3 (the same kind, one step on): the user COMMITTED work
+    in the session and did not push it. A fix turn over it would have the
+    reviewer read that commit as part of "the fix", spend the round, and end
+    at the push step's refusal. No fix turn starts, nothing more is read
+    from GitHub, and why is said."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake)
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    await w.step()
+    assert w.rec()["state"] == CI.FIX_DUE, w.rec()
+    reads = len(fake.calls("pr", "view"))
+    for _ in range(2):
+        await w.step()
+    await w.settle_review()
+    rec = w.rec()
+    assert rec["state"] == CI.ASKING and int(rec.get("rounds") or 0) == 0, rec
+    assert model.fix_prompts == [] and reviewer.jobs == [] and w.remote_sha() == w.sha0
+    assert len(fake.calls("pr", "view")) == reads, "GitHub was read for a fix that could not start"
+    lines = w.ci_lines()
+    assert len(lines) == 1 and W.NOT_PUSHED_WORDS in lines[0]["content"], lines
+
+
+async def test_a_commit_of_the_users_on_the_side_branch_stops_the_next_round(
+        app, tmp_path, fake, model, monkeypatch):
+    """The same kind in a later round: Iron Jarvis's own side-branch commit
+    is fine, a commit the user made on top of it is not."""
+    reviewer = FakeReviewer(["bad", "good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake)
+    await _to_review(w)
+    await w.settle_review()
+    rec = w.rec()
+    assert rec["state"] == CI.FIX_DUE and rec["own_commits"], rec
+    (w.wt / "mine.txt").write_text("the user's own work\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    await w.step()
+    rec = w.rec()
+    assert rec["state"] == CI.ASKING and rec["rounds"] == 1, rec
+    assert len(model.fix_prompts) == 1 and len(reviewer.jobs) == 1 and w.remote_sha() == w.sha0
+    assert W.NOT_PUSHED_WORDS in w.ci_lines()[-1]["content"] and rec["side_branch"] in w.ci_lines()[-1]["content"]
+
+
+async def test_work_written_while_the_pull_request_is_read_is_never_fixed_over(app, tmp_path, fake, model,
+                                                                              monkeypatch):
+    """The folder is read again AFTER the fix is claimed: work the user
+    wrote while the pull request and its logs were read stops it all the
+    same."""
+    reviewer = FakeReviewer(["good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake)
+    real, said = W.folder_ready, []
+
+    def racing(sid, facts, base, own=None):
+        got = real(sid, facts, base, own)
+        said.append(got)
+        if len(said) == 1:
+            (w.wt / "mine.txt").write_text("written meanwhile\n", encoding="utf-8")
+        return got
+
+    monkeypatch.setattr(W, "folder_ready", racing)
+    await w.step()
+    await w.step()
+    rec = w.rec()
+    assert said == ["", W.CHANGES] and rec["state"] == CI.ASKING and int(rec.get("rounds") or 0) == 0, (said, rec)
+    assert model.fix_prompts == [] and reviewer.jobs == []
+
+
+async def test_folder_ready_answers_each_kind_of_the_users_own_work(app, tmp_path, fake, model):
+    """Every answer of ``folder_ready``, read against a real copy."""
+    w = await _world(app, tmp_path, fake)
+    facts = B.facts_of(setup_of(app, w.sid))
+    assert W.folder_ready(w.sid, facts, w.sha0, []) == ""
+    (w.wt / "mine.txt").write_text("mine\n", encoding="utf-8")
+    assert W.folder_ready(w.sid, facts, w.sha0, []) == W.CHANGES
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", "My own work", cwd=w.wt)
+    mine = git("rev-parse", "HEAD", cwd=w.wt)
+    assert W.folder_ready(w.sid, facts, w.sha0, []) == W.COMMITS
+    assert W.folder_ready(w.sid, facts, w.sha0, [mine]) == "", "Iron Jarvis's own commit is not the user's"
+    assert W.folder_ready(w.sid, facts, mine, []) == "", "the failing head itself"
+    assert W.folder_ready(w.sid, facts, "", []) == W.UNKNOWN
+    assert W.folder_ready(w.sid, facts, "0" * 40, []) == W.ELSEWHERE
+    git("reset", "-q", "--hard", "HEAD~2", cwd=w.wt)
+    assert W.folder_ready(w.sid, facts, w.sha0, []) == W.ELSEWHERE, "a copy behind the failing head"
+
+
 async def test_turning_it_off_watches_nothing(app, tmp_path, fake, model, monkeypatch):
     w = await _world(app, tmp_path, fake)
     app.state.platform.config.ci_autofix = False
