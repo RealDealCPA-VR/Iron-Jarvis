@@ -1695,19 +1695,34 @@ def _backfill_hosted(engine: Any, home: Any) -> int:
             #: The tool each message went to (its user event, v1.545.0): a
             #: session that switched tools keeps each reply with its writer.
             tool_of: dict[str, str] = {}
+            #: 28-b: each turn whose OWN start (its ``user`` event, always a
+            #: turn's first) is in the lines read. The tail (and the log's
+            #: own bound) can cut the oldest turn's head: that turn gets no
+            #: kind and no time (its first steps and its start are gone), so
+            #: a half-read turn never stores a wrong reading for good.
+            begun: set[str] = set()
             for ev in events:
                 if ev.get("type") == "proof" and ev.get("state") == "done" and ev.get("for_turn"):
                     checks[str(ev["for_turn"])] = _checked(ev.get("tests"))
                 tid = str(ev.get("turn") or "")
                 if tid:
                     by_turn.setdefault(tid, []).append(ev)
-                    if ev.get("type") == "user" and str(ev.get("tool") or "").strip():
-                        tool_of.setdefault(tid, str(ev["tool"]).strip())
+                    if ev.get("type") == "user":
+                        begun.add(tid)
+                        if str(ev.get("tool") or "").strip():
+                            tool_of.setdefault(tid, str(ev["tool"]).strip())
             current = str(getattr(row, "harness", "") or "")
             parked: "dict[str, Any] | None" = None
             for tid, evs in by_turn.items():
                 if not hosted_changed(evs, folder):
                     continue
+                if tid not in begun:
+                    # Its start was cut off, and with it the tool it was sent
+                    # to: in a session that switched tools it is not counted.
+                    if parked is None:
+                        parked = _parked_tools(home, row.id)
+                    if parked:
+                        continue
                 tool = tool_of.get(tid) or current
                 if tool == current:
                     model = str(getattr(row, "model", "") or "")
@@ -1721,6 +1736,8 @@ def _backfill_hosted(engine: Any, home: Any) -> int:
                         continue
                     model = str(parked[tool].get("model") or "")
                 kind, secs, usage = hosted_details(evs, folder)
+                if tid not in begun:
+                    kind, secs = "", None  # its start was cut off: the usage (sent at its end) stands
                 n += int(note_hosted_reply(engine, row.id, tid, checked=checks.get(tid, ""),
                                            source=SOURCE_BACKFILL, verdict=verdict, how=how,
                                            tool=tool, model=model, kind=kind, seconds=secs, usage=usage))

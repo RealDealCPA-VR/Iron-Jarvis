@@ -18,7 +18,8 @@ Pinned:
   attempt, a Build › Code reply's events); a row written first by a check
   takes them later and never loses the first reading;
 * the one-time pass gives the rows already on record their details and
-  writes no new row and changes no verdict;
+  writes no new row and changes no verdict; a Build › Code turn whose start
+  the log lost gets no kind and no time from either one-time pass;
 * the panel's words: every figure carries its count, no percentage and no
   "best"; the nightly test's rows are never read; the route through the REAL
   app; chat's ``coding_record`` says the same, and holds Local only pieces
@@ -495,6 +496,75 @@ def test_the_one_time_pass_gives_old_rows_their_details_and_writes_no_new_row(en
     assert after["tries:a1:try1"].kind == SB.KIND_FIX
     assert after["app_1:u1"].kind == SB.KIND_FIX
     assert SB.fill_details(engine, home) == -1, "once per database"
+
+
+def _cut_log(engine, home, sid: str = "cut_1") -> None:
+    """A Build › Code session whose log lost its oldest lines: turn ``u1``
+    has no ``user`` event left (its start and its first steps are gone),
+    ``u2`` is whole and starts 30 minutes before it ends."""
+    from pathlib import Path
+
+    from iron_jarvis.hosted.events import session_dir
+    from iron_jarvis.hosted.models import HostedSessionRecord
+
+    with session_scope(engine) as db:
+        db.add(HostedSessionRecord(id=sid, harness="codex", folder=REPO, model="gpt-x"))
+        db.commit()
+    log = Path(session_dir(home, sid))
+    log.mkdir(parents=True, exist_ok=True)
+    events = [
+        {"type": "tool", "turn": "u1", "kind": "edit", "status": "done", "path": f"{REPO}/a.py",
+         "at": "2026-12-01T09:29:00Z"},
+        {"type": "usage", "turn": "u1", "input": 300, "output": 100, "list_price": True,
+         "at": "2026-12-01T09:29:50Z"},
+        {"type": "done", "turn": "u1", "stop": "completed", "at": "2026-12-01T09:30:00Z"},
+        {"type": "user", "turn": "u2", "text": "and this", "at": "2026-12-01T10:00:00Z"},
+        {"type": "tool", "turn": "u2", "kind": "write", "status": "done", "path": f"{REPO}/b.py",
+         "at": "2026-12-01T10:29:00Z"},
+        {"type": "usage", "turn": "u2", "input": 40, "output": 10, "list_price": True,
+         "at": "2026-12-01T10:29:50Z"},
+        {"type": "done", "turn": "u2", "stop": "completed", "at": "2026-12-01T10:30:00Z"},
+    ]
+    (log / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("pass_", ["backfill", "fill_details"])
+def test_a_turn_whose_start_the_log_lost_gets_no_kind_and_no_time_from_either_one_time_pass(engine, tmp_path, pass_):
+    """The one-time passes read a session's log from its tail, and the log
+    drops its oldest lines: a turn whose ``user`` event is gone never gets a
+    kind or a time (the first reading stands, so a wrong one would stay for
+    good); its usage, sent at its end, stands. A whole turn is timed from its
+    own start."""
+    from sqlalchemy import text
+
+    home = tmp_path / "home"
+    _cut_log(engine, home)
+    assert SB.backfill(engine, home) == 2
+    if pass_ == "fill_details":
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE codingoutcome SET kind=NULL, seconds=NULL, usage_json=NULL"))
+        assert SB.fill_details(engine, home) == 0
+    cut, whole = row(engine, "cut_1:u1"), row(engine, "cut_1:u2")
+    assert (cut.kind or "", cut.seconds) == ("", None), "a half-read turn is never given a kind or a time"
+    assert SB.usage_of(cut) == {SB.PLAN_TOKENS: 400}
+    assert (whole.kind, whole.seconds, SB.usage_of(whole)) == (SB.KIND_FIX, 1800.0, {SB.PLAN_TOKENS: 50})
+
+
+def test_a_turn_whose_start_the_log_lost_is_not_counted_in_a_session_that_switched_tools(engine, tmp_path):
+    """The cut-off ``user`` event also named the tool the turn was sent to: in
+    a session that switched tools, the turn is never credited to a guess."""
+    from pathlib import Path
+
+    from iron_jarvis.hosted import tool_switch as TS
+    from iron_jarvis.hosted.events import session_dir
+
+    home = tmp_path / "home"
+    _cut_log(engine, home)
+    (Path(session_dir(home, "cut_1")) / TS.FILE).write_text(json.dumps({"parked": {
+        "claude-code": {"hid": "h-1", "model": "claude-opus-5-5"},
+    }}), encoding="utf-8")
+    assert SB.backfill(engine, home) == 1
+    assert {r.ref for r in _all(engine)} == {"cut_1:u2"}
 
 
 def _all(engine) -> list[SB.CodingOutcome]:
