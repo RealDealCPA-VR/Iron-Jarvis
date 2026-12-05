@@ -162,6 +162,8 @@ const ACCEPTED_WORDS: Record<string, string> = {
   // Next leaps 03-a: a watcher's files (a run); a Yes that opens a chat
   // says so in the route's own note, which wins.
   noticed: "Started. It is running now.",
+  // Next leaps 03-c (the route's own note wins when it has one).
+  notice_offer: "It is on. Iron Jarvis looks every few hours.",
 };
 
 export function acceptedWords(kind: string): string {
@@ -224,6 +226,8 @@ const DECISION_PATHS: RegExp[] = [
   /^\/memory\/meaning\/(choose|decline)$/,
   // Next leaps 14-b: recaps of agent runs, offered once (no id: there is one).
   /^\/work-record\/run-recaps\/(on|decline)$/,
+  // Next leaps 03-c: the mail's and the calendar's switch, each offered once.
+  /^\/notices\/(mail|calendar)\/(on|decline)$/,
   // Next leaps 20-a: a thing you asked for that Iron Jarvis can't do yet.
   new RegExp(`^/capability/misses/${ID}/(note|decline)$`),
   // Next leaps 19-b: an offer to run a repeated task by itself.
@@ -295,6 +299,12 @@ export function offerRehearsalId(item: ImprovementItem): string {
  * folder URL-quoted). Only that one shape is ever opened ("" otherwise).
  */
 const NOTICE_DOOR = /^\/chat\?new=1&folder=[A-Za-z0-9%._~-]{1,1200}$/;
+/**
+ * Next leaps 03-c: a Yes to mail waiting for a reply opens a NEW chat with
+ * the request waiting in the box (`/chat?new=1&ask=…`, the words URL-quoted;
+ * the chat page fills the box and never sends). Never with a folder too.
+ */
+const NOTICE_ASK_DOOR = /^\/chat\?new=1&ask=[A-Za-z0-9%._~-]{1,3600}$/;
 
 /**
  * Problem reports 2c: a card's report, word for word (everything that would
@@ -345,7 +355,7 @@ export function reportOpenUrl(answer: unknown): string {
 export function noticeDoor(answer: unknown): string {
   const r = record(answer);
   const door = r && typeof r.door === "string" ? r.door : "";
-  return NOTICE_DOOR.test(door) ? door : "";
+  return NOTICE_DOOR.test(door) || NOTICE_ASK_DOOR.test(door) ? door : "";
 }
 
 /**

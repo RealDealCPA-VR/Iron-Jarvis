@@ -189,6 +189,9 @@ def _clean_name(raw: Any) -> str:
 #: Next leaps 03-a: the one address a suggestion's Yes may open from chat:
 #: a new chat in a folder (the folder URL-quoted, so no other character).
 _NOTICE_DOOR = re.compile(r"/chat\?new=1&folder=[A-Za-z0-9%._~-]{1,1200}")
+#: 03-c: a new chat with a request waiting in the box (mail waiting for a
+#: reply); the page fills the box and never sends.
+_NOTICE_ASK_DOOR = re.compile(r"/chat\?new=1&ask=[A-Za-z0-9%._~-]{1,3600}")
 
 
 def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
@@ -215,6 +218,8 @@ def door_for(tool_name: str, result: Any) -> dict[str, str] | None:
             door = data.get("door") if isinstance(data, dict) else None
             if isinstance(door, str) and _NOTICE_DOOR.fullmatch(door):
                 return {"href": door, "label": "Open a chat in that folder"}
+            if isinstance(door, str) and _NOTICE_ASK_DOOR.fullmatch(door):
+                return {"href": door, "label": "Open a chat with the request"}
         except Exception:  # noqa: BLE001 — no door beats no reply
             pass
     if tool_name in ("app_tasks", "app_tasks_off"):
