@@ -123,6 +123,11 @@ describe("the card of a record that waits to be kept", () => {
     expect(keep.className).not.toContain("border");
     expect(undo.className).not.toContain("border");
     expect(rehearse.className).not.toBe(keep.className);
+    // Rehearse is the PRIMARY button (ui.tsx: primary = btn-accent); the
+    // other two are not.
+    expect(rehearse.className).toContain("btn-accent");
+    expect(keep.className).not.toContain("btn-accent");
+    expect(undo.className).not.toContain("btn-accent");
   });
 
   it("Rehearse starts the rehearsal and shows its report on the card", async () => {
@@ -203,5 +208,21 @@ describe("the bell", () => {
       title: "Your rule “Release notes” was rehearsed on a real one",
       quiet: true,
     });
+    expect(item?.body).toBe("Nothing was changed. Keep it on its report to let it run for real.");
+  });
+
+  it("a rehearsal that failed never offers Keep it (a failed report cannot be kept)", () => {
+    const item = toActivity({
+      id: "e2",
+      type: "rehearsal.ready",
+      session_id: null,
+      ts: "2026-12-04T09:00:00Z",
+      payload: { rehearsal_id: "reh_2", kind: "schedule", subject_id: "s", name: "Morning", status: "failed", thread_id: "chat_1" },
+    });
+    expect(item).toMatchObject({ title: "Your schedule “Morning” could not be rehearsed", quiet: true });
+    expect(item?.body).not.toContain("Keep it on its report");
+    expect(item?.body).toBe(
+      "Nothing was changed. Its report says why: rehearse it again, or keep it without rehearsing.",
+    );
   });
 });

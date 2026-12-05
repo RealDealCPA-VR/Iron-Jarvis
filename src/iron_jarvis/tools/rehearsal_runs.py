@@ -66,6 +66,15 @@ class RehearsalRefused(Exception):
         self.status = status
 
 
+def _shape_of(kind: str, subject: Any) -> str:
+    """What the subject being rehearsed does (``rehearse_first.subject_shape``
+    of the object its run is made from), written on its record so Keep it
+    can tell an edit since. Pure."""
+    from .rehearse_first import subject_shape
+
+    return subject_shape(kind, subject)
+
+
 def _store(platform: Any) -> RehearsalStore:
     return RehearsalStore(platform.engine)
 
@@ -220,14 +229,16 @@ async def start(platform: Any, kind: str, ident: str) -> dict[str, Any]:
             raise RehearsalRefused("Rules are not running in this copy of Iron Jarvis.", status=409)
         sample = router.sample_for(subject)
         rec = await asyncio.to_thread(
-            lambda: store.create(kind="rule", subject_id=subject.id, name=subject.name or subject.id, sample=sample)
+            lambda: store.create(kind="rule", subject_id=subject.id, name=subject.name or subject.id, sample=sample,
+                                 shape=_shape_of("rule", subject))
         )
         await asyncio.to_thread(record_side_doors, platform, "rule", subject, rec.id)
         res = await router.rehearse(subject, sample, rehearsal=rec.id)
         await asyncio.to_thread(_settle_start, store, rec.id, res)
     else:
         rec = await asyncio.to_thread(
-            lambda: store.create(kind="schedule", subject_id=subject.id, name=subject.name, sample={})
+            lambda: store.create(kind="schedule", subject_id=subject.id, name=subject.name, sample={},
+                                 shape=_shape_of("schedule", subject))
         )
         rehearse = getattr(platform, "rehearse_scheduled", None)
         if rehearse is None:
@@ -444,7 +455,8 @@ async def _start_workflow(platform: Any, store: RehearsalStore, subject: Any) ->
     from ..workflows.engine import STARTED_BY_PERSON, WorkflowEngine
 
     rec = await asyncio.to_thread(
-        lambda: store.create(kind="workflow", subject_id=subject.id, name=subject.name, sample={})
+        lambda: store.create(kind="workflow", subject_id=subject.id, name=subject.name, sample={},
+                             shape=_shape_of("workflow", subject))
     )
 
     def _failed(words: str) -> None:
@@ -581,7 +593,8 @@ async def _start_goal(platform: Any, store: RehearsalStore, goal: Any) -> dict[s
     rehearsal=)``) in the background: its books are not touched."""
     engine = getattr(platform, "goal_engine", None)
     rec = await asyncio.to_thread(
-        lambda: store.create(kind="goal", subject_id=goal.id, name=goal.name or goal.id, sample={})
+        lambda: store.create(kind="goal", subject_id=goal.id, name=goal.name or goal.id, sample={},
+                             shape=_shape_of("goal", goal))
     )
     if engine is None:
         await asyncio.to_thread(
@@ -727,33 +740,97 @@ async def keep(platform: Any, rehearsal_id: str) -> dict[str, Any]:
             _limits.unchanged, platform, rec, rule
         ):
             raise RehearsalRefused(_limits.STALE_WORDS, status=409)
-    when = utcnow()
-    stamped = await asyncio.to_thread(store.stamp_subject, rec, when)
-    if not stamped:
-        what = rec.subject_kind if rec.subject_kind in ("rule", "workflow", "goal") else "schedule"
+    from . import rehearse_first as RF
+
+    # Leap 06-c (review): Keep it approves what THIS rehearsal showed, for
+    # every kind and every rule action: a subject that changed since (a
+    # schedule's task, a rule's what-it-does, a workflow's steps) keeps
+    # nothing, is not stamped, and never goes live. Asked first, read-only
+    # (so nothing is written for a stale one), then again inside the ONE
+    # locked transaction that stamps it and makes it live
+    # (``rehearse_first.keep_subject``).
+    what = rec.subject_kind if rec.subject_kind in ("rule", "workflow", "goal") else "schedule"
+    now_shape = await asyncio.to_thread(RF.current_shape, platform.engine, rec.subject_kind, rec.subject_id)
+    if now_shape is None:
         raise RehearsalRefused(f"The {what} it rehearsed is no longer there.", status=404)
+    waits = RF.LIVE
+    if rec.subject_kind in RF.KINDS:
+        waits = await asyncio.to_thread(RF.stored_mode, platform.engine, rec.subject_kind, rec.subject_id)
+    said = str(getattr(rec, "subject_shape", "") or "")
+    if (said and said != now_shape) or (not said and waits not in (None, RF.LIVE)):
+        raise RehearsalRefused(RF.stale_words(rec.subject_kind), status=409)
+    kept_limits = None
     if rec.subject_kind == "rule":
         # Leap 05-c: Keep it on a rule's rehearsal writes its LIMITS from
         # what this rehearsal listed: the folders it may write in and an OK
-        # for each step that would have asked (``reflex/limits.keep``).
+        # for each step that would have asked (``reflex/limits.keep``),
+        # BEFORE it can go live (a real signal never runs without them).
         from ..reflex import limits as _limits
 
-        await asyncio.to_thread(_limits.keep, platform, rec, rec.subject_id)
+        kept_limits = await asyncio.to_thread(_limits.keep, platform, rec, rec.subject_id)
+    also = ""
+    if kept_limits and kept_limits.get("pinned_root"):
+        # Keep it pinned the rule's folder itself: that change is its own.
+        from types import SimpleNamespace
+
+        from ..reflex import limits as _limits
+
+        rule_then = await asyncio.to_thread(platform.reflex.get, rec.subject_id)
+        if rule_then is not None:
+            # Accepted only when, without that folder, it is still what the
+            # rehearsal showed (an edit's change of anything is not).
+            fields = {k: getattr(rule_then, k, None) for k in _limits.LIMITS_FIELDS}
+            fields["workspace_root"] = ""
+            if said and _limits.shape(SimpleNamespace(**fields)) == said:
+                also = _limits.shape_pinned(SimpleNamespace(**fields), kept_limits["pinned_root"])
+    when = utcnow()
+    got = await asyncio.to_thread(lambda: RF.keep_subject(platform.engine, rec, when, also=also))
+    if got["status"] != "ok":
+        if kept_limits:
+            # An edit landed between the check and the keep: the Limits
+            # just written are for a rehearsal of what it no longer does.
+            await asyncio.to_thread(_drop_limits, platform, rec.subject_id, kept_limits)
+        if got["status"] == "gone":
+            raise RehearsalRefused(f"The {what} it rehearsed is no longer there.", status=404)
+        raise RehearsalRefused(RF.stale_words(rec.subject_kind), status=409)
     await asyncio.to_thread(lambda: store.update(rec.id, kept_at=when))
     live_words = ""
-    if rec.subject_kind in ("rule", "schedule", "goal"):
+    if rec.subject_kind in RF.KINDS and got.get("previous") not in (None, RF.LIVE):
         # Leap 06-c: Keep it is the yes. A rule, schedule or goal Jarvis made
         # in chat that waited to be kept runs for real from now on (a goal's
         # first try starts; a one-time schedule whose time went by runs now).
-        from . import rehearse_first as RF
-
-        went = await RF.go_live(platform, rec.subject_kind, rec.subject_id)
-        if went.get("ok") and went.get("previous") not in (None, RF.LIVE):
-            live_words = " ".join(w for w in (RF.RUNS_FOR_REAL_WORDS + ".", str(went.get("words") or "")) if w)
+        went = await RF.went_live(platform, rec.subject_kind, rec.subject_id, got.get("previous"))
+        live_words = " ".join(w for w in (RF.RUNS_FOR_REAL_WORDS + ".", str(went.get("words") or "")) if w)
     view = await asyncio.to_thread(report, platform, rec.id)
     if live_words:
         view["live_words"] = live_words
     return view
+
+
+def _drop_limits(platform: Any, rule_id: str, kept: dict[str, Any]) -> None:
+    """Take back the Limits a refused Keep it just wrote (their OKs are
+    revoked). Only when they are still the ones it wrote. Never raises."""
+    try:
+        from ..reflex import limits as _limits
+        from ..reflex.models import ReflexRule
+
+        grants = getattr(platform, "grants", None)
+        if grants is not None:
+            _limits.drop_kept_grants(grants, kept.get("grants") or [])
+        with session_scope(platform.engine) as db:
+            row = db.get(ReflexRule, rule_id)
+            if row is not None and _limits.decoded(row).get("rehearsal_id") == kept.get("rehearsal_id"):
+                row.limits_json = ""
+                pinned = str(kept.get("pinned_root") or "")
+                if pinned and str(row.workspace_root or "") == pinned:
+                    row.workspace_root = ""
+                db.add(row)
+                db.commit()
+    except Exception:  # noqa: BLE001
+        from ..core.logging import get_logger
+
+        get_logger(__name__).warning(
+            "rule %s: the Limits of a refused Keep it could not be taken back", rule_id, exc_info=True)
 
 
 #: A finished report not kept yet is offered again on its page for this

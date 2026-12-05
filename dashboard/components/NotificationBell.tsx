@@ -888,7 +888,11 @@ export function toActivity(e: IJEvent): ActivityItem | null {
       title: failed
         ? `Your ${kind}${name ? ` “${name}”` : ""} could not be rehearsed`
         : `Your ${kind}${name ? ` “${name}”` : ""} was rehearsed on a real one`,
-      body: "Nothing was changed. Keep it on its report to let it run for real.",
+      // A failed rehearsal cannot be kept (the daemon refuses Keep it on a
+      // report that is not ready), so its row offers only what exists.
+      body: failed
+        ? "Nothing was changed. Its report says why: rehearse it again, or keep it without rehearsing."
+        : "Nothing was changed. Keep it on its report to let it run for real.",
       quiet: true,
     };
   }

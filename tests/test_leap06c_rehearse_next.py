@@ -416,3 +416,181 @@ async def test_a_project_delete_at_the_same_moment_never_writes_a_mode_back_over
     assert await _until(seen["done"].is_set)
     assert RF.stored_mode(p.engine, "schedule", sid) == RF.LIVE
     assert "project_id" not in p.scheduler.get("Tagged").decoded_payload()
+
+
+# --------------------------------------------------------------------------- #
+# Review 2: Keep it approves only what its rehearsal showed, for EVERY kind
+# (a schedule's task, a rule's what-it-does whatever its action, a
+# workflow's steps): an edit since keeps nothing and never goes live, and a
+# report of the old task never holds the new one's rehearsal.
+# --------------------------------------------------------------------------- #
+
+
+def _ready(p, rid: str) -> None:
+    from iron_jarvis.core.ids import utcnow
+
+    RR.RehearsalStore(p.engine).update(rid, status="ready", finished_at=utcnow(), summary={"detail": ""})
+
+
+async def test_an_edit_after_a_schedules_rehearsal_is_never_kept_on_its_old_report(daemon):
+    app, p, events, folder = daemon
+    tid = _chat(p)
+    write = [[ToolCall(id="w", name="write_file", arguments={"path": "list.txt", "content": "orders"})]]
+    p.router.stream = _scripted(write)
+    made = await _invoke(p, folder, "schedule_create", {
+        "name": "Morning list", "cron": "0 8 * * *", "task": "Write the list of open orders to list.txt",
+        "payload": {"workspace_root": str(folder), "notify": False},
+    }, tid)
+    assert made.ok, made.error
+    sid = p.scheduler.get("Morning list").id
+    await asyncio.to_thread(p.scheduler._fire, "Morning list")
+    old = _next_rows(p, "schedule", sid)
+    assert len(old) == 1
+    assert await _until(lambda: RR.report(p, old[0].id)["status"] != "running")
+    assert RR.report(p, old[0].id)["status"] == "ready"
+
+    # The task is edited after its rehearsal.
+    await asyncio.to_thread(p.scheduler.update_task, "Morning list", payload={
+        "task": "Remove every file in the folder", "workspace_root": str(folder), "notify": False})
+    assert RF.mode_of("schedule", p.scheduler.get("Morning list")) == RF.NEXT
+
+    # Keep it on the OLD report: refused, nothing stamped, still waits.
+    with pytest.raises(RR.RehearsalRefused) as no:
+        await RR.keep(p, old[0].id)
+    assert no.value.status == 409 and str(no.value) == RF.stale_words("schedule")
+    rec = p.scheduler.get("Morning list")
+    assert RF.mode_of("schedule", rec) == RF.NEXT and rec.rehearsed_at is None
+    assert RR.RehearsalStore(p.engine).get(old[0].id).kept_at is None
+    assert RF.row_view("schedule", rec)["mode"] == RF.NEXT
+
+    # Its next time rehearses the NEW task (the old report does not hold it).
+    p.router.stream = _scripted([])
+    await asyncio.to_thread(p.scheduler._fire, "Morning list")
+    rows = _next_rows(p, "schedule", sid)
+    assert len(rows) == 2, [r.status for r in rows]
+    assert p.scheduler.get("Morning list").last_detail != RF.HELD_WAITING_WORDS
+    new = [r for r in rows if r.id != old[0].id][0]
+    assert new.subject_shape == RF.subject_shape("schedule", p.scheduler.get("Morning list"))
+    assert new.subject_shape != old[0].subject_shape
+    assert await _until(lambda: RR.report(p, new.id)["status"] != "running")
+    # Keep it on the new report: live.
+    kept = await RR.keep(p, new.id)
+    assert kept["kept_at"] and RF.mode_of("schedule", p.scheduler.get("Morning list")) == RF.LIVE
+    assert not (folder / "list.txt").exists()
+
+
+async def test_an_edit_after_a_remote_agent_rules_rehearsal_is_never_kept_on_its_old_report(daemon):
+    app, p, events, folder = daemon
+    rule = p.reflex.add(name="Hand off", source="webhook", match="hand-off", action="remote_agent",
+                        target="helper", task_template="Tidy the notes", enabled=True, mode=RF.NEXT)
+    got = RF.claim(p, "rule", rule.id, name=rule.name, shape=RF.subject_shape("rule", rule))
+    assert got.rehearsal is not None
+    _ready(p, got.rehearsal.id)
+    # While that report waits, a real signal holds.
+    assert RF.claim(p, "rule", rule.id, name=rule.name).words == RF.HELD_WAITING_WORDS
+
+    p.reflex.update(rule.id, task_template="Remove the notes")
+    with pytest.raises(RR.RehearsalRefused) as no:
+        await RR.keep(p, got.rehearsal.id)
+    assert no.value.status == 409 and str(no.value) == RF.stale_words("rule")
+    after = p.reflex.get(rule.id)
+    assert after.mode == RF.NEXT and after.rehearsed_at is None
+    # The next real one rehearses what it does now.
+    again = RF.claim(p, "rule", rule.id, name=rule.name)
+    assert again.rehearsal is not None and again.words != RF.HELD_WAITING_WORDS
+    assert again.rehearsal.subject_shape == RF.subject_shape("rule", after)
+
+
+async def test_an_edit_after_a_workflows_rehearsal_is_never_stamped_on_its_old_report(daemon):
+    from iron_jarvis.workflows.store import WorkflowStore
+
+    app, p, events, folder = daemon
+    wf = WorkflowStore(p.engine).save("Tidy", [{"kind": "agent", "task": "Tidy the notes"}])
+    rec = RR.RehearsalStore(p.engine).create(kind="workflow", subject_id=wf.id, name="Tidy")
+    assert rec.subject_shape == RF.subject_shape("workflow", wf)
+    _ready(p, rec.id)
+    WorkflowStore(p.engine).save("Tidy", [{"kind": "agent", "task": "Remove the notes"}])
+    with pytest.raises(RR.RehearsalRefused) as no:
+        await RR.keep(p, rec.id)
+    assert no.value.status == 409 and str(no.value) == RF.stale_words("workflow")
+    assert WorkflowStore(p.engine).get("Tidy").rehearsed_at is None
+
+
+async def test_an_edit_that_lands_inside_keep_is_caught_in_its_one_transaction(daemon, monkeypatch):
+    app, p, events, folder = daemon
+    p.scheduler.add_task("Raced", "0 2 * * *", kind="task",
+                         payload={"task": "List things", "mode": RF.NEXT, "notify": False})
+    sid = p.scheduler.get("Raced").id
+    rec = RR.RehearsalStore(p.engine).create(kind="schedule", subject_id=sid, name="Raced")
+    _ready(p, rec.id)
+    real = RF.keep_subject
+
+    def edit_first(engine, r, when, **kw):
+        # After keep's own check, before its locked write.
+        p.scheduler.update_task("Raced", payload={"task": "Remove things", "notify": False})
+        return real(engine, r, when, **kw)
+
+    monkeypatch.setattr(RF, "keep_subject", edit_first)
+    with pytest.raises(RR.RehearsalRefused) as no:
+        await RR.keep(p, rec.id)
+    assert no.value.status == 409
+    row = p.scheduler.get("Raced")
+    assert RF.mode_of("schedule", row) == RF.NEXT and row.rehearsed_at is None
+    assert RR.RehearsalStore(p.engine).get(rec.id).kept_at is None
+
+
+async def test_a_report_from_before_shapes_keeps_only_a_subject_that_already_runs_for_real(daemon):
+    app, p, events, folder = daemon
+    waits = p.reflex.add(name="Waits", source="webhook", match="w", action="remote_agent",
+                         target="helper", task_template="x", enabled=True, mode=RF.NEXT)
+    live = p.reflex.add(name="Live", source="webhook", match="l", action="remote_agent",
+                        target="helper", task_template="x", enabled=True)
+    olds = []
+    for rule in (waits, live):
+        rec = RehearsalRecord(subject_kind="rule", subject_id=rule.id, subject_name=rule.name)
+        with session_scope(p.engine) as db:
+            db.add(rec)
+            db.commit()
+            db.refresh(rec)
+            db.expunge(rec)
+        assert rec.subject_shape == ""
+        _ready(p, rec.id)
+        olds.append(rec)
+    with pytest.raises(RR.RehearsalRefused):
+        await RR.keep(p, olds[0].id)
+    assert p.reflex.get(waits.id).mode == RF.NEXT
+    kept = await RR.keep(p, olds[1].id)
+    assert kept["kept_at"] and p.reflex.get(live.id).rehearsed_at is not None
+
+
+async def test_a_schedule_whose_rehearsal_started_then_failed_says_it_could_not_finish(daemon):
+    app, p, events, folder = daemon
+    tid = _chat(p)
+    made = await _invoke(p, folder, "schedule_create", {
+        "name": "Shaky", "cron": "0 8 * * *", "task": "Write the list to list.txt",
+        "payload": {"workspace_root": str(folder), "notify": False},
+    }, tid)
+    assert made.ok, made.error
+
+    async def broken(**kw):
+        raise RuntimeError("the model is down")
+        yield  # pragma: no cover
+
+    p.router.stream = broken
+    await asyncio.to_thread(p.scheduler._fire, "Shaky")
+    rec = p.scheduler.get("Shaky")
+    assert rec.last_status == "skipped"
+    assert rec.last_detail != RF.REHEARSED_WORDS
+    assert rec.last_detail.startswith("Not run: its rehearsal on a real one could not finish: "), rec.last_detail
+
+
+async def test_run_again_carries_what_the_old_rehearsal_ran_never_the_edit_since(daemon):
+    app, p, events, folder = daemon
+    p.scheduler.add_task("Again", "0 2 * * *", kind="task",
+                         payload={"task": "List things", "mode": RF.NEXT, "notify": False})
+    store = RR.RehearsalStore(p.engine)
+    rec = store.create(kind="schedule", subject_id=p.scheduler.get("Again").id, name="Again")
+    p.scheduler.update_task("Again", payload={"task": "Remove things", "notify": False})
+    fresh = store.renew(rec.id)
+    assert fresh.subject_shape == rec.subject_shape
+    assert fresh.subject_shape != RF.subject_shape("schedule", p.scheduler.get("Again"))

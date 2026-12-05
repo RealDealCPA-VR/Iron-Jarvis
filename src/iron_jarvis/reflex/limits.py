@@ -400,6 +400,7 @@ def keep(platform: Any, rec: Any, rule_id: str) -> dict[str, Any] | None:
         "rehearsal_id": str(getattr(rec, "id", "") or ""),
         "kept_at": utcnow().isoformat(),
     }
+    pinned = ""
     with session_scope(platform.engine) as db:
         row = db.get(ReflexRule, rule_id)
         if row is None:
@@ -407,12 +408,24 @@ def keep(platform: Any, rec: Any, rule_id: str) -> dict[str, Any] | None:
                 drop_kept_grants(grants, made)
             return None
         if not str(row.workspace_root or "").strip() and approved["root"]:
-            row.workspace_root = approved["root"]
+            row.workspace_root = pinned = approved["root"]
         row.limits_json = json.dumps(kept) if approved["folders"] else ""
         row.limits_stop_json = ""
         db.add(row)
         db.commit()
-    return kept
+    # Leap 06-c (review): the folder it pinned (not stored in the Limits),
+    # so Keep it knows the one change to what the rule does that is its own.
+    return {**kept, "pinned_root": pinned}
+
+
+def shape_pinned(rule: Any, root: str) -> str:
+    """:func:`shape` of ``rule`` with its folder pinned to ``root`` (what
+    :func:`keep` writes when the rule had none). Pure."""
+    from types import SimpleNamespace
+
+    values = {k: getattr(rule, k, None) for k in LIMITS_FIELDS}
+    values["workspace_root"] = root
+    return shape(SimpleNamespace(**values))
 
 
 def drop_kept_grants(grants: Any, grant_ids: Iterable[str]) -> int:

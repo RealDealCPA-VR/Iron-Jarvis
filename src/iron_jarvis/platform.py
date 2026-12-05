@@ -3418,7 +3418,8 @@ def build_platform(
 
         if emergency_stop_on(platform.config):
             return _run_outcome.EMERGENCY_STOP_SKIP
-        got = _RF.claim(platform, "schedule", task.id, name=task.name)
+        got = _RF.claim(platform, "schedule", task.id, name=task.name,
+                        shape=_RF.subject_shape("schedule", task))
         if got.mode == _RF.LIVE:
             return None
         if got.rehearsal is None:
@@ -3455,6 +3456,12 @@ def build_platform(
         # could not start is never said to have been rehearsed.
         if started.get("ok"):
             return _RF.REHEARSED_WORDS
+        if started.get("session_id"):
+            # Its run started and then ended without finishing: "could not
+            # finish", never "could not start" (and never "rehearsed").
+            return _RF.finish_failed_words(
+                started.get("error") or "The rehearsal stopped with an error."
+            )
         return _RF.start_failed_words(
             started.get("error") or "The rehearsal stopped with an error."
         )

@@ -716,6 +716,7 @@ class ReflexRouter:
         try:
             got = await _off_loop(functools.partial(
                 RF.claim, self.p, "rule", rule.id, name=rule.name, sample=context, now=self._now(),
+                shape=RF.subject_shape("rule", rule),
             ))
         except Exception:  # noqa: BLE001 — unsure: the safe direction
             log.warning("rule %r: whether it is kept could not be read", rule.name, exc_info=True)

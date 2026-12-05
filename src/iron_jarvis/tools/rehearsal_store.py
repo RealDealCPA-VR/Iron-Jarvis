@@ -57,6 +57,13 @@ class RehearsalRecord(SQLModel, table=True):
     #: Leap 06-c: when a rehearsal on a real one was told (its chat report,
     #: the bell): told once. Additive.
     told_at: datetime | None = None
+    #: Leap 06-c (review): what the subject DID when this rehearsal was made
+    #: (``rehearse_first.subject_shape``: a rule's what-it-does, a
+    #: schedule's task, a workflow's steps, a goal's contract), so Keep it
+    #: never approves (or makes live) a subject that changed since, and a
+    #: report of an older task never holds its next real one. "" on an
+    #: older row. Additive.
+    subject_shape: str = ""
 
 
 #: The words a rule's rehearsal runs on when no real signal was seen.
@@ -101,12 +108,21 @@ class RehearsalStore:
     def __init__(self, engine: Any) -> None:
         self.engine = engine
 
-    def create(self, *, kind: str, subject_id: str, name: str, sample: dict | None = None) -> RehearsalRecord:
+    def create(self, *, kind: str, subject_id: str, name: str, sample: dict | None = None,
+               shape: str | None = None) -> RehearsalRecord:
+        """``shape``: what the subject being rehearsed does
+        (``rehearse_first.subject_shape`` of the object the run is made
+        from); read from the stored subject when not given."""
+        if shape is None:
+            from .rehearse_first import current_shape
+
+            shape = current_shape(self.engine, kind, str(subject_id or "")) or ""
         rec = RehearsalRecord(
             subject_kind=kind if kind in SUBJECT_KINDS else "rule",
             subject_id=str(subject_id or ""),
             subject_name=" ".join(str(name or "").split())[:200],
             sample_json=json.dumps(sample_record(sample)),
+            subject_shape=str(shape or ""),
         )
         with session_scope(self.engine) as db:
             db.add(rec)
@@ -126,6 +142,10 @@ class RehearsalStore:
             subject_id=old.subject_id if old is not None else "",
             subject_name=old.subject_name if old is not None else "",
             sample_json=old.sample_json if old is not None else "{}",
+            # Run again re-runs the old run's task: it shows what the old one
+            # showed, so it carries the old one's shape (never the subject's
+            # current one: an edit since is not what it ran).
+            subject_shape=old.subject_shape if old is not None else "",
         )
         with session_scope(self.engine) as db:
             db.add(rec)

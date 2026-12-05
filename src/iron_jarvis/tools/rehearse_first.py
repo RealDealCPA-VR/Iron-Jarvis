@@ -98,6 +98,19 @@ def start_failed_words(why: Any) -> str:
     return START_FAILED_WORDS.format(why=text)
 
 
+#: A real one whose rehearsal's run started but ended without finishing.
+FINISH_FAILED_WORDS = "Not run: its rehearsal on a real one could not finish: {why}"
+
+
+def finish_failed_words(why: Any) -> str:
+    """The row's words for a rehearsal on a real one whose run started and
+    then failed (the chat report's own "could not finish")."""
+    text = " ".join(str(why or "").split()) or "it failed"
+    if text[-1] not in ".!?":
+        text += "."
+    return FINISH_FAILED_WORDS.format(why=text)
+
+
 #: A goal's try nobody asked for, while it waits.
 GOAL_HELD_WORDS = "it waits for you to rehearse it, or to keep it without rehearsing"
 #: A rule that would run a schedule once more, while that schedule waits.
@@ -215,6 +228,12 @@ def _model(kind: str) -> Any:
         from ..goals.models import GoalContractRecord
 
         return GoalContractRecord
+    if kind == "workflow":
+        # No mode (a workflow runs when it is started); only its shape and
+        # ``rehearsed_at`` are read here (:func:`keep_subject`).
+        from ..workflows.models import WorkflowRecord
+
+        return WorkflowRecord
     raise ValueError(f"no mode on {kind!r}")
 
 
@@ -300,11 +319,14 @@ def _settle_running(platform: Any, kind: str, subject_id: str) -> None:
 
 
 def claim(platform: Any, kind: str, subject_id: str, *, name: str, sample: Any = None,
-          now: "datetime | None" = None) -> Claim:
+          now: "datetime | None" = None, shape: "str | None" = None) -> Claim:
     """A real signal (a rule) or time (a schedule) of ``subject_id``: may it
     act? Read and written under :data:`_LOCK` in one transaction: the mode,
-    then (NEXT) whether a rehearsal on a real one is still running or the
-    day's :data:`NEXT_MAX_PER_DAY` are used, then the new rehearsal's row."""
+    then (NEXT) whether a rehearsal on a real one is still running, a report
+    OF WHAT IT DOES NOW waits to be kept, or the day's
+    :data:`NEXT_MAX_PER_DAY` are used, then the new rehearsal's row.
+    ``shape``: :func:`subject_shape` of the object the caller will rehearse
+    (the stored subject's when not given), written on that row."""
     _settle_running(platform, kind, subject_id)
     from .rehearsal_store import RehearsalRecord, sample_record
 
@@ -320,9 +342,12 @@ def claim(platform: Any, kind: str, subject_id: str, *, name: str, sample: Any =
         if any(r.status == "running" for r in rows):
             return Claim(NEXT, words=HELD_RUNNING_WORDS)
         today = [r for r in rows if (_aware(r.created_at) or when) > when - DAY]
-        if any(r.status == "ready" and r.kept_at is None for r in today):
+        now_shape = subject_shape(kind, row)
+        if any(r.status == "ready" and r.kept_at is None and shows_now(r, now_shape) for r in today):
             # Its report waits for the user: one rehearsal on a real one a
-            # day is enough to read (a failed one is tried again).
+            # day is enough to read (a failed one is tried again). A report
+            # of what it did BEFORE an edit does not hold: Keep it on it is
+            # refused (:func:`keep_subject`), so the new task is rehearsed.
             return Claim(NEXT, words=HELD_WAITING_WORDS)
         if len(today) >= NEXT_MAX_PER_DAY:
             return Claim(NEXT, words=HELD_CAP_WORDS.format(n=len(today)))
@@ -333,6 +358,7 @@ def claim(platform: Any, kind: str, subject_id: str, *, name: str, sample: Any =
             sample_json=json.dumps(sample_record(sample) if sample else {}),
             origin="next",
             created_at=when,
+            subject_shape=now_shape if shape is None else str(shape or ""),
         )
         db.add(rec)
         db.commit()
@@ -357,13 +383,136 @@ async def go_live(platform: Any, kind: str, subject_id: str) -> dict[str, Any]:
     previous = await asyncio.to_thread(set_mode, platform.engine, kind, subject_id, LIVE)
     if previous is None:
         return {"ok": False, "previous": None, "words": f"The {kind} is no longer there."}
+    return await went_live(platform, kind, subject_id, previous)
+
+
+async def went_live(platform: Any, kind: str, subject_id: str, previous: "str | None") -> dict[str, Any]:
+    """What follows a subject that waited going live (``previous`` is the
+    mode it had): a goal's first try starts, a one-time schedule whose time
+    went by runs now. ``{"ok", "previous", "words"}``."""
+    import asyncio
+
     words = ""
-    if previous != LIVE:
+    if previous not in (None, LIVE):
         if kind == "goal":
             words = await _first_try(platform, subject_id)
         elif kind == "schedule":
             words = await asyncio.to_thread(_rearm_one_time, platform, subject_id)
     return {"ok": True, "previous": previous, "words": words}
+
+
+# --- what a subject does: the shape a rehearsal showed ----------------------
+
+#: Keep it's answer when a schedule, workflow or goal changed after the
+#: rehearsal (a rule's is ``reflex/limits.STALE_WORDS``).
+STALE_WORDS = {
+    "schedule": "The schedule changed after this rehearsal (what it does). Rehearse it again, then keep it.",
+    "workflow": "The workflow changed after this rehearsal (its steps or where it works). "
+                "Rehearse it again, then keep it.",
+    "goal": "The goal changed after this rehearsal. Rehearse it again, then keep it.",
+}
+
+
+def stale_words(kind: str) -> str:
+    """Keep it's refusal for a subject that changed after its rehearsal. Pure."""
+    if kind == "rule":
+        from ..reflex.limits import STALE_WORDS as RULE_STALE
+
+        return RULE_STALE
+    return STALE_WORDS.get(kind, "It changed after this rehearsal. Rehearse it again, then keep it.")
+
+
+def _schedule_task(raw: Any) -> dict[str, Any]:
+    data = _payload(raw) if not isinstance(raw, dict) else raw
+    return {k: v for k, v in data.items() if k not in SCHEDULE_NOT_TASK}
+
+
+def subject_shape(kind: str, row: Any) -> str:
+    """A fingerprint of what ``row`` DOES, compared the way an edit compares
+    it when it clears ``rehearsed_at``: a rule's what-it-does, what starts
+    it and where it works (``reflex/limits.shape``, every action); a
+    schedule's kind and task (every payload key but
+    :data:`SCHEDULE_NOT_TASK`); a workflow's steps and folder; a goal's
+    contract, agent and project. "" for no row. Pure."""
+    import hashlib
+
+    if row is None:
+        return ""
+    if kind == "rule":
+        from ..reflex.limits import shape
+
+        return shape(row)
+    if kind == "schedule":
+        data: Any = {"kind": getattr(row, "kind", ""), "task": _schedule_task(getattr(row, "payload_json", ""))}
+    elif kind == "workflow":
+        data = {"steps": getattr(row, "steps_json", ""), "folder": getattr(row, "folder", "") or ""}
+    elif kind == "goal":
+        data = {k: getattr(row, k, None) for k in ("contract_text", "agent_type", "project_id")}
+    else:
+        return ""
+    raw = json.dumps(data, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
+def current_shape(engine: Any, kind: str, subject_id: str) -> "str | None":
+    """:func:`subject_shape` of the stored subject (None when it is gone or
+    has no shape). Never raises."""
+    try:
+        with session_scope(engine) as db:
+            row = db.get(_model(kind), str(subject_id or ""))
+            return None if row is None else subject_shape(kind, row)
+    except Exception:  # noqa: BLE001 — an offer, or a table not there
+        return None
+
+
+def shows_now(rec: Any, now_shape: str) -> bool:
+    """Does the rehearsal ``rec`` show what its subject does NOW? A row
+    older than the shape (none written) is taken to: only a subject that
+    already runs for real can be kept on one (:func:`keep_subject`). Pure."""
+    said = str(getattr(rec, "subject_shape", "") or "")
+    return not said or said == now_shape
+
+
+def _hold_writes(db: Any, model: Any, subject_id: str) -> None:
+    """Take SQLite's write lock for this transaction BEFORE the subject is
+    read (a no-op UPDATE of its row), so no edit from any door (the rule
+    page, chat, the scheduler's thread) can land between the check of what
+    it does and the write that keeps it."""
+    from sqlalchemy import update
+
+    db.execute(update(model).where(model.id == str(subject_id or "")).values(id=model.id))
+
+
+def keep_subject(engine: Any, rec: Any, when: datetime, *, also: str = "") -> dict[str, Any]:
+    """Keep it on the rehearsal ``rec``, in ONE transaction under
+    :data:`_LOCK` that holds SQLite's write lock from before the read: the
+    subject must still do what the rehearsal showed (:func:`subject_shape`
+    against ``rec.subject_shape``; a row with no shape keeps only a subject
+    that already runs for real), then ``rehearsed_at`` is stamped and (a
+    rule, schedule or goal) it goes LIVE. ``{"status": "ok" | "stale" |
+    "gone", "previous": the mode it had}``. Nothing is written unless ok.
+    ``also``: the one other shape that is still what it showed (a rule
+    whose folder Keep it itself just pinned, ``reflex/limits.keep``)."""
+    kind = str(getattr(rec, "subject_kind", "") or "")
+    if kind not in KINDS and kind != "workflow":
+        return {"status": "gone", "previous": None}
+    model = _model(kind)
+    with _LOCK, session_scope(engine) as db:
+        _hold_writes(db, model, rec.subject_id)
+        row = db.get(model, str(rec.subject_id or ""))
+        if row is None:
+            return {"status": "gone", "previous": None}
+        previous = mode_of(kind, row) if kind in KINDS else LIVE
+        said = str(getattr(rec, "subject_shape", "") or "")
+        now_shape = subject_shape(kind, row)
+        if (said and now_shape not in (said, also)) or (not said and previous != LIVE):
+            return {"status": "stale", "previous": previous}
+        row.rehearsed_at = when
+        if previous != LIVE:
+            _write_mode(row, kind, LIVE)
+        db.add(row)
+        db.commit()
+        return {"status": "ok", "previous": previous}
 
 
 async def _first_try(platform: Any, goal_id: str) -> str:
@@ -592,8 +741,6 @@ def schedule_task_changed(kind_before: str, before: Any, kind_after: str, after:
         return True
 
     def shape(raw: Any) -> str:
-        data = _payload(raw) if not isinstance(raw, dict) else raw
-        return json.dumps({k: v for k, v in data.items() if k not in SCHEDULE_NOT_TASK},
-                          sort_keys=True, default=str)
+        return json.dumps(_schedule_task(raw), sort_keys=True, default=str)
 
     return shape(before) != shape(after)
