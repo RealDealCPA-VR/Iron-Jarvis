@@ -269,6 +269,9 @@ class _El:
         self.CurrentAutomationId = auto_id
         self.CurrentIsPassword = password
         self.CurrentIsEnabled = True
+        # Drawn by the program read (review round 1: the walk checks each
+        # part's process; another program's part is test_leap35a_worker_walk).
+        self.CurrentProcessId = H.NOTES["pid"]
         self._value = value
         self.kids = kids or []
         self.value_asked = 0

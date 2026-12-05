@@ -1478,11 +1478,15 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
     ),
     'desktop_control': (
         'Can you move my mouse for me?',
-        'Click around on my computer for me',
+        # 35-a review round 1: the desktop ITSELF (Windows+D) and its
+        # automation, not a program's window (the desktop_* readers); was
+        # 'Click around on my computer for me' and 'Control my desktop while
+        # I watch' (eight at most per entry).
+        'Show my desktop and hide every window',
         'Type into my programs for me',
         'Can you see my screen and act on it?',
         'Use my Windows apps for me',
-        'Control my desktop while I watch',
+        'Automate my desktop and click with the mouse while I watch',
         'Fill in forms in my other programs',
         'Can you run my computer for me?',
     ),
