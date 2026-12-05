@@ -560,6 +560,11 @@ async def test_a_before_still_being_taken_at_the_first_write_is_never_kept_late(
     try:
         st = E.TURN.get()
         assert E.start_before(local_only=True) is True
+        for _ in range(500):  # the early before's browser is made (wait for what is asserted)
+            if browsers.made:
+                break
+            await asyncio.sleep(0.01)
+        assert len(browsers.made) == 1
         await _write(p, perms, ctx, "src/App.tsx", "new")
         assert target.read_text(encoding="utf-8") == "new"
         assert st.early.cancelled()

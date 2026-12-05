@@ -670,6 +670,7 @@ def test_a_step_and_a_picture_saved_at_once_both_stay_in_the_record(tmp_path, mo
     real_read = E._read_json
     reading = threading.Event()
     go_on = threading.Event()
+    second_read = threading.Event()
     held = {"first": True}
 
     def slow_read(folder):
@@ -678,6 +679,8 @@ def test_a_step_and_a_picture_saved_at_once_both_stay_in_the_record(tmp_path, mo
             held["first"] = False
             reading.set()
             go_on.wait(5)
+        else:
+            second_read.set()
         return data
 
     monkeypatch.setattr(E, "_read_json", slow_read)
@@ -688,7 +691,9 @@ def test_a_step_and_a_picture_saved_at_once_both_stay_in_the_record(tmp_path, mo
     b = threading.Thread(target=E._save, args=(home, SID, "turn-1", "before", b"P", DEV),
                          kwargs={"at": "2026-12-04T10:00:00+00:00"})
     b.start()
-    b.join(0.5)  # with the lock it waits for the step; without, it writes first
+    # With the lock the second writer cannot read until the step is written;
+    # without it, it reads now (wait for that read, not a fixed time).
+    assert not second_read.wait(2)
     go_on.set()
     a.join(5)
     b.join(5)

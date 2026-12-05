@@ -144,8 +144,9 @@ between the steps.
   browser and asks nothing. They are kept with the reply, so you can look
   through them again the next day.
 - **Iron Jarvis's own words.** What a step says comes from what the agent
-  asked its browser to do, not from the page's text. What it typed is not
-  shown, only the field it typed into.
+  asked its browser to do, not from the page's text. A step's words name
+  the field it typed into, never what it typed; the picture shows the page
+  as it was, so text in a field can be seen in it.
 - **Up to 30 pictures a reply.** A reply with more steps keeps the pictures
   of the first 30 and says how many came after them. A step the browser
   gave no picture for is counted and the reply says so; a step whose picture
