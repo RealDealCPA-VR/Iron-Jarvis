@@ -436,7 +436,7 @@ async def _tend(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dic
     # A push the USER made (the row's Push, a pull request opened again, or a
     # push from the session's copy while the watch rests): a new head, a new
     # streak.
-    rec = await W.new_streak_if_pushed(engine, w.sid, w.facts, rec)
+    rec = await W.new_streak_if_pushed(d, w.sid, w.facts, rec)
     state = rec["state"]
     if state == CI.WATCHING:
         if seat.busy():
@@ -457,7 +457,7 @@ async def _tend(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dic
             why = await asyncio.to_thread(W.folder_ready, w.sid, w.facts, str(rec.get("base_sha") or ""),
                                           [str(x) for x in rec.get("own_commits") or []])
             if why:
-                if str(rec.get("words") or "") != not_ready_words(w, [str(x) for x in rec.get("failed") or []], why):
+                if not W.said_before(rec, not_ready_words(w, [str(x) for x in rec.get("failed") or []], why)):
                     await _hold_not_ready(w, seat, rec, why, expect=CI.HELD, rounds=int(rec.get("rounds") or 0))
                 return
             if await asyncio.to_thread(CI.save, engine, w.sid, expect_state=CI.HELD, state=CI.FIX_DUE):
@@ -488,9 +488,12 @@ async def _due(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dict
     words = f"Checks failed on this session's pull request{_number(w)}: {CI.names_words(names)}."
     if not w.branch:
         words += " " + FOLDER_WORDS
+    base_sha = str(rec.get("base_sha") or "")
     if not await asyncio.to_thread(CI.save, engine, w.sid, expect_state=CI.FIX_DUE, state=CI.HELD, words=words,
-                                   turn_id="", due_text="", due_note="", due_low_trust=""):
+                                   turn_id="", due_text="", due_note="", due_low_trust="", said_sha=base_sha):
         return
+    if W.said_before(rec, words):
+        return  # 22-c review 5: this failure of this head was said already
     extra: dict[str, Any] = {"offer": fix_it_text(w, names)}
     if w.branch and asks_once(config):
         extra["ask"] = True
@@ -509,14 +512,18 @@ async def _hold_not_ready(w: Watched, seat: AppSeat, rec: dict[str, Any], why: s
                           rounds: int) -> None:
     """The failure waits HELD for the user (Fix it, a commit, a push: the
     HELD step fixes it once the copy holds none of the user's work), said
-    ONCE: a pass that finds the same reason again says nothing again."""
+    ONCE: a pass that finds the same reason again for the same failing head
+    says nothing again (``ci_watch.said_before``)."""
+    from ..daemon.routes import ci_watch as W
+
     engine = seat.d.platform.engine
     names = [str(x) for x in rec.get("failed") or []]
     words = not_ready_words(w, names, why)
     if not await asyncio.to_thread(CI.save, engine, w.sid, expect_state=expect, state=CI.HELD, words=words,
-                                   turn_id="", rounds=rounds, due_text="", due_note="", due_low_trust=""):
+                                   turn_id="", rounds=rounds, due_text="", due_note="", due_low_trust="",
+                                   said_sha=str(rec.get("base_sha") or "")):
         return
-    if str(rec.get("words") or "") != words:
+    if not W.said_before(rec, words):
         await seat.say(CI.KIND_FAILED, words, round_=rounds, extra={"offer": fix_it_text(w, names)})
 
 
@@ -544,9 +551,13 @@ async def _start_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
 
     async def not_ready(why: str, expect: str) -> None:
         if revising:
-            await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING,
-                         f"{W.REASON_WORDS.get(why, W.NOT_KNOWN_WORDS)} The fix so far is on the side branch "
-                         f"{rec.get('side_branch') or 'of this session'}; nothing was pushed.", rounds=round_ - 1)
+            words = (f"{W.REASON_WORDS.get(why, W.NOT_KNOWN_WORDS)} The fix so far is on the side branch "
+                     f"{rec.get('side_branch') or 'of this session'}; nothing was pushed.")
+            if W.said_before(rec, words):  # 22-c review 5: said once for one failing head
+                await asyncio.to_thread(CI.save, engine, w.sid, state=CI.ASKING, words=words, turn_id="",
+                                        due_text="", due_note="", rounds=round_ - 1, said_sha=base_sha)
+                return
+            await W._end(d, w.sid, w.title, CI.ASKING, CI.KIND_ASKING, words, rounds=round_ - 1, said_sha=base_sha)
             return
         await _hold_not_ready(w, seat, rec, why, expect=expect, rounds=round_ - 1)
 

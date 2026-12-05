@@ -222,6 +222,19 @@ class CiWatchRecord(SQLModel, table=True):
     #: session's line still comes: it is where the comments are answered).
     comments_told_at: datetime | None = None
     comments_quiet: bool | None = None
+    #: 22-c review 5: while the watch RESTS (``ci_watch.RESTING``), the
+    #: copy's pushed head (``refs/remotes/<remote>/<branch>``) past the
+    #: failing head is COUNTED ONCE: ``seen_tip`` is that head, written in
+    #: the same compare-and-set save that first saw it; GitHub is read for it
+    #: at most ``ci_watch.TIP_READS_MAX`` times (``tip_reads``), each wait
+    #: longer (``tip_next_at``), and a new streak starts only when GitHub's
+    #: pull-request head moved. Additive (NULL on an existing table).
+    seen_tip: str | None = None
+    tip_reads: int | None = None
+    tip_next_at: datetime | None = None
+    #: The failing head the last RESTING line (``words``) was said for: the
+    #: same words for the same head are said ONCE.
+    said_sha: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -250,7 +263,7 @@ def _view(row: "CiWatchRecord | None") -> "dict[str, Any] | None":
     except (TypeError, ValueError):
         out["own_commits"] = []
     for k in ("next_check_at", "watch_since", "created_at", "updated_at", "comments_next_at", "comments_since",
-              "comments_told_at"):
+              "comments_told_at", "tip_next_at"):
         v = out.get(k)
         out[k] = v.isoformat() if isinstance(v, datetime) else None
     return out
@@ -286,6 +299,7 @@ def ensure(engine: Any, thread_id: str, facts: dict[str, str]) -> dict[str, Any]
             # "Stop telling me" too: it is another pull request).
             "comments_next_at": None, "comments_interval_s": None, "comments_read_fails": 0,
             "comments_since": None, "comments_done": "", "comments_told_at": None, "comments_quiet": False,
+            "seen_tip": "", "tip_reads": 0, "tip_next_at": None, "said_sha": "",
         }.items():
             setattr(row, k, v)
         db.add(row)

@@ -324,71 +324,136 @@ def folder_ready(thread_id: str, facts: dict[str, str], base_sha: str, own: "lis
 
 
 #: The states a watch RESTS in waiting for the user (nothing is read from
-#: GitHub there): their lines tell the user to commit and push, so a push of
-#: the user's is looked for in them (:func:`pushed_past`).
+#: GitHub there, but for a pushed head, :func:`new_streak_if_pushed`): their
+#: lines tell the user to commit and push, so a push of the user's is looked
+#: for in them (:func:`pushed_tip`).
 RESTING = (CI.HELD, CI.ASKING)
+#: 22-c review 5: how many times GitHub is read, at most, for ONE pushed head
+#: of the copy while the watch rests (a push that reached another address
+#: never moves the pull request: it is not read again and again), and the
+#: first wait between two of those reads (each next one 1.5 times longer).
+TIP_READS_MAX = 3
+TIP_WAIT_S = CI.POLL_FIRST_S
+
+
+def pushed_tip(thread_id: str, facts: dict[str, str], base_sha: str, rec: "dict[str, Any] | None" = None) -> str:
+    """BLOCKING, ONE local read under the session's git lock (nothing from
+    GitHub): the copy's pushed head of the pull request's branch when a push
+    moved it past the failing head ``base_sha``, else "". 22-c review 4: a
+    push made from the session's copy of the folder by anything but the Push
+    press (the coding tool asked to "push my commits", a terminal) never
+    changes the row's ``pushed_at``, so a watch resting :data:`RESTING` under
+    a line that said "push them" never saw it. The copy's remote-tracking ref
+    of the branch (``refs/remotes/<remote>/<branch>``, which a push from the
+    copy moves) is read instead: its head when the failing head is a STRICT
+    ancestor of it. 22-c review 5: never Iron Jarvis's own commit (``rec``'s
+    ``pushed_sha``, any of its ``own_commits``, the head of its side branch):
+    a tool that pushed the fix itself is not the user's push. A ref older
+    than the failing head (not fetched since) is no push. Cannot tell = ""
+    (the watch rests as it was; nothing is started)."""
+    try:
+        return str(_git_locked(thread_id, lambda: _pushed_tip(facts, base_sha, rec or {})) or "")
+    except Exception:  # noqa: BLE001 — cannot tell = the watch rests as it was
+        log.debug("could not read the pushed head of %s", thread_id, exc_info=True)
+        return ""
 
 
 def pushed_past(thread_id: str, facts: dict[str, str], base_sha: str, pushed_sha: str = "") -> bool:
-    """BLOCKING, ONE local read under the session's git lock (nothing from
-    GitHub): did a push move the pull request's branch past the failing head
-    ``base_sha``? 22-c review 4: a push made from the session's copy of the
-    folder by anything but the Push press (the coding tool asked to "push my
-    commits", a terminal) never changes the row's ``pushed_at``, so a watch
-    resting :data:`RESTING` under a line that said "push them" never saw it.
-    The copy's remote-tracking ref of the branch
-    (``refs/remotes/<remote>/<branch>``, which a push from the copy moves) is
-    read instead: True when the failing head is a STRICT ancestor of it and
-    it is not Iron Jarvis's own push ``pushed_sha``. A ref older than the
-    failing head (not fetched since) is no push. Cannot tell = False (the
-    watch rests as it was; nothing is started)."""
-    try:
-        return bool(_git_locked(thread_id, lambda: _pushed_past(facts, base_sha, pushed_sha)))
-    except Exception:  # noqa: BLE001 — cannot tell = the watch rests as it was
-        log.debug("could not read the pushed head of %s", thread_id, exc_info=True)
-        return False
+    """:func:`pushed_tip` as a yes or no (``pushed_sha``: Iron Jarvis's own push)."""
+    return bool(pushed_tip(thread_id, facts, base_sha, {"pushed_sha": pushed_sha}))
 
 
-def _pushed_past(facts: dict[str, str], base_sha: str, pushed_sha: str) -> bool:
+def _pushed_tip(facts: dict[str, str], base_sha: str, rec: dict[str, Any]) -> str:
     branch = str(facts.get("branch") or "")
     if not base_sha or not branch:
-        return False
+        return ""
     wt = B._live(facts)
     remote = B.pick_remote(wt, branch)
     if not remote:
-        return False
-    tip = CI.ref_sha(wt, f"refs/remotes/{remote}/{branch}")
-    if not tip or tip.lower() == base_sha.lower():
-        return False
-    if pushed_sha and tip.lower().startswith(pushed_sha.lower()):
-        return False  # Iron Jarvis's own push
-    return B._g(["merge-base", "--is-ancestor", base_sha, tip], wt, reads=True).code == 0
+        return ""
+    tip = CI.ref_sha(wt, f"refs/remotes/{remote}/{branch}").lower()
+    if not tip or tip == base_sha.lower():
+        return ""
+    pushed_sha = str(rec.get("pushed_sha") or "").lower()
+    if pushed_sha and tip.startswith(pushed_sha):
+        return ""  # Iron Jarvis's own push
+    if tip in {str(x).lower() for x in rec.get("own_commits") or []}:
+        return ""  # Iron Jarvis's own commit, pushed by the tool
+    side = str(rec.get("side_branch") or "")
+    if side and CI.ref_sha(wt, f"refs/heads/{side}").lower() == tip:
+        return ""  # the head of Iron Jarvis's side branch
+    if B._g(["merge-base", "--is-ancestor", base_sha, tip], wt, reads=True).code != 0:
+        return ""
+    return tip
 
 
-async def new_streak_if_pushed(engine: Any, thread_id: str, facts: dict[str, str],
+def _new_streak(**extra: Any) -> dict[str, Any]:
+    return dict(state=CI.WATCHING, rounds=0, base_sha="", pushed_sha="", turn_id="", due_text="", due_note="",
+                own_commits=[], interval_s=CI.POLL_FIRST_S, next_check_at=None, watch_since=CI.later(0),
+                read_fails=0, tip_reads=0, tip_next_at=None, **extra)
+
+
+async def new_streak_if_pushed(d: Any, thread_id: str, facts: dict[str, str],
                                rec: dict[str, Any]) -> dict[str, Any]:
     """A push the USER made: a new head, a new streak (both halves of the
     watch). The row's ``pushed_at`` moved (the Push press, a pull request
-    opened again), or, while the watch rests :data:`RESTING`, the copy's
-    pushed head moved past the failing head (:func:`pushed_past`). Never
-    while a fix runs or is reviewed. The write is a compare-and-set on the
-    state the read saw (the pass holds the session's own lock throughout).
-    Returns the record as it is now."""
+    opened again): once per value (``seen_pushed_at``). Or, while the watch
+    rests :data:`RESTING`, the copy's pushed head moved past the failing head
+    (:func:`pushed_tip`). 22-c review 5: that head is COUNTED ONCE
+    (``seen_tip``, written in the compare-and-set save that first saw it),
+    and it starts a new streak only when GitHub's pull-request head moved
+    too: a push that reached another address (a mirror, a push address that
+    is not the pull request's repository) moves the copy's ref and never the
+    pull request, and a streak started on it read the same failing head and
+    rested again on every pass. GitHub is read for one head at most
+    :data:`TIP_READS_MAX` times, each wait longer, never while the session
+    is busy or under Emergency stop; nothing is said meanwhile. Never while
+    a fix runs or is reviewed. Every write is a compare-and-set on the state
+    the read saw (the pass holds the session's own lock throughout). Returns
+    the record as it is now; a pull request read here rides on it as
+    ``fresh_pr`` (the new streak's first read, not read twice)."""
+    engine = d.platform.engine
     state = rec["state"]
     if state in (CI.FIXING, CI.REVIEWING):
         return rec
     pushed_at = str(facts.get("pushed_at") or "")
-    moved = pushed_at != str(rec.get("seen_pushed_at") or "")
-    if not moved and state in RESTING and rec.get("base_sha"):
-        moved = await asyncio.to_thread(pushed_past, thread_id, facts, str(rec.get("base_sha") or ""),
-                                        str(rec.get("pushed_sha") or ""))
-    if not moved:
+    if pushed_at != str(rec.get("seen_pushed_at") or ""):
+        await asyncio.to_thread(CI.save, engine, thread_id, expect_state=state,
+                                **_new_streak(seen_pushed_at=pushed_at))
+        return await asyncio.to_thread(CI.get, engine, thread_id) or rec
+    base_sha = str(rec.get("base_sha") or "")
+    if state not in RESTING or not base_sha:
         return rec
-    await asyncio.to_thread(
-        CI.save, engine, thread_id, expect_state=state, seen_pushed_at=pushed_at, state=CI.WATCHING, rounds=0,
-        base_sha="", pushed_sha="", turn_id="", due_text="", due_note="", own_commits=[],
-        interval_s=CI.POLL_FIRST_S, next_check_at=None, watch_since=CI.later(0), read_fails=0,
-    )
+    tip = await asyncio.to_thread(pushed_tip, thread_id, facts, base_sha, rec)
+    if not tip:
+        return rec
+    if tip != str(rec.get("seen_tip") or ""):
+        # A new pushed head: counted once, in the same save that sees it.
+        if not await asyncio.to_thread(CI.save, engine, thread_id, expect_state=state, seen_tip=tip,
+                                       tip_reads=0, tip_next_at=None):
+            return await asyncio.to_thread(CI.get, engine, thread_id) or rec
+        rec = await asyncio.to_thread(CI.get, engine, thread_id) or rec
+    reads = int(rec.get("tip_reads") or 0)
+    if reads >= TIP_READS_MAX or not CI.due({"next_check_at": rec.get("tip_next_at")}):
+        return rec
+    if _emergency(d) or _busy(d, thread_id):
+        return rec  # nothing is read from GitHub while the session works
+    try:
+        pr = await asyncio.to_thread(_git_locked, thread_id, lambda: CI.read_pr(facts))
+    except B.GitRefused:
+        pr = None
+    if pr is not None and (pr.state != "open" or str(pr.head_sha or "").lower() != base_sha.lower()):
+        # GitHub's head moved (or the pull request ended): a new streak, on
+        # what was just read.
+        if await asyncio.to_thread(CI.save, engine, thread_id, expect_state=state, **_new_streak(seen_tip=tip)):
+            now = dict(await asyncio.to_thread(CI.get, engine, thread_id) or rec)
+            now["fresh_pr"] = pr
+            return now
+        return await asyncio.to_thread(CI.get, engine, thread_id) or rec
+    # The pull request did not move: the watch rests as it was, says
+    # nothing, and reads again later (at most TIP_READS_MAX times in all).
+    await asyncio.to_thread(CI.save, engine, thread_id, expect_state=state, tip_reads=reads + 1,
+                            tip_next_at=CI.later(TIP_WAIT_S * (CI.POLL_GROWTH ** reads)))
     return await asyncio.to_thread(CI.get, engine, thread_id) or rec
 
 
@@ -736,7 +801,7 @@ async def _tend(d: Any, thread_id: str, title: str, setup: dict[str, Any], out: 
         await asyncio.to_thread(CI.save, engine, thread_id, watch_since=CI.later(0))
         rec = await asyncio.to_thread(CI.get, engine, thread_id) or rec
     # A push of the branch the USER made: a new head, a new streak.
-    rec = await new_streak_if_pushed(engine, thread_id, facts, rec)
+    rec = await new_streak_if_pushed(d, thread_id, facts, rec)
     state = rec["state"]
     local_only = setup.get("local_only") is True
     if state == CI.WATCHING:
@@ -752,10 +817,12 @@ async def _tend(d: Any, thread_id: str, title: str, setup: dict[str, Any], out: 
 async def _check(d: Any, thread_id: str, title: str, facts: dict[str, str], rec: dict[str, Any],
                  out: dict[str, list[str]], *, local_only: bool) -> None:
     engine = d.platform.engine
-    if not CI.due(rec) or _emergency(d):
-        return
+    pr = rec.get("fresh_pr")  # read this pass by new_streak_if_pushed: not read twice
     try:
-        pr = await asyncio.to_thread(_git_locked, thread_id, lambda: CI.read_pr(facts))
+        if pr is None:
+            if not CI.due(rec) or _emergency(d):
+                return
+            pr = await asyncio.to_thread(_git_locked, thread_id, lambda: CI.read_pr(facts))
     except B.GitRefused as exc:
         fails = int(rec.get("read_fails") or 0) + 1
         if fails >= CI.READ_FAILS_MAX:
@@ -803,10 +870,24 @@ async def _check(d: Any, thread_id: str, title: str, facts: dict[str, str], rec:
 async def _end_not_ready(d: Any, thread_id: str, title: str, rec: dict[str, Any], why: str, *, rounds: int,
                          local_only: bool) -> None:
     """No fix starts over the user's own work (:func:`folder_ready` said
-    ``why``): the watch rests ASKING, its rounds put back."""
+    ``why``): the watch rests ASKING, its rounds put back. 22-c review 5:
+    said ONCE for one failing head: the same words for the same head (the
+    line already said, :func:`said_before`) are written and not said again."""
     side = f" The fix so far is on the side branch {rec.get('side_branch')}." if rec.get("side_branch") else ""
-    await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, f"{READY_WORDS.get(why, READY_WORDS[UNKNOWN])}{side}",
-               rounds=rounds, local_only=local_only)
+    words = f"{READY_WORDS.get(why, READY_WORDS[UNKNOWN])}{side}"
+    base_sha = str(rec.get("base_sha") or "")
+    if said_before(rec, words):
+        await asyncio.to_thread(CI.save, d.platform.engine, thread_id, state=CI.ASKING, words=words, turn_id="",
+                                due_text="", due_note="", rounds=rounds, said_sha=base_sha)
+        return
+    await _end(d, thread_id, title, CI.ASKING, CI.KIND_ASKING, words, rounds=rounds, local_only=local_only,
+               said_sha=base_sha)
+
+
+def said_before(rec: dict[str, Any], words: str) -> bool:
+    """22-c review 5: is ``words`` the line last said for ``rec``'s failing
+    head (``said_sha``)? Then it is not said again (no line, no bell row)."""
+    return bool(words) and str(rec.get("words") or "") == words and         str(rec.get("said_sha") or "") == str(rec.get("base_sha") or "")
 
 
 async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], setup: dict[str, Any],

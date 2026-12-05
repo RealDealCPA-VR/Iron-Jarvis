@@ -657,6 +657,127 @@ async def test_a_push_from_the_sessions_copy_is_watched_again(app, tmp_path, fak
     await stop_all(app)
 
 
+def _commit_mine(w: "World", name: str = "mine.txt") -> str:
+    (w.wt / name).write_text("the user's own work\n", encoding="utf-8")
+    git("add", "-A", cwd=w.wt)
+    git("commit", "-q", "-m", f"My own work ({name})", cwd=w.wt)
+    return git("rev-parse", "HEAD", cwd=w.wt)
+
+
+def _pushed_elsewhere(w: "World", sha: str = "HEAD") -> None:
+    """A push that reached ANOTHER address (a mirror, a push address that is
+    not the pull request's repository): the copy's remote-tracking ref
+    moves, GitHub's pull-request head does not."""
+    git("update-ref", f"refs/remotes/origin/{w.branch}", sha, cwd=w.wt)
+
+
+def _counts(w: "World") -> tuple[int, int, int]:
+    """(lines, bell rows, GitHub reads of the pull request)."""
+    return len(w.ci_lines()), len(w.events), len(w.fake.calls("pr", "view"))
+
+
+@pytest.mark.parametrize("consent", [True, None])
+async def test_a_push_that_never_reached_the_pull_request_is_counted_once(app, tmp_path, fake, monkeypatch,
+                                                                         consent):
+    """22-c review 5: HELD (with the yes: over commits not pushed; without
+    it: waiting for Fix it), and the copy's pushed head moved past the
+    failing head while GitHub's did not. Five passes: GitHub is read ONCE
+    for that head, no line and no bell row, nothing sent, HELD on every
+    pass, and the page is not told to read again (it once read GitHub on
+    every 20-second pass, for as long as the daemon ran)."""
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=consent)
+    _commit_mine(w)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD, w.rec()
+    lines, bells, reads = _counts(w)
+    _pushed_elsewhere(w)
+    states = []
+    for _ in range(5):
+        await w.step()
+        states.append(w.rec()["state"])
+    assert states == [CI.HELD] * 5, states
+    assert _counts(w) == (lines, bells, reads + 1)
+    assert w.rec()["tip_reads"] == 1 and w.sent() == [] and w.pushes == []
+    assert w.sid not in APP.ACTIVE and (await _view(app, w.sid)).get("ci_watching") is not True
+    await stop_all(app)
+
+
+async def test_github_is_read_for_one_pushed_head_at_most_three_times(app, tmp_path, fake, monkeypatch):
+    """The same with each wait over at once: three reads for one head in
+    all; nothing is read while the session is busy."""
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    _commit_mine(w)
+    await w.step()
+    lines, bells, reads = _counts(w)
+    _pushed_elsewhere(w)
+    busy, real_busy = [True], APP.AppSeat.busy
+    monkeypatch.setattr(APP.AppSeat, "busy", lambda self: True if busy[0] else real_busy(self))
+    for _ in range(2):
+        CI.save(w.engine, w.sid, tip_next_at=None)
+        await w.step()
+    assert _counts(w) == (lines, bells, reads), "GitHub was read while the session was busy"
+    busy[0] = False
+    for _ in range(5):
+        CI.save(w.engine, w.sid, tip_next_at=None)
+        await w.step()
+    assert _counts(w) == (lines, bells, reads + W.TIP_READS_MAX) and W.TIP_READS_MAX == 3
+    assert w.rec()["state"] == CI.HELD and w.sent() == []
+    await stop_all(app)
+
+
+async def test_the_tools_own_push_of_its_fix_is_not_the_users(app, tmp_path, fake, monkeypatch):
+    """22-c review 5 (the review's note): the tool pushed Iron Jarvis's own
+    side-branch commit itself. Neither an own commit nor the side branch's
+    head is the user's push: GitHub is not read for it and the rounds are
+    not started again."""
+    reviewer = FakeReviewer(["bad", "good"])
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    rec = await _round_one_rejected(w, reviewer)
+    side_head = git("rev-parse", f"refs/heads/{rec['side_branch']}", cwd=w.wt)
+    assert side_head in rec["own_commits"]
+    _commit_mine(w)
+    await w.step()
+    assert w.rec()["state"] == CI.ASKING and w.rec()["rounds"] == 1, w.rec()
+    lines, bells, reads = _counts(w)
+    _pushed_elsewhere(w, side_head)
+    for keep in ("own_commits", "side_branch"):
+        # each guard alone: the other one's mark is taken away first
+        CI.save(w.engine, w.sid, **({"side_branch": ""} if keep == "own_commits" else {"own_commits": []}))
+        for _ in range(5):
+            CI.save(w.engine, w.sid, tip_next_at=None)
+            await w.step()
+        assert _counts(w) == (lines, bells, reads), keep
+        assert w.rec()["state"] == CI.ASKING and w.rec()["rounds"] == 1 and not w.rec().get("seen_tip"), keep
+        CI.save(w.engine, w.sid, side_branch=rec["side_branch"], own_commits=rec["own_commits"])
+    assert len(w.sent()) == 1 and len(reviewer.jobs) == 1 and w.pushes == []
+    await stop_all(app)
+
+
+@pytest.mark.parametrize("consent", [True, None])
+async def test_the_same_held_line_is_said_once_for_one_failing_head(app, tmp_path, fake, monkeypatch, consent):
+    """The row's ``pushed_at`` moved five times and GitHub's head never did:
+    one streak and one read for each value, the same failure of the same
+    head HELD again, its line NOT said again (with the yes: over commits not
+    pushed, ``_hold_not_ready``; without it: Fix it, ``_due``)."""
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=consent)
+    _commit_mine(w)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD, w.rec()
+    lines, bells, reads = _counts(w)
+    for n in range(5):
+        store.merge_git(w.engine, w.sid, {"pushed_at": f"2026-10-29T12:00:0{n}"})
+        await w.step()
+        assert w.rec()["state"] == CI.HELD, w.rec()
+    assert _counts(w)[:2] == (lines, bells)
+    assert _counts(w)[2] == reads + 5
+    assert w.sent() == []
+    await stop_all(app)
+
+
 async def test_a_pushed_head_counts_only_past_the_failing_head(app, tmp_path, fake, monkeypatch):
     """``ci_watch.pushed_past``: the copy's pushed head ON the failing head,
     OLDER than it (not fetched since), or Iron Jarvis's own push is no push
