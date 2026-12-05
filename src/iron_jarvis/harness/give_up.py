@@ -20,6 +20,14 @@ user (it is asking, not stopping), one that already has its "Blocked:" line,
 "I can't see any problem", "you can't use await here" (an explanation, not the
 model's own inability).
 
+Intent-first release 3: there is NO refusal exception here, as on master. A
+refusal for safety, privacy or consent ("I can't send that without your
+approval") is read like any other give-up; the nudge authorises nothing, so
+a model that refused on purpose says so on its "Blocked:" line. The refusal
+reading (``core/cannot.is_refusal``) belongs to the chat check before "I
+can't" only (``capability_search/cant_check``): every attempt to apply it
+here also turned off coder give-ups master caught (review rounds 2 to 8).
+
 A wrong reading costs one extra round, never a wrong answer: the nudge
 authorises nothing, and a model that was right to stop says so on its
 "Blocked:" line.
@@ -58,40 +66,20 @@ MAX_TEXT_CHARS = 40_000
 
 _FENCE_RX = re.compile(r"^\s*(```|~~~)")
 _QUOTE_RX = re.compile(r"^\s*>")
-_APOS = r"(?:'|’)"
-#: The work a coding reply does (what "I can't …" must be about).
-_WORK = (
-    r"(?:do|complete|finish|fix|implement|make|get|run|access|create|write|modify|edit|install|"
-    r"build|resolve|solve|proceed|continue|perform|execute|verify|test|open|read|reach|connect|"
-    r"compile|start|launch|apply|change|update|add|remove|figure|find\s+a\s+way|"
-    r"determine\s+(?:why|how|what))"
-)
-#: "I can't / couldn't / wasn't able to / am unable to … <work verb>" — the
-#: model's OWN inability. Every repeat is bounded: linear.
-_FIRST_PERSON_RX = re.compile(
-    r"\bI(?:\s+(?:just|still|simply|really|unfortunately|currently|also)){0,2}\s*"
-    r"(?:"
-    r"(?:\s(?:can" + _APOS + r"?t|cannot|can\s+not|could\s+not|couldn" + _APOS + r"t))"
-    r"|(?:\s(?:was\s+not|wasn" + _APOS + r"t|am\s+not|won" + _APOS + r"t\s+be|will\s+not\s+be)\s+able\s+to)"
-    r"|(?:" + _APOS + r"m\s+not\s+able\s+to)"
-    r"|(?:\s+am\s+unable\s+to|" + _APOS + r"m\s+unable\s+to|\s+was\s+unable\s+to)"
-    r")"
-    r"\s+(?:\w+\s+){0,2}?" + _WORK + r"\b",
-    re.IGNORECASE,
-)
-#: "this can't be done", "unable to complete …", "it is not possible to fix
-#: this", "you'll have to do this yourself".
-_IMPERSONAL_RX = re.compile(
-    r"\b(?:this|that|it)\s+(?:can" + _APOS + r"?t|cannot|can\s+not|could\s+not|couldn" + _APOS + r"t)\s+be\s+"
-    r"(?:done|fixed|implemented|completed|solved|achieved|accomplished|made\s+to\s+work)\b"
-    r"|\bunable\s+to\s+" + _WORK + r"\b"
-    r"|\b(?:is|was)(?:n" + _APOS + r"t|\s+not)\s+(?:currently\s+|really\s+)?possible\s+to\s+" + _WORK + r"\b"
-    r"|\bit" + _APOS + r"s\s+not\s+possible\s+to\s+" + _WORK + r"\b"
-    r"|\byou(?:" + _APOS + r"ll|\s+will)\s+(?:need|have)\s+to\s+(?:do|fix|run|make|apply|finish)\s+"
-    r"(?:this|that|it|these|the\s+rest)\s+(?:yourself|manually|by\s+hand)\b"
-    r"|\bI\s+(?:give|gave)\s+up\b|\bI" + _APOS + r"m\s+giving\s+up\b",
-    re.IGNORECASE,
-)
+# Intent-first release 3: the patterns are the ONE reader's (``core/cannot``),
+# shared with the chat check before "I can't" and with ``capability_search/
+# misses``. Its work verbs now hold a chat reply's jobs too ("I can't merge
+# these", "I'm unable to send it"); the patterns are a superset of the ones
+# this module held, so everything it read before it still reads
+# (tests/test_cant_check_if3.py, the master-equivalence corpus). "I have no
+# tool for X" (``cannot.NO_TOOL_RX``) is NOT read here: the chat check looks
+# that job up itself, and a reply that did work and then says "there is no
+# feature for faxing" after a lookup that found nothing is a miss to keep
+# (``misses``), not a give-up to nudge.
+from ..core.cannot import FIRST_PERSON_RX as _FIRST_PERSON_RX
+from ..core.cannot import IMPERSONAL_RX as _IMPERSONAL_RX
+from ..core.cannot import WORK as _WORK  # noqa: F401 — kept for readers of this module
+
 #: The last paragraph says the work succeeded after all (a reply that OPENS
 #: "I couldn't run the tests at first" and ends "all tests pass now").
 _SUCCESS_RX = re.compile(
@@ -143,7 +131,8 @@ def gives_up(text: str) -> bool:
         if last and _says(last):
             return True
         # v1.498.0: the same, in Spanish, French, German, Italian, Portuguese
-        # and Dutch — in the LAST paragraph only (``core/claim_languages``).
+        # and Dutch — in the LAST paragraph only (``core/claim_languages``;
+        # release 3: master's own pattern first, then the wider verbs).
         from ..core.claim_languages import says_gives_up
 
         if last and says_gives_up(last):

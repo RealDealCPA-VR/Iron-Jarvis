@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.675.0
+
+**Before Iron Jarvis says it can't, it checks.** When a chat reply ends by saying it cannot do what you asked, or that it has no tool for it ("I have no PDF merger tool in this chat"), Iron Jarvis now looks the job up itself before the reply is sent.
+
 ## v1.674.0
 
 **Skipping a rehearsal is always your own yes.** When you ask Jarvis in chat to make a rule, a schedule or a goal live at once ("no rehearsal"), or to keep one that waits without rehearsing it, a card now asks you first.
@@ -77,7 +81,3 @@
 ## v1.658.0
 
 **Use the models on your other computer.** When two computers are paired (**Settings › Connections › Your other computers**), one can let the other use the models on its own model servers.
-
-## v1.657.0
-
-**Browse ready-made palettes for a theme of your own.** **Settings → Appearance** now has **Browse palettes** beside **Make your own**: a shelf of 56 ready-made palettes to start a theme of your own from, so you never have to begin with a blank colour box.
