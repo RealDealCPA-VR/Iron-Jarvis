@@ -480,6 +480,19 @@ async def test_no_answer_in_time_ends_in_words_and_a_late_answer_is_gone(tmp_pat
     now = [1000.0]
     monkeypatch.setattr(RA, "CLOCK", lambda: now[0])
     monkeypatch.setattr(RA, "WAKE_S", 0.01)  # the wait re-reads the clock often; the clock decides
+    # The question reaches the chat DURING the desk's send; its 30 minutes
+    # start on the clock only once the send has returned. A clock moved before
+    # then starts the wait 29 minutes late (seen on a loaded PC). So the clock
+    # moves only after the wait has begun: the real wait reads its deadline
+    # before its first await, in the same step that records `began`.
+    began: dict[str, float] = {}
+    real_wait = RA.wait_answer
+
+    async def _wait_answer(question_id: str, wait_s: float = RA.ASK_WAIT_S):
+        began[question_id] = RA.CLOCK()
+        return await real_wait(question_id, wait_s)
+
+    monkeypatch.setattr(RA, "wait_answer", _wait_answer)
     a, b = _two(tmp_path)
     lan({A_HOST: a, B_HOST: b})
     desk = _Desk()
@@ -488,6 +501,11 @@ async def test_no_answer_in_time_ends_in_words_and_a_late_answer_is_gone(tmp_pat
         await _pair(ca, cb, ask_back=True)
         tid = await _send_from_chat(ca)
         q = (await _question_line(ca, tid))["peerQuestion"]
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 30.0
+        while q["id"] not in began and loop.time() < end:
+            await asyncio.sleep(0.02)
+        assert began.get(q["id"]) == now[0], "the desk's wait did not begin on the unmoved clock"
         # 29 minutes on the clock: still waiting.
         now[0] += RA.ASK_WAIT_S - 60
         for _ in range(20):
