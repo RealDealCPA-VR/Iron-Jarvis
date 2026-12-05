@@ -251,6 +251,8 @@ async def test_desktop_programs_lists_answers_and_the_never_list(tmp_path: Any) 
     assert res.ok is True
     assert "- Notes: may read." in res.output
     assert "password managers" in res.output and "added by you: mail.exe" in res.output
+    # Review round 1: payment details are on the fixed list the user is told.
+    assert "password and payment fields" in res.output and "card numbers" in res.output
     assert (await tool.execute({}, H.ctx(tmp_path, "any", session_id="mcp:x"))).ok is False
 
 
@@ -307,6 +309,12 @@ async def test_off_from_chat_refuses_what_it_cannot_name(tmp_path: Any) -> None:
         "which programs are open?",
         "Read the window of Notepad for me",
         "What's in the Notepad window?",
+        # Review round 1: the way most people ask, "<program> window".
+        "What does the Notepad window say?",
+        "read the Notepad window",
+        "What is the Calculator window showing?",
+        "check the Paint dialog",
+        "What does the error message in Calculator say?",
     ],
 )
 def test_words_about_a_program_window_arm_the_readers(text: str) -> None:
@@ -323,6 +331,10 @@ def test_words_about_a_program_window_arm_the_readers(text: str) -> None:
         "Open the website and read the window size",
         "Make the React window component bigger",
         "Summarize this PDF",
+        "read the window size",
+        "What does the error message in the log say?",
+        "What does the error message in my email say?",
+        "What is the keyboard shortcut to look at my desktop?",
     ],
 )
 def test_other_words_do_not(text: str) -> None:

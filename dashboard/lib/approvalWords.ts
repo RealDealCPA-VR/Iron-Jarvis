@@ -39,6 +39,16 @@ export const PLAN_RUN_SENTENCE =
 /** The refusal. The assistant (or the run) is told the user declined. */
 export const DENY = "Deny";
 
+/** Next leaps 35-a (review round 1): "Let Jarvis read windows of <program>?"
+ *  is answered for THAT PROGRAM and the answer is kept (Allow: it may read
+ *  the program from now on; No: switched off), so its buttons and its
+ *  sentence never say "once". Changed under Settings › Permissions & ledger ›
+ *  Programs. The values posted are unchanged (`once` / `deny`). */
+export const ALLOW_PROGRAM = "Allow";
+export const DENY_PROGRAM = "No";
+export const PROGRAM_SENTENCE =
+  "The turn is paused until you answer. “Allow” lets Jarvis read this program’s windows from now on, without asking again; “No” switches it off. Either answer is kept for this program.";
+
 /** A browser page action, for its tab (the chat card only). */
 export const ALLOW_TAB = "Allow for this tab";
 

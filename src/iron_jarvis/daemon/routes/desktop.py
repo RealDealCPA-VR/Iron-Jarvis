@@ -25,7 +25,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from ...desktop.never import listed_words
-from ...desktop.programs import SETTABLE
+from ...desktop.programs import SETTABLE, NeverRefused
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,8 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=404, detail=NO_STORE)
         try:
             name, added = await asyncio.to_thread(store.never_add, body.name)
-        except ValueError as exc:
+        except NeverRefused as exc:
+            # Our own class: its text is a sentence written for the user.
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"name": name, "added": added, **(await asyncio.to_thread(state, store))}
 

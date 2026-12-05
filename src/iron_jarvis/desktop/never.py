@@ -146,6 +146,14 @@ LISTED: tuple[str, ...] = (
     "iron_jarvis",
 )
 
+#: The fixed list's lines that are about FIELDS, not whole windows (35-a
+#: review round 1, D-35.1 "passwords, payments"): no window is refused for
+#: them; :func:`sensitive_field` keeps their contents unread in every program.
+LISTED_FIELDS: tuple[tuple[str, str], ...] = (
+    ("private_fields", "the contents of password and payment fields in any program (card numbers, security "
+                       "codes and bank account numbers): they are listed by name only"),
+)
+
 #: Hosts that draw another program's window (a Store app's frame): the real
 #: program is the one that owns the content.
 FRAME_HOSTS = frozenset({"applicationframehost.exe"})
@@ -259,7 +267,9 @@ def _never_hit(facts: dict[str, Any], extra: Iterable[Any], own_pids: Iterable[i
 
 def listed_words() -> list[dict[str, str]]:
     """The fixed list as Settings and ``desktop_programs`` show it."""
-    return [{"key": k, "words": CLASS_WORDS[k]} for k in LISTED]
+    return [{"key": k, "words": CLASS_WORDS[k]} for k in LISTED] + [
+        {"key": k, "words": words} for k, words in LISTED_FIELDS
+    ]
 
 
 # ------------------------------------------------------------ sensitive fields --
@@ -314,6 +324,6 @@ def own_pids() -> set[int]:
 
 
 __all__ = [
-    "CLASS_WORDS", "FRAME_HOSTS", "GENERAL_HOSTS", "LISTED", "NeverHit", "exe_of", "listed_words", "matches_extra",
+    "CLASS_WORDS", "FRAME_HOSTS", "GENERAL_HOSTS", "LISTED", "LISTED_FIELDS", "NeverHit", "exe_of", "listed_words", "matches_extra",
     "never_hit", "own_pids", "sensitive_field",
 ]

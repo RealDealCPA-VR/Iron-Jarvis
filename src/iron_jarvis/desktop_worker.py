@@ -360,6 +360,46 @@ def _runtime_id(el: Any) -> str:
         return ""
 
 
+def _window_pid(hwnd: int) -> int:
+    """The process that made the window (a Store app's frame host for one)."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    pid = wintypes.DWORD()
+    _user32().GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
+def _part_refused(pid: int, el: Any, req: dict, seen: dict[int, bool]) -> bool:
+    """A part of the window drawn by ANOTHER process (a sign-in prompt one
+    program raises over its own window, a password manager's fill box): is
+    that program on the never list? Checked once per process; a process
+    whose program cannot be told is refused (the safe side). 35-a review."""
+    if pid in seen:
+        return seen[pid]
+    from iron_jarvis.desktop.never import never_hit  # noqa: PLC0415
+
+    try:
+        path = _exe_path(pid)
+        product, publisher = _version_strings(path) if path else ("", "")
+        try:
+            cls = str(el.CurrentClassName or "")
+            title = str(el.CurrentName or "")
+        except Exception:  # noqa: BLE001
+            cls, title = "", ""
+        facts = {"pid": pid, "path": path, "product": product, "publisher": publisher, "cls": cls,
+                 "title": title, "unresolved": not path}
+        refused = never_hit(facts, req.get("never") or (), req.get("own_pids") or ()) is not None
+    except Exception:  # noqa: BLE001 — a check that fails is a refusal
+        refused = True
+    seen[pid] = refused
+    return refused
+
+
+#: What a part of the window drawn by a program on the never list reads as.
+OTHER_PART = "(part of another program, not read)"
+
+
 def op_look(req: dict) -> dict[str, Any]:
     from iron_jarvis.desktop.never import sensitive_field  # noqa: PLC0415
 
@@ -383,12 +423,28 @@ def op_look(req: dict) -> dict[str, Any]:
     nodes: list[dict[str, Any]] = []
     truncated = False
     hidden_values = 0
+    # The window's own processes: the program checked, and the one that made
+    # the window (a Store app's frame host). Any other process's part is
+    # checked against the never list before it is read.
+    try:
+        ours = {int(facts["pid"]), _window_pid(int(facts["hwnd"]))}
+    except Exception:  # noqa: BLE001
+        ours = {int(facts["pid"])}
+    others: dict[int, bool] = {}
     stack: list[tuple[Any, int]] = [(root, 0)]
     while stack:
         el, depth = stack.pop()
         if len(nodes) >= MAX_NODES:
             truncated = True
             break
+        try:
+            pid = int(el.CurrentProcessId or 0)
+        except Exception:  # noqa: BLE001 — a control that went away
+            continue
+        if pid and pid not in ours and _part_refused(pid, el, req, others):
+            # Never read: no name, no value, nothing under it.
+            nodes.append({"depth": depth, "role": "other", "name": OTHER_PART, "id": ""})
+            continue
         try:
             role = role_name(el.CurrentControlType)
             name = _clip(el.CurrentName, NAME_CHARS)
@@ -495,7 +551,39 @@ def handle(req: Any) -> dict[str, Any]:
         return refuse("failed", f"Reading the window failed ({type(exc).__name__}).")
 
 
+#: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+PER_MONITOR_AWARE_V2 = -4
+
+
+def dpi_aware() -> bool:
+    """Make this child per-monitor DPI aware, BEFORE any window call, so
+    ``GetWindowRect`` gives physical screen pixels (the reading border's
+    ``screen.screenToDipRect`` in ``desktop/main.js`` expects them). A
+    DPI-unaware process gets rects scaled to 96 DPI: at 150% the border would
+    cover two thirds of the window, shifted to the top left. Falls back to
+    ``SetProcessDPIAware`` (system aware) on an older Windows. Changes only
+    this short-lived child. True when one of them took."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes  # noqa: PLC0415
+
+        u = ctypes.windll.user32  # type: ignore[attr-defined]
+        try:
+            fn = u.SetProcessDpiAwarenessContext
+            fn.argtypes = [ctypes.c_void_p]
+            fn.restype = ctypes.c_int
+            if fn(ctypes.c_void_p(PER_MONITOR_AWARE_V2)):
+                return True
+        except (AttributeError, OSError):
+            pass
+        return bool(u.SetProcessDPIAware())
+    except Exception:  # noqa: BLE001 — a border slightly off beats no answer
+        return False
+
+
 def main() -> int:
+    dpi_aware()
     try:
         raw = sys.stdin.buffer.read()
         req = json.loads(raw.decode("utf-8") or "null")

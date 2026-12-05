@@ -105,6 +105,9 @@ class DesktopProgramOffTool(R._RecordTool):
         "properties": {"program": {"type": "string"}},
         "required": ["program"],
     }
+    # Its answers name the program by the program file's own words (its
+    # version resource), which any program sets for itself: outside text.
+    returns_untrusted_content = True
 
     def _target(self, args: dict[str, Any]) -> str:
         return str(args.get("program") or "").strip()

@@ -154,7 +154,7 @@ class DesktopWindowsTool(_DesktopTool):
         if windows is None:
             return ToolResult(ok=False, error=err, output=err)
         extra = await self._never_names()
-        mine = own_pids()
+        mine = await asyncio.to_thread(own_pids)
         rows = await asyncio.to_thread(self.programs.all) if self.programs is not None else []
         by_path = {r["program_path"]: r for r in rows}
         groups: dict[str, dict[str, Any]] = {}
@@ -219,7 +219,7 @@ class DesktopLookTool(_DesktopTool):
         if windows is None:
             return ToolResult(ok=False, error=err, output=err)
         extra = await self._never_names()
-        mine = own_pids()
+        mine = await asyncio.to_thread(own_pids)
         rows = await asyncio.to_thread(self.programs.all)
         allowed = {r["program_path"] for r in rows if r["access"] in (ACCESS_READ, ACCESS_ACT)}
         target, why = _pick(windows, want, wid, allowed)
@@ -385,6 +385,9 @@ class DesktopProgramsTool(_DesktopTool):
         "presses under Settings › Permissions & ledger › Programs; desktop_program_off switches one off."
     )
     input_schema = {"type": "object", "properties": {}}
+    # A program's name is the program file's own words (its version
+    # resource), which any program sets for itself: outside text.
+    returns_untrusted_content = True
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         if _outside(ctx):

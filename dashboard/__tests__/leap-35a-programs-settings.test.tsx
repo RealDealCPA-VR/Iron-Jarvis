@@ -219,7 +219,7 @@ describe("the reading border", () => {
 });
 
 describe("the card that asks once per program", () => {
-  it("says the answer is kept for the program and offers only Allow once and Deny", () => {
+  it("says the answer is kept for the program and offers only Allow and No, never once", () => {
     render(
       <ApprovalCard
         approval={{
@@ -236,6 +236,24 @@ describe("the card that asks once per program", () => {
     expect(screen.queryByTestId("approval-every-time")).toBeNull();
     const names = screen.getAllByRole("button").map((b) => (b.textContent || "").toLowerCase());
     expect(names.some((n) => n.includes("always"))).toBe(false);
+    // Review round 1: Allow is KEPT for the program, so no button and no
+    // sentence on this card says "once" (Allow once / runs only this call).
+    expect(names).toEqual(["allow", "no"]);
+    const card = document.body.textContent || "";
+    expect(card).not.toMatch(/once”|only this call/);
+    expect(screen.getByTestId("approval-program-answer").textContent).toContain("from now on");
+    expect(screen.getByTestId("approval-program-answer").textContent).toContain("kept for this program");
+  });
+
+  it("leaves every other once-only card as it was", () => {
+    render(
+      <ApprovalCard
+        approval={{ id: "apr_e", callId: "c2", tool: "extension_add", args: {}, onceOnly: true, onceReason: "extension" }}
+      />,
+    );
+    const names = screen.getAllByRole("button").map((b) => (b.textContent || "").toLowerCase());
+    expect(names).toEqual(["allow once", "deny"]);
+    expect(screen.queryByTestId("approval-program-answer")).toBeNull();
   });
 
   it("is a safety reason: Enter never allows it", () => {

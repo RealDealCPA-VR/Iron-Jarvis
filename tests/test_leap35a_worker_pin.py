@@ -15,7 +15,11 @@ UI Automation.
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 import iron_jarvis
 
@@ -100,3 +104,55 @@ def test_the_client_runs_the_child_through_procs_with_a_deadline() -> None:
     src = _read(SRC / "desktop" / "client.py")
     assert "procs.run(" in src and "timeout=timeout + WORKER_START_S" in src
     assert "subprocess" not in src
+
+
+def test_the_child_is_dpi_aware_before_its_first_window_call() -> None:
+    """Review round 1: a DPI-unaware child gets window rects scaled to 96 DPI,
+    and the reading border (``desktop/main.js`` ``screenToDipRect``, which
+    expects physical pixels) lands two thirds the size, shifted, at 150%.
+    ``main()`` makes the child per-monitor aware as its FIRST statement."""
+    tree = ast.parse(_read(WORKER))
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    first = main.body[0]
+    assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Call), ast.dump(first)[:200]
+    assert getattr(first.value.func, "id", "") == "dpi_aware"
+    aware = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "dpi_aware")
+    assert {"SetProcessDpiAwarenessContext", "SetProcessDPIAware"} <= {
+        getattr(n, "attr", "") for n in ast.walk(aware) if isinstance(n, ast.Attribute)
+    }
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_dpi_aware_makes_a_real_process_per_monitor_aware() -> None:
+    """In a fresh process (this one is left as it is): the interpreter starts
+    DPI unaware (0 on this PC and on CI); after ``dpi_aware()`` it is
+    per-monitor aware (2), so its window rects are physical pixels."""
+    code = (
+        "import ctypes\n"
+        "u = ctypes.windll.user32\n"
+        "u.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p\n"
+        "u.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]\n"
+        "def now():\n"
+        "    return u.GetAwarenessFromDpiAwarenessContext(u.GetThreadDpiAwarenessContext())\n"
+        "before = now()\n"
+        "from iron_jarvis.desktop_worker import dpi_aware\n"
+        "took = dpi_aware()\n"
+        "print(before, int(took), now())\n"
+    )
+    out = subprocess.run(  # noqa: S603 — the test's own interpreter
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True,
+    )
+    _before, took, after = out.stdout.split()
+    assert (took, after) == ("1", "2"), out.stdout + out.stderr
+
+
+def test_the_tools_ask_for_jarvis_own_processes_off_the_event_loop() -> None:
+    """Review round 1: ``own_pids`` asks the operating system about process
+    parents (blocking): the tools call it through ``asyncio.to_thread``."""
+    tree = ast.parse(_read(SRC / "desktop" / "tools.py"))
+    direct = [n.lineno for n in ast.walk(tree)
+              if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "own_pids"]
+    assert direct == []
+    threaded = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "to_thread"
+                and n.args and getattr(n.args[0], "id", "") == "own_pids"]
+    assert len(threaded) == 2

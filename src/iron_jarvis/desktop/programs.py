@@ -49,6 +49,11 @@ NEVER_NAME_MAX = 260
 NEVER_MAX = 200
 
 
+class NeverRefused(ValueError):
+    """The never list refused an addition. Its text is a sentence written for
+    the user (shown as it stands by ``POST /desktop/never``)."""
+
+
 class DesktopApp(SQLModel, table=True):
     """One program and what Jarvis may do in its windows."""
 
@@ -258,7 +263,7 @@ class DesktopPrograms:
         removal (D-35.1)."""
         name = clean_never_name(raw)
         if not name:
-            raise ValueError("Say which program: its name or its program file, like notes.exe.")
+            raise NeverRefused("Say which program: its name or its program file, like notes.exe.")
         from .never import matches_extra  # noqa: PLC0415
 
         with Session(self._engine) as db:
@@ -266,7 +271,7 @@ class DesktopPrograms:
                 return name, False
             count = len(db.exec(select(DesktopNever)).all())
             if count >= NEVER_MAX:
-                raise ValueError(f"The list already holds {NEVER_MAX} programs you added.")
+                raise NeverRefused(f"The list already holds {NEVER_MAX} programs you added.")
             db.add(DesktopNever(name=name))
             for rec in db.exec(select(DesktopApp)).all():
                 facts = {"path": rec.program_path, "product": rec.name}
@@ -286,5 +291,5 @@ def _same(now: dict[str, Any] | None, expect: dict[str, Any] | None) -> bool:
 
 __all__ = [
     "ACCESS_ACT", "ACCESS_OFF", "ACCESS_READ", "DesktopApp", "DesktopNever", "DesktopPrograms",
-    "NEVER_MAX", "PROGRAM_ACCESS", "SETTABLE", "clean_never_name", "clean_path",
+    "NEVER_MAX", "NeverRefused", "PROGRAM_ACCESS", "SETTABLE", "clean_never_name", "clean_path",
 ]

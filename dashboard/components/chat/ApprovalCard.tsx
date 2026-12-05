@@ -107,6 +107,7 @@ import { exampleValue } from "@/lib/approvalPreview";
 import {
   ALLOW_AND_RUN,
   ALLOW_ONCE,
+  ALLOW_PROGRAM,
   ALLOW_TAB,
   ALWAYS_EXACT,
   alwaysLabel,
@@ -115,7 +116,9 @@ import {
   answersOnlyOnce,
   askerSubject,
   DENY,
+  DENY_PROGRAM,
   PLAN_RUN_SENTENCE,
+  PROGRAM_SENTENCE,
   QUARANTINED_LINE,
   REDIRECT_FIELD_LABEL,
   REDIRECT_PLACEHOLDER,
@@ -264,6 +267,9 @@ export function ApprovalCard({
   // once-only words, which a priced card does not get.
   const onlyOnce = answersOnlyOnce(approval);
   const priced = onlyOnce && !onceOnly;
+  // Next leaps 35-a (review round 1): the once-per-program card's answer is
+  // KEPT for the program, so its buttons and sentence never say "once".
+  const programAsk = onceOnly && !planAsk && !buildPlanAsk && approval.onceReason === "program";
   // Next leaps 07-a (review): never for the Jarvis browser — the daemon keeps
   // no tab grant there (each change in it asks every time), so "Allow for this
   // tab" would promise what it never records.
@@ -539,6 +545,8 @@ export function ApprovalCard({
             No step runs until you answer. “Allow once” lets it follow this
             plan; Deny ends the run before any step runs.
           </>
+        ) : programAsk ? (
+          <span data-testid="approval-program-answer">{PROGRAM_SENTENCE}</span>
         ) : onceOnly || priced ? (
           // v1.417.0 (C1.7): a priced card is answered once too, so it says
           // what its two buttons do (no wider button to name).
@@ -710,6 +718,8 @@ export function ApprovalCard({
             `Allow these ${count}`
           ) : buildPlanAsk ? (
             ALLOW_AND_RUN
+          ) : programAsk ? (
+            ALLOW_PROGRAM
           ) : (
             ALLOW_ONCE
           )}
@@ -756,7 +766,7 @@ export function ApprovalCard({
           disabled={!!sent}
           className="btn-ghost text-xs text-tone-danger"
         >
-          {sent === "deny" ? <LoaderInline label="Declining…" /> : batch ? `Deny all ${count}` : DENY}
+          {sent === "deny" ? <LoaderInline label="Declining…" /> : batch ? `Deny all ${count}` : programAsk ? DENY_PROGRAM : DENY}
         </button>
         {redirectable && redirect === null && (
           // v1.448.0 (Wave A, A3): a "no" that says what to do instead —

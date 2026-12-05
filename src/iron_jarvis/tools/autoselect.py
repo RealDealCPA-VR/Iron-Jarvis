@@ -3735,6 +3735,10 @@ def wants_live_word(text: str, word_open: bool, has_files: bool = False) -> bool
 #: windows are open. Arms ``desktop_windows`` and ``desktop_look`` (the tools
 #: ask once per program and never touch the never list). A website, a tab or
 #: Office (their own tools read them) is never this.
+#: What a program shows (35-a review round 1) and the words after it that
+#: make it a part of code or a size, not a program's window.
+_DESKTOP_SHOWN = r"(?:window|dialog(?:\s+box)?|pop-?up|message\s+box)\b"
+_DESKTOP_NOT_PART = r"(?!\s+(?:component|size|class|object|element|function|width|height|frame|title\s+bar\s+code))"
 _DESKTOP_OPEN_RX = re.compile(
     r"(?i)\b(?:"
     r"(?:which|what)\s+(?:programs?|apps?|applications?|windows)\s+(?:are|do\s+i\s+have|i\s+have|is)\s+(?:open|running)"
@@ -3742,6 +3746,15 @@ _DESKTOP_OPEN_RX = re.compile(
     r"|what(?:'s|\s+is)\s+open\s+on\s+(?:my|this|the)\s+(?:pc|computer|screen|desktop)"
     r"|(?:read|look\s+at|check|see)\s+(?:the\s+|my\s+)?(?:open\s+)?(?:window|screen|dialog(?:\s+box)?)\s+(?:of|in|from)\s+(?:the\s+|my\s+)?\S+"
     r"|what(?:'s|\s+is|\s+does)\s+(?:in|on|showing\s+in|shown\s+in)\s+(?:the\s+|my\s+)\S+(?:\s+\S+)?\s+(?:window|dialog(?:\s+box)?)"
+    # Review round 1, the way most people ask: "<program> window" with no
+    # "program" or "of": "read the Notepad window", "what does the Notepad
+    # window say", "what does the error message in Calculator say".
+    r"|(?:read|look\s+at|check|see)\s+(?:the\s+|my\s+|that\s+)?(?:[\w.'-]+\s+){1,2}" + _DESKTOP_SHOWN + _DESKTOP_NOT_PART
+    + r"|what(?:'s|\s+is|\s+does|\s+do)\s+(?:the\s+|my\s+|that\s+|this\s+)?(?:[\w.'-]+\s+){1,2}" + _DESKTOP_SHOWN
+    + _DESKTOP_NOT_PART + r"\s+(?:say|show|says|shows|saying|showing|read|reads)"
+    + r"|what\s+(?:does|do|did)\s+(?:the\s+|that\s+|this\s+)?(?:error\s+message|warning|dialog(?:\s+box)?|pop-?up"
+    r"|message\s+box|window|screen)\s+(?:in|on|from)\s+(?!(?:the\s+|my\s+)?(?:e-?mails?|mail|messages?|chat|pdf|documents?"
+    r"|files?|logs?)\b)(?:the\s+|my\s+)?(?:[\w.'-]+\s+)?[\w.'-]+\s+(?:say|show)"
     r")"
 )
 _DESKTOP_THING_RX = re.compile(

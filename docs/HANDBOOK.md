@@ -139,8 +139,8 @@ reads: it never presses, types or moves anything there.
 
 - **It asks once per program.** The first time Jarvis needs a program, a
   card asks "Let Jarvis read windows of Notes?". **Allow** keeps it, and
-  later reads do not ask; **Deny** keeps that too, and Jarvis reads nothing
-  there. If the program's publisher changes, or the same program shows up
+  later reads do not ask; **No** keeps that too, and Jarvis reads nothing
+  there. The card says your answer is kept for that program. If the program's publisher changes, or the same program shows up
   from another folder, it asks again. A card you leave unanswered or stop
   changes nothing.
 - **A thin border** shows on the window while Jarvis reads it, with "Jarvis
@@ -151,9 +151,11 @@ reads: it never presses, types or moves anything there.
   Manager, the registry editor and the other administrator tools, terminals,
   web browsers (Your browser and the Jarvis browser are the way to work in a
   website), Iron Jarvis itself, or a window whose program it cannot tell.
-  In any other program, a password field is listed by name only: its
-  contents are never read, nor a field named like a card number, an account
-  number or a one-time code.
+  In any other program, password and payment fields are listed by name
+  only: the contents of a password field, or of a field named like a card
+  number, a security code, a bank account number or a one-time code, are
+  never read. A part of a window drawn by a program on this list (a sign-in
+  prompt over another program's window) is not read either.
 - **Settings › Permissions & ledger › Programs** lists each program you
   answered about, with **May read** or **Switched off** and its switch, and
   the **Never touched** list. You can add a program to that list (its name or

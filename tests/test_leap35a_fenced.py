@@ -32,6 +32,12 @@ DESKTOP_TOOLS = ("desktop_windows", "desktop_look", "desktop_programs", "desktop
 def test_the_readers_return_untrusted_content() -> None:
     assert desktop_tools.DesktopLookTool(None).returns_untrusted_content is True
     assert desktop_tools.DesktopWindowsTool(None).returns_untrusted_content is True
+    # Review round 1: a program's NAME is its file's own words (any program
+    # sets them), so the list and the switch's answers are fenced too.
+    assert desktop_tools.DesktopProgramsTool(None).returns_untrusted_content is True
+    from iron_jarvis.settings.records_desktop import DesktopProgramOffTool
+
+    assert DesktopProgramOffTool.returns_untrusted_content is True
 
 
 async def test_a_window_is_fenced_and_a_hostile_one_taints_the_turn() -> None:

@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from iron_jarvis.desktop import client as desktop_client
 from iron_jarvis.desktop import tools as desktop_tools
-from iron_jarvis.desktop.never import CLASS_WORDS, LISTED, never_hit, sensitive_field
+from iron_jarvis.desktop.never import CLASS_WORDS, LISTED, LISTED_FIELDS, never_hit, sensitive_field
 from iron_jarvis.desktop.programs import DesktopPrograms
 
 from ._fakes import desktop_host as H
@@ -183,7 +183,12 @@ def test_the_never_list_has_no_way_to_take_a_program_off(tmp_path: Any) -> None:
         assert c.delete("/desktop/never", params={"name": "notes.exe"}).status_code == 405
         got = c.get("/desktop/programs").json()
     assert got["never_yours"] == ["notes.exe"]
-    assert [w["key"] for w in got["never"]] == list(LISTED)
+    assert [w["key"] for w in got["never"]] == list(LISTED) + [k for k, _ in LISTED_FIELDS]
+    # Review round 1 (D-35.1 names payments): the fixed list the user sees
+    # says payment details are never read, and the field rule does it.
+    payments = [w["words"] for w in got["never"] if "payment" in w["words"]]
+    assert payments and all(x in payments[0] for x in ("card numbers", "security codes", "bank account numbers"))
+    assert all(sensitive_field(n) for n in ("Card number", "Security code", "Account number", "IBAN"))
 
 
 def test_settings_cannot_switch_on_a_program_on_the_never_list(tmp_path: Any) -> None:
