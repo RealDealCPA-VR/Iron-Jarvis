@@ -20,7 +20,13 @@ import {
 } from "@/lib/types";
 import type { Tone } from "@/components/ui";
 import type { StepExpect } from "@/components/workflow/agents";
-import { describeCondition, describeOver } from "@/components/workflow/blocks";
+import {
+  countSteps,
+  describeCondition,
+  describeOver,
+  isBlockKind,
+  stepsWords,
+} from "@/components/workflow/blocks";
 
 /** Contract 8 (v1.170.0): deterministic post-step checks. ONE declaration —
  *  components/workflow/agents.ts (P6) owns the shape; re-exported here so the
@@ -47,7 +53,9 @@ export interface StarterWorkflow {
 
 /** The catalog. Every starter includes at least one ask or notify step so the
  *  human-in-the-loop kinds are discoverable, and exactly one carries `expect`
- *  so verified steps have a visible example. */
+ *  so verified steps have a visible example. Idea 09 (09-b): one starter
+ *  holds a For each with an If inside it, so the two blocks have a visible,
+ *  runnable example too. */
 export const STARTERS: StarterWorkflow[] = [
   {
     name: "client-intake-triage",
@@ -212,6 +220,53 @@ export const STARTERS: StarterWorkflow[] = [
     ],
   },
   {
+    // Idea 09 (09-b): a For each with an If inside. The folder is "." (the
+    // run's workspace: the pinned project's folder, or an empty one when
+    // unpinned), so it runs out of the box, like every list_folder starter.
+    name: "look-at-every-file",
+    title: "Look at every file in a folder",
+    description:
+      "For each file in this run's folder (pin a project so it reads that project's folder), skip the empty ones and write one line on what each of the others holds. Tells you when it is done.",
+    blurb: "One box repeats for every file, and an If inside it skips the empty ones. Each file it reads is one model run.",
+    steps: [
+      {
+        name: "Each file",
+        kind: "for_each",
+        over: { files: { folder: ".", glob: "*" } },
+        on_failure: "halt",
+        steps: [
+          {
+            name: "Has something in it?",
+            kind: "if",
+            condition: { left: "{{item.size}}", op: "over", right: "0" },
+            on_failure: "halt",
+            steps: [
+              {
+                name: "Read it",
+                kind: "tool",
+                tool: "read_document",
+                args: { path: "{{item}}" },
+                on_failure: "halt",
+              },
+              {
+                name: "One line on it",
+                kind: "agent",
+                agent: "researcher",
+                task: "In one line, say what {{item.name}} holds, from {{Read it}}.",
+              },
+            ],
+            else_steps: [],
+          },
+        ],
+      },
+      {
+        name: "Tell me",
+        kind: "notify",
+        message: "Looked at every file in the folder: {{Each file}}.",
+      },
+    ],
+  },
+  {
     name: "research-then-review",
     title: "Research, draft, review",
     description:
@@ -248,13 +303,23 @@ export const STARTERS: StarterWorkflow[] = [
   },
 ];
 
-/** Card summary line, e.g. "5 steps · asks you · notifies you · verified output". */
+/** Every step of a starter, the steps inside its blocks too. */
+function everyStep(steps: StarterStep[]): StarterStep[] {
+  return steps.flatMap((st) =>
+    isBlockKind(st.kind)
+      ? [st, ...everyStep((st.steps ?? []) as StarterStep[]), ...everyStep((st.else_steps ?? []) as StarterStep[])]
+      : [st],
+  );
+}
+
+/** Card summary line, e.g. "5 steps · asks you · notifies you · verified output".
+ *  09-b: the steps inside a block count, and say what they do, too. */
 export function starterKindSummary(s: StarterWorkflow): string {
-  const n = s.steps.length;
-  const parts = [`${n} step${n === 1 ? "" : "s"}`];
-  if (s.steps.some((st) => st.kind === "ask")) parts.push("asks you");
-  if (s.steps.some((st) => st.kind === "notify")) parts.push("notifies you");
-  if (s.steps.some((st) => st.expect)) parts.push("verified output");
+  const all = everyStep(s.steps);
+  const parts = [stepsWords(countSteps(s.steps))];
+  if (all.some((st) => st.kind === "ask")) parts.push("asks you");
+  if (all.some((st) => st.kind === "notify")) parts.push("notifies you");
+  if (all.some((st) => st.expect)) parts.push("verified output");
   return parts.join(" · ");
 }
 

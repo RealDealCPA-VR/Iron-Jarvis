@@ -7,7 +7,7 @@
 // toolbar adds/edits/deletes steps and runs the workflow against the daemon's
 // POST /workflows/run, serializing nodes in topological order.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -72,11 +72,28 @@ import { EachNode, type BlockNodeData } from "./EachNode";
 import { IfNode } from "./IfNode";
 import { BlockInspector } from "./BlockInspector";
 import { BlockRunDetail } from "./BlockRunDetail";
+import { MoveControls } from "./MoveControls";
 import {
+  addBlockNode,
+  absPosition,
+  centerOf,
+  dropPlace,
+  mkEdge,
+  moveChoices,
+  moveNode,
+  moveRefusal,
+  orderedSteps,
+  topIndexAt,
+  topoOrder,
+  type Place,
+} from "./moves";
+import {
+  BLOCK_META,
   BLOCK_NODE_TYPE,
   STEP_W,
   blockStatus,
   childrenOf,
+  countSteps,
   hasAgentInside,
   innerEdges,
   isBlockKind,
@@ -84,8 +101,10 @@ import {
   isInnerEdge,
   itemRows,
   layoutBlocks,
+  stepsWords,
   tookWords,
   withDescendants,
+  type BlockKind,
   type ItemRow,
 } from "./blocks";
 import { stepProblemOf } from "@/lib/workflowStepProblems";
@@ -150,10 +169,6 @@ function mkStep(
     data: { name, agent, task, tool: tool ?? null },
   };
 }
-function mkEdge(source: string, target: string): Edge {
-  return { id: `${source}->${target}`, source, target, animated: true };
-}
-
 const SEED_NODES: Node[] = [
   {
     id: "trigger",
@@ -197,9 +212,10 @@ function stepNodes(
   branch?: string,
 ): Node[] {
   const kind = String(s.kind ?? "agent");
-  // A step inside a block stays in its box and in its place in the list:
-  // dragging steps in, out and around is phase 09-b.
-  const inside = parentId ? { parentId, extent: "parent" as const, draggable: false } : {};
+  // A step inside a block sits in its box at its place in the list; it can
+  // be dragged out, along or into another box (09-b, components/workflow/
+  // moves.ts), so it is not held inside its box.
+  const inside = parentId ? { parentId } : {};
   const placed = parentId ? { order, branch } : {};
   if (isBlockKind(kind)) {
     const node: Node = {
@@ -299,54 +315,7 @@ export function parseSteps(stepsJson: string | undefined | null): CanvasStep[] {
   }
 }
 
-/* ---- Topological (left-to-right) ordering -------------------------------- */
-
-function topoOrder(nodes: Node[], edges: Edge[]): Node[] {
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const indeg = new Map(nodes.map((n) => [n.id, 0]));
-  const adj = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
-  for (const e of edges) {
-    if (!adj.has(e.source) || !indeg.has(e.target)) continue;
-    adj.get(e.source)!.push(e.target);
-    indeg.set(e.target, (indeg.get(e.target) ?? 0) + 1);
-  }
-  const byX = (a: Node, b: Node) => a.position.x - b.position.x;
-  const queue = nodes
-    .filter((n) => (indeg.get(n.id) ?? 0) === 0)
-    .sort(byX)
-    .map((n) => n.id);
-  const seen = new Set<string>();
-  const out: Node[] = [];
-  while (queue.length) {
-    const id = queue.shift()!;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const node = byId.get(id);
-    if (node) out.push(node);
-    const nexts = (adj.get(id) ?? [])
-      .map((t) => byId.get(t))
-      .filter((n): n is Node => !!n)
-      .sort(byX);
-    for (const nx of nexts) {
-      indeg.set(nx.id, (indeg.get(nx.id) ?? 1) - 1);
-      if ((indeg.get(nx.id) ?? 0) <= 0) queue.push(nx.id);
-    }
-  }
-  // Append anything stranded by a cycle, ordered by x.
-  for (const n of [...nodes].sort(byX)) if (!seen.has(n.id)) out.push(n);
-  return out;
-}
-
-/** The workflow's own steps in run order (a block counts as one; the steps
- *  inside a block are ordered by the block, never by the wires). */
-const orderedSteps = (nodes: Node[], edges: Edge[]) => {
-  const top = nodes.filter((n) => !n.parentId);
-  const ids = new Set(top.map((n) => n.id));
-  return topoOrder(
-    top,
-    edges.filter((e) => ids.has(e.source) && ids.has(e.target)),
-  ).filter((n) => n.type === "step" || isBlockNode(n));
-};
+/* ---- Run order: topoOrder and orderedSteps live in moves.ts (09-b) ------- */
 
 /* ---- ONE serializer (v1.170.0) ------------------------------------------- */
 
@@ -441,8 +410,6 @@ export function addStepInside(
   const count = nodes.filter((n) => n.type === "step").length;
   const node = mkStep(id, `Step ${count + 1}`, "builder", "", 0, 0);
   node.parentId = blockId;
-  node.extent = "parent";
-  node.draggable = false;
   node.data = {
     ...node.data,
     kind: "agent",
@@ -594,12 +561,24 @@ export function buildRunBody(
 const layoutKey = (name: string) => `ij.wf.layout.${name}`;
 
 /** Persist each node's position so a reload/Load doesn't reset a hand-tuned
- *  layout back to the auto left-to-right chain. */
-function saveLayout(name: string, nodes: Node[]) {
+ *  layout back to the auto left-to-right chain. 09-b: kept under the ids a
+ *  Load gives (`s1`, `s2`, … in run order: buildGraph), so a step moved in
+ *  or out of a box, or a box added, never hands its place to another box
+ *  after a reload; a step inside a box is placed by its box, not kept. */
+export function layoutForSave(nodes: Node[], edges: Edge[]): Record<string, { x: number; y: number }> {
+  const pos: Record<string, { x: number; y: number }> = {};
+  const trigger = nodes.find((n) => n.id === "trigger");
+  if (trigger) pos.trigger = { x: trigger.position.x, y: trigger.position.y };
+  orderedSteps(nodes, edges).forEach((n, i) => {
+    pos[`s${i + 1}`] = { x: n.position.x, y: n.position.y };
+  });
+  return pos;
+}
+
+function saveLayout(name: string, nodes: Node[], edges: Edge[]) {
   if (!name) return;
   try {
-    const pos: Record<string, { x: number; y: number }> = {};
-    for (const n of nodes) pos[n.id] = { x: n.position.x, y: n.position.y };
+    const pos = layoutForSave(nodes, edges);
     localStorage.setItem(layoutKey(name), JSON.stringify(pos));
   } catch {
     /* ignore (private mode / quota) */
@@ -1299,6 +1278,166 @@ function Canvas() {
     [nodes, edges, setEdges, setNodes],
   );
 
+  /* Idea 09 (09-b): every move, from a drag or from a panel's presses, is
+     moves.moveNode on the canvas as it is NOW (a functional update, so a
+     drag's own last position is in it). A move the engine would refuse is
+     said in the notice and not made. */
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
+  const applyMove = useCallback(
+    (id: string, to: Place, at?: { x: number; y: number }, dropped?: Node) => {
+      setNodes((nds) => {
+        const live = dropped
+          ? nds.map((n) => (n.id === dropped.id ? { ...n, position: dropped.position } : n))
+          : nds;
+        const moved = moveNode(live, edgesRef.current, id, to, at);
+        setEdges(moved.edges);
+        return moved.nodes;
+      });
+      setIsExample(false);
+    },
+    [setNodes, setEdges],
+  );
+  const moveSelected = useCallback(
+    (id: string, to: Place) => {
+      const refusal = moveRefusal(nodes, id, to);
+      if (refusal) {
+        showEdgeNotice(refusal);
+        return;
+      }
+      applyMove(id, to);
+    },
+    [nodes, applyMove, showEdgeNotice],
+  );
+
+  /* A drag: while a step is over a box, the list it would go into is
+     outlined; where it lands decides. Into a box (or along its own list),
+     out of a box onto the canvas (linked in by how far right it landed), or,
+     for a step that was not in a box and lands on none, only moved on the
+     canvas, as always. */
+  const dragFrom = useRef<{ id: string; position: { x: number; y: number } } | null>(null);
+  const dropHintKey = useRef("");
+  const showDropHint = useCallback(
+    (hint: Place | null) => {
+      const key = hint?.parentId ? `${hint.parentId}:${hint.branch}` : "";
+      if (key === dropHintKey.current) return;
+      dropHintKey.current = key;
+      setNodes((nds) =>
+        nds.map((n) => {
+          if (!isBlockNode(n)) return n;
+          const lane = hint?.parentId === n.id ? hint.branch : undefined;
+          if ((n.data as BlockNodeData).dropLane === lane) return n;
+          return { ...n, data: { ...n.data, dropLane: lane } };
+        }),
+      );
+    },
+    [setNodes],
+  );
+  const onNodeDragStart = useCallback((_: unknown, node: Node) => {
+    dragFrom.current = { id: node.id, position: { ...node.position } };
+  }, []);
+  const onNodeDrag = useCallback(
+    (_: unknown, node: Node) => {
+      if (node.type !== "step" && !isBlockNode(node)) return;
+      const live = nodes.map((n) => (n.id === node.id ? { ...n, position: node.position } : n));
+      const place = dropPlace(live, node.id, centerOf(live, node.id));
+      showDropHint(place && !moveRefusal(live, node.id, place) ? place : null);
+    },
+    [nodes, showDropHint],
+  );
+  const onNodeDragStop = useCallback(
+    (_: unknown, node: Node, dragged?: Node[]) => {
+      showDropHint(null);
+      const from = dragFrom.current;
+      dragFrom.current = null;
+      if (node.type !== "step" && !isBlockNode(node)) return;
+      if (dragged && dragged.length > 1) {
+        // Several at once: they move on the canvas only, and a step that
+        // left its box goes back into its place.
+        setNodes((nds) => layoutBlocks(nds));
+        return;
+      }
+      const live = nodes.map((n) => (n.id === node.id ? { ...n, position: node.position } : n));
+      const center = centerOf(live, node.id);
+      const place = dropPlace(live, node.id, center);
+      if (!place) {
+        if (!node.parentId) return;
+        applyMove(
+          node.id,
+          { parentId: null, branch: "", index: topIndexAt(live, edges, node.id, center.x) },
+          absPosition(live, node.id),
+          node,
+        );
+        return;
+      }
+      const refusal = moveRefusal(live, node.id, place);
+      if (refusal) {
+        showEdgeNotice(refusal);
+        // Back where it was: a step in a box is put back by its box; one at
+        // the top goes back where the drag started.
+        setNodes((nds) =>
+          layoutBlocks(
+            nds.map((n) =>
+              n.id === node.id && !n.parentId && from?.id === n.id ? { ...n, position: from.position } : n,
+            ),
+          ),
+        );
+        return;
+      }
+      applyMove(node.id, place, undefined, node);
+    },
+    [nodes, edges, applyMove, setNodes, showDropHint, showEdgeNotice],
+  );
+
+  /* The add menu (09-b): a Step, an If or a For each. A box goes where Add
+     step would put a step: inside the box selected, after the step selected
+     in a box, or at the end. */
+  const [addOpen, setAddOpen] = useState(false);
+  const addRef = useRef<HTMLDivElement | null>(null);
+  const addMenuId = useId();
+  useEffect(() => {
+    if (!addOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (addRef.current && !addRef.current.contains(e.target as HTMLElement)) setAddOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAddOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [addOpen]);
+  const addBlock = useCallback(
+    (kind: BlockKind) => {
+      setAddOpen(false);
+      const picked = nodes.find((n) => n.id === selectedId);
+      let into: Place | null = null;
+      if (picked && isBlockNode(picked)) {
+        const branch = picked.type === "if" ? "then" : "body";
+        into = { parentId: picked.id, branch, index: childrenOf(nodes, picked.id, branch).length };
+      } else if (picked?.parentId) {
+        const branch = String((picked.data as { branch?: string }).branch ?? "body");
+        const at = childrenOf(nodes, picked.parentId, branch).findIndex((k) => k.id === picked.id);
+        into = { parentId: picked.parentId, branch, index: at + 1 };
+      }
+      const id = `step-${idRef.current++}`;
+      const res = addBlockNode(nodes, edges, kind, id, into);
+      if (res.refused) {
+        showEdgeNotice(res.refused);
+        return;
+      }
+      setNodes(res.nodes);
+      setEdges(res.edges);
+      setSelectedId(id);
+      setIsExample(false);
+      if (!into) setTimeout(() => fitView({ padding: 0.22, duration: 420 }), 60);
+    },
+    [nodes, edges, selectedId, setNodes, setEdges, showEdgeNotice, fitView],
+  );
+
   const onNodesDelete = useCallback(
     (deleted: Node[]) =>
       setSelectedId((cur) => (deleted.some((n) => n.id === cur) ? null : cur)),
@@ -1428,9 +1567,7 @@ function Canvas() {
       setResult(null);
       setActiveRun(null);
       setError(null);
-      setSuccess(
-        `Loaded “${def.name}”: ${steps.length} step${steps.length === 1 ? "" : "s"}.`,
-      );
+      setSuccess(`Loaded “${def.name}”: ${stepsWords(countSteps(steps))}.`);
       // Tell the "Build with chat" panel what's loaded so a follow-up refines
       // THIS workflow instead of minting a context-free new one.
       try {
@@ -1489,7 +1626,7 @@ function Canvas() {
           description: "saved from the workflow editor",
         });
         // Persist the current node layout so a later Load restores it verbatim.
-        saveLayout(wfName, nodes);
+        saveLayout(wfName, nodes, edges);
         setLoadedName(wfName);
         if (opts?.asNew && wfName !== loadedName) {
           // "Save as new" forks an UNPINNED row: POST /workflows preserves
@@ -1504,8 +1641,8 @@ function Canvas() {
         }
         setSuccess(
           renamed
-            ? `Renamed “${loadedName}” to “${wfName}” and saved ${steps.length} step${steps.length === 1 ? "" : "s"}.`
-            : `Saved “${wfName}”: ${steps.length} step${steps.length === 1 ? "" : "s"}. It’s in the Load list.`,
+            ? `Renamed “${loadedName}” to “${wfName}” and saved ${stepsWords(countSteps(steps))}.`
+            : `Saved “${wfName}”: ${stepsWords(countSteps(steps))}. It’s in the Load list.`,
         );
         // Saved = it is the user's workflow now, not the example.
         setIsExample(false);
@@ -1645,8 +1782,9 @@ function Canvas() {
   const blockSteps = selectedBlock
     ? (serializeNode(selectedBlock, nodes, 0).steps ?? [])
     : [];
-  // The workflow's own steps (a block counts as one), as the toolbar says.
-  const stepCount = nodes.filter((n) => !n.parentId && (n.type === "step" || isBlockNode(n))).length;
+  // Every step, the steps inside a box counted too (09-b: blocks.countSteps
+  // says the same of a saved workflow).
+  const stepCount = nodes.filter((n) => n.type === "step" || isBlockNode(n)).length;
   // The name box differs from the loaded def → Save becomes a rename-in-place
   // (PATCH), with fork-a-copy still available explicitly.
   const renamePending = !!loadedName && !!name.trim() && name.trim() !== loadedName;
@@ -1759,7 +1897,7 @@ function Canvas() {
                     </div>
                   )}
                   {defs.map((d) => {
-                    const n = parseSteps(d.steps_json).length;
+                    const n = countSteps(parseSteps(d.steps_json));
                     return (
                       <div
                         key={d.id ?? d.name}
@@ -1846,9 +1984,60 @@ function Canvas() {
           >
             <CalendarClock size={15} /> Schedule…
           </Link>
-          <button type="button" onClick={addStep} className={WF_GHOST}>
-            <Plus size={15} /> Add step
-          </button>
+          {/* 09-b: Add step as before; the arrow beside it is the add menu,
+              where "If" and "For each" are. */}
+          <div ref={addRef} className="relative flex items-center">
+            <button type="button" onClick={addStep} className={WF_GHOST}>
+              <Plus size={15} /> Add step
+            </button>
+            <button
+              type="button"
+              onClick={() => setAddOpen((o) => !o)}
+              aria-haspopup="menu"
+              aria-expanded={addOpen}
+              aria-label="Add an If or a For each"
+              title="Add an If or a For each"
+              className={WF_ICON_GHOST}
+            >
+              <ChevronDown size={14} className={`transition-transform ${addOpen ? "rotate-180" : ""}`} />
+            </button>
+            {addOpen && (
+              <div
+                role="menu"
+                aria-label="Add"
+                data-testid="add-menu"
+                className={`${WF_POPOVER} absolute left-0 top-[calc(100%+8px)] z-30 w-64 max-w-[calc(100vw-2rem)] origin-top-left p-1.5 sm:left-auto sm:right-0 sm:origin-top-right`}
+              >
+                {(
+                  [
+                    { key: "step", label: "Step", blurb: "An agent, a tool, a question or a message." },
+                    { key: "if", label: BLOCK_META.if.label, blurb: BLOCK_META.if.blurb },
+                    { key: "for_each", label: BLOCK_META.for_each.label, blurb: BLOCK_META.for_each.blurb },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="menuitem"
+                    aria-label={item.label}
+                    aria-describedby={`${addMenuId}-${item.key}`}
+                    onClick={() => {
+                      if (item.key === "step") {
+                        setAddOpen(false);
+                        addStep();
+                      } else addBlock(item.key);
+                    }}
+                    className="block w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                  >
+                    <span className="block text-[13px] font-medium text-zinc-100">{item.label}</span>
+                    <span id={`${addMenuId}-${item.key}`} className="block text-[11px] leading-snug text-zinc-500">
+                      {item.blurb}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button type="button" onClick={run} disabled={busy} className="btn-accent btn-md ml-1 flex-1 sm:flex-none">
             {/* The page's one filled primary (calm chat wave 9, K3). */}
             {busy ? <LoaderInline label="Running…" /> : (<><Play size={14} /> Run workflow</>)}
@@ -1879,6 +2068,9 @@ function Canvas() {
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onNodeClick={onNodeClick}
+          onNodeDragStart={onNodeDragStart}
+          onNodeDrag={onNodeDrag}
+          onNodeDragStop={onNodeDragStop}
           onPaneClick={onPaneClick}
           onNodesDelete={onNodesDelete}
           nodeTypes={nodeTypes}
@@ -1940,7 +2132,12 @@ function Canvas() {
             problem={stepProblem && stepProblem.nodeId === selected!.id ? stepProblem.words : null}
             onDelete={() => deleteNode(selected!.id)}
             onClose={() => setSelectedId(null)}
-          />
+          >
+            <MoveControls
+              choices={moveChoices(nodes, edges, selected!.id)}
+              onMove={(to) => moveSelected(selected!.id, to)}
+            />
+          </NodeInspector>
         )}
         {selectedBlock && (
           <BlockInspector
@@ -1952,7 +2149,12 @@ function Canvas() {
             suggestions={namesBefore(nodes, edges, selectedBlock.id)}
             hasAgent={selectedBlock.type === "each" && hasAgentInside(blockSteps)}
             problem={stepProblem && stepProblem.nodeId === selectedBlock.id ? stepProblem.words : null}
-          />
+          >
+            <MoveControls
+              choices={moveChoices(nodes, edges, selectedBlock.id)}
+              onMove={(to) => moveSelected(selectedBlock.id, to)}
+            />
+          </BlockInspector>
         )}
         {selectedId === "trigger" && (
           <TriggerInspector

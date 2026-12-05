@@ -1,0 +1,201 @@
+{
+  "_about": "Idea 09, phase 09-b. 'chat': the steps chat makes for: list the names; for each, read its total; if it is over 5,000 flag it, otherwise file it; then tell me. 'dragged': the steps the canvas saves for the same workflow built only by adding boxes and dragging steps (dashboard/__tests__/leap-09b-roundtrip.test.ts makes them and checks this file). tests/test_leap09b_dragged_runs_same.py runs both through the real engine.",
+  "chat": [
+    {
+      "name": "List",
+      "agent": "builder",
+      "task": "",
+      "tool": "t_leap09b_list",
+      "kind": "tool",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": ""
+    },
+    {
+      "name": "Each name",
+      "agent": "builder",
+      "task": "",
+      "tool": null,
+      "kind": "for_each",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": "",
+      "over": {
+        "from": "{{List.data.names}}"
+      },
+      "steps": [
+        {
+          "name": "Read",
+          "agent": "builder",
+          "task": "",
+          "tool": "t_leap09b_read",
+          "kind": "tool",
+          "on_failure": "halt",
+          "group": null,
+          "args": {
+            "name": "{{item}}"
+          },
+          "message": ""
+        },
+        {
+          "name": "Big?",
+          "agent": "builder",
+          "task": "",
+          "tool": null,
+          "kind": "if",
+          "on_failure": "halt",
+          "group": null,
+          "args": {},
+          "message": "",
+          "condition": {
+            "left": "{{Read.data.total}}",
+            "op": "over",
+            "right": "5,000"
+          },
+          "steps": [
+            {
+              "name": "Flag",
+              "agent": "builder",
+              "task": "",
+              "tool": "t_leap09b_flag",
+              "kind": "tool",
+              "on_failure": "halt",
+              "group": null,
+              "args": {
+                "name": "{{item}}"
+              },
+              "message": ""
+            }
+          ],
+          "else_steps": [
+            {
+              "name": "File",
+              "agent": "builder",
+              "task": "",
+              "tool": "t_leap09b_file",
+              "kind": "tool",
+              "on_failure": "halt",
+              "group": null,
+              "args": {
+                "name": "{{item}}"
+              },
+              "message": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Tell",
+      "agent": "builder",
+      "task": "",
+      "tool": null,
+      "kind": "notify",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": "Done: {{Each name}}"
+    }
+  ],
+  "dragged": [
+    {
+      "name": "List",
+      "agent": "builder",
+      "task": "",
+      "tool": "t_leap09b_list",
+      "kind": "tool",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": ""
+    },
+    {
+      "name": "Each name",
+      "agent": "builder",
+      "task": "",
+      "tool": null,
+      "kind": "for_each",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": "",
+      "over": {
+        "from": "{{List.data.names}}"
+      },
+      "steps": [
+        {
+          "name": "Read",
+          "agent": "builder",
+          "task": "",
+          "tool": "t_leap09b_read",
+          "kind": "tool",
+          "on_failure": "halt",
+          "group": null,
+          "args": {
+            "name": "{{item}}"
+          },
+          "message": ""
+        },
+        {
+          "name": "Big?",
+          "agent": "builder",
+          "task": "",
+          "tool": null,
+          "kind": "if",
+          "on_failure": "halt",
+          "group": null,
+          "args": {},
+          "message": "",
+          "condition": {
+            "left": "{{Read.data.total}}",
+            "op": "over",
+            "right": "5,000"
+          },
+          "steps": [
+            {
+              "name": "Flag",
+              "agent": "builder",
+              "task": "",
+              "tool": "t_leap09b_flag",
+              "kind": "tool",
+              "on_failure": "halt",
+              "group": null,
+              "args": {
+                "name": "{{item}}"
+              },
+              "message": ""
+            }
+          ],
+          "else_steps": [
+            {
+              "name": "File",
+              "agent": "builder",
+              "task": "",
+              "tool": "t_leap09b_file",
+              "kind": "tool",
+              "on_failure": "halt",
+              "group": null,
+              "args": {
+                "name": "{{item}}"
+              },
+              "message": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Tell",
+      "agent": "builder",
+      "task": "",
+      "tool": null,
+      "kind": "notify",
+      "on_failure": "halt",
+      "group": null,
+      "args": {},
+      "message": "Done: {{Each name}}"
+    }
+  ]
+}

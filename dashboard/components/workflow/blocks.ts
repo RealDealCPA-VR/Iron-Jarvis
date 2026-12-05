@@ -8,7 +8,8 @@
 // lanes, Then and Otherwise. A child carries `branch` ("body" | "then" |
 // "else") and `order` (its place in that list); the serializer reads those,
 // never the boxes' positions, so moving a box can never reorder a workflow.
-// (Dragging steps in and out of a block is phase 09-b.)
+// Dragging steps in and out of a block, and the same moves from the
+// keyboard, are phase 09-b: components/workflow/moves.ts.
 
 import type { Edge, Node } from "@xyflow/react";
 
@@ -140,6 +141,28 @@ export function describeOver(over: unknown): string {
   }
   if (typeof o.from === "string" && o.from.trim()) return `every item of ${o.from.trim()}`;
   return "";
+}
+
+/** How many steps a workflow has, the steps inside its blocks counted too
+ *  (an If or a For each is a step itself): the ONE count the canvas's
+ *  toolbar, its Load list and banners, the saved list and the starter cards
+ *  say (09-b; before it a For each of four steps read "1 step"). */
+export function countSteps(steps: unknown): number {
+  if (!Array.isArray(steps)) return 0;
+  let n = 0;
+  for (const s of steps) {
+    n += 1;
+    if (s && typeof s === "object" && isBlockKind((s as { kind?: unknown }).kind)) {
+      const st = s as { steps?: unknown; else_steps?: unknown };
+      n += countSteps(st.steps) + countSteps(st.else_steps);
+    }
+  }
+  return n;
+}
+
+/** "1 step", "6 steps". */
+export function stepsWords(n: number): string {
+  return `${n} step${n === 1 ? "" : "s"}`;
 }
 
 /** Whether a list of steps holds an Agent step, inside blocks too (the cost

@@ -7,7 +7,7 @@
 // the quiet buttons here for each lane). Overlays the canvas's right edge,
 // like the step panel.
 
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import { Plus, Repeat, Split, Trash2, X } from "lucide-react";
 import {
   BLOCK_META,
@@ -35,6 +35,7 @@ export function BlockInspector({
   suggestions = [],
   hasAgent = false,
   problem = null,
+  children = null,
 }: {
   data: BlockNodeData;
   onChange: (patch: Partial<BlockNodeData>) => void;
@@ -48,6 +49,8 @@ export function BlockInspector({
   hasAgent?: boolean;
   /** Why the last save refused this block, in the daemon's words. */
   problem?: string | null;
+  /** Idea 09 (09-b): where the box sits, and the presses that move it. */
+  children?: ReactNode;
 }) {
   const isIf = data.kind === "if";
   const meta = isIf ? BLOCK_META.if : BLOCK_META.for_each;
@@ -127,9 +130,11 @@ export function BlockInspector({
             </button>
           )}
           <p className="text-[11px] text-zinc-500">
-            Select a step inside to edit it. They run in the order shown.
+            Select a step inside to edit it. They run in the order shown. Drag a step into the
+            box, out of it, or along it to change that.
           </p>
         </div>
+        {children}
       </div>
 
       <footer className="border-t hairline p-3">

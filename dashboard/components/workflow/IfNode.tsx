@@ -10,7 +10,7 @@ import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { Split } from "lucide-react";
 import { BLOCK_META, OTHERWISE_WORD, THEN_WORD, describeCondition } from "./blocks";
-import type { BlockNodeData } from "./EachNode";
+import { DropLane, type BlockNodeData } from "./EachNode";
 
 const handleClass =
   "!h-3 !w-3 !rounded-full !border-2 !border-ink-950 !bg-accent " +
@@ -78,6 +78,8 @@ function IfNodeImpl({ data, selected }: NodeProps) {
           </div>
         );
       })}
+      <DropLane data={d} lane="then" />
+      <DropLane data={d} lane="else" />
       <Handle type="source" position={Position.Right} className={handleClass} />
     </div>
   );

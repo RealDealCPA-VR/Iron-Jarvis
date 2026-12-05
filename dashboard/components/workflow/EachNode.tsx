@@ -28,7 +28,25 @@ export interface BlockNodeData {
   laneTops?: Record<string, number>;
   laneHeights?: Record<string, number>;
   laneCounts?: Record<string, number>;
+  /** 09-b: the list a step being dragged would drop into (drawn while it is
+   *  over this box; never saved). */
+  dropLane?: string;
   [key: string]: unknown;
+}
+
+/** 09-b: the outline of the list a dragged step would drop into. */
+export function DropLane({ data, lane }: { data: BlockNodeData; lane: string }) {
+  if (data.dropLane !== lane) return null;
+  const top = Number(data.laneTops?.[lane] ?? 72);
+  const height = Math.max(56, Number(data.laneHeights?.[lane] ?? 56));
+  return (
+    <div
+      aria-hidden
+      data-testid={`drop-lane-${lane}`}
+      className="pointer-events-none absolute inset-x-2 rounded-xl border-2 border-dashed border-accent/60 bg-accent/5"
+      style={{ top: top - 6, height: height + 12 }}
+    />
+  );
 }
 
 function EachNodeImpl({ data, selected }: NodeProps) {
@@ -77,9 +95,10 @@ function EachNodeImpl({ data, selected }: NodeProps) {
           className="absolute left-4 text-[11px] italic text-zinc-600"
           style={{ top: Number(d.laneTops?.body ?? 72) + 16 }}
         >
-          No steps inside yet. Select the box and press Add step.
+          No steps inside yet. Drag a step here, or select the box and press Add step.
         </p>
       )}
+      <DropLane data={d} lane="body" />
       <Handle type="source" position={Position.Right} className={handleClass} />
     </div>
   );
