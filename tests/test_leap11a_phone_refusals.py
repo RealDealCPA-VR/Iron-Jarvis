@@ -123,6 +123,8 @@ SAMPLES: list[tuple[str, str, str, dict | None]] = [
     ("updates", "POST", "/api/shutdown", {}),
     ("cards", "POST", "/api/computeruse/approvals/x/approve", {}),
     ("developer", "GET", "/api/openapi.json", None),
+    ("programs", "PATCH", "/api/desktop/programs", {"program": "x", "allowed": True}),
+    ("model_servers", "POST", "/api/fleet/nodes/local/models/remove", {"model": "x"}),
 ]
 
 

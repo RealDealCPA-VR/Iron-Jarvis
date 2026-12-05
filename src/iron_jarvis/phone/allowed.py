@@ -140,6 +140,16 @@ REFUSED: tuple[Refusal, ...] = (
        "Your calendar's private link is set on your PC only. Open this on your PC: Rules.", "/reflex"),
     _r("secrets", {"DELETE"}, r"^/triggers/calendar/url$",
        "Your calendar's private link is removed on your PC. Open this on your PC: Rules.", "/reflex"),
+    # v1.672.0's routes: a model removed from a model server's drive (and the
+    # card that asks first), which programs Jarvis may read on this PC, and
+    # the desktop app's report that this PC is idle (never the phone's).
+    _r("model_servers", {"POST"}, r"^/fleet/nodes/\{node_id\}/models/remove(/card)?$",
+       "A model is removed from a model server on your PC. Open this on your PC: Model servers.", "/fleet"),
+    _r("programs", WRITES, r"^/desktop/(programs|never)$",
+       "Which programs Jarvis may read is set on your PC. Open this on your PC: Settings › Permissions.",
+       "/settings?section=permissions-programs"),
+    _r("other_doors", {"POST"}, r"^/system/idle$",
+       "That door is for this PC's own app, not for your phone.", "/settings"),
     _r("model_servers", {"POST"}, r"^/fleet/probe$",
        "Model servers are added on your PC. Open this on your PC: Model servers.", "/fleet"),
     _r("computers", ANY, r"^/(peers|peer)(/|$)",
@@ -324,7 +334,7 @@ PHONE_HELD_TOOLS: dict[str, str] = {
 
 #: The record tools a turn from the phone may run (each still asks on its
 #: card as on the PC). Narrowing switches (``peer_allow_off``,
-#: ``app_tasks_off``, ``phone_switch_off``) are here; ``chat_local_only``'s
+#: ``app_tasks_off``, ``phone_switch_off``, ``desktop_program_off``) are here; ``chat_local_only``'s
 #: OFF is a card answered one action at a time, which waits for the PC.
 PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "agent_create", "agent_delete", "agent_pause", "agent_update",
@@ -336,6 +346,7 @@ PHONE_SAFE_RECORD_TOOLS: frozenset[str] = frozenset({
     "client_answer", "client_preference_add", "client_preference_change", "client_preference_forget",
     "client_update",
     "code_start", "coding_board", "coding_reply_check",
+    "desktop_program_off",
     "goal_add", "goal_delete", "goal_start", "goal_update",
     "grant_revoke",
     "lesson_add",
@@ -652,6 +663,8 @@ PC_UNDO_KINDS: frozenset[str] = frozenset({
     "chat_local_only", "custom_tool", "destination_removed", "grant", "memory_base", "model_default",
     "model_server", "model_server_removed", "peer_allows", "phone", "tool_server", "web_service",
     "webhook",
+    # v1.672.0: a program Jarvis may read again (it reads more of this PC).
+    "desktop_program",
 })
 
 
