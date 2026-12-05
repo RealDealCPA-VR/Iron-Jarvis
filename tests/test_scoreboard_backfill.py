@@ -192,7 +192,9 @@ def test_the_backfill_runs_at_the_daemons_start_off_the_loop(tmp_path, monkeypat
     seen: list[bool] = []
     real = SB.backfill
 
-    def watched(engine, home=None):
+    managers: list = []
+
+    def watched(engine, home=None, manager=None):
         # On the event loop's own thread a loop is running; in the worker
         # thread ``asyncio.to_thread`` uses, none is.
         try:
@@ -200,7 +202,8 @@ def test_the_backfill_runs_at_the_daemons_start_off_the_loop(tmp_path, monkeypat
             seen.append(True)
         except RuntimeError:
             seen.append(False)
-        return real(engine, home)
+        managers.append(manager)
+        return real(engine, home, manager)
 
     monkeypatch.setattr(SB, "backfill", watched)
     app = create_app(str(tmp_path / "home"))
@@ -213,4 +216,6 @@ def test_the_backfill_runs_at_the_daemons_start_off_the_loop(tmp_path, monkeypat
         while not _rows(engine) and time.monotonic() < deadline:
             time.sleep(0.05)
     assert seen == [False]
+    # 28-b review: the start hands over the app's own providers manager.
+    assert managers == [app.state.platform.providers]
     assert _rows(engine)["merged:m1"][4:6] == ("kept", "merged")
