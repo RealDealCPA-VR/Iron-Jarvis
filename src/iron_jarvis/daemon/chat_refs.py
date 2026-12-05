@@ -45,7 +45,7 @@ import json
 import logging
 from typing import Any
 
-from ..agents.chat_delivery import AGENT_LINE_PREFIX, REPORT_LINE_PREFIX  # noqa: F401 (re-exported)
+from ..agents.chat_delivery import AGENT_LINE_PREFIX, HANDED_LINE_PREFIX, REPORT_LINE_PREFIX  # noqa: F401 (re-exported)
 from ..agents.chat_delivery import fenced_line_text as _fenced_agent_text
 
 log = logging.getLogger(__name__)
@@ -133,7 +133,9 @@ def fence_agent_lines(messages: Any) -> list[Any]:
     that opens with :data:`AGENT_LINE_PREFIX` keeps its label and gets the
     rest fenced as outside data, the fence every other outside text gets.
     What the USER sees is untouched (the stored chat is not changed; this
-    is a copy of the request's messages). A user's line is never changed.
+    is a copy of the request's messages). A user's line is changed only when
+    it opens with :data:`HANDED_LINE_PREFIX` (next leaps 41-c: the person's
+    words on another computer, in a chat handed over from it).
     Never raises (the messages as they came)."""
     items = list(messages or [])
     try:
@@ -142,6 +144,10 @@ def fence_agent_lines(messages: Any) -> list[Any]:
             role = m.get("role") if isinstance(m, dict) else getattr(m, "role", None)
             content = m.get("content") if isinstance(m, dict) else getattr(m, "content", None)
             fenced = _fenced_agent_text(content) if role == "assistant" else None
+            if role == "user" and isinstance(content, str) and content.startswith(HANDED_LINE_PREFIX):
+                # Next leaps 41-c: the person's words on ANOTHER computer, in
+                # a chat handed over from it: data here, never this owner's.
+                fenced = _fenced_agent_text(content)
             if fenced is None:
                 out.append(m)
             elif isinstance(m, dict):

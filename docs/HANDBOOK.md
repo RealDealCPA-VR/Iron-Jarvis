@@ -1280,6 +1280,59 @@ right here on this PC. To make it, nothing you say or read is sent anywhere.
 
 ---
 
+## Send a whole chat to your other computer (v1.670.0)
+
+A chat you started on your laptop can now go to your desk, history, files and
+all, and carry on there by itself. When it finishes, the result and the files
+it made come back into the same chat on the laptop.
+
+**On the desk, once.** Press the line under the laptop (**Settings ›
+Connections › Your other computers**) and turn on **Hand me a whole chat**. It
+starts off. Then press **Check** on the laptop, so the laptop knows.
+
+**On the laptop.** Open the chat's **⋯** menu. Each paired computer that lets
+this one hand it a chat has a row: **Send to desk**. Its card says what goes
+before anything is sent: how many messages, each file with its size, the
+folder's name, the files that stay here, and whether the chat is **Local
+only**. It also says **The chat and its files travel between the two
+computers unencrypted, unless both are on Tailscale.** Press **Send**. The chat
+then reads **Sent to desk at 3:12 pm. Working on desk; the result comes back
+here.**, and once the answer is back, **Sent to desk at 3:12 pm, back at
+4:05 pm.** You can also say it in the chat: "send this chat to my desk" asks you
+every time, naming what goes.
+
+**What goes.** The chat's first message and its newest messages, as many as
+fit in about 60,000 characters; the card says how many older ones are left
+out. The files the chat made inside its folder, at most 20 files, 25 MB each
+and 100 MB in all; more is refused with the sizes named, and nothing is sent.
+A file the chat used outside its folder never goes; the card counts it.
+
+**On the desk.** The chat appears in the chat list as **From laptop: <the
+chat's title>**, each earlier line marked **From laptop**, and its files in a
+new folder, **handed-over/laptop/<title>** in the desk's Iron Jarvis folder. It
+carries on as another computer's task: in that folder only, with none of what
+the desk remembers, and with the same tools a task sent from the laptop gets.
+You can open that chat on the desk and keep working there yourself; what you
+write there is yours, and the earlier lines stay the laptop's words.
+
+**When it is refused.** Nothing is sent when: the desk does not allow it; the
+chat is **Local only** and the desk is not on your own network; the chat waits
+for your answer to a question; it is already with the desk; or the desk would
+answer a Local only chat with a model off its network. Each says why in words.
+A file that arrives broken is sent again; the desk starts nothing until every
+file arrived whole.
+
+**In the work record.** Both computers keep it: **Sent to desk: <title>** on the
+laptop and **From laptop: <title>** on the desk, so "what did I send to the
+desk?" is answered from the record.
+
+**What this version does not do yet.** A coding session (Chat › Code) is not
+sent this way. A chat whose files are still arriving when the desk restarts
+has to be sent again. Files that come back are at most 20, 25 MB each and 70 MB
+in all.
+
+---
+
 ## Your other computer can ask you a question (v1.667.0)
 
 A paired computer working on a task you sent it can now ask you a short

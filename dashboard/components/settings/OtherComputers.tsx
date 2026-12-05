@@ -41,6 +41,7 @@ import {
   ANSWERS_AFTER_RESTART,
   ANSWERS_CANNOT_COME_BACK,
   ASK_BACK_HINT,
+  HAND_OVER_HINT,
   CALL_IT_LABEL,
   CALL_IT_PLACEHOLDER,
   CANCEL_CODE,
@@ -229,6 +230,11 @@ function PeerSwitches({
           {ready.some((s) => s.key === "may_ask_back") && (
             <p data-testid={`peer-ask-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
               {ASK_BACK_HINT}
+            </p>
+          )}
+          {ready.some((s) => s.key === "may_hand_over") && (
+            <p data-testid={`peer-hand-over-hint-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
+              {HAND_OVER_HINT}
             </p>
           )}
           {ready.some((s) => s.key === "may_use_models") && (

@@ -85,7 +85,7 @@ from typing import Any
 from ..core.db import session_scope
 from . import keys
 from . import lookup as _lookup
-from .models import KIND_CHAT, KIND_CODE, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE
+from .models import KIND_CHAT, KIND_CODE, KIND_HANDED, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +163,8 @@ KIND_WORDS = {
     KIND_TOOL_CODE: "coding session",
     KIND_RUN: "agent run",
     KIND_OUTSIDE: "chat in another tool",
+    # Next leaps 41-c.
+    KIND_HANDED: "chat handed to or from another computer",
 }
 #: How a piece of work ended, when that is worth saying.
 OUTCOME_WORDS = {
@@ -320,6 +322,9 @@ def entry_line(row: dict[str, Any], now: datetime, *, with_folder: bool = False,
         line += f" (files: {shown}{f', and {more} more' if more > 0 else ''})"
     if row["kind"] == KIND_RUN and row.get("note"):
         line += f". Result: {_clip(row['note'], NOTE_CHARS)}"
+    elif row["kind"] == KIND_HANDED and row.get("note"):
+        # Next leaps 41-c: where it went or came from, in this app's words.
+        line += f". {_clip(row['note'], NOTE_CHARS)}"
     elif row["kind"] == KIND_OUTSIDE and row.get("note"):
         # v1.528.0: what the other app said it did (data, scanned like the rest).
         line += f". Summary: {_clip(row['note'], NOTE_CHARS)}"

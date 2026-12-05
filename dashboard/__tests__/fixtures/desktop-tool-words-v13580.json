@@ -644,6 +644,12 @@
       "desktop": "turn off something a paired computer may do here"
     },
     {
+      "tool": "send_to_computer",
+      "kind": "table",
+      "card": "send this chat to another computer",
+      "desktop": "send this chat to another computer"
+    },
+    {
       "tool": "app_tasks_off",
       "kind": "table",
       "card": "stop an app handing Jarvis tasks",

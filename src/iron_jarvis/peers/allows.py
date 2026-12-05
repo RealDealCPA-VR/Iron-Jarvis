@@ -8,7 +8,7 @@ on. Chat can show them and turn them OFF, never on (D-41.2).
 
 One table, :data:`SWITCHES`, says each switch's column, its words and whether
 what it allows exists in this version (``ready``). A switch whose thing comes
-in a later version (handing over a chat, 41-c; coding work,
+in a later version (coding work,
 12-c; the models, 42 and 43; the work record from another computer) can be
 turned off but never on, so it can never be on before the thing it allows
 exists. A later phase flips its ``ready``.
@@ -62,7 +62,9 @@ SWITCHES: tuple[Switch, ...] = (
     # Next leaps 41-b: a question back while it works on a task this
     # computer sent it (``agents/remote_ask``, ``peers/ask_back``).
     Switch(ASK_BACK, "Ask me questions about tasks I send it", "ask you questions", True),
-    Switch(HAND_OVER, "Hand me a whole chat", "hand you a whole chat", False),
+    # Next leaps 41-c: a whole chat, its files and its history
+    # (``agents/hand_over``, ``peers/hand_over_door``).
+    Switch(HAND_OVER, "Hand me a whole chat", "hand you a whole chat", True),
     Switch(CODE, "Start coding work here", "start coding work", False, CODE_FOLDERS),
     # Next leaps 42-a: the models are here (``peers/model_relay``).
     Switch(USE_MODELS, "Use my models", "use your models", True),
@@ -76,6 +78,8 @@ FOLDER_FIELDS: tuple[str, ...] = (RECORD_FOLDERS, CODE_FOLDERS)
 #: so the hand-over reads the same numbers.
 HAND_OVER_MAX_FILES = 20
 HAND_OVER_MAX_BYTES = 100 * 1024 * 1024
+#: Next leaps 41-c (the detailed plan): one file of a hand-over, at most.
+HAND_OVER_FILE_BYTES = 25 * 1024 * 1024
 
 #: How many folders one list may hold, and how long one folder may be.
 FOLDERS_MAX = 20

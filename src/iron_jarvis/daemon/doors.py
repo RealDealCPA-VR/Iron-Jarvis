@@ -145,6 +145,7 @@ _CATALOG: dict[str, dict[str, str]] = {
     # the card (turning one ON is a press there, D-41.2).
     "peer_allows": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
     "peer_allow_off": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
+    "send_to_computer": {"href": "/settings?section=connections-computers", "label": "Open Your other computers"},
     # Next leaps 44-a: which other apps may hand Jarvis tasks: the switch is
     # on the app's row under Other tools, at the foot of the chat list
     # (Claude Code and Codex: Chat › Code's; door_for picks by the app).

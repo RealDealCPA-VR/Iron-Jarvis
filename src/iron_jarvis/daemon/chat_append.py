@@ -174,6 +174,12 @@ LINE_KEYS: tuple[str, ...] = (
     # one sent it, with its answer once given. Kept only in its own shape
     # (``peers/ask_back.clean``, :func:`_clean_line`).
     "peerQuestion",
+    # Next leaps 41-c: a chat sent to a paired computer ("Sent to desk at
+    # 3:12 pm", ``handedTo``) and a line of a chat handed over from one
+    # (``handedFrom``: fenced as data whenever a model reads it). Kept only in
+    # their own shapes (``agents/hand_over.clean_to`` / ``clean_from``).
+    "handedTo",
+    "handedFrom",
 )
 
 #: Idea 39 (39-a): how many replaced report keys a folded line keeps.
@@ -535,6 +541,14 @@ def _clean_line(raw: Any, stamp: str) -> dict[str, Any] | None:
         peer_question = _clean_peer_question(line.pop("peerQuestion"))
         if peer_question is not None:
             line["peerQuestion"] = peer_question
+    for key, cleaner in (("handedTo", "clean_to"), ("handedFrom", "clean_from")):
+        if key in line:
+            # Next leaps 41-c: only the hand-over line's own shape.
+            from ..agents import hand_over as _hand_over
+
+            handed = getattr(_hand_over, cleaner)(line.pop(key))
+            if handed is not None:
+                line[key] = handed
     line["role"] = role
     line["content"] = str(line.get("content") or "")
     # The server is the writer here: no client time to defer to (the v1.142.0

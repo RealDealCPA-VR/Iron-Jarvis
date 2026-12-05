@@ -4583,6 +4583,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'Change where its code is stored',
         "Locate the assistant's project folder for editing",
     ),
+    'send_to_computer': (
+        'send this chat to my desk',
+        'hand this conversation over to my laptop',
+        'carry on with this chat on my other computer',
+        'move this chat to my office PC',
+        'continue this conversation on the other computer',
+        'let my desk finish this chat',
+        'pass this chat to my other PC with its files',
+        'transfer the conversation to my home computer',
+    ),
     'sentinel_add': (
         'watch this folder for new files',
         'keep an eye on that folder for me',

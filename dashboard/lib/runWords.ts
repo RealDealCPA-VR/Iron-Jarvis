@@ -307,6 +307,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // Next leaps 41-a: what a paired computer may do here.
   peer_allows: { did: "Listed what your paired computers may do", noun: "paired computers list" },
   peer_allow_off: { did: "Switched off something a paired computer may do", noun: "paired computer switch" },
+  // Next leaps 41-c: this chat sent to a paired computer.
+  send_to_computer: { did: "Sent this chat to another computer", noun: "chat sent to another computer" },
   // Next leaps 44-a: which other apps may hand Jarvis tasks.
   app_tasks: { did: "Listed which other apps may hand Jarvis tasks", noun: "other apps list" },
   app_tasks_off: { did: "Stopped an app handing Jarvis tasks", noun: "other app switch" },

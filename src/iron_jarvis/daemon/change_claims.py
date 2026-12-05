@@ -2170,8 +2170,12 @@ _AGENT_LINE_PREFIX = "[Reply from the agent "
 #: SAME words as ``chat_refs.REPORT_LINE_PREFIX`` and the page's
 #: ``reportRequestLabel``.
 _REPORT_LINE_PREFIX = "[Report from "
+#: Next leaps 41-c: a line of a chat handed over from another computer (what
+#: Iron Jarvis said THERE is not this computer's claim). The SAME words as
+#: ``chat_delivery.HANDED_LINE_PREFIX`` and the page's ``handedRequestLabel``.
+_HANDED_LINE_PREFIX = "[Handed over from "
 #: Every label of a line that is not Iron Jarvis's own words.
-_NOT_JARVIS_PREFIXES = (_AGENT_LINE_PREFIX, _REPORT_LINE_PREFIX)
+_NOT_JARVIS_PREFIXES = (_AGENT_LINE_PREFIX, _REPORT_LINE_PREFIX, _HANDED_LINE_PREFIX)
 
 #: The words of a claim that are not its VALUE ("Sonnet", "Daylight", "9pm").
 _NOT_A_VALUE = (

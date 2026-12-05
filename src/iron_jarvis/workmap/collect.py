@@ -48,7 +48,7 @@ from ..core.models import BUILD_SURFACE, AgentRun, ChatThreadRecord, Project, Un
 from ..core.models import Session as RunRow
 from . import keys
 from . import outside
-from .models import KIND_CHAT, KIND_CODE, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE
+from .models import KIND_CHAT, KIND_CODE, KIND_HANDED, KIND_OUTSIDE, KIND_RUN, KIND_TOOL_CODE
 
 log = logging.getLogger(__name__)
 
@@ -472,6 +472,76 @@ def run_candidates(db: Any, roots: dict[str, str], home: Any,
     return out, len(rows) < RUN_SCAN_MAX
 
 
+def _handed_table(db: Any) -> bool:
+    try:
+        return bool(inspect(db.get_bind()).has_table("handoverrecord"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+#: The outcome a hand-over's row reads, by its state (out) or run (in).
+_HANDED_OUTCOME = {"back": "completed", "failed": "failed"}
+
+
+def handed_candidates(db: Any) -> tuple[list[Candidate], bool]:
+    """Next leaps 41-c: one row per chat handed to or from a paired computer
+    (the newest hand-over of that chat), read from
+    ``peers.models.HandOverRecord``. ``ref`` is the chat on this computer."""
+    if not _handed_table(db):
+        return [], True
+    from ..peers.models import HandOverRecord as H
+
+    rows = list(db.exec(
+        select(H).order_by(H.updated_at.desc()).limit(SCAN_MAX)  # type: ignore[attr-defined]
+    ))
+    out: list[Candidate] = []
+    seen: set[str] = set()
+    for rec in rows:
+        ref = str(rec.chat_id or "")
+        if not ref or ref in seen:
+            continue
+        seen.add(ref)
+        rid, direction, peer = str(rec.id), str(rec.direction), str(rec.peer_name or "")
+        stamp = f"{rid}|{rec.state}|{_iso(rec.updated_at)}|{rec.session_id or ''}"
+
+        def build(db2: Any, *, rid=rid, direction=direction, peer=peer) -> "dict[str, Any] | None":
+            got = db2.get(H, rid)
+            if got is None:
+                return None
+            folder = str(got.folder or "").strip()
+            names = _json(got.files_json)
+            pairs = [(_under(folder, str(f.get("name") or "")), "made" if direction == "in" else "changed")
+                     for f in (names if isinstance(names, list) else []) if isinstance(f, dict)] if folder else []
+            files_json, total = _files_value(pairs)
+            outcome = _HANDED_OUTCOME.get(str(got.state or ""), "")
+            if direction == "in" and got.session_id:
+                run = db2.get(RunRow, got.session_id)
+                status = getattr(getattr(run, "status", None), "value", "") if run is not None else ""
+                outcome = status if status in ("completed", "failed", "cancelled") else ""
+            title = _one_line(got.title, TITLE_CHARS) or UNTITLED
+            words = f"Sent to {peer}" if direction == "out" else f"Handed over from {peer}"
+            if direction == "out" and got.state == "back":
+                words += "; the result came back"
+            elif direction == "out" and got.state in ("sending", "working"):
+                words += f"; still working on {peer}"
+            return {
+                "title": (f"Sent to {peer}: " if direction == "out" else f"From {peer}: ") + title,
+                "folder": storable_text(folder),
+                "folder_key": storable_text(keys.folder_key(folder)) if folder else "",
+                "origin": f"{'to' if direction == 'out' else 'from'}:{_one_line(peer, 80)}",
+                "outcome": outcome,
+                "local_only": bool(got.local_only),
+                "files_json": files_json,
+                "files_total": total,
+                "note": words,
+                "started_at": _naive(got.sent_at or got.created_at),
+                "updated_at": _naive(got.back_at or got.updated_at) or _now(),
+            }
+
+        out.append(Candidate(f"{KIND_HANDED}:{ref}", KIND_HANDED, ref, stamp, build))
+    return out, len(rows) < SCAN_MAX
+
+
 def candidates(db: Any, *, home: Any = None) -> tuple[list[Candidate], set[str]]:
     """Every candidate, and the KINDS whose listing was read whole. A source
     that cannot be read contributes nothing and is not "complete" (its rows
@@ -510,6 +580,13 @@ def candidates(db: Any, *, home: Any = None) -> tuple[list[Candidate], set[str]]
     except Exception:  # noqa: BLE001
         log.debug("work record: the agent runs could not be read", exc_info=True)
     try:
+        got, whole = handed_candidates(db)
+        out += got
+        if whole:
+            complete.add(KIND_HANDED)
+    except Exception:  # noqa: BLE001
+        log.debug("work record: the hand-overs could not be read", exc_info=True)
+    try:
         # v1.518.0: the owner's chats in other coding tools (stat only here;
         # a file is opened when its row is built).
         got, whole = outside.candidates(db, Candidate)
@@ -547,7 +624,9 @@ def live_state(db: Any, rows: "list[tuple[str, str]]") -> dict[tuple[str, str], 
     out: dict[tuple[str, str], dict[str, Any]] = {}
     by_kind = _split(rows)
     T = ChatThreadRecord
-    for kind in (KIND_CHAT, KIND_CODE):
+    for kind in (KIND_CHAT, KIND_CODE, KIND_HANDED):
+        # Next leaps 41-c: a hand-over's row is about its chat on this
+        # computer: gone with it, Local only and archived as it is.
         refs = by_kind.get(kind) or []
         for i in range(0, len(refs), _IN_CHUNK):
             stmt = select(T.id, T.setup_json, T.archived_at, T.updated_at).where(

@@ -3953,6 +3953,14 @@ def register(app: FastAPI, d) -> None:
                 who=who,
             )
             homed = bool(homed_out.get("ok")) and int(homed_out.get("appended") or 0) > 0
+            if job_room and kind == "done":
+                # Next leaps 41-c: a whole chat sent to that computer came
+                # back: its row and its chat's "Sent to" line say when.
+                from ...agents.hand_over import note_back as _note_back
+
+                await asyncio.to_thread(
+                    _note_back, d.platform, room.id, str((ending or {}).get("outcome") or "done")
+                )
         if daemon_owned:
             try:
                 await asyncio.to_thread(

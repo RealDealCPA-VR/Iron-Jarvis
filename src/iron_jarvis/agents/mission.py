@@ -417,6 +417,7 @@ ASK_WORDS: dict[str, str] = {
     "night_review_run": "run the night review now",
     # Next leaps 41-a: a paired computer's switch, turned off from chat.
     "peer_allow_off": "turn off something a paired computer may do here",
+    "send_to_computer": "send this chat to another computer",
     # Next leaps 44-a: an app's "hand Jarvis tasks" switch, turned off from chat.
     "app_tasks_off": "stop an app handing Jarvis tasks",
     # Next leaps 11-a: a paired phone switched off from chat.
@@ -757,6 +758,7 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # lib/runWords.ts AGENT_TOOLS.
     "peer_allows": ("listed what your paired computers may do", "paired computers list"),
     "peer_allow_off": ("switched off something a paired computer may do", "paired computer switch"),
+    "send_to_computer": ("sent this chat to another computer", "chat sent to another computer"),
     # Next leaps 44-a: which other apps may hand Jarvis tasks. Twin:
     # lib/runWords.ts AGENT_TOOLS.
     "app_tasks": ("listed which other apps may hand Jarvis tasks", "other apps list"),

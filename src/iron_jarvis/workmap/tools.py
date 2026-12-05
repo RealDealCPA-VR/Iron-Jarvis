@@ -127,7 +127,7 @@ BAD_DATE = (
     "before=\"2026-03-31\"; turn the user's words into dates yourself."
 )
 BAD_RANGE = "The after date is later than the before date: give the earlier day as after."
-BAD_KIND = "kinds can be chat, coding_session, agent_run or other_tool."
+BAD_KIND = "kinds can be chat, coding_session, agent_run, other_tool or hand_over."
 #: How a piece stands, beside the outcome words (``block.OUTCOME_WORDS``).
 FINISHED = "finished"
 STILL_OPEN = "still open"
@@ -545,8 +545,10 @@ class WorkHistoryTool(Tool):
             "before": {"type": "string",
                        "description": "Optional last day, an ISO date (e.g. \"2026-03-31\"), inclusive."},
             "kinds": {"type": "array",
-                      "items": {"type": "string", "enum": ["chat", "coding_session", "agent_run", "other_tool"]},
-                      "description": "Optional: only these kinds of work."},
+                      "items": {"type": "string", "enum": ["chat", "coding_session", "agent_run", "other_tool",
+                                                                 "hand_over"]},
+                      "description": "Optional: only these kinds of work (hand_over: a whole chat "
+                                     "sent to, or taken from, a paired computer)."},
             "client": {"type": "string",
                        "description": "Optional: one of the user's clients, by name, ONLY when the user's own "
                                       "message names it. Lists that client's work."},
