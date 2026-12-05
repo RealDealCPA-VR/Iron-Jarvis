@@ -2531,7 +2531,13 @@ How to use this file: read the contents list, then read only the entries your ch
     (`start_route_first`, `join_route_first`, `note_route_late`,
     `route_first_at_end`, `look_first_wanted(routed=, for_route=)`). The
     router prompt was written against the practice set (allowed: it is the
-    practice set, never a held-out one).
+    practice set, never a held-out one). All three texts are capped at
+    `SECTION_CHARS` through `route._fit`, which trims the numbered lines
+    first, then the join's note, and never the head or the closing rule
+    (`SECTION_TAIL`, `LATE_TAIL`): one long page step once cut "ignore this
+    list" off the section (43-b review).
+    `test_a_long_line_never_cuts_the_sections_closing_rule` and its two
+    siblings.
   - **MAKERS (`join.MAKER_FOR`).** A tool that changes or lists a kind of
     record brings that record's maker right after it, taking none of the
     lookup's places (schedule, destination, goal, night task, model server,
