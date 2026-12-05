@@ -29,8 +29,10 @@ waiting ones, and ``change_results`` (allow, reads only) answers "did that
 change help?": each result's words are built by code from the numbers, and a
 table that cannot be read is said, never answered as "no results".
 18-c: every chat reader of a result tells it through ``result_title`` and
-``result_words``: a lesson only where the client wall lets the turn be told
-its folder (``wall_results``), an extension's ask said only in Local only
+``result_words``: each walled kind only where its own wall lets the turn be
+told it (``wall_results``, ``RESULT_WALLS``: a lesson by its folder, a kept
+preference from what went wrong or a reflection through
+``preferences.told_lessons``), an extension's ask said only in Local only
 chats only to a turn that stays home.
 
 18-b: a result that may be making things worse is answered like a
@@ -56,10 +58,13 @@ one sentence that says why Fix it tonight waits, and ``suggestion_list`` with
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from typing import Any
 
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
+
+log = logging.getLogger(__name__)
 
 LIST = "suggestion_list"
 ANSWER = "suggestion_answer"
@@ -363,10 +368,13 @@ class SuggestionListTool(Tool):
         return ToolResult(ok=True, output=out, data={"suggestion": rid, "report_chars": len(text)})
 
 
-#: 18-c review: what a turn the client wall keeps from a lesson's folder is
-#: told of its result (the folder's name and the lesson's words are in the
-#: title, the folder's name in the words).
+#: 18-c review: what a turn the client wall keeps from a result is told of
+#: it, by kind (a lesson's title names its folder and its words; a
+#: preference's title is the owner's own correction, made in a client's
+#: chat). The words say only whether it may be making things worse.
 RESULT_WALLED_TITLE = "A lesson for coding in a client's folder"
+RESULT_WALLED_PREFERENCE = "A preference from a chat in a client's folder"
+RESULT_WALLED_ANY = "A change about work in a client's folder"
 RESULT_WALLED_WORDS = "Its result is on the Improvements page."
 RESULT_WALLED_WORSE = "This change may be making things worse; its numbers are on the Improvements page."
 #: …and an extension result whose ask's words were said only in Local only
@@ -374,39 +382,110 @@ RESULT_WALLED_WORSE = "This change may be making things worse; its numbers are o
 RESULT_LOCAL_ONLY_TITLE = "An extension, for a request made in a Local only chat"
 
 
+def _lessons_told(platform: Any, rows: list[dict[str, Any]]) -> list[bool]:
+    """A lesson for coding sessions is about work in ONE folder (its
+    ``target``): told only where ``wall.may_tell`` lets the turn be told
+    about that folder (03-a's rule, as :func:`wall_noticed`). RAISES when
+    the client map cannot be read."""
+    from ..workmap.clients import store, wall
+
+    turn = wall.current()
+    cmap = store.load_map(platform.engine)
+    return [wall.may_tell(turn, cmap, folder=str(r.get("target") or ""), title=str(r.get("title") or ""))
+            for r in rows]
+
+
+def _preferences_told(platform: Any, rows: list[dict[str, Any]]) -> list[bool]:
+    """A kept preference whose source is walled (``preferences.
+    WALLED_SOURCES``: what went wrong in a chat, a reflection on a run) is
+    told only as a prompt is told it: through ``preferences.told_lessons``
+    (every chat and run its evidence links must pass the wall). Its record
+    is read live; one forgotten since is judged by the source and links its
+    way back kept (``undo_change.way_of``); neither read: not told (fail
+    closed). Any other source is told as it is. RAISES when the records
+    cannot be read."""
+    import json
+    from types import SimpleNamespace
+
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from ..improve.models import ChangeResultRecord
+    from ..improve.undo_change import loads
+    from ..learning.models import LessonRecord
+    from ..learning.preferences import told_lessons
+
+    refs = [str(r.get("ref") or "") for r in rows]
+    ids = [str(r.get("id") or "") for r in rows]
+    with session_scope(platform.engine) as db:
+        live = {
+            str(pid): SimpleNamespace(source=str(src or ""), text=str(text or ""), evidence_json=ev)
+            for pid, src, text, ev in db.exec(
+                select(LessonRecord.id, LessonRecord.source, LessonRecord.text, LessonRecord.evidence_json)
+                .where(LessonRecord.id.in_(refs))  # type: ignore[attr-defined]
+            ).all()
+        }
+        missing = [i for i, ref in zip(ids, refs) if ref not in live]
+        kept = dict(db.exec(
+            select(ChangeResultRecord.id, ChangeResultRecord.undo_json)
+            .where(ChangeResultRecord.id.in_(missing))  # type: ignore[attr-defined]
+        ).all()) if missing else {}
+    judged: list[Any] = []
+    for rid, ref in zip(ids, refs):
+        rec = live.get(ref)
+        if rec is None:
+            way = loads(kept.get(rid))
+            if "source" in way:
+                links = [str(x) for x in way.get("links") or [] if isinstance(x, str)]
+                rec = SimpleNamespace(source=str(way.get("source") or ""), text=str(way.get("text") or ""),
+                                      evidence_json=json.dumps([{"link": x} for x in links]))
+        judged.append(rec)
+    told = {id(x) for x in told_lessons(platform.engine, [x for x in judged if x is not None])}
+    return [x is not None and id(x) in told for x in judged]
+
+
+#: 18-c review 3: ``(kind, its wall)`` for every kind whose result carries
+#: words a wall keeps from some turns (the rules entry lists the others and
+#: why they have none).
+RESULT_WALLS: tuple[tuple[str, Any], ...] = (
+    ("lesson", _lessons_told),
+    ("preference", _preferences_told),
+)
+#: The neutral title of each walled kind.
+RESULT_WALLED_TITLES = {"lesson": RESULT_WALLED_TITLE, "preference": RESULT_WALLED_PREFERENCE}
+
+
 def wall_results(platform: Any, results: list[dict[str, Any]]) -> None:
-    """18-c review (03-a's rule, as :func:`wall_noticed`): a lesson for
-    coding sessions is about work in ONE folder, so its result is told to
-    THIS turn's model only where the client wall lets the turn be told about
-    that folder (``wall.may_tell``); any other is marked ``walled`` and
-    named neutrally (:func:`result_title`, :func:`result_words`). Unsure:
-    walled (fail closed). BLOCKING (reads the client map)."""
-    from ..improve.metrics import KIND_LESSON
-
-    lessons = [r for r in results if r.get("kind") == KIND_LESSON]
-    if not lessons:
-        return
-    try:
-        from ..workmap.clients import store, wall
-
-        turn = wall.current()
-        cmap = store.load_map(platform.engine)
-        verdicts = [wall.may_tell(turn, cmap, folder=str(r.get("target") or ""), title=str(r.get("title") or ""))
-                    for r in lessons]
-    except Exception:  # noqa: BLE001 — unsure: told neutrally
-        verdicts = [False] * len(lessons)
-    for r, ok in zip(lessons, verdicts):
-        if not ok:
-            r["walled"] = True
+    """18-c review: a result is told to THIS turn's model only where its
+    kind's own wall (:data:`RESULT_WALLS`) lets the turn be told it; any
+    other is marked ``walled`` and named neutrally (:func:`result_title`,
+    :func:`result_words`). A wall that raises or answers out of step: every
+    result of that kind walled (fail closed). BLOCKING."""
+    for kind, told in RESULT_WALLS:
+        mine = [r for r in results if r.get("kind") == kind]
+        if not mine:
+            continue
+        try:
+            verdicts = list(told(platform, mine))
+            if len(verdicts) != len(mine):
+                raise ValueError("a wall answered out of step")
+        except Exception:  # noqa: BLE001 — unsure: told neutrally
+            log.warning("change results: the client wall could not judge the %s results; told neutrally", kind,
+                        exc_info=True)
+            verdicts = [False] * len(mine)
+        for r, ok in zip(mine, verdicts):
+            if not ok:
+                r["walled"] = True
 
 
 def result_title(r: dict[str, Any]) -> str:
     """A result's title as THIS turn's model may be told it: a walled
-    lesson's neutrally; an extension whose ask was said only in Local only
-    chats (``local_only``) only to a turn that itself stays on this network
+    result's neutrally, by its kind (:data:`RESULT_WALLED_TITLES`); an
+    extension whose ask was said only in Local only chats (``local_only``)
+    only to a turn that itself stays on this network
     (``egress.may_recall_local_only_chats``, 20-a's rule); unsure: neutral."""
     if r.get("walled"):
-        return RESULT_WALLED_TITLE
+        return RESULT_WALLED_TITLES.get(str(r.get("kind") or ""), RESULT_WALLED_ANY)
     title = str(r.get("title") or "")
     if not r.get("local_only"):
         return title
@@ -422,7 +501,8 @@ def result_title(r: dict[str, Any]) -> str:
 
 def result_words(r: dict[str, Any]) -> str:
     """A result's words as THIS turn's model may be told them: a walled
-    lesson's say only whether it may be making things worse."""
+    result's say only whether it may be making things worse (an undone
+    preference's words quote it)."""
     if r.get("walled"):
         return RESULT_WALLED_WORSE if r.get("warning") else RESULT_WALLED_WORDS
     return str(r.get("words") or "")
@@ -449,7 +529,7 @@ def result_line(n: int, r: dict[str, Any]) -> str:
 
 def _results(platform: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """``(results, what the last count could not read)``, as the page reads
-    them, a lesson's walled for THIS turn (:func:`wall_results`). BLOCKING;
+    them, each walled kind walled for THIS turn (:func:`wall_results`). BLOCKING;
     RAISES when the results cannot be read."""
     from ..improve import results as R
 

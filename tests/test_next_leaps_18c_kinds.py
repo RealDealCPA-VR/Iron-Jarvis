@@ -900,3 +900,128 @@ def test_a_lesson_in_a_clients_folder_is_told_only_where_the_client_wall_lets_it
         assert not leaks(done.output) and not leaks(str(done.data)), done.output
     with session_scope(e) as db:
         assert db.get(HarnessLibraryRecord, lid) is None
+
+
+PREF_WORDS = "Hartleys reports use the long date format."
+
+
+def _client_chat(e, folder: str) -> str:
+    row = ChatThreadRecord(title="t", messages_json="[]", created_at=ACCEPTED_AT - timedelta(days=3),
+                           updated_at=ACCEPTED_AT - timedelta(days=3))
+    row.setup_json = json.dumps({"workspace_dir": folder})
+    _add(e, row)
+    return row.id
+
+
+@pytest.mark.parametrize("source", ["went_wrong", "reflected"])
+def test_a_preference_from_a_clients_chat_is_told_only_where_told_lessons_lets_it(desk, monkeypatch, source):
+    """Review 3 (v1.507.0's rule): a kept preference whose source is walled
+    (``preferences.WALLED_SOURCES``) is the owner's correction in a client's
+    chat. Asked from another client's chat, change_results, its data rows,
+    its ``about`` filter, suggestion_list and suggestion_answer's undo name
+    it neutrally, before the undo and after it (forgotten: judged by the
+    source and links its way back kept); in its own folder it is told whole,
+    the undo's words too. A preference of any other source is told as it
+    is."""
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.learning.preferences import chat_evidence
+    from iron_jarvis.workmap.clients import wall
+
+    e = desk.engine
+    tid = _client_chat(e, CLIENT)
+    walled = LessonRecord(text=PREF_WORDS, source=source, status="confirmed", origin="noticed",
+                          signature=signature(CORRECTION), decided_at=ACCEPTED_AT,
+                          evidence_json=json.dumps([chat_evidence("no, the long date format", tid)]))
+    plain = LessonRecord(text="Answer in short paragraphs.", source="preference", status="confirmed",
+                         origin="noticed", signature=signature("Shorter paragraphs please."),
+                         decided_at=ACCEPTED_AT - timedelta(hours=1))
+    _add(e, walled, plain)
+    _work(e, ACCEPTED_AT - timedelta(days=10), 10)
+    _work(e, ACCEPTED_AT + timedelta(hours=1), 3, corrected=True)
+    _work(e, ACCEPTED_AT + timedelta(days=1), 2)
+    R.refresh(e, now=SOON)
+    monkeypatch.setattr(R, "utcnow", lambda: SOON)
+    rid = f"preference:{walled.id}"
+
+    def leaks(text: str) -> bool:
+        return "Hartleys" in text or "long date" in text
+
+    # The page is the owner's own: told whole.
+    page = {r["id"]: r for r in desk.client.get("/improvements").json()["results"]}
+    assert page[rid]["title"] == f"Preference: {PREF_WORDS}"
+    with wall.turn_scope(wall.turn_wall(e, CLIENT, "did the preference help?")):
+        own = _told(desk, IT.RESULTS).output
+    assert f"Preference: {PREF_WORDS}: This change may be making things worse" in own, own
+
+    def walled_from_other_client(*, warning: bool) -> None:
+        out = _told(desk, IT.RESULTS)
+        assert not leaks(out.output), out.output
+        assert not any(leaks(str(r["title"])) for r in out.data["results"]), out.data
+        words = IT.RESULT_WALLED_WORSE if warning else IT.RESULT_WALLED_WORDS
+        assert f"{IT.RESULT_WALLED_PREFERENCE}: {words}" in out.output, out.output
+        # Another source is told as it is.
+        assert "Preference: Answer in short paragraphs." in out.output, out.output
+        assert _told(desk, IT.RESULTS, {"about": "Hartleys"}).data["results"] == []
+        assert _told(desk, IT.RESULTS, {"about": "long date"}).data["results"] == []
+        listed = _told(desk, IT.LIST).output
+        assert not leaks(listed) and IT.RESULT_WALLED_PREFERENCE in listed, listed
+
+    with wall.turn_scope(wall.turn_wall(e, OTHER_CLIENT, "did the preference help?")):
+        walled_from_other_client(warning=True)
+        out = _told(desk, IT.RESULTS).output
+        assert f"[{rid}]" in out and "undo = Undo this change" in out, out
+        done = _told(desk, IT.ANSWER, {"id": rid, "answer": "undo"})
+        assert not leaks(done.output) and not leaks(str(done.data)), done.output
+        assert done.output.startswith(f"Undo this change: {IT.RESULT_WALLED_PREFERENCE}."), done.output
+    with session_scope(e) as db:
+        assert db.get(LessonRecord, walled.id) is None
+    # Forgotten: judged by the source and links its way back kept.
+    with wall.turn_scope(wall.turn_wall(e, OTHER_CLIENT, "did the preference help?")):
+        walled_from_other_client(warning=False)
+    with wall.turn_scope(wall.turn_wall(e, CLIENT, "did the preference help?")):
+        own = _told(desk, IT.RESULTS).output
+    assert f"Preference: {PREF_WORDS}: Undone on " in own and f"Forgot the preference “{PREF_WORDS}”" in own, own
+
+
+def test_a_forgotten_preference_whose_source_was_never_kept_is_not_told(desk, monkeypatch):
+    """Fail closed: a preference result whose record is gone and whose way
+    back holds no source (read before it was kept) is named neutrally."""
+    from iron_jarvis.inbox import tools as IT
+    from iron_jarvis.workmap.clients import wall
+
+    e = desk.engine
+    pid = _worse_preference(e)
+    rid = f"preference:{pid}"
+    with session_scope(e) as db:
+        row = db.get(ChangeResultRecord, rid)
+        assert UC.loads(row.undo_json).get("source") == "preference"
+        row.undo_json = json.dumps({"way": UC.WAY_PREFERENCE, "text": "Answer without bullet points."})
+        db.add(row)
+        db.delete(db.get(LessonRecord, pid))
+        db.commit()
+    monkeypatch.setattr(R, "utcnow", lambda: SOON)
+    with wall.turn_scope(wall.turn_wall(e, OTHER_CLIENT, "did the preference help?")):
+        out = _told(desk, IT.RESULTS).output
+    assert "bullet points" not in out and IT.RESULT_WALLED_PREFERENCE in out, out
+
+
+def test_a_wall_that_cannot_be_read_tells_its_kind_neutrally(desk, monkeypatch):
+    """Every kind in ``RESULT_WALLS`` fails closed when its wall raises."""
+    from iron_jarvis.inbox import tools as IT
+
+    e = desk.engine
+    pid = _worse_preference(e)
+    lid = _accept_lesson(e)
+    R.refresh(e, now=SOON)
+    monkeypatch.setattr(R, "utcnow", lambda: SOON)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(IT, "RESULT_WALLS", tuple((k, boom) for k, _w in IT.RESULT_WALLS))
+    assert {k for k, _w in IT.RESULT_WALLS} == {"lesson", "preference"}
+    out = _told(desk, IT.RESULTS)
+    titles = {r["id"]: r["title"] for r in out.data["results"]}
+    assert titles[f"preference:{pid}"] == IT.RESULT_WALLED_PREFERENCE, titles
+    assert titles[f"lesson:{lid}"] == IT.RESULT_WALLED_TITLE, titles
+    assert "bullet points" not in out.output, out.output

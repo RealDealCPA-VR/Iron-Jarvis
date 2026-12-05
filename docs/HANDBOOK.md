@@ -183,7 +183,10 @@ needs at least 5 tasks on each side ("Not enough work yet" until then).
   preference I kept" or "undo the lesson, it's making things worse" answers a
   result that warns, as its Undo does. Asked in a chat for another client's
   folder, a lesson from a client's folder is named only as "A lesson for
-  coding in a client's folder" (its result is on Improvements). An extension
+  coding in a client's folder", and a preference kept from what went wrong
+  in a client's chat (or from a reflection on a run there) only as "A
+  preference from a chat in a client's folder", even after its Undo (its
+  result is on Improvements). An extension
   added for something you asked only in Local only chats is named without
   your words, unless the chat asking is itself Local only.
 - **A coding task counts as helped** when you answered a card in it, also

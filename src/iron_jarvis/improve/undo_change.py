@@ -42,7 +42,9 @@ the result's row is made, read from the record):
 * ``preference`` (18-c, a kept preference): forgotten exactly as ``DELETE
   /memory/preferences/{id}`` does (its snapshot, the forget, one ledger row
   with its Undo: ``settings/page_records``), so Activity › Your day lists
-  it and its Undo puts it back.
+  it and its Undo puts it back. Its way keeps its sentence, its ``source``
+  and its evidence ``links``: chat walls a forgotten one by them
+  (``inbox/tools.wall_results``).
 * ``none``: no safe way back here (an improvement approved before its
   version before was kept). It says :data:`CANNOT` and links its own page;
   it never offers an Undo that cannot be performed.
@@ -245,12 +247,41 @@ def way_of(db: Any, kind: str, ref: str, key: str = "") -> dict[str, Any]:
         from ..learning.models import LessonRecord
 
         pref = db.get(LessonRecord, str(ref or ""))
-        return {"way": WAY_PREFERENCE, "text": _sentence(pref.text)} if pref is not None else {"way": WAY_PREFERENCE}
+        if pref is None:
+            return {"way": WAY_PREFERENCE}
+        # 18-c review 3: its source and the chats and runs its evidence
+        # links, so chat can still pass it through the client wall
+        # (``preferences.told_lessons``) once it is forgotten
+        # (``inbox/tools.wall_results``).
+        return {"way": WAY_PREFERENCE, "text": _sentence(pref.text), "source": str(pref.source or ""),
+                "links": evidence_links(pref.evidence_json)}
     if kind == M.KIND_EXTENSION and key:
         # 18-c: no way back here (an extension is removed on its own page);
         # its id is kept so the result links to it.
         return {"way": WAY_NONE, "why": "", "extension": str(key)}
     return {"way": WAY_NONE, "why": ""}
+
+
+#: At most this many evidence links are kept in a preference's way back.
+LINKS_MAX = 40
+
+
+def evidence_links(raw: Any) -> list[str]:
+    """The links a lesson's ``evidence_json`` names (a chat, a run), in
+    order, at most :data:`LINKS_MAX`. Unreadable evidence names none (its
+    wall then tells nothing: ``preferences.told_lessons``). Never raises."""
+    try:
+        data = json.loads(raw or "[]")
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[str] = []
+    for item in data if isinstance(data, list) else []:
+        link = str(item.get("link") or "") if isinstance(item, dict) else ""
+        if link and link not in out:
+            out.append(link)
+        if len(out) >= LINKS_MAX:
+            break
+    return out
 
 
 def _sentence(text: Any) -> str:
