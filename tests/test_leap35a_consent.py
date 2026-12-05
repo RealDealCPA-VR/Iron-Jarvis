@@ -242,6 +242,43 @@ async def test_titles_are_shown_only_for_allowed_programs(tmp_path: Any, monkeyp
     assert (await _look(tool, tmp_path, H.Answers(), {"program": "Letter to a friend"})).output == desktop_tools.NO_WINDOW
 
 
+async def test_a_program_replaced_by_another_publisher_shows_no_titles(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """35-a review round 5: the saved Allow is about the program the user
+    answered about. The same program file from another publisher is a new
+    program: desktop_windows lists it by name only, and says it asks again."""
+    replaced = {**H.NOTES, "publisher": "Someone Else Ltd"}
+    child, store, bus, _ = _setup(tmp_path, monkeypatch, [replaced])
+    store.answer(H.NOTES["path"], name="Notes", publisher="Example Software", access="read", expect=None)
+    res = await _look(desktop_tools.DesktopWindowsTool(store, bus), tmp_path, H.Answers())
+    assert res.ok is True
+    assert "Shopping list" not in res.output and "w101" not in res.output
+    assert f"- Notes: {desktop_tools.ASKS_AGAIN} (1 window)." in res.output
+    assert child.ops() == ["windows"]
+    # The control: from the publisher the user answered about, it shows.
+    child.windows = [dict(H.NOTES)]
+    res = await _look(desktop_tools.DesktopWindowsTool(store, bus), tmp_path, H.Answers())
+    assert "w101: Shopping list - Notes" in res.output
+
+
+async def test_a_look_by_title_needs_the_same_publisher(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """35-a review round 5: a look named by a window's TITLE matches only a
+    window its saved answer is about (same publisher), so a replaced
+    program's titles are not matched before the card asks again."""
+    replaced = {**H.NOTES, "publisher": "Someone Else Ltd"}
+    child, store, bus, tool = _setup(tmp_path, monkeypatch, [replaced])
+    store.answer(H.NOTES["path"], name="Notes", publisher="Example Software", access="read", expect=None)
+    answers = H.Answers("allow")
+    res = await _look(tool, tmp_path, answers, {"program": "Shopping list"})
+    assert res.output == desktop_tools.NO_WINDOW
+    assert child.ops() == ["windows"] and answers.asked == []
+    # The control: the same title from the publisher the user answered about.
+    child.windows = [dict(H.NOTES)]
+    res = await _look(tool, tmp_path, H.Answers(), {"program": "Shopping list"})
+    assert res.ok is True and child.ops()[-1] == "look"
+
+
 async def test_desktop_programs_lists_answers_and_the_never_list(tmp_path: Any) -> None:
     store = H.store(tmp_path)
     store.answer(H.NOTES["path"], name="Notes", publisher="", access="read", expect=None)

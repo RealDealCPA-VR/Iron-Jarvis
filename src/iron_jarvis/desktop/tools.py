@@ -106,6 +106,26 @@ def program_name(facts: dict[str, Any]) -> str:
     return (exe[:-4] if exe.endswith(".exe") else exe) or "this program"
 
 
+def same_program(row: dict[str, Any] | None, window: dict[str, Any]) -> bool:
+    """Whether a saved answer is about THIS window's program: the row exists
+    and the window's publisher is still the one the user answered about. A
+    program replaced at the same path by another publisher's is a new
+    program, asked about again (35-a review round 5: every place that lets a
+    window through by its row checks this, not only the look)."""
+    return row is not None and str(row.get("publisher") or "") == str(window.get("publisher") or "")
+
+
+def may_read(row: dict[str, Any] | None, window: dict[str, Any]) -> bool:
+    """The saved answer lets this window's title and contents through: read
+    or act, from the same publisher (:func:`same_program`)."""
+    return same_program(row, window) and str((row or {}).get("access") or "") in (ACCESS_READ, ACCESS_ACT)
+
+
+#: ``desktop_windows``' words for a program whose publisher changed since
+#: the user answered: its titles are not shown, and a look asks again.
+ASKS_AGAIN = "asks again, its publisher changed"
+
+
 def access_words(access: str | None) -> str:
     return {
         ACCESS_READ: "may read",
@@ -162,7 +182,7 @@ class DesktopWindowsTool(_DesktopTool):
             hit = never_hit(w, extra, mine)
             key = str(w.get("path") or "").casefold() or f"?{w.get('id')}"
             g = groups.setdefault(key, {"name": program_name(w), "never": hit.key if hit else "",
-                                        "access": (by_path.get(key) or {}).get("access"), "windows": []})
+                                        "row": by_path.get(key), "windows": []})
             g["windows"].append(w)
         lines = ["Programs with a window open on this PC:"]
         listed: list[dict[str, Any]] = []
@@ -173,12 +193,25 @@ class DesktopWindowsTool(_DesktopTool):
                 lines.append(f"- {g['name']}: never touched ({count}).")
                 listed.append({"program": g["name"], "state": "never", "windows": n})
                 continue
-            state = access_words(g["access"])
-            if g["access"] in (ACCESS_READ, ACCESS_ACT):
+            row = g["row"]
+            # Titles only of windows the saved answer is about: the same
+            # publisher, checked for EACH window (one program file, two
+            # publishers, is two programs).
+            shown = [w for w in g["windows"] if may_read(row, w)]
+            access = row["access"] if row is not None else None
+            if shown:
+                state = access_words(access)
                 lines.append(f"- {g['name']}: {state}.")
-                for w in g["windows"][:8]:
+                for w in shown[:8]:
                     lines.append(f"  - {w.get('id')}: {str(w.get('title') or '')[:120]}")
+                hidden = n - len(shown)
+                if hidden:
+                    lines.append(f"  - {ASKS_AGAIN} ({hidden} more window{'s' if hidden != 1 else ''}).")
+            elif access in (ACCESS_READ, ACCESS_ACT):
+                state = ASKS_AGAIN
+                lines.append(f"- {g['name']}: {state} ({count}).")
             else:
+                state = access_words(access)
                 lines.append(f"- {g['name']}: {state} ({count}).")
             listed.append({"program": g["name"], "state": state, "windows": n})
         if len(lines) == 1:
@@ -221,8 +254,7 @@ class DesktopLookTool(_DesktopTool):
         extra = await self._never_names()
         mine = await asyncio.to_thread(own_pids)
         rows = await asyncio.to_thread(self.programs.all)
-        allowed = {r["program_path"] for r in rows if r["access"] in (ACCESS_READ, ACCESS_ACT)}
-        target, why = _pick(windows, want, wid, allowed)
+        target, why = _pick(windows, want, wid, {r["program_path"]: r for r in rows})
         if target is None:
             return ToolResult(ok=False, error=why, output=why)
         name = program_name(target)
@@ -276,8 +308,8 @@ class DesktopLookTool(_DesktopTool):
         publisher = str(target.get("publisher") or "")
         async with _lock_for(path):
             row = await asyncio.to_thread(self.programs.get, path)
-            if row is not None and row["publisher"] == publisher:
-                if row["access"] in (ACCESS_READ, ACCESS_ACT):
+            if same_program(row, target):
+                if may_read(row, target):
                     return None
                 text = OFF.format(name=name)
                 return ToolResult(ok=False, error=text, output=text, data={"program": name, "door": DOOR})
@@ -343,11 +375,13 @@ def _never_refusal(
 
 
 def _pick(
-    windows: list[dict[str, Any]], want: str, wid: str, allowed: set[str]
+    windows: list[dict[str, Any]], want: str, wid: str, rows: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, Any] | None, str]:
     """The window a call names: a window id, else the program by its name or
     file name (the first, frontmost, window of it). A title is matched only
-    for a program the user allowed (titles of the others are not shown)."""
+    for a window its saved answer lets through (:func:`may_read`: allowed,
+    from the same publisher); titles of the others are not shown. ``rows``:
+    the saved answers by program file (lower case)."""
     for key in (wid, want):
         k = key.strip()
         if k.lower().startswith("w") and k[1:].isdigit():
@@ -371,7 +405,7 @@ def _pick(
                 hits.append(w)
     if not hits:
         for w in windows:
-            if str(w.get("path") or "").casefold() in allowed and low in str(w.get("title") or "").casefold():
+            if may_read(rows.get(str(w.get("path") or "").casefold()), w) and low in str(w.get("title") or "").casefold():
                 hits.append(w)
     if not hits:
         return None, NO_WINDOW

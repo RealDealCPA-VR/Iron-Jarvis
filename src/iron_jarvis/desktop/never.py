@@ -201,7 +201,7 @@ def matches_extra(facts: dict[str, Any], extra: Iterable[Any]) -> bool:
     product = _low(facts.get("product"))
     for want in names:
         w = want.replace("/", "\\")
-        if w in (exe, stem, full, product) or (w.endswith(".exe") and w == exe):
+        if w in (exe, stem, full, product):
             return True
     return False
 

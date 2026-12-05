@@ -445,6 +445,42 @@ def test_a_password_value_is_never_asked_for_and_never_in_the_answer(worker: Any
     assert "their contents were not read" in rendered
 
 
+def test_a_password_field_whose_name_says_nothing_is_kept_unread_by_its_flag(
+    worker: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """35-a review round 5: the password flag (``IsPassword``) on its own. No
+    name, automation id or holder here reads as private, so ONLY the flag
+    keeps these boxes unread: an unnamed box, a box named "Field 2" and a box
+    labelled in another language (nothing on the word list)."""
+    unnamed = _El(EDIT, "", value=SECRET + "-1", password=True)
+    numbered = _El(EDIT, "Field 2", value=SECRET + "-2", auto_id="txt2", password=True)
+    other_tongue = _El(EDIT, "Contrase\u00f1a", value=SECRET + "-3", auto_id="campo", password=True)
+    no_flag = _El(EDIT, "Field 3", value="kept-visible", auto_id="txt3")
+    root = _El(WINDOW, "Sign up - Notes", kids=[unnamed, numbered, other_tongue, no_flag])
+    for el in (unnamed, numbered, other_tongue):
+        # The control: without the flag, nothing about the box is private.
+        assert sensitive_field(el.CurrentName, el.CurrentAutomationId, False) is False
+    monkeypatch.setattr(worker, "_window_facts", lambda hwnd: _facts(H.NOTES))
+    monkeypatch.setattr(worker, "_automation", lambda: (SimpleNamespace(UIA_ValueValuePropertyId=30045,
+                                                                         UIA_TextPatternId=10014), _Uia(root)))
+    out = worker.op_look({"op": "look", "window": H.NOTES["id"], "pid": H.NOTES["pid"], "path": H.NOTES["path"]})
+    assert out["ok"] is True, out
+    assert SECRET not in json.dumps(out)
+    assert (unnamed.value_asked, numbered.value_asked, other_tongue.value_asked) == (0, 0, 0)
+    assert no_flag.value_asked >= 1
+    by_name = {n["name"]: n for n in out["nodes"]}
+    for name in ("", "Field 2", "Contrase\u00f1a"):
+        assert by_name[name]["value"] == worker.NOT_READ and by_name[name]["password"] is True
+    assert by_name["Field 3"]["value"] == "kept-visible"
+    assert out["hidden_values"] == 3
+
+
+def test_the_password_flag_alone_makes_a_field_private() -> None:
+    assert sensitive_field("Field 2", "txt2", True) is True
+    assert sensitive_field("", "", True) is True
+    assert sensitive_field("Field 2", "txt2", False) is False
+
+
 GROUP, COMBO, PANE, DOCUMENT = 50026, 50003, 50033, 50030
 
 
@@ -493,6 +529,61 @@ def test_a_field_inside_a_private_field_is_never_read_either(worker: Any, monkey
 )
 def test_sensitive_field_words(name: str, auto_id: str, hidden: bool) -> None:
     assert sensitive_field(name, auto_id, False) is hidden
+
+
+#: 35-a review round 5: each guard of the never list, with a window ONLY
+#: that guard refuses (a harmless title, an ordinary window class), and the
+#: same window with that one fact made ordinary, which nothing refuses: the
+#: second half proves no other guard reaches the case.
+_NOTES_PATH = r"C:\Programs\Notes\notes.exe"
+_OTHER_PATH = r"C:\Programs\Other\other.exe"
+SINGLE_GUARD: list[tuple[str, str, dict[str, Any], dict[str, Any], tuple[str, ...]]] = [
+    ("by-program-file", "passwords",
+     H.window(301, r"C:\Programs\KeePass\KeePass.exe", title="Quarterly notes"), {"path": _OTHER_PATH}, ()),
+    ("by-publisher", "passwords",
+     H.window(302, r"C:\Programs\Vault\vaultapp.exe", title="Quarterly notes", publisher="AgileBits Inc."),
+     {"publisher": "Example Software"}, ()),
+    ("by-window-class", "terminals",
+     H.window(303, r"C:\Programs\Other\shellhost.exe", title="Quarterly notes", cls="ConsoleWindowClass"),
+     {"cls": "AppWindowClass"}, ()),
+    ("by-own-name", "passwords",
+     H.window(304, r"C:\Programs\Safe\safe.exe", title="Quarterly notes", product="Example Password Manager"),
+     {"product": "Example Safe"}, ()),
+    ("by-title-in-a-general-host", "credentials",
+     H.window(305, r"C:\Windows\explorer.exe", title="Credential Manager"), {"title": "Downloads"}, ()),
+    ("iron-jarvis-by-process", "iron_jarvis",
+     H.window(306, _NOTES_PATH, title="Quarterly notes", pid=OWN_PID), {"pid": 4242}, ()),
+    ("iron-jarvis-by-title", "iron_jarvis",
+     H.window(307, r"C:\Programs\node\electron.exe", title="Iron Jarvis - Chat"), {"title": "Another app"}, ()),
+    ("unknown-frame-host", "unknown",
+     H.window(308, r"C:\Windows\System32\ApplicationFrameHost.exe", title="Quarterly notes"),
+     {"path": _OTHER_PATH}, ()),
+    ("unknown-unresolved", "unknown",
+     H.window(309, r"C:\Programs\Store\storeapp.exe", title="Quarterly notes", unresolved=True),
+     {"unresolved": False}, ()),
+    ("unknown-no-program-file", "unknown",
+     H.window(310, "", title="Quarterly notes"), {"path": _OTHER_PATH}, ()),
+    ("yours-by-file-name", "yours",
+     H.window(311, _NOTES_PATH, title="Quarterly notes"), {"path": _OTHER_PATH}, ("notes.exe",)),
+    ("yours-by-name-without-exe", "yours",
+     H.window(312, _NOTES_PATH, title="Quarterly notes"), {"path": _OTHER_PATH}, ("notes",)),
+    ("yours-by-full-path", "yours",
+     H.window(313, _NOTES_PATH, title="Quarterly notes"), {"path": r"C:\Programs\Other\notes.exe"},
+     (r"c:\programs\notes\notes.exe",)),
+    ("yours-by-own-name", "yours",
+     H.window(314, r"C:\Programs\Book\bk.exe", title="Quarterly notes", product="Tally Book"),
+     {"product": "Other Book"}, ("Tally Book",)),
+]
+
+
+@pytest.mark.parametrize(("key", "win", "ordinary", "extra"), [c[1:] for c in SINGLE_GUARD],
+                         ids=[c[0] for c in SINGLE_GUARD])
+def test_each_never_guard_alone_refuses_its_window(
+    key: str, win: dict[str, Any], ordinary: dict[str, Any], extra: tuple[str, ...]
+) -> None:
+    hit = never_hit(win, extra, {OWN_PID})
+    assert hit is not None and hit.key == key, hit
+    assert never_hit({**win, **ordinary}, extra, {OWN_PID}) is None
 
 
 def test_a_check_that_fails_is_a_refusal() -> None:

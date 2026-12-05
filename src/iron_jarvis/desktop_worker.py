@@ -464,9 +464,11 @@ def op_look(req: dict) -> dict[str, Any]:
             continue
         node: dict[str, Any] = {"depth": depth, "role": role, "name": name, "enabled": enabled,
                                 "id": _runtime_id(el)}
+        # The password flag is honoured in ONE place, sensitive_field (a
+        # second copy here would be a guard no test can reach: 35-a review
+        # round 5). Its own test is an unnamed password box.
         private = (
             inside_private
-            or is_password
             or sensitive_field(name, auto_id, is_password)
             or (bool(parent_name) and bool(name) and sensitive_field(f"{parent_name} {name}"))
         )
