@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Replies read aloud in a natural voice made on this PC, that you can talk over (v1.663.0)
+## Replies read aloud in a natural voice made on this PC, that you can talk over (v1.668.0)
 
 Iron Jarvis can read its replies aloud in a **natural voice** that is made
 right here on this PC. To make it, nothing you say or read is sent anywhere.

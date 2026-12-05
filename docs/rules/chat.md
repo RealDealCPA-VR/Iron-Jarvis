@@ -130,7 +130,7 @@ How to use this file: read the contents list, then read only the entries your ch
 
 ## Rules
 
-- **The natural voice is made on this PC by ONE child program started through `core/procs`, which holds at most four sentences and gives each 10 seconds; a Stop names its reading, and a voice that cannot start falls back to this computer's own voice with one line, never to a cloud voice** (v1.663.0, next leaps 37-a; `voice_speak.py`, its docstring is the contract).
+- **The natural voice is made on this PC by ONE child program started through `core/procs`, which holds at most four sentences and gives each 10 seconds; a Stop names its reading, and a voice that cannot start falls back to this computer's own voice with one line, never to a cloud voice** (v1.668.0, next leaps 37-a; `voice_speak.py`, its docstring is the contract).
   - **The worker.** `tts_worker.py` (frozen: `ironjarvis.exe tts-worker`, the fast path in
     `packaging/ironjarvis_entry.py`; source: `python -m iron_jarvis.tts_worker`) reads one JSON
     line per sentence and answers a 24 kHz WAV in base64; it ends itself after 5 idle minutes.
@@ -189,7 +189,8 @@ How to use this file: read the contents list, then read only the entries your ch
     voice is quiet (`once a streamed reply falls back, its later sentences stay with this
     computer's own voice`, `a new turn while this computer's voice still reads what it was
     handed stays with it`, `the voice found ready while this computer's own voice still reads`,
-    `Settings' press while this computer's own voice is speaking`, `after a fall back, the next
+    `Settings' press while this computer's own voice is speaking`, `a reply kept with this
+    computer's own voice stays with it when that voice goes quiet partway through`, `after a fall back, the next
     speak() is the natural voice's again`, `after a fall back, Read aloud is the natural voice's
     again`; each went red with its line cut). The natural voice going away stops it at once
     (`refreshStatus` cancels the player). A

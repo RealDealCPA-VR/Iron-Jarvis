@@ -564,6 +564,32 @@ describe("useTTS with the natural voice", () => {
     page.speaking = false;
   });
 
+  it("a reply kept with this computer's own voice stays with it when that voice goes quiet partway through", async () => {
+    H.status = NOT_YET;
+    const { result } = renderHook(() => useTTS());
+    await waitFor(() => expect(H.calls.some((c) => c[1] === "/voice/speak/status")).toBe(true));
+    await settle();
+    act(() => {
+      result.current.resetStream();
+      result.current.speakMore("The first sentence is here. The thi", false);
+    });
+    const page = window.speechSynthesis as unknown as { pending: boolean; speaking?: boolean };
+    page.speaking = true; // reading it now
+    H.status = READY;
+    act(() => void window.dispatchEvent(new Event(NATURAL_VOICE_CHANGED)));
+    await waitFor(() => expect(result.current.engine).toBe("this_pc"));
+    act(() => result.current.speakMore("The first sentence is here. The third one. And a fo", false));
+    await settle();
+    expect(spoken).toEqual(["The first sentence is here.", "The third one."]);
+    // It has read what it was handed and is quiet; the reply goes on.
+    page.speaking = false;
+    act(() => result.current.speakMore("The first sentence is here. The third one. And a fourth.", true));
+    await settle();
+    expect(spoken).toEqual(["The first sentence is here.", "The third one.", "And a fourth."]);
+    expect(fetchCalls.filter((c) => c.url === "http://d/voice/speak")).toEqual([]);
+    expect(sharedCtx.sources.filter((s) => s.started)).toHaveLength(0);
+  });
+
   it("after a fall back, the next speak() is the natural voice's again", async () => {
     H.status = READY;
     speakAnswer = () => ({ ok: false, status: 503, detail: "The natural voice could not read it in time." });
