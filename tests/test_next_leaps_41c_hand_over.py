@@ -904,6 +904,38 @@ async def test_the_laptops_record_says_the_desks_run_failed_when_it_failed(tmp_p
         assert wb["outcome"] == "failed" and wb["note"] == "Handed over from laptop; it failed here"
 
 
+async def test_a_fault_after_the_desk_started_the_chat_still_answers_that_it_was_sent(tmp_path, lan, monkeypatch):
+    """Once the other computer started the chat, a fault in the steps that
+    follow (the row marked working, the "Sent to" line) is logged: the reply
+    still says it was sent, never a server error over a chat that started,
+    and the answer that comes home still settles the row."""
+    a, b = _two(tmp_path)
+    lan({A_HOST: a, B_HOST: b})
+    b.state.platform.router.stream = _DeskModel().stream
+    tid = _save_chat(a, _chat_lines(6, []))
+
+    def _broken(*_a, **_k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(HO, "_mark_working", _broken)
+    monkeypatch.setattr(HO, "_write_sent_line", _broken)
+    async with _client(A_HOST) as ca, _client(B_HOST) as cb:
+        await _pair(ca, cb)
+        r = await ca.post("/peers/desk/hand-over", json={"thread_id": tid})
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] is True and r.json()["words"] == HO.sent_line("desk")
+        row = await _settled(b)
+        assert row.status is SessionStatus.COMPLETED
+
+        async def _back():
+            (rec,) = await asyncio.to_thread(_records, a)
+            return rec if rec.state == HO.BACK else None
+
+        out = await _until(_back)
+        assert out is not None, "the answer still settles the row"
+        assert out.id not in HO._LIVE
+
+
 def _out_row(app, *, state: str, outcome: str = "", chat_id: str = "", room_id: str = "",
              title: str = TITLE) -> str:
     with session_scope(app.state.platform.engine) as db:
@@ -1181,6 +1213,56 @@ def test_a_late_answer_and_the_end_of_the_wait_that_cross_leave_the_line_saying_
     monkeypatch.setattr(HO, "_settle_line", _settle)
     assert HO.note_unheard(p, room_id) is True
     assert HO.record_of(p.engine, rid).state == HO.BACK
+    line = _to_line(a, tid)
+    assert line["state"] == HO.BACK and line["backAt"], line
+
+
+def test_a_late_answer_on_another_thread_that_crosses_the_end_of_the_wait_leaves_the_line_saying_back(
+        tmp_path, monkeypatch):
+    """Two settles that run at the SAME time, on two threads: the end of the
+    wait has read its row (FAILED) when a late answer commits BACK on another
+    thread and settles too. The conversation lock that ``_settle_line`` reads
+    and writes under makes the late answer's settle wait until the first one
+    has written, so the last line written says what the row last became
+    (back), never the FAILED its caller read before."""
+    import threading
+
+    a = create_app(str(tmp_path / "laptop"))
+    p = a.state.platform
+    tid = _save_chat(a, _chat_lines(4, []))
+    room_id = _room_for(a, tid)
+    rid = _out_row(a, state=HO.WORKING, chat_id=tid, room_id=room_id)
+    HO._write_sent_line(p, rid, tid, "desk", HO._now())
+    assert _to_line(a, tid)["state"] == HO.WORKING
+    main = threading.current_thread()
+    real_record_of = HO.record_of
+    done = threading.Event()
+    got: dict[str, Any] = {}
+    late: list[threading.Thread] = []
+
+    def _late_answer() -> None:
+        try:
+            got["back"] = HO.note_back(p, room_id, "done")
+        finally:
+            done.set()
+
+    def _record_of(engine, rec_id):
+        rec = real_record_of(engine, rec_id)
+        if threading.current_thread() is main and not late:
+            # note_unheard's settle has read FAILED; the answer comes home
+            # now, on another thread, and gets as far as it can.
+            assert rec.state == HO.FAILED
+            t = threading.Thread(target=_late_answer, daemon=True)
+            late.append(t)
+            t.start()
+            done.wait(1.0)  # bounded; the result never rests on it
+        return rec
+
+    monkeypatch.setattr(HO, "record_of", _record_of)
+    assert HO.note_unheard(p, room_id) is True
+    late[0].join(10.0)
+    assert not late[0].is_alive() and got.get("back") is True
+    assert real_record_of(p.engine, rid).state == HO.BACK
     line = _to_line(a, tid)
     assert line["state"] == HO.BACK and line["backAt"], line
 
