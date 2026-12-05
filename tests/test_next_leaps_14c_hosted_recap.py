@@ -39,6 +39,7 @@ from iron_jarvis.daemon.app import create_app
 from iron_jarvis.harness import library
 from iron_jarvis.hosted import store as hosted_store
 from iron_jarvis.hosted.events import EventLog, make
+from iron_jarvis.hosted.models import HostedSessionRecord
 from iron_jarvis.iron_proxy import choice
 from iron_jarvis.iron_proxy import pin as pin_mod
 from iron_jarvis.providers import background_call, egress
@@ -374,6 +375,37 @@ def test_a_change_after_the_pick_sends_nothing(scene):
     hosted_store.update(scene.engine, sid)  # a new turn ended meanwhile
     got = asyncio.run(R.write_one(scene.platform, job))
     assert got["state"] == "" and not scene.calls and _recap(scene, sid) is None
+
+
+def test_a_reply_started_after_the_pick_sends_nothing(scene):
+    """14-c review: a Build › Code row's ``updated_at`` moves when a turn
+    ENDS, so a reply the owner starts between the pick and the send leaves
+    the stamp as it was; only the running check right before sending stops
+    it (``_tool_still_ready``)."""
+    from iron_jarvis.hosted import service as HS
+
+    sid = _session(scene)
+    scene.wm.refresh(force=True)
+    job, _stats = R.next_job(scene.platform)
+    assert job is not None and job.kind == "tool_code" and job.ref == sid
+    HS.service_for(scene.platform).live[sid] = SimpleNamespace(turn=object(), log=None)
+    got = asyncio.run(R.write_one(scene.platform, job))
+    assert got == {"state": "", "reason": R.WAIT_RUNNING} and not scene.calls and _recap(scene, sid) is None
+
+
+@pytest.mark.parametrize("change", [{"account": "work"}, {"harness": "codex"}])
+def test_a_tool_or_account_changed_after_the_pick_sends_nothing(scene, change):
+    """14-c review: the tool and the account are compared right before
+    sending, even when the row's stamp did not move."""
+    sid = _session(scene)
+    scene.wm.refresh(force=True)
+    job, _stats = R.next_job(scene.platform)
+    assert job is not None and job.ref == sid
+    with session_scope(scene.engine) as db:
+        stamp = db.get(HostedSessionRecord, sid).updated_at
+    hosted_store.update(scene.engine, sid, updated_at=stamp, **change)
+    got = asyncio.run(R.write_one(scene.platform, job))
+    assert got == {"state": "", "reason": R.WAIT_CHANGED} and not scene.calls and _recap(scene, sid) is None
 
 
 def test_the_switch_turned_off_after_the_pick_sends_nothing(scene, monkeypatch):

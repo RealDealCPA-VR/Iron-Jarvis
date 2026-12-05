@@ -253,6 +253,35 @@ def test_the_wall_has_no_words_so_nothing_the_tool_says_names_a_client(scene):
     assert "Smith quarterly letters" not in by_client
 
 
+#: What a chat's sentences say that is FALSE on a coding tool's connection
+#: (its wall has no words: naming a client never opens one there).
+_NAMING_HELPS = ("did not name", "Ask the user to name", "names that client")
+
+
+def test_the_door_never_says_naming_a_client_would_list_it(scene):
+    """14-c review: the left-out sentence and the client refusal on a
+    coding tool's connection say naming does not change what is listed,
+    never "the user's own message did not name those clients" or "ask the
+    user to name the client" (both false there)."""
+    _chat(scene, "Smith quarterly letters", scene.site)
+    _chat(scene, "Header colours", scene.site)
+    _code(scene, scene.site)
+    session = _init(scene)
+    left = WT.left_out_words(1, in_client=False, door=True)
+    assert left == ("1 piece of work for clients was left out: a coding tool is told only this "
+                    "folder's own work, and naming a client does not change that.")
+    plain = _text(_ask(scene, session))
+    by_words = _text(_ask(scene, session, {"query": "Smith letters"}))
+    for said in (plain, by_words):
+        assert left in said, said
+        assert not any(w in said for w in _NAMING_HELPS), said
+    for name in ("Smith", "Nobody Atall"):  # a client and no client: the same words
+        by_client = _text(_ask(scene, session, {"client": name}))
+        assert WT.DOOR_NAME_THE_CLIENT in by_client and "Smith quarterly" not in by_client, by_client
+        assert not any(w in by_client for w in _NAMING_HELPS), by_client
+    assert "naming a client does not change that" in WT.DOOR_NAME_THE_CLIENT
+
+
 def test_another_clients_row_is_absent_in_a_clients_folder(scene):
     _chat(scene, "Hartleys summary", scene.hart)
     _chat(scene, "Smith summary", scene.smith)
@@ -260,6 +289,10 @@ def test_another_clients_row_is_absent_in_a_clients_folder(scene):
     session = _init(scene)
     said = _text(_ask(scene, session, {"query": "summary"}))
     assert "Hartleys summary" in said and "Smith summary" not in said
+    # 14-c review: the in-client sentence on the door, never "this client's chat".
+    assert WT.left_out_words(2, in_client=True, door=True) == (
+        "2 pieces of work from other clients' work were left out: a coding tool is told only this "
+        "folder's own work, and naming a client does not change that.")
 
 
 def test_local_only_and_kept_home_work_is_withheld(scene):
@@ -362,6 +395,7 @@ def test_the_handshake_tells_a_grant_with_memory_to_call_it(scene):
     _code(scene, scene.hart)
     _init(scene)
     assert SRV.MCP_WORK_HISTORY_LINE in scene.instructions
+    assert "Naming a client does not change what it lists." in SRV.MCP_WORK_HISTORY_LINE
 
 
 def test_a_grant_without_memory_is_not_told_to_call_it(scene):

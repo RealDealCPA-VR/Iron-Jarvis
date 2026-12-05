@@ -145,7 +145,8 @@ told to ask when it starts.
   folder is picked) is told nothing: that is not one folder's work.
 - **Never another client's work**, whatever the coding tool asks for: its
   own words never open a client's work, so only what that folder's own
-  rules allow is listed.
+  rules allow is listed. Naming a client in the coding tool does not change
+  that, and the coding tool is told so.
 - **Never your Local only work**, and never work from a coding tool that
   keeps its work on this PC: the coding tool's model runs at its own
   company.

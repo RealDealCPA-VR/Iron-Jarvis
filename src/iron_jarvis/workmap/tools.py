@@ -170,6 +170,19 @@ DOOR_OTHER_FOLDER = (
     "Here only the earlier work in the folder this coding tool was opened in is listed: "
     "{folder}. Leave folder out, or give a folder inside it."
 )
+#: 14-c review: what a ``client`` is answered on a coding tool's own
+#: connection. Its wall has NO words (nothing the user types in the coding
+#: tool reaches Iron Jarvis as the owner's own message), so naming a client
+#: never opens one there: never "ask the user to name the client". The same
+#: words for a name that is no client at all.
+DOOR_NAME_THE_CLIENT = (
+    "A coding tool is told only the earlier work its own folder allows, and naming a client "
+    "does not change that, so nothing is listed for that name. Leave client out to list this "
+    "folder's own work."
+)
+#: 14-c review: the tail of the left-out sentence on a coding tool's own
+#: connection (:func:`left_out_words` ``door=True``).
+DOOR_LEFT_OUT_WHY = "a coding tool is told only this folder's own work, and naming a client does not change that."
 
 
 @contextmanager
@@ -275,17 +288,23 @@ def nothing_read_words(scope: str) -> str:
     )
 
 
-def left_out_words(count: int, *, in_client: bool, wall_ok: bool = True, phone: bool = False) -> str:
+def left_out_words(count: int, *, in_client: bool, wall_ok: bool = True, phone: bool = False,
+                   door: bool = False) -> str:
     """The one sentence for what the wall kept back; it never names whose
     work it was (the ``history_search`` wording, said of pieces of work).
     On the PHONE it says only that they stay out of the phone's answer: the
     phone rule also keeps back work under a name still waiting for the
-    owner's answer, which naming it never releases."""
+    owner's answer, which naming it never releases. On a coding tool's
+    own connection (``door``, 14-c review) it never says the user's message
+    could name them: that wall has no words, so naming never releases."""
     n = int(count)
     pieces = "1 piece of work" if n == 1 else f"{n} pieces of work"
     was = "was" if n == 1 else "were"
     if not wall_ok:
         return f"{pieces} {was} left out because the user's clients could not be read."
+    if door:
+        whose = "from other clients' work" if in_client else "for clients"
+        return f"{pieces} {whose} {was} left out: {DOOR_LEFT_OUT_WHY}"
     if phone:
         return f"{pieces} for clients {was} left out of this answer to the phone."
     if in_client:
@@ -395,18 +414,21 @@ def _path_ok(path: str) -> bool:
     return bool(path) and _safe(path) == path
 
 
-def answer(found: Any, *, phone: bool, now: datetime, period: str = "") -> ToolResult:
+def answer(found: Any, *, phone: bool, now: datetime, period: str = "",
+           door: bool = False) -> ToolResult:
     """What one lookup says (``found`` = ``lookup.Found``): the lines for
     the model and ``data.rows`` for the screen. ``period`` (13-b): the
-    dates asked for, in words (:func:`period_words`). Pure (the scanner
-    aside)."""
+    dates asked for, in words (:func:`period_words`). ``door`` (14-c
+    review): the call came in on a coding tool's own connection, whose
+    wall has no words, so no sentence says naming a client would help.
+    Pure (the scanner aside)."""
     from .block import RECAP_NOTE, TITLE_CHARS, _clip, _safe, entry_line, phone_title, recap_lines
     from .index import link_for
 
     if found.unreadable:
         return ToolResult(ok=False, error=UNREADABLE)
     if getattr(found, "client_refused", False):
-        words = NAME_THE_CLIENT if found.wall_ok else CLIENTS_UNREADABLE
+        words = (DOOR_NAME_THE_CLIENT if door else NAME_THE_CLIENT) if found.wall_ok else CLIENTS_UNREADABLE
         return ToolResult(ok=True, output=words, data={
             "rows": [], "count": 0, "matched": 0, "held_back": 0, "building": bool(found.building),
             "client_refused": True,
@@ -458,7 +480,7 @@ def answer(found: Any, *, phone: bool, now: datetime, period: str = "") -> ToolR
     if partial:
         data["partial"] = True
     left = left_out_words(found.held_back, in_client=found.in_client, wall_ok=found.wall_ok,
-                          phone=phone) if found.held_back else ""
+                          phone=phone, door=door) if found.held_back else ""
     # 13-b: a filter says what it found, in so many words.
     scope = scope_words(period, getattr(found, "client_names", ()) or ())
     if not rows:
@@ -591,7 +613,7 @@ class WorkHistoryTool(Tool):
             after=after, before=before, kinds=kinds, client=client, withhold=withhold,
         )
         return answer(found, phone=phone, now=datetime.now(timezone.utc).replace(tzinfo=None),
-                      period=period)
+                      period=period, door=door is not None)
 
 
 def work_history_tools(platform: Any) -> list[Tool]:
@@ -599,7 +621,8 @@ def work_history_tools(platform: Any) -> list[Tool]:
 
 
 __all__ = [
-    "DOOR", "DOOR_NO_FOLDER", "DOOR_OTHER_FOLDER", "Door", "door_scope",
+    "DOOR", "DOOR_LEFT_OUT_WHY", "DOOR_NAME_THE_CLIENT", "DOOR_NO_FOLDER", "DOOR_OTHER_FOLDER",
+    "Door", "door_scope",
     "BAD_DATE", "BAD_KIND", "BAD_RANGE", "CLIENTS_UNREADABLE", "MAYBE_MORE", "NAME_THE_CLIENT",
     "PHONE_MAX", "PHONE_NOTE", "STILL_OPEN", "TOOL_NAME", "WorkHistoryTool", "answer", "left_out_words",
     "nothing_read_words", "period_words", "phone_line", "read_filters", "scope_words", "screen_rows",
