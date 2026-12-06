@@ -195,6 +195,8 @@ export const EVENT_WORDS: Record<string, string> = {
   "media.failed": "A picture, video or sound could not be made",
   "slack.event": "A Slack message arrived",
   "workflow.waiting": "A workflow is waiting for your answer",
+  // Idea 09 (09-c): a run parked on a Wait until; its line is the detail.
+  "workflow.waiting_until": "A workflow is waiting until something happens",
 };
 
 /** v1.314.0: "agent running→completed" (eval/observability._event_summary
@@ -427,6 +429,7 @@ export function eventDetail(type: string, payload: Record<string, unknown> | nul
     case "workflow.step_started":
     case "workflow.step_completed":
     case "workflow.waiting":
+    case "workflow.waiting_until":
       add(pick(p, "workflow"));
       add(pick(p, "step"));
       if (type === "workflow.completed" || type === "workflow.step_completed") add(statusDetail(p.status));

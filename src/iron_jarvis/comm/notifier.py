@@ -282,6 +282,8 @@ EVENT_WORDS: dict[str, str] = {
     "media.failed": "A picture, video or sound could not be made",
     "slack.event": "A Slack message arrived",
     "workflow.waiting": "A workflow is waiting for your answer",
+    # Idea 09 (09-c): a run parked on a Wait until (quiet: no default alert).
+    "workflow.waiting_until": "A workflow is waiting until something happens",
 }
 
 #: The line for a subscribed type nothing here has words for.
