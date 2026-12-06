@@ -143,6 +143,29 @@ def _no_app_tool_question_left_over():
 
 
 @pytest.fixture(autouse=True)
+def _reply_marks_do_not_cross_tests():
+    """v1.693.1: a test that opens a reply's facts directly
+    (``eval.reply_facts.begin()``, outside a task) leaves them in the worker's
+    own context, and since v1.693.0 an app tool's "may have happened without
+    an answer" mark (``mcp/tools.UNCONFIRMED``) is keyed by that object when a
+    call has no turn id. On the Linux release's shard 1 the ``test_intel_06_*``
+    files ran before ``test_mcp_honest_test_v1342``, so its broken ``search``
+    write was marked on a leftover reply and three later tests read "Not sent
+    again" (run 47693665869). The app opens one reply per task, so only the
+    suite met it. Each test starts and ends with no open reply and no marks."""
+    from iron_jarvis.eval import reply_facts as _rf
+    from iron_jarvis.mcp.tools import UNCONFIRMED
+
+    token = _rf._FACTS.set(None)
+    UNCONFIRMED.clear()
+    try:
+        yield
+    finally:
+        UNCONFIRMED.clear()
+        _rf._FACTS.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _iron_proxy_service_per_test():
     """v1.367.0: ``iron_proxy.service._CURRENT`` is the process's live service
     (the last platform built registers itself). A test that switched it on
