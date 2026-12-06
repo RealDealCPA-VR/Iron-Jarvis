@@ -396,14 +396,25 @@ RESULT_LOCAL_ONLY_TITLE = "An extension, for a request made in a Local only chat
 def _lessons_told(platform: Any, rows: list[dict[str, Any]]) -> list[bool]:
     """A lesson for coding sessions is about work in ONE folder (its
     ``target``): told only where ``wall.may_tell`` lets the turn be told
-    about that folder (03-a's rule, as :func:`wall_noticed`). RAISES when
-    the client map cannot be read."""
+    about that folder (03-a's rule, as :func:`wall_noticed`). H-6: the wall
+    reads EVERY field a reader tells of it (:data:`LESSON_TOLD_FIELDS`):
+    the folder, the title (the lesson's own text) and the words (an undone
+    lesson's words quote what its Undo did), so a lesson in a folder no
+    client owns whose title or words name a client is told only inside that
+    client's wall. RAISES when the client map cannot be read."""
     from ..workmap.clients import store, wall
 
     turn = wall.current()
     cmap = store.load_map(platform.engine)
-    return [wall.may_tell(turn, cmap, folder=str(r.get("target") or ""), title=str(r.get("title") or ""))
+    return [wall.may_tell(turn, cmap, folder=str(r.get("target") or ""), title=str(r.get("title") or ""),
+                          snippet=str(r.get("words") or ""))
             for r in rows]
+
+
+#: H-6: the fields of a lesson's result a chat reader tells (``result_title``,
+#: ``result_words``, ``_about``'s match on the folder), each read by
+#: :func:`_lessons_told`.
+LESSON_TOLD_FIELDS = ("target", "title", "words")
 
 
 def _preferences_told(platform: Any, rows: list[dict[str, Any]]) -> list[bool]:

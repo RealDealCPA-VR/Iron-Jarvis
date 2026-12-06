@@ -216,8 +216,9 @@ class RouteMatcher:
     def template(self, kind: str, method: str, path: str) -> tuple[str, str] | None:
         """``(method, template)`` of the route that would serve ``method
         path`` (``kind`` "http" or "websocket"), or None when no route serves
-        it in full. ``HEAD`` is classed as ``GET``; a socket's method is
-        ``WS``."""
+        it in full, or a route before it cannot be asked (H-6: refused, never
+        skipped to a later route). ``HEAD`` is classed as ``GET``; a
+        socket's method is ``WS``."""
         method = "GET" if method == "HEAD" else method
         key = (kind, method, path)
         if key in self._seen:
@@ -229,8 +230,9 @@ class RouteMatcher:
         for route in getattr(self.app, "routes", []) or []:
             try:
                 match, _child = route.matches(scope)
-            except Exception:  # noqa: BLE001 — a route that cannot be asked: not this one
-                continue
+            except Exception:  # noqa: BLE001 — H-6: a route that cannot be asked refuses (fail closed)
+                found = None
+                break
             if match == Match.FULL:
                 found = ("WS" if kind == "websocket" else method), str(getattr(route, "path", "") or "")
                 break
@@ -413,10 +415,18 @@ def away_words() -> str:
     return ON_ITS_OWN
 
 
+#: H-6: what a tool is held in when Iron Jarvis could not tell whether it
+#: may run from here (a check that raised). FAIL CLOSED: never "allowed".
+CANNOT_TELL = (
+    "Iron Jarvis could not tell whether this may run from here, so it waits for your PC. "
+    "Open this on your PC."
+)
+
+
 def held_words(name: str, args: object = None) -> str:
     """The words tool ``name`` is held for the PC in, wherever the work came
     from ("" for a tool that is not held, or not with these ``args``).
-    Never raises."""
+    Never raises; a check that raises holds it (:data:`CANNOT_TELL`)."""
     try:
         key = str(name or "")
         if key in PHONE_HELD_TOOLS:
@@ -427,22 +437,23 @@ def held_words(name: str, args: object = None) -> str:
             if str(args.get(field) or "") in values:
                 return words
         return ""
-    except Exception:  # noqa: BLE001 — never raises
-        return ""
+    except Exception:  # noqa: BLE001 — cannot tell: held (fails closed)
+        return CANNOT_TELL
 
 
 def tool_refusal(name: str, args: object = None) -> str:
     """The words tool ``name`` is refused in, when the work came from a
     paired phone and the tool is held for the PC; else "". ``args`` matters
-    only for :data:`PHONE_HELD_WHEN`. Never raises."""
+    only for :data:`PHONE_HELD_WHEN`. Never raises; a check that raises
+    holds it (:data:`CANNOT_TELL`)."""
     from .context import from_phone
 
     try:
         if not from_phone():
             return ""
         return held_words(name, args)
-    except Exception:  # noqa: BLE001 — never raises
-        return ""
+    except Exception:  # noqa: BLE001 — cannot tell: held (fails closed)
+        return CANNOT_TELL
 
 
 def paired_here(engine: object) -> bool:
@@ -619,26 +630,28 @@ def held_now(name: str, args: object = None, engine: object = None) -> str:
       paired here: :func:`away_words` and the tool's words. Before any
       phone was paired nothing changes.
     Without ``args`` a tool held only for some of its arguments
-    (:data:`PHONE_HELD_WHEN`) is not held. Never raises."""
+    (:data:`PHONE_HELD_WHEN`) is not held. Never raises; a check that
+    raises holds the call (:data:`CANNOT_TELL`, H-6: fails closed)."""
     try:
         return _held(name, args, engine, lambda: paired_for_now(engine))
-    except Exception:  # noqa: BLE001 — never raises
-        return ""
+    except Exception:  # noqa: BLE001 — cannot tell: held (fails closed)
+        return CANNOT_TELL
 
 
 async def held_for_pc(name: str, args: object, engine: object) -> str:
     """The registry's question (fourth review): :func:`held_now`, with the
-    pairing record read off the event loop."""
+    pairing record read off the event loop. Never raises; a check that
+    raises holds the call (:data:`CANNOT_TELL`)."""
     from .context import from_phone, pc_started
 
-    if not held_words(name, args) or from_phone() or pc_started() or engine is None:
-        return held_now(name, args, engine)
-    known = paired_cached(engine)
-    paired = known if known is not None else await asyncio.to_thread(paired_here, engine)
     try:
+        if not held_words(name, args) or from_phone() or pc_started() or engine is None:
+            return held_now(name, args, engine)
+        known = paired_cached(engine)
+        paired = known if known is not None else await asyncio.to_thread(paired_here, engine)
         return _held(name, args, engine, lambda: paired)
-    except Exception:  # noqa: BLE001 — never raises
-        return ""
+    except Exception:  # noqa: BLE001 — cannot tell: held (fails closed)
+        return CANNOT_TELL
 
 
 # --------------------------------------------------------------------------- #
@@ -685,26 +698,63 @@ PC_UNDO_KINDS: frozenset[str] = frozenset({
 })
 
 
+#: H-6: the undo journal's kinds (``UndoJournal.kind``) an Undo pressed on
+#: the phone may run, beside ``record_restore`` (classed by its record's kind
+#: above) and ``secret_restore`` (a key: never from the phone). Every other
+#: kind, a kind added later and a row with no kind, waits for the PC (FAIL
+#: CLOSED). ``tests/test_leap11a_phone_fail_closed.py`` reads every branch of
+#: ``routes/undo.perform_undo`` and the file kinds of ``tools/undo`` and fails
+#: on one that is not classed.
+PHONE_UNDO_JOURNAL_KINDS: frozenset[str] = frozenset({
+    # perform_undo's own branches that put back your own work (the settings
+    # writer still refuses the phone's settings and every destination itself)
+    "setting_restore", "skill_restore", "excel_live_restore", "office_live_restore",
+    # a tool's own revert (the tool's permission, and a turn from the phone's
+    # held tools, are still asked): files, notes, a download, a chat report,
+    # an open item
+    "file_restore", "file_delete", "files_delete", "files_patch", "file_rename",
+    "memory_restore", "memory_delete_file", "pdf_split_delete", "download_change",
+    "reported_chat", "open_item",
+})
+#: The journal kinds that are never put back from the phone.
+PC_UNDO_JOURNAL_KINDS: frozenset[str] = frozenset({"secret_restore"})
+RECORD_JOURNAL_KIND = "record_restore"
+
+
 def undo_refusal(journal_kind: str, pre_inline: object) -> str:
     """The words an Undo of a ``journal_kind`` change is refused in when it
     was pressed on a paired phone, else "". ``pre_inline`` is the journal's
-    captured inverse (a record's kind is read from it). Never raises."""
+    captured inverse (a record's kind is read from it).
+
+    FAIL CLOSED (H-6): from the phone only a journal kind in
+    :data:`PHONE_UNDO_JOURNAL_KINDS`, or a record whose kind is in
+    :data:`PHONE_UNDO_KINDS`, runs; a key is refused in its own words; an
+    unknown or empty journal kind, a record kind added later, an empty or
+    unreadable record, and any check that raises are refused. Never
+    raises."""
     from .context import from_phone
 
     try:
         if not from_phone():
             return ""
-    except Exception:  # noqa: BLE001
-        return ""
-    if journal_kind == "secret_restore":
-        return UNDO_KEY_ON_PC
-    if journal_kind != "record_restore":
-        return ""
-    import json
-
-    try:
-        rec = json.loads(str(pre_inline or "{}"))
-    except (TypeError, ValueError):
+    except Exception:  # noqa: BLE001 — cannot tell where it came from: refused
         return UNDO_ON_PC
-    kind = str(rec.get("record") or "") if isinstance(rec, dict) else ""
-    return "" if kind in PHONE_UNDO_KINDS else UNDO_ON_PC
+    try:
+        kind_of_journal = str(journal_kind or "")
+        if kind_of_journal in PC_UNDO_JOURNAL_KINDS:
+            return UNDO_KEY_ON_PC
+        if kind_of_journal in PHONE_UNDO_JOURNAL_KINDS:
+            return ""
+        if kind_of_journal != RECORD_JOURNAL_KIND:
+            return UNDO_ON_PC
+        import json
+
+        rec = json.loads(str(pre_inline or "{}"))
+        if not isinstance(rec, dict):
+            return UNDO_ON_PC
+        kind = rec.get("record")
+        if isinstance(kind, str) and kind and kind in PHONE_UNDO_KINDS:
+            return ""
+        return UNDO_ON_PC
+    except Exception:  # noqa: BLE001 — unreadable: refused (fails closed)
+        return UNDO_ON_PC

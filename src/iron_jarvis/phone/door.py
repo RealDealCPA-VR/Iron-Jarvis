@@ -202,21 +202,93 @@ def clear_cookie_header() -> tuple[bytes, bytes]:
 
 class _Masker:
     """Replaces the install token with stars, same length, wherever a
-    response would carry it (a header value, a body chunk, a socket frame)."""
+    message leaving the door would carry it (H-6: EVERY string and bytes
+    value of the message, so a header, a body chunk, a socket frame's text
+    or bytes, a close frame's reason and a refused socket's answer alike;
+    the token as written and as JSON writes it inside a string).
+
+    A response body arrives in chunks: :meth:`chunk` holds back the last
+    ``len(token) - 1`` bytes of a chunk until the next one, so a token split
+    across two chunks is masked too; the last chunk lets everything go."""
+
+    #: The ASGI keys that are the protocol's own, never data.
+    _PROTOCOL = frozenset({"type"})
+    #: Message types whose headers never carry a cookie to the phone.
+    _HEADED = frozenset({"http.response.start", "websocket.accept", "websocket.http.response.start"})
 
     def __init__(self, token: str) -> None:
-        self.raw = token.encode("utf-8") if token else b""
-        self.text = token
+        import json
+
+        self.text = token or ""
+        forms = {self.text}
+        if self.text:
+            forms.add(json.dumps(self.text)[1:-1])
+            forms.add(json.dumps(self.text, ensure_ascii=False)[1:-1])
+        self.texts = sorted((f for f in forms if f), key=len, reverse=True)
+        self.raws = [f.encode("utf-8") for f in self.texts]
+        self.raw = self.raws[0] if self.raws else b""
+        self._held = b""
 
     def bytes(self, data: bytes) -> bytes:
-        if self.raw and self.raw in data:
-            return data.replace(self.raw, b"*" * len(self.raw))
+        for raw in self.raws:
+            if raw in data:
+                data = data.replace(raw, b"*" * len(raw))
         return data
 
     def str(self, data: str) -> str:
-        if self.text and self.text in data:
-            return data.replace(self.text, "*" * len(self.text))
+        for text in self.texts:
+            if text in data:
+                data = data.replace(text, "*" * len(text))
         return data
+
+    def value(self, v: Any) -> Any:
+        """``v`` masked: a string, bytes, or a list, tuple or dict of them
+        (a header list), deep; anything else as it is."""
+        if isinstance(v, str):
+            return self.str(v)
+        if isinstance(v, (bytes, bytearray, memoryview)):
+            return self.bytes(bytes(v))
+        if isinstance(v, tuple):
+            return tuple(self.value(x) for x in v)
+        if isinstance(v, list):
+            return [self.value(x) for x in v]
+        if isinstance(v, dict):
+            return {k: self.value(x) for k, x in v.items()}
+        return v
+
+    def chunk(self, data: bytes, more: bool) -> bytes:
+        """One body chunk, masked, with the tail a token could start in
+        held back until the next chunk (all of it when ``more`` is False)."""
+        data = self.bytes(self._held + bytes(data or b""))
+        self._held = b""
+        keep = max((len(r) for r in self.raws), default=0) - 1
+        if more and keep > 0:
+            cut = max(0, len(data) - keep)
+            data, self._held = data[:cut], data[cut:]
+        return data
+
+    def message(self, message: dict[str, Any]) -> dict[str, Any]:
+        """A whole ASGI message leaving the door, masked: a set-cookie of
+        the app's is dropped from its headers; a response body goes through
+        :meth:`chunk`; every other string or bytes value is masked."""
+        t = message.get("type")
+        out: dict[str, Any] = {}
+        for k, v in message.items():
+            if k in self._PROTOCOL:
+                out[k] = v
+            elif k == "headers" and t in self._HEADED:
+                out[k] = [(hk, self.bytes(bytes(hv))) for hk, hv in (v or [])
+                          if bytes(hk).lower() != b"set-cookie"]
+            elif k == "body" and t in ("http.response.body", "websocket.http.response.body"):
+                out[k] = self.chunk(v or b"", bool(message.get("more_body")))
+            else:
+                out[k] = self.value(v)
+        return out
+
+
+#: H-6: ASGI extensions the door never offers the app inside: a response
+#: sent as a path or a file handle would leave without passing the masker.
+_UNMASKED_EXTENSIONS = frozenset({"http.response.pathsend", "http.response.zerocopysend"})
 
 
 # ----------------------------------------------------------------- the pages
@@ -605,6 +677,9 @@ class PhoneDoor:
             pairs = []
         query = urlencode([(k, v) for k, v in pairs if k.lower() != "token"]).encode("latin-1")
         out = {k: v for k, v in scope.items() if k not in ("app", "router", "endpoint", "route", "path_params")}
+        ext = scope.get("extensions")
+        if isinstance(ext, dict):
+            out["extensions"] = {k: v for k, v in ext.items() if k not in _UNMASKED_EXTENSIONS}
         out.update({
             "path": inner, "raw_path": inner.encode("utf-8"), "root_path": "", "query_string": query,
             "headers": headers, "server": ("127.0.0.1", _daemon_port()), "client": ("127.0.0.1", 0),
@@ -620,11 +695,9 @@ class PhoneDoor:
         mask = _Masker(_install_token())
 
         async def _send(message: dict[str, Any]) -> None:
+            message = mask.message(message)
             if message.get("type") == "http.response.start":
-                hdrs = [(k, mask.bytes(v)) for k, v in message.get("headers") or [] if k.lower() != b"set-cookie"]
-                message = {**message, "headers": hdrs + list(extra)}
-            elif message.get("type") == "http.response.body":
-                message = {**message, "body": mask.bytes(message.get("body") or b"")}
+                message = {**message, "headers": list(message.get("headers") or []) + list(extra)}
             await send(message)
 
         token = FROM_PHONE.set(phone_id)
@@ -659,15 +732,11 @@ class PhoneDoor:
                         return
                     raise OSError("this phone was switched off")
                 t = message.get("type")
+                # Every frame leaves masked: text, bytes, a close's reason,
+                # a refused socket's answer (H-6).
+                message = mask.message(message)
                 if t == "websocket.accept":
-                    message = {**message, "headers": [(k, v) for k, v in message.get("headers") or []
-                                                      if k.lower() != b"set-cookie"]}
                     state["accepted"] = True
-                elif t == "websocket.send":
-                    if message.get("text") is not None:
-                        message = {**message, "text": mask.str(message["text"])}
-                    elif message.get("bytes") is not None:
-                        message = {**message, "bytes": mask.bytes(message["bytes"])}
                 elif t == "websocket.close":
                     state["closed"] = True
                 await send(message)
@@ -753,13 +822,17 @@ class PhoneDoor:
                 if kl == b"location":
                     v = _local_location(v)
                 out.append((kl, v))
-            await send({"type": "http.response.start", "status": resp.status_code, "headers": out + list(extra)})
+            # The dashboard's answer is masked too (H-6: no page carries the
+            # install token today; if one ever did, it would not leave).
+            mask = _Masker(_install_token())
+            started = mask.message({"type": "http.response.start", "status": resp.status_code, "headers": out})
+            await send({**started, "headers": list(started["headers"]) + list(extra)})
             if method == "HEAD":
                 await send({"type": "http.response.body", "body": b""})
                 return
             async for chunk in resp.aiter_raw():
-                await send({"type": "http.response.body", "body": chunk, "more_body": True})
-            await send({"type": "http.response.body", "body": b""})
+                await send(mask.message({"type": "http.response.body", "body": chunk, "more_body": True}))
+            await send(mask.message({"type": "http.response.body", "body": b""}))
         finally:
             await resp.aclose()
 

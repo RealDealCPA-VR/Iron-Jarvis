@@ -1256,7 +1256,7 @@ def _target_words(journal_kind: str, pre_inline: Any) -> str:
     file's bytes (the envelope's ``data`` is never read)."""
     try:
         meta = json.loads(pre_inline or "{}")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # H-6: a record nested past reading is unreadable
         meta = {}
     if not isinstance(meta, dict):
         return ""

@@ -104,10 +104,17 @@ def as_nobodys_work(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     return run_with_marks(("", False, ""), fn, *args, **kwargs)
 
 
+#: H-6: what :func:`from_phone` answers when where the work came from
+#: cannot be read: a phone (every refusal that asks holds; fails closed).
+UNREADABLE = "unreadable"
+
+
 def from_phone(scope: object = None) -> str:
     """The id of the paired phone this work came from, or "". Reads the
     request's scope first when one is given (``scope["ij_phone"]``), then
-    the context. Never raises."""
+    the context. Never raises; a scope that cannot be read falls back to the
+    context, and a context that cannot be read answers :data:`UNREADABLE`
+    (H-6: every refusal that asks then refuses, fail closed)."""
     try:
         if isinstance(scope, dict):
             got = scope.get("ij_phone")
@@ -119,9 +126,12 @@ def from_phone(scope: object = None) -> str:
                 got = inner.get("ij_phone")
                 if isinstance(got, str) and got:
                     return got
-        return FROM_PHONE.get()
-    except Exception:  # noqa: BLE001 — never raises
-        return ""
+    except Exception:  # noqa: BLE001 — the scope cannot be read: the context decides
+        pass
+    try:
+        return str(FROM_PHONE.get() or "")
+    except Exception:  # noqa: BLE001 — cannot tell: a phone (fails closed)
+        return UNREADABLE
 
 
 @contextmanager
