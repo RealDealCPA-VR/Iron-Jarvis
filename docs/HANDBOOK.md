@@ -148,15 +148,18 @@ Two new groups on **Improvements**, filled as you work. Nothing to set up.
   files …” was done with: Rename a file"). When you later ask for something
   like it, it looks at the closest few of these to work out what you need.
   These wait for nothing, so they are not counted as suggestions. **Forget
-  this** deletes one, **Forget all** deletes every one (it asks twice);
-  neither can be undone. In chat, "forget how I asked for renaming files"
-  does the same, on an approval card.
+  this** forgets one, **Forget all** forgets every one (it asks twice);
+  either can be put back with **Undo** in Activity › Your day. In chat,
+  "forget how I asked for renaming files" does the same, on an approval
+  card.
 
 Kept on this PC only, with any password or key in your words hidden. Nothing
 from a Local only chat is kept, and neither is a reply that read something
 flagged as unsafe. Only your own message is kept, never the text of a file,
-a page or a tool. Your words are shown to a cloud model only when they
-already went to that same service.
+a page or a tool. Your words are shown only to the same service they
+already went to, and only when that look-up cannot be passed on to another
+service. A chat you later switch to Local only, and work kept for one
+client when you are working for another, are left out.
 
 ---
 

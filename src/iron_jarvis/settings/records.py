@@ -2945,6 +2945,18 @@ def restore(platform: Any, desc: dict[str, Any]) -> str:
         from .records_phone import restore_kind as _phone_restore
 
         return _phone_restore(platform, name, prior, desc)
+    if record == "asked_example":
+        # Intent-first release 6 (review 1): a way of asking forgotten in
+        # Improvements or from chat, back only on a person's Undo press.
+        from ..capability_search import learned as _learned
+
+        try:
+            back = _learned.restore(platform.engine, prior)
+        except ValueError as exc:
+            raise RecordError(str(exc)) from None
+        if not back:
+            return "undo: those ways of asking are already kept again"
+        return f"undo: {back} way{'s' if back != 1 else ''} of asking kept again"
     if record == "memory_fix":
         # Next leaps 15-b: a That's wrong from the box, chat or the Memory
         # page's Use again (memory/fix: its steps, undone in reverse).

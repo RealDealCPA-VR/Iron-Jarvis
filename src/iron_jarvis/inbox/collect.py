@@ -1154,10 +1154,12 @@ ASKED_WHY = (
 )
 ASKED_CHAT_TITLE = "a way the user asked, kept on {at}, that was done with: {what}"
 ASKED_FORGET = "Forget this"
-ASKED_FORGET_NOTE = "Iron Jarvis stops using this way of asking. This can't be undone."
+ASKED_FORGET_NOTE = "Iron Jarvis stops using this way of asking. Undo is in Activity › Your day."
 ASKED_ALL_TITLE = "Forget every way of asking kept here ({n})"
 ASKED_ALL = "Forget all"
-ASKED_ALL_NOTE = "Deletes every one of them from this PC. This can't be undone."
+ASKED_ALL_NOTE = "Iron Jarvis stops using every one of them. Undo is in Activity › Your day."
+#: A tool with no plain title on Iron Jarvis's own list (never its inner name).
+ASKED_SOME_TOOL = "a tool of Iron Jarvis"
 #: The id of the one "Forget all" item.
 ASKED_ALL_REF = "all"
 
@@ -1201,11 +1203,12 @@ def went_wrong_item(view: dict[str, Any], *, now: datetime | None = None) -> dic
 def asked_item(view: dict[str, Any], titles: dict[str, str] | None = None) -> dict[str, Any]:
     """One way the user asked that did the job: "“merge these into one PDF”
     was done with: Merge PDF files". ONE answer, Forget this (its own route;
-    no Undo, the note says so)."""
+    Activity's Undo puts it back). A tool with no plain title is
+    :data:`ASKED_SOME_TOOL`, never its inner name."""
     eid = str(view.get("id") or "")
     said = _one_line(view.get("words"), 120)
     names = [str(t) for t in view.get("tools") or [] if t]
-    plain = [(titles or {}).get(t) or t.replace("_", " ") for t in names]
+    plain = list(dict.fromkeys((titles or {}).get(t) or ASKED_SOME_TOOL for t in names))
     return item(
         KIND_ASKED, eid, title=f"“{said}” was done with: " + ", ".join(plain[:3]),
         why=ASKED_WHY, created_at=view.get("at"),

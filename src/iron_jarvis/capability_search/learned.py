@@ -37,8 +37,9 @@ user's OWN words (``misses.clean_words``: masked, at most 300 characters):
    closest :data:`EXAMPLES_SHOWN` (:func:`closest`, word overlap, no model)
    as examples. Listed in Improvements under their own heading, never counted
    as waiting; each can be forgotten, or all at once, there or from chat
-   (``suggestion_answer``: the item's own route). Forgetting deletes the
-   words: there is no Undo, and the press says so.
+   (``suggestion_answer``: the item's own route). Forgetting is recorded
+   with a copy of what went (the route journals it, ``settings/page_records.
+   journal_removal``), so Activity's Undo puts it back (:func:`restore`).
 
 NEVER KEPT: anything from a Local only chat (nothing of it is written here at
 all), a low-trust turn (the words may be an injected request), a reply handed
@@ -47,9 +48,13 @@ page or a tool (only the user's own message is read). Nothing here is sent
 anywhere and no model is called. The step still grants nothing: an example
 only says what did a job before (``route.step_message``).
 
-WHO SEES AN EXAMPLE'S WORDS (:func:`closest`): a step whose model stays on
-this network is shown any; a step whose model leaves it is shown only
-examples whose words already went to that same provider.
+WHO SEES AN EXAMPLE'S WORDS (:func:`closest`): only a step whose call is
+HELD to one named provider (``route.held_provider``: no failover), and only
+examples whose words already went to that same provider; a model of it that
+leaves this network never sees one marked as staying here. Never one from a
+chat switched to Local only since (``egress.local_only_thread_ids``, fail
+closed), and never one the client wall holds back from the turn in flight
+(``workmap/clients/wall.tell_passages``, fail closed).
 
 BLOCKING (SQLite): every caller is off the event loop. One write at a time
 in this process (:data:`_LOCK`).
@@ -116,8 +121,10 @@ NOT_THE_JOB = frozenset({"find_capability", "suggestion_list", "suggestion_answe
 #: or Feature lookup the user turned off.
 NO_PLACE_MISSES = frozenset({
     "budget", "places", "lookups_used", "not_reached", "cannot_ask", "ask_rule", "never", "shared",
-    "failed", "no_lookup", "surface", "unknown",
+    "failed", "no_lookup", "surface",
 })
+# Review 1: "unknown" (the step named a feature this PC does not have) is no
+# miss: "Iron Jarvis has this" would be untrue for it.
 #: Release 3's check states that are a miss: it brought a feature, or the job
 #: lives on a page (the reply first said it could not).
 CANT_MISSES = frozenset({"added", "page"})
@@ -360,13 +367,39 @@ def _tools_of(raw: Any) -> list[str]:
     return [_id(t, 80) for t in got if _id(t, 80)] if isinstance(got, list) else []
 
 
+def _told(engine: Any, rows: list[Any]) -> list[Any]:
+    """The *rows* the turn in flight may be shown: never one kept from a chat
+    switched to Local only since (``egress.local_only_thread_ids``), and only
+    what the client wall lets this turn be told (``wall.tell_passages`` with
+    the turn's own wall, ``wall.current()``). Either read failing = none
+    (fail closed). BLOCKING."""
+    if not rows:
+        return []
+    from ..providers.egress import local_only_thread_ids
+    from ..workmap.clients import wall
+
+    local = local_only_thread_ids(engine)
+    if local is None:
+        return []
+    rows = [r for r in rows if not str(r.thread_id or "") or str(r.thread_id) not in local]
+    if not rows:
+        return []
+    verdicts = wall.tell_passages(engine, wall.current(),
+                                  [(wall.PASSAGE_CHAT, str(r.thread_id or ""), "", str(r.words or "")) for r in rows])
+    if verdicts is None:
+        return []
+    return [r for r, ok in zip(rows, verdicts) if ok]
+
+
 def closest(engine: Any, message: Any, *, provider: Any = "", stays_here: bool = False,
             limit: int = EXAMPLES_SHOWN) -> list[tuple[str, list[str]]]:
     """The kept examples closest to *message*: ``[(words, tools)]``, at most
-    *limit* (never more than :data:`EXAMPLES_SHOWN`), closest first. A step
-    whose model stays on this network (*stays_here*) is shown any example;
-    one whose model leaves it only examples whose words already went to that
-    same *provider*. BLOCKING; never raises (no examples on any fault)."""
+    *limit* (never more than :data:`EXAMPLES_SHOWN`), closest first. Only
+    examples kept from that same *provider* (none without one); a model that
+    leaves this network (not *stays_here*) never sees one marked as staying
+    here. Then :func:`_told`: chats switched to Local only since and what
+    the client wall holds back are left out. BLOCKING; never raises (no
+    examples on any fault)."""
     try:
         from sqlalchemy import text
         from sqlmodel import select
@@ -380,9 +413,11 @@ def closest(engine: Any, message: Any, *, provider: Any = "", stays_here: bool =
             rows = list(db.exec(select(AskedExample).order_by(AskedExample.created_at.desc(), text("rowid DESC"))
                                 .limit(EXAMPLES_MAX)))
         asked = _id(provider, 80)
-        scored: list[tuple[Fraction, int, str, list[str]]] = []
+        if not asked:
+            return []
+        scored: list[tuple[Fraction, int, Any, list[str]]] = []
         for n, row in enumerate(rows):
-            if not stays_here and (not asked or row.provider != asked or row.stays_here):
+            if row.provider != asked or (not stays_here and row.stays_here):
                 continue
             theirs = set(_index.tokens(row.words))
             shared = mine & theirs
@@ -391,10 +426,13 @@ def closest(engine: Any, message: Any, *, provider: Any = "", stays_here: bool =
                 continue
             tools = _tools_of(row.tools_json)
             if tools:
-                scored.append((share, -n, row.words, tools))
-        scored.sort(reverse=True)
+                scored.append((share, -n, row, tools))
+        scored.sort(key=lambda s: (s[0], s[1]), reverse=True)
         cap = max(0, min(int(limit), EXAMPLES_SHOWN))
-        return [(w, t) for _s, _n, w, t in scored[:cap]]
+        if not cap or not scored:
+            return []
+        told = {id(r) for r in _told(engine, [r for _s, _n, r, _t in scored])}
+        return [(r.words, t) for _s, _n, r, t in scored if id(r) in told][:cap]
     except Exception:  # noqa: BLE001 — the step runs without examples
         log.debug("kept examples could not be read", exc_info=True)
         return []
@@ -488,8 +526,21 @@ def answer(engine: Any, group_id: str, status: str, *, now: Any = None) -> dict[
             return {"id": group.id, "status": status}
 
 
-def forget(engine: Any, example_id: str) -> int:
-    """Delete ONE kept example (the user's words go with it; no Undo).
+#: The journal's record kind for forgotten examples (``settings/records.
+#: restore`` sends its Undo to :func:`restore`).
+RECORD = "asked_example"
+
+
+def _copy(row: Any) -> dict[str, Any]:
+    at = getattr(row, "created_at", None)
+    return {"id": str(row.id), "words": str(row.words or ""), "tools_json": str(row.tools_json or "[]"),
+            "provider": str(row.provider or ""), "stays_here": bool(row.stays_here),
+            "thread_id": str(row.thread_id or ""), "created_at": at.isoformat() if at is not None else ""}
+
+
+def forget(engine: Any, example_id: str) -> list[dict[str, Any]]:
+    """Delete ONE kept example; returns a copy of it for the journal (the
+    route records it, so Activity's Undo can put it back: :func:`restore`).
     BLOCKING; raises :class:`NotFound`."""
     from ..core.db import session_scope
 
@@ -498,27 +549,79 @@ def forget(engine: Any, example_id: str) -> int:
             row = db.get(AskedExample, str(example_id or ""))
             if row is None:
                 raise NotFound(example_id)
+            gone = [_copy(row)]
             db.delete(row)
             db.commit()
-    return 1
+    return gone
 
 
-def forget_all(engine: Any) -> int:
-    """Delete EVERY kept example; how many went. BLOCKING."""
+def forget_all(engine: Any) -> list[dict[str, Any]]:
+    """Delete EVERY kept example; returns a copy of each for the journal (ONE
+    entry, so one Undo puts them all back). BLOCKING."""
     from sqlalchemy import delete
+    from sqlmodel import select
 
     from ..core.db import session_scope
 
     with _LOCK:
         with session_scope(engine) as db:
-            got = db.exec(delete(AskedExample))  # type: ignore[call-overload]
+            gone = [_copy(r) for r in db.exec(select(AskedExample))]
+            if gone:
+                db.exec(delete(AskedExample).where(  # type: ignore[call-overload]
+                    AskedExample.id.in_([g["id"] for g in gone])))  # type: ignore[attr-defined]
+                db.commit()
+            return gone
+
+
+def restore(engine: Any, prior: Any) -> int:
+    """Activity's Undo of a Forget: put back the examples in *prior* (the
+    copies :func:`forget` / :func:`forget_all` returned) that are not kept
+    again since (the same id, or the same words and tools: kept again by a
+    later reply). At most :data:`EXAMPLES_MAX` stay (the oldest go). Returns
+    how many came back. BLOCKING; RAISES ``ValueError`` for no copy."""
+    from datetime import datetime
+
+    from sqlalchemy import delete, func, text
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+
+    copies = [c for c in (prior if isinstance(prior, list) else []) if isinstance(c, dict) and c.get("id")]
+    if not copies:
+        raise ValueError("nothing was kept to put back")
+    back = 0
+    with _LOCK:
+        with session_scope(engine) as db:
+            for c in copies:
+                if db.get(AskedExample, str(c["id"])) is not None:
+                    continue
+                again = db.exec(select(AskedExample.id).where(
+                    AskedExample.words == str(c.get("words") or ""),
+                    AskedExample.tools_json == str(c.get("tools_json") or "[]")).limit(1)).first()
+                if again is not None:
+                    continue
+                try:
+                    at = _misses._now(datetime.fromisoformat(str(c.get("created_at") or "")))
+                except ValueError:
+                    at = _misses._now(None)
+                db.add(AskedExample(id=str(c["id"]), words=str(c.get("words") or ""),
+                                    tools_json=str(c.get("tools_json") or "[]"),
+                                    provider=str(c.get("provider") or ""), stays_here=bool(c.get("stays_here")),
+                                    thread_id=str(c.get("thread_id") or ""), created_at=at))
+                back += 1
             db.commit()
-            return int(getattr(got, "rowcount", 0) or 0)
+            total = int(db.exec(select(func.count()).select_from(AskedExample)).one() or 0)
+            if total > EXAMPLES_MAX:
+                old = [r for r in db.exec(select(AskedExample.id).order_by(
+                    AskedExample.created_at, text("rowid")).limit(total - EXAMPLES_MAX))]
+                db.exec(delete(AskedExample).where(AskedExample.id.in_(old)))  # type: ignore[attr-defined, call-overload]
+                db.commit()
+    return back
 
 
 __all__ = [
     "CANT_FIX", "CLOSE_SHARE", "CLOSE_WORDS", "EXAMPLES_MAX", "EXAMPLES_SHOWN", "LIST_AT", "LIST_MAX",
     "NO_PLACE_MISSES", "NotFound", "AlreadyAnswered", "REPORT_FIX", "answer", "cant_misses", "closest",
     "examples", "feature_title", "fix_words", "forget", "forget_all", "group_key", "keep_example",
-    "keep_went_wrong", "no_place_misses", "prune", "tools_that_did_it", "waiting",
+    "keep_went_wrong", "no_place_misses", "prune", "RECORD", "restore", "tools_that_did_it", "waiting",
 ]

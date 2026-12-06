@@ -372,7 +372,8 @@ async def test_a_step_whose_model_leaves_this_network_never_sees_words_that_stay
     assert "a.txt becomes b.txt" in shown and RENAME not in shown
     monkeypatch.setattr(TS, "leaves_network", lambda *a, **k: False)
     shown = await _ask_step(app, RENAME_LATER, provider="custom")
-    assert RENAME in shown and "a.txt becomes b.txt" in shown
+    # Review 1: only examples kept from the provider the call is held to.
+    assert RENAME in shown and "a.txt becomes b.txt" not in shown
 
 
 # =========================================================================== #
@@ -410,13 +411,25 @@ async def test_forgetting_an_example_takes_it_out_of_what_the_step_is_shown(desk
     inbox = await _inbox(app)
     asked = [i for i in inbox["items"] if i["kind"] == C.KIND_ASKED and not i["extra"].get("all")]
     assert len(asked) == 1 and asked[0]["title"].startswith(f"“{RENAME}”")
+    assert "Undo is in Activity" in asked[0]["decline"]["note"]
     status, raw = await _asgi_post(app, asked[0]["decline"]["path"], {})
     assert status == 200, raw
-    assert "can't be undone" in json.loads(raw)["note"]
+    got = json.loads(raw)
+    assert "Undo is in Activity" in got["note"] and "can't be undone" not in got["note"]
     assert not _examples(app)
     assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER)
     status, _raw = await _asgi_post(app, asked[0]["decline"]["path"], {})
     assert status == 404
+    # Review 1: Activity's Undo puts it back, and the step is shown it again.
+    status, raw = await _asgi_get(app, "/changes/day")
+    day = [r for g in json.loads(raw)["groups"] for r in g["rows"]]
+    row = next(r for r in day if r["id"] == got["action_id"])
+    assert row["state"] == "can" and row["summary"] == "Forgot a way you asked for something."
+    assert row["what"] == "answered a suggestion: a way you asked for something", "never an id or inner name"
+    status, raw = await _asgi_post(app, f"/undo/{got['action_id']}", {})
+    assert status == 200, raw
+    assert [w for w, *_ in _examples(app)] == [RENAME]
+    assert RENAME in await _ask_step(app, RENAME_LATER)
 
 
 @pytest.mark.asyncio
@@ -427,9 +440,15 @@ async def test_forget_all_takes_every_one_and_asks_twice_on_the_page(desk):
     every = [i for i in (await _inbox(app))["items"] if i["kind"] == C.KIND_ASKED and i["extra"].get("all")]
     assert len(every) == 1 and every[0]["decline"]["confirm"] is True
     status, raw = await _asgi_post(app, every[0]["decline"]["path"], {})
-    assert status == 200 and json.loads(raw)["forgotten"] == 3
+    got = json.loads(raw)
+    assert status == 200 and got["forgotten"] == 3 and "Undo is in Activity" in got["note"]
     assert not _examples(app)
     assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER)
+    # One Undo for all three; one kept again since is not doubled.
+    await _reply_seam(app, ws, "rename these files: f0.txt becomes g0.txt", ran=["rename_file"], turn="again")
+    status, raw = await _asgi_post(app, f"/undo/{got['action_id']}", {})
+    assert status == 200, raw
+    assert sorted(w for w, *_ in _examples(app)) == [f"rename these files: f{n}.txt becomes g{n}.txt" for n in range(3)]
 
 
 @pytest.mark.asyncio
@@ -473,7 +492,12 @@ def test_the_caps_hold(tmp_path, monkeypatch):
                        now=t0 + timedelta(minutes=n))
     words = [r[0] for r in _rows(app, "askedexample", "words")]
     assert len(words) == 5 and words[0].endswith("3 into order"), "the oldest go"
-    assert len(L.closest(eng, "rename these files into order", stays_here=True, limit=99)) == L.EXAMPLES_SHOWN == 3
+    assert len(L.closest(eng, "rename these files into order", provider="", stays_here=True, limit=99)) == 0,         "no provider named: none"
+    with session_scope(eng) as db:
+        db.exec(sql("UPDATE askedexample SET provider = 'mock'"))
+        db.commit()
+    assert len(L.closest(eng, "rename these files into order", provider="mock", stays_here=True,
+                         limit=99)) == L.EXAMPLES_SHOWN == 3
 
     monkeypatch.setattr(L, "LIST_MAX", 2)
     for n in range(4):
@@ -531,3 +555,184 @@ def test_a_report_any_record_says_is_or_may_be_local_only_or_from_the_phone_is_n
     assert FRR.miss_of_report(g(phone=True)) is None
     picks = [{"v": 1, "state": "answered", "picks": [{"id": "pdf_arrange", "got": "none", "why": "budget"}]}]
     assert FRR.miss_of_report(g(understood=picks))[0] == "pdf_arrange"
+
+
+# =========================================================================== #
+# review 1
+# =========================================================================== #
+class _Down:
+    """The step's own provider, down for a moment (the case that fails over)."""
+
+    def __init__(self, provider: str) -> None:
+        self.provider, self.model, self.calls, self.seen = provider, "m", 0, []
+
+    async def complete(self, *, system, messages, tools):
+        from iron_jarvis.providers.adapters.base import ProviderError
+
+        self.calls += 1
+        self.seen.append(str(getattr(messages[-1], "content", "")))
+        raise ProviderError("overloaded", transient=True)
+
+
+class _Elsewhere:
+    """Another connected provider: records every message it is sent."""
+
+    def __init__(self, provider: str) -> None:
+        self.provider, self.model, self.seen = provider, "m", []
+
+    async def complete(self, *, system, messages, tools):
+        self.seen.append(str(getattr(messages[-1], "content", "")))
+        return LLMResponse(text="[]", tool_calls=[], usage={})
+
+
+class _Manager:
+    def __init__(self, adapters):
+        self.adapters = adapters
+
+    def available(self, provider):
+        return provider in self.adapters
+
+    def has_available_api_provider(self):
+        return True
+
+    def get(self, provider, model=None):
+        return self.adapters[provider]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("picked", ["", "openai"])
+async def test_kept_examples_never_reach_another_provider_through_failover(desk, monkeypatch, picked):
+    """BLOCKING 1: with no pick the step's call goes to the default provider;
+    when that is down the router fails over sideways. Kept examples go only
+    to a call HELD to the one provider they were kept from."""
+    from iron_jarvis.core.events import EventBus
+    from iron_jarvis.providers.router import ModelRouter
+    import iron_jarvis.capability_search.task_step as TS
+
+    app, ws = desk
+    platform = app.state.platform
+    L.keep_example(platform.engine, words=RENAME, tools=["rename_file"], provider="openai", stays_here=False)
+    down, other = _Down("openai"), _Elsewhere("anthropic")
+    router = ModelRouter(_Manager({"openai": down, "anthropic": other}), "openai", EventBus(),
+                         strict_pin=lambda: False)
+    monkeypatch.setattr(platform, "router", router)
+    monkeypatch.setattr(platform.config, "default_provider", "openai")
+    monkeypatch.setattr(TS, "leaves_network", lambda *a, **k: True)
+    body = SimpleNamespace(messages=[{"role": "user", "content": RENAME_LATER}], attachments=[], thread_files=[],
+                           workspace_dir="")
+    why: dict = {}
+    got = await RT.route_request(SimpleNamespace(platform=platform), body, picked, "", why=why)
+    assert down.calls >= 1 and RENAME in down.seen[0], "the provider the example came from was shown it"
+    assert not any(RENAME in m for m in other.seen), "a kept example reached another provider"
+    assert got is None and why.get("failed") == RT.FAILED_ERROR and not other.seen, \
+        "a call carrying examples is held: it is not retried elsewhere"
+
+
+@pytest.mark.asyncio
+async def test_no_named_provider_means_no_examples(desk, monkeypatch):
+    app, ws = desk
+    platform = app.state.platform
+    L.keep_example(platform.engine, words=RENAME, tools=["rename_file"], provider="auto", stays_here=True)
+    monkeypatch.setattr(platform.config, "default_provider", "auto")
+    assert RT.held_provider(platform, "") == "" and RT.held_provider(platform, "auto") == ""
+    assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER, provider="")
+    assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER, provider="auto")
+    assert await RT.kept_examples(platform, RENAME_LATER, {}, "", "") == []
+
+
+def _thread(app, folder: str = "", local_only: bool = False) -> str:
+    from iron_jarvis.core.models import ChatThreadRecord
+
+    setup: dict = {}
+    if folder:
+        setup["workspace_dir"] = folder
+    if local_only:
+        setup["local_only"] = True
+    with session_scope(app.state.platform.engine) as db:
+        rec = ChatThreadRecord(title="t", messages_json="[]", setup_json=json.dumps(setup) if setup else "")
+        db.add(rec)
+        db.commit()
+        return rec.id
+
+
+@pytest.mark.asyncio
+async def test_a_chat_switched_to_local_only_later_feeds_the_step_nothing(desk, monkeypatch):
+    """SHOULD 3: an example kept before its chat was switched to Local only
+    is never shown again (and none at all when that cannot be read)."""
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.providers import egress
+
+    app, ws = desk
+    eng = app.state.platform.engine
+    tid = _thread(app)
+    L.keep_example(eng, words=RENAME, tools=["rename_file"], provider="mock", thread_id=tid)
+    assert RENAME in await _ask_step(app, RENAME_LATER)
+    with session_scope(eng) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        rec.setup_json = json.dumps({"local_only": True})
+        db.add(rec)
+        db.commit()
+    assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER)
+    with session_scope(eng) as db:
+        rec = db.get(ChatThreadRecord, tid)
+        rec.setup_json = ""
+        db.add(rec)
+        db.commit()
+    assert RENAME in await _ask_step(app, RENAME_LATER)
+    monkeypatch.setattr(egress, "local_only_thread_ids", lambda engine: None)
+    assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER), "unreadable: none (fail closed)"
+
+
+ALPHA, BETA = r"D:\Clients\Alpha", r"D:\Clients\Beta"
+
+
+@pytest.mark.asyncio
+async def test_another_clients_way_of_asking_is_never_shown_in_a_clients_folder(desk, monkeypatch):
+    """SHOULD 2: kept examples go through the client wall of the turn in
+    flight (fail closed)."""
+    from iron_jarvis.workmap import keys
+    from iron_jarvis.workmap.clients import ClientRoot, store, wall
+    from iron_jarvis.workmap.clients import names as client_names
+
+    app, ws = desk
+    eng = app.state.platform.engine
+
+    def _k(folder):
+        return keys.folder_key(keys.home_folder(folder))
+
+    a, b = "client_0000000000a1", "client_0000000000b1"
+    cmap = store.ClientMap(
+        version=1,
+        confirmed=(ClientRoot(a, "Alpha", _k(ALPHA), ALPHA), ClientRoot(b, "Beta", _k(BETA), BETA)),
+        waiting=(),
+        names={a: ("Alpha", client_names.signature("Alpha"), ()), b: ("Beta", client_names.signature("Beta"), ())},
+        waiting_names={},
+    )
+    monkeypatch.setattr(store, "load_map", lambda engine: cmap)
+    in_alpha, in_beta = _thread(app, ALPHA + r"\2026"), _thread(app, BETA + r"\2026")
+    L.keep_example(eng, words="rename these files: a1.txt becomes alpha.txt", tools=["rename_file"],
+                   provider="mock", thread_id=in_alpha)
+    L.keep_example(eng, words="rename these files: b1.txt becomes beta.txt", tools=["rename_file"],
+                   provider="mock", thread_id=in_beta)
+
+    async def shown_in(folder: str) -> str:
+        with wall.turn_scope(wall.turn_wall(eng, folder, RENAME_LATER)):
+            return await _ask_step(app, RENAME_LATER)
+
+    alpha = await shown_in(ALPHA + r"\2026")
+    assert "alpha.txt" in alpha and "beta.txt" not in alpha
+    beta = await shown_in(BETA)
+    assert "beta.txt" in beta and "alpha.txt" not in beta
+    monkeypatch.setattr(wall, "tell_passages", lambda *a, **k: None)
+    assert RT.EXAMPLES_LEAD not in await shown_in(ALPHA), "the wall unreadable: none (fail closed)"
+
+
+def test_a_feature_this_pc_lacks_is_no_miss_and_a_tool_is_never_shown_by_its_inner_name():
+    """SHOULDs 5 and 6."""
+    assert "unknown" not in L.NO_PLACE_MISSES
+    rec = {"v": 1, "state": "answered", "picks": [{"id": "x_tool", "kind": "tool", "got": "none", "why": "unknown"}]}
+    assert L.no_place_misses(rec) == []
+    it = C.asked_item({"id": "e1", "words": "tidy the notes folder", "tools": ["process_start", "list_files"],
+                       "at": "2026-12-01T00:00:00"}, {"list_files": "List the files in a folder"})
+    assert it["title"] == "“tidy the notes folder” was done with: a tool of Iron Jarvis, List the files in a folder"
+    assert "process start" not in json.dumps(it)

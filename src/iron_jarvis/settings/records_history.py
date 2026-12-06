@@ -1266,6 +1266,9 @@ def _target_words(journal_kind: str, pre_inline: Any) -> str:
         name = str(meta.get("name") or "")
         if record == "chat_local_only":
             return ""  # change_row says it whole ("turned Local only on for a chat")
+        if record == "asked_example":
+            # Intent-first release 6: never the example's id or its words.
+            return "every way you asked for things" if name == "all" else "a way you asked for something"
         words = _RECORD_WORDS.get(record, record or "a record")
         return f"{words} “{name}”" if name else words
     if k == "setting_restore":

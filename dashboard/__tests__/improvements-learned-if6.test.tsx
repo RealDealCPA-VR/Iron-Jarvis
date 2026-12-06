@@ -36,7 +36,7 @@ vi.mock("@/lib/api", () => {
     ),
     post: vi.fn(async (path: string) => {
       H.posts.push(path);
-      return { note: "Forgotten. This can't be undone." };
+      return { note: "Forgotten. Undo is in Activity › Your day." };
     }),
     put: vi.fn(async () => ({})),
   };
@@ -98,7 +98,7 @@ function asked(id: string, all = false) {
           method: "POST",
           path: `/capability/examples/${id}/forget`,
           body: {},
-          note: "Iron Jarvis stops using this way of asking. This can't be undone.",
+          note: "Iron Jarvis stops using this way of asking. Undo is in Activity › Your day.",
         },
     home: null,
     extra: all ? { all: true } : {},
@@ -153,10 +153,10 @@ describe("requests that went wrong, and how you ask for things", () => {
     H.inbox = inbox(false, true);
     render(<ImprovementsInbox />);
     const one = await screen.findByTestId(`improvement-asked:${EID}`);
-    expect(within(one).getByTestId("improvement-does").textContent).toContain("can't be undone");
+    expect(within(one).getByTestId("improvement-does").textContent).toContain("Undo is in Activity");
     fireEvent.click(within(one).getByTestId("improvement-decline"));
     await waitFor(() => expect(H.posts).toEqual([`/capability/examples/${EID}/forget`]));
-    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe("Forgotten. This can't be undone."));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe("Forgotten. Undo is in Activity › Your day."));
   });
 
   it("forget all is not pressed by one click", async () => {

@@ -665,24 +665,43 @@ def fits_window(text: str, window: Any) -> bool:
 EXAMPLES_WAIT_S = 1.0
 
 
+def held_provider(platform: Any, provider: Any) -> str:
+    """Intent-first release 6 (review 1): the ONE named provider the step's
+    call can be held to: the turn's own pick, else the configured default.
+    "" for none or ``auto`` (the router may then pick another provider, so
+    the step is shown no kept example). Pure; never raises."""
+    try:
+        name = str(provider or "").strip()
+        if not name:
+            name = str(getattr(getattr(platform, "config", None), "default_provider", "") or "").strip()
+        return "" if not name or name == "auto" else name
+    except Exception:  # noqa: BLE001 — unsure: no examples
+        return ""
+
+
 async def kept_examples(platform: Any, message: str, by_id: "dict[str, Any]", provider: Any,
                         model: Any) -> "list[tuple[str, list[str]]]":
     """Intent-first release 6: the closest of the user's own earlier requests
     whose tools really did the job (``learned.closest``), each with the ids
     of the features on THIS list that did it (an example whose tools are not
-    on it is left out). A step whose model leaves this network sees only
-    examples whose words already went to that provider; under Local only the
-    step's model stays here (or it is never asked). Read in a worker thread
-    for at most :data:`EXAMPLES_WAIT_S`. Never raises (a cancel passes)."""
+    on it is left out). *provider* is the ONE provider the step's call is
+    HELD to (:func:`held_provider`; the caller pins the call to it, so no
+    failover can carry the examples elsewhere): none or ``auto`` = no
+    examples. Only examples whose words already went to that same provider
+    are shown, and a model of it that leaves this network never sees one
+    marked as staying here. ``learned.closest`` also leaves out chats
+    switched to Local only since and what the client wall holds back. Read
+    in a worker thread (the turn's wall goes with it) for at most
+    :data:`EXAMPLES_WAIT_S`. Never raises (a cancel passes)."""
     try:
         engine = getattr(platform, "engine", None)
-        if engine is None:
+        asked = str(provider or "").strip()
+        if engine is None or not asked or asked == "auto":
             return []
         from . import learned as _learned
         from .task_step import leaves_network
 
-        stays = not leaves_network(platform, provider or None, model or None)
-        asked = str(provider or getattr(getattr(platform, "config", None), "default_provider", "") or "")
+        stays = not leaves_network(platform, asked, model or None)
         got = await asyncio.wait_for(
             asyncio.to_thread(_learned.closest, engine, message, provider=asked, stays_here=stays),
             timeout=EXAMPLES_WAIT_S,
@@ -749,10 +768,14 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             return None
         earlier = earlier_user_words(body)
         files = await files_line(body)
-        examples = await kept_examples(d.platform, message, by_id, provider, model)
+        # Release 6 (review 1): kept examples go ONLY to a call held to the
+        # one provider they were kept from: with examples the call is pinned
+        # to that provider (pin=True with a name: no failover, no default).
+        held = held_provider(d.platform, provider)
+        examples = await kept_examples(d.platform, message, by_id, held, model) if held else []
         async with asyncio.timeout(ROUTE_TIMEOUT_S):
             route = await d.platform.router.complete(
-                provider=provider or None,
+                provider=(held if examples else provider) or None,
                 model=model or None,
                 system=ROUTE_SYSTEM.format(list=text),
                 messages=[LLMMessage(role="user", content=step_message(

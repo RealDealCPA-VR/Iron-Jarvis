@@ -6,9 +6,11 @@
 * ``POST /capability/went-wrong/{id}/decline`` — Not needed: the group is not
   listed again; a later miss of the same kind joins it quietly.
 * ``POST /capability/examples/{id}/forget`` — Forget ONE way the user asked
-  for something: its words are deleted and the understanding step is never
-  shown it again. No Undo (the note says so).
-* ``POST /capability/examples/forget-all`` — Forget every one kept.
+  for something: the understanding step is never shown it again. Recorded
+  with a copy of it (``settings/page_records.journal_removal``, record
+  ``asked_example``), so Activity › Your day's Undo puts it back.
+* ``POST /capability/examples/forget-all`` — Forget every one kept: ONE
+  recorded change, so one Undo puts them all back.
 
 Each answers ``{..., note}`` (the sentence the page and chat say after the
 press); 404 for a group or example that does not exist, 409 for a group
@@ -26,8 +28,11 @@ from fastapi import FastAPI, HTTPException
 
 NOTED_NOTE = "Kept on this PC as a note for the next version of Iron Jarvis. Nothing was sent anywhere."
 DECLINED_NOTE = "Iron Jarvis won't list this again."
-FORGOT_NOTE = "Forgotten. Iron Jarvis won't use this way of asking again. This can't be undone."
-FORGOT_ALL_NOTE = "Forgotten: {n}. Iron Jarvis keeps new ones as replies do the job. This can't be undone."
+FORGOT_NOTE = "Forgotten. Iron Jarvis won't use this way of asking again. Undo is in Activity › Your day."
+FORGOT_ALL_NOTE = "Forgotten: {n}. Iron Jarvis keeps new ones as replies do the job. Undo is in Activity › Your day."
+#: The line Activity › Your day shows for the recorded change.
+FORGOT_SUMMARY = "Forgot a way you asked for something."
+FORGOT_ALL_SUMMARY = "Forgot every way you asked for things ({n})."
 
 
 def register(app: FastAPI, d) -> None:
@@ -56,19 +61,33 @@ def register(app: FastAPI, d) -> None:
 
         return _answer(group_id, DECLINED, DECLINED_NOTE)
 
+    def _journal(gone: list[dict[str, Any]], name: str, summary: str) -> str:
+        """Record the forget with a copy of what went, so Activity's Undo puts
+        it back (``learned.restore``). "" when it could not be recorded."""
+        from ...capability_search import learned as L
+        from ...settings import page_records as _pr
+
+        if not gone:
+            return ""
+        return _pr.journal_removal(d.platform, tool="suggestion_answer", record=L.RECORD, name=name,
+                                   prior=gone, summary=summary)
+
     @app.post("/capability/examples/forget-all")
     def asked_examples_forget_all() -> dict[str, Any]:
         from ...capability_search import learned as L
 
-        n = L.forget_all(d.platform.engine)
-        return {"forgotten": n, "note": FORGOT_ALL_NOTE.format(n=n)}
+        gone = L.forget_all(d.platform.engine)
+        n = len(gone)
+        action_id = _journal(gone, "all", FORGOT_ALL_SUMMARY.format(n=n))
+        return {"forgotten": n, "action_id": action_id, "note": FORGOT_ALL_NOTE.format(n=n)}
 
     @app.post("/capability/examples/{example_id}/forget")
     def asked_example_forget(example_id: str) -> dict[str, Any]:
         from ...capability_search import learned as L
 
         try:
-            n = L.forget(d.platform.engine, example_id)
+            gone = L.forget(d.platform.engine, example_id)
         except L.NotFound:
             raise HTTPException(404, "That way of asking is not kept any more.") from None
-        return {"id": example_id, "forgotten": n, "note": FORGOT_NOTE}
+        action_id = _journal(gone, example_id, FORGOT_SUMMARY)
+        return {"id": example_id, "forgotten": len(gone), "action_id": action_id, "note": FORGOT_NOTE}
