@@ -8266,10 +8266,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // card lets this one hand them a chat, read when the More menu opens, and
   // the card open for one of them.
   const [handOverPeers, setHandOverPeers] = useState<string[]>([]);
-  const [sendToPeer, setSendToPeer] = useState<string | null>(null);
+  // The card open now: its computer and the chat it was opened in
+  // (convGenRef when it opened), kept WITH the card, never in a shared ref:
+  // a card opened in the next chat must not make an older card's send
+  // count as this chat's (41-c, last review).
+  const [sendTo, setSendTo] = useState<{ peer: string; gen: number } | null>(null);
   const [sentWords, setSentWords] = useState<string | null>(null);
-  // The chat the card was opened in (convGenRef when it opened).
-  const sendToGenRef = useRef(-1);
   async function readHandOverPeers() {
     try {
       const view = decodePeers(await get<unknown>("/peers"));
@@ -12849,7 +12851,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // chat; left open, Send would post the next chat's id under this one's
     // preview), its last words, the Share card (its cached preview is this
     // chat's) and the in-app folder tree (a pick would land in the next chat).
-    setSendToPeer(null);
+    setSendTo(null);
     setSentWords(null);
     setShareOpen(false);
     chatFolderPicker.close();
@@ -13361,8 +13363,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         menuTrigger()?.focus();
                         closeMenu();
                         setSentWords(null);
-                        sendToGenRef.current = convGenRef.current;
-                        setSendToPeer(name);
+                        setSendTo({ peer: name, gen: convGenRef.current });
                       }}
                       className={menuRow}
                     >
@@ -17975,26 +17976,28 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           lists what would stop; confirming re-sends the archive with
           {stop: true}, the same stop the Stop button sends. */}
       {/* Next leaps 41-c: what "Send to <computer>" sends, before it goes. */}
-      {sendToPeer && (
+      {sendTo && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setSendToPeer(null);
+            if (e.target === e.currentTarget) setSendTo(null);
           }}
         >
           <SendToComputer
-            peer={sendToPeer}
+            peer={sendTo.peer}
             threadId={threadId ?? ""}
-            onClose={() => setSendToPeer(null)}
+            onClose={() => setSendTo(null)}
             onSent={(words) => {
               // Words of a send that lands after the chat was left belong to
-              // that chat, not the one shown now.
-              if (sendToGenRef.current === convGenRef.current) setSentWords(words);
+              // that chat, not the one shown now. `sendTo` is THIS card's,
+              // from the render the Send was pressed in (SendToComputer's
+              // send runs that render's onSent), never a card opened since.
+              if (sendTo.gen === convGenRef.current) setSentWords(words);
             }}
           />
         </div>
       )}
-      {sentWords && !sendToPeer && (
+      {sentWords && !sendTo && (
         <p role="status" data-testid="send-to-sent" className="sr-only">
           {sentWords}
         </p>

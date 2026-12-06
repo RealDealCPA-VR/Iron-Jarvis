@@ -20,9 +20,16 @@
  * not go shows the daemon's words and no Send. Send is `POST` the same path:
  * refused in words before anything leaves, or sent whole and started there.
  * Nothing here moves by itself (no timer). Stacks at 390 px.
+ *
+ * A SEND BELONGS TO THE CARD THAT MADE IT (41-c, last review): each press
+ * takes its own token (`sendSeqRef`), moved when the card shows another chat
+ * or computer and when the card closes. A send that lands after that never
+ * closes a card (the one open now may be another chat's), never shows its
+ * refusal on it and never clears its Sending: only `onSent` is told, and the
+ * page decides by the chat that card was opened in, captured when it opened.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { failureOf } from "@/lib/loadFailed";
@@ -66,12 +73,18 @@ export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComput
   const [reading, setReading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // This card's live send token: a press captures it, and a send whose token
+  // moved since (another chat or computer shown, or the card closed) acts on
+  // nothing here.
+  const sendSeqRef = useRef(0);
   const view = read && read.peer === peer && read.threadId === threadId ? read.view : null;
 
   useEffect(() => {
     let live = true;
+    sendSeqRef.current += 1;
     setRead(null);
     setError(null);
+    setSending(false);
     if (!threadId) {
       setReading(false);
       setError(NOT_SAVED);
@@ -96,22 +109,37 @@ export function SendToComputer({ peer, threadId, onClose, onSent }: SendToComput
     };
   }, [peer, threadId]);
 
+  // Closed (the user left the chat, or pressed outside): a send on its way
+  // no longer belongs to any card.
+  useEffect(
+    () => () => {
+      sendSeqRef.current += 1;
+    },
+    [],
+  );
+
   async function send() {
     if (!read || !view || view.refusal || sending || reading) return;
+    const mine = sendSeqRef.current;
+    const stillMine = () => mine === sendSeqRef.current;
     setSending(true);
     setError(null);
     try {
       // The chat that was read and shown, never a newer prop.
       const res = await post<{ words?: unknown }>(handOverPath(read.peer), { thread_id: read.threadId }, { timeoutMs: SEND_TIMEOUT_MS });
+      // The page's own onSent of the render this press was made in: it
+      // checks the chat that card was opened in, so it is told even if this
+      // card closed since.
       onSent?.(typeof res?.words === "string" ? res.words : "");
-      onClose();
+      if (stillMine()) onClose();
     } catch (e) {
+      if (!stillMine()) return;
       const f = failureOf(e);
       const message = (f.message ?? "").trim();
       // Every refusal of this route is the daemon's own sentence.
       setError(message && f.status >= 400 ? message : NOT_READ);
     } finally {
-      setSending(false);
+      if (stillMine()) setSending(false);
     }
   }
 

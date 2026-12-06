@@ -93,7 +93,10 @@ export function useFolderPicker({
   const pickRef = useRef(onPick);
   pickRef.current = onPick;
   const askingRef = useRef(false);
-  // Moved by close(): an answer asked for before it picks nothing.
+  // Each ask's own token, moved by the next ask and by close(): an answer
+  // asked for before close() picks nothing, and its end never touches an ask
+  // made since (41-c, last review: the chat page closes its picker when you
+  // leave a chat, and the next chat may ask again at once).
   const askSeqRef = useRef(0);
 
   async function choose() {
@@ -106,7 +109,7 @@ export function useFolderPicker({
     }
     askingRef.current = true;
     setAsking(true);
-    const seq = askSeqRef.current;
+    const seq = ++askSeqRef.current;
     try {
       const got = await bridge(folder || startAt || "");
       if (seq !== askSeqRef.current) return;
@@ -117,8 +120,10 @@ export function useFolderPicker({
       setTreePick(folder);
       setTreeOpen(true);
     } finally {
-      askingRef.current = false;
-      setAsking(false);
+      if (seq === askSeqRef.current) {
+        askingRef.current = false;
+        setAsking(false);
+      }
     }
   }
 
@@ -164,6 +169,10 @@ export function useFolderPicker({
 
   function close() {
     askSeqRef.current += 1;
+    // An ask still on its way no longer holds the chip: the next chat's
+    // press asks again.
+    askingRef.current = false;
+    setAsking(false);
     setTreeOpen(false);
   }
 

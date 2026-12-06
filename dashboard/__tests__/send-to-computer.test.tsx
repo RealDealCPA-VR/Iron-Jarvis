@@ -19,7 +19,7 @@
  * stubbed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readSrc } from "./helpers/dashGuard";
 
 const { getMock, postMock } = vi.hoisted(() => ({ getMock: vi.fn(), postMock: vi.fn() }));
@@ -186,6 +186,67 @@ describe("a card whose chat changes under it (review 6)", () => {
     expect(screen.queryByTestId("send-to-messages")).toBeNull();
     expect(screen.queryByTestId("send-to-send")).toBeNull();
     expect(postMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("a send belongs to the card that made it (41-c, last review)", () => {
+  it("a send that lands after its card closed tells onSent only, and never closes a card", async () => {
+    getMock.mockResolvedValueOnce(view());
+    let land: (v: unknown) => void = () => {};
+    postMock.mockImplementationOnce(() => new Promise((r) => (land = r)));
+    const onClose = vi.fn();
+    const onSent = vi.fn();
+    const { unmount } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} onSent={onSent} />);
+    fireEvent.click(await screen.findByTestId("send-to-send"));
+    await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+    unmount();
+    await act(async () => {
+      land({ words: "Sent this chat to desk." });
+    });
+    expect(onSent).toHaveBeenCalledWith("Sent this chat to desk.");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("a send that lands after the card shows another chat neither closes it, nor says its refusal, nor ends its Sending", async () => {
+    getMock.mockResolvedValueOnce(view());
+    getMock.mockResolvedValueOnce(view({ messages: 7, sent_messages: 7, files: [], total_bytes: 0, outside: 0 }));
+    let refuse: (e: unknown) => void = () => {};
+    postMock.mockImplementationOnce(() => new Promise((_, rej) => (refuse = rej)));
+    postMock.mockImplementationOnce(() => new Promise(() => {}));
+    const onClose = vi.fn();
+    const { rerender } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} />);
+    fireEvent.click(await screen.findByTestId("send-to-send"));
+    await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+    rerender(<SendToComputer peer="desk" threadId="chat_2" onClose={onClose} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe("7 messages"));
+    // chat_2's own send, still on its way.
+    fireEvent.click(screen.getByTestId("send-to-send"));
+    await waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("send-to-send").textContent).toBe("Sending…");
+    await act(async () => {
+      refuse(new ApiError("desk does not let this computer hand it a whole chat.", 403));
+    });
+    expect(screen.queryByTestId("send-to-refusal")).toBeNull();
+    expect(screen.getByTestId("send-to-send").textContent).toBe("Sending…");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("a send that went, landing after the card shows another chat, does not close it", async () => {
+    getMock.mockResolvedValueOnce(view());
+    getMock.mockResolvedValueOnce(view({ messages: 7, sent_messages: 7, files: [], total_bytes: 0, outside: 0 }));
+    let land: (v: unknown) => void = () => {};
+    postMock.mockImplementationOnce(() => new Promise((r) => (land = r)));
+    const onClose = vi.fn();
+    const { rerender } = render(<SendToComputer peer="desk" threadId="chat_1" onClose={onClose} />);
+    fireEvent.click(await screen.findByTestId("send-to-send"));
+    await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+    rerender(<SendToComputer peer="desk" threadId="chat_2" onClose={onClose} />);
+    await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe("7 messages"));
+    await act(async () => {
+      land({ words: "Sent." });
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("send-to-send").textContent).toBe("Send");
   });
 });
 

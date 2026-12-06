@@ -1310,7 +1310,12 @@ your words in the box and sends nothing. Try again, Retry and Keep going ask the
 same question. Leave the chat while it asks (New chat, or another chat) and the
 question goes with it: nothing is sent, and your words wait in that chat's box.
 Leave it while its **Send to desk** card is open and the card closes too:
-nothing is sent.
+nothing is sent. If you already pressed **Send** (the card says
+**Sending…**), leaving the chat or pressing outside the card closes it, but
+the send carries on: once it went, the chat it came from reads **Sent to desk
+at …**; if the desk refused it, that chat stays as it was and you can send it
+again from its **⋯** menu. Nothing about that send shows in the chat you
+opened, and a **Send to desk** card you open there stays open.
 
 **What goes.** The chat's first message and its newest messages, as many as
 fit in about 60,000 characters; the card says how many older ones are left

@@ -18,6 +18,19 @@
  *  - the in-app folder tree, and an answer of Windows' folder picker still
  *    on its way: gone, the next chat's folder not set.
  *
+ * Last review (41-c): AN ASYNC STEP BELONGS TO THE CARD OR CHAT THAT STARTED
+ * IT, even when the next chat opens the same card again. Each one carries its
+ * own token, taken when it starts, never a shared ref read later:
+ *  - a send already on its way (the card said Sending): the next chat's card
+ *    stays open, its Send stays Send, and nothing is said there
+ *    (SendToComputer's per-send token: onClose; the page's card state, which
+ *    holds the chat the card was opened in: onSent);
+ *  - a Share preview still on its way: the next chat's Share card shows its
+ *    own chat;
+ *  - Windows' folder picker asked again in the next chat: the old answer
+ *    picks nothing, the next chat's own answer picks its folder, and the old
+ *    ask ending never frees the next chat's ask (FolderChip's per-ask token).
+ *
  * Driven through the REAL chat page; only the transport is mocked.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +57,8 @@ const H = vi.hoisted(() => {
     posts: [] as string[],
     /** A send to the other computer held until the test answers it. */
     hold: null as Promise<unknown> | null,
+    /** A Share preview held until the test answers it, by its path. */
+    shareHold: {} as Record<string, Promise<unknown>>,
     stream: { bodies: [] as Record<string, unknown>[] },
   };
 });
@@ -63,6 +78,14 @@ vi.mock("@/lib/api", () => ({
   post: async (path: string) => {
     H.posts.push(path);
     if (path.startsWith("/peers/") && H.hold) return H.hold;
+    const shared = /^\/chat\/threads\/(.+)\/share$/.exec(path);
+    if (shared) {
+      return (
+        H.shareHold[path] ?? {
+          content: `The ${shared[1]} transcript.`, mode: "full", format: "markdown", title: "t", messages: 2,
+        }
+      );
+    }
     return {};
   },
   put: async (path: string) => {
@@ -205,6 +228,7 @@ beforeEach(() => {
   H.stream.bodies.length = 0;
   H.posts.length = 0;
   H.hold = null;
+  H.shareHold = {};
   H.getResponses = {
     "/models": { models: [LOCAL, CLOUD] },
     "/chat/personas": { personas: [] },
@@ -233,6 +257,7 @@ beforeEach(() => {
     },
     "/peers/desk/hand-over?thread_id=t1": HAND_OVER("Garden club newsletter", 3),
     "/peers/desk/hand-over?thread_id=t2": HAND_OVER("Bake sale plan", 2),
+    "/peers/desk/hand-over?thread_id=t9": HAND_OVER("A first note", 1),
   };
   window.localStorage.clear();
   window.sessionStorage.clear();
@@ -340,6 +365,44 @@ for (const door of ["New chat", "another chat"] as const) {
       expect(H.posts.filter((p) => p.startsWith("/peers/"))).toEqual(["/peers/desk/hand-over"]);
     });
 
+    it("a send on its way when the chat was left never closes the next chat's card and says nothing there", async () => {
+      // The reviewer's probe: Send pressed in t1 (held), leave, open the
+      // card again in the next chat, then t1's send lands.
+      let land: (v: unknown) => void = () => {};
+      H.hold = new Promise((r) => (land = r));
+      openAt("t1");
+      await screen.findByTestId("handed-to");
+      fireEvent.click(await screen.findByTestId("chat-more-trigger"));
+      fireEvent.click(await screen.findByTestId("chat-more-send-to-desk"));
+      fireEvent.click(await screen.findByTestId("send-to-send"));
+      await waitFor(() => expect(H.posts.filter((p) => p.startsWith("/peers/"))).toEqual(["/peers/desk/hand-over"]));
+      expect(screen.getByTestId("send-to-send").textContent).toBe("Sending…");
+      await leave(door);
+      if (door === "New chat") {
+        // A new chat has no Send to row until it is saved: one message saves
+        // it (t9), then its card opens.
+        await type("a first note");
+        await screen.findByText("done");
+      }
+      fireEvent.click(await screen.findByTestId("chat-more-trigger"));
+      fireEvent.click(await screen.findByTestId("chat-more-send-to-desk"));
+      const next = door === "another chat" ? "2 messages" : "1 message";
+      await waitFor(() => expect(screen.getByTestId("send-to-messages").textContent).toBe(next));
+      await act(async () => {
+        land({ words: "Sent this chat to desk." });
+      });
+      await settle();
+      expect(screen.queryByTestId("send-to-computer")).not.toBeNull();
+      expect(screen.queryByTestId("send-to-sent")).toBeNull();
+      expect(screen.getByTestId("send-to-send").textContent).toBe("Send");
+      expect(H.posts.filter((p) => p.startsWith("/peers/"))).toEqual(["/peers/desk/hand-over"]);
+      // Closed, the next chat's card leaves no words of the chat left behind.
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await settle();
+      expect(screen.queryByTestId("send-to-computer")).toBeNull();
+      expect(screen.queryByTestId("send-to-sent")).toBeNull();
+    });
+
     it("the Share card: gone, the next chat's share never read", async () => {
       openAt("t1");
       await screen.findByTestId("handed-to");
@@ -383,3 +446,52 @@ for (const door of ["New chat", "another chat"] as const) {
     });
   });
 }
+
+describe("an async step of the chat left, with the same card open again in the next chat (41-c, last review)", () => {
+  it("a Share preview still on its way never shows in the next chat's Share card", async () => {
+    let land: (v: unknown) => void = () => {};
+    H.shareHold["/chat/threads/t1/share"] = new Promise((r) => (land = r));
+    openAt("t1");
+    await screen.findByTestId("handed-to");
+    const shareTitle = "Share this chat: the full transcript or a compacted digest";
+    fireEvent.click(await screen.findByTitle(shareTitle));
+    await waitFor(() => expect(H.posts).toContain("/chat/threads/t1/share"));
+    await leave("another chat");
+    fireEvent.click(await screen.findByTitle(shareTitle));
+    await screen.findByText("The t2 transcript.");
+    await act(async () => {
+      land({ content: "The t1 transcript.", mode: "full", format: "markdown", title: "t", messages: 3 });
+    });
+    await settle();
+    expect(screen.getByTestId("share-chat").textContent).toContain("The t2 transcript.");
+    expect(screen.getByTestId("share-chat").textContent).not.toContain("The t1 transcript.");
+  });
+
+  it("Windows' folder picker asked again in the next chat: the old answer picks nothing, the new one picks", async () => {
+    const answers: ((v: unknown) => void)[] = [];
+    const pickFolder = vi.fn(() => new Promise((r) => answers.push(r)));
+    (window as unknown as { ironjarvis?: unknown }).ironjarvis = { dialog: { pickFolder } };
+    openAt("t1");
+    await screen.findByTestId("handed-to");
+    fireEvent.click(await screen.findByTestId("chat-folder-chip"));
+    await waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(1));
+    await leave("another chat");
+    // The next chat's press asks again: the chat left's ask does not hold it.
+    fireEvent.click(await screen.findByTestId("chat-folder-chip"));
+    await waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      answers[0]({ path: "C:/Elsewhere" });
+    });
+    await settle();
+    expect(screen.getByTestId("chat-folder-chip").getAttribute("data-folder")).not.toBe("C:/Elsewhere");
+    // The old ask ending never frees the next chat's ask: a press now opens no
+    // second picker.
+    fireEvent.click(screen.getByTestId("chat-folder-chip"));
+    await settle();
+    expect(pickFolder).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      answers[1]({ path: "C:/Bake sale" });
+    });
+    await waitFor(() => expect(screen.getByTestId("chat-folder-chip").getAttribute("data-folder")).toBe("C:/Bake sale"));
+  });
+});
