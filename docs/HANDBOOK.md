@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Any coding session in the sealed room, with its page (v1.684.0)
+## Any coding session in the sealed room, with its page (v1.686.0)
 
 A **Chat › Code** session can now run in the **sealed room** too, not only a
 night task: its commands and the programs it keeps running (a dev server) run
