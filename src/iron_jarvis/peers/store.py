@@ -339,6 +339,25 @@ class PeerStore:
                 after = allows_of(row)
         return before, after
 
+    def set_send_queued(self, peer_id: str, on: bool) -> tuple[bool, bool]:
+        """Next leaps 42-b: this computer's "Send it my queued tasks when it
+        is free" for the pairing ``peer_id``. Checked and written under
+        ``_LOCK`` in one session. Returns ``(before, after)``; LookupError
+        for a pairing that is gone. BLOCKING."""
+        if not isinstance(on, bool):
+            raise AllowsProblem("“Send it my queued tasks when it is free” is on or off.")
+        with _LOCK:
+            with session_scope(self.engine) as db:
+                row = db.get(PeerRecord, peer_id)
+                if row is None:
+                    raise LookupError(peer_id)
+                before = bool(row.send_queued)
+                if before != on:
+                    row.send_queued = on
+                    db.add(row)
+                    db.commit()
+        return before, on
+
     def note_they_allow(self, peer_id: str, allows: list[str], *, older: bool = False) -> None:
         """What the OTHER computer said it lets this one do (its probe's
         ``allows``, or its push): kept for the card only, never a permission
@@ -692,6 +711,9 @@ def peer_view(peer: PeerRecord) -> dict[str, Any]:
         # answer, a cache only), and the once-note for a pairing from before
         # the switches (D-41.1).
         **_allows_view(peer),
+        # Next leaps 42-b: this computer's own choice, "Send it my queued
+        # tasks when it is free" (off until the card's press).
+        "send_queued": bool(getattr(peer, "send_queued", False)),
     }
 
 

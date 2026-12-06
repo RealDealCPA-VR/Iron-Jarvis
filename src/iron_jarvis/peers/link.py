@@ -27,7 +27,7 @@ PROTOCOL = 1
 
 __all__ = [
     "PAIR_PATH", "UNPAIR_PATH", "PROTOCOL", "LinkFailed", "pair", "check", "they_allow", "tell_allows",
-    "answer", "unpair",
+    "answer", "unpair", "load",
 ]
 
 #: What the Host guard answers for an address this computer does not answer
@@ -39,6 +39,7 @@ PAIR_TIMEOUT_S = 15.0
 CHECK_TIMEOUT_S = 6.0
 UNPAIR_TIMEOUT_S = 8.0
 TELL_TIMEOUT_S = 6.0
+LOAD_TIMEOUT_S = 6.0
 ANSWER_TIMEOUT_S = 10.0
 
 #: The most of an answer read.
@@ -268,6 +269,31 @@ async def answer(address: str, token: str, session_id: str, question_id: str, te
         seconds=ANSWER_TIMEOUT_S,
     )
     return status, _detail(text_back)
+
+
+async def load(address: str, token: str) -> dict[str, int]:
+    """Next leaps 42-b: how busy the paired computer at ``address`` is (its
+    ``GET /peer/v1/load``, with the token it made for this one): ``{slots_free,
+    running, queued}``, each a whole number from 0. Raises LinkFailed (with
+    the status) when it did not answer or said no."""
+    from ..daemon.auth import PEER_LOAD_PATH
+
+    status, text = await _request("GET", address.rstrip("/") + PEER_LOAD_PATH, address=address, token=token,
+                                  seconds=LOAD_TIMEOUT_S)
+    if status != 200:
+        raise LinkFailed(_detail(text) or f"The computer at {address} answered {status}.", status)
+    try:
+        answer = json.loads(text) if text else None
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise LinkFailed(f"The computer at {address} answered, but not as Iron Jarvis does.", status)
+    out: dict[str, int] = {}
+    for key in ("slots_free", "running", "queued"):
+        raw = answer.get(key)
+        value = raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+        out[key] = max(0, min(int(value), 10_000))
+    return out
 
 
 async def unpair(address: str, token: str) -> bool:

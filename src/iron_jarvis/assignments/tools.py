@@ -53,6 +53,23 @@ def caller_assignment_depth(engine, session_id: str) -> int:
         return 0
 
 
+def caller_is_remote(engine, session_id: str) -> bool:
+    """Next leaps 42-b: is the calling run a task another computer sent here
+    (origin ``remote:``)? BLOCKING. Unreadable is True (it queues here)."""
+    sid = str(session_id or "")
+    if not sid or sid == "chat" or engine is None:
+        return False
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            row = db.get(Session, sid)
+            return row is not None and str(getattr(row, "origin", "") or "").startswith("remote:")
+    except Exception:  # noqa: BLE001
+        return True
+
+
 class AssignWorkTool(Tool):
     name = "assign_work"
     description = (
@@ -61,7 +78,12 @@ class AssignWorkTool(Tool):
         "that can happen later; use spawn_agent when you need the result in this "
         "run. Args: agent (a builtin type like 'builder' or a custom agent's "
         "name), task (self-contained instructions), reason (one line: why), "
-        "priority (higher first, default 0), project_id (optional)."
+        "priority (higher first, default 0), project_id (optional), where "
+        "(where it may run: 'here' = this PC, the default; 'any' = any of the "
+        "user's computers; or a paired computer's name = this PC or that one. "
+        "Another computer takes it only while this PC is busy, that computer "
+        "is free and the user turned on 'Send it my queued tasks when it is "
+        "free' for it in Settings › Connections › Your other computers)."
     )
     input_schema = {
         "type": "object",
@@ -71,6 +93,7 @@ class AssignWorkTool(Tool):
             "reason": {"type": "string"},
             "priority": {"type": "integer"},
             "project_id": {"type": "string"},
+            "where": {"type": "string"},
         },
         "required": ["agent", "task"],
     }
@@ -95,6 +118,17 @@ class AssignWorkTool(Tool):
         project_id = str(args.get("project_id") or "") or str(ctx.project_id or "")
         engine = getattr(self.platform, "engine", None)
         depth = await asyncio.to_thread(caller_assignment_depth, engine, ctx.session_id) + 1
+        # Next leaps 42-b: where it may run. A run another computer sent here
+        # queues only HERE (a task from another computer never goes back
+        # into the pool: no ping-pong between two computers).
+        from .pool import FROM_ANOTHER_COMPUTER, resolve_where
+
+        try:
+            where, where_name = await asyncio.to_thread(resolve_where, self.platform, args.get("where"))
+        except ValueError as exc:
+            return ToolResult(ok=False, output="", error=str(exc))
+        if where != "here" and await asyncio.to_thread(caller_is_remote, engine, ctx.session_id):
+            return ToolResult(ok=False, output="", error=FROM_ANOTHER_COMPUTER)
         from ..providers.egress import local_only_now
 
         try:
@@ -112,6 +146,8 @@ class AssignWorkTool(Tool):
                 # run the dispatcher can read) carries Local only itself; the
                 # dispatcher reads it, only ever ON (``payload_local_only``).
                 payload=({"local_only": True} if local_only_now() else None),
+                where=where,
+                where_name=where_name,
             )
         except ValueError as exc:
             return ToolResult(ok=False, output="", error=str(exc))

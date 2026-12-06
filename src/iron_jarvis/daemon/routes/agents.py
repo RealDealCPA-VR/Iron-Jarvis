@@ -3883,6 +3883,14 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=404, detail="no such conversation")
         except RepeatAnswer:
             return _repeat_answer()
+        if kind == "done":
+            # Next leaps 42-b: the answer to a queued task this computer sent
+            # there (``assignments/pool``) finishes that task's row here, with
+            # what came back and its files. Only the room's own computer
+            # reached this line (checked above). Never raises.
+            from ...assignments.pool import finish_from_answer
+
+            await finish_from_answer(d.platform, room.id, name, kind, ending, message, documents)
         # A PHONE conversation hears it too — on the thread and on the phone.
         phoned = False
         phone_rate_limited = False

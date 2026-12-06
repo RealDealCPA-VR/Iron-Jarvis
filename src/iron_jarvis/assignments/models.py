@@ -111,6 +111,27 @@ class AssignmentRecord(SQLModel, table=True):
     #: for the reset, or started on another account of its group. Additive;
     #: NULL on an older table reads as "".
     forecast_json: str | None = ""
+    #: Next leaps 42-b (R4.17, ``assignments/pool``): where it may run.
+    #: ``"here"`` (this PC, the default), ``"any"`` (any of my computers) or
+    #: ``"peer:<pairing id>"`` (this PC or that computer). Only a paired
+    #: computer this PC put in the pool ("Send it my queued tasks when it is
+    #: free", off by default) that takes tasks and says it has a free slot is
+    #: ever chosen. The column is not called ``where`` (an SQL word); the
+    #: wire's key is. Additive: NULL on an older table reads as "here".
+    run_where: str | None = "here"
+    #: The computer's name when ``run_where`` names one (said on the row).
+    where_name: str | None = ""
+    #: The paired computer it was sent to (its name, said on the row, and
+    #: its pairing id) and the room its answer comes home into. "" = here.
+    #: Set (under the claim's compare-and-swap) BEFORE anything is sent, so a
+    #: row sent once is never sent again: a restart leaves it running.
+    ran_on: str | None = ""
+    remote_peer: str | None = ""
+    remote_room: str | None = ""
+    #: What the other computer answered (masked, cut) and the files that came
+    #: home with it (absolute paths here, a JSON list).
+    remote_result: str | None = ""
+    remote_files_json: str | None = ""
     created_at: datetime = Field(default_factory=utcnow, index=True)
     claimed_at: datetime | None = None
     started_at: datetime | None = None

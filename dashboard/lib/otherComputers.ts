@@ -13,6 +13,8 @@
  *   POST   /peers/{name}/check
  *   PATCH  /peers/{name}/allows   next leaps 41-a: one switch (or a folder
  *                                 list, or seen_note) for what it may do here
+ *   PATCH  /peers/{name}/send-queued  next leaps 42-b: {on}, this PC's own
+ *                                 "Send it my queued tasks when it is free"
  *   DELETE /peers/{name}
  * (/peers/pair and /peers/unpair are the doors the OTHER computer calls.)
  *
@@ -46,6 +48,9 @@ export interface Peer {
   theyLine: string;
   /** D-41.1: said once for a pairing from before the switches ("" = none). */
   keptNote: string;
+  /** Next leaps 42-b: THIS computer's own switch for it, "Send it my queued
+   *  tasks when it is free" (off at first; PATCH /peers/{name}/send-queued). */
+  sendQueued: boolean;
 }
 
 /** One switch, as the daemon's one table says it (peers/allows.SWITCHES). */
@@ -271,6 +276,7 @@ function decodePeer(raw: unknown): Peer | null {
     theyAllow: decodeTheyAllow(r.they_allow),
     theyLine: text(r.they_line, 300),
     keptNote: text(r.kept_note, 300),
+    sendQueued: r.send_queued === true,
   };
 }
 

@@ -1250,6 +1250,15 @@ class AssignmentCreate(BaseModel):
     priority: int = 0
     idempotency_key: str = ""
     payload: dict[str, Any] = {}
+    #: Next leaps 42-b: where it may run: "here" (this PC, the default),
+    #: "any" (any of my computers) or a paired computer's name (this PC or
+    #: that computer). Resolved to a pairing by the route.
+    where: str = ""
+
+    @field_validator("where")
+    @classmethod
+    def _v_where(cls, v: str) -> str:
+        return " ".join(str(v or "").split())[:80]
 
     @field_validator("assignee")
     @classmethod

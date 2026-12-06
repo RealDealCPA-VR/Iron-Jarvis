@@ -1170,6 +1170,13 @@ REPLY_MODEL_CHARS = 120
 NOTHING_ALLOWED_WORDS = "Nothing that needed an OK on that computer was done."
 
 
+def wire_ending(outcome: object) -> "tuple[str, str | None] | None":
+    """``(status, verdict)`` for a wire outcome word, or None for a word not
+    in :data:`REPLY_OUTCOMES` (next leaps 42-b: a queued task's row is
+    finished from it, ``assignments/pool.finish_from_answer``). Pure."""
+    return _WIRE_ENDING.get(str(outcome or "").strip().lower())
+
+
 def ending_of_outcome(outcome: object) -> Any:
     """The ``outcome.run_ending`` reading of a wire outcome word, or None for
     a word not in :data:`REPLY_OUTCOMES`. Pure."""

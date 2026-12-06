@@ -15,6 +15,13 @@ Each paired computer has one switch per thing it may do on this computer
   words, because turning a switch ON is never chat's (D-41.2). It refuses in
   words when the switch was changed again since.
 
+Next leaps 42-b adds THIS computer's own switch for each pairing, "Send it
+my queued tasks when it is free" (``send_queued``: work that leaves this PC).
+The reader says it; the writer turns it off (named on its own, never by
+"all", which is what the other computer may do HERE) through THE body the
+card's press runs (``routes/peers.change_send_queued``); its Undo is the same
+person's press.
+
 Turning a switch ON is a press on the card (Settings › Connections › Your
 other computers); the reader and the page door (``daemon/page_doors`` step
 ``peer_switches``) say so. Neither tool reaches a task another computer sent
@@ -51,6 +58,27 @@ ALL_TIERS: dict[str, str] = {READER: "allow", WRITER: "allow"}
 HREF = "/settings?section=connections-computers"
 PLACE = "Settings › Connections › Your other computers"
 ALL = "all"
+#: This computer's own switch for a pairing (next leaps 42-b).
+SEND_QUEUED = "send_queued"
+SWITCH_KEYS: tuple[str, ...] = (*A.KEYS, SEND_QUEUED)
+
+
+def _send_queued_label() -> str:
+    from ..assignments.pool import SEND_QUEUED_LABEL
+
+    return SEND_QUEUED_LABEL
+
+
+def _label(key: str) -> str:
+    return _send_queued_label() if key == SEND_QUEUED else A.BY_KEY[key].label
+
+
+def _current(peer: Any) -> dict[str, bool]:
+    """Every switch of ``peer``: what it may do here, and ``send_queued``."""
+    allows = A.allows_of(peer)
+    out = {k: bool(allows[k]) for k in A.KEYS}
+    out[SEND_QUEUED] = bool(getattr(peer, "send_queued", False))
+    return out
 
 NO_PAIRINGS = "No other computer is paired with this one."
 NOT_HERE = "Your other computers can only be changed while Iron Jarvis's window is running."
@@ -110,8 +138,7 @@ def snap(platform: Any, name: str) -> dict[str, Any] | None:
     peer = _store(platform).get(name)
     if peer is None:
         return None
-    allows = A.allows_of(peer)
-    return {k: bool(allows[k]) for k in A.KEYS}
+    return _current(peer)
 
 
 #: Next leaps 11-a (second review): an Undo that turns a switch back on, from a phone.
@@ -139,12 +166,12 @@ def restore_kind(platform: Any, name: str, prior: dict[str, Any] | None, desc: d
     if peer is None:
         raise R.RecordError(f"{name} is no longer paired with this computer, so nothing was put back.")
     try:
-        turned = [k for k in json.loads(desc.get("now") or "[]") if k in A.BY_KEY]
+        turned = [k for k in json.loads(desc.get("now") or "[]") if k in SWITCH_KEYS]
     except (TypeError, ValueError):
         turned = []
     prior = prior if isinstance(prior, dict) else {}
     back = [k for k in turned if prior.get(k) is True]
-    now = A.allows_of(peer)
+    now = _current(peer)
     if any(now.get(k) for k in back):
         raise R.RecordError(
             f"What {name} may do was changed again since, so this change was not undone. Change it in {PLACE}."
@@ -153,10 +180,18 @@ def restore_kind(platform: Any, name: str, prior: dict[str, Any] | None, desc: d
         return f"undo: nothing to put back for {name}"
     from ..peers.store import AllowsProblem
 
+    here = [k for k in back if k in A.BY_KEY]
     try:
-        store.set_allows(peer.id, {k: True for k in back})
+        if here:
+            store.set_allows(peer.id, {k: True for k in here})
+        if SEND_QUEUED in back:
+            store.set_send_queued(peer.id, True)
     except AllowsProblem as exc:
         raise R.RecordError(str(exc)) from None
+    except LookupError:
+        raise R.RecordError(f"{name} is no longer paired with this computer, so nothing was put back.") from None
+    if not here:
+        return f"undo: “{_send_queued_label()}” is on again for {name}"
     return f"undo: {A.may_line(name, A.allows_of(store.get(name) or peer))}"
 
 
@@ -174,7 +209,10 @@ def _lines(peers: list[Any]) -> list[str]:
             # LATER_SWITCHES; VOCABULARY.md): one wording for one thing.
             line += " Coming in later versions: " + ", ".join(s.label for s in later) + "."
         they = A.they_allow_of(getattr(p, "they_allow_json", None))
-        out.append(f"- {line} {A.they_line(p.name, they)}")
+        mine = "on" if getattr(p, "send_queued", False) else "off"
+        out.append(
+            f"- {line} {A.they_line(p.name, they)} This PC's “{_send_queued_label()}” for {p.name}: {mine}."
+        )
     return out
 
 
@@ -183,7 +221,8 @@ class PeerAllowsTool(Tool):
     description = (
         "List the computers paired with this one (Settings › Connections › Your other computers) and what "
         "each may do HERE, on this computer, switch by switch (\"Send me tasks\" and the rest), plus what "
-        "each said it lets THIS computer do. Reads only. Turning a switch ON is only the user's press on "
+        "each said it lets THIS computer do, and whether this PC sends it queued tasks when it is free. "
+        "Reads only. Turning a switch ON is only the user's press on "
         "that card; peer_allow_off turns one off."
     )
     input_schema = {"type": "object", "properties": {}}
@@ -205,7 +244,8 @@ class PeerAllowsTool(Tool):
         lines = ["What each paired computer may do on this computer:", *_lines(peers), ON_IS_A_PRESS]
         rows = [
             {"name": p.name, "may": A.on_keys(A.allows_of(p)),
-             "lets_this_computer": A.they_allow_of(getattr(p, "they_allow_json", None))["allows"]}
+             "lets_this_computer": A.they_allow_of(getattr(p, "they_allow_json", None))["allows"],
+             "send_queued": bool(getattr(p, "send_queued", False))}
             for p in peers
         ]
         return ToolResult(ok=True, output="\n".join(lines), data={"computers": rows, "door": HREF})
@@ -217,7 +257,9 @@ class PeerAllowOffTool(R._RecordTool):
     description = (
         "Turn OFF something a paired computer may do on this computer: `computer` is its name (as in "
         "\"@desk\"), `switch` is one of " + ", ".join(f"\"{k}\" ({A.BY_KEY[k].label})" for k in A.KEYS)
-        + f", or \"{ALL}\" for every switch. Turning \"may_send_tasks\" off also stops the tasks that "
+        + f", or \"{ALL}\" for every one of those. \"{SEND_QUEUED}\" (Send it my queued tasks when it is "
+        "free) is this PC's own switch: off, queued tasks wait for this PC (only when named, never by "
+        f"\"{ALL}\"). Turning \"may_send_tasks\" off also stops the tasks that "
         "computer sent that are still running here. It only ever turns switches OFF: turning one on is the "
         "user's press on the card in Settings › Connections › Your other computers. The change has an Undo "
         "the user presses."
@@ -226,7 +268,7 @@ class PeerAllowOffTool(R._RecordTool):
         "type": "object",
         "properties": {
             "computer": {"type": "string"},
-            "switch": {"type": "string", "enum": [*A.KEYS, ALL]},
+            "switch": {"type": "string", "enum": [*SWITCH_KEYS, ALL]},
         },
         "required": ["computer", "switch"],
     }
@@ -242,7 +284,7 @@ class PeerAllowOffTool(R._RecordTool):
         switch = str(args.get("switch") or "").strip()
         if not current:
             return []
-        keys = list(A.KEYS) if switch == ALL else [switch] if switch in A.BY_KEY else []
+        keys = list(A.KEYS) if switch == ALL else [switch] if switch in SWITCH_KEYS else []
         return [k for k in keys if current.get(k)]
 
     def _turned(self, args: dict[str, Any]) -> str:
@@ -263,21 +305,39 @@ class PeerAllowOffTool(R._RecordTool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         switch = str(args.get("switch") or "").strip()
-        if switch != ALL and switch not in A.BY_KEY:
-            return ToolResult(ok=False, error="Say which switch: " + ", ".join([*A.KEYS, ALL]) + ".")
+        if switch != ALL and switch not in SWITCH_KEYS:
+            return ToolResult(ok=False, error="Say which switch: " + ", ".join([*SWITCH_KEYS, ALL]) + ".")
         peer, peers = await asyncio.to_thread(_find, self.platform, self._target(args))
         if peer is None:
             return ToolResult(ok=False, error=_which_words(peers), data={"door": HREF})
-        current = A.allows_of(peer)
+        current = _current(peer)
         turning = self._turning(args, current)
         if not turning:
-            said = (f"Nothing was changed: {A.may_line(peer.name, current)}"
-                    if switch == ALL else f"“{A.BY_KEY[switch].label}” is already off for {peer.name}.")
+            said = (f"Nothing was changed: {A.may_line(peer.name, A.allows_of(peer))}"
+                    if switch == ALL else f"“{_label(switch)}” is already off for {peer.name}.")
             return ToolResult(ok=False, error=said, data={"door": HREF})
         d = _d(self.platform)
         if d is None:
             return ToolResult(ok=False, error=NOT_HERE, data={"door": HREF})
-        from ..daemon.routes.peers import AllowsRefused, change_allows
+        from ..daemon.routes.peers import AllowsRefused, change_allows, change_send_queued
+
+        if turning == [SEND_QUEUED]:
+            try:
+                out = await change_send_queued(d, peer.name, False)
+            except AllowsRefused as exc:
+                return ToolResult(ok=False, error=exc.words, data={"door": HREF})
+            return ToolResult(
+                ok=True,
+                output=f"{out['said']} {ON_IS_A_PRESS}",
+                data={
+                    "record_change": self._card(
+                        "Switched off", f"“{_label(SEND_QUEUED)}” for {peer.name}", "on", "off",
+                        f"peer.{peer.name}",
+                    ),
+                    "stopped": 0,
+                    "door": HREF,
+                },
+            )
 
         try:
             out = await change_allows(d, peer.name, {k: False for k in turning})
@@ -287,7 +347,7 @@ class PeerAllowOffTool(R._RecordTool):
         new = A.may_line(peer.name, out["after"])
         label = (
             f"What {peer.name} may do here" if len(turning) > 1
-            else f"“{A.BY_KEY[turning[0]].label}” for {peer.name}"
+            else f"“{_label(turning[0])}” for {peer.name}"
         )
         return ToolResult(
             ok=True,
@@ -324,7 +384,9 @@ _SWITCH_WORDS = re.compile(
     r"|\b(?:tasks?|jobs?)\s+(?:from\s+(?!this\b|here\b|me\b|us\b)|it\s+sends\b)"
     r"|\bwork\s+record\b|\b(?:my|your|our)\s+(?:models?|record)\b"
     r"|\bask(?:s|ing)?\s+(?:me\s+)?questions?\b|\bcoding\s+work\b"
-    r"|\bhand(?:s|ing)?\s+(?:me\s+)?(?:a\s+)?(?:whole\s+)?chats?\b",
+    r"|\bhand(?:s|ing)?\s+(?:me\s+)?(?:a\s+)?(?:whole\s+)?chats?\b"
+    # Next leaps 42-b: this PC's own "Send it my queued tasks when it is free".
+    r"|\bqueued\s+(?:tasks?|jobs?|work)\b",
     re.IGNORECASE,
 )
 _PERMIT_WORDS = re.compile(

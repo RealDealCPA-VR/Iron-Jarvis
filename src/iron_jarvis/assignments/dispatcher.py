@@ -40,6 +40,7 @@ import logging
 from typing import Any, Callable
 
 from ..core.ids import utcnow
+from . import pool as _pool
 from .models import CLAIMED, RUNNING, AssignmentRecord
 from .store import CUSTOM_PREFIX, AssignmentStore, decode_payload
 
@@ -241,8 +242,16 @@ class AssignmentDispatcher:
         #: Next leaps 46-b (review): agent -> the words its later tasks wait
         #: in, while its first task is held for its account ("" otherwise).
         behind: dict[str, str] = {}
+        #: Next leaps 42-b (review): agents whose first task waits because
+        #: THIS PC is busy. Their later tasks that may run elsewhere are
+        #: offered to the other computers in the same pass (a task for this
+        #: PC only at the head of the queue never keeps them waiting).
+        busy_here: set[str] = set()
         for row in queued:
             if row.assignee in seen:
+                if row.assignee in busy_here and _pool.may_travel(row):
+                    await self._later_elsewhere(row, result)
+                    continue
                 await self._behind(row, behind.get(row.assignee, ""))
                 continue
             seen.add(row.assignee)
@@ -250,6 +259,19 @@ class AssignmentDispatcher:
             reason = await self._hold_reason(row)
             if reason and row.id in self._forecast_held:
                 behind[row.assignee] = HELD_BEHIND.format(title=_quoted_title(row))
+            if reason and self._busy_here(row, reason):
+                busy_here.add(row.assignee)
+            if reason and self._busy_here(row, reason) and _pool.may_travel(row):
+                # Next leaps 42-b: this PC is busy, and the task may run on
+                # another of your computers: the one that is free takes it
+                # (``assignments/pool``), else it is held in words that say
+                # where else it may run and why it did not.
+                went, reason = await _pool.try_elsewhere(self, row, reason)
+                if went:
+                    result["started"].append(went)
+                    continue
+                if not reason:
+                    continue  # taken by a Cancel or another pass: nothing to hold
             if reason:
                 await asyncio.to_thread(store.hold, row.id, reason)
                 result["held"] += 1
@@ -258,6 +280,37 @@ class AssignmentDispatcher:
             if started:
                 result["started"].append(started)
         return result
+
+    async def _later_elsewhere(self, row: AssignmentRecord, result: dict[str, Any]) -> None:
+        """Next leaps 42-b (review): a later task of an agent whose first task
+        waits because this PC is busy, and that may run elsewhere. Its own
+        hold reason first (its allowance, its model, Emergency stop: the
+        first task's rules, never skipped); only "this PC is busy" lets it
+        go to a free computer (``pool.try_elsewhere``, paced per computer as
+        for the first). Else it is held in its own words."""
+        store = self.store
+        reason = await self._hold_reason(row)
+        if not reason:
+            # This PC freed up since the first task's read: the next pass
+            # starts the agent's tasks here, in order.
+            return
+        if self._busy_here(row, reason):
+            went, reason = await _pool.try_elsewhere(self, row, reason)
+            if went:
+                result["started"].append(went)
+                return
+            if not reason:
+                return  # taken by a Cancel or another pass: nothing to hold
+        await asyncio.to_thread(store.hold, row.id, reason)
+        result["held"] += 1
+
+    @staticmethod
+    def _busy_here(row: AssignmentRecord, reason: str) -> bool:
+        """Is ``reason`` "this PC is busy" (the agent is busy with another
+        task here, or every session slot is) — the only holds another
+        computer may answer (next leaps 42-b)? Emergency stop, an allowance,
+        a gone agent and an account's look ahead are never sent elsewhere."""
+        return reason in (HELD_SLOTS, HELD_BUSY.format(name=row.assignee))
 
     async def _behind(self, row: AssignmentRecord, words: str) -> None:
         """Next leaps 46-b (review): a later task of an agent whose first task
@@ -295,6 +348,12 @@ class AssignmentDispatcher:
         now = utcnow()
         for row in live:
             try:
+                if str(getattr(row, "remote_peer", "") or ""):
+                    # Next leaps 42-b: running on another computer, with no
+                    # session here. Its answer settles it; past the long wait
+                    # with none, it fails in words.
+                    swept += await self._end_remote_wait(row)
+                    continue
                 if row.status == CLAIMED or not row.session_id:
                     stamp = row.claimed_at or row.updated_at or row.created_at
                     if stamp is not None and stamp.tzinfo is None:
@@ -337,6 +396,37 @@ class AssignmentDispatcher:
             except Exception:  # noqa: BLE001 — one bad row must not stop the sweep
                 log.debug("sweep of %s failed", row.id, exc_info=True)
         return swept
+
+    async def _end_remote_wait(self, row: AssignmentRecord) -> int:
+        """Next leaps 42-b: a task sent to another computer whose answer has
+        not come within ``threads.REMOTE_REPORT_LIMIT_S`` (the clock is
+        ``task_door.now_for``) fails with the remote wait's own words. 1 when
+        it ended."""
+        from datetime import timedelta, timezone
+
+        from ..agents.task_door import now_for
+        from ..agents.threads import REMOTE_REPORT_LIMIT_S, not_reported_words
+
+        started = row.started_at
+        if started is None:
+            return 0
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        cutoff = now_for(self.p) - timedelta(seconds=REMOTE_REPORT_LIMIT_S)
+        if started > cutoff:
+            return 0
+        words = not_reported_words(str(row.ran_on or "the other computer"), paired=True)
+        done = await asyncio.to_thread(self.store.end_remote_wait, row.id, cutoff, words)
+        if done is None:
+            return 0
+        from ..core.events import EventType
+
+        await self._publish(
+            EventType.ASSIGNMENT_FINISHED,
+            {"id": done.id, "assignee": done.assignee, "title": done.title, "ok": False,
+             "error": done.last_error or "", "status": done.status, "ran_on": str(row.ran_on or "")},
+        )
+        return 1
 
     # -- helpers ----------------------------------------------------------- #
 
@@ -468,12 +558,14 @@ class AssignmentDispatcher:
             self._forecast_held.add(row_id)
         return words
 
-    async def _local_only_of(self, row: AssignmentRecord) -> bool:
+    async def _local_only_of(self, row: AssignmentRecord, *, unknown: bool = False) -> bool:
         """Was this job queued inside Local only work: its own mark (H-1
         review 4: ``payload_local_only``, stamped by ``assign_work``, kept by
         a Retry), or a Local only run queued it (``source ==
-        "agent:<session>"`` and that run is Local only)? Off the loop; False
-        when unknown."""
+        "agent:<session>"`` and that run is Local only)? Off the loop.
+        ``unknown`` is the answer when that run cannot be read: False for a
+        run here, True where it decides whether the task may go to a computer
+        off your network (next leaps 42-b review 2: ``pool._try_elsewhere``)."""
         if payload_local_only(row):
             return True
         src = str(getattr(row, "source", "") or "")
@@ -485,7 +577,7 @@ class AssignmentDispatcher:
             parent = await asyncio.to_thread(self.orchestrator.get_session, src[len("agent:"):])
             return bool(inherited_local_only(parent))
         except Exception:  # noqa: BLE001
-            return False
+            return unknown
 
     async def _start(self, assignee: str) -> str | None:
         """Claim the agent's top job and run it. Returns the assignment id

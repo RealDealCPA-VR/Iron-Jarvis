@@ -43,6 +43,7 @@ import { timeAgo } from "@/lib/format";
 import { agentLabel } from "@/lib/agentWorlds";
 import { COMPOSER_CARD_EDGE, composerChipClass } from "@/lib/composerChips";
 import { ROW_BTN, SECTION_LABEL, SUB_LABEL, primaryBtn } from "./teamLook";
+import { WHERE_HERE, WHERE_LABEL, heldLead, ranOnWords, whereOptions, whereWords } from "@/lib/whereItRuns";
 
 /** The composer's three priorities → the wire's -10..10 scale. */
 export const PRIORITY_OPTIONS = [
@@ -368,8 +369,37 @@ export function AssignmentRow({
       </div>
       {a.held_reason && a.status === "queued" && (
         <p data-testid={`inbox-held-${a.id}`} className="mt-0.5 text-[12px] text-tone-warn">
-          held: {a.held_reason}
+          {heldLead(a.where, a.held_reason)}: {a.held_reason}
         </p>
+      )}
+      {/* Next leaps 42-b: where it may run, where it ran, and what came home. */}
+      {a.status === "queued" && whereWords(a.where, a.where_name) && (
+        <p data-testid={`inbox-where-${a.id}`} className="mt-0.5 break-words text-[12px] text-zinc-500">
+          {whereWords(a.where, a.where_name)}
+        </p>
+      )}
+      {a.ran_on && (
+        <p data-testid={`inbox-ran-on-${a.id}`} className="mt-0.5 break-words text-[12px] text-zinc-400">
+          {ranOnWords(a.status, a.ran_on, a.last_error)}
+        </p>
+      )}
+      {a.ran_on && a.result && (
+        <p
+          data-testid={`inbox-result-${a.id}`}
+          className="mt-0.5 line-clamp-3 whitespace-pre-line break-words text-[12px] text-zinc-300"
+          title={a.result}
+        >
+          {a.result}
+        </p>
+      )}
+      {a.ran_on && (a.files?.length ?? 0) > 0 && (
+        <ul data-testid={`inbox-files-${a.id}`} className="mt-0.5 space-y-0.5 text-[12px] text-zinc-400">
+          {(a.files ?? []).map((f) => (
+            <li key={f} className="break-all font-mono text-[11px]">
+              {f}
+            </li>
+          ))}
+        </ul>
       )}
       {forecast?.moved && (
         <p data-testid={`inbox-forecast-${a.id}`} className="mt-0.5 break-words text-[12px] text-zinc-400">
@@ -444,6 +474,7 @@ function AssignComposer({
   const [reason, setReason] = useState("");
   const [priority, setPriority] = useState("0");
   const [projectId, setProjectId] = useState(defaultProjectId);
+  const [where, setWhere] = useState(WHERE_HERE);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -456,6 +487,17 @@ function AssignComposer({
         .filter((p) => p.status !== "archived")
         .sort((a, b) => a.name.localeCompare(b.name)),
     [projData],
+  );
+  // Next leaps 42-b: "Where it may run", offered only once a computer is paired.
+  const { data: peerData } = useApi<{ peers?: { name?: unknown }[] }>("/peers");
+  const whereChoices = useMemo(
+    () =>
+      whereOptions(
+        (Array.isArray(peerData?.peers) ? peerData.peers : [])
+          .map((p) => (typeof p?.name === "string" ? p.name : ""))
+          .filter(Boolean),
+      ),
+    [peerData],
   );
 
   async function submit(e: React.FormEvent) {
@@ -473,6 +515,7 @@ function AssignComposer({
       };
       if (projectId) body.project_id = projectId;
       if (reason.trim()) body.reason = reason.trim();
+      if (where !== WHERE_HERE) body.where = where;
       await post<{ assignment: Assignment; created: boolean }>("/assignments", body);
       setTask("");
       setReason("");
@@ -545,6 +588,22 @@ function AssignComposer({
               </option>
             ))}
           </select>
+          {whereChoices.length > 0 && (
+            <select
+              aria-label={WHERE_LABEL}
+              data-testid={`inbox-where-pick-${name}`}
+              value={where}
+              onChange={(e) => setWhere(e.target.value)}
+              title={WHERE_LABEL}
+              className={`${composerChipClass(where !== WHERE_HERE)} max-w-[12rem] cursor-pointer truncate bg-transparent`}
+            >
+              {whereChoices.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="submit"
             data-testid={`inbox-queue-${name}`}

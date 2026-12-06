@@ -93,6 +93,14 @@ HELD_MAX = 600
 #: Next leaps 46-b (review 4): one writer of a task's kept look ahead at a
 #: time — the dispatcher's compare-and-set, the user's press and its Undo.
 _FORECAST_LOCK = threading.Lock()
+#: Next leaps 42-b: one reader-then-writer of a row at a time (every
+#: :meth:`AssignmentStore._mutate`, and :meth:`AssignmentStore.claim_for_peer`).
+#: A row sent to another computer is settled by its answer, a Cancel, the
+#: long wait or a put-back, from different threads: each checks the row's
+#: state and writes it under this lock, so a Cancel can never be written over
+#: by an answer it raced (or the other way round). Re-entrant; taken after
+#: ``_FORECAST_LOCK`` when both are held, never before it.
+_ROW_LOCK = threading.RLock()
 
 
 def _one_line(text_: Any, limit: int) -> str:
@@ -122,6 +130,51 @@ def decode_payload(raw: str | None) -> dict:
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+#: Next leaps 42-b: where a queued task may run (``AssignmentRecord.run_where``).
+WHERE_HERE = "here"
+WHERE_ANY = "any"
+WHERE_PEER = "peer:"
+#: The longest answer from another computer kept on a row, and its files.
+REMOTE_RESULT_CHARS = 4000
+REMOTE_FILES_MAX = 20
+
+
+def where_of(record: Any) -> str:
+    """A row's ``run_where`` read defensively: ``"here"``, ``"any"`` or
+    ``"peer:<id>"``; anything else (NULL on an older table, junk) is here."""
+    raw = str(getattr(record, "run_where", "") or "").strip()
+    if raw == WHERE_ANY:
+        return WHERE_ANY
+    if raw.startswith(WHERE_PEER) and len(raw) > len(WHERE_PEER):
+        return raw
+    return WHERE_HERE
+
+
+def files_of(record: Any) -> list[str]:
+    """The files that came home with a row's answer from another computer."""
+    try:
+        got = json.loads(getattr(record, "remote_files_json", "") or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(got, list):
+        return []
+    return [str(x) for x in got if isinstance(x, str) and x][:REMOTE_FILES_MAX]
+
+
+def _is_remote(row: Any) -> bool:
+    """Was this row sent to another computer (it has no session here)?"""
+    return bool(str(getattr(row, "remote_peer", "") or ""))
+
+
+def cancelled_here_words(name: str) -> str:
+    """What a row sent to another computer says once Cancel was pressed here
+    (next leaps 42-b review): nothing stops it there, so the row says that
+    computer may still finish it, and that its answer changes nothing here
+    (VOCABULARY.md; ``dashboard/lib/whereItRuns.cancelledHereWords``)."""
+    who = " ".join(str(name or "").split()) or "The other computer"
+    return f"Cancelled here. {who} may still finish it; its answer will not change this row."
 
 
 def forecast_of(record: Any) -> dict[str, Any]:
@@ -165,6 +218,13 @@ def as_dict(record: AssignmentRecord) -> dict[str, Any]:
         "outcome": getattr(record, "outcome", None) or None,
         # Next leaps 46-b: what the look ahead said about its account ({}: none).
         "forecast": _forecast_shown(record),
+        # Next leaps 42-b: where it may run, and the computer it ran on with
+        # what came back from there ("" = this PC).
+        "where": where_of(record),
+        "where_name": str(getattr(record, "where_name", "") or ""),
+        "ran_on": str(getattr(record, "ran_on", "") or ""),
+        "result": str(getattr(record, "remote_result", "") or ""),
+        "files": files_of(record),
         "created_at": _iso(record.created_at),
         "claimed_at": _iso(record.claimed_at),
         "started_at": _iso(record.started_at),
@@ -354,9 +414,21 @@ class AssignmentStore:
         idempotency_key: str = "",
         depth: int = 0,
         title: str = "",
+        where: str = WHERE_HERE,
+        where_name: str = "",
     ) -> tuple[AssignmentRecord, bool]:
-        """Queue a job; ``(record, created)``. ValueError = one plain sentence."""
+        """Queue a job; ``(record, created)``. ValueError = one plain sentence.
+
+        ``where`` (next leaps 42-b): ``"here"`` (the default), ``"any"`` or
+        ``"peer:<pairing id>"`` with ``where_name`` (the computer's name, said
+        on the row). The caller resolves a name to its pairing; this only
+        checks the shape."""
         name = self.resolve_assignee(assignee)
+        where_value = str(where or WHERE_HERE).strip()
+        if where_value not in (WHERE_HERE, WHERE_ANY) and not (
+            where_value.startswith(WHERE_PEER) and len(where_value) > len(WHERE_PEER)
+        ):
+            raise ValueError("where a queued task may run is this PC, one of your computers, or any of them")
         text_ = str(task or "").strip()
         if not text_:
             raise ValueError("a queued task needs a task description — say what the agent should do")
@@ -417,6 +489,8 @@ class AssignmentStore:
                 payload_json=json.dumps(payload_obj, default=str),
                 idempotency_key=key,
                 depth=depth_n,
+                run_where=where_value,
+                where_name=_one_line(where_name, 80) if where_value.startswith(WHERE_PEER) else "",
                 created_at=now,
                 updated_at=now,
             )
@@ -497,8 +571,10 @@ class AssignmentStore:
     # -- lifecycle --------------------------------------------------------- #
 
     def _mutate(self, id_: str, fn: Callable[[AssignmentRecord], bool]) -> AssignmentRecord | None:
-        """Apply ``fn`` (returns True when it changed the row) and persist."""
-        with session_scope(self.engine) as db:
+        """Apply ``fn`` (returns True when it changed the row) and persist.
+        The read, the check in ``fn`` and the write happen under
+        :data:`_ROW_LOCK` (next leaps 42-b)."""
+        with _ROW_LOCK, session_scope(self.engine) as db:
             row = db.get(AssignmentRecord, id_)
             if row is None:
                 return None
@@ -539,15 +615,33 @@ class AssignmentStore:
         verdict — the inbox says "Needs you" / "Part failed" — its reason in
         ``last_error``, and its failure streak is neither reset nor added to:
         it was not a clean run, and it was not a failure the breaker counts."""
+        holder: dict[str, Any] = {}
+        fn = self._finish_fn(ok, error, outcome, holder)
+        row = self._mutate(id_, fn)
+        self._publish_blocked(holder)
+        return row
+
+    def _publish_blocked(self, holder: dict[str, Any]) -> None:
+        blocked = holder.get("blocked")
+        if blocked is not None:
+            from ..core.events import EventType
+
+            self._publish(EventType.ASSIGNMENT_BLOCKED, blocked)
+
+    @staticmethod
+    def _finish_fn(
+        ok: bool, error: str, outcome: str | None, holder: dict[str, Any]
+    ) -> Callable[[AssignmentRecord], bool]:
+        """The body of :meth:`finish` (shared with :meth:`finish_remote` and
+        :meth:`end_remote_wait`): ``holder["blocked"]`` is set when the
+        breaker blocked the row."""
         now = utcnow()
-        blocked: dict | None = None
         from ..agents.outcome import run_ending
 
         verdict = str(outcome or "").strip() or None
         ending = run_ending("completed", verdict)
 
         def fn(row: AssignmentRecord) -> bool:
-            nonlocal blocked
             if row.status not in (RUNNING, CLAIMED):
                 return False
             row.attempts = int(row.attempts or 0) + 1
@@ -569,7 +663,7 @@ class AssignmentStore:
                 row.status = BLOCKED
                 tail = f" — last error: {row.last_error}" if row.last_error else ""
                 row.blocked_reason = f"{row.failure_count} failed runs in a row{tail}"
-                blocked = {
+                holder["blocked"] = {
                     "id": row.id,
                     "assignee": row.assignee,
                     "title": row.title,
@@ -579,11 +673,195 @@ class AssignmentStore:
                 row.status = FAILED
             return True
 
-        row = self._mutate(id_, fn)
-        if blocked is not None:
-            from ..core.events import EventType
+        return fn
 
-            self._publish(EventType.ASSIGNMENT_BLOCKED, blocked)
+    # -- another computer (next leaps 42-b, ``assignments/pool``) ----------- #
+
+    def claim_for_peer(
+        self, id_: str, peer_id: str, peer_name: str, now: datetime | None = None
+    ) -> AssignmentRecord | None:
+        """``queued -> running`` on another computer, in ONE compare-and-swap
+        (``UPDATE ... WHERE id = <id> AND status = 'queued'`` stamping a
+        per-call token, read back by it), the way :meth:`claim_next` claims:
+        two passes, or a pass and a Cancel, never both win. The computer is
+        written HERE, before anything is sent, so a row that went once is
+        never sent again (a restart leaves it running: :meth:`requeue_lost`
+        skips it). Returns the row (its ``claim_token`` is the caller's
+        token), or None when it was no longer queued."""
+        moment = now or utcnow()
+        token = new_id("clm")
+        with _ROW_LOCK, session_scope(self.engine) as db:
+            db.execute(
+                update(AssignmentRecord)
+                .where(AssignmentRecord.id == id_, AssignmentRecord.status == QUEUED)
+                .values(
+                    status=RUNNING,
+                    claim_token=token,
+                    claimed_at=moment,
+                    started_at=moment,
+                    held_reason="",
+                    session_id="",
+                    remote_peer=str(peer_id or ""),
+                    ran_on=_one_line(peer_name, 80),
+                    remote_room="",
+                    remote_result="",
+                    remote_files_json="",
+                    updated_at=moment,
+                )
+            )
+            db.commit()
+            won = db.exec(select(AssignmentRecord).where(AssignmentRecord.claim_token == token)).first()
+            if won is None:
+                return None
+            db.expunge(won)
+            return won
+
+    @staticmethod
+    def _ours(row: AssignmentRecord, token: str) -> bool:
+        return row.status == RUNNING and bool(token) and row.claim_token == token and _is_remote(row)
+
+    def set_room(self, id_: str, token: str, room_id: str) -> AssignmentRecord | None:
+        """The room the other computer's answer comes home into, written
+        BEFORE the task is sent (an answer can never arrive first). Only
+        while the row is still the caller's claim (a Cancel since: None, and
+        nothing is sent)."""
+        changed = False
+
+        def fn(row: AssignmentRecord) -> bool:
+            nonlocal changed
+            if not self._ours(row, token):
+                return False
+            row.remote_room = str(room_id or "")
+            changed = True
+            return True
+
+        row = self._mutate(id_, fn)
+        return row if changed else None
+
+    def put_back(self, id_: str, token: str, words: str, *, here: bool = False) -> AssignmentRecord | None:
+        """The other computer did not take it: ``running -> queued`` again,
+        held with ``words``, only while the row is still the caller's claim.
+        ``here``: it may run only on this PC from now on (that computer said
+        it would answer with a model off its network: a Local only task is
+        never offered elsewhere). None when it was not the caller's claim."""
+        changed = False
+
+        def fn(row: AssignmentRecord) -> bool:
+            nonlocal changed
+            if not self._ours(row, token):
+                return False
+            row.status = QUEUED
+            row.claim_token = ""
+            row.claimed_at = None
+            row.started_at = None
+            row.remote_peer = ""
+            row.ran_on = ""
+            row.remote_room = ""
+            row.held_reason = _one_line(words, HELD_MAX)
+            if here:
+                row.run_where = WHERE_HERE
+                row.where_name = ""
+            changed = True
+            return True
+
+        row = self._mutate(id_, fn)
+        return row if changed else None
+
+    def remote_for_room(self, room_id: str) -> AssignmentRecord | None:
+        """The row whose answer comes home into ``room_id`` (any status)."""
+        if not room_id:
+            return None
+        with session_scope(self.engine) as db:
+            row = db.exec(
+                select(AssignmentRecord).where(AssignmentRecord.remote_room == room_id)
+            ).first()
+            if row is not None:
+                db.expunge(row)
+            return row
+
+    def finish_remote(
+        self,
+        id_: str,
+        *,
+        room_id: str,
+        peer_name: str,
+        ending: str,
+        error: str = "",
+        outcome: str | None = None,
+        result: str = "",
+        files: Iterable[str] = (),
+    ) -> AssignmentRecord | None:
+        """The answer from the computer a row was sent to settles it, the way
+        the orchestrator's hook settles a run here: ``ending`` is ``completed``
+        (done, with the ledger's verdict ``outcome`` there), ``failed`` (the
+        breaker counts it) or ``cancelled`` (stopped there; no strike).
+        Checked and written in ONE transaction: only a row still RUNNING whose
+        room is ``room_id`` and that went to ``peer_name`` (an answer from
+        another computer, a second answer or one after a Cancel changes
+        nothing: None). The answer and its files are kept on the row."""
+        holder: dict[str, Any] = {}
+        if ending == "cancelled":
+            def settle(row: AssignmentRecord) -> bool:
+                row.status = CANCELLED
+                row.claim_token = ""
+                row.held_reason = ""
+                row.finished_at = utcnow()
+                row.last_error = _one_line(error, MAX_ERROR_CHARS)
+                return True
+        else:
+            settle = self._finish_fn(ending == "completed", error, outcome, holder)
+        kept = str(result or "")[:REMOTE_RESULT_CHARS]
+        paths = [str(f) for f in files if isinstance(f, str) and f][:REMOTE_FILES_MAX]
+        changed = False
+
+        def fn(row: AssignmentRecord) -> bool:
+            nonlocal changed
+            if (
+                not room_id
+                or row.status != RUNNING
+                or not _is_remote(row)
+                or str(row.remote_room or "") != str(room_id)
+                or str(row.ran_on or "") != str(peer_name or "")
+            ):
+                return False
+            if not settle(row):
+                return False
+            row.remote_result = kept
+            row.remote_files_json = json.dumps(paths)
+            changed = True
+            return True
+
+        row = self._mutate(id_, fn)
+        if not changed:
+            return None
+        self._publish_blocked(holder)
+        return row
+
+    def end_remote_wait(self, id_: str, started_by: datetime, words: str) -> AssignmentRecord | None:
+        """A row sent to another computer whose answer never came within the
+        long wait fails with ``words``, only while it is still running there
+        and was sent no later than ``started_by``. None otherwise."""
+        holder: dict[str, Any] = {}
+        settle = self._finish_fn(False, words, None, holder)
+        cutoff = _as_naive(started_by)
+        changed = False
+
+        def fn(row: AssignmentRecord) -> bool:
+            nonlocal changed
+            started = _as_naive(row.started_at)
+            if row.status != RUNNING or not _is_remote(row) or started is None or cutoff is None:
+                return False
+            if started > cutoff:
+                return False
+            if not settle(row):
+                return False
+            changed = True
+            return True
+
+        row = self._mutate(id_, fn)
+        if not changed:
+            return None
+        self._publish_blocked(holder)
         return row
 
     def hold(self, id_: str, reason: str) -> AssignmentRecord | None:
@@ -642,7 +920,7 @@ class AssignmentStore:
 
         if choice not in CHOICES:
             raise ForecastRefused("Choose Start anyway or Wait for the reset.")
-        with _FORECAST_LOCK, session_scope(self.engine) as db:
+        with _FORECAST_LOCK, _ROW_LOCK, session_scope(self.engine) as db:
             row = db.get(AssignmentRecord, id_)
             if row is None:
                 raise LookupError(id_)
@@ -675,7 +953,7 @@ class AssignmentStore:
         ``"started"`` or ``"changed"``."""
         from ..providers.forecast import hold_mark
 
-        with _FORECAST_LOCK, session_scope(self.engine) as db:
+        with _FORECAST_LOCK, _ROW_LOCK, session_scope(self.engine) as db:
             row = db.get(AssignmentRecord, id_)
             if row is None:
                 return "gone"
@@ -697,7 +975,7 @@ class AssignmentStore:
         live = {str(s) for s in (live_session_ids or ())}
         now = utcnow()
         out: list[AssignmentRecord] = []
-        with session_scope(self.engine) as db:
+        with _ROW_LOCK, session_scope(self.engine) as db:
             rows = db.exec(
                 select(AssignmentRecord).where(
                     AssignmentRecord.status.in_((CLAIMED, RUNNING))  # type: ignore[attr-defined]
@@ -705,6 +983,11 @@ class AssignmentStore:
             ).all()
             for row in rows:
                 if row.session_id and row.session_id in live:
+                    continue
+                if _is_remote(row):
+                    # Next leaps 42-b: sent to another computer, so never put
+                    # back (it would be sent twice): its answer, a Cancel or
+                    # the long wait's end settles it.
                     continue
                 row.status = QUEUED
                 row.claim_token = ""
@@ -728,6 +1011,10 @@ class AssignmentStore:
         def fn(row: AssignmentRecord) -> bool:
             if row.status in (DONE, FAILED, CANCELLED):
                 return False
+            if row.status == RUNNING and _is_remote(row):
+                # Next leaps 42-b (review): running on another computer, which
+                # nothing here can stop: the row says so in place.
+                row.last_error = _one_line(cancelled_here_words(row.ran_on), MAX_ERROR_CHARS)
             row.status = CANCELLED
             row.claim_token = ""
             row.held_reason = ""
@@ -770,6 +1057,9 @@ class AssignmentStore:
             payload=decode_payload(old.payload_json),
             depth=int(old.depth or 0),
             title=old.title or "",
+            # Next leaps 42-b: a retry may run where the first copy might.
+            where=where_of(old),
+            where_name=str(getattr(old, "where_name", "") or ""),
         )
         if old.status == FAILED and int(old.failure_count or 0) > 0:
             carried = int(old.failure_count or 0)
@@ -840,7 +1130,10 @@ class AssignmentStore:
             return list(rows)
 
     def live_for(self, assignee: str) -> list[AssignmentRecord]:
-        """Claimed/running rows for one agent (its "busy" from the queue's view)."""
+        """Claimed/running rows for one agent (its "busy" from the queue's view).
+        Next leaps 42-b: a row running on another computer is not this
+        agent's work here (the other computer runs it as its own task), so it
+        never keeps the agent's next task waiting."""
         with session_scope(self.engine) as db:
             rows = db.exec(
                 select(AssignmentRecord).where(
@@ -848,9 +1141,10 @@ class AssignmentStore:
                     AssignmentRecord.status.in_((CLAIMED, RUNNING)),  # type: ignore[attr-defined]
                 )
             ).all()
-            for row in rows:
+            out = [row for row in rows if not _is_remote(row)]
+            for row in out:
                 db.expunge(row)
-            return list(rows)
+            return out
 
     def counts(self, assignee: str) -> dict[str, int]:
         """``{"queued", "running", "blocked"}`` for one agent (running = claimed+running)."""

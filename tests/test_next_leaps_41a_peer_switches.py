@@ -752,7 +752,10 @@ async def test_chat_lists_what_each_paired_computer_may_do(tmp_path, lan):
     assert "laptop may: send tasks." in res.output
     assert "Coming in later versions: Look up my work record" in res.output
     assert RP.ON_IS_A_PRESS in res.output
-    assert res.data["computers"] == [{"name": "laptop", "may": [A.SEND_TASKS], "lets_this_computer": []}]
+    # Next leaps 42-b: and this PC's own "Send it my queued tasks when it is free".
+    assert res.data["computers"] == [
+        {"name": "laptop", "may": [A.SEND_TASKS], "lets_this_computer": [], "send_queued": False}
+    ]
 
 
 async def test_chat_turns_a_switch_off_and_only_a_press_turns_it_back_on(tmp_path, lan):

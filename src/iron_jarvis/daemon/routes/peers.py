@@ -366,6 +366,72 @@ async def change_allows(d: Any, name: str, changes: dict[str, Any]) -> dict[str,
     }
 
 
+def send_queued_words(name: str, on: bool) -> str:
+    """Next leaps 42-b: what the card and chat say after the switch moved."""
+    from ...assignments.pool import SEND_QUEUED_LABEL
+
+    if on:
+        return (
+            f"“{SEND_QUEUED_LABEL}” is on for {name}: a queued task that may run on {name} or any of "
+            f"your computers goes there while this PC is busy and {name} is free."
+        )
+    return (
+        f"“{SEND_QUEUED_LABEL}” is off for {name}: queued tasks wait for this PC. Tasks already sent "
+        f"to {name} finish there."
+    )
+
+
+async def change_send_queued(d: Any, name: str, on: bool) -> dict[str, Any]:
+    """Next leaps 42-b: THE body of ``PATCH /peers/{name}/send-queued`` (the
+    card's press) and of chat's ``peer_allow_off`` for this switch (which
+    only ever turns it off). Written under the store's lock; one
+    ``peer.allows_changed``; the dispatcher is woken when it went on.
+    Raises :class:`AllowsRefused` in words."""
+    from ...core.events import EventType
+
+    store = await asyncio.to_thread(S.store_for, d.platform)
+    peer = await asyncio.to_thread(store.get, name)
+    if peer is None:
+        raise AllowsRefused(404, NO_SUCH_PEER)
+    try:
+        before, after = await asyncio.to_thread(store.set_send_queued, peer.id, on)
+    except S.AllowsProblem as exc:
+        raise AllowsRefused(400, str(exc)) from None
+    except LookupError:
+        raise AllowsRefused(404, NO_SUCH_PEER) from None
+    if before != after:
+        try:
+            await d.platform.event_bus.publish(
+                EventType.PEER_ALLOWS_CHANGED, {"name": peer.name, "by": "here", "send_queued": after}
+            )
+        except Exception:  # noqa: BLE001 — the change stands either way
+            log.warning("could not publish %s", EventType.PEER_ALLOWS_CHANGED, exc_info=True)
+        if after:
+            disp = getattr(d.platform, "assignment_dispatcher", None)
+            wake = getattr(disp, "wake", None)
+            if callable(wake):
+                try:
+                    wake()
+                except Exception:  # noqa: BLE001
+                    pass
+    fresh = await asyncio.to_thread(store.get, name) or peer
+    return {
+        "peer": S.peer_view(fresh),
+        "before": before,
+        "after": after,
+        "said": send_queued_words(peer.name, after),
+    }
+
+
+class SendQueuedBody(BaseModel):
+    """``PATCH /peers/{name}/send-queued`` (next leaps 42-b): this computer's
+    own "Send it my queued tasks when it is free", on or off."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    on: StrictBool
+
+
 class CodeBody(BaseModel):
     #: What this computer calls itself when it pairs (empty = keep it).
     this_name: str = ""
@@ -870,6 +936,33 @@ def register(app: FastAPI, d: Any) -> None:
             return await change_allows(d, name, changes)
         except AllowsRefused as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from None
+
+    @app.patch("/peers/{name}/send-queued")
+    async def set_peer_send_queued(name: str, body: SendQueuedBody) -> dict[str, Any]:
+        """Next leaps 42-b: the card's "Send it my queued tasks when it is
+        free" for one paired computer (install bearer: the card is the only
+        caller; a paired computer's own token never opens it). Off for every
+        pairing until this press."""
+        try:
+            return await change_send_queued(d, name, body.on)
+        except AllowsRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from None
+
+    from ..auth import PEER_LOAD_PATH
+
+    @app.get(PEER_LOAD_PATH)
+    async def peer_asks_load(request: Request) -> dict[str, Any]:
+        """Next leaps 42-b: a paired computer asks how busy this one is,
+        because a queued task of its own may run here (``assignments/pool``,
+        at most every few minutes and only while such a task waits). Its own
+        token only, behind "Send me tasks" for it (``peer_for``). Answers
+        ``{slots_free, running, queued}``: this computer's own work goes
+        first (``pool.load_here``). Nothing is started."""
+        from ...assignments.pool import load_here
+        from ...peers.door import peer_for
+
+        await peer_for(d.platform, request, A.SEND_TASKS)
+        return await asyncio.to_thread(load_here, d.platform)
 
     from ..auth import PEER_ALLOWS_PATH
 

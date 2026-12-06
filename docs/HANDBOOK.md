@@ -129,6 +129,53 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Queued work goes to whichever of your computers is free (v1.684.0)
+
+When you give an agent a task to do later (on its screen, **Assign work**),
+and another computer running Iron Jarvis is paired with this one, the task
+now has a chip: **Where it may run**. **This PC** is the default and changes
+nothing. **This PC or desk** and **Any of my computers** let a paired
+computer take the task while this PC is busy.
+
+**This PC goes first.** A task only goes elsewhere when it would otherwise
+wait because this PC is busy (the agent is busy, or every slot is taken).
+A task held for any other reason, such as Emergency stop or an allowance,
+stays here. A task that needs something only this PC has always runs here:
+a folder on this PC, a project (its notes and files stay on this PC), this
+PC's own code when *Git-native workspaces* is on in Settings (the task works
+on its own copy of it), or a model, tools or a step limit set on the task
+itself. A task that may go elsewhere does not wait behind an earlier task of
+the same agent that must run here.
+
+**You decide which computers take part, on both sides.** On this PC, open
+Settings › Connections › Your other computers, press the line under the
+computer and turn on *Send it my queued tasks when it is free*. It is off
+for every paired computer. The other computer must also have *Send me tasks*
+on for this one. Chat can show the switch and turn it off ("stop sending my
+queued tasks to the desk"); turning it back on is your own press, or your
+Undo under the change.
+
+**It asks only while a task waits.** Iron Jarvis asks a computer how busy
+it is only while a task that may go there waits, and at most every few
+minutes. That computer's own work goes first: it says it is free only when
+it has a slot to spare. A task marked Local only goes only to a computer on
+your own network, and only if that computer will answer it with a model on
+its own network; otherwise it waits here.
+
+**The row says what happened.** While it waits, the row reads *waiting: this
+PC is busy, desk is busy too*. Once it goes, it reads *Running on desk, as a
+task from this PC.*, then *Ran on desk, as a task from this PC.* with the
+answer and the files it made listed under it. It is sent once. A task with
+a model set on it stays here (above); what goes is the task's own words, and
+the other computer answers them with its own models, so the agent's own
+settings on this PC (its model, step limit and approval mode) are not used
+there. Cancel on this PC does not stop it on the other computer, and the
+row says so: *Cancelled here. desk may still finish it; its answer will not
+change this row.* If no answer comes back within 12 hours, the row fails and
+says so.
+
+---
+
 ## A folder suggestion keeps Local only, and Emergency stop holds the watch on checks (v1.683.1)
 
 A suggestion about a folder you work in is now kept on this PC and your own

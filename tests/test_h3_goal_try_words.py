@@ -318,6 +318,9 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("settings/records_build.py", "_agent_task_label"): (_NOT_A_RUN,),
     ("settings/records_build.py", "resolve_answer_task"): (_NOT_A_RUN + " (matched against the user's words)",),
     ("assignments/store.py", "as_dict"): (_NOT_A_RUN,),
+    # Next leaps 42-b: a queued task's words sent to another computer for
+    # its own run there (the model's instructions; shown to no one here).
+    ("assignments/pool.py", "task_words"): (_MODEL + " (a queued task sent to another computer)",),
     ("assignments/store.py", "retry"): (_NOT_A_RUN,),
     ("capability/store.py", "proposal_view"): (_NOT_A_RUN + " (the model's own words on its request)",),
     ("capability_search/understood.py", "_record"): (_NOT_A_RUN + " (the routing call's asyncio task)",),

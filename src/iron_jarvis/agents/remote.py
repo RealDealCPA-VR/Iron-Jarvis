@@ -308,6 +308,19 @@ def _door_refusal(record: Any, status: int, body: str) -> str:
     return ""
 
 
+def _door_code(body: str) -> str:
+    """The ``code`` another Iron Jarvis's task door put beside its refusal
+    (``local_only``, ``emergency_stop``), or "" (next leaps 42-b). Pure."""
+    try:
+        import json as _json
+
+        parsed = _json.loads(body) if body else None
+    except ValueError:
+        return ""
+    code = parsed.get("code") if isinstance(parsed, dict) else ""
+    return code.strip()[:40] if isinstance(code, str) else ""
+
+
 class RemoteAgentRecord(SQLModel, table=True):
     """A remote agent endpoint the user registered. The secret lives in the
     vault (``secret_name``), never here."""
@@ -696,7 +709,10 @@ class RemoteAgentRegistry:
             door_words = _door_refusal(record, status, body_text)
             if door_words:
                 # v1.357.0 (G61): another Iron Jarvis said why, in words.
-                return {"ok": False, "result": "", "detail": door_words, "kind": "door", "status": status}
+                # Next leaps 42-b: with its own ``code`` (``local_only``,
+                # ``emergency_stop``) when it gave one.
+                return {"ok": False, "result": "", "detail": door_words, "kind": "door", "status": status,
+                        "code": _door_code(body_text)}
             detail = f"remote returned HTTP {status}"
             if snippet:
                 detail += f": {snippet}"

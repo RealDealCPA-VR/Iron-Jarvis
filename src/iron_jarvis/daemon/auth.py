@@ -362,6 +362,10 @@ PEER_DOOR_PATHS = frozenset({PEER_ALLOWS_PATH, PEER_ANSWER_PATH})
 #: computer shares with a paired one. A GET, and the only peer door that is:
 #: EXACT MATCH, GET only (``_exempt_for``).
 PEER_MODELS_PATH = "/peer/v1/models"
+#: Next leaps 42-b: how busy this computer is, asked by a paired computer
+#: with a queued task that may run here (``assignments/pool``), behind its
+#: "Send me tasks" switch. A GET: EXACT MATCH, GET only (``_exempt_for``).
+PEER_LOAD_PATH = "/peer/v1/load"
 #: Its relay: ``POST /peer/v1/models/<server>/v1/chat/completions``, one
 #: server id segment (a fleet node id's shape), POST only. Matched by shape
 #: (:func:`is_peer_model_relay`), never by prefix.
@@ -466,6 +470,9 @@ def _exempt_for(request: Request) -> bool:
         return False
     # Next leaps 42-a: the shared models' list is a GET, its relay a POST.
     if path == PEER_MODELS_PATH and request.method != "GET":
+        return False
+    # Next leaps 42-b: how busy this computer is, a GET.
+    if path == PEER_LOAD_PATH and request.method != "GET":
         return False
     if is_peer_model_relay(path) and request.method != "POST":
         return False
@@ -717,6 +724,10 @@ def _is_exempt(path: str) -> bool:
     # relay, each checked by the pairing's token and its switch in the
     # handler (``peers/model_relay``). Exactly these shapes.
     if path == PEER_MODELS_PATH or is_peer_model_relay(path):
+        return True
+    # Next leaps 42-b: how busy this computer is, checked by the pairing's
+    # token and its "Send me tasks" switch in the handler. Exactly this path.
+    if path == PEER_LOAD_PATH:
         return True
     # An animated background (v1.410.0) drawn in a sandboxed <iframe>, which
     # cannot send the bearer header — and the token must never ride a URL the

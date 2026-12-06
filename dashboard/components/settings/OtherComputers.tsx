@@ -91,6 +91,7 @@ import {
   type PeerSwitch,
   type PeersView,
 } from "@/lib/otherComputers";
+import { SEND_QUEUED_LABEL, sendQueuedHint } from "@/lib/whereItRuns";
 
 /** A burst of events is one read. */
 const EVENT_REREAD_MS = 600;
@@ -106,13 +107,16 @@ function SwitchRow({
   sw,
   busy,
   onPress,
+  isOn,
 }: {
   peer: Peer;
   sw: PeerSwitch;
   busy: boolean;
   onPress: (key: string, on: boolean) => void;
+  /** Next leaps 42-b: this PC's own switch is not one of `allows`. */
+  isOn?: boolean;
 }) {
-  const on = peer.allows[sw.key] === true;
+  const on = isOn ?? peer.allows[sw.key] === true;
   return (
     <li className="flex items-center gap-2">
       <button
@@ -156,11 +160,13 @@ function PeerSwitches({
   const ready = switches.filter((s) => s.ready);
   const later = switches.filter((s) => !s.ready);
 
-  async function send(body: Record<string, unknown>) {
+  async function send(body: Record<string, unknown>, door: "allows" | "send-queued" = "allows") {
     setBusy(true);
     setProblem("");
     try {
-      const out = await patch<{ said?: unknown }>(`/peers/${name}/allows`, body);
+      // Each door written out whole (the route guard reads the callers).
+      const url = door === "send-queued" ? `/peers/${name}/send-queued` : `/peers/${name}/allows`;
+      const out = await patch<{ said?: unknown }>(url, body);
       onChanged(typeof out?.said === "string" ? out.said : "");
     } catch (err) {
       setProblem(failureWords(err, "Couldn't change that. Try again."));
@@ -234,6 +240,23 @@ function PeerSwitches({
             <p data-testid={`peer-later-${peer.name}`} className="text-[12px] leading-relaxed text-zinc-500">
               {LATER_SWITCHES} {later.map((s) => s.label).join(", ")}.
             </p>
+          )}
+          {/* Next leaps 42-b: THIS computer's own switch for it (work that
+              leaves this PC), apart from what it may do here. Shown once it
+              takes this PC's tasks, or while it is on (so it can go off). */}
+          {(peer.sendQueued || peer.theyAllow.allows.includes("may_send_tasks")) && (
+            <div data-testid={`peer-send-queued-${peer.name}`} className="space-y-1 border-t hairline pt-2">
+              <ul>
+                <SwitchRow
+                  peer={peer}
+                  sw={{ key: "send_queued", label: SEND_QUEUED_LABEL, ready: true }}
+                  isOn={peer.sendQueued}
+                  busy={busy}
+                  onPress={(_key, on) => void send({ on }, "send-queued")}
+                />
+              </ul>
+              <p className="text-[12px] leading-relaxed text-zinc-500">{sendQueuedHint(peer.name)}</p>
+            </div>
           )}
         </div>
       )}

@@ -202,6 +202,15 @@ def register(app: FastAPI, d) -> None:
             payload["workspace_root"] = workspace_root
         else:
             payload.pop("workspace_root", None)
+        from ...assignments.pool import resolve_where
+
+        try:
+            # Next leaps 42-b: "here", "any" or a paired computer's name.
+            where, where_name = await asyncio.to_thread(resolve_where, d.platform, body.where)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail=plain_failure("That queued task could not be added.", exc)
+            ) from None
         try:
             record, created = await asyncio.to_thread(
                 store.create,
@@ -213,6 +222,8 @@ def register(app: FastAPI, d) -> None:
                 priority=body.priority,
                 payload=payload or None,
                 idempotency_key=body.idempotency_key or "",
+                where=where,
+                where_name=where_name,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=plain_failure("That queued task could not be added.", exc))
@@ -274,7 +285,15 @@ def register(app: FastAPI, d) -> None:
                 # becomes; nothing is running that we could stop.
                 pass
         record = await _transition(store, assignment_id, "cancel")
-        return {"assignment": _row(store, record)}
+        out: dict[str, Any] = {"assignment": _row(store, record)}
+        # Next leaps 42-b (review): a task running on another computer is not
+        # stopped there by this press; the answer says so in place.
+        from ...assignments.store import cancelled_here_words
+
+        ran_on = str(getattr(record, "ran_on", "") or "")
+        if ran_on and str(getattr(record, "last_error", "") or "") == cancelled_here_words(ran_on):
+            out["said"] = cancelled_here_words(ran_on)
+        return out
 
     @app.post("/assignments/{assignment_id}/unblock")
     async def unblock_assignment(assignment_id: str) -> dict[str, Any]:

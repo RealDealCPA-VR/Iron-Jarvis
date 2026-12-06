@@ -1322,6 +1322,14 @@ export interface Assignment {
    *  on — held for Start anyway / Wait for the reset, or started on another
    *  account of its group. Absent or {} = nothing to say. */
   forecast?: AssignmentForecast | Record<string, never> | null;
+  /** Next leaps 42-b: where it may run ("here" | "any" | "peer:<id>"), the
+   *  named computer's name, the computer it went to ("" = this PC), and the
+   *  answer and files that came home from there. */
+  where?: string;
+  where_name?: string;
+  ran_on?: string;
+  result?: string;
+  files?: string[];
   created_at: string | null;
   claimed_at: string | null;
   started_at: string | null;

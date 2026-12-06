@@ -75,3 +75,10 @@ class PeerRecord(SQLModel, table=True):
     #: pairing from before this version); "" once it has been seen or a
     #: switch was changed.
     kept_note: str = ""
+    #: Next leaps 42-b: THIS computer's own choice for the other one, "Send
+    #: it my queued tasks when it is free" (``assignments/pool``): a queued
+    #: task that may run on any of your computers (or names this one) may be
+    #: sent to it while this PC is busy and it says it is free. Off for every
+    #: pairing until the card's press; never something the other computer
+    #: can change. Additive: NULL on an older table reads as off.
+    send_queued: bool | None = False
