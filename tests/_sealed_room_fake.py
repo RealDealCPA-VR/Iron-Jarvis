@@ -28,8 +28,33 @@ LOG = STATE / "log.jsonl"
 
 
 def log(entry):
-    with open(LOG, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry) + "\n")
+    """One line per call, under a lock file: the door's relays are separate
+    processes that write at the same moment, and an append on Windows seeks
+    to the end and then writes, so two lines could land on one place and
+    one be lost (a door test then counted one relay for two pages)."""
+    line = (json.dumps(entry) + "\n").encode("utf-8")
+    with open(STATE / "log.lock", "a+b") as lk:
+        lk.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(lk.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    continue
+        else:
+            import fcntl
+            fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
+        try:
+            with open(LOG, "ab") as fh:
+                fh.write(line)
+        finally:
+            lk.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(lk.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
 
 
 def flag(name):
@@ -100,8 +125,7 @@ def relay(port):
     room's own loopback."""
     import socket
 
-    with open(LOG, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"relay": port}) + "\n")
+    log({"relay": port})
     try:
         s = socket.create_connection(("127.0.0.1", port), timeout=10)
     except OSError:
