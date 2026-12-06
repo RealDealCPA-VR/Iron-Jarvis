@@ -145,7 +145,10 @@ you, and you do not need to keep the page open.
 - **At most 30 days.** A wait lasts 30 days unless you choose less
   (**Stop waiting after**, in days, hours or minutes). **If it never
   happens** says what then: **Fail the run** (the default) or **Carry on**,
-  and the step says which.
+  and the step says which. A wait for a new file or a check stops after 15
+  minutes at the soonest (a check: no sooner than its time between checks),
+  so it has time to look before it stops; the step panel does not offer less, and
+  a shorter limit is refused when the workflow is saved or run.
 - **Checks at most every 15 minutes, each counted against the run's limits,
   and stop near account limits.** A new file or a check is looked at no more
   often than every 15 minutes. Every look counts as one step of the run, and a
@@ -169,8 +172,10 @@ you, and you do not need to keep the page open.
 - **A restart keeps it.** The wait is kept in the run's own record, so a
   restart, sleep or update loses none: it is picked up when Iron Jarvis
   starts again (a time that passed meanwhile carries the run on at once, and
-  a new file or a check gets one last look when its limit comes, before the
-  step says it did not happen).
+  a new file or a check gets one last look when its limit comes, if its last
+  look was at least 15 minutes before). When no look was allowed at its
+  limit, the step says when it last looked ("had not happened by the last
+  look, …") instead of saying it did not happen.
   Something that arrives while Iron Jarvis is closed is missed, and only a
   file new since the wait began counts.
 - **Inside a For each.** A For each with a Wait until in it works through

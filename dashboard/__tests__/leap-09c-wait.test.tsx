@@ -74,6 +74,7 @@ import {
   WAIT_CALM_NOTE,
   WAIT_POLL_MS,
   minutesWords,
+  waitLeastLimit,
   waitLimitUnit,
   waitLimitWords,
   waitWhatWords,
@@ -210,6 +211,42 @@ describe("the step panel for a Wait until", () => {
     render(<NodeInspector data={data({ timeout_minutes: 2000 })} onChange={onChange} onDelete={() => {}} onClose={() => {}} />);
     expect((screen.getByLabelText("Stop waiting after") as HTMLInputElement).value).toBe("2000");
     expect((screen.getByLabelText("Stop waiting after, in") as HTMLSelectElement).value).toBe("minutes");
+  });
+
+  it("a file or a check never gets a limit shorter than its looks (waits.least_limit)", () => {
+    const check = (every?: number) => ({
+      check: { tool: "read_file", args: {}, condition: { left: "{{result}}", op: "contains", right: "done" }, ...(every ? { every_minutes: every } : {}) },
+    });
+    expect(waitLeastLimit({ time: { after_minutes: 5 } })).toBe(1);
+    expect(waitLeastLimit({ start: { kind: "email" } })).toBe(1);
+    expect(waitLeastLimit({ file: { folder: "C:/inbox" } })).toBe(15);
+    expect(waitLeastLimit(check())).toBe(15);
+    expect(waitLeastLimit(check(60))).toBe(60);
+    const onChange = vi.fn();
+    // A file wait of 2 hours: switching to minutes gives 15, not 2.
+    const file = { file: { folder: "C:/inbox", glob: "*" } };
+    const { unmount } = render(
+      <NodeInspector data={data({ until: file, timeout_minutes: 120 })} onChange={onChange} onDelete={() => {}} onClose={() => {}} />,
+    );
+    fireEvent.change(screen.getByLabelText("Stop waiting after, in"), { target: { value: "minutes" } });
+    expect(onChange).toHaveBeenLastCalledWith({ timeout_minutes: 15 });
+    unmount();
+    render(<NodeInspector data={data({ until: file, timeout_minutes: 20 })} onChange={onChange} onDelete={() => {}} onClose={() => {}} />);
+    const n = screen.getByLabelText("Stop waiting after") as HTMLInputElement;
+    expect(n.min).toBe("15");
+    fireEvent.change(n, { target: { value: "5" } });
+    expect(onChange).toHaveBeenLastCalledWith({ timeout_minutes: 15 });
+    cleanup();
+    // A time wait of 5 minutes turned into a file wait is raised to 15.
+    render(<NodeInspector data={data({ timeout_minutes: 5 })} onChange={onChange} onDelete={() => {}} onClose={() => {}} />);
+    expect((screen.getByLabelText("Stop waiting after") as HTMLInputElement).min).toBe("1");
+    fireEvent.change(screen.getByLabelText("Wait until"), { target: { value: "file" } });
+    expect(onChange).toHaveBeenLastCalledWith({ until: { file: { folder: "", glob: "*" } }, timeout_minutes: 15 });
+    cleanup();
+    // A check every 60 minutes with a 60-minute limit, set to every 90: the limit follows.
+    render(<NodeInspector data={data({ until: check(60), timeout_minutes: 60 })} onChange={onChange} onDelete={() => {}} onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Minutes between checks"), { target: { value: "90" } });
+    expect(onChange).toHaveBeenLastCalledWith({ until: check(90), timeout_minutes: 90 });
   });
 
   it("a check is made no more often than every 15 minutes", () => {

@@ -320,7 +320,30 @@ def problem(raw: dict) -> "str | None":
                     f"every_minutes is how often it checks, from {CHECK_EVERY_MIN} "
                     f"(the most often) to {CHECK_EVERY_MAX:,}"
                 )
+    if kind in ("file", "check"):
+        least = least_limit({kind: part})
+        if limit < least:
+            looks = "checks" if kind == "check" else "looks for a new file"
+            return (
+                f"timeout_minutes is at least {least:,} here: it {looks} every "
+                f"{minutes_words(least)} at most often, so a shorter limit would stop "
+                "it before it could look"
+            )
     return None
+
+
+def least_limit(until: Any) -> int:
+    """The shortest limit a wait may have, in minutes: a file or a check
+    looks at most every :data:`CHECK_EVERY_MIN` minutes (a check: at most every
+    ``every_minutes``), so its limit is at least that, or it would stop before
+    it looked. A time or a start: 1."""
+    kind = until_kind(until)
+    if kind == "file":
+        return CHECK_EVERY_MIN
+    if kind == "check":
+        every = _whole(until["check"].get("every_minutes")) or CHECK_EVERY_MIN
+        return max(CHECK_EVERY_MIN, min(every, CHECK_EVERY_MAX))
+    return 1
 
 
 def texts(raw: Any) -> list[str]:
@@ -517,6 +540,7 @@ async def begin(
         if state == "error":
             return _failed(str(said), checks=1)
         plan["next_check_at"] = _iso(start + timedelta(minutes=every))
+        plan["last_look_at"] = _iso(start)
         plan["last_check"] = str(said)[:300]
     plan["what"] = what
     plan["line"] = f"Waiting until {what}."
@@ -620,6 +644,28 @@ def bound_words(what: str, checks: int) -> str:
     )
 
 
+def timeout_words(waiting: dict, what: str) -> str:
+    """A wait that reached its limit, in words that claim only what was
+    looked at: a time or a start is watched all along ("did not happen"); a
+    file or a check only at its looks, so unless its last look was at its
+    limit the words name that look, and a wait that never looked says so."""
+    limit = minutes_words(_whole(waiting.get("limit_minutes")) or MAX_WAIT_MINUTES)
+    if waiting.get("until") in ("file", "check"):
+        last = _parse_iso(waiting.get("last_look_at"))
+        deadline = _parse_iso(waiting.get("deadline"))
+        if last is None:
+            return (
+                f"Stopped waiting after {limit}: it reached its limit before its first "
+                f"look, so it does not know whether {what}"
+            )
+        if deadline is None or last < deadline:
+            return (
+                f"Stopped waiting after {limit}: {what} had not happened by the last "
+                f"look, {moment_words(last)}"
+            )
+    return f"Stopped waiting after {limit}: {what} did not happen"
+
+
 def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
     """The step's result when its wait ends (``engine._resume_after_wait``)."""
     what = str(waiting.get("what") or what_words(getattr(step, "until", {})))
@@ -639,8 +685,7 @@ def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
                 pass
         return out
     if reason == "timeout":
-        limit = minutes_words(_whole(waiting.get("limit_minutes")) or MAX_WAIT_MINUTES)
-        said = f"Stopped waiting after {limit}: {what} did not happen"
+        said = timeout_words(waiting, what)
         if str(waiting.get("on_timeout") or "fail") == "continue":
             return {**base, "status": "completed", "timed_out": True,
                     "summary": f"{said}, so the run went on, as set."}

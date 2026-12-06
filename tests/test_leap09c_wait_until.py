@@ -542,6 +542,163 @@ async def test_no_last_look_closer_than_15_minutes_to_the_one_before(tmp_path, c
     assert out["summary"].startswith("Stopped waiting after 1 hour and 10 minutes: ")
 
 
+# --------------------------------------------------------------------------- #
+# a limit shorter than its looks (review 2): never "did not happen" unlooked
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "until, limit, least",
+    [
+        ({"file": {"folder": "inbox"}}, 10, 15),
+        ({"file": {"folder": "inbox"}}, 14, 15),
+        ({"check": {"tool": "t", "condition": {"left": "{{result}}", "op": "not_empty"}}}, 10, 15),
+        ({"check": {"tool": "t", "condition": {"left": "{{result}}", "op": "not_empty"},
+                    "every_minutes": 60}}, 30, 60),
+    ],
+)
+async def test_a_file_or_check_limit_shorter_than_its_looks_is_refused_at_save_and_run(
+    tmp_path, clock, until, limit, least
+):
+    """A file wait looks first 15 minutes after it begins: a 10-minute limit
+    once failed with "did not happen" over a file that came at minute 5. Every
+    door asks the save check (the canvas, chat drafts, a run), so it is
+    refused before it can say anything it never looked at."""
+    step = {"name": "Wait", "kind": "wait_until", "until": until, "timeout_minutes": limit}
+    found = problems([step])
+    assert len(found) == 1 and f"timeout_minutes is at least {least}" in found[0], found
+    assert waits.least_limit(until) == least
+    # The same wait at its least limit is fine.
+    assert problems([{**step, "timeout_minutes": least}]) == []
+    # A run is refused for it before the run exists.
+    platform, note = _setup(tmp_path)
+    from iron_jarvis.workflows.validate import BlockRefused
+
+    with pytest.raises(BlockRefused, match="timeout_minutes is at least"):
+        await WorkflowEngine(platform).run(load_workflow(_wf(until, timeout_minutes=limit)))
+    # A time or a start may stop after 1 minute.
+    assert waits.least_limit({"time": {"after_minutes": 1}}) == 1
+    assert waits.least_limit({"start": {"kind": "email"}}) == 1
+
+
+async def test_a_file_wait_at_its_least_limit_finds_a_file_that_came_at_minute_5(tmp_path, clock):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    platform, note = _setup(tmp_path / "home")
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"file": {"folder": str(inbox)}}, timeout_minutes=15)
+    ))
+    assert rec.status == WAITING_UNTIL
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=5)
+    (inbox / "came.txt").write_text("y", encoding="utf-8")
+    assert await keeper.tick() == []
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "completed", row.outputs_json
+    out = json.loads(row.outputs_json)["Wait"]
+    assert out["summary"] == f"Waited until a new file is in {inbox}: “came.txt” is there."
+
+
+async def test_a_file_wait_whose_last_look_was_before_its_limit_names_that_look(tmp_path, clock):
+    """Limit 20: a look at 15 finds nothing; the file comes at 17; at 20 the
+    pacing allows no look (5 minutes after the last). The words say when it
+    last looked, never that the file did not come."""
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    platform, note = _setup(tmp_path / "home")
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"file": {"folder": str(inbox)}}, timeout_minutes=20)
+    ))
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == []
+    clock[0] = T0 + timedelta(minutes=17)
+    (inbox / "came.txt").write_text("y", encoding="utf-8")
+    clock[0] = T0 + timedelta(minutes=20)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "failed"
+    out = json.loads(row.outputs_json)["Wait"]
+    assert out["timed_out"] is True and out["checks"] == 1
+    look = waits.moment_words(T0 + timedelta(minutes=15))
+    assert out["summary"] == (
+        f"Stopped waiting after 20 minutes: a new file is in {inbox} had not happened "
+        f"by the last look, {look}."
+    ), out["summary"]
+    assert "did not happen" not in out["summary"]
+
+
+async def test_a_check_whose_last_look_was_before_its_limit_names_that_look(tmp_path, clock):
+    # every 60, limit 70: looks at 0 and 60; none at 70.
+    status = Status(["pending", "pending"])
+    platform, note = _setup(tmp_path, status)
+    wf = _check_wf(every_minutes=60)
+    wf["steps"][0]["timeout_minutes"] = 70
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=60)
+    await keeper.tick()
+    clock[0] = T0 + timedelta(minutes=70)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    out = json.loads(_row(platform, rec.id).outputs_json)["Wait"]
+    assert out["summary"].endswith(
+        f"had not happened by the last look, {waits.moment_words(T0 + timedelta(minutes=60))}."
+    ), out["summary"]
+
+
+async def test_a_check_at_the_step_limit_at_its_limit_names_its_first_look(tmp_path, clock, monkeypatch):
+    """No look is left at the limit (the run's steps are used up): the words
+    name the look it made when it began, never "did not happen"."""
+    status = Status(["pending"] * 5)
+    platform, note = _setup(tmp_path, status)
+    monkeypatch.setattr(engine_mod, "MAX_STEP_RUNS", 4)
+    wf = _check_wf()
+    wf["steps"] = [
+        {"name": f"Before {i}", "kind": "tool", "tool": "t_leap09c_note", "args": {"what": str(i)}}
+        for i in range(3)
+    ] + wf["steps"]
+    wf["steps"][3]["timeout_minutes"] = 15
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    assert rec.status == WAITING_UNTIL and status.calls == 1
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    out = json.loads(_row(platform, rec.id).outputs_json)["Wait"]
+    assert status.calls == 1 and out["timed_out"] is True
+    assert out["summary"].endswith(
+        f"had not happened by the last look, {waits.moment_words(T0)}."
+    ), out["summary"]
+
+
+def test_the_timeout_words_never_say_did_not_happen_over_a_time_nobody_looked_at():
+    dl = T0 + timedelta(minutes=10)
+    base = {"limit_minutes": 10, "deadline": dl.isoformat(), "started_at": T0.isoformat()}
+    what = "a new file is in inbox"
+    # A wait that never looked (one saved before this check, or a run at its
+    # step limit): it says it does not know.
+    for kind in ("file", "check"):
+        said = waits.timeout_words({**base, "until": kind}, what)
+        assert said == (
+            "Stopped waiting after 10 minutes: it reached its limit before its first look, "
+            f"so it does not know whether {what}"
+        ), said
+    # A check's first look is when it begins: that look is named.
+    said = waits.timeout_words({**base, "until": "check", "last_look_at": T0.isoformat()}, what)
+    assert said.endswith(f"had not happened by the last look, {waits.moment_words(T0)}")
+    # A last look at the limit saw it all: "did not happen".
+    said = waits.timeout_words({**base, "until": "file", "last_look_at": dl.isoformat()}, what)
+    assert said == f"Stopped waiting after 10 minutes: {what} did not happen"
+    # A time and a start are watched all along.
+    for kind in ("time", "start"):
+        assert waits.timeout_words({**base, "until": kind}, what).endswith("did not happen")
+
+
 def test_the_words_say_has_for_one_unit_and_have_for_more():
     assert waits.what_words({"time": {"after_minutes": 60}}) == "1 hour has passed"
     assert waits.what_words({"time": {"after_minutes": 1}}) == "1 minute has passed"

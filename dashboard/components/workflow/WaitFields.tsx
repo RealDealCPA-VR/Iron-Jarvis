@@ -21,6 +21,7 @@ import {
   WAIT_LIMIT_UNITS,
   WAIT_MAX_DAYS,
   WAIT_MAX_MINUTES,
+  waitLeastLimit,
   waitLimitUnit,
   waitWhatWords,
   type UntilKind,
@@ -54,6 +55,15 @@ export function WaitFields({
   const unitSize = WAIT_LIMIT_UNITS[unit];
   const unitMax = Math.floor(WAIT_MAX_MINUTES / unitSize);
   const limitValue = limitMinutes / unitSize;
+  // A file or a check looks at most every 15 minutes (a check: every
+  // every_minutes), so its limit is never shorter (waits.least_limit).
+  const least = waitLeastLimit(until);
+  const unitMin = Math.max(1, Math.ceil(least / unitSize));
+  // A change that would leave the limit under its new least raises it.
+  const raised = (next: Obj): Partial<StepNodeData> => {
+    const need = waitLeastLimit(next);
+    return limitMinutes < need ? { until: next, timeout_minutes: need } : { until: next };
+  };
   const argsId = useId();
   const [argsProblem, setArgsProblem] = useState<string | null>(null);
   useEffect(() => {
@@ -72,7 +82,7 @@ export function WaitFields({
         <select
           id={`${argsId}-kind`}
           value={kind}
-          onChange={(e) => onChange({ until: blankUntil(e.target.value as UntilKind) })}
+          onChange={(e) => onChange(raised(blankUntil(e.target.value as UntilKind)))}
           className="field"
         >
           {UNTIL_KINDS.map((k) => (
@@ -218,7 +228,14 @@ export function WaitFields({
               aria-label="Minutes between checks"
               value={Number(part.every_minutes ?? WAIT_CHECK_EVERY_MIN)}
               onChange={(e) =>
-                setPart({ every_minutes: Math.max(WAIT_CHECK_EVERY_MIN, Number(e.target.value) || WAIT_CHECK_EVERY_MIN) })
+                onChange(
+                  raised({
+                    check: {
+                      ...part,
+                      every_minutes: Math.max(WAIT_CHECK_EVERY_MIN, Number(e.target.value) || WAIT_CHECK_EVERY_MIN),
+                    },
+                  }),
+                )
               }
               className="field w-20"
             />
@@ -236,11 +253,11 @@ export function WaitFields({
           <input
             id={`${argsId}-days`}
             type="number"
-            min={1}
+            min={unitMin}
             max={unitMax}
             value={limitValue}
             onChange={(e) => {
-              const d = Math.min(unitMax, Math.max(1, Math.trunc(Number(e.target.value)) || 1));
+              const d = Math.min(unitMax, Math.max(unitMin, Math.trunc(Number(e.target.value)) || unitMin));
               onChange({ timeout_minutes: d * unitSize });
             }}
             className="field w-20"
@@ -251,7 +268,10 @@ export function WaitFields({
             onChange={(e) => {
               const next = e.target.value as WaitLimitUnit;
               const size = WAIT_LIMIT_UNITS[next];
-              const n = Math.min(Math.floor(WAIT_MAX_MINUTES / size), Math.max(1, Math.round(limitValue)));
+              const n = Math.min(
+                Math.floor(WAIT_MAX_MINUTES / size),
+                Math.max(Math.ceil(least / size), Math.round(limitValue)),
+              );
               setUnitPick(next);
               onChange({ timeout_minutes: n * size });
             }}

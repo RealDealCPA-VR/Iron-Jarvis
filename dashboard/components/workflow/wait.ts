@@ -127,6 +127,21 @@ export function waitStepWords(until: unknown): string {
 export const WAIT_LIMIT_UNITS = { days: 1440, hours: 60, minutes: 1 } as const;
 export type WaitLimitUnit = keyof typeof WAIT_LIMIT_UNITS;
 
+/** The shortest limit a wait may have, in minutes (workflows/waits.least_limit):
+ *  a file is looked for at most every 15 minutes and a check at most every
+ *  `every_minutes`, so a shorter limit would stop it before it looked. A time
+ *  or a start: 1. */
+export function waitLeastLimit(until: unknown): number {
+  const u = obj(until);
+  const kind = untilKind(u);
+  if (kind === "file") return WAIT_CHECK_EVERY_MIN;
+  if (kind === "check") {
+    const every = Math.trunc(Number(obj(u.check).every_minutes));
+    return Number.isFinite(every) && every > WAIT_CHECK_EVERY_MIN ? Math.min(every, 1440) : WAIT_CHECK_EVERY_MIN;
+  }
+  return 1;
+}
+
 /** The largest unit a limit is a whole number of: 2880 -> days, 120 ->
  *  hours, 2000 -> minutes. The panel shows the limit the step really has,
  *  never a rounded number of days. */
