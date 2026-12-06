@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.685.0 (2026-11-19).*
+holds itself to. Current as of v1.685.1 (2026-11-19).*
 
 ---
 
@@ -330,7 +330,8 @@ the internet. It is off until you turn it on.
   approve sent from there allows nothing. An
   **Undo** pressed on the phone puts back
   your own work, but not one that changes who or what can reach this PC or
-  where your data goes, and not a key.
+  where your data goes, not a key, and not one it cannot tell what it
+  changes (it says so, and nothing is changed).
   The phone may turn **Emergency stop** on but never off, and may not turn a
   chat's **Local only** off. A card that asks before something that cannot be
   taken back or that costs waits for your PC in this version. Each of these
