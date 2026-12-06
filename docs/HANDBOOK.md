@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.689.0 (2026-11-19).*
+holds itself to. Current as of v1.690.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Any coding session in the sealed room, with its page (v1.687.0)
+## Any coding session in the sealed room, with its page (v1.690.0)
 
 A **Chat › Code** session can now run in the **sealed room** too, not only a
 night task: its commands and the programs it keeps running (a dev server) run
