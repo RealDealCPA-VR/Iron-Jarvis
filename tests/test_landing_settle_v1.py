@@ -26,9 +26,10 @@ the reviewer is the ``ci_watch.REVIEWER`` seam.
   turn, a reply of theirs right after it, a reply that took the session first)
   LEAVE the merge for them, untouched, and come before Emergency stop; Local
   only never sends the change to a reviewer; a settle a closed Iron Jarvis left
-  is put back ONLY while its copy is exactly as it was left (a commit of the
-  user's, or their words since, leave it alone), and every file changed in the
-  copy is kept in the trash before a put-back.
+  is put back ONLY while the merge it started is still under way on the same
+  head (a commit of the user's, a merge taken back and changed or redone, or
+  their words since, leave it alone), and every file changed in the copy is
+  kept in the trash before a put-back.
 """
 
 from __future__ import annotations
@@ -802,3 +803,64 @@ async def test_a_merge_you_took_back_and_kept_working_on_after_a_restart_is_left
     assert now.words == NS.STALE_LEFT_WORDS.format(why="its copy changed since")
     assert (wt / "app.py").read_bytes() == b"x = 7\n"
     assert git("rev-parse", "HEAD", cwd=wt) == w["head"]
+
+
+async def test_a_merge_you_redid_after_a_restart_is_left_as_it_is(app, repo):
+    w = await clash_night(app, repo)
+    engine = app.state.platform.engine
+    rec = left_by_a_closed_iron_jarvis(app, w)
+    wt = w["wt"]
+    # After the restart you take Iron Jarvis's merge back, main moves again,
+    # and you start your own merge of the newer main and work on it.
+    git("merge", "--abort", cwd=wt)
+    (repo / "app.py").write_bytes(b"x = 4\n")
+    git("commit", "-q", "-am", "Make x four on main", cwd=repo)
+    newer = git("rev-parse", "main", cwd=repo)
+    assert newer != w["main"]
+    assert not git_ok("merge", "--no-commit", "--no-ff", "main", cwd=wt)  # it clashes
+    (wt / "app.py").write_bytes(b"x = 24\n")
+
+    await look(app)
+    now = L.get_settle(engine, rec["id"])
+    assert now.state == L.SETTLE_LEFT, now.words
+    assert now.words == NS.STALE_LEFT_WORDS.format(why="the merge in its copy changed since")
+    assert git("rev-parse", "MERGE_HEAD", cwd=wt) == newer
+    assert git("rev-parse", "HEAD", cwd=wt) == w["head"]
+    assert (wt / "app.py").read_bytes() == b"x = 24\n"
+
+
+async def test_your_note_comes_first_when_iron_jarvis_closes_during_the_turn(app, repo, monkeypatch):
+    """Iron Jarvis closes (the run is cancelled) while it still waits on the
+    turn, after you wrote a note to it: the merge is left for you, never put
+    back."""
+    from iron_jarvis.core.turns import TURNS
+
+    w = await clash_night(app, repo)
+    reviewer = FakeReviewer("good")
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    steered: list[bool] = []
+    use(app, SettleModel({"app.py": "x = 23\n"},
+                         during=lambda: steered.append(TURNS.steer(settle_turn_id(app), "keep x two, I will finish"))))
+    waited = asyncio.Event()
+    real_wait = W._wait_turn
+
+    async def wait_then_hang(d, lg):
+        await real_wait(d, lg)
+        waited.set()
+        await asyncio.Event().wait()  # still waiting when Iron Jarvis closes
+
+    monkeypatch.setattr(W, "_wait_turn", wait_then_hang)
+    land = await look(app)
+    status, out = await press(app, w["task"], step_of(land, w["task"])["settle_id"])
+    assert status == 202, out
+    await asyncio.wait_for(waited.wait(), 240)
+    [task] = [t for t in NS._TASKS if not t.done()]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    rec = await ended(app, out["settle"]["id"])
+    assert steered == [True]
+    assert rec["state"] == L.SETTLE_LEFT and rec["words"] == NS.LEFT_WORDS, rec
+    merge_left_for_you(w)
+    assert lf(w["wt"] / "app.py") == b"x = 23\n"
+    assert reviewer.jobs == []

@@ -167,10 +167,11 @@ closes part way.
 **Your own work comes first.** If you write to the session yourself while it
 settles, Iron Jarvis stops and leaves the merge in the task's copy for you to
 finish, even when Emergency stop is turned on. When Iron Jarvis closed part
-way, the next look puts the branch back only if the task's copy is exactly as
-Iron Jarvis left it; if you committed there, changed it after taking the
-merge back, or wrote to the session since, it leaves the copy as it is and the
-row says so.
+way, the next look puts the branch back while the merge Iron Jarvis started is
+still under way, after it keeps every file changed in the copy in its trash.
+If you committed there, took that merge back and changed the copy or started
+another merge, or wrote to the session since, it leaves the copy as it is and
+the row says so.
 
 One press runs one reply on the session's own model and, unless the team's
 Review member already read it, one read by the reviewer.
