@@ -394,7 +394,9 @@ async def answer_full(d: Any, proposal_id: str, said: str) -> "tuple[int, str, s
 
 #: 03-d: after the third No in a row, the destination hears the question and
 #: where it is answered (the numbered question is closed by then).
-ASK_AFTER_NO = "{ask} Answer 3 on the next one, or turn them off in Settings › Automation."
+#: It names the kind: the next suggestion to reach the phone may be another
+#: kind, and its 3 would stop THAT kind.
+ASK_AFTER_NO = "{ask} Answer 3 on the next suggestion about {words}, or turn them off in Settings › Automation."
 
 
 def answered_words(said: str, status: int, detail: str, kind: str = "", ask: str = "") -> str:
@@ -420,7 +422,7 @@ def answered_words(said: str, status: int, detail: str, kind: str = "", ask: str
         if ask:
             from .notice_learning import ask_words
 
-            return f"{SAID_NO} {ASK_AFTER_NO.format(ask=ask_words(ask))}"
+            return f"{SAID_NO} {ASK_AFTER_NO.format(ask=ask_words(ask), words=kind_words(ask))}"
         return SAID_NO
     return STARTED
 

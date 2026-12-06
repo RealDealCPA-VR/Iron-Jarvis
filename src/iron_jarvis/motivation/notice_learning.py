@@ -79,6 +79,13 @@ SUGGEST_AGAIN = "Suggest again"
 STOP_NOTE = ("Iron Jarvis won't suggest {words} again. "
              "Turn them back on in Settings › Automation.")
 AGAIN_NOTE = "Iron Jarvis will suggest these again: {words}."
+#: A No (or a Yes) pressed on a suggestion that was already answered, here or
+#: on another door: the route's refusal, in plain words (never the row's
+#: status; ``notice_phone.NOT_WAITING`` and the dashboard's
+#: ``WORK_NOTICE_GONE`` say the same in their own sentence).
+ALREADY_ANSWERED = "That suggestion was already answered, so nothing changed."
+#: A suggestion that is no longer there (removed, or never was).
+NOT_THERE = "That suggestion is no longer there, so nothing changed."
 #: Suggest again while the master switch is off: said, never a silent no-op.
 MASTER_OFF_NOTE = ("Suggestions about your work are off in Settings › Automation, so none come until "
                    "you turn them on.")
@@ -304,7 +311,7 @@ def metrics(platform: Any, days: int = 30, now: "datetime | None" = None) -> dic
 
 
 __all__ = [
-    "AGAIN_NOTE", "AGAIN_READS", "MASTER_OFF_NOTE", "ASK_AFTER", "ASK_KEEP", "ASK_QUESTION", "ASK_STOP", "ASK_WHY", "LEARN_DAYS",
+    "AGAIN_NOTE", "AGAIN_READS", "ALREADY_ANSWERED", "MASTER_OFF_NOTE", "NOT_THERE", "ASK_AFTER", "ASK_KEEP", "ASK_QUESTION", "ASK_STOP", "ASK_WHY", "LEARN_DAYS",
     "NO_STATUS", "NoAnswer", "STOPPED_HEAD", "STOP_NOTE", "SUGGEST_AGAIN", "TAKES_A_NO", "YES_STATUSES",
     "answer_no", "answers_by_kind", "ask_view", "ask_words", "by_rank", "metrics", "rank", "score",
     "stopped_kinds",

@@ -111,7 +111,9 @@ def register(app: FastAPI, d) -> None:
                 proposal_id, wait=False, **({"chat_thread_id": chat} if chat else {}),
             )
         except KeyError:
-            raise HTTPException(status_code=404, detail="proposal not found")
+            from ...motivation.notice_learning import NOT_THERE
+
+            raise HTTPException(status_code=404, detail=NOT_THERE)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=plain_failure("That suggestion could not be approved.", exc))
         except PermissionError as exc:
@@ -158,12 +160,15 @@ def register(app: FastAPI, d) -> None:
         if got is None:
             rec = d.platform.intent.reject(proposal_id)
             if rec is None:
-                raise HTTPException(status_code=404, detail="proposal not found")
+                raise HTTPException(status_code=404, detail=notice_learning.NOT_THERE)
             return {"status": rec.status}
         if not got.changed and not stop:
             # Answered already (Yes or No, here or on another door): nothing
             # is written over, and the press hears so (as a second Yes does).
-            raise HTTPException(status_code=409, detail=f"proposal is already {got.status}")
+            # In plain words, never the row's status (CLAUDE.md: no engine
+            # words on screen): Improvements, the Autonomy page and chat's
+            # "Not done: ..." show this detail as it is.
+            raise HTTPException(status_code=409, detail=notice_learning.ALREADY_ANSWERED)
         out: dict[str, Any] = {"status": got.status}
         if stop:
             # "Stop suggesting this kind" = this No and that kind off.

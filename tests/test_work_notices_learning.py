@@ -108,6 +108,7 @@ def test_the_third_no_in_a_row_carries_the_question_exactly_once(desk):
     # The same No pressed again changes nothing and asks nothing.
     again = _no(desk, third)
     assert again.status_code == 409 and "ask_stop" not in again.text
+    assert again.json()["detail"] == L.ALREADY_ANSWERED
     # The fourth No in the same run asks nothing.
     assert "ask_stop" not in _no(desk, fourth).json()
     # Nothing was switched off by the question itself.
@@ -152,6 +153,19 @@ def test_a_yes_to_work_that_starts_counts_when_it_is_pressed(desk):
         assert db.get(ProposalRecord, old).decided_at is None
 
 
+def test_a_yes_left_starting_by_a_crash_is_no_answer_after_the_restart(desk):
+    """A crash between the claim and the booking leaves the row "executing";
+    the restart puts it back to waiting, and its stamp goes with it (a later
+    Yes stamps its own time, so its place in the kind's run is right)."""
+    pid = _row(desk, "new_files", how="run", created_days_ago=20)
+    eng = desk.platform.intent
+    assert eng._claim_for_execution(pid) is True
+    assert eng.reconcile_executing_proposals() == 1
+    with session_scope(desk.engine) as db:
+        row = db.get(ProposalRecord, pid)
+        assert (row.status, row.decided_at) == ("pending", None)
+
+
 def test_stop_never_asks_and_a_kind_that_is_off_is_never_asked_about(desk):
     _history(desk, "stalled_work", "NN")
     # The writer itself never asks for a Stop (not only the route's answer).
@@ -171,8 +185,14 @@ def test_a_no_never_writes_over_an_answer(desk):
     the line under an old reply) is refused, as a second Yes is."""
     yes = _row(desk, "open_item", "approved", decided_days_ago=1)
     res = _no(desk, yes)
-    assert res.status_code == 409 and "already approved" in res.text
+    # In plain words: never the row's status ("proposal is already approved").
+    assert res.status_code == 409
+    assert res.json()["detail"] == "That suggestion was already answered, so nothing changed."
+    assert "proposal" not in res.text and "approved" not in res.text
     assert _status(desk, yes) == "approved"
+    # A No on a No said already: the same sentence, nothing written over.
+    no = _row(desk, "open_item", "rejected", decided_days_ago=1)
+    assert _no(desk, no).json()["detail"] == L.ALREADY_ANSWERED
     # A suggestion Iron Jarvis withdrew still takes the owner's No.
     gone = _row(desk, "open_item", "withdrawn", decided_days_ago=1)
     assert _no(desk, gone).json()["status"] == "rejected"
@@ -184,7 +204,12 @@ def test_a_no_never_writes_over_an_answer(desk):
         db.commit()
         oid = other.id
     assert _no(desk, oid).json() == {"status": "rejected"}
-    assert _no(desk, "prop_000000000000").status_code == 404
+    gone = _no(desk, "prop_000000000000")
+    assert gone.status_code == 404
+    assert gone.json()["detail"] == "That suggestion is no longer there, so nothing changed."
+    # The Yes beside it says the same when the suggestion is gone.
+    yes_gone = desk.client.post("/proposals/prop_000000000000/approve")
+    assert yes_gone.status_code == 404 and yes_gone.json()["detail"] == L.NOT_THERE
 
 
 def _press_two_at_once(desk, monkeypatch, first_pid: str, second_pid: str) -> dict[str, "L.NoAnswer"]:
@@ -292,6 +317,33 @@ async def test_chat_hears_the_question_once_and_how_to_stop(desk):
 
 
 @pytest.mark.asyncio
+async def test_chat_says_an_answered_suggestion_in_plain_words(desk, monkeypatch):
+    """Chat's No on a suggestion another window answered between the list
+    and the press: the route's refusal, in plain words ("Not done: That
+    suggestion was already answered ..."), never the row's status."""
+    import iron_jarvis.inbox.tools as T
+
+    pid = _row(desk, "open_item", folder=desk.folder, created_days_ago=0.1)
+    real_wall = T.wall_noticed
+
+    def answered_meanwhile(platform, items):
+        real_wall(platform, items)
+        with session_scope(desk.engine) as db:
+            row = db.get(ProposalRecord, pid)
+            row.status = "approved"
+            db.add(row)
+            db.commit()
+
+    monkeypatch.setattr(T, "wall_noticed", answered_meanwhile)
+    tool = desk.platform.registry.get("suggestion_answer")
+    out = await tool.execute({"id": f"noticed:{pid}", "answer": "decline"},
+                             SimpleNamespace(session_id="chat", turn_id="t"))
+    assert not out.ok
+    assert out.error == f"Not done: {L.ALREADY_ANSWERED}"
+    assert _status(desk, pid) == "approved"
+
+
+@pytest.mark.asyncio
 async def test_a_two_way_destination_hears_the_question_after_its_third_no(desk):
     _history(desk, "stalled_work", "NN")
     pid = _row(desk, "stalled_work")
@@ -299,7 +351,8 @@ async def test_a_two_way_destination_hears_the_question_after_its_third_no(desk)
     assert (status, detail, ask) == (200, "", "stalled_work")
     words = NP.answered_words(NP.NO, status, detail, "stalled_work", ask=ask)
     assert words == (f"{NP.SAID_NO} That is your third No in a row to work that did not finish. "
-                     f"{ASK} Answer 3 on the next one, or turn them off in Settings › Automation.")
+                     f"{ASK} Answer 3 on the next suggestion about work that did not finish, or turn them off "
+                     "in Settings › Automation.")
     # Pressed again: already answered, no question.
     status, _detail, ask = await NP.answer_full(desk.app.state.d, pid, NP.NO)
     assert status == 409 and ask == ""

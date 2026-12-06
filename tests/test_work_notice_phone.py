@@ -231,7 +231,8 @@ def test_two_on_the_third_no_in_a_row_hears_the_question_through_the_poller(phon
     reply = phone.fake.texts[-1]
     assert reply.endswith(
         f"{NP.SAID_NO} That is your third No in a row to work that did not finish. "
-        "Stop suggesting this kind? Answer 3 on the next one, or turn them off in Settings › Automation."
+        "Stop suggesting this kind? Answer 3 on the next suggestion about work that did not finish, "
+        "or turn them off in Settings › Automation."
     ), reply
     assert _row(phone, row.id).status == "rejected"
     assert phone.platform.config.notice_stalled_work is True  # the question switches nothing off
@@ -307,6 +308,32 @@ def test_an_answer_given_on_the_pc_closes_the_phones_question(phone):
     assert prompt is None
     (rec,) = _prompts(phone)
     assert rec.status == "expired"
+
+
+def test_a_no_on_a_suggestion_answered_on_the_pc_that_moment_hears_plain_words(phone, monkeypatch):
+    """03-d review 2, through the REAL poller and the real reject route: the
+    suggestion is answered on the PC in the moment between the phone's
+    question check and its No. The route refuses (409, in plain words) and
+    the destination hears the phone's own sentence, never the row's status."""
+    _on(phone)
+    row = _stalled(phone)
+    real = NP.answer_full
+
+    async def answered_meanwhile(d, pid, said):
+        with session_scope(phone.engine) as db:
+            rec = db.get(ProposalRecord, pid)
+            rec.status = "approved"
+            db.add(rec)
+            db.commit()
+        return await real(d, pid, said)
+
+    monkeypatch.setattr(NP, "answer_full", answered_meanwhile)
+    res = _say(phone, "2")
+    assert res[0]["status"] == "suggestion_refused", res
+    reply = phone.fake.texts[-1]
+    assert reply.endswith(NP.NOT_WAITING), reply
+    assert "proposal" not in reply and "approved" not in reply
+    assert _row(phone, row.id).status == "approved"
 
 
 def test_a_question_older_than_a_day_is_closed(phone):

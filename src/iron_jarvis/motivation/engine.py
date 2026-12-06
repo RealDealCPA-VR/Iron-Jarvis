@@ -922,6 +922,9 @@ class IntentEngine:
             )
             for p in rows:
                 p.status = "pending"
+                # 03-d: a Yes that never finished starting is no answer (as
+                # in _reset_proposal_status): a later Yes stamps its own time.
+                p.decided_at = None
                 db.add(p)
             if rows:
                 db.commit()
