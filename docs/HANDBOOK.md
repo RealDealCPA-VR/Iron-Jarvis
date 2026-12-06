@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.694.1 (2026-11-19).*
+holds itself to. Current as of v1.695.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A workflow can wait until something happens (v1.694.0)
+## A workflow can wait until something happens (v1.695.0)
 
 A workflow step can now be a **Wait until**: the run stops at that step and
 carries on by itself when the thing it waits for happens. Nothing is asked of

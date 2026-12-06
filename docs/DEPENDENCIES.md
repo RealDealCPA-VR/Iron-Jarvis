@@ -105,6 +105,7 @@ flowchart TD
   settings --> messaging
   settings --> providers
   settings --> tools
+  tools --> automations
   tools --> browser
   tools --> build
   tools --> context
@@ -115,7 +116,7 @@ flowchart TD
 | Area | Imports at load time | Imported at load time by |
 |---|---|---|
 | core | none | agents, automations, browser, build, chat, connections, context, dashboard, documents, memory, messaging, providers, settings, tools |
-| tools | browser, build, context, core, documents, providers | agents, automations, browser, build, chat, connections, documents, memory, messaging, settings |
+| tools | automations, browser, build, context, core, documents, providers | agents, automations, browser, build, chat, connections, documents, memory, messaging, settings |
 | providers | context, core | agents, browser, build, documents, messaging, settings, tools |
 | context | core | agents, build, messaging, providers, tools |
 | build | browser, context, core, providers, tools | agents, connections, memory, tools |
@@ -123,9 +124,9 @@ flowchart TD
 | chat | core, tools | agents, automations, memory |
 | memory | agents, browser, build, chat, core, documents, tools | agents, connections, settings |
 | agents | automations, build, chat, context, core, memory, messaging, providers, tools | automations, memory |
+| automations | agents, chat, core, tools | agents, tools |
 | documents | core, providers, tools | memory, tools |
 | messaging | context, core, providers, tools | agents, settings |
-| automations | agents, chat, core, tools | agents |
 | ci | none | none |
 | connections | build, core, memory, tools | none |
 | dashboard | core | none |
@@ -142,8 +143,8 @@ function runs.
 | Package | Area | Files | Imported by | Imports at load time | Imports inside functions only |
 |---|---|---:|---|---|---|
 | `core` | daemon | 36 | **76**: agents, artifacts, assignments, audio_worker, backgrounds, blackboard, brain, browser, capability, capability_search, checks, coach, codehost, codelab, comm, computeruse, connections, connectors, context, creative, daemon, deliverables, desktop, detections, documents, envelope, eval, filesearch, fleet, git, goals, guide, harness, harness_bench, hosted, improve, improvement, inbox, integrations, iron_proxy, learning, ltm, maintenance, mcp, mcpserver, meaning_model, media, memory, motivation, onboarding, peers, personas, phone, platform, profile, projects, providers, reflex, repl, sandbox, scheduling, search, secrets, sentinels, settings, skills, templates, terminals, tools, triggers, tts_worker, voice_speak, webhooks, workflows, worklist, workmap | none | __init__, agents, computeruse, detections, harness, iron_proxy, phone, profile, providers, search, secrets, settings, tools |
-| `tools` | tools | 31 | **50**: agents, assignments, blackboard, brain, browser, capability, capability_search, checks, coach, codelab, comm, computeruse, connectors, core, daemon, desktop, documents, eval, filesearch, goals, guide, harness, harness_bench, hosted, improve, inbox, integrations, learning, ltm, mcp, mcpserver, memory, motivation, peers, platform, projects, providers, reflex, sandbox, scheduling, search, secrets, sentinels, settings, skills, triggers, webhooks, workflows, worklist, workmap | browser, computeruse, context, core, detections, harness, media, providers, sandbox | __init__, agents, capability_search, connectors, creative, daemon, deliverables, documents, eval, goals, mcp, onboarding, phone, reflex, repl, scheduling, settings, skills, terminals, workflows |
-| `providers` | providers | 50 | **47**: agents, assignments, brain, browser, capability_search, checks, coach, comm, computeruse, connections, connectors, core, daemon, documents, eval, fleet, goals, harness, harness_bench, history, hosted, improve, improvement, inbox, iron_proxy, learning, ltm, mcp, media, memory, motivation, onboarding, peers, platform, projects, reflex, scheduling, search, sentinels, settings, skills, terminals, tools, triggers, voice_speak, workflows, workmap | context, core, envelope | __init__, agents, browser, comm, computeruse, detections, eval, fleet, harness, hosted, iron_proxy, ltm, mcp, sandbox, terminals, tools |
+| `tools` | tools | 31 | **50**: agents, assignments, blackboard, brain, browser, capability, capability_search, checks, coach, codelab, comm, computeruse, connectors, core, daemon, desktop, documents, eval, filesearch, goals, guide, harness, harness_bench, hosted, improve, inbox, integrations, learning, ltm, mcp, mcpserver, memory, motivation, peers, platform, projects, providers, reflex, sandbox, scheduling, search, secrets, sentinels, settings, skills, triggers, webhooks, workflows, worklist, workmap | browser, computeruse, context, core, detections, harness, media, providers, sandbox, workflows | __init__, agents, capability_search, connectors, creative, daemon, deliverables, documents, eval, goals, mcp, onboarding, phone, reflex, repl, scheduling, settings, skills, terminals |
+| `providers` | providers | 51 | **47**: agents, assignments, brain, browser, capability_search, checks, coach, comm, computeruse, connections, connectors, core, daemon, documents, eval, fleet, goals, harness, harness_bench, history, hosted, improve, improvement, inbox, iron_proxy, learning, ltm, mcp, media, memory, motivation, onboarding, peers, platform, projects, reflex, scheduling, search, sentinels, settings, skills, terminals, tools, triggers, voice_speak, workflows, workmap | context, core, envelope | __init__, agents, browser, comm, computeruse, detections, eval, fleet, harness, hosted, iron_proxy, ltm, mcp, sandbox, terminals, tools |
 | `agents` | agents | 39 | **37**: assignments, browser, capability_search, checks, coach, comm, context, core, daemon, documents, eval, goals, guide, harness, harness_bench, hosted, improve, improvement, iron_proxy, learning, mcpserver, motivation, peers, platform, projects, providers, reflex, scheduling, search, sentinels, settings, skills, tools, triggers, workflows, worklist, workmap | context, core, deliverables, envelope, eval, git, goals, memory, peers, providers, sandbox, tools, worklist | __init__, assignments, blackboard, brain, browser, capability_search, checks, coach, computeruse, daemon, detections, documents, fleet, guide, harness, hosted, iron_proxy, learning, maintenance, mcp, mcpserver, personas, phone, profile, projects, reflex, scheduling, sentinels, skills, workflows, workmap |
 | `detections` | tools | 6 | **32**: agents, assignments, brain, browser, checks, coach, comm, connectors, core, daemon, deliverables, documents, harness, harness_bench, hosted, integrations, iron_proxy, learning, ltm, mcp, mcpserver, media, memory, peers, profile, providers, sandbox, settings, skills, terminals, tools, workmap | core | none |
 | `harness` | build | 82 | **27**: agents, browser, capability_search, checks, comm, core, daemon, eval, harness_bench, hosted, improve, improvement, inbox, iron_proxy, learning, onboarding, platform, projects, providers, reflex, sandbox, scheduling, sentinels, settings, skills, tools, workmap | browser, context, core, eval, git, iron_proxy, providers, tools | __init__, agents, comm, computeruse, daemon, deliverables, detections, fleet, hosted, maintenance, mcp, phone, projects, sandbox |
@@ -169,13 +170,13 @@ function runs.
 | `capability_search` | chat | 14 | **11**: agents, daemon, goals, guide, improve, inbox, mcp, platform, scheduling, settings, tools | core, tools | agents, connectors, context, daemon, harness, mcp, providers, scheduling, settings, workmap |
 | `fleet` | providers | 16 | **11**: agents, daemon, documents, envelope, harness, memory, onboarding, peers, platform, providers, settings | core, providers | daemon, memory, peers |
 | `phone` | messaging | 9 | **11**: agents, browser, comm, core, daemon, harness, hosted, platform, settings, tools, triggers | core | peers |
-| `workflows` | automations | 10 | **11**: agents, comm, daemon, goals, guide, platform, reflex, scheduling, settings, tools, triggers | core, tools | agents, checks, comm, computeruse, mcp, providers, reflex, scheduling, settings |
+| `workflows` | automations | 11 | **11**: agents, comm, daemon, goals, guide, platform, reflex, scheduling, settings, tools, triggers | core, tools | agents, checks, comm, computeruse, mcp, providers, reflex, scheduling, settings, triggers |
 | `peers` | messaging | 11 | **9**: agents, assignments, comm, daemon, fleet, phone, platform, settings, workmap | core, daemon, fleet, tools | agents, comm, detections, providers, webhooks |
 | `reflex` | automations | 6 | **9**: agents, daemon, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, comm, computeruse, goals, harness, providers, scheduling, tools, triggers, workflows |
 | `terminals` | build | 18 | **9**: daemon, harness_bench, hosted, mcp, onboarding, platform, profile, providers, tools | browser, core, detections, hosted, iron_proxy, providers | connectors, daemon |
+| `triggers` | automations | 6 | **9**: comm, daemon, guide, motivation, platform, reflex, settings, webhooks, workflows | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |
 | `motivation` | automations | 8 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, triggers, workmap |
 | `projects` | memory | 7 | **8**: agents, daemon, harness, hosted, mcp, mcpserver, scheduling, workmap | core | agents, assignments, goals, harness, hosted, memory, providers, tools, workmap |
-| `triggers` | automations | 6 | **8**: comm, daemon, guide, motivation, platform, reflex, settings, webhooks | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |
 | `connectors` | connections | 7 | **7**: capability_search, daemon, mcp, onboarding, settings, terminals, tools | core, mcp | daemon, detections, ltm, providers, tools |
 | `ltm` | memory | 16 | **7**: brain, connectors, daemon, memory, platform, providers, settings | core, documents, tools | detections, mcp, providers |
 | `mcpserver` | connections | 7 | **7**: agents, daemon, hosted, onboarding, platform, settings, workmap | __init__, core, hosted, mcp, tools, workmap | agents, browser, computeruse, daemon, detections, platform, projects |
@@ -238,7 +239,7 @@ you upgrade, and never add a load-time import that makes a group bigger:
 import inside the function instead.
 
 1. (7) `agents`, `coach`, `daemon`, `motivation`, `peers`, `platform`, `settings`
-2. (5) `browser`, `computeruse`, `harness`, `sandbox`, `tools`
+2. (6) `browser`, `computeruse`, `harness`, `sandbox`, `tools`, `workflows`
 3. (2) `connectors`, `mcp`
 
 Counting imports inside functions too, 79 of the 88 packages
