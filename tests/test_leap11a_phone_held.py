@@ -250,7 +250,7 @@ async def test_an_unreadable_record_undo_is_refused_on_the_phone(setup):
     async with paired(door) as ph:
         u = await ph.post(f"/api/undo/{inv_id}", headers=SAME, content=json.dumps({}))
     assert u.status_code == 403, u.text
-    assert u.json()["detail"] == A.UNDO_ON_PC
+    assert u.json()["detail"] == A.UNDO_CANNOT_TELL
 
 
 async def test_a_phone_safe_kind_and_the_pc_are_not_refused_by_it(setup):

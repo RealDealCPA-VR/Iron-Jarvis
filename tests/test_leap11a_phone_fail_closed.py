@@ -24,7 +24,8 @@ sends, a small inner app or dashboard that would send them.
   F4 the install token (a made-up value) leaves the door masked by every
      path: an events socket's text frame (JSON), a frame's bytes, a close
      frame's reason, a refused socket's answer, an API body split across two
-     chunks, a header, and a page the dashboard answers.
+     chunks, a header, and a page the dashboard answers; a streamed event
+     is never held back for the next chunk (review 1).
 """
 
 from __future__ import annotations
@@ -127,7 +128,9 @@ async def test_an_undo_the_phone_cannot_class_is_refused(setup, case):  # noqa: 
     async with paired(door) as ph:
         u = await ph.post(f"/api/undo/{one}", headers=SAME, content=json.dumps({}))
         assert u.status_code == 403, u.text
-        assert u.json()["detail"] == A.UNDO_ON_PC
+        # Review 1: refused in words that claim nothing about what it changes
+        # (UNDO_ON_PC says it reaches this PC or your data, which is unknown).
+        assert u.json()["detail"] == A.UNDO_CANNOT_TELL
         many = await ph.post("/api/changes/undo", headers=SAME, json={"action_ids": [two]})
         assert many.status_code == 200, many.text
         assert many.json()["reverted"] == []
@@ -198,7 +201,7 @@ async def test_an_undo_whose_phone_check_raises_is_refused(setup, monkeypatch): 
         monkeypatch.setattr(C, "from_phone", boom)
         u = await ph.post(f"/api/undo/{one}", headers=SAME, content=json.dumps({}))
     assert u.status_code == 403, u.text
-    assert u.json()["detail"] == A.UNDO_ON_PC
+    assert u.json()["detail"] == A.UNDO_CANNOT_TELL
     assert not _undone(p, one)
 
 
@@ -384,6 +387,76 @@ async def test_an_api_body_split_across_chunks_reaches_the_phone_masked(setup, m
     assert INSTALL not in r.text and INSTALL not in json.dumps(list(r.headers.multi_items()))
     assert r.text == f"a {STARS} and {STARS} end", r.text
     assert r.headers["x-leak"] == STARS
+
+
+async def test_a_streamed_event_reaches_the_phone_before_the_next_chunk(setup):  # noqa: F811
+    """Review 1: masking never holds a streamed reply back. An approval card
+    sent on ``/chat/stream`` while the turn then waits for its answer reaches
+    the phone whole at once, through the real door and its real route check
+    (a fixed hold-back of the token's length kept the card until the turn
+    ended)."""
+    from tests.test_leap11a_phone_door_auth import PC, PHONE
+
+    _app, door = setup
+    async with phone_client(door) as c:
+        cookie = await pair(door, c)
+    card = b'event: ask\ndata: {"id": "c1", "words": "May I write notes.txt?"}\n\n'
+    sent, answer = asyncio.Event(), asyncio.Event()
+
+    async def chat_stream(scope, receive, send):  # noqa: ANN001
+        assert scope["path"] == "/chat/stream"
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"text/event-stream")]})
+        await send({"type": "http.response.body", "body": card, "more_body": True})
+        sent.set()
+        await answer.wait()  # the turn waits for the answer to the card
+        await send({"type": "http.response.body", "body": b"event: done\ndata: {}\n\n"})
+
+    door.app = chat_stream
+    outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    scope = {
+        "type": "http", "method": "POST", "path": "/api/chat/stream", "raw_path": b"/api/chat/stream",
+        "query_string": b"", "http_version": "1.1", "scheme": "http", "root_path": "",
+        "headers": [(b"host", f"{PC}:8789".encode()), (b"origin", SAME["Origin"].encode()),
+                    (b"content-type", b"application/json"), (b"cookie", f"{PD.D.COOKIE}={cookie}".encode())],
+        "server": (PC, 8789), "client": (PHONE, 51000), "asgi": {"version": "3.0"},
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    task = asyncio.ensure_future(door(scope, receive, outbox.put))
+    try:
+        await asyncio.wait_for(sent.wait(), 10.0)
+        # The door's send is awaited inside the app's: everything the door
+        # sent for the card is in the outbox now.
+        got = []
+        while not outbox.empty():
+            got.append(outbox.get_nowait())
+        assert got and got[0]["type"] == "http.response.start" and got[0]["status"] == 200, got
+        body = b"".join(m.get("body", b"") for m in got if m["type"] == "http.response.body")
+        assert body == card, f"while the card waits, the phone has: {body!r}"
+    finally:
+        answer.set()
+        await asyncio.wait_for(task, 10.0)
+
+
+def test_a_token_split_at_any_point_across_chunks_is_masked():
+    """Every split of a body around the token, in two chunks and in one byte
+    at a time, leaves masked; what cannot start the token is never held."""
+    for tok in (INSTALL, "aaab"):  # "aaab": a tail that repeats the token's start
+        stars = "*" * len(tok)
+        text = f"x {tok} y aa{tok}a".encode()
+        want = f"x {stars} y aa{stars}a".encode()
+        for k in range(len(text) + 1):
+            m = PD._Masker(tok)
+            out = m.chunk(text[:k], True) + m.chunk(text[k:], False)
+            assert out == want, (tok, k, out)
+        m = PD._Masker(tok)
+        out = b"".join(m.chunk(text[i:i + 1], True) for i in range(len(text))) + m.chunk(b"", False)
+        assert out == want, out
+        m = PD._Masker(tok)
+        assert m.chunk(b"data: done\n\n", True) == b"data: done\n\n"
 
 
 async def test_a_page_the_dashboard_answers_reaches_the_phone_masked(setup):  # noqa: F811

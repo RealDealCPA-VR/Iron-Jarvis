@@ -207,9 +207,12 @@ class _Masker:
     or bytes, a close frame's reason and a refused socket's answer alike;
     the token as written and as JSON writes it inside a string).
 
-    A response body arrives in chunks: :meth:`chunk` holds back the last
-    ``len(token) - 1`` bytes of a chunk until the next one, so a token split
-    across two chunks is masked too; the last chunk lets everything go."""
+    A response body arrives in chunks: :meth:`chunk` holds back only the
+    tail of a chunk that could be the start of the token (the longest tail
+    that is a proper prefix of one of its forms) until the next chunk, so a
+    token split across two chunks is masked too, and a chunk that ends in
+    anything else (a streamed event's blank line) leaves at once; the last
+    chunk lets everything go."""
 
     #: The ASGI keys that are the protocol's own, never data.
     _PROTOCOL = frozenset({"type"})
@@ -256,15 +259,31 @@ class _Masker:
             return {k: self.value(x) for k, x in v.items()}
         return v
 
+    def _start_of_token(self, data: bytes) -> int:
+        """How many bytes at the end of ``data`` could be the start of the
+        token: the longest tail that is a proper prefix of one of its forms
+        (0 when none is)."""
+        best = 0
+        for raw in self.raws:
+            for k in range(min(len(raw) - 1, len(data)), best, -1):
+                if data.endswith(raw[:k]):
+                    best = k
+                    break
+        return best
+
     def chunk(self, data: bytes, more: bool) -> bytes:
-        """One body chunk, masked, with the tail a token could start in
-        held back until the next chunk (all of it when ``more`` is False)."""
+        """One body chunk, masked, with only the tail a token could start in
+        held back until the next chunk (nothing when ``more`` is False). A
+        chunk whose end cannot start the token leaves whole and at once, so
+        a streamed reply or an approval card is never held for the next
+        chunk (review 1: a fixed hold-back of the token's length held every
+        streamed event until the next one)."""
         data = self.bytes(self._held + bytes(data or b""))
         self._held = b""
-        keep = max((len(r) for r in self.raws), default=0) - 1
-        if more and keep > 0:
-            cut = max(0, len(data) - keep)
-            data, self._held = data[:cut], data[cut:]
+        if more:
+            keep = self._start_of_token(data)
+            if keep:
+                data, self._held = data[:-keep], data[-keep:]
         return data
 
     def message(self, message: dict[str, Any]) -> dict[str, Any]:

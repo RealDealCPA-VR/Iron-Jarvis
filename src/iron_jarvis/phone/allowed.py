@@ -671,6 +671,14 @@ UNDO_ON_PC = (
     "An Undo that changes who or what can reach this PC, or where your data goes, is pressed on your PC. "
     "Nothing was changed. Open this on your PC: Activity › Your day."
 )
+#: Review 1 of H-6: what an Undo is refused in when Iron Jarvis could not
+#: tell what it changes (a journal kind or record kind added later, a row or
+#: record it cannot read, a check that raised). It claims nothing about the
+#: change: UNDO_ON_PC is kept for kinds known to be put back on the PC only.
+UNDO_CANNOT_TELL = (
+    "Iron Jarvis could not tell what this Undo changes, so it is pressed on your PC. "
+    "Nothing was changed. Open this on your PC: Activity › Your day."
+)
 UNDO_KEY_ON_PC = (
     "A key is put back on your PC only, on its secure card. Nothing was changed. Open this on your PC: "
     "Activity › Your day."
@@ -728,17 +736,18 @@ def undo_refusal(journal_kind: str, pre_inline: object) -> str:
 
     FAIL CLOSED (H-6): from the phone only a journal kind in
     :data:`PHONE_UNDO_JOURNAL_KINDS`, or a record whose kind is in
-    :data:`PHONE_UNDO_KINDS`, runs; a key is refused in its own words; an
-    unknown or empty journal kind, a record kind added later, an empty or
-    unreadable record, and any check that raises are refused. Never
-    raises."""
+    :data:`PHONE_UNDO_KINDS`, runs; a key is refused in its own words, a
+    record kind in :data:`PC_UNDO_KINDS` in :data:`UNDO_ON_PC`; an unknown
+    or empty journal kind, a record kind added later, an empty or unreadable
+    record, and any check that raises are refused in
+    :data:`UNDO_CANNOT_TELL`. Never raises."""
     from .context import from_phone
 
     try:
         if not from_phone():
             return ""
     except Exception:  # noqa: BLE001 — cannot tell where it came from: refused
-        return UNDO_ON_PC
+        return UNDO_CANNOT_TELL
     try:
         kind_of_journal = str(journal_kind or "")
         if kind_of_journal in PC_UNDO_JOURNAL_KINDS:
@@ -746,15 +755,17 @@ def undo_refusal(journal_kind: str, pre_inline: object) -> str:
         if kind_of_journal in PHONE_UNDO_JOURNAL_KINDS:
             return ""
         if kind_of_journal != RECORD_JOURNAL_KIND:
-            return UNDO_ON_PC
+            return UNDO_CANNOT_TELL
         import json
 
         rec = json.loads(str(pre_inline or "{}"))
         if not isinstance(rec, dict):
-            return UNDO_ON_PC
+            return UNDO_CANNOT_TELL
         kind = rec.get("record")
         if isinstance(kind, str) and kind and kind in PHONE_UNDO_KINDS:
             return ""
-        return UNDO_ON_PC
+        if isinstance(kind, str) and kind in PC_UNDO_KINDS:
+            return UNDO_ON_PC
+        return UNDO_CANNOT_TELL
     except Exception:  # noqa: BLE001 — unreadable: refused (fails closed)
-        return UNDO_ON_PC
+        return UNDO_CANNOT_TELL
