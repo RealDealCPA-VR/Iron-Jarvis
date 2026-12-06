@@ -65,6 +65,10 @@ from iron_jarvis.providers import router as router_mod
 from iron_jarvis.providers.adapters.base import LLMAdapter, LLMResponse, ToolCall
 from iron_jarvis.tools.base import ToolResult
 
+#: H-8: no server is reached, not even one on this machine (``no_server``,
+#: tests/conftest.py): every model server here answers in process.
+pytestmark = pytest.mark.usefixtures("no_server")
+
 PLANNER = ("google", "gemini-3.8-flash")
 LOCAL = ("ollama", "qwen3:8b")
 CLOUD = ("codex-cli", "gpt-6-astra")

@@ -38,6 +38,7 @@ from iron_jarvis.phone.door import PhoneDoor
 from iron_jarvis.settings import records as R
 from iron_jarvis.tools.base import ToolContext
 from iron_jarvis.tools.permissions import PermissionMode
+from tests._fakes import phone_pc_only as PINNED
 
 INSTALL = "install-word-for-the-phone-held-tests"
 PC = "100.100.1.1"
@@ -96,7 +97,17 @@ def _ctx(p) -> ToolContext:
                        event_bus=p.event_bus, engine=p.engine, thread_id="chat_phone_held")
 
 
-@pytest.mark.parametrize("name", sorted(A.PHONE_HELD_TOOLS))
+def _held_words(name: str) -> str:
+    """H-8: a tool in the pinned table is held in ITS words, wherever
+    ``phone/allowed`` classes it today (a reclass is red here, not skipped)."""
+    if name in PINNED.PC_ONLY_TOOLS:
+        return getattr(A, PINNED.PC_ONLY_TOOLS[name][0])
+    return A.PHONE_HELD_TOOLS[name]
+
+
+# H-8: the live set AND the pinned table, so a tool moved out of
+# PHONE_HELD_TOOLS still runs here (and goes red) instead of dropping out.
+@pytest.mark.parametrize("name", sorted(set(A.PHONE_HELD_TOOLS) | set(PINNED.PC_ONLY_TOOLS)))
 async def test_a_held_tool_is_refused_in_a_turn_from_the_phone(setup, name):
     app, _door = setup
     p = app.state.platform
@@ -111,7 +122,7 @@ async def test_a_held_tool_is_refused_in_a_turn_from_the_phone(setup, name):
         FROM_PHONE.reset(token)
     assert mode is PermissionMode.DENY, "a lane would show a card the registry then refuses"
     assert got.ok is False
-    assert A.PHONE_HELD_TOOLS[name] in (got.error or ""), got.error
+    assert _held_words(name) in (got.error or ""), got.error
     assert "Open this on your PC" in got.error
     with session_scope(p.engine) as db:
         rows = db.exec(select(ToolInvocation).where(ToolInvocation.tool == name)).all()
@@ -208,7 +219,9 @@ def _undone(platform, inv_id: str) -> bool:
         return db.get(ToolInvocation, inv_id).undone_at is not None
 
 
-@pytest.mark.parametrize("kind", sorted(A.PC_UNDO_KINDS))
+# H-8: the live set AND the pinned table (a kind moved to PHONE_UNDO_KINDS
+# still runs here, and goes red).
+@pytest.mark.parametrize("kind", sorted(A.PC_UNDO_KINDS | set(PINNED.PC_ONLY_UNDO_KINDS)))
 async def test_an_undo_of_a_pc_only_kind_is_refused_on_the_phone(setup, kind):
     app, door = setup
     p = app.state.platform

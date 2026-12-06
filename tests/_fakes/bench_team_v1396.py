@@ -17,7 +17,13 @@ service or the network:
   in ``extra["rate_limits"]`` (``codex_native/adapter``'s shape);
 * ``fleet-spark`` — a LOCAL member on the user's network (its endpoint is a
   loopback address nothing listens on; the router never probes a double: it
-  has no ``_client``), writing code with Iron Jarvis's own tool names.
+  has no ``_client``), writing code with Iron Jarvis's own tool names. The
+  one thing that asks that address anything, the checks before a team's
+  first task (``harness_bench/preflight``: its model list), is answered by
+  :class:`FakeModelServer`, IN PROCESS: :func:`wire` mounts it on the app's
+  HTTP clients (``core/http.client``) for that address only (H-8: a stand-in
+  HTTP server on a loopback port once missed the 5-second bound on a loaded
+  runner, and nothing here may reach a server at all).
 
 The usage windows move the way they move in life: each answer reports the
 account's percent AFTER the call, a little higher every time, inside one
@@ -29,6 +35,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+import httpx
 
 from iron_jarvis.providers.adapters.base import LLMAdapter, LLMResponse, ToolCall
 
@@ -48,34 +56,75 @@ TASK_B = "frontier-release-ready"
 _TASK_WORDS = {TASK_A: "monthly event starting on January 31", TASK_B: "category totals are wrong"}
 
 
-_LOCAL_SERVER: Any = None
+class FakeModelServer:
+    """The local member's model server, IN PROCESS (H-8): an
+    ``httpx.MockTransport`` handler, never a socket. It lists the member's
+    models at ``/v1/models`` and ``/models`` (keyless) and records each path
+    it was asked for. :func:`wire` mounts it for :data:`LOCAL_ENDPOINT` only."""
+
+    def __init__(self, models: tuple[str, ...] = (LOCAL[1], "glm-5.3-air")) -> None:
+        self.models = models
+        self.seen: list[str] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request.url.path)
+        if request.method == "GET" and request.url.path.rstrip("/") in ("/v1/models", "/models"):
+            return httpx.Response(200, json={"data": [{"id": m} for m in self.models]})
+        return httpx.Response(404, json={"error": "not here"})
+
+
+#: The one fake model server of this test process (what it saw is read by
+#: :func:`local_server_report`).
+LOCAL_SERVER = FakeModelServer()
 
 
 def local_endpoint() -> str:
-    """v1.396.0 review: the local member's address — a keyless loopback model
-    server (one per test process, started on first use) that lists the
-    member's models, so the checks before a team's first task find the
-    member's model where the run will call it. The doubles never call it."""
-    global _LOCAL_SERVER
-    if _LOCAL_SERVER is None:
-        from tests._fakes.bench_tonight_v1396 import Gateway
+    """The local member's address: a loopback address nothing listens on,
+    answered in process by :data:`LOCAL_SERVER` once :func:`wire` ran."""
+    return LOCAL_ENDPOINT
 
-        _LOCAL_SERVER = Gateway(key="", models=(LOCAL[1], "glm-5.3-air"))
-    return f"http://127.0.0.1:{_LOCAL_SERVER.port}"
+
+def mount_in_process(monkeypatch: Any, origin: str, handle: Any) -> None:
+    """Every HTTP client the app makes (``core/http.client`` /
+    ``async_client``) answers ``origin`` (``http://host:port``) from
+    ``handle`` (an ``httpx.Request`` -> ``httpx.Response`` function), in
+    process, through the app's own client (its headers, its no-redirects);
+    every other address is untouched, and a test that refuses the network
+    still refuses it. Mounting the same origin again keeps the first."""
+    from iron_jarvis.core import http as core_http
+
+    origin = origin.rstrip("/")
+    real_client, real_async = core_http.client, core_http.async_client
+
+    def mounted(kw: dict[str, Any], transport: Any) -> dict[str, Any]:
+        mounts = dict(kw.pop("mounts", None) or {})
+        mounts.setdefault(origin, transport)
+        kw["mounts"] = mounts
+        return kw
+
+    def client(**kw: Any) -> Any:
+        return real_client(**mounted(kw, httpx.MockTransport(handle)))
+
+    def async_client(**kw: Any) -> Any:
+        async def handle_async(request: httpx.Request) -> httpx.Response:
+            return handle(request)
+
+        return real_async(**mounted(kw, httpx.MockTransport(handle_async)))
+
+    monkeypatch.setattr(core_http, "client", client)
+    monkeypatch.setattr(core_http, "async_client", async_client)
+
+
+def mount_local_server(monkeypatch: Any, server: FakeModelServer = LOCAL_SERVER) -> None:
+    """:data:`LOCAL_ENDPOINT` answered by ``server``, in process."""
+    mount_in_process(monkeypatch, LOCAL_ENDPOINT, server.handle)
 
 
 def local_server_report() -> str:
-    """What the stand-in model server saw, for a failure's words. A team
-    check once said the stand-in "did not answer within 5 seconds" on a
-    runner (Tests 46157643141) and passed on its retry; the words did not say
-    whether the request ever reached it. This says so next time."""
-    if _LOCAL_SERVER is None:
-        return "the stand-in model server was never started"
-    seen = [path for path, _had in list(_LOCAL_SERVER.seen)]
-    alive = bool(_LOCAL_SERVER.thread.is_alive())
-    return (f"the stand-in model server on port {_LOCAL_SERVER.port}: its thread is "
-            f"{'running' if alive else 'NOT running'}; {len(seen)} request(s) reached it in this process, "
-            f"the last ones {seen[-4:]}")
+    """What the fake model server saw, for a failure's words."""
+    seen = list(LOCAL_SERVER.seen)
+    return (f"the fake model server for {LOCAL_ENDPOINT} (in process, no socket) was asked "
+            f"{len(seen)} time(s) in this process, the last ones {seen[-4:]}")
 
 
 def solution(task_id: str, rel: str) -> str:
@@ -188,8 +237,8 @@ class Double(LLMAdapter):
         if provider == LOCAL[0]:
             # On the user's own network (egress reads the endpoint); the
             # router's liveness probe needs a ``_client``, which a double lacks.
-            # v1.396.0 review: a REAL loopback server lists its models there
-            # (the checks before a team's first task ask it once).
+            # The checks before a team's first task ask this address for its
+            # models once: :func:`wire` answers it in process (H-8).
             self._endpoint = local_endpoint()
 
     def capabilities(self):
@@ -264,13 +313,16 @@ class Double(LLMAdapter):
 
 def wire(platform: Any, monkeypatch: Any, *, epoch: float = 1_900_000_000.0) -> World:
     """The doubles on ``platform``'s real provider manager; every provider
-    there; a reading clock the test controls (one second per answer)."""
+    there; the local member's model server answered in process
+    (:func:`mount_local_server`); a reading clock the test controls (one
+    second per answer)."""
     from iron_jarvis.harness_bench import runners as R
     from iron_jarvis.providers import router as router_mod
 
     world = World(calls=[], alone_helper=False, team_words=None,
                   claude=Windows(start=20.0, step=0.5, resets=(int(epoch) + 4 * 3600, int(epoch) + 5 * 86400)),
                   codex=Windows(start=40.0, step=1.0, resets=(int(epoch) + 3 * 3600, int(epoch) + 6 * 86400)))
+    mount_local_server(monkeypatch)
     mgr = platform.providers
     for name in PROVIDERS:
         mgr.register(name, lambda model=None, n=name: Double(n, model, world))

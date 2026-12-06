@@ -305,3 +305,56 @@ def test_the_12b_files_carry_the_guard():
     ):
         src = (root / name).read_text(encoding="utf-8")
         assert 'pytestmark = pytest.mark.usefixtures("no_network")' in src, name
+
+
+def test_no_server_refuses_this_machine_too_and_keeps_an_event_loop():
+    """H-8: ``NetworkGuard(loopback=False)`` (the ``no_server`` fixture)
+    refuses a connection to a server listening on THIS machine, at the
+    socket, httpx and event-loop doors, and records each; a new event loop
+    still builds (its self-pipe is the one socket pair that connects)."""
+    import asyncio
+
+    import httpx
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    mp = pytest.MonkeyPatch()
+    try:
+        guard = NetworkGuard(loopback=False).install(mp)
+        with pytest.raises(NetworkRefused):
+            socket.create_connection(("127.0.0.1", port), timeout=5)
+        with pytest.raises(httpx.ConnectError):
+            httpx.get(f"http://127.0.0.1:{port}/v1/models", timeout=5)
+        loop = asyncio.new_event_loop()
+        try:
+            with pytest.raises(NetworkRefused):
+                loop.run_until_complete(asyncio.open_connection("127.0.0.1", port))
+        finally:
+            loop.close()
+    finally:
+        mp.undo()
+        listener.close()
+    assert guard.attempts == [f"a connection to 127.0.0.1:{port} on this machine"], guard.attempts
+    assert "on this machine" in guard.report()
+    # The default guard leaves loopback open (unchanged).
+    assert NetworkGuard().loopback is True
+
+
+def test_the_bench_files_reach_no_server():
+    """H-8: every benchmark pin built on the team worlds runs with
+    ``no_server`` on, and their model servers are in process (no HTTP server
+    on a port)."""
+    root = Path(__file__).parent
+    for name in (
+        "test_harness_bench_team_v1396.py", "test_harness_bench_helpers_ledger_v1396.py",
+        "test_harness_bench_product_path_v14250.py", "test_harness_bench_team_review_v1396.py",
+        "test_session_team_bench_v1403.py", "test_team_first_bench_v1400.py",
+        "test_team_first_tonight_v1400.py", "test_team_review_finish_v1401.py",
+    ):
+        src = (root / name).read_text(encoding="utf-8")
+        assert 'pytestmark = pytest.mark.usefixtures("no_server")' in src, name
+    for name in ("bench_team_v1396.py", "bench_tonight_v1396.py"):
+        src = (root / "_fakes" / name).read_text(encoding="utf-8")
+        assert "HTTPServer" not in src and "serve_forever" not in src, name

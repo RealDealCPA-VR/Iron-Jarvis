@@ -1147,6 +1147,26 @@ def no_network():
         pytest.fail(guard.report(), pytrace=False)
 
 
+@pytest.fixture
+def no_server():
+    """H-8: ``no_network`` and MORE: a connection to THIS machine is refused
+    too (``NetworkGuard(loopback=False)``; only an event loop's own socket
+    pair still connects), so a test whose stand-ins are all in process proves
+    it reaches no server at all. Fails the test at teardown naming each
+    address it tried, even when the code under test swallowed the refusal.
+    Opt-in per module (``pytestmark = pytest.mark.usefixtures("no_server")``)."""
+    from tests._fakes.no_network import NetworkGuard
+
+    mp = pytest.MonkeyPatch()
+    guard = NetworkGuard(loopback=False).install(mp)
+    try:
+        yield guard
+    finally:
+        mp.undo()
+    if guard.attempts:
+        pytest.fail(guard.report(), pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _network_guard_when_asked(request):
     """``IJ_TEST_NO_NETWORK=1``: the ``no_network`` guard on every test."""

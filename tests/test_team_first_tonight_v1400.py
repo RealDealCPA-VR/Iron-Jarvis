@@ -31,6 +31,10 @@ from iron_jarvis.harness_bench import team_report as TRP
 from tests._fakes import bench_team_v1396 as W
 from tests._fakes import bench_tonight_v1396 as N
 
+#: H-8: no server is reached, not even one on this machine (``no_server``,
+#: tests/conftest.py): every model server here answers in process.
+pytestmark = pytest.mark.usefixtures("no_server")
+
 BOTH = f"{W.TASK_A},{W.TASK_B}"
 
 

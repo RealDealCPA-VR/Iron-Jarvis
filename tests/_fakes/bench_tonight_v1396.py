@@ -8,20 +8,25 @@ The doer's world (``bench_team_v1396``) runs its local member as a FLEET node
   code test) — a LiteLLM-style gateway that wants a key;
 * ``codex`` on ``codex-cli`` / ``gpt-6-astra`` (roles code review).
 
-This world is that team. The gateway is a REAL HTTP server on a loopback port
-nothing else uses (never 8787 / 8788 / 8765): it lists its models at
-``/v1/models`` and answers 401 without the key, so the checks before a night
-are proven against a server, not a stub. The models themselves are the doer's
-adapter doubles (no CLI, no network): the doubles never touch the gateway.
+This world is that team. The gateway answers IN PROCESS (H-8): :func:`wire`
+mounts it on the app's own HTTP clients (``core/http.client``) for its
+loopback address only, so the checks before a night run the app's real probe
+and its real client (the key header, no redirects) and the gateway reads
+what arrived; no socket is opened. It lists its models at ``/v1/models`` and
+answers 401 without the key; closed, it cannot be reached. (It was a real
+HTTP server on a loopback port; one like it missed the 5-second bound on a
+loaded runner, Release 47667137964, and a test reaches no server at all.)
+The models themselves are the doer's adapter doubles (no CLI, no network):
+the doubles never touch the gateway.
 """
 
 from __future__ import annotations
 
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import itertools
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from tests._fakes import bench_team_v1396 as W
 
@@ -54,54 +59,48 @@ def team_toml(*, local_model: str = LOCAL[1], extra_glm: str = "", extra_codex: 
     )
 
 
+#: The fake gateways' ports: loopback addresses nothing listens on (never
+#: 8787 / 8788 / 8765); each gateway is answered in process, by its port.
+_PORTS = itertools.count(47130)
+
+
 class Gateway:
-    """A loopback model gateway: ``GET /v1/models`` lists :data:`LISTED`
-    (401 without the key when ``key`` is set); every request is recorded
-    (path, whether the key came — never the value)."""
+    """A model gateway answered in process: ``GET /v1/models`` lists
+    :data:`LISTED` (401 without the key when ``key`` is set); every request
+    is recorded (path, whether the key came — never the value). After
+    :meth:`close` it cannot be reached (a connection error, as a server that
+    is down). Mounted by :func:`wire` (or ``W.mount_in_process``)."""
 
     def __init__(self, *, key: str = KEY, models: tuple[str, ...] = LISTED) -> None:
         self.key = key
         self.models = models
         self.seen: list[tuple[str, bool]] = []
-        gateway = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802 — the stdlib's name
-                auth = self.headers.get("Authorization", "")
-                had = bool(gateway.key) and auth == f"Bearer {gateway.key}"
-                gateway.seen.append((self.path, had))
-                if gateway.key and not had:
-                    self.send_response(401)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(b'{"error": "unauthorized"}')
-                    return
-                if self.path.rstrip("/") in ("/v1/models", "/models"):
-                    body = json.dumps({"data": [{"id": m} for m in gateway.models]}).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                self.send_response(404)
-                self.end_headers()
-
-            def log_message(self, *a: Any) -> None:  # quiet
-                pass
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.port = self.server.server_address[1]
+        self.closed = False
+        self.port = next(_PORTS)
         assert self.port not in (8787, 8788, 8765)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.closed:
+            raise httpx.ConnectError("the gateway is down", request=request)
+        auth = request.headers.get("Authorization", "")
+        had = bool(self.key) and auth == f"Bearer {self.key}"
+        self.seen.append((request.url.path, had))
+        if self.key and not had:
+            return httpx.Response(401, json={"error": "unauthorized"})
+        if request.method == "GET" and request.url.path.rstrip("/") in ("/v1/models", "/models"):
+            return httpx.Response(200, json={"data": [{"id": m} for m in self.models]})
+        return httpx.Response(404)
+
+    @property
+    def origin(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/v1"
+        return f"{self.origin}/v1"
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.closed = True
 
 
 class TonightDouble(W.Double):
@@ -136,8 +135,8 @@ def point_custom(platform: Any, url: str, model: str = LOCAL[1]) -> None:
 def wire(platform: Any, monkeypatch: Any, *, gateway: Gateway | None, save_key: bool = True,
          epoch: float = 1_900_000_000.0) -> W.World:
     """Tonight's doubles on ``platform``'s real manager, the custom endpoint
-    pointed at ``gateway`` (its key saved in the home's vault when
-    ``save_key``), a reading clock the test controls."""
+    pointed at ``gateway`` (answered in process; its key saved in the home's
+    vault when ``save_key``), a reading clock the test controls."""
     from iron_jarvis.harness_bench import runners as R
     from iron_jarvis.providers import router as router_mod
 
@@ -145,6 +144,7 @@ def wire(platform: Any, monkeypatch: Any, *, gateway: Gateway | None, save_key: 
                     claude=W.Windows(start=20.0, step=0.5, resets=(int(epoch) + 4 * 3600, int(epoch) + 5 * 86400)),
                     codex=W.Windows(start=40.0, step=1.0, resets=(int(epoch) + 3 * 3600, int(epoch) + 6 * 86400)))
     if gateway is not None:
+        W.mount_in_process(monkeypatch, gateway.origin, gateway.handle)
         point_custom(platform, gateway.url)
         if save_key:
             platform.secrets.set("custom_api_key", gateway.key)

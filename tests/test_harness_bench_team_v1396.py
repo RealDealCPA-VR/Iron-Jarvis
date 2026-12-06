@@ -42,6 +42,13 @@ from iron_jarvis.harness_bench.runners import JarvisRunner
 from iron_jarvis.platform import build_platform
 from tests._fakes import bench_team_v1396 as W
 
+#: H-8: no server is reached, not even one on this machine (``no_server``,
+#: tests/conftest.py). The team's local member once missed the 5-second bound
+#: on a loaded runner because its model list was asked of a stand-in HTTP
+#: server on a loopback port (Release 47667137964, passed only on its retry);
+#: its model server now answers in process (``W.mount_local_server``).
+pytestmark = pytest.mark.usefixtures("no_server")
+
 TASKS = load_tasks()
 BOTH = [W.TASK_A, W.TASK_B]
 
@@ -53,7 +60,7 @@ def _spec(tmp_path: Path, **kw) -> T.TeamSpec:
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, monkeypatch, no_server):
     monkeypatch.setenv("IRON_PROXY_DATA_DIR", str(tmp_path / "ipd"))
     platform = build_platform(str(tmp_path / "root"))
     w = W.wire(platform, monkeypatch)
@@ -81,8 +88,14 @@ def _by(res):
 # --------------------------------------------------------------------------- #
 
 
-async def test_the_team_row_beside_claude_alone_answers_the_question(world, tmp_path):
+async def test_the_team_row_beside_claude_alone_answers_the_question(world, tmp_path, no_server):
+    asked = len(W.LOCAL_SERVER.seen)
     team = await _team(world, tmp_path)
+    # H-8: the checks before the team's first task asked the local member's
+    # model server for its models, and it answered IN PROCESS: nothing tried
+    # to connect anywhere, not even to this machine.
+    assert "/v1/models" in W.LOCAL_SERVER.seen[asked:], W.local_server_report()
+    assert no_server.attempts == [], no_server.report()
     # The team's members are gone from the home once it ended: the next row
     # (Claude alone, in the SAME home) sees no team.
     assert not [r for r in world.platform.agents_registry.list() if r.name in ("glm", "codex")]
@@ -371,7 +384,7 @@ def test_a_record_of_several_receipts_may_sit_one_rounding_per_receipt_away():
 # --------------------------------------------------------------------------- #
 
 
-def test_the_command_line_runs_a_team_from_its_file(tmp_path, monkeypatch):
+def test_the_command_line_runs_a_team_from_its_file(tmp_path, monkeypatch, no_server):
     from typer.testing import CliRunner
 
     from iron_jarvis.harness_bench import bench as bench_mod

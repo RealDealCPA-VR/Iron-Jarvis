@@ -27,12 +27,19 @@ every host it tried to reach.
 Loopback stays open (the in-process test servers, asyncio's self-pipe, a local
 MCP child's own sockets). Child processes are NOT covered — a stand-in child
 must itself be local.
+
+``NetworkGuard(loopback=False)`` (H-8) refuses loopback too: a test whose
+stand-ins are all in process (an injected fake, never a server on a port)
+proves it reaches NO server, not even one on this machine. Only the socket
+pair Python builds for an event loop's self-pipe on Windows
+(``socket._fallback_socketpair``) still connects.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import socket
+import sys
 import threading
 from typing import Any, Callable
 
@@ -81,8 +88,10 @@ class NetworkGuard:
     TRIPWIRE where the real primitives would be (the guard's own proof), so
     even a broken guard cannot reach anyone."""
 
-    def __init__(self, real: "dict[str, Callable[..., Any]] | None" = None) -> None:
+    def __init__(self, real: "dict[str, Callable[..., Any]] | None" = None, *, loopback: bool = True) -> None:
         self.attempts: list[str] = []
+        #: False (H-8): a connection to this machine is refused as well.
+        self.loopback = loopback
         self._lock = threading.Lock()
         self.real: dict[str, Callable[..., Any]] = {
             "getaddrinfo": socket.getaddrinfo,
@@ -112,13 +121,15 @@ class NetworkGuard:
         )
 
     # -- the doors -------------------------------------------------------------
-    def _check_address(self, family: Any, address: Any, how: str) -> None:
+    def _check_address(self, family: Any, address: Any, how: str, *, self_pipe: bool = False) -> None:
         if family == getattr(socket, "AF_UNIX", object()):
             return
         if isinstance(address, tuple) and address:
             host, port = address[0], (address[1] if len(address) > 1 else "")
             if not is_local_host(host):
                 raise self._refuse(f"{how} {_strip(host)}:{port}")
+            if not self.loopback and not self_pipe:
+                raise self._refuse(f"{how} {_strip(host)}:{port} on this machine")
 
     def install(self, monkeypatch: Any) -> "NetworkGuard":
         guard = self
@@ -139,12 +150,16 @@ class NetworkGuard:
                 raise guard._refuse(f"a DNS lookup of {_strip(host)}")
             return real["gethostbyname_ex"](host)
 
+        pair = getattr(getattr(socket, "_fallback_socketpair", None), "__code__", None)
+
         def connect(sock, address):
-            guard._check_address(sock.family, address, "a connection to")
+            guard._check_address(sock.family, address, "a connection to",
+                                 self_pipe=pair is not None and sys._getframe(1).f_code is pair)
             return real["connect"](sock, address)
 
         def connect_ex(sock, address):
-            guard._check_address(sock.family, address, "a connection to")
+            guard._check_address(sock.family, address, "a connection to",
+                                 self_pipe=pair is not None and sys._getframe(1).f_code is pair)
             return real["connect_ex"](sock, address)
 
         monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)

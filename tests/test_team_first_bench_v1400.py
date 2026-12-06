@@ -39,6 +39,10 @@ from iron_jarvis.harness_bench.runners import JarvisRunner
 from iron_jarvis.platform import build_platform
 from tests._fakes import bench_team_v1396 as W
 
+#: H-8: no server is reached, not even one on this machine (``no_server``,
+#: tests/conftest.py): every model server here answers in process.
+pytestmark = pytest.mark.usefixtures("no_server")
+
 TASKS = load_tasks()
 BOTH = [W.TASK_A, W.TASK_B]
 

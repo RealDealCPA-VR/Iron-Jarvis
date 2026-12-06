@@ -55,6 +55,10 @@ from iron_jarvis.harness_bench.runners import (
 from iron_jarvis.platform import build_platform
 from iron_jarvis.providers.adapters.base import LLMResponse, ProviderError, ToolCall
 
+#: H-8: no server is reached, not even one on this machine (``no_server``,
+#: tests/conftest.py): every model server here answers in process.
+pytestmark = pytest.mark.usefixtures("no_server")
+
 FIXTURES = Path(__file__).parent / "fixtures"
 SOLUTIONS = FIXTURES / "harness_bench_solutions"
 TASKS = {t.id: t for t in load_tasks()}
