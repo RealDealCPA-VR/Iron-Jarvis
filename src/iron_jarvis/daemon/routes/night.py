@@ -1063,7 +1063,9 @@ async def _seal_or_say(d: Any, task: dict[str, Any], thread_id: str, git: dict[s
             raise CreateRefused(UNATTENDED_REFUSAL)
         raise _StoppedWhileStarting()
     try:
-        await asyncio.to_thread(S.update, engine, thread_id, setup={R.SETUP_KEY: spec})
+        # 29-b: the night HOLDS its task sealed (its record reads every row):
+        # the session's "Sealed room" switch cannot be turned off.
+        await asyncio.to_thread(S.update, engine, thread_id, setup={R.SETUP_KEY: spec, R.HOLDS_KEY: ["night"]})
         R.seal(thread_id, spec)
         room = await asyncio.to_thread(R.room_for, thread_id, spec, home=home, engine=engine)
         await asyncio.to_thread(room.start)

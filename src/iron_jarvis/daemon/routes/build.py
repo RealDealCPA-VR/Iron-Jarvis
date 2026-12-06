@@ -229,6 +229,11 @@ class BuildSessionCreate(BaseModel):
     #: only; now a carry that cannot be kept refuses the whole create.
     local_only: bool | None = None
     cap: dict[str, Any] | None = None
+    #: 29-b (R4.33): the start box's "Sealed room" switch — the session starts
+    #: on its OWN copy of the folder (a branch) with its sealed room on
+    #: (``harness/sealed_session``). Refused in words, nothing made, when the
+    #: room is not available here or the folder's room is not set up.
+    sealed: bool | None = None
     #: Idea 39 (39-b): "Start a coding session here" in a chat — the chat it
     #: was pressed in (kept in the session's setup as ``chat_thread_id``; its
     #: live card is written there and the first reply comes home there), the
@@ -4055,6 +4060,12 @@ async def start_build_turn(d: Any, thread_id: str, text: str, turn_id: str, *,
             # v1.398.0: words for the MODEL only (a night task's "use your
             # team"); the question line keeps what was asked.
             model_text = (model_text + "\n\n" + model_note.strip()).strip()
+        if resume is None and isinstance(setup, dict) and setup.get("sealed") is True:
+            # 29-b: a session the USER sealed — where its commands run, for the
+            # model only (the question line keeps what was asked).
+            from ...harness.sealed_session import MODEL_NOTE as _SEALED_NOTE
+
+            model_text = (model_text + "\n\n" + _SEALED_NOTE).strip()
         if noted and resume is None:
             # v1.544.0: what the MODEL reads for the comments — the user's
             # words outside the fence, the path and the quoted code masked,
@@ -5677,6 +5688,22 @@ def register(app: FastAPI, d: Any) -> None:
             if await asyncio.to_thread(thread_local_only, engine, chat):
                 body.local_only = True
         body.chat_thread_id = chat
+        if body.sealed:
+            # 29-b: a sealed session works on its own copy (never the folder
+            # itself) and needs the folder's room set up first: checked
+            # BEFORE anything is made.
+            from ...harness import sealed_session as _SS
+            from .build_sealed import refusal as _sealed_refusal
+
+            if not (body.folder or "").strip():
+                return _sealed_refusal(_SS.SealRefused(_SS.NO_FOLDER, status=400, code=_SS.CODE_NEEDS_COPY))
+            if body.branch is False:
+                return _sealed_refusal(_SS.SealRefused(_SS.NEEDS_COPY, status=400, code=_SS.CODE_NEEDS_COPY))
+            body.branch = True
+            try:
+                await asyncio.to_thread(_SS.folder_ready, d.platform, S.resolved_folder(body.folder))
+            except _SS.SealRefused as exc:
+                return _sealed_refusal(exc)
         turn = clean_turn(body.request_turn) if chat else ""
         guard = f"code:{turn}" if turn else ""
         async with held(engine, guard):
@@ -5692,6 +5719,22 @@ def register(app: FastAPI, d: Any) -> None:
                         view["started_turn"] = earlier.get("turn", "")
                         return view
             view = await _make_build_session(body)
+            if body.sealed:
+                # 29-b: its switch on and its room's setup started; a refusal
+                # now leaves no session behind.
+                from ...harness import sealed_session as _SS
+                from .build_sealed import refusal as _sealed_refusal
+                from .build_sealed import start_setup as _sealed_setup
+
+                made = str(view.get("id") or "")
+                try:
+                    plan = await asyncio.to_thread(_SS.turn_on, d.platform, made)
+                except _SS.SealRefused as exc:
+                    with contextlib.suppress(Exception):
+                        await delete_build_session(made, only_if_empty="1")
+                    return _sealed_refusal(exc)
+                _sealed_setup(d, made, plan)
+                view = await asyncio.to_thread(_full_view, await asyncio.to_thread(_session_or_404, made))
             if not first:
                 return view
             sid = str(view.get("id") or "")
@@ -5845,10 +5888,14 @@ def register(app: FastAPI, d: Any) -> None:
         never a process started). Sync: the threadpool runs it."""
         from ...core import procs
         from ...harness.process import program_rows
+        from ...harness.sealed_session import room_view
 
-        _session_or_404(thread_id)
+        row = _session_or_404(thread_id)
         session = S.session_id_for(thread_id)
-        return {"programs": program_rows(session), "others": procs.kept_running(session)}
+        out: dict[str, Any] = {"programs": program_rows(session), "others": procs.kept_running(session)}
+        # 29-b: what the session's sealed room holds (None when not sealed).
+        out["room"] = room_view(d.platform, thread_id, _setup_of(row))
+        return out
 
     @app.post("/build/sessions/{thread_id}/programs/{program_id}/stop")
     def stop_build_session_program(thread_id: str, program_id: str) -> dict[str, Any]:

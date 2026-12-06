@@ -5112,6 +5112,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import build_evidence as _build_evidence_routes
 
     _build_evidence_routes.register(app, d)
+    # R4.33 (29-b, harness/sealed_session): a session's own "Sealed room"
+    # switch.
+    from .routes import build_sealed as _build_sealed_routes
+
+    _build_sealed_routes.register(app, d)
     # Open a file in VS Code / Cursor at a line (v1.405.0, harness/
     # code_editor): the coding session's review pane, steps and findings.
     from .routes import editor as _editor_routes

@@ -1,0 +1,475 @@
+"""ANY SESSION YOU CHOOSE, IN THE SEALED ROOM (next leaps 29-b, master plan R4.33).
+
+29-a sealed the night's tasks. Here a Chat › Code session is sealed BY THE
+USER: a "Sealed room" switch in the session's menu and in the start box. The
+room itself, its refusals and its Stop are ``sandbox/room``; this module is
+the SWITCH: when a session may be sealed, what turning it on and off does,
+and what the screen says about it.
+
+* THE SWITCH IS THE SESSION'S OWN (``setup.sealed``, ``room.SWITCH_KEY``), like
+  Local only's. It is written ONLY here (and the night writes its own spec);
+  a session PATCH has no field for it. Whether a call runs in the room is
+  still decided beneath ``shell`` and ``process_start``, keyed on the session
+  (``room.sealed_spec``), never on a model argument.
+* ON needs a session with its OWN COPY of the folder (a session on its own
+  branch: the room holds only that copy, never the folder itself), a room
+  that works on this PC, and the folder's room set up (the yes on the card
+  that names the image, where it comes from and the install step, D-29.2 and
+  D-29.3 — the same answer the Tonight card keeps). The memory says "getting
+  ready" BEFORE the switch is written, so no command of the session can run
+  on the PC in between; then the folder's setup step runs (``night_room.
+  prepare``: the image, then the install with the network on, on the BASE
+  commit, before any model writes a line) and the room starts. Until it is
+  ready EVERY command refuses in words (``room.PENDING``); nothing runs on the
+  PC instead.
+* OFF ASKS: the route refuses an off without ``confirm`` (the page's ask, the
+  chat tool's card), and a HELD session never turns it off (``room.HOLDS_KEY``:
+  the night holds its task sealed, since its record reads every command row).
+  The hold check and the write are ONE transaction under the conversation
+  write lock. Off removes the room (its programs end with it; its history
+  copy moves to the trash) and the session's next commands run as before.
+* "SEALED" ON THE SCREEN is what the session's setup says (``view``); "sealed"
+  on a record is still read from the ledger (``night_room.record_words``).
+
+Every function here BLOCKS (SQLite, the engine) but :func:`run_setup`;
+callers on the event loop use ``asyncio.to_thread``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+#: The words of the switch.
+NEEDS_COPY = (
+    "The sealed room holds only a session's own copy of the folder, and this session works in the folder "
+    "itself. Start a new session with the sealed room on: it gets its own copy."
+)
+NO_FOLDER = "A session with no folder cannot use the sealed room: start one in a folder."
+HELD = (
+    "The night shift runs this session's task in the sealed room, so the sealed room stays on for it."
+)
+OFF_ASK = (
+    "Turn off the sealed room for this session? Its next commands run on your PC, as you, and can reach "
+    "your other folders and the network."
+)
+SET_UP_FIRST = "This folder's sealed room has not been set up yet."
+GETTING_READY = "the sealed room is still getting ready"
+SETUP_FAILED = "its setup failed: {why}"
+GONE = "That coding session no longer exists."
+#: For the MODEL of a session the user sealed (``routes/build.start_build_turn``).
+MODEL_NOTE = (
+    "Your commands run in a sealed room: a Linux machine (sh, not Windows) that holds only this session's "
+    "copy of the folder at /workspace, with no network and none of the PC's other files. The project's "
+    "packages were installed there when the room was set up, and nothing can be downloaded now. A program "
+    "you start in the background (a dev server) runs in the room too; when it serves a port the room's page "
+    "door opens, process_start says the address on this PC where its page can be seen."
+)
+#: The codes a refusal carries, for the page.
+CODE_CONFIRM = "confirm"
+CODE_HELD = "held"
+CODE_SETUP = "room_setup"
+CODE_NOT_AVAILABLE = "not_available"
+CODE_NEEDS_COPY = "needs_copy"
+#: The states the screen shows.
+READY = "ready"
+GETTING_READY_STATE = "getting_ready"
+NOT_READY = "not_ready"
+
+
+class SealRefused(Exception):
+    """The switch could not change; ``str()`` is plain words."""
+
+    def __init__(self, words: str, *, status: int = 409, code: str = "", card: "dict[str, Any] | None" = None):
+        super().__init__(words)
+        self.status = status
+        self.code = code
+        self.card = card
+
+
+#: The switch's own lock: one change of one session's switch at a time (the
+#: memory and the setup move together under it).
+_LOCK = threading.Lock()
+#: thread id -> {"state": getting_ready | failed, "why": str, "box": {...}}
+_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _engine_of(platform: Any) -> Any:
+    return getattr(platform, "engine", None)
+
+
+def _home_of(platform: Any) -> Any:
+    return getattr(getattr(platform, "config", None), "home", None)
+
+
+# --------------------------------------------------------------------------- #
+# what the screen says
+# --------------------------------------------------------------------------- #
+
+
+def view(thread_id: str, setup: Any) -> "dict[str, Any] | None":
+    """``sealed`` on a session's view: None when it is not sealed; else
+    ``{on, held, state, why, image, ports}`` — ``state`` ready (its room is
+    set up), getting_ready (its setup step runs now) or not_ready (``why``
+    says why; every command refuses). PURE but for the in-memory job."""
+    from ..sandbox import room as R
+
+    if not isinstance(setup, dict):
+        return None
+    spec = R.clean_spec(setup.get(R.SETUP_KEY))
+    on = spec is not None or setup.get(R.SWITCH_KEY) is True
+    if not on:
+        return None
+    # No lock here: a session's view can be built inside another writer's
+    # transaction, and one dict read is whole (the job is replaced, never
+    # changed in place, except its state words).
+    job = dict(_JOBS.get(str(thread_id)) or {})
+    if spec is not None:
+        state, why = READY, ""
+    elif job.get("state") == GETTING_READY_STATE:
+        state, why = GETTING_READY_STATE, ""
+    else:
+        state = NOT_READY
+        why = str(job.get("why") or "") or R.NOT_FINISHED
+    return {
+        "on": True,
+        "held": bool(R.clean_holds(setup.get(R.HOLDS_KEY))),
+        "state": state,
+        "why": why,
+        "image": (spec or {}).get("image", ""),
+        "ports": list((spec or {}).get("ports") or []),
+    }
+
+
+def list_mark(setup: Any) -> bool:
+    """A list row's "Sealed" mark: the session's switch is on or its room is
+    set up. PURE."""
+    from ..sandbox import room as R
+
+    if not isinstance(setup, dict):
+        return False
+    return setup.get(R.SWITCH_KEY) is True or R.clean_spec(setup.get(R.SETUP_KEY)) is not None
+
+
+# --------------------------------------------------------------------------- #
+# turning it on
+# --------------------------------------------------------------------------- #
+
+
+def _folder_of(setup: dict[str, Any], git: "dict[str, Any] | None") -> str:
+    return str((git or {}).get("checkout") or setup.get("workspace_dir") or "")
+
+
+def folder_ready(platform: Any, folder: str) -> "dict[str, Any]":
+    """For a NEW session in ``folder`` (the start box): the folder's room
+    recipe when it may start sealed. Raises :class:`SealRefused` — the room is
+    not available here (``not_available``), or the folder's room is not set
+    up (``room_setup``, with the card the page shows). BLOCKING."""
+    from ..sandbox import room as R
+    from . import folder_defaults as FD
+    from . import night_room as NR
+
+    st = R.status()
+    if not st.ready:
+        raise SealRefused(f"{_sentence(st.reason or R.NO_ENGINE)}", code=CODE_NOT_AVAILABLE)
+    kept = FD.read_room(_engine_of(platform), folder)
+    if kept is None or kept.get("answer") != "yes":
+        raise SealRefused(SET_UP_FIRST, code=CODE_SETUP,
+                          card=NR.card(folder, st.engine.label if st.engine else ""))
+    return kept
+
+
+def _sentence(text: str) -> str:
+    t = " ".join(str(text or "").split())
+    return t if t.endswith((".", "!", "?")) else t + "."
+
+
+def check_on(platform: Any, thread_id: str) -> "tuple[dict[str, Any], dict[str, Any], str]":
+    """``(recipe, git facts, folder)`` when the session may be sealed now;
+    raises :class:`SealRefused` in words otherwise. BLOCKING."""
+    from . import sessions as S
+    from .branches import facts_of
+
+    row = S.get_row(_engine_of(platform), thread_id)
+    if row is None:
+        raise SealRefused(GONE, status=404)
+    setup = S._setup(row)
+    if setup.get(S.NO_FOLDER_KEY) is True:
+        raise SealRefused(NO_FOLDER, code=CODE_NEEDS_COPY)
+    git = facts_of(setup)
+    if not git or not git.get("worktree") or git.get("removed_at"):
+        raise SealRefused(NEEDS_COPY, code=CODE_NEEDS_COPY)
+    folder = _folder_of(setup, git)
+    recipe = folder_ready(platform, folder)
+    return recipe, git, folder
+
+
+def _write_switch(engine: Any, thread_id: str, change: Any) -> dict[str, Any]:
+    """Read the session's setup, let ``change(setup)`` check it and change it
+    (it raises :class:`SealRefused` to refuse), and write it back — the check
+    and the write in ONE transaction under the conversation write lock (a
+    hold the night writes meanwhile cannot slip between them). Returns the
+    setup written. BLOCKING."""
+    from ..core.db import CONVERSATION_WRITE_LOCK, session_scope
+    from ..core.models import ChatThreadRecord
+    from ..daemon.routes.chat import _clean_setup
+    from . import sessions as S
+
+    with CONVERSATION_WRITE_LOCK, session_scope(engine) as db:
+        row = db.get(ChatThreadRecord, str(thread_id or ""))
+        if row is None or not S.is_build_thread(row):
+            raise SealRefused(GONE, status=404)
+        setup = S._setup(row)
+        change(setup)
+        row.setup_json = _clean_setup(setup)
+        db.add(row)
+        db.commit()
+        try:
+            return json.loads(row.setup_json or "{}")
+        except ValueError:
+            return {}
+
+
+def turn_on(platform: Any, thread_id: str) -> "dict[str, Any] | None":
+    """Turn the session's switch ON. Returns ``{recipe, git, folder}`` for
+    :func:`run_setup` when its room must be set up now, or None when it is
+    already sealed and ready (or its setup is already running). Raises
+    :class:`SealRefused` in words. BLOCKING."""
+    from ..sandbox import room as R
+
+    recipe, git, folder = check_on(platform, thread_id)
+    thread = str(thread_id)
+    with _LOCK:
+        job = _JOBS.get(thread)
+        if job is not None and job.get("state") == GETTING_READY_STATE:
+            return None
+        # Memory FIRST: from this moment no command of the session runs on the
+        # PC (it refuses "getting ready"), before the switch is even written.
+        before = R._SEALED.get(thread, "unknown")  # noqa: SLF001 — put back if the write fails
+        already: dict[str, Any] = {}
+
+        def _on(setup: dict[str, Any]) -> None:
+            spec = R.clean_spec(setup.get(R.SETUP_KEY))
+            if spec is not None:
+                already["spec"] = spec
+            setup[R.SWITCH_KEY] = True
+
+        R.seal_pending(thread, GETTING_READY, getting_ready=True)
+        try:
+            _write_switch(_engine_of(platform), thread, _on)
+        except BaseException:
+            with R._LOCK:  # noqa: SLF001
+                if before == "unknown":
+                    R._SEALED.pop(thread, None)  # noqa: SLF001
+                else:
+                    R._SEALED[thread] = before  # noqa: SLF001
+            raise
+        if already.get("spec") is not None:
+            R.seal(thread, already["spec"])
+            return None
+        _JOBS[thread] = {"state": GETTING_READY_STATE, "why": "", "box": {"proc": None, "stop": False}}
+    return {"recipe": recipe, "git": git, "folder": folder}
+
+
+def _kill(box: dict[str, Any]) -> None:
+    from ..core import procs
+
+    box["stop"] = True
+    proc = box.get("proc")
+    if proc is not None:
+        try:
+            procs.kill_tree(proc)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _setup_step(platform: Any, thread_id: str, plan: dict[str, Any]) -> None:
+    """The setup step and the room's start, for :func:`run_setup`. BLOCKING;
+    never raises (a failure is kept on the job and in memory, in words)."""
+    from ..sandbox import room as R
+    from . import night_room as NR
+
+    thread = str(thread_id)
+    with _LOCK:
+        job = _JOBS.get(thread)
+    if job is None:
+        return
+    box = job["box"]
+
+    def on_spawn(proc: Any) -> bool:
+        box["proc"] = proc
+        return bool(box["stop"])
+
+    def failed(why: str) -> None:
+        words = SETUP_FAILED.format(why=NR._why(why))  # noqa: SLF001
+        with _LOCK:
+            if _JOBS.get(thread) is job:
+                job.update(state="failed", why=words)
+                if R._SEALED.get(thread, {}) is not None:  # noqa: SLF001 — still on: refuse with why
+                    R.seal_pending(thread, words)
+
+    try:
+        spec = NR.prepare(plan["recipe"], folder=plan["folder"], git=plan["git"], home=_home_of(platform),
+                          on_spawn=on_spawn)
+    except R.RoomRefused as exc:
+        failed(str(exc))
+        return
+    except Exception as exc:  # noqa: BLE001 — said in words, never raised into the loop
+        failed(f"a program it needs could not start ({type(exc).__name__})")
+        return
+    ports = list((plan["recipe"] or {}).get("ports") or [])
+    if ports:
+        spec["ports"] = ports
+    with _LOCK:
+        if _JOBS.get(thread) is not job or box["stop"]:
+            return  # turned off meanwhile: nothing is kept
+        try:
+            def _keep(setup: dict[str, Any]) -> None:
+                if setup.get(R.SWITCH_KEY) is not True:
+                    raise SealRefused("turned off meanwhile")
+                setup[R.SETUP_KEY] = spec
+
+            _write_switch(_engine_of(platform), thread, _keep)
+        except SealRefused:
+            return
+        except Exception as exc:  # noqa: BLE001
+            job.update(state="failed", why=SETUP_FAILED.format(why=f"it could not be saved ({type(exc).__name__})"))
+            return
+        R.seal(thread, spec)
+        _JOBS.pop(thread, None)
+    try:
+        room = R.room_for(thread, R.clean_spec(spec) or spec, home=_home_of(platform), engine=_engine_of(platform))
+        room.start()
+    except R.RoomRefused as exc:
+        # Kept sealed (the switch is on, its room set up): the session's next
+        # command tries to start it again and refuses in these words.
+        log.warning("a sealed session's room did not start: %s", exc)
+    except Exception:  # noqa: BLE001
+        log.warning("a sealed session's room did not start", exc_info=True)
+
+
+async def run_setup(platform: Any, thread_id: str, plan: "dict[str, Any] | None") -> None:
+    """The setup step, off the loop (the route starts it as a task and
+    answers at once; the screen reads ``view``'s state)."""
+    import asyncio
+
+    if not plan:
+        return
+    await asyncio.to_thread(_setup_step, platform, thread_id, plan)
+
+
+# --------------------------------------------------------------------------- #
+# turning it off
+# --------------------------------------------------------------------------- #
+
+
+def turn_off(platform: Any, thread_id: str, *, confirm: bool) -> None:
+    """Turn the session's switch OFF — only with ``confirm`` (the ask was
+    answered), never for a HELD session. The hold check and the write are one
+    transaction. Its room is removed (its programs end; its history copy
+    moves to the trash). Raises :class:`SealRefused` in words. BLOCKING."""
+    from ..sandbox import room as R
+    from .process import end_room_programs
+
+    thread = str(thread_id)
+
+    def _off(setup: dict[str, Any]) -> None:
+        if R.clean_holds(setup.get(R.HOLDS_KEY)):
+            raise SealRefused(HELD, code=CODE_HELD)
+        if not confirm:
+            raise SealRefused(OFF_ASK, code=CODE_CONFIRM)
+        setup.pop(R.SWITCH_KEY, None)
+        setup.pop(R.SETUP_KEY, None)
+
+    with _LOCK:
+        _write_switch(_engine_of(platform), thread, _off)
+        R.unseal(thread)
+        job = _JOBS.pop(thread, None)
+    if job is not None:
+        _kill(job["box"])
+    with R._LOCK:  # noqa: SLF001
+        room = R._ROOMS.get(thread)  # noqa: SLF001
+    if room is not None:
+        end_room_programs(room.name)
+    R.end_room(thread)
+
+
+# --------------------------------------------------------------------------- #
+# the Session tab: what the room holds
+# --------------------------------------------------------------------------- #
+
+
+def room_view(platform: Any, thread_id: str, setup: Any) -> "dict[str, Any] | None":
+    """What the Session tab lists of a sealed session's room: its image, its
+    copy of the folder, its package folders and its page door (each port, its
+    address on this PC, and whether a program in the room listens on it) —
+    None when the session is not sealed. BLOCKING (two engine calls when the
+    room has a door); never raises."""
+    from ..sandbox import room as R
+    from .branches import facts_of
+
+    shown = view(thread_id, setup)
+    if shown is None:
+        return None
+    spec = R.clean_spec(setup.get(R.SETUP_KEY)) if isinstance(setup, dict) else None
+    git = facts_of(setup) if isinstance(setup, dict) else None
+    out: dict[str, Any] = {
+        **shown,
+        "copy": str((git or {}).get("worktree") or ""),
+        "packages": [p for _v, p in (spec or {}).get("deps") or []],
+        "running": False,
+        "door": [],
+    }
+    with R._LOCK:  # noqa: SLF001
+        room = R._ROOMS.get(str(thread_id))  # noqa: SLF001
+    if room is None or not room.started:
+        return out
+    out["running"] = True
+    try:
+        if room.ports:
+            mapped = room.door()
+            listening = room.listening()
+            out["door"] = [
+                {"port": p, "address": f"http://{R.DOOR_HOST}:{mapped[p]}" if p in mapped else "",
+                 "listening": p in listening}
+                for p in room.ports
+            ]
+    except Exception:  # noqa: BLE001 — a status read never fails the tab
+        log.warning("a sealed room's door could not be read", exc_info=True)
+    return out
+
+
+def door_ports(thread_id: str) -> "set[int]":
+    """The ports ON THIS PC that lead into the session's room and that a
+    program in the room listens on (its own page, served by its own program).
+    BLOCKING; never raises."""
+    from ..sandbox import room as R
+
+    try:
+        with R._LOCK:  # noqa: SLF001
+            room = R._ROOMS.get(str(thread_id))  # noqa: SLF001
+        if room is None or not room.started or not room.ports:
+            return set()
+        mapped = room.door()
+        if not mapped:
+            return set()
+        listening = room.listening()
+        return {host for inside, host in mapped.items() if inside in listening}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def reset_for_tests() -> None:
+    with _LOCK:
+        _JOBS.clear()
+
+
+__all__ = [
+    "CODE_CONFIRM", "CODE_HELD", "CODE_NEEDS_COPY", "CODE_NOT_AVAILABLE", "CODE_SETUP", "GETTING_READY",
+    "HELD", "NEEDS_COPY", "OFF_ASK", "SET_UP_FIRST", "SealRefused", "check_on", "door_ports", "folder_ready",
+    "list_mark", "room_view", "run_setup", "turn_off", "turn_on", "view",
+]

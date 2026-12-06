@@ -2234,7 +2234,8 @@ class NightRoomSetTool(_FolderTool):
             guess: dict[str, Any] = {}
             if answer == "yes":
                 guess = await asyncio.to_thread(NR.card, folder, "")
-                value.update(image=guess["image"], prepare=guess["prepare"], dep_paths=list(guess["dep_paths"]))
+                value.update(image=guess["image"], prepare=guess["prepare"], dep_paths=list(guess["dep_paths"]),
+                             ports=list(guess.get("ports") or []))
             try:
                 saved = await asyncio.to_thread(FD.save_room, engine, folder, value)
             except FD.DefaultsRefused as exc:

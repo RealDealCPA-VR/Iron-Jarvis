@@ -30,6 +30,8 @@ class RoomAnswer(BaseModel):
     image: str = Field(default="", max_length=200)
     prepare: str = Field(default="", max_length=500)
     dep_paths: list[str] = Field(default_factory=list, max_length=6)
+    #: 29-b: the ports a sealed session's page door leads to (the card's own).
+    ports: list[int] = Field(default_factory=list, max_length=4)
 
 
 def list_part(d: Any, tasks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -87,7 +89,8 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=400, detail="Answer yes, no or forget.")
         value: dict[str, Any] = {"answer": answer, "at": utcnow().isoformat()}
         if answer == "yes":
-            value.update(image=body.image, prepare=body.prepare, dep_paths=list(body.dep_paths))
+            value.update(image=body.image, prepare=body.prepare, dep_paths=list(body.dep_paths),
+                         ports=list(body.ports))
         try:
             await asyncio.to_thread(FD.save_room, engine, folder, value)
         except FD.DefaultsRefused as exc:

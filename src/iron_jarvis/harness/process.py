@@ -104,6 +104,10 @@ class ManagedProcess:
     shell: str = ""
     #: The command as the Session tab shows it (v1.404.0), masked once.
     shown: str = ""
+    #: 29-b: the sealed room it runs in (``sandbox/room.Room``), or None for
+    #: a program on this PC; ``token`` finds its tree inside the room.
+    room: Any = None
+    token: str = ""
 
     @property
     def total(self) -> int:
@@ -262,6 +266,14 @@ def _stop(mp: ManagedProcess) -> list[int]:
     if was_running:
         mp.stopped = True
         mp.ended_at = time.monotonic()
+    if mp.room is not None and mp.token:
+        # 29-b: a program in a sealed room is stopped INSIDE the room first
+        # (its whole tree, by its token); killing the engine's client alone
+        # leaves it running there.
+        try:
+            mp.room.kill_command(mp.token)
+        except Exception:  # noqa: BLE001 — the room's removal still ends it
+            pass
     try:
         procs.kill_tree(mp.proc)
     except Exception:  # noqa: BLE001
@@ -296,6 +308,17 @@ def end_session(session_id: str | None) -> list[int]:
 
 
 procs.add_end_hook(end_session)
+
+
+def end_room_programs(room_name: str) -> list[int]:
+    """29-b: stop every program running in the sealed room ``room_name`` and
+    forget them (its session turned the room off). BLOCKING; never raises."""
+    stopped: list[int] = []
+    for mp in TABLE.sessions(None):
+        if mp.room is not None and getattr(mp.room, "name", "") == room_name:
+            stopped += _stop(mp)
+            TABLE.remove(mp)
+    return stopped
 
 
 #: The Session tab shows a command at most this long (one line).
@@ -367,6 +390,8 @@ def program_row(mp: ManagedProcess, now: float | None = None) -> dict[str, Any]:
         "exit_code": None if (own or mp.stopped) else code,
         "ran_s": max(0, int(end - mp.started_at)),
         "started_s": max(0, int(t - mp.started_at)),
+        # 29-b: it runs in the session's sealed room.
+        "room": mp.room is not None,
     }
 
 
@@ -418,14 +443,24 @@ def listening_ports(session_ids: Any) -> set[int]:
     loop. Never raises; a port that cannot be read is not in the answer."""
     try:
         pids: set[int] = set()
+        ports: set[int] = set()
         for sid in session_ids:
             for mp in TABLE.sessions(str(sid or "")):
                 pids |= _program_pids(mp)
+            # 29-b: the page door of the session's sealed room — a port on
+            # this PC that leads into the room, where a program the session
+            # started listens (read from the room, never from its output).
+            if any(mp.room is not None for mp in TABLE.sessions(str(sid or ""))):
+                from .command_env import build_session_of
+                from .sealed_session import door_ports
+
+                thread = build_session_of(str(sid or ""))
+                if thread:
+                    ports |= door_ports(thread)
         if not pids:
-            return set()
+            return ports
         import psutil
 
-        ports: set[int] = set()
         for conn in psutil.net_connections(kind="tcp"):
             if conn.status == psutil.CONN_LISTEN and conn.pid in pids and conn.laddr:
                 ports.add(int(conn.laddr.port))
@@ -612,12 +647,17 @@ def _resolve_cwd(ctx: Any, raw_cwd: Any, *, exists: bool = True) -> Path:
     return folder
 
 
-#: 29-a: what ``process_start`` answers in a sealed session for a program
-#: meant to keep running (nothing started).
+#: 29-a: what ``process_start`` answered in a sealed session for a program
+#: meant to keep running. 29-b runs it in the room instead; kept for the
+#: words of older records.
 SEALED_NO_PROGRAMS = (
     "Nothing was started: this session's commands run only in its sealed room, and a program "
     "cannot be kept running in the background there yet. Run the command so that it finishes "
     "(the shell tool, or this tool with until_exit) instead."
+)
+#: 29-b: said under a program started in a room with a page door.
+DOOR_WORDS = (
+    "Its page: port {port} in the sealed room is {address} on this PC (open it in the Browser pane)."
 )
 
 
@@ -645,9 +685,10 @@ async def _sealed_start(args: dict[str, Any], ctx: ToolContext, spec: dict[str, 
     WAITS ON (``until_exit``: Codex's ``exec_command``, the generic set's
     command) runs in the session's sealed room until it ends — through the
     shell tool's own sealed path (the room, its refusal in words, its Stop) —
-    and answers like a program that ended. A program meant to keep running in
-    the background is refused in words (29-b). Nothing runs on the PC."""
-    from ..sandbox.shell_tool import CONFINEMENT_ROOM, CONFINEMENT_ROOM_REFUSED, SandboxedShellTool
+    and answers like a program that ended. 29-b: a program meant to keep
+    running in the background runs in the room too (:func:`_sealed_program`).
+    Nothing runs on the PC."""
+    from ..sandbox.shell_tool import CONFINEMENT_ROOM, SandboxedShellTool
     from ..tools.builtins import _bool_arg
 
     try:
@@ -655,7 +696,7 @@ async def _sealed_start(args: dict[str, Any], ctx: ToolContext, spec: dict[str, 
     except ValueError:
         until_exit = False
     if not until_exit:
-        return ToolResult(ok=False, error=SEALED_NO_PROGRAMS, data={"confinement": CONFINEMENT_ROOM_REFUSED})
+        return await _sealed_program(args, ctx, spec)
     shell_args: dict[str, Any] = {"command": str(args.get("command") or ""), "timeout_s": _sealed_timeout(args)}
     if args.get("cwd") is not None:
         shell_args["cwd"] = args.get("cwd")
@@ -671,6 +712,103 @@ async def _sealed_start(args: dict[str, Any], ctx: ToolContext, spec: dict[str, 
         "stopped": bool(data.get("timed_out")), "chars": len(output), "dropped_bytes": 0, "more": False,
         "confinement": CONFINEMENT_ROOM,
     })
+
+
+async def _sealed_program(args: dict[str, Any], ctx: ToolContext, spec: dict[str, Any]) -> ToolResult:
+    """29-b: a BACKGROUND program of a sealed session, started IN ITS ROOM:
+    the engine's ``exec`` kept open (``sandbox/room.Room.program_argv``)
+    through ``procs.spawn``, in the same table, slots, reads, writes and
+    Stop as a program on this PC — a Stop kills its tree inside the room
+    first, and the room's removal at the session's end ends it. A room that
+    cannot start REFUSES in words; nothing is started on the PC."""
+    import secrets
+
+    from ..sandbox import room as R
+    from ..sandbox.shell_tool import CONFINEMENT_ROOM, CONFINEMENT_ROOM_REFUSED
+    from .git_guard import refusal_off_loop
+
+    def _refusal(words: str) -> ToolResult:
+        return ToolResult(ok=False, error=words, data={"confinement": CONFINEMENT_ROOM_REFUSED})
+
+    command = str(args.get("command") or "").strip()
+    if not command:
+        return _refusal("`command` is empty")
+    refused = await refusal_off_loop(command)
+    if refused:
+        return _refusal(refused)
+    try:
+        wait_ms = _wait_ms(args, DEFAULT_START_WAIT_MS)
+    except ValueError as exc:
+        return _refusal(str(exc))
+    try:
+        cwd = await asyncio.to_thread(_resolve_cwd, ctx, args.get("cwd"))
+    except ValueError as exc:
+        return _refusal(str(exc))
+    session = _session_of(ctx)
+    taken = TABLE.reserve(session)
+    if taken is not None:
+        running, starting = taken
+        ids = ", ".join(mp.handle for mp in running)
+        more = f", {starting} more starting" if starting else ""
+        return _refusal(
+            f"this session already has {len(running)} programs running ({ids}{more}) — "
+            "stop one with process_stop first"
+        )
+    home = getattr(getattr(ctx, "config", None), "home", None)
+    engine = getattr(ctx, "engine", None)
+    try:
+        def _spawn() -> "tuple[Any, Any, str]":
+            thread = R._thread_of(ctx.session_id)  # noqa: SLF001
+            if not thread:
+                raise R.RoomRefused("the session it belongs to could not be found")
+            ready = spec
+            if ready.get(R.PENDING):
+                # Its room is being set up now: wait for it (bounded), as a
+                # command does (``room.run_sealed``).
+                ready = R._ready_after_wait(thread)  # noqa: SLF001
+                if ready is None:
+                    raise R.RoomRefused("the sealed room was turned off while this program waited for it")
+                if ready.get(R.PENDING):
+                    raise R.RoomRefused(str(ready[R.PENDING]))
+            room = R.room_for(thread, ready, home=home, engine=engine)
+            room.start()
+            if not room._alive():  # noqa: SLF001 — gone since: started again once
+                room.started = False
+                room.start()
+            token = secrets.token_hex(8)
+            proc = procs.spawn(
+                room.program_argv(command, cwd=cwd, token=token), shell=False, env=R.engine_env(),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            return proc, room, token
+
+        try:
+            proc, room, token = await asyncio.to_thread(_spawn)
+        except R.RoomRefused as exc:
+            return _refusal(R.REFUSED.format(why=str(exc).rstrip(".")))
+        except OSError as exc:
+            return _refusal(R.REFUSED.format(why=f"its engine could not be started ({type(exc).__name__})"))
+        mp = ManagedProcess(
+            handle=TABLE.new_handle(), session_id=session, command=command, cwd=str(cwd), proc=proc,
+            room=room, token=token,
+        )
+        mp.reader = threading.Thread(target=_reader, args=(mp,), name=f"ij-proc-{mp.handle}", daemon=True)
+        mp.reader.start()
+        TABLE.add(mp)
+    finally:
+        TABLE.release_slot(session)
+    await _wait_for_output(mp, wait_ms, 0)
+    text, dropped, more = mp.take()
+    lead = f"Started {mp.handle} in the sealed room: {command}"
+    if room.ports:
+        door = await asyncio.to_thread(room.door)
+        for port in room.ports:
+            if port in door:
+                lead += "\n" + DOOR_WORDS.format(port=port, address=f"http://{R.DOOR_HOST}:{door[port]}")
+    data = _data(mp, text, dropped, more)
+    data["pid"] = None  # the engine's client, not the program: never shown as its pid
+    data["confinement"] = CONFINEMENT_ROOM
+    return ToolResult(ok=True, output=_render(mp, text, dropped, more, lead), data=data)
 
 
 class ProcessStartTool(Tool):

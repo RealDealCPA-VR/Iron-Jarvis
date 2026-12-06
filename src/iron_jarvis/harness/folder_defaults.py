@@ -383,7 +383,7 @@ def clean_room(raw: Any) -> "dict[str, Any] | None":
         return None
     if answer == "no":
         return {"answer": "no", "at": at}
-    from ..sandbox.room import RoomRefused, check_dep_paths, check_image
+    from ..sandbox.room import RoomRefused, check_dep_paths, check_image, check_ports
 
     prepare = str(raw.get("prepare") or "")
     if len(prepare) > ROOM_PREPARE_CHARS or any(c in prepare for c in ("\n", "\r", "\x00")):
@@ -391,9 +391,16 @@ def clean_room(raw: Any) -> "dict[str, Any] | None":
     try:
         image = check_image(raw.get("image"))
         deps = check_dep_paths(raw.get("dep_paths") or [])
+        # 29-b: the ports a SESSION's page door leads to (a night task's room
+        # opens none); absent on an answer kept before 29-b.
+        ports = check_ports(raw.get("ports") or [])
     except RoomRefused:
         return None
-    return {"answer": "yes", "image": image, "prepare": prepare.strip(), "dep_paths": deps, "at": at}
+    out: dict[str, Any] = {"answer": "yes", "image": image, "prepare": prepare.strip(), "dep_paths": deps,
+                           "at": at}
+    if ports:
+        out["ports"] = ports
+    return out
 
 
 def _room_of(raw: str) -> "dict[str, Any] | None":

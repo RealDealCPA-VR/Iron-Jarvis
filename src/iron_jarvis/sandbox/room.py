@@ -343,6 +343,32 @@ def check_dep_paths(paths: Any) -> list[str]:
     return out
 
 
+#: 29-b: the page door listens on THIS address of the PC only.
+DOOR_HOST = "127.0.0.1"
+#: At most this many ports per room.
+MAX_PORTS = 4
+
+
+def check_ports(ports: Any) -> list[int]:
+    """The ports in a room its page door may lead to: whole numbers 1-65535,
+    at most :data:`MAX_PORTS`, no repeats. Raises :class:`RoomRefused`."""
+    out: list[int] = []
+    for raw in list(ports or [])[: MAX_PORTS + 1]:
+        if isinstance(raw, bool):
+            raise RoomRefused(f"'{raw}' is not a port the sealed room can open.")
+        try:
+            port = int(str(raw).strip())
+        except (TypeError, ValueError):
+            raise RoomRefused(f"'{raw}' is not a port the sealed room can open.") from None
+        if not 1 <= port <= 65535 or str(port) != str(raw).strip():
+            raise RoomRefused(f"'{raw}' is not a port the sealed room can open.")
+        if port not in out:
+            out.append(port)
+    if len(out) > MAX_PORTS:
+        raise RoomRefused(f"The sealed room opens at most {MAX_PORTS} ports.")
+    return out
+
+
 def image_source(image: str) -> str:
     """Where an image is downloaded from, in words: its registry's name, or
     Docker Hub for a plain name (``python:3.12-slim``)."""
@@ -398,7 +424,13 @@ def room_argv(
     network is none, every capability is dropped, privileges cannot grow,
     the session's copy and the history copy are the only folders of the PC
     in it, the copy's ``.git`` link is bound READ-ONLY over its own place
-    (``git_link``, required), and each dependency volume is read-only."""
+    (``git_link``, required), and each dependency volume is read-only.
+
+    29-b: a room with a PAGE DOOR is started exactly the same way — still
+    ``--network none``. The door is not a published port (measured: Docker
+    29.4 publishes nothing for a container on a network with no way out,
+    ``docs/rules/build.md``); it is ``sandbox/room_door``, which carries each
+    connection from 127.0.0.1 on this PC through the engine's own ``exec``."""
     image = check_image(image)
     if not str(git_link or "").strip():
         raise RoomRefused(LINK_CHANGED)
@@ -516,6 +548,21 @@ def remove_volumes(names: "list[str]") -> int:
         except OSError:
             pass
     return gone
+
+
+def parse_listening(text: str) -> "set[int]":
+    """The LISTEN ports in ``/proc/net/tcp`` / ``tcp6`` text (state ``0A``).
+    PURE."""
+    out: set[int] = set()
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[3] != "0A" or ":" not in parts[1]:
+            continue
+        try:
+            out.add(int(parts[1].rsplit(":", 1)[1], 16))
+        except ValueError:
+            continue
+    return out
 
 
 def _rmtree(path: Path) -> None:
@@ -827,13 +874,17 @@ class Room:
     """One sealed session's room."""
 
     def __init__(self, thread_id: str, *, home: Any, worktree: str, branch: str, image: str,
-                 deps: "list[tuple[str, str]]") -> None:
+                 deps: "list[tuple[str, str]]", ports: "list[int] | tuple[int, ...]" = ()) -> None:
         self.thread_id = str(thread_id)
         self.home = Path(str(home))
         self.worktree = str(worktree)
         self.branch = str(branch)
         self.image = check_image(image)
         self.deps = [(str(v), check_dep_paths([p])[0]) for v, p in deps]
+        #: 29-b: the ports in the room its page door leads to (the room's
+        #: network stays none either way), and the door once opened.
+        self.ports = check_ports(ports)
+        self._door: Any = None
         self.name = room_name(self.home, self.thread_id)
         self.started = False
         self._cloned = False
@@ -895,6 +946,46 @@ class Room:
                 why = "it did not start in time" if r.timed_out else _first_line(r.stderr or r.stdout)
                 raise RoomRefused(f"{eng.label} could not start it: {why}")
             self.started = True
+
+    def door(self) -> "dict[int, int]":
+        """29-b: ``{port in the room: port on this PC}`` — the room's PAGE
+        DOOR (``sandbox/room_door.Door``), opened with the room's first ask
+        and closed when the room is removed; {} when its recipe names no port
+        or it is not running. BLOCKING (it opens sockets); never raises."""
+        if not self.ports or not self.started:
+            return {}
+        try:
+            with self._lock:
+                if self._door is None:
+                    from .room_door import Door
+
+                    self._door = Door(self)
+                return self._door.ports()
+        except Exception:  # noqa: BLE001 — no door is said as no door
+            log.warning("sealed room %s: its page door could not open", self.name, exc_info=True)
+            return {}
+
+    def listening(self) -> "set[int]":
+        """29-b: the TCP ports a program in the room listens on, read from
+        the room's own ``/proc/net/tcp`` (never from what a program printed).
+        BLOCKING; never raises (empty when it cannot be read)."""
+        if not self.started:
+            return set()
+        try:
+            eng = _engine()
+            r = _call([*eng.cmd, "exec", self.name, "cat", "/proc/net/tcp", "/proc/net/tcp6"], 30.0)
+        except (RoomRefused, OSError):
+            return set()
+        return parse_listening(procs.text(r.stdout))
+
+    def program_argv(self, command: str, *, cwd: Any, token: str) -> list[str]:
+        """29-b: the line that runs a BACKGROUND program in the room: the
+        engine's ``exec`` kept open (``-i``: its input stays the program's)
+        under the same :data:`WRAPPER` as every command, so a Stop finds its
+        tree by ``token`` (:meth:`kill_command`)."""
+        eng = _engine()
+        return [*eng.cmd, "exec", "-i", "-w", self.in_room(cwd), self.name, "sh", "-c", WRAPPER, "ij",
+                str(token), str(command)]
 
     def in_room(self, host_cwd: Any) -> str:
         """``host_cwd`` (inside the session's copy) as the room sees it."""
@@ -962,6 +1053,9 @@ class Room:
         """Remove the room; its history copy MOVES to the trash (never
         deleted, like a removed copy of the folder)."""
         with self._lock:
+            if self._door is not None:
+                self._door.close()
+                self._door = None
             remove_container(self.name)
             _to_trash(self.home, self.git_copy.parent)
             self.started = False
@@ -974,6 +1068,23 @@ class Room:
 
 #: The key of a sealed session's spec on its setup (``routes/chat._clean_setup``).
 SETUP_KEY = "sealed_room"
+#: 29-b: the session's OWN "Sealed room" switch (Chat › Code's menu and start
+#: box): True = the user chose it. Its room's spec (SETUP_KEY) is written once
+#: the room is set up; until then every command REFUSES (:data:`PENDING`).
+SWITCH_KEY = "sealed"
+#: 29-b: what holds a session sealed so its switch cannot be turned off
+#: ("night": the night shift sealed its task, whose record reads every row).
+HOLDS_KEY = "sealed_holds"
+HOLDS = ("night",)
+#: 29-b: a spec that is not a room yet (the switch is on, the room is still
+#: getting ready or could not be set up): its value is the reason in words,
+#: and every command of the session refuses with it (:func:`run_sealed`).
+PENDING = "pending"
+#: Why, when a session's switch is on but its room was never finished (Iron
+#: Jarvis restarted while it was being set up).
+NOT_FINISHED = (
+    "its setup did not finish (press Try again in the session's menu, or turn the sealed room off)"
+)
 
 _LOCK = threading.Lock()
 #: thread id -> its spec ({image, deps}) or None (known NOT sealed).
@@ -997,9 +1108,83 @@ def clean_spec(raw: Any) -> "dict[str, Any] | None":
             if not vol.startswith(ROOM_PREFIX) or _SAFE.search(vol):
                 continue
             deps.append([vol, check_dep_paths([pair[1]])[0]])
+        ports = check_ports(raw.get("ports") or [])
     except RoomRefused:
         return None
-    return {"image": image, "deps": deps, "at": str(raw.get("at") or "")[:40]}
+    out: dict[str, Any] = {"image": image, "deps": deps, "at": str(raw.get("at") or "")[:40]}
+    if ports:
+        out["ports"] = ports  # 29-b: a session's page door (a night task's spec has none)
+    return out
+
+
+def clean_holds(raw: Any) -> list[str]:
+    """What holds a session sealed (29-b): known names only, sorted."""
+    if not isinstance(raw, list):
+        return []
+    return sorted({str(x) for x in raw if isinstance(x, str) and x in HOLDS})
+
+
+def spec_of_setup(setup: Any) -> "dict[str, Any] | None":
+    """A session's sealed answer from its stored setup: its room's spec; a
+    :data:`PENDING` spec when its switch is on and its room was never set up
+    (every command refuses); None when it is not sealed. PURE."""
+    if not isinstance(setup, dict):
+        return None
+    spec = clean_spec(setup.get(SETUP_KEY))
+    if spec is not None:
+        return spec
+    if setup.get(SWITCH_KEY) is True:
+        return {PENDING: NOT_FINISHED}
+    return None
+
+
+#: 29-b: sessions whose room is being set up NOW: a command waits on the
+#: event (bounded) instead of refusing at once; set when the setup ends.
+_GETTING_READY: dict[str, threading.Event] = {}
+#: The longest a command waits for its room to be set up (the setup step's
+#: own 15 minutes, a download before it).
+READY_WAIT_S = 20 * 60.0
+
+
+def seal_pending(thread_id: str, why: str, *, getting_ready: bool = False) -> None:
+    """29-b: the session's switch is on and its room is not ready: every
+    command refuses with ``why`` until :func:`seal` (or :func:`unseal`).
+    ``getting_ready``: its setup step runs now, so a command WAITS for it
+    (:data:`READY_WAIT_S`, its Stop still heard) before it refuses."""
+    thread = str(thread_id)
+    with _LOCK:
+        _SEALED[thread] = {PENDING: str(why or NOT_FINISHED)}
+        if getting_ready:
+            _GETTING_READY.setdefault(thread, threading.Event())
+        else:
+            ev = _GETTING_READY.pop(thread, None)
+            if ev is not None:
+                ev.set()
+
+
+def _ready_after_wait(thread: str, cancelled: Any = None,
+                      wait_s: "float | None" = None) -> "dict[str, Any] | None":
+    """Wait while the session's room is being set up; then its spec as the
+    memory holds it now (None: turned off meanwhile)."""
+    with _LOCK:
+        ev = _GETTING_READY.get(thread)
+    if ev is not None:
+        deadline = time.monotonic() + (READY_WAIT_S if wait_s is None else wait_s)
+        while not ev.wait(1.0):
+            if (cancelled is not None and cancelled()) or time.monotonic() >= deadline:
+                break
+    with _LOCK:
+        return _SEALED.get(thread)
+
+
+def unseal(thread_id: str) -> None:
+    """29-b: the user turned the session's switch OFF (after the ask): known
+    NOT sealed from now on. Its room is removed by :func:`end_room`."""
+    with _LOCK:
+        _SEALED[str(thread_id)] = None
+        ev = _GETTING_READY.pop(str(thread_id), None)
+    if ev is not None:
+        ev.set()
 
 
 def seal(thread_id: str, spec: dict[str, Any]) -> None:
@@ -1009,6 +1194,9 @@ def seal(thread_id: str, spec: dict[str, Any]) -> None:
         raise RoomRefused("The sealed room's settings for this session are not ones it can use.")
     with _LOCK:
         _SEALED[str(thread_id)] = clean
+        ev = _GETTING_READY.pop(str(thread_id), None)
+    if ev is not None:
+        ev.set()
 
 
 def _thread_of(session_id: Any) -> str:
@@ -1033,7 +1221,7 @@ def sealed_spec(session_id: Any, engine: Any = None) -> "dict[str, Any] | None":
         from ..harness import sessions as S
 
         row = S.get_row(engine, thread)
-        spec = clean_spec(S._setup(row).get(SETUP_KEY)) if row is not None else None
+        spec = spec_of_setup(S._setup(row)) if row is not None else None
     except Exception:  # noqa: BLE001 — unread is not remembered
         log.warning("whether session %s is sealed could not be read", thread, exc_info=True)
         return None
@@ -1066,7 +1254,7 @@ def room_for(thread_id: str, spec: dict[str, Any], *, home: Any, engine: Any = N
     if not worktree:
         raise RoomRefused("its copy of the folder could not be found")
     room = Room(thread, home=home, worktree=worktree, branch=branch, image=spec["image"],
-                deps=[(v, p) for v, p in spec.get("deps") or []])
+                deps=[(v, p) for v, p in spec.get("deps") or []], ports=spec.get("ports") or [])
     with _LOCK:
         return _ROOMS.setdefault(thread, room)
 
@@ -1079,6 +1267,15 @@ def run_sealed(session_id: Any, spec: dict[str, Any], command: str, *, cwd: Any,
     thread = _thread_of(session_id)
     if not thread:
         raise RoomRefused("the session it belongs to could not be found")
+    if spec.get(PENDING):
+        # 29-b: its room is being set up now: wait for it (bounded, Stop
+        # heard); turned off meanwhile, or not ready after the wait: refused.
+        now = _ready_after_wait(thread, cancelled)
+        if now is None:
+            raise RoomRefused("the sealed room was turned off while this command waited for it")
+        if now.get(PENDING):
+            raise RoomRefused(str(now[PENDING]))
+        spec = now
     room = room_for(thread, spec, home=home, engine=engine)
     try:
         return room.run(command, cwd=cwd, timeout=timeout, on_spawn=on_spawn, cancelled=cancelled)
@@ -1257,6 +1454,7 @@ def reset_for_tests() -> None:
     with _LOCK:
         _SEALED.clear()
         _ROOMS.clear()
+        _GETTING_READY.clear()
     forget_status()
 
 
@@ -1264,7 +1462,9 @@ __all__ = [
     "ENGINES", "Engine", "KILL_SCRIPT", "NO_ENGINE", "REFUSED", "ROOM_PREFIX", "Room", "RoomRefused",
     "ADD_QUIET", "SEALED_MARK", "SETUP_KEY", "Status", "WRAPPER", "add_all_args", "add_all_plan", "check_dep_paths",
     "check_image", "only_ignored_exclusions",
-    "check_workspace", "clean_spec",
+    "check_workspace", "clean_spec", "check_ports", "clean_holds",
+    "parse_listening", "seal_pending", "spec_of_setup", "unseal", "HOLDS_KEY", "PENDING",
+    "SWITCH_KEY",
     "end_room", "git_link_problem", "guard_host_git", "home_tag", "host_git_args", "image_present",
     "image_source", "mark_sealed", "nested_git", "prepare_argv", "prepare_name", "pull", "sealed_copy",
     "remove_container", "remove_volumes", "room_argv", "room_for", "room_name", "run_sealed", "seal",

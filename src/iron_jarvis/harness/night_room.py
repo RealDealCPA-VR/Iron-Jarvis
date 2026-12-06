@@ -113,6 +113,40 @@ def _package_manager(root: Path, name: str, default: str) -> str:
     return default
 
 
+#: 29-b: the port a dev server of the folder's kind serves first, read from
+#: its package.json's scripts (the first match wins).
+_DEV_PORTS: tuple[tuple[str, int], ...] = (
+    ("vite", 5173), ("astro", 4321), ("next", 3000), ("react-scripts", 3000), ("nuxt", 3000),
+    ("webpack serve", 8080), ("webpack-dev-server", 8080),
+)
+
+
+def _dev_ports(root: Path) -> list[int]:
+    """29-b: the page door's first guess for a folder: the port its dev
+    server serves (a Node project: from its scripts; Django: 8000), or none.
+    Reads one small file; never raises."""
+    import json
+
+    try:
+        if (root / "manage.py").is_file():
+            return [8000]
+        raw = (root / "package.json").read_bytes()[:200_000]
+    except OSError:
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return []
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return []
+    words = " ".join(str(v) for k, v in scripts.items() if k in ("dev", "start", "serve", "preview"))
+    for name, port in _DEV_PORTS:
+        if name in words:
+            return [port]
+    return [3000] if words.strip() else []
+
+
 def guess(folder: Any) -> dict[str, Any]:
     """A first guess at the folder's room from its own files: the image, the
     install step and the folders its packages land in. Never raises; reads
@@ -130,7 +164,7 @@ def guess(folder: Any) -> dict[str, Any]:
             step = "python -m venv .venv && .venv/bin/pip install -q -r requirements.txt"
         else:
             step = "python -m venv .venv && (.venv/bin/pip install -q -e '.[dev]' || .venv/bin/pip install -q -e .)"
-        return {"image": PYTHON_IMAGE, "prepare": step, "dep_paths": [".venv"]}
+        return {"image": PYTHON_IMAGE, "prepare": step, "dep_paths": [".venv"], "ports": _dev_ports(root)}
     if has("package.json"):
         from ..sandbox.room import TOOLS_DIR
 
@@ -138,14 +172,16 @@ def guess(folder: Any) -> dict[str, Any]:
         if has("pnpm-lock.yaml"):
             pm = _package_manager(root, "pnpm", DEFAULT_PNPM)
             step = f"{tools} {pm} && {TOOLS_DIR}/bin/pnpm install --frozen-lockfile"
-            return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules", TOOLS_DIR]}
+            return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules", TOOLS_DIR],
+                    "ports": _dev_ports(root)}
         if has("yarn.lock"):
             pm = _package_manager(root, "yarn", DEFAULT_YARN)
             step = f"{tools} {pm} && {TOOLS_DIR}/bin/yarn install --frozen-lockfile"
-            return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules", TOOLS_DIR]}
+            return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules", TOOLS_DIR],
+                    "ports": _dev_ports(root)}
         step = "npm ci" if has("package-lock.json") else "npm install"
-        return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules"]}
-    return {"image": PLAIN_IMAGE, "prepare": "", "dep_paths": []}
+        return {"image": NODE_IMAGE, "prepare": step, "dep_paths": ["node_modules"], "ports": _dev_ports(root)}
+    return {"image": PLAIN_IMAGE, "prepare": "", "dep_paths": [], "ports": []}
 
 
 def card(folder: str, engine_label: str) -> dict[str, Any]:
@@ -411,7 +447,7 @@ def view(config: Any, engine: Any, *, probe: bool = True) -> dict[str, Any]:
         "folders": [
             {"folder": r["folder"], "answer": r["room"].get("answer", ""),
              "image": r["room"].get("image", ""), "prepare": r["room"].get("prepare", ""),
-             "dep_paths": list(r["room"].get("dep_paths") or [])}
+             "dep_paths": list(r["room"].get("dep_paths") or []), "ports": list(r["room"].get("ports") or [])}
             for r in FD.rooms_kept(engine)
         ],
     }

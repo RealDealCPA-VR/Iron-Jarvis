@@ -1332,6 +1332,18 @@ def _clean_setup(raw: Any) -> str:
     sealed = _clean_room(raw.get(_ROOM_KEY))
     if sealed:
         out[_ROOM_KEY] = sealed
+    # 29-b: the session's own "Sealed room" switch (True only) and what holds
+    # it sealed (the night) — only ``harness/sealed_session`` and the night's
+    # start write them; a session PATCH has no field for either.
+    from ...sandbox.room import HOLDS_KEY as _ROOM_HOLDS
+    from ...sandbox.room import SWITCH_KEY as _ROOM_SWITCH
+    from ...sandbox.room import clean_holds as _clean_room_holds
+
+    if raw.get(_ROOM_SWITCH) is True:
+        out[_ROOM_SWITCH] = True
+    room_holds = _clean_room_holds(raw.get(_ROOM_HOLDS))
+    if room_holds:
+        out[_ROOM_HOLDS] = room_holds
     return json.dumps(out, separators=(",", ":")) if out else ""
 
 

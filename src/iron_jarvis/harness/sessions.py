@@ -1493,6 +1493,11 @@ def session_view(row: Any, *, states: "dict[str, dict[str, bool]] | None" = None
         # v1.375.0: the list row names the session's branch (only on a
         # session that has one — every other row is exactly as before).
         out["branch"] = git.get("branch", "")
+    from .sealed_session import list_mark as _sealed_mark
+
+    if _sealed_mark(setup):
+        # 29-b: the "Sealed" mark (only on a sealed session's row).
+        out["sealed"] = True
     if not full:
         return out
     # v1.375.0: a session on its own branch is NAMED by the folder the user
@@ -1553,6 +1558,10 @@ def session_view(row: Any, *, states: "dict[str, dict[str, bool]] | None" = None
         # where it works — only on a session that has one, so every other
         # session's view is exactly as before.
         out["git"] = _git_view(git)
+    # 29-b: the session's sealed room (its own switch): None when not sealed.
+    from .sealed_session import view as _sealed_view
+
+    out["sealed"] = _sealed_view(row.id, setup)
     return out
 
 
