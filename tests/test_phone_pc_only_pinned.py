@@ -16,6 +16,12 @@ row says WHY it is PC-only) and check, for every row:
      card waits in ``CARD_PC_ONLY``; from the PC none of them is held here;
   P3 the table is complete: every PC-only entry of ``phone/allowed`` has a
      row, so a new one gets its reason written down.
+  P4 the routes: every route a paired phone is refused keeps its class in
+     ``phone/allowed.REFUSED`` and is never in ``phone/census.ALLOWED``; every
+     route of the real ``create_app`` that is refused has a row, and every
+     class has its reason. (The route census only proves each route is
+     classed somewhere: narrowing the "apps" pattern and allowing an app
+     tool's trust route stayed green, 278 passed.)
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import json
 import pytest
 
 from iron_jarvis.phone import allowed as A
+from iron_jarvis.phone import census
 from iron_jarvis.phone.context import FROM_PHONE
 from tests._fakes import phone_pc_only as T
 
@@ -156,3 +163,50 @@ def test_the_rules_named_ones_are_in_the_table():
     assert {"session_sealed", "chat_local_only", "desktop_program"} <= set(T.PC_ONLY_UNDO_KINDS)
     assert {"local_only", "privacy", "program"} <= set(T.PC_ONLY_CARD_KINDS)
     assert {"config_secret", "secret_set"} <= set(T.PC_ONLY_TOOLS)
+
+
+# --------------------------------------------------------------------------- #
+# P4 the routes
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(("method", "template"), sorted(T.PC_ONLY_ROUTES))
+def test_a_refused_route_keeps_its_class(method, template):
+    key = T.PC_ONLY_ROUTES[(method, template)]
+    why = T.PC_ONLY_ROUTE_CLASSES[key]
+    assert (method, template) not in census.ALLOWED, (
+        f"{method} {template} was added to phone/census.ALLOWED, but a phone is refused it: {why}"
+    )
+    got = A.refusal_for(method, template)
+    assert got is not None, f"{method} {template} is no longer refused to a phone, but it must be: {why}"
+    assert got.key == key, f"{method} {template} is refused as {got.key!r}, not {key!r}: {why}"
+    assert got.words.strip() and got.href
+
+
+def test_every_refused_class_has_its_reason():
+    assert {r.key for r in A.REFUSED} == set(T.PC_ONLY_ROUTE_CLASSES)
+    assert all(why.strip() for why in T.PC_ONLY_ROUTE_CLASSES.values())
+
+
+def test_every_refused_route_of_the_app_has_a_row(tmp_path, monkeypatch):
+    from starlette.routing import Route, WebSocketRoute
+
+    from iron_jarvis.daemon.app import create_app
+
+    monkeypatch.setenv("IRONJARVIS_TOKEN", "install-word-for-the-pinned-tests")
+    app = create_app(str(tmp_path / "pc"))
+    routes: set[tuple[str, str]] = set()
+    for r in app.routes:
+        if isinstance(r, WebSocketRoute):
+            routes.add(("WS", r.path))
+        elif isinstance(r, Route):
+            routes |= {(m, r.path) for m in (r.methods or []) if m != "HEAD"}
+    assert len(routes) > 500  # the real app, not a stub
+    refused = {rt for rt in routes if A.refusal_for(*rt) is not None}
+    missing = sorted(refused - set(T.PC_ONLY_ROUTES), key=lambda x: (x[1], x[0]))
+    assert not missing, (
+        "routes a phone is refused with no row in tests/_fakes/phone_pc_only.PC_ONLY_ROUTES:\n"
+        + "\n".join(f"    ({m!r}, {t!r}): {A.refusal_for(m, t).key!r}," for m, t in missing)
+    )
+    stale = sorted(set(T.PC_ONLY_ROUTES) - routes)
+    assert not stale, "rows for routes that are gone: " + repr(stale)

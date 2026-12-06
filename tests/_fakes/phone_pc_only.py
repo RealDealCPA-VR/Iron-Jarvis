@@ -12,6 +12,9 @@ pressed on the phone could have turned the sealed room off. Every entry here
 is written out by hand, with the reason it is PC-only; the tests check each
 one's EXACT class, so a reclass is a change to this file a reviewer reads.
 
+The refused ROUTES (``phone/allowed.REFUSED``, the HTTP twins of these tools)
+are pinned the same way, each with its class and the class's reason.
+
 To make something phone-safe on purpose: take its row out here, in the same
 change, and say why in the commit. To add a PC-only tool or kind: add its row
 (the tests fail until every PC-only entry of ``phone/allowed`` has one).
@@ -106,4 +109,187 @@ PC_ONLY_CARD_KINDS: dict[str, str] = {
     "local_only": "an Allow lets work leave a Local only chat",
     "privacy": "an Allow turns a chat's Local only off",
     "program": "an Allow lets Iron Jarvis read the windows of a program",
+}
+
+#: The class of refused routes (``phone/allowed.REFUSED``, by its key) -> why
+#: a paired phone is refused that class. Every class has a reason here.
+PC_ONLY_ROUTE_CLASSES: dict[str, str] = {
+    "secrets": "a key or a private link is typed on the PC's secure card only, never sent from the phone",
+    "terminals": "a terminal runs any command on this PC",
+    "destinations": "a destination or webhook is a new place your notices, replies or data go",
+    "apps": "an app or tool server reaches this PC's tools and data; trusting its tool runs it unasked",
+    "model_servers": "a model server is a new place your words are sent, or a model leaves its drive",
+    "accounts": "an account or remote agent lets a service in, or sends your data to it",
+    "computers": "a paired computer, or one that sends tasks here, acts on this PC",
+    "other_doors": "the door belongs to another computer, service or this PC's own app, never to a phone",
+    "programs": "which programs Iron Jarvis may read the windows of is set on the PC",
+    "phones": "a phone is added and switched off on the PC, never by a phone",
+    "restore": "a backup restored replaces what is on this PC",
+    "updates": "an update or quitting changes the app the PC runs",
+    "cards": "computer use and the Jarvis browser's standing allows act on this PC unasked",
+    "sealed_room": "off lets a coding session's commands reach your files and the network (29-b)",
+    "board_merge": "a branch is merged where its merge card is shown in full (24-b)",
+    "developer": "the developer pages list every route; they are not for the phone",
+}
+
+#: Every route a paired phone is refused, by (method, template) -> its class
+#: in ``PC_ONLY_ROUTE_CLASSES``. Written out by hand: the route census only
+#: proves each route is classed SOMEWHERE, so narrowing a ``REFUSED`` pattern
+#: and adding the route to ``phone/census.ALLOWED`` stayed green (the trust
+#: route of an app's tool: 278 passed). A new refused route gets a row here.
+PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
+    # secrets
+    ('POST', '/config/secret'): 'secrets',
+    ('POST', '/connections/endpoints/models'): 'secrets',
+    ('POST', '/connections/{provider}/key'): 'secrets',
+    ('GET', '/secrets'): 'secrets',
+    ('POST', '/secrets'): 'secrets',
+    ('DELETE', '/secrets/{name}'): 'secrets',
+    ('POST', '/triggers/calendar'): 'secrets',
+    ('DELETE', '/triggers/calendar/url'): 'secrets',
+    ('GET', '/vault'): 'secrets',
+    # terminals
+    ('GET', '/terminals'): 'terminals',
+    ('POST', '/terminals'): 'terminals',
+    ('GET', '/terminals/activity'): 'terminals',
+    ('GET', '/terminals/ai-clis'): 'terminals',
+    ('POST', '/terminals/launch'): 'terminals',
+    ('POST', '/terminals/launch-with-tools'): 'terminals',
+    ('DELETE', '/terminals/not-reopened/{term_id}'): 'terminals',
+    ('POST', '/terminals/not-reopened/{term_id}/retry'): 'terminals',
+    ('GET', '/terminals/shells'): 'terminals',
+    ('DELETE', '/terminals/{term_id}'): 'terminals',
+    ('PATCH', '/terminals/{term_id}'): 'terminals',
+    ('POST', '/terminals/{term_id}/ai'): 'terminals',
+    ('GET', '/terminals/{term_id}/context'): 'terminals',
+    ('POST', '/terminals/{term_id}/continue-on-next'): 'terminals',
+    ('POST', '/terminals/{term_id}/snippet'): 'terminals',
+    ('POST', '/terminals/{term_id}/start-fresh-with-handoff'): 'terminals',
+    ('POST', '/terminals/{term_id}/workflow'): 'terminals',
+    ('WS', '/terminals/{term_id}/ws'): 'terminals',
+    # destinations
+    ('POST', '/comm/channels'): 'destinations',
+    ('DELETE', '/comm/channels/{name}'): 'destinations',
+    ('POST', '/comm/telegram/detect-chat'): 'destinations',
+    ('POST', '/webhooks'): 'destinations',
+    ('DELETE', '/webhooks/{slug}'): 'destinations',
+    # apps
+    ('DELETE', '/connectors/{connector_id}'): 'apps',
+    ('POST', '/connectors/{connector_id}/connect'): 'apps',
+    ('POST', '/integrations'): 'apps',
+    ('POST', '/integrations/{iid}/configure'): 'apps',
+    ('POST', '/integrations/{iid}/enable'): 'apps',
+    ('DELETE', '/mcp'): 'apps',
+    ('GET', '/mcp'): 'apps',
+    ('POST', '/mcp'): 'apps',
+    ('POST', '/mcp/import/apply'): 'apps',
+    ('POST', '/mcp/servers'): 'apps',
+    ('DELETE', '/mcp/servers/{name}'): 'apps',
+    ('PATCH', '/mcp/servers/{name}'): 'apps',
+    ('PUT', '/mcp/servers/{name}/policy'): 'apps',
+    ('GET', '/mcp/servers/{name}/sign-in'): 'apps',
+    ('POST', '/mcp/servers/{name}/sign-in'): 'apps',
+    ('POST', '/mcp/servers/{name}/tools/{tool}/trust'): 'apps',
+    ('PATCH', '/mcp/settings'): 'apps',
+    ('POST', '/work-record/other-apps/{name}/connect'): 'apps',
+    ('POST', '/work-record/other-apps/{name}/disconnect'): 'apps',
+    # model_servers
+    ('POST', '/connections/local-servers/{key}/connect'): 'model_servers',
+    ('POST', '/fleet/nodes'): 'model_servers',
+    ('DELETE', '/fleet/nodes/{node_id}'): 'model_servers',
+    ('PATCH', '/fleet/nodes/{node_id}'): 'model_servers',
+    ('POST', '/fleet/nodes/{node_id}/models/remove'): 'model_servers',
+    ('POST', '/fleet/nodes/{node_id}/models/remove/card'): 'model_servers',
+    ('POST', '/fleet/probe'): 'model_servers',
+    # accounts
+    ('POST', '/agents/remote'): 'accounts',
+    ('DELETE', '/agents/remote/{name}'): 'accounts',
+    ('PATCH', '/agents/remote/{name}'): 'accounts',
+    ('POST', '/agents/remote/{name}/inbound'): 'accounts',
+    ('POST', '/agents/remote/{name}/inbound/disable'): 'accounts',
+    ('POST', '/agents/remote/{name}/inbound/enable'): 'accounts',
+    ('POST', '/build/accounts/{account_id}/default'): 'accounts',
+    ('POST', '/build/accounts/{account_id}/usage/refresh'): 'accounts',
+    ('DELETE', '/connections/{provider}'): 'accounts',
+    ('POST', '/iron-proxy/accounts'): 'accounts',
+    ('POST', '/iron-proxy/accounts/adopt'): 'accounts',
+    ('POST', '/iron-proxy/accounts/reorder'): 'accounts',
+    ('DELETE', '/iron-proxy/accounts/{account_id}'): 'accounts',
+    ('PATCH', '/iron-proxy/accounts/{account_id}'): 'accounts',
+    ('POST', '/iron-proxy/accounts/{account_id}/check'): 'accounts',
+    ('POST', '/iron-proxy/accounts/{account_id}/open'): 'accounts',
+    ('POST', '/iron-proxy/accounts/{account_id}/signin'): 'accounts',
+    ('POST', '/iron-proxy/accounts/{account_id}/signout'): 'accounts',
+    ('POST', '/iron-proxy/accounts/{account_id}/unpark'): 'accounts',
+    ('POST', '/iron-proxy/disable'): 'accounts',
+    ('POST', '/iron-proxy/enable'): 'accounts',
+    ('GET', '/oauth/{provider}/callback'): 'accounts',
+    ('POST', '/oauth/{provider}/complete'): 'accounts',
+    ('GET', '/oauth/{provider}/start'): 'accounts',
+    # computers
+    ('POST', '/agents/task-door/disable'): 'computers',
+    ('POST', '/agents/task-door/enable'): 'computers',
+    ('POST', '/peer/v1/allows'): 'computers',
+    ('POST', '/peer/v1/answer'): 'computers',
+    ('GET', '/peer/v1/load'): 'computers',
+    ('GET', '/peer/v1/models'): 'computers',
+    ('POST', '/peer/v1/models/{server_id}/v1/chat/completions'): 'computers',
+    ('GET', '/peers'): 'computers',
+    ('POST', '/peers/check'): 'computers',
+    ('POST', '/peers/code'): 'computers',
+    ('POST', '/peers/code/cancel'): 'computers',
+    ('POST', '/peers/join'): 'computers',
+    ('POST', '/peers/pair'): 'computers',
+    ('POST', '/peers/unpair'): 'computers',
+    ('DELETE', '/peers/{name}'): 'computers',
+    ('PATCH', '/peers/{name}/allows'): 'computers',
+    ('POST', '/peers/{name}/answer'): 'computers',
+    ('POST', '/peers/{name}/check'): 'computers',
+    ('PATCH', '/peers/{name}/send-queued'): 'computers',
+    # other_doors
+    ('GET', '/agents/task-door/task'): 'other_doors',
+    ('POST', '/agents/task-door/task'): 'other_doors',
+    ('POST', '/browser/forget'): 'other_doors',
+    ('POST', '/browser/pair'): 'other_doors',
+    ('POST', '/browser/setup/arm'): 'other_doors',
+    ('POST', '/browser/setup/disarm'): 'other_doors',
+    ('WS', '/browser/ws'): 'other_doors',
+    ('POST', '/comm/slack/events/{name}'): 'other_doors',
+    ('POST', '/system/idle'): 'other_doors',
+    ('POST', '/webhooks/{slug}'): 'other_doors',
+    # programs
+    ('POST', '/desktop/never'): 'programs',
+    ('PATCH', '/desktop/programs'): 'programs',
+    # phones
+    ('GET', '/phone'): 'phones',
+    ('POST', '/phone/code'): 'phones',
+    ('POST', '/phone/code/cancel'): 'phones',
+    ('DELETE', '/phone/devices/{phone_id}'): 'phones',
+    ('PATCH', '/phone/devices/{phone_id}'): 'phones',
+    ('POST', '/phone/devices/{phone_id}/off'): 'phones',
+    ('GET', '/phone/qr.svg'): 'phones',
+    # restore
+    ('POST', '/maintenance/restore'): 'restore',
+    ('POST', '/maintenance/set-aside/keep'): 'restore',
+    ('POST', '/maintenance/set-aside/restore'): 'restore',
+    # updates
+    ('POST', '/shutdown'): 'updates',
+    ('POST', '/update/apply'): 'updates',
+    ('POST', '/update/stable-hold'): 'updates',
+    # cards
+    ('POST', '/browser/jarvis/replays/{schedule}/allow'): 'cards',
+    ('DELETE', '/browser/jarvis/sites/{host}'): 'cards',
+    ('PATCH', '/browser/jarvis/sites/{host}'): 'cards',
+    ('POST', '/computeruse/approvals/{approval_id}/approve'): 'cards',
+    ('POST', '/computeruse/approvals/{approval_id}/deny'): 'cards',
+    ('POST', '/computeruse/enable'): 'cards',
+    # sealed_room
+    ('POST', '/build/sessions/{thread_id}/sealed'): 'sealed_room',
+    # board_merge
+    ('POST', '/board/coding/merge'): 'board_merge',
+    # developer
+    ('GET', '/docs'): 'developer',
+    ('GET', '/docs/oauth2-redirect'): 'developer',
+    ('GET', '/openapi.json'): 'developer',
+    ('GET', '/redoc'): 'developer',
 }
