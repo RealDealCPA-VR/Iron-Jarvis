@@ -143,7 +143,7 @@ differently; it calls no model and sends nothing anywhere.
   nothing. The fourth No in a row does not ask again, and a **Yes** starts
   the count over. A suggestion Iron Jarvis took off the list by itself is
   not an answer, so it does not count. It asks where you said No: on
-  Improvements, under the reply in a chat, in chat, and on your two-way
+  Improvements, on the Autonomy page, under the reply in a chat, in chat, and on your two-way
   destination (if you send suggestions there), which says to answer 3 on
   the next one or to turn them off in Settings › Automation.
 - **Kinds you say Yes to come first.** When there is more to suggest than

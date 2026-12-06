@@ -26,7 +26,8 @@ import {
 import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/components/RehearsalReport";
 import { api, get, post, put, ApiError } from "@/lib/api";
 import { OFFER_DISMISS_PREFIX, offerKey as goalOfferKey } from "@/lib/goalOffers";
-import { doorNav, noticeDoor, proposalSourceWords } from "@/lib/improvements";
+import { askStopOf, doorNav, noticeDoor, proposalSourceWords, type AskStop } from "@/lib/improvements";
+import { AskStopLine } from "@/components/improvements/AskStopLine";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import {
   Card,
@@ -231,6 +232,9 @@ export default function AutonomyPage() {
   const [actionOk, setActionOk] = useState<string | null>(null);
   /** Raw record behind a note (e.g. destination names) — kept in its title. */
   const [actionDetail, setActionDetail] = useState<string | null>(null);
+  // Next leaps 03-d: a Reject that is the third No in a row to one kind of
+  // suggestion noticed in your work asks "Stop suggesting this kind?" once.
+  const [ask, setAsk] = useState<AskStop | null>(null);
   const [killBusy, setKillBusy] = useState(false);
   const [enableBusy, setEnableBusy] = useState(false);
   const [tickBusy, setTickBusy] = useState(false);
@@ -392,9 +396,11 @@ export default function AutonomyPage() {
 
   async function reject(p: Proposal) {
     flash(null);
+    setAsk(null);
     try {
-      await post(`/proposals/${encodeURIComponent(p.id)}/reject`);
+      const answer = await post<unknown>(`/proposals/${encodeURIComponent(p.id)}/reject`);
       flash(`Rejected "${p.title}".`);
+      setAsk(askStopOf(answer));
       proposals.reload();
       status.reload();
     } catch (err) {
@@ -544,6 +550,7 @@ export default function AutonomyPage() {
           </div>
         </Reveal>
       )}
+      {ask ? <AskStopLine key={ask.kind} ask={ask} onDone={(words) => flash(words)} onKeep={() => setAsk(null)} /> : null}
 
       {/* Status tiles — v1.316.0 (UX wave 4): FIRST, so whether autonomy is
           on is the first thing the page says (it used to be the third block,

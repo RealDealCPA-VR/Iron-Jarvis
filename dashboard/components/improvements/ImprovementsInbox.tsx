@@ -59,6 +59,7 @@ import { useEvents } from "@/lib/useEvents";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Empty } from "@/components/ui";
 import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/components/RehearsalReport";
+import { AskStopLine } from "@/components/improvements/AskStopLine";
 import {
   CUT_NOTE,
   IMPROVEMENTS_PATH,
@@ -750,60 +751,6 @@ export function ImprovementsInbox() {
       {inbox?.stoppedKinds.length ? <StoppedKindsPart kinds={inbox.stoppedKinds} onAnswered={changed} /> : null}
 
       {inbox?.results.length ? <ResultsPart results={inbox.results} onAnswered={changed} /> : null}
-    </div>
-  );
-}
-
-/** 03-d: "Stop suggesting this kind?", once, after the third No in a row to
- *  one kind. Stop presses that kind's own stop route; Keep suggesting presses
- *  nothing (the question goes). */
-function AskStopLine({ ask, onDone, onKeep }: { ask: AskStop; onDone: (words: string) => void; onKeep: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function stop() {
-    setBusy(true);
-    setError(null);
-    try {
-      const answer = await post<unknown>(ask.stop.path, ask.stop.body);
-      onKeep();
-      onDone(answerNote(answer) || ask.stop.note || TAKEN_OFF);
-    } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
-      setBusy(false);
-    }
-  }
-  return (
-    <div data-testid="improvements-ask-stop" className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] px-3 py-2">
-      <p className="break-words text-[13px] text-zinc-200">
-        {ask.why ? <span className="text-zinc-400">{ask.why + " "}</span> : null}
-        {ask.question}
-      </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          data-testid="improvements-ask-stop-yes"
-          disabled={busy}
-          title={ask.stop.note || undefined}
-          onClick={() => void stop()}
-          className={DECLINE_CLASS}
-        >
-          {ask.stop.label}
-        </button>
-        <button
-          type="button"
-          data-testid="improvements-ask-stop-keep"
-          disabled={busy}
-          onClick={onKeep}
-          className={DECLINE_CLASS}
-        >
-          {ask.keepLabel}
-        </button>
-      </div>
-      {error ? (
-        <p role="alert" data-testid="improvements-ask-stop-refused" className="text-[12px] text-tone-danger">
-          {error}
-        </p>
-      ) : null}
     </div>
   );
 }

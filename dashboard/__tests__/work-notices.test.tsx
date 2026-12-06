@@ -310,9 +310,23 @@ describe("03-d: kinds you stopped", () => {
     const part = src.slice(src.indexOf("function StoppedKindsPart"));
     expect(part).toContain("flex min-w-0 flex-wrap");
     expect(part).toContain("min-w-0 break-words");
-    const ask = src.slice(src.indexOf("function AskStopLine"), src.indexOf("function StoppedKindsPart"));
+    const ask = readFileSync(join(__dirname, "..", "components", "improvements", "AskStopLine.tsx"), "utf8");
     expect(ask).toContain("break-words");
     expect(ask).toContain("flex-wrap");
-    expect(src).not.toMatch(/\bw-\[\d+px\]|\bmin-w-\[\d+px\]/);
+    for (const file of [src, ask]) expect(file).not.toMatch(/\bw-\[\d+px\]|\bmin-w-\[\d+px\]/);
+  });
+});
+
+describe("03-d: the shared question", () => {
+  it("its Stop presses that kind's own route, says the route's words and takes the question away", async () => {
+    const { AskStopLine } = await import("@/components/improvements/AskStopLine");
+    const done: string[] = [];
+    let kept = 0;
+    H.postAnswer = { ok: true, stopped_kind: "open_item", note: STOP_NOTE };
+    render(<AskStopLine ask={askStopOf({ ask_stop: ASK })!} onDone={(w) => done.push(w)} onKeep={() => (kept += 1)} />);
+    fireEvent.click(screen.getByTestId("improvements-ask-stop-yes"));
+    await waitFor(() => expect(done).toEqual([STOP_NOTE]));
+    expect(kept).toBe(1);
+    expect(H.posts).toEqual([{ path: "/notices/kinds/open_item/stop", body: {} }]);
   });
 });

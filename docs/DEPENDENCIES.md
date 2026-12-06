@@ -367,7 +367,7 @@ path assembled from pieces, so search before you delete a route.
 | `/metrics` | `daemon/routes/system.py` | none |
 | `/missions` | `daemon/routes/sessions.py` | app/chat, components/agents |
 | `/models` | `daemon/routes/connections.py` | app/terminals, lib |
-| `/notices` | `daemon/routes/autonomy.py` | lib |
+| `/notices` | `daemon/routes/autonomy.py` | components/improvements, lib |
 | `/oauth` | `daemon/routes/connections.py` | components/settings |
 | `/office` | `daemon/routes/documents.py` | components/chat |
 | `/onboarding` | `daemon/routes/settings.py` | app/chat, components, components/overview, components/settings, lib |
