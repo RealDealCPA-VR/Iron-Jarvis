@@ -18,10 +18,13 @@ import {
   untilKind,
   WAIT_CALM_NOTE,
   WAIT_CHECK_EVERY_MIN,
+  WAIT_LIMIT_UNITS,
   WAIT_MAX_DAYS,
   WAIT_MAX_MINUTES,
+  waitLimitUnit,
   waitWhatWords,
   type UntilKind,
+  type WaitLimitUnit,
 } from "./wait";
 
 type Obj = Record<string, unknown>;
@@ -41,11 +44,22 @@ export function WaitFields({
   const kind: UntilKind = untilKind(until) ?? "time";
   const part = obj(until[kind]);
   const setPart = (patch: Obj) => onChange({ until: { [kind]: { ...part, ...patch } } });
-  const minutes = Number(data.timeout_minutes ?? WAIT_MAX_MINUTES);
-  const days = Number.isFinite(minutes) ? Math.max(1, Math.round(minutes / 1440)) : WAIT_MAX_DAYS;
+  // The limit the step really has (a chat draft may keep 120 minutes): shown
+  // in the largest unit it is a whole number of, never rounded to days.
+  const raw = Math.trunc(Number(data.timeout_minutes ?? WAIT_MAX_MINUTES));
+  const limitMinutes = Number.isFinite(raw) && raw > 0 ? raw : WAIT_MAX_MINUTES;
+  const [unitPick, setUnitPick] = useState<WaitLimitUnit | null>(null);
+  const unit: WaitLimitUnit =
+    unitPick && limitMinutes % WAIT_LIMIT_UNITS[unitPick] === 0 ? unitPick : waitLimitUnit(limitMinutes);
+  const unitSize = WAIT_LIMIT_UNITS[unit];
+  const unitMax = Math.floor(WAIT_MAX_MINUTES / unitSize);
+  const limitValue = limitMinutes / unitSize;
   const argsId = useId();
   const [argsProblem, setArgsProblem] = useState<string | null>(null);
-  useEffect(() => setArgsProblem(null), [data.index]);
+  useEffect(() => {
+    setArgsProblem(null);
+    setUnitPick(null);
+  }, [data.index]);
   const cond = obj(part.condition);
   const timeMode = String(part.at ?? "").trim() ? "at" : "after";
 
@@ -218,21 +232,39 @@ export function WaitFields({
         <label className={WF_LABEL} htmlFor={`${argsId}-days`}>
           Stop waiting after
         </label>
-        <label className="flex items-center gap-2 text-[12px] text-zinc-400">
+        <div className="flex items-center gap-2 text-[12px] text-zinc-400">
           <input
             id={`${argsId}-days`}
             type="number"
             min={1}
-            max={WAIT_MAX_DAYS}
-            value={days}
+            max={unitMax}
+            value={limitValue}
             onChange={(e) => {
-              const d = Math.min(WAIT_MAX_DAYS, Math.max(1, Number(e.target.value) || 1));
-              onChange({ timeout_minutes: d * 1440 });
+              const d = Math.min(unitMax, Math.max(1, Math.trunc(Number(e.target.value)) || 1));
+              onChange({ timeout_minutes: d * unitSize });
             }}
             className="field w-20"
           />
-          days (at most {WAIT_MAX_DAYS})
-        </label>
+          <select
+            aria-label="Stop waiting after, in"
+            value={unit}
+            onChange={(e) => {
+              const next = e.target.value as WaitLimitUnit;
+              const size = WAIT_LIMIT_UNITS[next];
+              const n = Math.min(Math.floor(WAIT_MAX_MINUTES / size), Math.max(1, Math.round(limitValue)));
+              setUnitPick(next);
+              onChange({ timeout_minutes: n * size });
+            }}
+            className="field w-28"
+          >
+            {(Object.keys(WAIT_LIMIT_UNITS) as WaitLimitUnit[]).map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+          </select>
+          (at most {WAIT_MAX_DAYS} days)
+        </div>
       </div>
 
       <div>

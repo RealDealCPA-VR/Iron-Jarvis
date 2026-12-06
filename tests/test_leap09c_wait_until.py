@@ -285,7 +285,9 @@ async def test_a_file_wait_survives_a_restart_and_finishes_when_the_file_appears
     (inbox / "old.pdf").write_text("x", encoding="utf-8")
     platform, note = _setup(tmp_path / "home")
     rec = await WorkflowEngine(platform).run(load_workflow(
-        _wf({"file": {"folder": str(inbox), "glob": "*.pdf"}})
+        # A day's limit: a wait of 10 days or less looks every 15 minutes (a
+        # longer one spaces its looks out, test_a_30_day_file_wait_…).
+        _wf({"file": {"folder": str(inbox), "glob": "*.pdf"}}, timeout_minutes=1440)
     ))
     assert rec.status == WAITING_UNTIL
     w = json.loads(rec.waiting_json)
@@ -331,7 +333,9 @@ def _check_wf(tool: str = "t_leap09c_status", **check) -> dict:
 async def test_a_check_is_made_at_most_every_15_minutes_and_ends_when_it_passes(tmp_path, clock):
     status = Status(["pending", "pending", "done"])
     platform, note = _setup(tmp_path, status)
-    rec = await WorkflowEngine(platform).run(load_workflow(_check_wf()))
+    wf = _check_wf()
+    wf["steps"][0]["timeout_minutes"] = 10 * 1440
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
     assert rec.status == WAITING_UNTIL and status.calls == 1, "it looks once when it begins"
     keeper = await _keeper(platform)
     clock[0] = T0 + timedelta(minutes=14)
@@ -356,18 +360,194 @@ async def test_a_check_is_made_at_most_every_15_minutes_and_ends_when_it_passes(
 async def test_every_check_counts_against_the_runs_step_limit(tmp_path, clock, monkeypatch):
     status = Status(["pending"] * 10)
     platform, note = _setup(tmp_path, status)
-    monkeypatch.setattr(engine_mod, "MAX_STEP_RUNS", 3)
-    rec = await WorkflowEngine(platform).run(load_workflow(_check_wf()))
+    monkeypatch.setattr(engine_mod, "MAX_STEP_RUNS", 4)
+    before = [
+        {"name": f"Before {i}", "kind": "tool", "tool": "t_leap09c_note", "args": {"what": str(i)}}
+        for i in range(3)
+    ]
+    wf = _check_wf()
+    wf["steps"] = before + wf["steps"]
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    assert rec.status == WAITING_UNTIL and status.calls == 1
     keeper = await _keeper(platform)
-    for minutes in (15, 30, 45):
-        clock[0] = T0 + timedelta(minutes=minutes)
-        await keeper.tick()
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == [rec.id]
     await keeper.settle()
     row = _row(platform, rec.id)
     assert row.status == "failed"
     wait = json.loads(row.outputs_json)["Wait"]
-    assert wait["summary"] == STEP_RUNS_WORDS and wait["bound"] is True
-    assert status.calls == 3, "the look past the limit was never made"
+    assert wait["bound"] is True
+    # Its OWN words: how many looks, and that nothing came; never a For
+    # each's advice (this run has no For each).
+    assert wait["summary"] == (
+        "Stopped waiting after 1 look: with the steps before it, this run reached 4 steps, "
+        "the most one run may take, and the check with “t_leap09c_status” passes "
+        "({{result.data.state}} is done) did not happen by the last look."
+    ), wait["summary"]
+    assert wait["summary"] != STEP_RUNS_WORDS and "For each" not in wait["summary"]
+    assert status.calls == 1, "the look past the limit was never made"
+
+
+async def _drive(keeper, platform, run_id, clock, *, until: datetime) -> int:
+    """Move the clock to each next due look (at most to *until*), ticking the
+    keeper each time; the number of ticks."""
+    ticks = 0
+    while clock[0] < until:
+        row = _row(platform, run_id)
+        if row.status != WAITING_UNTIL:
+            break
+        w = json.loads(row.waiting_json)
+        nxt = waits._parse_iso(w.get("next_check_at")) or until
+        clock[0] = min(until, max(nxt, clock[0] + timedelta(seconds=1)))
+        await keeper.tick()
+        ticks += 1
+        assert ticks < 5000
+    return ticks
+
+
+async def test_a_30_day_file_wait_reaches_its_limit_inside_the_step_limit(tmp_path, clock, monkeypatch):
+    """Every look counts, so a long wait spaces its looks: a 30-day file wait
+    lasts its 30 days (it once stopped at about 20.8 days: 2,000 looks every
+    15 minutes) and leaves half the run's steps for the steps after it."""
+    monkeypatch.setattr(engine_mod, "MAX_STEP_RUNS", 41)
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    platform, note = _setup(tmp_path / "home")
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"file": {"folder": str(inbox)}})))
+    keeper = await _keeper(platform)
+    end = T0 + timedelta(days=30)
+    await _drive(keeper, platform, rec.id, clock, until=end)
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "failed", row.outputs_json
+    wait = json.loads(row.outputs_json)["Wait"]
+    assert wait.get("bound") is not True, "the step limit ended it before its 30 days"
+    assert wait["timed_out"] is True
+    assert wait["summary"] == f"Stopped waiting after 30 days: a new file is in {inbox} did not happen."
+    # Its share is half of the 41 steps: at most 20 looks, the last one at
+    # its limit.
+    assert waits.look_share(0, 41) == 20
+    assert 2 <= wait["checks"] <= 20, wait["checks"]
+    assert clock[0] == end
+
+
+def test_the_next_look_is_spaced_to_fit_the_share_and_never_sooner_than_15_minutes():
+    w = {"deadline": (T0 + timedelta(days=30)).isoformat(), "checks": 1}
+    # 30 days over the 999 looks left of a 2,000-step run's half: 44 minutes.
+    assert waits.look_gap(w, T0, 0, 2000) == 44
+    # A wait of 10 days or less keeps the 15-minute pace.
+    ten = {"deadline": (T0 + timedelta(days=10)).isoformat(), "checks": 1}
+    assert waits.look_gap(ten, T0, 0, 2000) == 15
+    # A short wait keeps the 15-minute pace.
+    short = {"deadline": (T0 + timedelta(hours=2)).isoformat(), "checks": 1}
+    assert waits.look_gap(short, T0, 0, 2000) == 15
+    # Its own every_minutes, when longer, wins.
+    assert waits.look_gap({**short, "every_minutes": 60}, T0, 0, 2000) == 60
+    # The last look of its share is at the limit.
+    assert waits.look_gap({**w, "checks": 999}, T0, 0, 2000) == 30 * 1440
+
+
+# --------------------------------------------------------------------------- #
+# met wins over the limit; a last look at the limit
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "after, limit, late",
+    [
+        (60, 60, 0),  # the wait is as long as its limit
+        (1440, 1440, 0),  # 1 day with "Stop waiting after 1 day"
+        (43200, None, 0),  # 30 days with the default limit
+        (60, 120, 180),  # the PC slept past both
+    ],
+)
+async def test_a_time_that_has_come_carries_on_even_at_or_past_its_limit(tmp_path, clock, after, limit, late):
+    platform, note = _setup(tmp_path)
+    wait = {} if limit is None else {"timeout_minutes": limit}
+    wf = _wf({"time": {"after_minutes": after}}, **wait)
+    assert problems(wf["steps"]) == []
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    assert rec.status == WAITING_UNTIL
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=max(after, late))
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "completed", row.outputs_json
+    out = json.loads(row.outputs_json)["Wait"]
+    assert out.get("timed_out") is not True and "did not happen" not in out["summary"]
+    assert out["summary"].startswith("Waited until " + waits.what_words({"time": {"after_minutes": after}}))
+    assert len(note.calls) == 1
+
+
+async def test_a_file_that_landed_before_the_limit_is_found_by_a_late_keeper(tmp_path, clock):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    platform, note = _setup(tmp_path / "home")
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"file": {"folder": str(inbox)}}, timeout_minutes=60)
+    ))
+    keeper = await _keeper(platform)
+    (inbox / "came.txt").write_text("y", encoding="utf-8")
+    # The PC slept from before its first look until well past its limit.
+    clock[0] = T0 + timedelta(hours=5)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "completed", row.outputs_json
+    out = json.loads(row.outputs_json)["Wait"]
+    assert out["summary"] == f"Waited until a new file is in {inbox}: “came.txt” is there."
+
+
+async def test_a_check_gets_one_last_look_at_its_limit_when_its_pacing_allows(tmp_path, clock):
+    # every 60 minutes, limit 80: looks at 0 and 60; at 80 (20 minutes after
+    # the last) one last look, which passes.
+    status = Status(["pending", "pending", "done"])
+    platform, note = _setup(tmp_path, status)
+    wf = _check_wf(every_minutes=60)
+    wf["steps"][0]["timeout_minutes"] = 80
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    assert rec.status == WAITING_UNTIL and status.calls == 1
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=60)
+    assert await keeper.tick() == [] and status.calls == 2
+    clock[0] = T0 + timedelta(minutes=80)
+    assert await keeper.tick() == [rec.id] and status.calls == 3
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "completed", row.outputs_json
+    assert json.loads(row.outputs_json)["Wait"]["checks"] == 3
+    assert len(note.calls) == 1
+
+
+async def test_no_last_look_closer_than_15_minutes_to_the_one_before(tmp_path, clock):
+    # every 60 minutes, limit 70: looks at 0 and 60; at 70 no look (10
+    # minutes after the last), so it stops waiting and says so.
+    status = Status(["pending", "pending", "done"])
+    platform, note = _setup(tmp_path, status)
+    wf = _check_wf(every_minutes=60)
+    wf["steps"][0]["timeout_minutes"] = 70
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=60)
+    assert await keeper.tick() == [] and status.calls == 2
+    clock[0] = T0 + timedelta(minutes=70)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    assert status.calls == 2, "a look 10 minutes after the last one"
+    row = _row(platform, rec.id)
+    assert row.status == "failed"
+    out = json.loads(row.outputs_json)["Wait"]
+    assert out["timed_out"] is True and out["checks"] == 2
+    assert out["summary"].startswith("Stopped waiting after 1 hour and 10 minutes: ")
+
+
+def test_the_words_say_has_for_one_unit_and_have_for_more():
+    assert waits.what_words({"time": {"after_minutes": 60}}) == "1 hour has passed"
+    assert waits.what_words({"time": {"after_minutes": 1}}) == "1 minute has passed"
+    assert waits.what_words({"time": {"after_minutes": 1440}}) == "1 day has passed"
+    assert waits.what_words({"time": {"after_minutes": 30}}) == "30 minutes have passed"
+    assert waits.what_words({"time": {"after_minutes": 1500}}) == "1 day and 1 hour have passed"
 
 
 async def test_a_check_with_a_tool_that_changes_things_is_never_called(tmp_path, clock):

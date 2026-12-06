@@ -19,8 +19,12 @@ A ``wait_until`` step waits for ONE thing:
 Pacing and limits (the row's calm note). A file or a check is looked at
 again at most every :data:`CHECK_EVERY_MIN` minutes (``every_minutes`` may
 only be longer). Every look is counted against the run's step limit
-(``engine.MAX_STEP_RUNS``): a wait that reaches it ends the run with the
-limit's words. A look asks no model and so spends no account: a check is
+(``engine.MAX_STEP_RUNS``), and a wait's looks take at most half the steps
+its run had left (:func:`look_share`): a long wait spaces them out
+(:func:`look_gap`), so a 30-day wait reaches its limit and the steps after it
+have room; one that still reaches the step limit ends with its own words
+(:func:`bound_words`). Met wins over the limit: a time that has come carries
+the run on, and a file or a check gets one last look at its limit. A look asks no model and so spends no account: a check is
 made inside ``providers/no_model.scope``, so the router refuses a model
 request its tool makes (``consult`` says it only reads, yet asks one) and the
 wait stops and says so. A check whose tool changes something, or whose tier
@@ -44,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -188,9 +193,11 @@ def what_words(until: Any) -> str:
     if kind == "time":
         if part.get("after_minutes") is not None and not str(part.get("at") or "").strip():
             try:
-                return f"{minutes_words(int(part.get('after_minutes')))} have passed"
+                n = int(part.get("after_minutes"))
             except (TypeError, ValueError):
                 return "a time"
+            # "1 hour has passed", "30 minutes have passed".
+            return f"{minutes_words(n)} {'has' if n in (1, 60, 1440) else 'have'} passed"
         at = str(part.get("at") or "").strip()
         moment = parse_moment(at)
         return moment_words(moment) if moment is not None else (at or "a time")
@@ -600,6 +607,19 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
 # --------------------------------------------------------------------------- #
 
 
+def bound_words(what: str, checks: int) -> str:
+    """A wait that reached the run's step limit: its OWN words (how many
+    looks, and that nothing came), never a For each's advice."""
+    from . import engine as _engine
+
+    looks = f"{checks:,} look{'' if checks == 1 else 's'}"
+    return (
+        f"Stopped waiting after {looks}: with the steps before it, this run reached "
+        f"{_engine.MAX_STEP_RUNS:,} steps, the most one run may take, and {what} "
+        "did not happen by the last look."
+    )
+
+
 def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
     """The step's result when its wait ends (``engine._resume_after_wait``)."""
     what = str(waiting.get("what") or what_words(getattr(step, "until", {})))
@@ -626,9 +646,7 @@ def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
                     "summary": f"{said}, so the run went on, as set."}
         return {**base, "status": "failed", "timed_out": True, "summary": f"{said}."}
     if reason == "bound":
-        from .engine import STEP_RUNS_WORDS
-
-        return {**base, "status": "failed", "bound": True, "summary": STEP_RUNS_WORDS}
+        return {**base, "status": "failed", "bound": True, "summary": bound_words(what, checks)}
     return {**base, "status": "failed", "summary": words or "its wait could not go on"}
 
 
@@ -722,6 +740,39 @@ def _signal_data(kind: str, context: dict) -> dict:
         if isinstance(v, str) and v.strip():
             keep[k] = v[:500]
     return {"kind": kind, **keep}
+
+
+def look_gap(waiting: dict, t: datetime, base_runs: int, max_runs: int) -> int:
+    """Minutes to the next look at a file or a check: at least its own
+    ``every_minutes`` (never under :data:`CHECK_EVERY_MIN`), and spaced so the
+    looks left fit in its share of the run's step limit until its deadline.
+    The share is half the steps the run had left when the wait began
+    (:func:`look_share`), so a wait as long as 30 days can reach its limit and
+    the steps after it still have room."""
+    every = max(CHECK_EVERY_MIN, int(_whole(waiting.get("every_minutes")) or CHECK_EVERY_MIN))
+    deadline = _parse_iso(waiting.get("deadline"))
+    if deadline is None:
+        return every
+    remaining = max(0.0, (deadline - t).total_seconds() / 60.0)
+    left = look_share(base_runs, max_runs) - int(_whole(waiting.get("checks")) or 0)
+    if left <= 1:
+        spaced = remaining  # the next look is the last one, at the limit
+    else:
+        spaced = remaining / left
+    return max(every, math.ceil(spaced))
+
+
+def look_share(base_runs: int, max_runs: int) -> int:
+    """How many looks a wait may take: half the steps its run had left
+    (at least one)."""
+    return max(1, (int(max_runs) - int(base_runs)) // 2)
+
+
+def _may_look_again(waiting: dict, t: datetime) -> bool:
+    """At the limit: may it make one last look now, keeping the pacing (no two
+    looks closer than :data:`CHECK_EVERY_MIN` minutes)?"""
+    last = _parse_iso(waiting.get("last_look_at")) or _parse_iso(waiting.get("started_at"))
+    return last is None or t - last >= timedelta(minutes=CHECK_EVERY_MIN)
 
 
 class WaitKeeper:
@@ -939,35 +990,44 @@ class WaitKeeper:
             if stopped and not info["person"]:
                 continue  # Emergency stop: nothing nobody pressed Run on moves
             deadline = _parse_iso(w.get("deadline"))
-            if deadline is not None and t >= deadline:
-                if await self._resume(rid, "timeout", {}):
-                    moved.append(rid)
-                continue
+            late = deadline is not None and t >= deadline
             kind = w.get("until")
+            # Met wins over the limit: a time whose moment has come carries
+            # the run on even when it is also the limit (a wait as long as
+            # its limit) or the PC slept past both; a file or a check gets
+            # one last look at its limit before the step says it did not
+            # happen (when its pacing allows a look then).
             if kind == "time":
                 wake = _parse_iso(w.get("wake_at"))
                 if wake is not None and t >= wake:
                     if await self._resume(rid, "met", {"words": f"it is {moment_words(t)}."}):
                         moved.append(rid)
-                continue
-            if kind not in ("file", "check"):
-                continue
-            nxt = _parse_iso(w.get("next_check_at"))
-            if nxt is not None and t < nxt:
-                continue
-            if await self._look(rid, info, t):
-                moved.append(rid)
+                    continue
+            elif kind in ("file", "check"):
+                if late:
+                    look = _may_look_again(w, t)
+                else:
+                    nxt = _parse_iso(w.get("next_check_at"))
+                    look = nxt is None or t >= nxt
+                if look:
+                    if await self._look(rid, info, t, final=late):
+                        moved.append(rid)
+                    continue
+            if late:
+                if await self._resume(rid, "timeout", {}):
+                    moved.append(rid)
         return moved
 
-    async def _look(self, rid: str, info: dict, t: datetime) -> bool:
+    async def _look(self, rid: str, info: dict, t: datetime, *, final: bool = False) -> bool:
         """One paced look at a file or a check (counted against the run's
-        step limit). True when the wait ended."""
+        step limit). True when the wait ended. *final*: the look at (or
+        past) the limit; when it finds nothing, the wait times out."""
         from .engine import MAX_STEP_RUNS, WorkflowEngine
 
         w = dict(info["waiting"])
         checks = int(_whole(w.get("checks")) or 0)
         if info["base_runs"] + checks >= MAX_STEP_RUNS:
-            return await self._resume(rid, "bound", {})
+            return await self._resume(rid, "timeout" if final else "bound", {})
         self._busy.add(rid)
         try:
             engine = WorkflowEngine(self.platform, self.orchestrator)
@@ -1001,9 +1061,13 @@ class WaitKeeper:
             if state == "error":
                 await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
                 return await self._resume(rid, "error", {"words": str(said)})
-            every = int(_whole(w.get("every_minutes")) or CHECK_EVERY_MIN)
-            w["next_check_at"] = _iso(t + timedelta(minutes=max(CHECK_EVERY_MIN, every)))
+            w["last_look_at"] = _iso(t)
             w["last_check"] = str(said)[:300]
+            if final:
+                await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
+                return await self._resume(rid, "timeout", {})
+            gap = look_gap(w, t, info["base_runs"], MAX_STEP_RUNS)
+            w["next_check_at"] = _iso(t + timedelta(minutes=gap))
             if await asyncio.to_thread(_write_plan, self.platform.engine, rid, w):
                 with self._lock:
                     if rid in self._armed:

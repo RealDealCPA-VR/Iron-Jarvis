@@ -85,7 +85,7 @@ export function minutesWords(n: number): string {
 }
 
 /** What a wait waits for, as written (waits.what_words): "30 minutes have
- *  passed", "a new file named *.pdf is in Inbox", "an email arrives that
+ *  passed", "1 hour has passed", "a new file named *.pdf is in Inbox", "an email arrives that
  *  says “invoice”", "the check with “x” passes (…)". */
 export function waitWhatWords(until: unknown): string {
   const kind = untilKind(until);
@@ -94,8 +94,10 @@ export function waitWhatWords(until: unknown): string {
   if (kind === "time") {
     const at = String(part.at ?? "").trim();
     if (part.after_minutes != null && !at) {
-      const n = Number(part.after_minutes);
-      return Number.isFinite(n) ? `${minutesWords(n)} have passed` : "a time";
+      const n = Math.trunc(Number(part.after_minutes));
+      if (!Number.isFinite(n)) return "a time";
+      // "1 hour has passed", "30 minutes have passed" (waits.what_words).
+      return `${minutesWords(n)} ${n === 1 || n === 60 || n === 1440 ? "has" : "have"} passed`;
     }
     return at || "a time";
   }
@@ -119,6 +121,20 @@ export function waitWhatWords(until: unknown): string {
 /** The card's one line: "Wait until 30 minutes have passed". */
 export function waitStepWords(until: unknown): string {
   return `Wait until ${waitWhatWords(until)}`;
+}
+
+/** The units "Stop waiting after" offers, in minutes each. */
+export const WAIT_LIMIT_UNITS = { days: 1440, hours: 60, minutes: 1 } as const;
+export type WaitLimitUnit = keyof typeof WAIT_LIMIT_UNITS;
+
+/** The largest unit a limit is a whole number of: 2880 -> days, 120 ->
+ *  hours, 2000 -> minutes. The panel shows the limit the step really has,
+ *  never a rounded number of days. */
+export function waitLimitUnit(minutes: number): WaitLimitUnit {
+  const n = Math.trunc(minutes);
+  if (n > 0 && n % 1440 === 0) return "days";
+  if (n > 0 && n % 60 === 0) return "hours";
+  return "minutes";
 }
 
 /** The limit in words: "Stops waiting after 30 days." */

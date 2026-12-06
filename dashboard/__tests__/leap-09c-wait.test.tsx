@@ -74,6 +74,7 @@ import {
   WAIT_CALM_NOTE,
   WAIT_POLL_MS,
   minutesWords,
+  waitLimitUnit,
   waitLimitWords,
   waitWhatWords,
   waitingUntilLine,
@@ -142,6 +143,10 @@ describe("a Wait until step on the canvas", () => {
 
   it("says each kind the way workflows/waits.what_words does", () => {
     expect(waitWhatWords({ time: { after_minutes: 30 } })).toBe("30 minutes have passed");
+    // One unit "has passed" (the canvas's default wait is an hour).
+    expect(waitWhatWords({ time: { after_minutes: 60 } })).toBe("1 hour has passed");
+    expect(waitWhatWords({ time: { after_minutes: 1 } })).toBe("1 minute has passed");
+    expect(waitWhatWords({ time: { after_minutes: 1440 } })).toBe("1 day has passed");
     expect(waitWhatWords({ time: { after_minutes: 1500 } })).toBe("1 day and 1 hour have passed");
     expect(waitWhatWords({ time: { at: "2026-12-06 15:00" } })).toBe("2026-12-06 15:00");
     expect(waitWhatWords({ file: { folder: "X", glob: "*" } })).toBe("a new file is in X");
@@ -165,7 +170,7 @@ describe("the step panel for a Wait until", () => {
     expect(WAIT_CALM_NOTE).toBe(
       "Checks at most every 15 minutes, each counted against the run's limits, and stop near account limits.",
     );
-    expect(screen.getByTestId("wait-what").textContent).toBe("Waits until 1 hour have passed.");
+    expect(screen.getByTestId("wait-what").textContent).toBe("Waits until 1 hour has passed.");
     // 30 days is the most, and the default.
     const days = screen.getByLabelText("Stop waiting after") as HTMLInputElement;
     expect(days.value).toBe("30");
@@ -180,6 +185,31 @@ describe("the step panel for a Wait until", () => {
     const fails = screen.getByLabelText("If this step fails") as HTMLSelectElement;
     expect(Array.from(fails.options).map((o) => o.value)).toEqual(["halt", "skip"]);
     expect(screen.queryByText("Parallel group (optional)")).toBeNull();
+  });
+
+  it("shows the limit the step really has, never a rounded number of days", () => {
+    expect(waitLimitUnit(43200)).toBe("days");
+    expect(waitLimitUnit(120)).toBe("hours");
+    expect(waitLimitUnit(2000)).toBe("minutes");
+    const onChange = vi.fn();
+    // A chat draft keeps 120 minutes: the panel says 2 hours, not "1 days".
+    const { unmount } = render(
+      <NodeInspector data={data({ timeout_minutes: 120 })} onChange={onChange} onDelete={() => {}} onClose={() => {}} />,
+    );
+    const n = screen.getByLabelText("Stop waiting after") as HTMLInputElement;
+    const unit = screen.getByLabelText("Stop waiting after, in") as HTMLSelectElement;
+    expect(n.value).toBe("2");
+    expect(unit.value).toBe("hours");
+    expect(n.max).toBe("720");
+    fireEvent.change(n, { target: { value: "5" } });
+    expect(onChange).toHaveBeenLastCalledWith({ timeout_minutes: 300 });
+    // Changing the unit keeps the number: 2 hours -> 2 days.
+    fireEvent.change(unit, { target: { value: "days" } });
+    expect(onChange).toHaveBeenLastCalledWith({ timeout_minutes: 2880 });
+    unmount();
+    render(<NodeInspector data={data({ timeout_minutes: 2000 })} onChange={onChange} onDelete={() => {}} onClose={() => {}} />);
+    expect((screen.getByLabelText("Stop waiting after") as HTMLInputElement).value).toBe("2000");
+    expect((screen.getByLabelText("Stop waiting after, in") as HTMLSelectElement).value).toBe("minutes");
   });
 
   it("a check is made no more often than every 15 minutes", () => {
