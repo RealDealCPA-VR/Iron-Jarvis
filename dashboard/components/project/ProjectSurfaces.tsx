@@ -23,6 +23,7 @@ import { Empty, SkeletonRows } from "@/components/ui";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { KanbanBoard } from "@/components/kanban/KanbanBoard";
+import { CodingBoard } from "@/components/kanban/CodingBoard";
 import { ProjectTasks } from "@/components/project/ProjectTasks";
 import { ProjectSchedules } from "@/components/project/ProjectSchedules";
 
@@ -247,7 +248,18 @@ function SurfaceTasks({ projectId, hasRoot }: { projectId: string; hasRoot: bool
   );
 }
 
+/** The Board surface: the project's coding cards (24-b: the coding work in
+ * its folders, said only when there is some) above its agent runs. */
 function SurfaceBoard({ projectId }: { projectId: string }) {
+  return (
+    <div className="space-y-4">
+      <CodingBoard projectId={projectId} embedded />
+      <SurfaceRunsBoard projectId={projectId} />
+    </div>
+  );
+}
+
+function SurfaceRunsBoard({ projectId }: { projectId: string }) {
   const visible = useDocumentVisible();
   const { data, error, loading, reload } = usePolledApi<{ sessions: SessionView[] }>(
     visible ? `/sessions?project_id=${encodeURIComponent(projectId)}` : null,

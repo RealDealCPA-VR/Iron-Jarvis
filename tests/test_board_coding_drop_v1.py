@@ -432,3 +432,44 @@ def test_a_build_code_sessions_merge_is_written_on_its_own_row_and_its_undo_remo
         rows = db.exec(__import__("sqlmodel").select(SB.CodingOutcome).where(
             SB.CodingOutcome.session_id == row.id)).all()
         assert [r.verdict for r in rows] == [""]
+
+
+# --------------------------------------------------------------------------- #
+# reachable from chat
+# --------------------------------------------------------------------------- #
+
+
+async def test_chat_queues_a_board_card_tonight_by_its_id_through_the_same_checks(app, repo):
+    from iron_jarvis.harness import board as board_mod
+    from iron_jarvis.providers import egress
+    from iron_jarvis.settings import records_build as RB
+
+    s = await branch_work(app, repo, {"a.py": "A = 1\n"}, "Fix the cart", check="failed")
+    p = app.state.platform
+    # coding_board names the card's id, so a chat can name it.
+    board_tool = next(t for t in RB.build_record_tools(p) if t.name == "coding_board")
+    got = await board_tool.execute({}, None)
+    assert got.ok and f'"Fix the cart" is card {s["card"]}' in got.output
+    board_mod.forget_cache()
+
+    tool = next(t for t in RB.build_record_tools(p) if t.name == "night_task_add")
+    check = await tool.spend_check({"card": s["card"]}, None)
+    assert check is not None and check.ask and check.attended_only
+    assert BA.S_CONTINUE.format(branch=s["branch"]) in check.words
+    assert night_rows(app) == [], "the card that asks writes nothing"
+
+    # Inside Local only work a board card is refused (its session's model may be a cloud one).
+    with egress.local_only_scope(True):
+        res = await tool.execute({"card": s["card"]}, None)
+    assert not res.ok and res.error == RB.LOCAL_ONLY_NIGHT_CARD
+    res = await tool.execute({"card": "lane:queued"}, None)
+    assert not res.ok and res.error == BA.UNKNOWN_CARD
+    assert night_rows(app) == []
+
+    res = await tool.execute({"card": s["card"]}, None)
+    assert res.ok, res.error
+    [task] = night_rows(app)
+    assert task["continue_thread"] == s["sid"] and task["from_card"] == s["card"]
+    again = await tool.execute({"card": s["card"]}, None)
+    assert not again.ok and N.CARD_ON_LIST in again.error
+    assert len(night_rows(app)) == 1

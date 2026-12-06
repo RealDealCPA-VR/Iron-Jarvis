@@ -891,7 +891,8 @@ def acts_of(kind: str, lane: str, *, own_branch: bool = False, base: str = "", m
 
 def words(view: dict[str, Any], *, folder: str = "") -> str:
     """The board in a few sentences, by lane with counts (chat's
-    ``coding_board``). Pure."""
+    ``coding_board``); a card that can go on Tonight's list names its id
+    (24-b). Pure."""
     counts = view.get("counts") or {}
     total = sum(int(counts.get(lane) or 0) for lane in LANES)
     where = f" in {folder}" if folder else ""
@@ -910,6 +911,12 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
             for c in rows[:5])
         more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
         said.append(f"{LANE_WORDS[lane]}: {shown}{more}.")
+    # 24-b: the ids of the cards that can go on Tonight's list, so a chat can
+    # do one tonight (night_task_add's ``card``).
+    able = [c for c in view.get("cards") or [] if c.get("tonight") and c.get("id") not in parents][:10]
+    if able:
+        said.append("Can go on Tonight's list: " + "; ".join(
+            f"\"{c.get('title')}\" is card {c.get('id')}" for c in able) + ".")
     return " ".join(said)
 
 

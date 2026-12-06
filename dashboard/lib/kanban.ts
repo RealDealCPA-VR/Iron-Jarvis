@@ -86,3 +86,27 @@ export function dropAction(from: LaneId, to: LaneId): "approve" | "reject" | nul
   if (to === "failed") return "reject";
   return null;
 }
+
+/** 24-b (R4.12): what a drop on the Board's CODING view does — the ONE rule
+ *  the drag, the keyboard drag and the card's Move to… menu all go through
+ *  (the daemon's harness/board.acts_of says which a card allows):
+ *
+ *  - any card onto Queued: `queue_tonight` (the "Do this tonight?" card);
+ *  - a card from Ready to review onto Merged: `land` (the merge card, which
+ *    shows exactly what will be merged before the second press);
+ *  - nothing else does anything: the card settles back into its lane.
+ *
+ *  `card`, when given, is the card's own word on it (`tonight` / `merge`
+ *  false: that card cannot). */
+export type CodingDropAction = "queue_tonight" | "land" | null;
+
+export function codingDropAction(
+  from: string,
+  to: string,
+  card?: { tonight?: boolean; merge?: boolean } | null,
+): CodingDropAction {
+  if (!from || !to || from === to) return null;
+  if (to === "queued") return card && card.tonight === false ? null : "queue_tonight";
+  if (from === "ready" && to === "merged") return card && card.merge === false ? null : "land";
+  return null;
+}

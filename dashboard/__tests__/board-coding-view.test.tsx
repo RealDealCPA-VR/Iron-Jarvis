@@ -140,7 +140,7 @@ describe("the Coding view's lanes and cards", () => {
     expect(within(card).getAllByRole("link")[0].getAttribute("href")).toBe("/terminals?view=code&code=app_1");
     const jarvis = (await screen.findByText("Fix the cart")).closest("[data-testid^='coding-card-']") as HTMLElement;
     expect(within(jarvis).getByText("Coding session (Jarvis)")).toBeInTheDocument();
-    expect(within(jarvis).getByRole("link").getAttribute("href")).toContain("session=chat_1");
+    expect(within(jarvis).getAllByRole("link")[0].getAttribute("href")).toContain("session=chat_1");
   });
 
   it("attempts nest under their session's card and fold with one press", async () => {

@@ -102,7 +102,7 @@ export function useMergeLook(night: string, land: NightLand | null, active: bool
   return { look, state, took };
 }
 
-function PreviewCard({
+export function PreviewCard({
   landing,
   busy,
   onMerge,
@@ -196,7 +196,7 @@ function PreviewCard({
   );
 }
 
-function ResultLine({ merge, onChanged }: { merge: MergeRecord; onChanged: () => void }) {
+export function ResultLine({ merge, onChanged }: { merge: MergeRecord; onChanged: () => void }) {
   const [plan, setPlan] = useState<MergeRecord | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const read = useCallback(async () => {

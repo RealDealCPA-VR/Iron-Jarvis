@@ -1038,6 +1038,14 @@ LOCAL_ONLY_NIGHT_TEAM = (
 )
 
 
+#: 24-b: a board card's work runs on its session's own model, which a Local
+#: only chat cannot vouch for.
+LOCAL_ONLY_NIGHT_CARD = (
+    "This chat is Local only, so it does not queue a board card's work: that work runs on its own session's "
+    "model, which may be a cloud model. Queue it from the Board, or from a chat that is not Local only."
+)
+
+
 def _local_only_night_problem(platform: Any, args: dict[str, Any]) -> str:
     """v1.438.0 review: in a Local only chat a night task's words go only to a
     model that stays on the user's network — its own model, else the app's
@@ -1048,6 +1056,8 @@ def _local_only_night_problem(platform: Any, args: dict[str, Any]) -> str:
 
     if not egress.current_scope().on:
         return ""
+    if str(args.get("card") or "").strip():
+        return LOCAL_ONLY_NIGHT_CARD
     if args.get("team"):
         return LOCAL_ONLY_NIGHT_TEAM
     cfg = getattr(platform, "config", None)
@@ -1110,8 +1120,11 @@ class NightTaskAddTool(_BuildTool):
         "of that model's vendor), `team` true to let the model hand pieces to the user's model team, or "
         "`try_on` [{provider, model}] (2 or 3) to try it on several models. `issue` (a number) queues a "
         "GitHub issue of the folder's own repository instead (\"queue issue 12 for tonight\"): its words are "
-        "then Iron Jarvis's own, so leave `words` out unless the user said more. The user approves on a card "
-        "that says when it runs; Undo takes it off the list while it has not started."
+        "then Iron Jarvis's own, so leave `words` out unless the user said more. `card` (a card id from "
+        "coding_board, like code:… or tool:…) queues that board card's work instead (\"do the cart fix "
+        "tonight\"): a Chat › Code session on its own branch carries on in that same session; any other card "
+        "becomes a new night task in its folder with a summary of the session; leave `folder` out then. The "
+        "user approves on a card that says when it runs; Undo takes it off the list while it has not started."
     )
     input_schema = {
         "type": "object",
@@ -1127,6 +1140,7 @@ class NightTaskAddTool(_BuildTool):
                 "items": {"type": "object", "properties": {"provider": {"type": "string"}, "model": {"type": "string"}}},
             },
             "issue": {"type": "integer"},
+            "card": {"type": "string"},
         },
     }
     user_details = FOLDER_QUESTION
@@ -1135,6 +1149,8 @@ class NightTaskAddTool(_BuildTool):
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """The card says WHEN it runs (unattended work), every time — once
         only, in every posture but "Don't ask"; an unattended run refuses."""
+        if str(args.get("card") or "").strip():
+            return await self._card_check(args)
         try:
             folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
             if problem or not (str(args.get("words") or "").strip() or _issue_number(args.get("issue"))):
@@ -1158,6 +1174,32 @@ class NightTaskAddTool(_BuildTool):
         )
         return SpendCheck(ask=True, words=words, dont_ask_skips=True, attended_only=True)
 
+    async def _card_check(self, args: dict[str, Any]) -> SpendCheck | None:
+        """24-b: the card for a board card's work says what tonight does with
+        it (``board_act.plan_from_card``, the hand-off not written yet) and
+        when it runs. A card the daemon refuses: None (execute refuses in
+        words)."""
+        from ..daemon.routes.board_act import parse_card, plan_from_card
+        from ..harness import night as N
+
+        d = _d(self.platform)
+        kind, cid = parse_card(args.get("card"))
+        if d is None or not kind or _local_only_night_problem(self.platform, args):
+            return None
+        try:
+            plan = await plan_from_card(d, kind, cid, handoff=False)
+            start, end, open_now = _night_words(self.platform)
+        except N.NightRefused:
+            return None
+        except Exception:  # noqa: BLE001 — unsure: still the unattended card
+            return SpendCheck(ask=True, words="Queue this board card's work for the night shift: it runs on its "
+                              "own inside the night window.", dont_ask_skips=True, attended_only=True)
+        when = f"between {start} and {end}" if start and end else "inside the night window"
+        now = " The window is open now, so it may start within a minute." if open_now else ""
+        words = (f"Queue {_q(args.get('words') or plan['words'])} for the night shift: {plan['sentence']} "
+                 f"It runs on its own {when}.{now}")
+        return SpendCheck(ask=True, words=words, dont_ask_skips=True, attended_only=True)
+
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         await self._begin()
         # The store mints the id: captured with no name, named after the write.
@@ -1168,13 +1210,25 @@ class NightTaskAddTool(_BuildTool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from pydantic import ValidationError
 
-        from ..daemon.routes.night import NightTaskBody, TryOnBody, add_night_task
+        from ..daemon.routes.night import NightFrom, NightTaskBody, TryOnBody, add_night_task
         from ..harness import night as N
 
         d = _d(self.platform)
         if d is None:
             return ToolResult(ok=False, error=NEEDS_THE_APP)
-        folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
+        card = str(args.get("card") or "").strip()
+        if card:
+            # 24-b: a board card's work; its folder comes from Iron Jarvis's
+            # own records, never the chat's.
+            from ..daemon.routes.board_act import UNKNOWN_CARD, parse_card
+
+            kind, cid = parse_card(card)
+            if not kind:
+                return ToolResult(ok=False, error=UNKNOWN_CARD)
+            folder, problem = "", ""
+        else:
+            kind = cid = ""
+            folder, problem = await asyncio.to_thread(resolve_folder, self.platform, ctx, args.get("folder"))
         if problem:
             return ToolResult(ok=False, error=problem)
         local_problem = _local_only_night_problem(self.platform, args)
@@ -1189,6 +1243,7 @@ class NightTaskAddTool(_BuildTool):
                 folder=folder, words=str(args.get("words") or ""), provider=str(args.get("provider") or ""),
                 model=str(args.get("model") or ""), team=bool(args.get("team")), try_on=picks,
                 account=str(args.get("account") or ""), issue=_issue_number(args.get("issue")),
+                **({"from": NightFrom(kind=kind, id=cid)} if kind else {}),
             )
         except ValidationError:
             return ToolResult(ok=False, error="That task could not be read: its words, model or account are too long.")

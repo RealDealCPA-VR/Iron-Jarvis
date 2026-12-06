@@ -1,6 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  TouchSensor,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
 import { usePolledApi } from "@/lib/useApi";
 import { useEvents } from "@/lib/useEvents";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
@@ -20,8 +30,11 @@ import {
   type CodingCardView,
   type CodingLaneId,
 } from "@/lib/codingBoard";
-import { layoutTeams } from "./KanbanBoard";
-import { CodingCard } from "./CodingCard";
+import { codingDropAction } from "@/lib/kanban";
+import { stopCard } from "@/lib/codingBoardActs";
+import { layoutTeams } from "@/lib/teamLayout";
+import { CodingCard, type CardAct } from "./CodingCard";
+import { MergeCard, TonightCard } from "./CodingBoardActs";
 
 const DOT: Record<Tone, string> = {
   cyan: "bg-accent",
@@ -50,15 +63,54 @@ function childWords(kids: CodingCardView[]): string {
   return parts.join(", ");
 }
 
+/** One lane: a drop target (24-b). */
+function LaneDrop({
+  lane,
+  className,
+  label,
+  children,
+}: {
+  lane: CodingLaneId;
+  className: string;
+  label: string;
+  children: React.ReactNode;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: lane });
+  return (
+    <section
+      ref={setNodeRef}
+      data-lane={lane}
+      data-over={isOver ? "true" : undefined}
+      data-testid={`coding-lane-${lane}`}
+      aria-label={label}
+      className={className}
+    >
+      {children}
+    </section>
+  );
+}
+
+/** What the board has open after a drop or a press (24-b). */
+type Opened = { kind: "tonight" | "merge"; card: CodingCardView } | null;
+
 /**
  * The Board's Coding view (24-a, R3.6): five lanes of coding work, read from
  * the daemon's one reading (`GET /board/coding`). Read only while on screen:
  * the poll stops while the window is hidden, and a coding session's event
  * reads it again at once. At phone width ONE lane at a time, with a lane
  * picker; from `md` up, every lane side by side.
+ *
+ * 24-b (R4.12): a card dragged onto Queued opens "Do this tonight?"; a card
+ * dragged from Ready to review onto Merged opens its merge card; nothing else
+ * does anything (lib/kanban.codingDropAction). The pointer, touch and
+ * keyboard drags and each card's Move to… menu go through ONE `act`.
+ *
+ * `projectId` (a project's page): only the coding cards of the project's
+ * folders; `embedded` says nothing at all while there are none.
  */
-export function CodingBoard() {
-  const { data, error, loading, reload } = usePolledApi<CodingBoardData>(CODING_BOARD_PATH, CODING_BOARD_POLL_MS);
+export function CodingBoard({ projectId = "", embedded = false }: { projectId?: string; embedded?: boolean } = {}) {
+  const path = projectId ? `${CODING_BOARD_PATH}?project_id=${encodeURIComponent(projectId)}` : CODING_BOARD_PATH;
+  const { data, error, loading, reload } = usePolledApi<CodingBoardData>(path, CODING_BOARD_POLL_MS);
   const visible = useDocumentVisible();
   const { events } = useEvents(5, { types: [...CODING_BOARD_EVENTS] });
   const newest = events[0];
@@ -107,6 +159,46 @@ export function CodingBoard() {
   const shown = picked ?? defaultLane(counts);
   const offline = !!error && error.status === 0;
 
+  const [opened, setOpened] = useState<Opened>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  /** THE one act: a drop, a keyboard drop, a card's main button and its
+   *  Move to… menu all come here. */
+  const act = useCallback(
+    (what: CardAct, card: CodingCardView) => {
+      setNote(null);
+      if (what === "queue_tonight") setOpened({ kind: "tonight", card });
+      else if (what === "land") setOpened({ kind: "merge", card });
+      else if (what === "stop") {
+        stopCard(card).then(
+          () => {
+            setNote({ ok: true, text: `Stopping “${card.title}”.` });
+            reload();
+          },
+          (e) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) }),
+        );
+      }
+    },
+    [reload],
+  );
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
+    useSensor(KeyboardSensor),
+  );
+
+  function onDragEnd(e: DragEndEvent) {
+    if (!e.over) return;
+    const from = String(e.active.data.current?.lane ?? "");
+    const card = (e.active.data.current?.card as CodingCardView | undefined) ?? null;
+    const to = String(e.over.id);
+    if (!card) return;
+    const what = codingDropAction(from, to, card);
+    // Any other drop is only a picture: the card settles back into its lane.
+    if (what) act(what, card);
+  }
+
   function toggle(id: string) {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -116,6 +208,7 @@ export function CodingBoard() {
     });
   }
 
+  if (embedded && !data) return null;
   if (loading && !data) {
     return (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-5" data-testid="coding-board-loading">
@@ -130,14 +223,40 @@ export function CodingBoard() {
   }
 
   const total = CODING_LANE_ORDER.reduce((n, lane) => n + (counts[lane] ?? 0), 0);
+  // A project's page shows its coding cards only when it has some.
+  if (embedded && total === 0 && !opened) return null;
 
   return (
     <div className="min-w-0 space-y-3" data-testid="coding-board">
+      {embedded ? <h2 className="px-1 text-sm font-semibold text-zinc-200">Coding</h2> : null}
+      {note ? (
+        <p
+          role="status"
+          data-testid="coding-board-note"
+          className={`break-words text-[12.5px] ${note.ok ? "text-emerald-300" : "text-rose-300"}`}
+        >
+          {note.text}
+        </p>
+      ) : null}
+      {opened?.kind === "tonight" ? (
+        <TonightCard
+          card={opened.card}
+          onClose={() => setOpened(null)}
+          onDone={(words) => {
+            setOpened(null);
+            setNote({ ok: true, text: words });
+            reload();
+          }}
+        />
+      ) : null}
+      {opened?.kind === "merge" ? (
+        <MergeCard card={opened.card} onClose={() => setOpened(null)} onChanged={reload} />
+      ) : null}
       {offline ? <OfflineHint /> : null}
       {!offline && error ? (
         <p className="text-[13px] text-rose-300">The board could not be read: {error.message}</p>
       ) : null}
-      {!error && total === 0 ? (
+      {!error && total === 0 && !embedded ? (
         <p className="text-[13px] text-zinc-400" data-testid="coding-board-empty">
           No coding work is on the board. Each coding session that changes files, each night task and each pull
           request becomes a card here, in the lane for where it stands.
@@ -169,16 +288,16 @@ export function CodingBoard() {
         })}
       </div>
 
+      <DndContext sensors={sensors} onDragEnd={onDragEnd}>
       <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-5">
         {CODING_LANE_ORDER.map((lane) => {
           const w = codingLaneWords(lane);
           const rows = layout.rows[lane];
           return (
-            <section
+            <LaneDrop
               key={lane}
-              data-lane={lane}
-              data-testid={`coding-lane-${lane}`}
-              aria-label={w.title}
+              lane={lane}
+              label={w.title}
               className={`${shown === lane ? "flex" : "hidden"} min-w-0 flex-col md:flex`}
             >
               <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
@@ -207,16 +326,18 @@ export function CodingBoard() {
                           childWords={kids.length ? childWords(kids) : ""}
                           collapsed={collapsed.has(card.id)}
                           onToggle={kids.length ? () => toggle(card.id) : undefined}
+                          onAct={act}
                         />
                       </div>
                     );
                   })
                 )}
               </div>
-            </section>
+            </LaneDrop>
           );
         })}
       </div>
+      </DndContext>
     </div>
   );
 }

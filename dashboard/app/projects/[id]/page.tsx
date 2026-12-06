@@ -45,6 +45,7 @@ import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { patch, post, del, ApiError, API_BASE, ijToken } from "@/lib/api";
 import { useReviews } from "@/lib/useReviews";
 import { KanbanBoard } from "@/components/kanban/KanbanBoard";
+import { CodingBoard } from "@/components/kanban/CodingBoard";
 import { ProjectTasks } from "@/components/project/ProjectTasks";
 import { ProjectApprovals } from "@/components/project/ProjectSurfaces";
 import { KnowledgePanel } from "@/components/project/KnowledgePanel";
@@ -215,9 +216,20 @@ function ActiveBadge() {
   );
 }
 
+/** The project's Board tab: its coding cards (24-b: the coding work in the
+ * project's folders, said only when there is some) above its agent runs. */
+function ProjectBoard({ projectId }: { projectId: string }) {
+  return (
+    <div className="space-y-4">
+      <CodingBoard projectId={projectId} embedded />
+      <ProjectRunsBoard projectId={projectId} />
+    </div>
+  );
+}
+
 /** The per-project Kanban — mounted ONLY while the Board tab is active, so a
  * hidden tab never 4s-polls /sessions. */
-function ProjectBoard({ projectId }: { projectId: string }) {
+function ProjectRunsBoard({ projectId }: { projectId: string }) {
   // Scoped to this project (cost scales with the project, not all history) and
   // paused while the tab is hidden. Null path stops the poll but keeps the last
   // data, so the board renders identically on return.

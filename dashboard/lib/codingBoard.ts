@@ -11,8 +11,8 @@
 // the view is read only while it is on screen (usePolledApi stops while the
 // window is hidden, and nothing reads it while Agent runs is shown), and again
 // when a coding session's event arrives. The Code views reach it through
-// their menus, never a new header button. Acting from the board (24-b) and
-// terminals on it (24-c) are later phases.
+// their menus, never a new header button. Acting from the board is 24-b
+// (lib/codingBoardActs.ts); terminals on it (24-c) are a later phase.
 //
 // Pure: no React, no fetch. Kept out of lib/api.ts (tests mock it wholesale).
 
@@ -59,7 +59,15 @@ export interface CodingCardView {
   session_id?: string;
   task_id?: string;
   night?: boolean;
-  /** The team layout sorts siblings by it (lib KanbanBoard.layoutTeams). */
+  /** 24-b: a drop on Queued puts it on Tonight's list (harness/board.acts_of). */
+  tonight?: boolean;
+  /** 24-b: a drop from Ready to review on Merged opens its merge card. */
+  merge?: boolean;
+  /** 24-b: what Stop ends while it works: its night task, a Chat › Code
+   *  reply (`turn_id`) or a Build › Code reply; "" = no Stop. */
+  stop?: "" | "night" | "turn" | "tool";
+  turn_id?: string;
+  /** The team layout sorts siblings by it (lib/teamLayout.layoutTeams). */
   created_at?: string;
 }
 
