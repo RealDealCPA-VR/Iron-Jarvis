@@ -505,6 +505,35 @@ async def test_a_reply_started_while_github_is_read_is_never_split_by_the_line(a
     assert w.reads() == 2 and len(w.lines()) == 1
 
 
+async def test_emergency_stop_pressed_while_github_is_read_keeps_and_says_nothing(app, tmp_path, monkeypatch):
+    """H-5: the stop lands while the comments are read: nothing is kept, no
+    line and no bell row, the clock is not moved; read again once it is off."""
+    clock = Clock(monkeypatch)
+    w = await _world(app, tmp_path, monkeypatch)
+    await w.step()
+    w.fake.answer(comments=[line_comment(1)])
+    clock.go(PC.READ_FIRST_S)
+    real = PC.read
+    config = app.state.platform.config
+
+    def read_then_stop(facts):
+        try:
+            return real(facts)
+        finally:
+            config.autonomy_kill_switch = True
+
+    monkeypatch.setattr(PC, "read", read_then_stop)
+    try:
+        await w.step()
+        assert w.reads() == 1
+        assert w.lines() == [] and w.rows() == [] and PC.listing(w.engine, w.sid) == []
+    finally:
+        config.autonomy_kill_switch = False
+    monkeypatch.setattr(PC, "read", real)
+    await w.step()
+    assert w.reads() == 2 and len(w.lines()) == 1
+
+
 async def test_the_comments_are_made_into_rows_off_the_event_loop(app, tmp_path, monkeypatch):
     """Making GitHub's items into rows masks every kept comment's words with
     every rule (seconds on a busy pull request): never on the event loop."""

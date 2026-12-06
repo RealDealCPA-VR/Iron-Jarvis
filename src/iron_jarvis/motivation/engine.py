@@ -334,6 +334,11 @@ class IntentEngine:
                         if rationale and rationale != existing.rationale:
                             existing.rationale = rationale[:2000]
                             changed = True
+                        if local_only is True and existing.local_only is not True:
+                            # H-5: a fold may only NARROW: work that became
+                            # Local only makes the waiting row Local only too.
+                            existing.local_only = True
+                            changed = True
                         if subject_key and evidence is not None:
                             facts = json.dumps(list(evidence)[:4])
                             if facts != existing.evidence_json:
@@ -399,9 +404,10 @@ class IntentEngine:
             # watcher's suggestion is a "notice" of kind new_files since 03-a.
             watcher = rec.source == "sentinel" or getattr(rec, "kind", "") == "new_files"
             payload["sentinel" if watcher else "producer"] = producer[:200]
-        if getattr(rec, "local_only", False) is True:
+        if getattr(rec, "local_only", None) is not False:
             # H-1 review: a Local only suggestion's notice carries the bus's
             # Local only stamp, so no alert or webhook carries its words.
+            # H-5: a switch that cannot be read is Local only (fail closed).
             from ..core.events import LOCAL_ONLY_KEY
 
             payload[LOCAL_ONLY_KEY] = True

@@ -406,7 +406,10 @@ moves, the line stays as it was and nothing new is said.
 The same holds in Chat › Code. While Iron Jarvis
 commits and pushes a reviewed fix, a message you send is turned away with
 *try again in a moment*. **Emergency stop**
-stops the fix message, cancels a review in flight and pushes nothing. The
+stops the fix message, cancels a review in flight and pushes nothing; while
+it stays on, the watch starts nothing and reads nothing from GitHub (except,
+for a push it cut off, whether that push had already gone out), and its only
+line says what Emergency stop stopped. The
 bell has a quiet row for each step, and rings when the checks pass or when
 Iron Jarvis stops fixing them; the row opens the session.
 
@@ -473,7 +476,8 @@ for the mail, Rules for the calendar link.
 suggestion from your mail or calendar stays on this PC: it is never sent to
 your two-way destination, never carried by an alert or a webhook, and when
 you ask about your suggestions in a chat whose model is not on your network,
-it is named without its words. A subject or title that reads like an
+it is named without its words. A suggestion about a folder is kept the same
+way when any of your work in that folder is Local only. A subject or title that reads like an
 instruction to an AI is left out. While Emergency stop is on, nothing is
 read.
 

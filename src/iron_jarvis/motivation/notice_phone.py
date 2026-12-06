@@ -253,7 +253,7 @@ def send_one(platform: Any, proposal_id: str, *, store: Any, notifier: Any, thre
                 db.expunge(p)
         if p is None or p.source != N.SOURCE or p.status != "pending" or p.phoned_at is not None:
             return out
-        if p.local_only is True or not N.kind_on(platform, p.kind):
+        if p.local_only is not False or not N.kind_on(platform, p.kind):  # H-5: unreadable = Local only
             return out
         if client_folder(platform, p):
             return out

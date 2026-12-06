@@ -840,6 +840,30 @@ def _new_names(folder: str, after: datetime, now: datetime) -> "list[tuple[str, 
     return found
 
 
+def _folder_held_home(db: Any, fkey: str) -> bool:
+    """H-5: is ANY work on record in the folder ``fkey`` (archived too)
+    Local only or kept home? A folder suggestion is about the whole folder
+    ("since you last worked there"), so it is Local only when any of that
+    work is, never by the newest entry's switch alone (it may only narrow).
+    A switch that is not a plain "off" (NULL in an older table) counts as on,
+    and a record that cannot be read answers yes (fail closed)."""
+    from sqlalchemy import or_
+
+    from ..workmap.models import WorkEntry as W
+
+    try:
+        hit = db.exec(
+            select(W.id).where(W.folder_key == fkey).where(or_(
+                W.local_only.is_(None), W.local_only == True,  # type: ignore[union-attr]  # noqa: E712
+                W.keep_home.is_(None), W.keep_home == True,  # type: ignore[union-attr]  # noqa: E712
+            )).limit(1)
+        ).first()
+    except Exception:  # noqa: BLE001 — unsure: held home
+        log.warning("work notices: whether a folder holds Local only work could not be read", exc_info=True)
+        return True
+    return hit is not None
+
+
 def folder_files_reading(platform: Any, now: datetime) -> Reading:
     """``new_files`` for a folder WITHOUT a watcher (D-03.3): a folder you
     worked in during the last :data:`FOLDER_DAYS` days, on this PC, whose top
@@ -866,7 +890,7 @@ def folder_files_reading(platform: Any, now: datetime) -> Reading:
         ))
         forgotten = _forgotten_keys(db)
         watched = _watched_keys(db)
-        picks: list[tuple[str, Any]] = []
+        picks: list[tuple[str, Any, bool]] = []
         for fkey, last in latest:
             if len(picks) >= FOLDERS_MAX:
                 break
@@ -876,10 +900,11 @@ def folder_files_reading(platform: Any, now: datetime) -> Reading:
                         .order_by(W.updated_at.desc(), W.id).limit(1)).first()  # type: ignore[attr-defined]
             if e is None or not _on_this_pc(e.folder, home):
                 continue
+            held = _folder_held_home(db, fkey)
             db.expunge(e)
-            picks.append((fkey, e))
+            picks.append((fkey, e, held))
     judged: list[str] = []
-    for fkey, e in picks:
+    for fkey, e, held in picks:
         last = _naive(e.updated_at)
         if last is None:
             continue
@@ -915,7 +940,9 @@ def folder_files_reading(platform: Any, now: datetime) -> Reading:
                 _fact(f"Newest file: {_day(names[0][1])}", at=names[0][1]),
             ),
             rationale=f"Files arrived in {where} after your last work there.",
-            local_only=bool(e.local_only or e.keep_home), how=HOW_CHAT,
+            # H-5: Local only when ANY work the row draws on is (or was kept
+            # home), never the newest entry's switch alone: it only narrows.
+            local_only=held, how=HOW_CHAT,
             extra={"since": _iso(last), "scan": True},
             order=names[-1][1],
         ))
@@ -1682,7 +1709,7 @@ def line_for_turn(
                 _withdraw_row(db, p, when)
                 withdrawn = True
                 continue
-            if p.local_only and not local_turn:
+            if p.local_only is not False and not local_turn:  # H-5: unreadable = Local only
                 continue
             from ..workmap.clients import store as _clients
             from ..workmap.clients import wall as _wall

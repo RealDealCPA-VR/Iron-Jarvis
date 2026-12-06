@@ -428,6 +428,10 @@ async def new_streak_if_pushed(d: Any, thread_id: str, facts: dict[str, str],
     state = rec["state"]
     if state in (CI.FIXING, CI.REVIEWING):
         return rec
+    if _emergency(d):
+        # H-5: under Emergency stop no push is looked for (no git is run for
+        # it, nothing is read from GitHub) and no streak starts.
+        return rec
     pushed_at = str(facts.get("pushed_at") or "")
     if pushed_at != str(rec.get("seen_pushed_at") or ""):
         await asyncio.to_thread(CI.save, engine, thread_id, expect_state=state,
@@ -449,7 +453,9 @@ async def new_streak_if_pushed(d: Any, thread_id: str, facts: dict[str, str],
     if reads >= TIP_READS_MAX or not CI.due({"next_check_at": rec.get("tip_next_at")}):
         return rec
     if _emergency(d) or _busy(d, thread_id):
-        return rec  # nothing is read from GitHub while the session works
+        # Nothing is read from GitHub while the session works, nor under an
+        # Emergency stop pressed while the copy's head was read (H-5).
+        return rec
     try:
         pr = await asyncio.to_thread(_git_locked, thread_id, lambda: CI.read_pr(facts))
     except B.GitRefused:
@@ -830,17 +836,25 @@ async def _check(d: Any, thread_id: str, title: str, facts: dict[str, str], rec:
                  out: dict[str, list[str]], *, local_only: bool) -> None:
     engine = d.platform.engine
     pr = rec.get("fresh_pr")  # read this pass by new_streak_if_pushed: not read twice
+    refused: "B.GitRefused | None" = None
     try:
         if pr is None:
             if not CI.due(rec) or _emergency(d):
                 return
             pr = await asyncio.to_thread(_git_locked, thread_id, lambda: CI.read_pr(facts))
     except B.GitRefused as exc:
+        refused = exc
+    if _emergency(d):
+        # H-5: Emergency stop pressed while GitHub was read: nothing read is
+        # kept, nothing is said, the watch does not move (it reads again
+        # once the stop is off).
+        return
+    if refused is not None:
         fails = int(rec.get("read_fails") or 0) + 1
         if fails >= CI.READ_FAILS_MAX:
             await _end(d, thread_id, title, CI.STOPPED, CI.KIND_STOPPED,
                        f"The pull request's checks could not be read {fails} times in a row, so Iron Jarvis "
-                       f"stopped watching them: {exc}", read_fails=fails, local_only=local_only)
+                       f"stopped watching them: {refused}", read_fails=fails, local_only=local_only)
             return
         wait = CI.next_interval(rec.get("interval_s"))
         await asyncio.to_thread(CI.save, engine, thread_id, read_fails=fails, interval_s=wait,
@@ -929,6 +943,8 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
     base_sha = str(rec.get("base_sha") or "")
     own = [str(x) for x in rec.get("own_commits") or []]
     why = await asyncio.to_thread(folder_ready, thread_id, facts, base_sha, own)
+    if _emergency(d):
+        return  # H-5: pressed while the folder was read: nothing read from GitHub, nothing said
     if why:
         await _end_not_ready(d, thread_id, title, rec, why, rounds=round_ - 1, local_only=local_only)
         return
@@ -949,6 +965,8 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
             await asyncio.to_thread(CI.save, engine, thread_id, state=CI.WATCHING,
                                     next_check_at=CI.later(CI.POLL_FIRST_S))
             return
+        if _emergency(d):
+            return  # H-5: pressed while the pull request was read: its logs are not read
         if pr.state != "open" or pr.head_sha != rec.get("base_sha") or not pr.failed or not pr.settled:
             # The pull request moved on (a new push, its checks re-run): watch it.
             await asyncio.to_thread(CI.save, engine, thread_id, state=CI.WATCHING, next_check_at=None)
@@ -964,6 +982,8 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
         words = (f"Checks failed on this session's pull request{number}: {CI.names_words(names)}. Iron Jarvis "
                  f"is fixing them by itself (round {round_} of {CI.MAX_ROUNDS}); a reviewer checks the fix "
                  "before anything is pushed.")
+    if _emergency(d):
+        return  # H-5: pressed while the logs were read: nothing claimed, no git, nothing said
     turn_id = "bt_" + secrets.token_hex(8)
     claimed = await asyncio.to_thread(CI.save, engine, thread_id, expect_state=CI.FIX_DUE, state=CI.FIXING,
                                       turn_id=turn_id, rounds=round_, due_text="", due_note="", due_low_trust="",
@@ -973,6 +993,14 @@ async def _start_fix(d: Any, thread_id: str, title: str, facts: dict[str, str], 
     # 22-c review: …and AFTER the claim, right before the start (which
     # refuses a session that got busy meanwhile).
     why = await asyncio.to_thread(folder_ready, thread_id, facts, base_sha, own)
+    if _emergency(d):
+        # H-5: pressed after the claim: the failure goes back to waiting,
+        # nothing is said and nothing starts (the start refuses it too, but
+        # only after its line was said).
+        await asyncio.to_thread(CI.save, engine, thread_id, state=CI.FIX_DUE, turn_id="", rounds=round_ - 1,
+                                due_text=text if revising else "", due_note=note if revising else "",
+                                due_low_trust=low_trust if revising else "")
+        return
     if why:
         await _end_not_ready(d, thread_id, title, rec, why, rounds=round_ - 1, local_only=local_only)
         return
@@ -1594,11 +1622,12 @@ async def _read_comments(d: Any, thread_id: str, title: str, facts: dict[str, st
         await asyncio.to_thread(CI.save, engine, thread_id, comments_done=got.state, comments_next_at=None,
                                 comments_read_fails=0)
         return
-    if _busy(d, thread_id):
+    if _emergency(d) or _busy(d, thread_id):
         # A reply the user started while GitHub was being read (up to three
         # gh calls): the line must never land between its question and its
         # reply. Nothing is kept and the clock is not moved, so the next pass
-        # the session is free reads again.
+        # the session is free reads again. H-5: the same for an Emergency
+        # stop pressed meanwhile.
         return
     pr_url = str(facts.get("pr_url") or "")
     # Off the loop: every kept comment's words are made plain and masked

@@ -969,7 +969,7 @@ def noticed_item(row: Any, *, stopped: bool = False) -> dict[str, Any]:
                          "in Settings › Automation."),
         home=link,
         extra={"notice_kind": kind, "folder": folder, "how": how, "door": door,
-               "local_only": bool(getattr(row, "local_only", False)), "chat_title": NOTICED_LOCAL_TITLE,
+               "local_only": getattr(row, "local_only", None) is not False, "chat_title": NOTICED_LOCAL_TITLE,
                "chat_note": chat_note},
     )
 

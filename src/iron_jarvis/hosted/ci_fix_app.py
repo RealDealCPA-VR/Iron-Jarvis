@@ -474,6 +474,8 @@ async def _due(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dict
 
     engine = d.platform.engine
     config = getattr(d.platform, "config", None)
+    if _emergency(d):
+        return  # H-5: under Emergency stop the failure waits, unsaid, until the stop is off
     if may_fix(config, w):
         await _start_fix(d, w, seat, rec, out)
         return
@@ -567,6 +569,8 @@ async def _start_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
     # Read FIRST (locally: nothing is read from GitHub for a fix that cannot
     # start), and again after the claim.
     why = await asyncio.to_thread(W.folder_ready, w.sid, w.facts, base_sha, own)
+    if _emergency(d):
+        return  # H-5: pressed while the folder was read: nothing read from GitHub, nothing said
     if why:
         await not_ready(why, CI.FIX_DUE)
         return
@@ -586,6 +590,8 @@ async def _start_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
             await asyncio.to_thread(CI.save, engine, w.sid, state=CI.WATCHING,
                                     next_check_at=CI.later(CI.POLL_FIRST_S))
             return
+        if _emergency(d):
+            return  # H-5: pressed while the pull request was read: its logs are not read
         if pr.state != "open" or pr.head_sha != rec.get("base_sha") or not pr.failed or not pr.settled:
             # The pull request moved on (a new push, its checks re-run): watch it.
             await asyncio.to_thread(CI.save, engine, w.sid, state=CI.WATCHING, next_check_at=None)
@@ -601,6 +607,8 @@ async def _start_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
                  f"fixing them (round {round_} of {CI.MAX_ROUNDS}); a reviewer checks the fix before anything "
                  "is pushed.")
         carry_note = f"Iron Jarvis sent {label} the failed checks to fix (round {round_} of {CI.MAX_ROUNDS})."
+    if _emergency(d):
+        return  # H-5: pressed while the logs were read: nothing claimed, no git, nothing said
     turn_id = "turn-ci-" + secrets.token_hex(6)
     claimed = await asyncio.to_thread(CI.save, engine, w.sid, expect_state=CI.FIX_DUE, state=CI.FIXING,
                                       turn_id=turn_id, rounds=round_, due_text="", due_note="", due_low_trust="",
@@ -619,13 +627,17 @@ async def _start_fix(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out
     # 22-c review: …and AFTER the claim, right before the start (which
     # refuses a session that got busy meanwhile).
     why = await asyncio.to_thread(W.folder_ready, w.sid, w.facts, base_sha, own)
+    # Read again right before the start (the user may turn it on meanwhile):
+    # every start Iron Jarvis makes by itself reads it (``carry_on._start``).
+    # H-5: before the not-ready line too, so nothing is said under the stop.
+    if CO._emergency_stop(platform):  # noqa: SLF001
+        await asyncio.to_thread(back_to_due)
+        return
     if why:
         await not_ready(why, CI.FIXING)
         return
     svc = seat.svc
-    # Read again right before the start (the user may turn it on meanwhile):
-    # every start Iron Jarvis makes by itself reads it (``carry_on._start``).
-    if CO._emergency_stop(platform) or seat.busy():  # noqa: SLF001
+    if seat.busy():
         await asyncio.to_thread(back_to_due)
         return
     await seat.say(kind, words, round_=round_)

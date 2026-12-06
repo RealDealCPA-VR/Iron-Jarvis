@@ -1097,3 +1097,177 @@ def test_the_setting_asks_once_and_turning_it_on_from_chat_asks_first():
     assert spec.type == "bool" and spec.unset_ok and True in spec.floor_when
     assert Config.model_fields["ci_autofix_build_code"].default is None
     assert "Fix my pull requests" in spec.help
+
+
+# --------------------------------------------------------------------------- #
+# H-5: Emergency stop holds EVERY step of the watch (Build › Code's half)
+# --------------------------------------------------------------------------- #
+# Each test presses Emergency stop the real way (the config's switch) and
+# counts what the watch then does: GitHub calls (the fake gh's own log),
+# git runs (``branches.run_git``), lines and bell rows, messages sent.
+
+
+def _all_counts(w: "World", gits) -> tuple[int, int, int, int, int]:
+    """(GitHub calls of any kind, git runs, lines, bell rows, messages sent)."""
+    return len(w.fake.calls()), len(gits), len(w.ci_lines()), len(w.events), len(w.sent())
+
+
+async def _held_with_a_pushed_failing_head(w: "World") -> str:
+    """HELD over the user's commit not pushed; then the user PUSHES it (the
+    copy's pushed head and GitHub's both move) and its check fails too."""
+    _commit_mine(w)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD, w.rec()
+    git("push", "-q", "origin", f"{w.branch}:{w.branch}", cwd=w.wt)
+    sha1 = git("rev-parse", "HEAD", cwd=w.wt)
+    w.fake.set(checks_by_sha={w.sha0: [FAILED], sha1: [FAILED]})
+    return sha1
+
+
+async def test_under_emergency_stop_a_pushed_head_and_a_failing_check_read_say_and_start_nothing(
+        app, tmp_path, fake, monkeypatch):
+    """H-5: the watch rests HELD, the user pushed, the new head's check fails,
+    and Emergency stop is on. Three passes (every clock due): 0 GitHub calls,
+    0 git runs, no line, no bell row, nothing sent. The stop off, the same
+    pass reads it and fixes it (so the harness is not empty)."""
+    from ._ci_watch_stop_h5 import GitRuns
+
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    sha1 = await _held_with_a_pushed_failing_head(w)
+    gits = GitRuns(monkeypatch)
+    w.config.autonomy_kill_switch = True
+    before = _all_counts(w, gits)
+    for _ in range(3):
+        CI.save(w.engine, w.sid, tip_next_at=None, next_check_at=None)
+        await w.step()
+    assert _all_counts(w, gits) == before, (gits.calls, w.fake.calls())
+    assert before[1] == 0 and w.rec()["state"] == CI.HELD
+    w.config.autonomy_kill_switch = False
+    await w.step()
+    assert w.rec()["state"] == CI.FIXING and w.rec()["base_sha"] == sha1, w.rec()
+    assert len(w.fake.calls("pr", "view")) > before[0]
+    await until(lambda: w.sent(), timeout=WAIT_S)
+    await stop_all(app)
+
+
+async def test_emergency_stop_pressed_while_the_pushed_head_is_read_reads_nothing_from_github(
+        app, tmp_path, fake, monkeypatch):
+    """H-5 (the validators' break): the stop lands while git reads the copy's
+    pushed head; GitHub is not read for it, nothing is said."""
+    from ._ci_watch_stop_h5 import stop_after
+
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    await _held_with_a_pushed_failing_head(w)
+    reads, lines = len(w.fake.calls()), len(w.ci_lines())
+    made = stop_after(monkeypatch, W, "pushed_tip", w.config)
+    await w.step()
+    assert len(made) == 1, "the copy's pushed head was read"
+    assert len(w.fake.calls()) == reads, w.fake.calls()[reads:]
+    assert len(w.ci_lines()) == lines and w.sent() == [] and w.rec()["state"] == CI.HELD
+    await stop_all(app)
+
+
+async def test_a_failure_due_is_not_said_under_emergency_stop(app, tmp_path, fake, monkeypatch):
+    """H-5: a failure moved to "due" and Emergency stop came before it was
+    said: no Fix it line, no bell row, until the stop is off."""
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD and len(w.ci_lines()) == 1
+    CI.save(w.engine, w.sid, state=CI.FIX_DUE, words="", said_sha="")  # due, not said yet
+    w.config.autonomy_kill_switch = True
+    lines, bells = len(w.ci_lines()), len(w.events)
+    for _ in range(2):
+        await w.step()
+    assert (len(w.ci_lines()), len(w.events)) == (lines, bells)
+    assert w.rec()["state"] == CI.FIX_DUE and w.sent() == []
+    w.config.autonomy_kill_switch = False
+    await w.step()
+    assert len(w.ci_lines()) == lines + 1 and w.rec()["state"] == CI.HELD
+    await stop_all(app)
+
+
+async def test_a_yes_under_emergency_stop_runs_no_git_and_the_failure_stays_held(app, tmp_path, fake, monkeypatch):
+    """H-5: the HELD step under the stop: the folder is not read (no git) and
+    the failure is not moved on."""
+    from ._ci_watch_stop_h5 import GitRuns
+
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD
+    w.config.ci_autofix_build_code = True
+    w.config.autonomy_kill_switch = True
+    gits = GitRuns(monkeypatch)
+    before = _all_counts(w, gits)
+    await w.step()
+    assert _all_counts(w, gits) == before, gits.calls
+    assert w.rec()["state"] == CI.HELD
+    await stop_all(app)
+
+
+async def test_the_fix_step_itself_does_nothing_under_emergency_stop(app, tmp_path, fake, monkeypatch):
+    """H-5: ``_start_fix`` refuses on its own (it is reached only past other
+    checks, so it is called directly): no git, no GitHub, no line, nothing
+    sent, the failure still due."""
+    from ._ci_watch_stop_h5 import GitRuns
+
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    await w.step()
+    w.config.ci_autofix_build_code = True
+    CI.save(w.engine, w.sid, state=CI.FIX_DUE)
+    (watched,) = [x for x in APP.candidates(w.engine) if x.sid == w.sid]
+    seat = APP.AppSeat(w.d, watched)
+    w.config.autonomy_kill_switch = True
+    gits = GitRuns(monkeypatch)
+    before = _all_counts(w, gits)
+    out: dict = {"fixing": []}
+    await APP._start_fix(w.d, watched, seat, CI.get(w.engine, w.sid), out)
+    assert _all_counts(w, gits) == before and out["fixing"] == []
+    assert w.rec()["state"] == CI.FIX_DUE
+    await stop_all(app)
+
+
+async def test_emergency_stop_pressed_at_each_step_of_starting_a_fix_holds_the_next(app, tmp_path, fake, monkeypatch):
+    """H-5: the stop lands while each step of starting a fix runs; the NEXT
+    step never runs: the folder read (then GitHub is not read), the pull
+    request read (then its logs are not read), the logs read (then nothing is
+    claimed and no git runs), the folder read after the claim (then nothing
+    is said and nothing is sent; the failure goes back to due)."""
+    from ._ci_watch_stop_h5 import GitRuns, stop_after
+
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer(["good"]))
+    w = await _world(app, tmp_path, fake, monkeypatch)
+    real_ready, real_read, real_logs = W.folder_ready, CI.read_pr, CI.failed_logs
+    cases = [
+        # (owner, step, nth call, what must not have happened)
+        (W, "folder_ready", 1, "pr"),
+        (CI, "read_pr", 2, "logs"),  # the 1st read is the check's own
+        (CI, "failed_logs", 1, "git"),
+        (W, "folder_ready", 2, "said"),
+    ]
+    for owner, step, nth, never in cases:
+        monkeypatch.setattr(W, "folder_ready", real_ready)
+        monkeypatch.setattr(CI, "read_pr", real_read)
+        monkeypatch.setattr(CI, "failed_logs", real_logs)
+        CI.save(w.engine, w.sid, state=CI.WATCHING, next_check_at=None, base_sha="", rounds=0, turn_id="")
+        w.config.autonomy_kill_switch = False
+        gits = GitRuns(monkeypatch)
+        reads, logs = len(w.fake.calls("pr", "view")), len(w.fake.calls("run", "view"))
+        lines, bells = len(w.ci_lines()), len(w.events)
+        made = stop_after(monkeypatch, owner, step, w.config, nth=nth, gits=gits)
+        await w.step()
+        label = f"{step}#{nth}"
+        assert len(made) >= nth, label
+        if never == "pr":
+            assert len(w.fake.calls("pr", "view")) == reads + 1, label  # the check's own read only
+        if never == "logs":
+            assert len(w.fake.calls("run", "view")) == logs, label
+        if never == "git":
+            assert gits.since_stop() == [], (label, gits.since_stop())
+        assert (len(w.ci_lines()), len(w.events)) == (lines, bells), label
+        assert w.sent() == [] and w.carries() == [], label
+        rec = w.rec()
+        assert rec["state"] == CI.FIX_DUE and int(rec.get("rounds") or 0) == 0 and not rec.get("turn_id"), (label, rec)
+    w.config.autonomy_kill_switch = False
+    await stop_all(app)
