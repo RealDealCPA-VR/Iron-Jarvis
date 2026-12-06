@@ -83,6 +83,20 @@ class WorkflowRunRecord(SQLModel, table=True):
     finished_at: datetime | None = None
 
 
+#: Idea 09 (09-c): a run parked on a "Wait until" step. Deliberately NOT
+#: ``waiting`` (which every door that answers a question reads: the answer
+#: route, the bell, the phone, chat, a schedule's "Needs you"): nothing is
+#: asked of the person, and no answer may end the wait. Like ``waiting`` it
+#: survives a restart (:func:`reconcile_interrupted_runs` leaves it), and
+#: ``workflows/waits.WaitKeeper`` carries it on by itself.
+WAITING_UNTIL = "waiting_until"
+#: Every status of a run that has not ended (the ONE list: the home counts,
+#: the Status map, the phone's status line, a rehearsal's "already running").
+LIVE_RUN_STATUSES: tuple[str, ...] = ("running", "waiting", WAITING_UNTIL, "cancelling", "resuming")
+#: A run no engine is driving right now: parked on a question or a wait.
+PARKED_RUN_STATUSES: tuple[str, ...] = ("waiting", WAITING_UNTIL)
+
+
 def real_runs():
     """Leap 06-b: the SQL condition for a run that is NOT a rehearsal (its
     ``rehearsal_id`` is "" or NULL on an older row). Every count, list and

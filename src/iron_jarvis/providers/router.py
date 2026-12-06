@@ -64,6 +64,7 @@ from .reasoning import normalize_level, supports
 from .guided import GuidedToolsAdapter, profile_supports_guided
 from . import billing as _billing
 from . import egress as _egress
+from . import no_model as _no_model
 from . import failure_words as _failure_words
 from . import retry_round as _retry_round
 from .local import is_local_provider
@@ -2774,6 +2775,9 @@ class ModelRouter:
         #: Captured HERE (not off ``reason``, which the capability block below
         #: rewrites): Auto is the ONE case where the user delegated the choice of
         #: model to the router, so an unreachable local pick may be replaced.
+        # WORK THAT ASKS NO MODEL (09-c, a Wait until's check): refused
+        # before anything resolves, spends or publishes. MIRROR NOTE (lock-step).
+        _no_model.refuse_here()
         # A BUILD TURN'S HOLD BINDS (v1.372.0): MIRROR NOTE (lock-step).
         provider, model = self._bind_to_hold(provider, model)
         auto_selected = (provider or self.default_provider) == "auto"
@@ -3351,6 +3355,9 @@ class ModelRouter:
         offline/mock-default path may fall through to mock's scripted stream)."""
         # ---- resolve (identical to complete's preflight) --------------------
         routed_payload: dict | None = None
+        # WORK THAT ASKS NO MODEL (09-c, a Wait until's check): refused
+        # before anything resolves, spends or publishes. MIRROR NOTE (lock-step).
+        _no_model.refuse_here()
         # A BUILD TURN'S HOLD BINDS (v1.372.0): MIRROR NOTE (lock-step).
         provider, model = self._bind_to_hold(provider, model)
         auto_selected = (provider or self.default_provider) == "auto"

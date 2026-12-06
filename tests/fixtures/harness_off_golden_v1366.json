@@ -76,7 +76,7 @@
          "type": "string"
         },
         "steps": {
-         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}.",
+         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}. wait_until: the run waits until `until` is ONE of {time: {at: \"2027-01-15 09:00\"}|{after_minutes}}, {file: {folder, glob}} (a new file), {start: {kind, match}}, {check: {tool, args, condition on {{result}}, every_minutes >= 15}}; timeout_minutes (at most 43200), on_timeout fail|continue.",
          "items": {
           "properties": {
            "agent": {
@@ -101,7 +101,7 @@
             "type": "string"
            },
            "kind": {
-            "description": "agent | tool | ask | notify | if | for_each (default agent)",
+            "description": "agent | tool | ask | notify | if | for_each | wait_until (default agent)",
             "type": "string"
            },
            "max_items": {
@@ -119,6 +119,9 @@
             "description": "halt | retry | skip (default halt)",
             "type": "string"
            },
+           "on_timeout": {
+            "type": "string"
+           },
            "over": {
             "type": "object"
            },
@@ -132,9 +135,15 @@
             "description": "a clear, self-contained instruction",
             "type": "string"
            },
+           "timeout_minutes": {
+            "type": "integer"
+           },
            "tool": {
             "description": "kind=tool only: the tool to call",
             "type": "string"
+           },
+           "until": {
+            "type": "object"
            }
           },
           "required": [
@@ -253,7 +262,7 @@
          "type": "string"
         },
         "steps": {
-         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}.",
+         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}. wait_until: the run waits until `until` is ONE of {time: {at: \"2027-01-15 09:00\"}|{after_minutes}}, {file: {folder, glob}} (a new file), {start: {kind, match}}, {check: {tool, args, condition on {{result}}, every_minutes >= 15}}; timeout_minutes (at most 43200), on_timeout fail|continue.",
          "items": {
           "properties": {
            "agent": {
@@ -278,7 +287,7 @@
             "type": "string"
            },
            "kind": {
-            "description": "agent | tool | ask | notify | if | for_each (default agent)",
+            "description": "agent | tool | ask | notify | if | for_each | wait_until (default agent)",
             "type": "string"
            },
            "max_items": {
@@ -296,6 +305,9 @@
             "description": "halt | retry | skip (default halt)",
             "type": "string"
            },
+           "on_timeout": {
+            "type": "string"
+           },
            "over": {
             "type": "object"
            },
@@ -309,9 +321,15 @@
             "description": "a clear, self-contained instruction",
             "type": "string"
            },
+           "timeout_minutes": {
+            "type": "integer"
+           },
            "tool": {
             "description": "kind=tool only: the tool to call",
             "type": "string"
+           },
+           "until": {
+            "type": "object"
            }
           },
           "required": [
@@ -455,7 +473,7 @@
          "type": "string"
         },
         "steps": {
-         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}.",
+         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}. wait_until: the run waits until `until` is ONE of {time: {at: \"2027-01-15 09:00\"}|{after_minutes}}, {file: {folder, glob}} (a new file), {start: {kind, match}}, {check: {tool, args, condition on {{result}}, every_minutes >= 15}}; timeout_minutes (at most 43200), on_timeout fail|continue.",
          "items": {
           "properties": {
            "agent": {
@@ -480,7 +498,7 @@
             "type": "string"
            },
            "kind": {
-            "description": "agent | tool | ask | notify | if | for_each (default agent)",
+            "description": "agent | tool | ask | notify | if | for_each | wait_until (default agent)",
             "type": "string"
            },
            "max_items": {
@@ -498,6 +516,9 @@
             "description": "halt | retry | skip (default halt)",
             "type": "string"
            },
+           "on_timeout": {
+            "type": "string"
+           },
            "over": {
             "type": "object"
            },
@@ -511,9 +532,15 @@
             "description": "a clear, self-contained instruction",
             "type": "string"
            },
+           "timeout_minutes": {
+            "type": "integer"
+           },
            "tool": {
             "description": "kind=tool only: the tool to call",
             "type": "string"
+           },
+           "until": {
+            "type": "object"
            }
           },
           "required": [
@@ -686,7 +713,7 @@
          "type": "string"
         },
         "steps": {
-         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}.",
+         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}. wait_until: the run waits until `until` is ONE of {time: {at: \"2027-01-15 09:00\"}|{after_minutes}}, {file: {folder, glob}} (a new file), {start: {kind, match}}, {check: {tool, args, condition on {{result}}, every_minutes >= 15}}; timeout_minutes (at most 43200), on_timeout fail|continue.",
          "items": {
           "properties": {
            "agent": {
@@ -711,7 +738,7 @@
             "type": "string"
            },
            "kind": {
-            "description": "agent | tool | ask | notify | if | for_each (default agent)",
+            "description": "agent | tool | ask | notify | if | for_each | wait_until (default agent)",
             "type": "string"
            },
            "max_items": {
@@ -729,6 +756,9 @@
             "description": "halt | retry | skip (default halt)",
             "type": "string"
            },
+           "on_timeout": {
+            "type": "string"
+           },
            "over": {
             "type": "object"
            },
@@ -742,9 +772,15 @@
             "description": "a clear, self-contained instruction",
             "type": "string"
            },
+           "timeout_minutes": {
+            "type": "integer"
+           },
            "tool": {
             "description": "kind=tool only: the tool to call",
             "type": "string"
+           },
+           "until": {
+            "type": "object"
            }
           },
           "required": [
@@ -863,7 +899,7 @@
          "type": "string"
         },
         "steps": {
-         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}.",
+         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}. wait_until: the run waits until `until` is ONE of {time: {at: \"2027-01-15 09:00\"}|{after_minutes}}, {file: {folder, glob}} (a new file), {start: {kind, match}}, {check: {tool, args, condition on {{result}}, every_minutes >= 15}}; timeout_minutes (at most 43200), on_timeout fail|continue.",
          "items": {
           "properties": {
            "agent": {
@@ -888,7 +924,7 @@
             "type": "string"
            },
            "kind": {
-            "description": "agent | tool | ask | notify | if | for_each (default agent)",
+            "description": "agent | tool | ask | notify | if | for_each | wait_until (default agent)",
             "type": "string"
            },
            "max_items": {
@@ -906,6 +942,9 @@
             "description": "halt | retry | skip (default halt)",
             "type": "string"
            },
+           "on_timeout": {
+            "type": "string"
+           },
            "over": {
             "type": "object"
            },
@@ -919,9 +958,15 @@
             "description": "a clear, self-contained instruction",
             "type": "string"
            },
+           "timeout_minutes": {
+            "type": "integer"
+           },
            "tool": {
             "description": "kind=tool only: the tool to call",
             "type": "string"
+           },
+           "until": {
+            "type": "object"
            }
           },
           "required": [
@@ -1070,7 +1115,7 @@
          "type": "string"
         },
         "steps": {
-         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}.",
+         "description": "2-6 ordered steps. `kind` decides what a step IS: agent (the default) runs `agent` on `task`; tool calls `tool` with `args`; ask pauses the run to ask the user `message`; notify sends the user `message`. if: runs `steps` when `condition` {left, op, right} holds, else `else_steps`; op: is, is_not, contains, over, under, at_least, at_most, empty, not_empty, matches. A number check reads {{Step.data.field}} or a step told to answer with the number alone. for_each: runs `steps` per item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; inside, {{item}}, {{item.name}}, {{index}}. wait_until: the run waits until `until` is ONE of {time: {at: \"2027-01-15 09:00\"}|{after_minutes}}, {file: {folder, glob}} (a new file), {start: {kind, match}}, {check: {tool, args, condition on {{result}}, every_minutes >= 15}}; timeout_minutes (at most 43200), on_timeout fail|continue.",
          "items": {
           "properties": {
            "agent": {
@@ -1095,7 +1140,7 @@
             "type": "string"
            },
            "kind": {
-            "description": "agent | tool | ask | notify | if | for_each (default agent)",
+            "description": "agent | tool | ask | notify | if | for_each | wait_until (default agent)",
             "type": "string"
            },
            "max_items": {
@@ -1113,6 +1158,9 @@
             "description": "halt | retry | skip (default halt)",
             "type": "string"
            },
+           "on_timeout": {
+            "type": "string"
+           },
            "over": {
             "type": "object"
            },
@@ -1126,9 +1174,15 @@
             "description": "a clear, self-contained instruction",
             "type": "string"
            },
+           "timeout_minutes": {
+            "type": "integer"
+           },
            "tool": {
             "description": "kind=tool only: the tool to call",
             "type": "string"
+           },
+           "until": {
+            "type": "object"
            }
           },
           "required": [

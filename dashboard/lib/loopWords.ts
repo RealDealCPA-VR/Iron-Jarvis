@@ -309,6 +309,12 @@ const ROWS: Readonly<Record<string, Row>> = {
     href: "/workflows",
   },
   prune_workflow_runs: { label: "Workflows", problem: "Old workflow runs weren't cleared", href: "/workflows" },
+  // Idea 09 (09-c): the keeper that carries on a workflow waiting until something.
+  wait_until: {
+    label: "Workflows",
+    problem: "Workflows that wait aren't being carried on",
+    href: "/workflows",
+  },
   // Next leaps 20-a (D-20.1): the things you asked for that Iron Jarvis can't
   // do yet are removed after 90 days, at start-up and once a day.
   prune_capability_misses: {

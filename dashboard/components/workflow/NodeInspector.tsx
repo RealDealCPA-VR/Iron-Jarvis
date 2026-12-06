@@ -21,6 +21,7 @@ import {
   type StepNodeData,
 } from "./agents";
 import { WF_ICON_GHOST, WF_LABEL, WF_POPOVER } from "./calm";
+import { WaitFields } from "./WaitFields";
 
 /** Parse a lines-textarea into a trimmed, non-empty string list. */
 function parseLines(value: string): string[] {
@@ -112,7 +113,16 @@ export function NodeInspector({
                 <button
                   key={k}
                   type="button"
-                  onClick={() => onChange({ kind: k })}
+                  onClick={() =>
+                    // 09-c: a new Wait until starts waiting for an hour, for
+                    // at most 30 days; its group and "Retry" do not apply.
+                    onChange(
+                      k === "wait_until" && !data.until
+                        ? { kind: k, until: { time: { after_minutes: 60 } }, group: null,
+                            on_failure: data.on_failure === "retry" ? "halt" : data.on_failure }
+                        : { kind: k },
+                    )
+                  }
                   className={`flex w-full items-start gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors ${
                     active
                       ? `${meta.chip} ring-1 ring-inset ring-white/10`
@@ -258,6 +268,8 @@ export function NodeInspector({
           </div>
         )}
 
+        {(data.kind ?? "agent") === "wait_until" && <WaitFields data={data} onChange={onChange} />}
+
         {((data.kind ?? "agent") === "agent" || (data.kind ?? "agent") === "tool") && (
           <ExpectSection data={data} onChange={onChange} />
         )}
@@ -272,7 +284,8 @@ export function NodeInspector({
             onChange={(e) => onChange({ on_failure: e.target.value })}
             className="field"
           >
-            {ON_FAILURE_OPTIONS.map((o) => (
+            {/* 09-c: a wait is never tried again (the save check refuses it). */}
+            {ON_FAILURE_OPTIONS.filter((o) => (data.kind ?? "agent") !== "wait_until" || o.key !== "retry").map((o) => (
               <option key={o.key} value={o.key}>
                 {o.label}
               </option>
@@ -280,6 +293,7 @@ export function NodeInspector({
           </select>
         </div>
 
+        {(data.kind ?? "agent") !== "wait_until" && (
         <div>
           <label className={WF_LABEL}>
             Parallel group (optional)
@@ -294,6 +308,7 @@ export function NodeInspector({
             Neighbouring steps with the same group run at the same time.
           </p>
         </div>
+        )}
         {children}
       </div>
 

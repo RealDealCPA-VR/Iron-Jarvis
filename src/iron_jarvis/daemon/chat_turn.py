@@ -8072,8 +8072,8 @@ _WORKFLOW_DRAFT_SPEC = {
                         "kind": {
                             "type": "string",
                             "description": (
-                                "agent | tool | ask | notify | if | for_each "
-                                "(default agent)"
+                                "agent | tool | ask | notify | if | for_each | "
+                                "wait_until (default agent)"
                             ),
                         },
                         # Idea 09: the block fields are said once, in the
@@ -8083,6 +8083,10 @@ _WORKFLOW_DRAFT_SPEC = {
                         "steps": {"type": "array", "items": {"type": "object"}},
                         "else_steps": {"type": "array", "items": {"type": "object"}},
                         "max_items": {"type": "integer", "description": "for_each: default 200"},
+                        # Idea 09 (09-c): a Wait until's fields.
+                        "until": {"type": "object"},
+                        "timeout_minutes": {"type": "integer"},
+                        "on_timeout": {"type": "string"},
                         "agent": {
                             "type": "string",
                             "description": (
@@ -8242,8 +8246,50 @@ def _sanitize_draft_block(s: dict, kind: str, depth: int) -> dict:
 
 
 #: Spellings a model writes for a step kind that are plainly that kind (idea
-#: 09): "for-each", "for each" and "forEach" are a For each; "if-else" an If.
-_DRAFT_KIND_SPELLINGS = {"foreach": "for_each", "if_else": "if", "ifelse": "if"}
+#: 09): "for-each", "for each" and "forEach" are a For each; "if-else" an If;
+#: 09-c: "wait until" and "waitUntil" are a Wait until.
+_DRAFT_KIND_SPELLINGS = {
+    "foreach": "for_each", "if_else": "if", "ifelse": "if", "waituntil": "wait_until",
+}
+
+
+def _draft_bounded(value: Any, depth: int = 0) -> Any:
+    """A model-written nested value (09-c: a Wait until's ``until``), copied
+    with every string, list and mapping bounded; deeper than 4 is dropped."""
+    if depth > 4:
+        return None
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in list(value.items())[:20]:
+            key = str(k).strip()[:80]
+            if key:
+                out[key] = _draft_bounded(v, depth + 1)
+        return out
+    if isinstance(value, list):
+        return [_draft_bounded(v, depth + 1) for v in value[:10]]
+    if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
+        return value
+    return _draft_text(value, 2000)
+
+
+def _sanitize_draft_wait(s: dict) -> dict:
+    """The fields of a Wait until a draft keeps (09-c), bounded. Whether the
+    wait can run is the save check's to say (``workflows/waits.problem``)."""
+    from ..core.jsonish import loads_object
+
+    until = s.get("until")
+    if isinstance(until, str):
+        until = loads_object(until) or {}
+    out: dict[str, Any] = {"until": _draft_bounded(until) if isinstance(until, dict) else {}}
+    v = s.get("timeout_minutes")
+    if isinstance(v, int) and not isinstance(v, bool):
+        out["timeout_minutes"] = v
+    elif isinstance(v, str) and v.strip().isdigit():
+        out["timeout_minutes"] = int(v.strip())
+    on_timeout = str(s.get("on_timeout") or "").strip().lower()
+    if on_timeout:
+        out["on_timeout"] = on_timeout[:20]
+    return out
 
 
 def _draft_kind(raw: Any) -> str:
@@ -8292,6 +8338,8 @@ def _sanitize_draft_steps(raw_steps: Any, depth: int) -> list[dict]:
         kind = _draft_kind(s.get("kind"))
         if kind in BLOCK_KINDS and not name:
             name = "If" if kind == "if" else "For each"
+        if kind == "wait_until" and not name:
+            name = "Wait until"
         # An ask/notify step legitimately carries ONLY a message — it must
         # survive; a step with none of the three has nothing to run.
         if not task and not name and not message:
@@ -8346,6 +8394,8 @@ def _sanitize_draft_steps(raw_steps: Any, depth: int) -> list[dict]:
         }
         if step["kind"] in BLOCK_KINDS:
             step.update(_sanitize_draft_block(s, step["kind"], depth))
+        elif step["kind"] == "wait_until":
+            step.update(_sanitize_draft_wait(s))
         steps.append(step)
     return steps
 

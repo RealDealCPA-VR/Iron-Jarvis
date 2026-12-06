@@ -365,6 +365,11 @@ class Platform:
     #: schedule's "Needs you" row (the cancel publishes no completion).
     #: ``None`` on a platform whose builder did not set it.
     settle_stopped_waiting: "Any" = None
+    #: Idea 09 (09-c): the daemon's ``workflows/waits.WaitKeeper``, which
+    #: carries on every run that waits until something. ``None`` on a
+    #: platform built without a daemon (the CLI): its parked waits are armed
+    #: when the daemon next starts.
+    wait_keeper: "Any" = None
     #: MCP packs whose handshake was DEFERRED (v1.311.0): the server configs
     #: ``build_platform(defer_mcp=True)`` left for the daemon lifespan to load
     #: through :func:`load_deferred_mcp`. Empty on every platform built
@@ -2184,17 +2189,28 @@ def build_platform(
 
     _parked_runs = ParkedRuns(getattr(config, "home", None))
 
-    def _restamp_parked(name: str, status: str, detail: str) -> bool:
+    def _restamp_parked(name: str, status: "str | Any", detail: str = "") -> bool:
+        """Restamp a parked fire's row, ONLY while it still holds a parked
+        verdict (``needs_you``, or 09-c's ``waiting``): a later fire has its
+        own say. *status* may be a function of the row's verdict giving
+        ``(status, detail)`` or None (09-c: a run that WAITED and one that
+        ASKED end in their own words). Read and written in one session."""
         from sqlmodel import select
 
         from .scheduling.models import ScheduledTaskRecord
 
+        parked = (_run_outcome.STATUS_NEEDS_YOU, _run_outcome.STATUS_WAITING)
         with session_scope(engine) as db:
             rec = db.exec(
                 select(ScheduledTaskRecord).where(ScheduledTaskRecord.name == name)
             ).first()
-            if rec is None or rec.last_status != _run_outcome.STATUS_NEEDS_YOU:
+            if rec is None or rec.last_status not in parked:
                 return False  # deleted, or a later fire has its own say
+            if callable(status):
+                words = status(rec.last_status)
+                if words is None:
+                    return False
+                status, detail = words
             rec.last_status = status
             rec.last_detail = " ".join((detail or "").split())[:300]
             db.add(rec)
@@ -2205,6 +2221,23 @@ def build_platform(
         # A sync handler: the bus runs it on a worker thread (file + row I/O).
         from .core.events import EventType as _ET
 
+        if getattr(ev, "type", "") == "workflow.waiting":
+            # 09-c: a scheduled run that WAITED and now asks the person: the
+            # row stops saying "Waiting … carries on by itself" and says it
+            # needs them (it stays parked, so nothing is settled).
+            data = getattr(ev, "payload", None) or {}
+            hit = _parked_runs.schedule_of(str(data.get("run_id") or ""))
+            if hit is not None:
+                name, ref = hit
+                _restamp_parked(
+                    name,
+                    lambda verdict: (
+                        (_run_outcome.STATUS_NEEDS_YOU,
+                         _run_outcome.workflow_waiting_detail(ref or data.get("workflow")))
+                        if verdict == _run_outcome.STATUS_WAITING else None
+                    ),
+                )
+            return
         if getattr(ev, "type", "") != _ET.WORKFLOW_COMPLETED:
             return
         data = getattr(ev, "payload", None) or {}
@@ -2212,8 +2245,19 @@ def build_platform(
         if hit is None:
             return
         name, ref = hit
-        words = _run_outcome.workflow_answered(data.get("status"), ref or data.get("workflow"))
-        if words is not None and _restamp_parked(name, *words):
+        said: dict = {}
+
+        def _words(verdict: str):
+            # 09-c: a fire that parked on a WAIT ends in its own words.
+            fn = (_run_outcome.workflow_waited if verdict == _run_outcome.STATUS_WAITING
+                  else _run_outcome.workflow_answered)
+            said["w"] = fn(data.get("status"), ref or data.get("workflow"))
+            return said["w"]
+
+        words = None
+        if _restamp_parked(name, _words):
+            words = said.get("w")
+        if words is not None:
             # Leap 05-b (review): a parked fire that settled SHORT ("Failed",
             # "Part failed" after the answer) is that fire's signal to the
             # "when another task fails" rules, as the row now says it; the
@@ -2251,9 +2295,15 @@ def build_platform(
             return False
         name, ref = hit
         # v1.359.0 integrate: Emergency stop's own stop says so on the row.
+        # 09-c: a fire that parked on a WAIT says it was stopped while it
+        # waited, never "before you answered".
         return _restamp_parked(
             name,
-            *_run_outcome.workflow_stopped_waiting(ref, by_emergency_stop=by_emergency_stop),
+            lambda verdict: (
+                _run_outcome.workflow_stopped_waiting_until(ref, by_emergency_stop=by_emergency_stop)
+                if verdict == _run_outcome.STATUS_WAITING
+                else _run_outcome.workflow_stopped_waiting(ref, by_emergency_stop=by_emergency_stop)
+            ),
         )
 
     platform.settle_stopped_waiting = _settle_stopped_waiting
@@ -2984,7 +3034,9 @@ def build_platform(
             # parked is not "done", and a failed run is not a success — the
             # old blind "ran" stamped ok the instant either happened.
             status = getattr(result, "status", None)
-            if status != "waiting":
+            from .workflows.models import PARKED_RUN_STATUSES as _PARKED, WAITING_UNTIL as _WAITING_UNTIL
+
+            if status not in _PARKED:
                 # v1.358.0 (integrate): this fire did not park — an older
                 # parked run of this schedule no longer speaks for its row.
                 await asyncio.to_thread(_parked_runs.clear, task.name)
@@ -3026,6 +3078,24 @@ def build_platform(
                     str(ref),
                 )
                 return _run_outcome.workflow_waiting_detail(ref)
+            if status == _WAITING_UNTIL:
+                # Idea 09 (09-c): the run WAITS until something and carries on
+                # by itself. The row reads "Waiting" (never "Done" over work
+                # still to come, never "Needs you": nothing is asked); nothing
+                # is delivered now; its end restamps the row (``workflow_waited``).
+                fired["outcome"] = _run_outcome.STATUS_WAITING
+                fired["quiet"] = True
+                try:
+                    line = str(json.loads(getattr(result, "waiting_json", "") or "{}").get("line") or "")
+                except (TypeError, ValueError, AttributeError):
+                    line = ""
+                await asyncio.to_thread(
+                    _parked_runs.park,
+                    task.name,
+                    str(getattr(result, "id", "") or ""),
+                    str(ref),
+                )
+                return _run_outcome.workflow_waiting_until_detail(ref, line)
             if status == "cancelled":
                 # Readiness 12A (0f.3): a workflow STOPPED mid-run (a Cancel on
                 # the Workflows page, Emergency stop) is not "ok — workflow

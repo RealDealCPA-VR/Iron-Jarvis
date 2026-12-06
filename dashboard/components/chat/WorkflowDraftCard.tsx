@@ -57,6 +57,7 @@ import {
   eachHoldsAgent,
   isBlockKind,
 } from "@/components/workflow/blocks";
+import { WAIT_POLL_MS, WAITING_UNTIL, waitStepWords } from "@/components/workflow/wait";
 
 /** A step whose kind this version does not know (a model's own word for
  *  it): said as it is, never shown as an Agent step. Saving it is refused by
@@ -65,6 +66,9 @@ const UNKNOWN_STEP = {
   label: "Unknown step",
   chip: "border-tone-danger/30 bg-tone-danger/10 text-tone-danger",
 };
+
+/** 09-c: a Wait until step says what it waits for. */
+const WAIT_KIND_DRAFT = "wait_until";
 
 function knownKind(kind: string): boolean {
   return isBlockKind(kind) || kind in KIND_META;
@@ -192,7 +196,14 @@ export function toolArgsPreview(args?: Record<string, unknown> | null): string {
 /** The frames `useWorkflowRun` folds (v1.333.0): a card subscribing for
  *  itself takes only these, so another type's frame re-renders no card. */
 export const WORKFLOW_RUN_EVENTS = {
-  types: ["workflow.step_started", "workflow.step_completed", "workflow.waiting", "workflow.completed"],
+  types: [
+    "workflow.step_started",
+    "workflow.step_completed",
+    "workflow.waiting",
+    // 09-c: the run waits until something, and carries on by itself.
+    "workflow.waiting_until",
+    "workflow.completed",
+  ],
 };
 
 export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
@@ -202,6 +213,8 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
   // have gaps (the WS has no replay), so the record stays the authority.
   const [reconciled, setReconciled] = useState(false);
   const [waitingQ, setWaitingQ] = useState<string | null>(null);
+  // 09-c: what a run that waits until something waits for (its own line).
+  const [waitLine, setWaitLine] = useState<string | null>(null);
   const [answerText, setAnswerText] = useState("");
   const [answering, setAnswering] = useState(false);
   const [answerError, setAnswerError] = useState<string | null>(null);
@@ -220,6 +233,7 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
     setRunStatus(null);
     setReconciled(false);
     setWaitingQ(null);
+    setWaitLine(null);
     setAnswerText("");
     setAnswering(false);
     setAnswerError(null);
@@ -261,6 +275,10 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
           setRunStatus("waiting");
           setWaitingQ(q);
         }
+      } else if (ev.type === "workflow.waiting_until") {
+        seenRef.current.add(ev.id);
+        setRunStatus(WAITING_UNTIL);
+        setWaitLine(String(p.line ?? "") || null);
       } else if (ev.type === "workflow.completed") {
         seenRef.current.add(ev.id);
         setRunStatus(String(p.status ?? "completed"));
@@ -276,6 +294,18 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
       try {
         const rec = await get<WorkflowRun>(`/workflows/runs/${runId}`);
         if (stop) return;
+        if (rec.status === WAITING_UNTIL) {
+          // 09-c: parked until something; the poll slows to once a minute.
+          setRunStatus(WAITING_UNTIL);
+          try {
+            const w = JSON.parse(String(rec.waiting_json || "{}")) as { line?: string };
+            setWaitLine(w.line || null);
+          } catch {
+            setWaitLine(null);
+          }
+        } else if (rec.status === "running") {
+          setRunStatus((s) => (s === WAITING_UNTIL ? "running" : s));
+        }
         if (rec.status === "waiting") {
           try {
             const w = JSON.parse(String(rec.waiting_json || "{}")) as {
@@ -342,7 +372,12 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
       pollRef.current = () => {};
     };
   }, [runId, reconciled]);
-  useVisibleInterval(() => pollRef.current(), 2000, Boolean(runId) && !reconciled);
+  useVisibleInterval(
+    () => pollRef.current(),
+    // 09-c: a run that waits for days is read once a minute.
+    runStatus === WAITING_UNTIL ? WAIT_POLL_MS : 2000,
+    Boolean(runId) && !reconciled,
+  );
 
   const submitAnswer = useCallback(async () => {
     const text = answerText.trim();
@@ -368,6 +403,7 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
     setRunStatus,
     reconciled,
     waitingQ,
+    waitLine,
     answerText,
     setAnswerText,
     answering,
@@ -379,8 +415,15 @@ export function useWorkflowRun(runId: string | null, events: IJEvent[]) {
 
 type RunState = ReturnType<typeof useWorkflowRun>;
 
-/** The ask-gate box: a parked run's question + the reply being typed. */
+/** The ask-gate box: a parked run's question + the reply being typed. A run
+ *  that waits until something (09-c) says what for, and asks nothing. */
 function WaitingBox({ run }: { run: RunState }) {
+  if (run.runStatus === WAITING_UNTIL)
+    return (
+      <p data-testid="draft-wait-line" className="mx-3.5 mb-2.5 text-[12px] leading-snug text-zinc-400">
+        {run.waitLine || "Waiting until something happens."} It carries on by itself.
+      </p>
+    );
   if (run.runStatus !== "waiting" || !run.waitingQ) return null;
   return (
     <div className="mx-3.5 mb-2.5 rounded-lg border border-tone-warn/25 bg-tone-warn/[0.06] px-2.5 py-2">
@@ -511,6 +554,10 @@ export function WorkflowRunChip({
         ) : status === "waiting" ? (
           <span className="shrink-0 rounded-full border border-tone-warn/25 bg-tone-warn/[0.08] px-2 py-0.5 text-[11px] text-tone-warn">
             waiting on you
+          </span>
+        ) : status === WAITING_UNTIL ? (
+          <span className="shrink-0 rounded-full border border-accent/25 bg-accent/[0.06] px-2 py-0.5 text-[11px] text-accent-soft">
+            Waiting
           </span>
         ) : live ? (
           <Loader2 size={14} className="shrink-0 animate-spin text-accent-soft" />
@@ -689,7 +736,9 @@ export function WorkflowDraftCard({
           const block = isBlockKind(kind) ? BLOCK_META[kind] : null;
           const detail = block
             ? blockDetail(s)
-            : kind === "ask" || kind === "notify"
+            : kind === WAIT_KIND_DRAFT
+              ? waitStepWords(s.until)
+              : kind === "ask" || kind === "notify"
               ? s.message || s.task || ""
               : s.task ||
                 s.message ||

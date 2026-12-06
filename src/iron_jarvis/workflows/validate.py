@@ -24,7 +24,8 @@ from __future__ import annotations
 
 from typing import Any
 
-#: The two blocks (idea 09). "Wait until" (09-c) is not in this version.
+#: The two blocks (idea 09). "Wait until" (09-c) is a step, not a block: it
+#: holds no steps (``waits.problem`` checks it).
 BLOCK_KINDS: tuple[str, ...] = ("if", "for_each")
 #: How deep blocks may sit inside one another.
 MAX_NESTING = 3
@@ -93,7 +94,11 @@ BLOCKS_FOR_MODELS = (
     "empty, not_empty, matches. A number check reads {{Step.data.field}} or a "
     "step told to answer with the number alone. for_each: runs `steps` per "
     "item of `over`, {files: {folder, glob}} or {from: \"{{Step.data}}\"}; "
-    "inside, {{item}}, {{item.name}}, {{index}}."
+    "inside, {{item}}, {{item.name}}, {{index}}. wait_until: the run waits "
+    "until `until` is ONE of {time: {at: \"2027-01-15 09:00\"}|{after_minutes}}, "
+    "{file: {folder, glob}} (a new file), {start: {kind, match}}, {check: {tool, "
+    "args, condition on {{result}}, every_minutes >= 15}}; timeout_minutes "
+    "(at most 43200), on_timeout fail|continue."
 )
 
 
@@ -127,6 +132,12 @@ def _texts(raw: dict) -> list[str]:
         elif isinstance(v, list):
             texts.extend(x for x in v if isinstance(x, str))
     kind = str(raw.get("kind") or "").strip().lower()
+    if kind == "wait_until":
+        # Idea 09 (09-c): a check's own answer is ``{{result}}``; the rest
+        # must name earlier steps, as any step's references must.
+        from .waits import reads_before
+
+        texts.extend(reads_before(raw))
     if kind == "if":
         from .logic import condition_texts
 
@@ -164,6 +175,17 @@ def _names_in(steps: Any) -> set[str]:
         for _key, inner in _inner(raw):
             names |= _names_in(inner)
     return names
+
+
+def _has_wait(steps: Any) -> bool:
+    for raw in steps or []:
+        if not isinstance(raw, dict):
+            continue
+        if str(raw.get("kind") or "").strip().lower() == "wait_until":
+            return True
+        if any(_has_wait(inner) for _k, inner in _inner(raw)):
+            return True
+    return False
 
 
 def _has_ask(steps: Any) -> bool:
@@ -354,6 +376,22 @@ def _walk(
                     out.append(f"{here} ({label}): no tool named {tool_name!r} — " + NO_TOOL_FIX)
             if kind in ("ask", "notify") and not has_msg and not has_task:
                 out.append(f"{here} ({label}): an {kind} step needs a message")
+            if kind == "wait_until" and platform is not None:
+                part = raw.get("until") if isinstance(raw.get("until"), dict) else {}
+                check = part.get("check") if isinstance(part.get("check"), dict) else {}
+                tool_name = str(check.get("tool") or "").strip()
+                if tool_name and tool_missing(platform, tool_name):
+                    out.append(f"{here} ({label}): no tool named {tool_name!r} — " + NO_TOOL_FIX)
+                # Review 3, round 4 of 09-c: a wait for something nothing on
+                # this computer listens for (no mailbox that listens, ...) is
+                # refused in the readiness reading's words, as a rule is.
+                start = part.get("start") if isinstance(part.get("start"), dict) else {}
+                if start:
+                    from .waits import listen_problem
+
+                    deaf = listen_problem(platform, str(start.get("kind") or ""))
+                    if deaf:
+                        out.append(f"{here} ({label}): {deaf}")
             failure_raw = raw.get("on_failure")
             if failure_raw:
                 on_failure = str(failure_raw).strip().lower()
@@ -362,6 +400,14 @@ def _walk(
                         f"{here}.on_failure: {failure_raw!r} is not "
                         "one of " + "|".join(ON_FAILURE)
                     )
+        if kind == "wait_until":
+            # Idea 09 (09-c): what only a wait can get wrong would make it run
+            # wrongly, so a run is refused for it too (structure_only).
+            from .waits import problem as _wait_problem
+
+            bad = _wait_problem(raw)
+            if bad:
+                out.append(f"{here} ({label}): {bad}")
         if names[i]:
             seen.add(names[i])
         if not is_block:
@@ -469,6 +515,11 @@ def _block(
                 if _has_ask(then):
                     out.append(
                         f"{here} ({label}): a For each that asks you something works on "
+                        "one item at a time; set its parallel to 1"
+                    )
+                if _has_wait(then):
+                    out.append(
+                        f"{here} ({label}): a For each with a Wait until in it works on "
                         "one item at a time; set its parallel to 1"
                     )
     for key, lst in (("steps", then), ("else_steps", other)):

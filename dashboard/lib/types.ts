@@ -286,7 +286,7 @@ export interface WorkflowRun {
  * — the engine coerces absent kind→agent, on_failure→halt. */
 export interface WorkflowStep {
   name: string;
-  kind?: "agent" | "tool" | "ask" | "notify" | "if" | "for_each" | string;
+  kind?: "agent" | "tool" | "ask" | "notify" | "if" | "for_each" | "wait_until" | string;
   agent?: string;
   task?: string;
   tool?: string | null;
@@ -306,6 +306,12 @@ export interface WorkflowStep {
   max_items?: number;
   /** A For each: how many items at once (1 to 4). */
   parallel?: number;
+  /** Idea 09 (09-c), a Wait until: what it waits for ({time}|{file}|{start}|
+   *  {check}), at most how many minutes (default 43200, 30 days), and what
+   *  happens when that passes ("fail" or "continue"). */
+  until?: Record<string, unknown>;
+  timeout_minutes?: number;
+  on_timeout?: "fail" | "continue" | string;
 }
 
 /** ONE terminal-status set for run polling (v1.170.0) — the canvas, the draft

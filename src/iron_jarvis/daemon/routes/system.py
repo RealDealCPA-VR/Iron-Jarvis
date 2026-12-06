@@ -232,7 +232,7 @@ def activity_snapshot(d, *, own_session: str = "", own_reply: bool = False) -> d
     from sqlmodel import select
 
     from ...core.models import Session, SessionStatus
-    from ...workflows.models import WorkflowRunRecord, real_runs
+    from ...workflows.models import LIVE_RUN_STATUSES, PARKED_RUN_STATUSES, WorkflowRunRecord, real_runs
 
     with session_scope(d.platform.engine) as db:
         live_sessions = list(
@@ -247,13 +247,13 @@ def activity_snapshot(d, *, own_session: str = "", own_reply: bool = False) -> d
             db.exec(
                 select(WorkflowRunRecord.status).where(
                     WorkflowRunRecord.status.in_(  # type: ignore[attr-defined]
-                        ["running", "waiting", "cancelling", "resuming"]
+                        list(LIVE_RUN_STATUSES)
                     ),
                     real_runs(),  # leap 06-b review: a rehearsal is no workflow's run
                 )
             )
         )
-    writing = sum(1 for st in run_states if st != "waiting")
+    writing = sum(1 for st in run_states if st not in PARKED_RUN_STATUSES)
     # v1.249.0 (R-02): the work an update used to kill without a word. A chat
     # reply has no Session row (it runs as session_id "chat"), and a Build
     # pane is a PTY the daemon owns — the update's tree kill ends the shell and

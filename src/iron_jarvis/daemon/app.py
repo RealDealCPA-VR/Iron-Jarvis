@@ -2673,6 +2673,23 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
         # Expose the arm functions + this loop to put_settings (threadpool).
         _live_rearm["loop"] = asyncio.get_running_loop()
+
+        # Idea 09 (09-c): "Wait until". The keeper arms every run that waits
+        # until something (a restart loses none: the run's own record holds
+        # the wait) and carries each on when it is due; its loop runs only
+        # while a wait is parked. Resumes go through the managed runner.
+        try:
+            from ..workflows.waits import WaitKeeper
+
+            _wait_keeper = WaitKeeper(
+                platform, orchestrator,
+                spawn=lambda rid, coro: orchestrator.spawn_managed(rid, coro),
+                on_tick=lambda ok, exc: _tick("wait_until", ok, exc),
+            )
+            platform.wait_keeper = _wait_keeper
+            _wait_keeper.start(_live_rearm["loop"])
+        except Exception:  # noqa: BLE001 — a boot never fails on this
+            log.exception("the Wait until keeper did not start")
         # Comm thread appends can happen from sync route threads — hand the
         # store this loop so chat.thread_updated still publishes from there.
         comm_thread_store.set_loop(_live_rearm["loop"])
@@ -2938,6 +2955,14 @@ def create_app(project_root: str | None = None) -> FastAPI:
             _remove_gc_watch(_gc_watch)  # v1.333.0: before the log closes
             _coding_record_off()  # 28-a: this daemon's checks are no longer heard
             _live_rearm.clear()  # daemon going down — no more live re-arms
+            # 09-c: no wait carries a run on while the daemon goes down (its
+            # record keeps the wait; the next start arms it again).
+            _keeper = getattr(platform, "wait_keeper", None)
+            if _keeper is not None:
+                try:
+                    await asyncio.wait_for(_keeper.stop(), timeout=5.0)
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    pass
             # Next leaps 11-a: the phone's door closes first (its sockets
             # with it), so no phone starts work while the rest stops.
             try:
@@ -4522,7 +4547,8 @@ def create_app(project_root: str | None = None) -> FastAPI:
         from ..workflows.checks import step_problem
         from ..workflows.validate import count_steps
 
-        problem = step_problem(steps, platform)
+        # Off the loop: the check reads what listens on this PC (09-c).
+        problem = await asyncio.to_thread(step_problem, steps, platform)
         if problem:
             raise HTTPException(
                 status_code=422,

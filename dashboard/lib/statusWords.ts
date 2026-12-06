@@ -61,6 +61,10 @@ const DID_NOTHING = w("Did nothing", "amber");
 // Leap 06-a: a REHEARSAL's run (agents/outcome.OUTCOME_REHEARSED): it ran
 // once and changed nothing on purpose. Neutral slate, never "Done".
 const REHEARSED = w("Rehearsed", "slate");
+// Idea 09 (09-c): a workflow run that WAITS until something (a time, a new
+// file, a start, a check) and carries on by itself. Not the user's turn
+// (never amber "Waiting for you"), not done: the calm cyan of work in hand.
+const WAITING = w("Waiting", "cyan");
 
 /** Every work status the daemon writes, by its raw value (lower case). */
 const STATUS: Readonly<Record<string, StatusWords>> = {
@@ -89,6 +93,8 @@ const STATUS: Readonly<Record<string, StatusWords>> = {
   // engine ends before its next step — the Stop press's own state.
   cancelling: w("Stopping", "slate"),
   waiting: WAITING_FOR_YOU,
+  // 09-c: workflows/models.WAITING_UNTIL.
+  waiting_until: WAITING,
   interrupted: w("Interrupted", "amber"),
   error: FAILED,
   // v1.446.0 (ease-of-use review item 22): a workflow run that finished,
@@ -209,6 +215,9 @@ const SCHEDULE: Readonly<Record<string, StatusWords>> = {
   cancelled: STOPPED,
   skipped: w("Skipped", "amber"),
   missed: w("Missed", "amber"),
+  // 09-c (scheduling/run_outcome.STATUS_WAITING): the fire started a workflow
+  // that waits until something and carries on by itself; its end restamps it.
+  waiting: WAITING,
 };
 
 /** The Schedules row's words for a `last_status` value. */

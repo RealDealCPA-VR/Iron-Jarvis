@@ -129,6 +129,88 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A workflow can wait until something happens (v1.686.0)
+
+A workflow step can now be a **Wait until**: the run stops at that step and
+carries on by itself when the thing it waits for happens. Nothing is asked of
+you, and you do not need to keep the page open.
+
+- **What it can wait for.** **A time** (after a while, or at a date and
+  time), **A new file in a folder** (a file name such as `*.pdf` if you
+  like), **Something arrives** (an email, a phone or Slack message, a
+  webhook call, a calendar event, a download, a file in a watched folder,
+  or another task that ends short, with words it must contain if you like),
+  or **A check passes** (a tool that changes nothing is asked, and the step
+  goes on when its answer says what you chose).
+- **At most 30 days.** A wait lasts 30 days unless you choose less
+  (**Stop waiting after**, in days, hours or minutes). **If it never
+  happens** says what then: **Fail the run** (the default) or **Carry on**,
+  and the step says which. A wait for a new file or a check stops after 15
+  minutes at the soonest (a check: no sooner than its time between checks),
+  so it has time to look before it stops; the step panel does not offer less, and
+  a shorter limit is refused when the workflow is saved or run.
+- **Checks at most every 15 minutes, each counted against the run's limits,
+  and stop near account limits.** A new file or a check is looked at no more
+  often than every 15 minutes. Every look counts as one step of the run, and a
+  wait's looks take at most half the steps the run has left (a run is allowed
+  2,000), so the steps after it have room. A long wait spaces its looks out
+  and still lasts as long as you chose: in a short run, a wait of up to 10
+  days looks every 15 minutes and a 30-day wait about every 44. A wait that
+  would still go past the run's steps stops and says how many looks it made.
+  A check calls one tool that changes nothing and
+  never asks a model, so it never uses a model account: a tool that would
+  ask one is stopped there, and the step says so. A tool that would cost
+  money is refused by its own check, as in any run.
+- **What you see.** Run history and the canvas say **Waiting** (calm, never
+  "Waiting for you") and the run's line: "Waiting until a new file named
+  *.pdf is in Downloads. It carries on by itself." A scheduled workflow's row
+  reads **Waiting**, then how it ended ("finished after its wait"). No bell
+  row, no phone message and no notice: a wait is quiet until the run ends.
+- **Stop.** **Stop** on the run's row ends it at once; it stops waiting and
+  does nothing more. **Emergency stop** stops every wait that you did not
+  start yourself with Run, and holds them while it is on.
+- **A restart keeps it.** The wait is kept in the run's own record, so a
+  restart, sleep or update loses none: it is picked up when Iron Jarvis
+  starts again (a time that passed meanwhile carries the run on at once, and
+  a new file or a check gets one last look when its limit comes, if its last
+  look was at least 15 minutes before). When no look was allowed at its
+  limit, the step says when it last looked ("had not happened by the last
+  look, …") instead of saying it did not happen. A look that could not be
+  made (the folder could not be read, the check's tool did not work) is
+  never counted as having seen: the step says that look could not be made
+  and why, and names the last look that worked, or says it does not know.
+  Something that arrives while Iron Jarvis is closed or the computer is
+  asleep is missed, and only a file new since the wait began counts. So a
+  wait for something to arrive says it did not happen only when Iron Jarvis
+  was watching for all of it: when the computer slept at any time during the
+  wait (overnight in the middle of it, or past its limit), or Iron Jarvis
+  started again in the middle, the step names each time it was not watching
+  and says it does not know.
+- **Only what this computer can hear.** A wait for an email, a calendar
+  event, a Slack or phone message, or a file in a watched folder needs
+  something here that listens for it (a mailbox that listens, your
+  calendar's link, Slack, a phone destination, folder watching on), as a
+  rule does. Without it the workflow is not saved, and a run's wait stops
+  at once, in the same words, naming the page that sets it up. Iron Jarvis
+  reads again what listens each time it looks at its waits (about every 10
+  minutes, and at the limit): when the listening was off then, the step
+  names that time and says it does not know, not that it did not happen.
+- **Outside words stay words.** What the wait quotes from a file, a page or
+  an app (a file name, a check's answer, or the words of a check that did not
+  work) is handed to later steps as words to read, never as instructions,
+  however the wait ended.
+- **Inside a For each.** A For each with a Wait until in it works through
+  one item at a time.
+- **Rehearsals.** A rehearsal stops at a wait and says what it would have
+  waited for.
+- **From chat.** "Every Monday, wait until the report lands in Downloads,
+  then summarise it" makes a workflow with a Wait until on a draft card, the
+  same as one built on the canvas.
+
+There is nothing to set up, no new page and no new notice.
+
+---
+
 ## A request that needs one of your extensions finds it (v1.693.0)
 
 When you ask for something only a connected extension can do, Iron Jarvis

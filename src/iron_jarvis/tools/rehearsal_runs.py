@@ -442,7 +442,7 @@ def _record_webhooks(
 # --------------------------------------------------------------------------- #
 
 #: Run statuses of a workflow run that has not ended.
-_WORKFLOW_LIVE = ("running", "resuming", "cancelling", "waiting")
+from ..workflows.models import LIVE_RUN_STATUSES as _WORKFLOW_LIVE  # noqa: E402 — 09-c: the ONE list
 
 
 async def _start_workflow(platform: Any, store: RehearsalStore, subject: Any) -> dict[str, Any]:

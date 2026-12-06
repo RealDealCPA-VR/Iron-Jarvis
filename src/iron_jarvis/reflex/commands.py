@@ -65,7 +65,7 @@ class CommandInterpreter:
 
     async def _cmd_status(self, _rest: str) -> str:
         from .. import __version__
-        from ..workflows.models import WorkflowRunRecord
+        from ..workflows.models import LIVE_RUN_STATUSES, WorkflowRunRecord
         from sqlmodel import select
 
         cfg = self.p.config
@@ -80,7 +80,7 @@ class CommandInterpreter:
         live = sum(
             1
             for r in runs
-            if r.status in ("running", "cancelling", "waiting", "resuming")
+            if r.status in LIVE_RUN_STATUSES
         )
         waiting = sum(1 for r in runs if r.status == "waiting")
         wf_line = f"Workflows: {live} live, {len(runs)} total"

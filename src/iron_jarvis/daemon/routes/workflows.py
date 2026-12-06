@@ -276,39 +276,78 @@ def register(app: FastAPI, d) -> None:
     def workflow_run_cancel(run_id: str) -> dict[str, Any]:
         """Ask a live run to stop. Flips status to 'cancelling' (the engine
         checks it before each step) AND best-effort cancels the in-flight step
-        session. A WAITING (parked) run has no engine loop to notice the flag,
-        so it cancels directly. Cancelling a finished run → 409."""
+        session. A PARKED run (on a question, or 09-c's "Wait until") has no
+        engine loop to notice the flag, so it cancels directly. Cancelling a
+        finished run → 409.
+
+        Idea 09 (09-c): both changes are ONE compare-and-set
+        (``UPDATE … WHERE status IN …``): a wait's keeper carries a run on by
+        claiming it the same way, so a Stop and a wait that ends together
+        leave exactly one of them, never a stopped run that carries on or a
+        carried-on run read back as stopping."""
+        from sqlalchemy import update as _sql_update
+
         from ...core.ids import utcnow
-        from ...workflows.models import WorkflowRunRecord
+        from ...workflows.models import PARKED_RUN_STATUSES, WorkflowRunRecord
 
         with session_scope(d.platform.engine) as db:
             rec = db.get(WorkflowRunRecord, run_id)
             if rec is None:
                 raise HTTPException(status_code=404, detail="no such run")
-            if rec.status in ("completed", "completed_with_failures", "failed", "cancelled", "interrupted"):
-                raise HTTPException(status_code=409, detail=f"run already {rec.status}")
-            if rec.status == "waiting":
-                rec.status = "cancelled"
-                rec.waiting_json = ""
-                rec.finished_at = rec.finished_at or utcnow()
-                # Idea 09: a run parked on an ask INSIDE a block has that block
-                # open; a stopped run never says its block is still working.
-                # (A parked run has no engine writing its record.)
-                from ...workflows.engine import settle_open_blocks
+            status = ""
+            for _attempt in range(3):
+                if rec.status in ("completed", "completed_with_failures", "failed", "cancelled", "interrupted"):
+                    raise HTTPException(status_code=409, detail=f"run already {rec.status}")
+                parked = db.exec(
+                    _sql_update(WorkflowRunRecord)
+                    .where(
+                        WorkflowRunRecord.id == run_id,
+                        WorkflowRunRecord.status.in_(PARKED_RUN_STATUSES),  # type: ignore[attr-defined]
+                    )
+                    .values(status="cancelled", waiting_json="", finished_at=utcnow())
+                )
+                if getattr(parked, "rowcount", 0) == 1:
+                    db.commit()
+                    db.refresh(rec)
+                    # Idea 09: a run parked INSIDE a block has that block open,
+                    # and a waiting step reads "waiting"; a stopped run says
+                    # neither. (A parked run has no engine writing its record.)
+                    from ...workflows.engine import settle_open_blocks
 
-                try:
-                    outs = json.loads(rec.outputs_json or "{}")
-                except (TypeError, ValueError):
-                    outs = {}
-                if isinstance(outs, dict) and settle_open_blocks(outs, "cancelled"):
-                    rec.outputs_json = json.dumps(outs, ensure_ascii=False, default=str)
-            else:
-                rec.status = "cancelling"
+                    try:
+                        outs = json.loads(rec.outputs_json or "{}")
+                    except (TypeError, ValueError):
+                        outs = {}
+                    if isinstance(outs, dict):
+                        changed = settle_open_blocks(outs, "cancelled")
+                        for out in outs.values():
+                            if isinstance(out, dict) and out.get("status") == "waiting":
+                                out["status"] = "cancelled"
+                                changed = True
+                        if changed:
+                            rec.outputs_json = json.dumps(outs, ensure_ascii=False, default=str)
+                            db.add(rec)
+                            db.commit()
+                            db.refresh(rec)
+                    status = "cancelled"
+                    break
+                live = db.exec(
+                    _sql_update(WorkflowRunRecord)
+                    .where(
+                        WorkflowRunRecord.id == run_id,
+                        WorkflowRunRecord.status.in_(("running", "resuming", "cancelling")),  # type: ignore[attr-defined]
+                    )
+                    .values(status="cancelling")
+                )
+                db.commit()
+                if getattr(live, "rowcount", 0) == 1:
+                    db.refresh(rec)
+                    status = "cancelling"
+                    break
+                db.refresh(rec)  # it moved between the two: read it again
+            if not status:
+                raise HTTPException(status_code=409, detail=f"run is {rec.status}")
             current = rec.current_session_id
-            db.add(rec)
-            db.commit()
-            db.refresh(rec)
-            status = rec.status
         if status == "cancelled":
             # v1.358.0 re-review: a WAITING run ends here, with no engine loop
             # to publish ``workflow.completed`` — so a schedule that parked it
@@ -367,6 +406,14 @@ def register(app: FastAPI, d) -> None:
                 )
                 db.commit()
                 if getattr(claimed, "rowcount", 0) != 1:
+                    from ...workflows.models import WAITING_UNTIL
+
+                    if rec.status == WAITING_UNTIL:
+                        # 09-c: a run waiting UNTIL something asks nothing.
+                        raise HTTPException(
+                            status_code=409,
+                            detail="This run is waiting until something happens and has no question to answer.",
+                        )
                     raise HTTPException(
                         status_code=409,
                         detail=f"run is {rec.status}, not waiting — it may already be answered",
