@@ -167,11 +167,10 @@ function runs.
 | `fleet` | providers | 16 | **11**: agents, daemon, documents, envelope, harness, memory, onboarding, peers, platform, providers, settings | core, providers | daemon, memory, peers |
 | `skills` | memory | 17 | **11**: agents, brain, browser, daemon, improve, inbox, learning, platform, sandbox, scheduling, tools | core, improvement, tools | agents, computeruse, context, detections, documents, goals, harness, history, learning, providers, sandbox, settings, templates, workmap |
 | `workflows` | automations | 10 | **11**: agents, comm, daemon, goals, guide, platform, reflex, scheduling, settings, tools, triggers | core, tools | agents, checks, comm, computeruse, mcp, providers, reflex, scheduling, settings |
-| `capability_search` | chat | 12 | **9**: agents, daemon, goals, guide, inbox, mcp, platform, scheduling, tools | core, tools | agents, connectors, context, daemon, harness, mcp, providers, scheduling, settings |
+| `capability_search` | chat | 12 | **10**: agents, daemon, goals, guide, improve, inbox, mcp, platform, scheduling, tools | core, tools | agents, connectors, context, daemon, harness, mcp, providers, scheduling, settings |
 | `phone` | messaging | 8 | **9**: agents, browser, comm, core, daemon, platform, settings, tools, triggers | core | peers |
 | `reflex` | automations | 6 | **9**: agents, daemon, guide, platform, settings, tools, triggers, webhooks, workflows | core, deliverables | __init__, agents, comm, computeruse, goals, harness, providers, scheduling, tools, triggers, workflows |
 | `terminals` | build | 18 | **9**: daemon, harness_bench, hosted, mcp, onboarding, platform, profile, providers, tools | browser, core, detections, hosted, iron_proxy, providers | connectors, daemon |
-| `capability_search` | chat | 11 | **8**: agents, daemon, guide, improve, inbox, mcp, platform, tools | core, tools | agents, connectors, context, daemon, mcp, providers, settings |
 | `motivation` | automations | 7 | **8**: comm, daemon, improve, inbox, platform, sentinels, settings, workmap | agents, core, tools | comm, computeruse, daemon, providers, sentinels, settings, triggers, workmap |
 | `projects` | memory | 7 | **8**: agents, daemon, harness, hosted, mcp, mcpserver, scheduling, workmap | core | agents, assignments, goals, harness, hosted, memory, providers, tools, workmap |
 | `triggers` | automations | 6 | **8**: comm, daemon, guide, motivation, platform, reflex, settings, webhooks | core, tools | agents, browser, comm, phone, providers, reflex, scheduling, workflows |

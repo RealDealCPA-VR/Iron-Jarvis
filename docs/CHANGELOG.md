@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.683.0
+
+**Every kind of change you accepted shows its result.** Under **Results of changes you accepted** on Improvements, more kinds of change now show a before and after, counted from Iron Jarvis's own records.
+
 ## v1.682.0
 
 **Open Iron Jarvis on your phone.** A **paired phone** opens Iron Jarvis itself: the chat, its cards, the bell and replies as they are written.
@@ -77,7 +81,3 @@
 ## v1.664.0
 
 **Undo under the reply that made the change.** Under a chat reply that changed something, one quiet line now says what it changed: **Changed 3 things: 2 files, 1 setting**.
-
-## v1.663.0
-
-**Ask about earlier work from your phone.** Text "what did we finish this week?" from your phone (Telegram, Slack or email, whichever you set up) and the answer lists the week's work from Iron Jarvis's own record, one plain line per piece: its title, its day and how it stands.

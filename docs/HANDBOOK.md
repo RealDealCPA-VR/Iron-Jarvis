@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.682.0 (2026-11-19).*
+holds itself to. Current as of v1.683.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Every kind of change you accepted shows its result (v1.679.0)
+## Every kind of change you accepted shows its result (v1.683.0)
 
 Under **Results of changes you accepted** on Improvements, more kinds of
 change now show a before and after, counted from Iron Jarvis's own records.
