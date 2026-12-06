@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.686.0
+
+**Settle it: a night branch that would clash, settled on its own branch.** On **Coding sessions › Last night**, a task whose branch would clash with your main branch (*Merging would clash in a.py*) now offers a quiet press under that line: **Settle it**.
+
 ## v1.685.0
 
 **Iron Jarvis learns which kinds of suggestion you want.** Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things about your work") now learn from your own answers.
@@ -77,7 +81,3 @@
 ## v1.668.0
 
 **Replies read aloud in a natural voice made on this PC, that you can talk over.** Iron Jarvis can read its replies aloud in a **natural voice** that is made right here on this PC.
-
-## v1.667.0
-
-**Your other computer can ask you a question.** A paired computer working on a task you sent it can now ask you a short question about it, in the chat you sent it from, and carry on with your answer.

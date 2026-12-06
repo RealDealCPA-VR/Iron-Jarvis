@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.685.1 (2026-11-19).*
+holds itself to. Current as of v1.686.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Settle it: a night branch that would clash, settled on its own branch (v1.684.0)
+## Settle it: a night branch that would clash, settled on its own branch (v1.686.0)
 
 On **Coding sessions › Last night**, a task whose branch would clash with
 your main branch (*Merging would clash in a.py*) now offers a quiet press
