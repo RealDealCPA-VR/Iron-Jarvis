@@ -77,6 +77,10 @@ UNTIL_KINDS: tuple[str, ...] = ("time", "file", "start", "check")
 ON_TIMEOUT: tuple[str, ...] = ("fail", "continue")
 #: The longest the keeper's loop sleeps before it looks at its list again.
 _MAX_SLEEP_S = 600.0
+#: How late past its limit the keeper may end a start wait and still say it
+#: watched all along (its loop wakes AT the limit; later means it was not
+#: running then: the computer slept or Iron Jarvis was closed).
+_LATE_GRACE = timedelta(minutes=5)
 #: How many file names a file wait remembers from when it began.
 _SEEN_CAP = 1000
 
@@ -447,6 +451,13 @@ def _done(words: str, **extra: Any) -> dict:
     return {"out": {"status": "completed", "kind": "wait_until", "summary": words, **extra}}
 
 
+def _mark(plan: dict) -> dict:
+    """``{"outside": True}`` when the plan's words may quote someone
+    outside (review 3 of 09-c): every way :func:`begin` ends carries it, so a
+    later step reads ``{{Wait}}`` fenced however the wait ended."""
+    return {"outside": True} if plan.get("outside") else {}
+
+
 async def begin(
     engine: Any, run_id: str, step: Any, scope: dict, workspace_root: "str | None",
     tool_workspace: Callable[[], str], *, key: str,
@@ -475,25 +486,39 @@ async def begin(
         "checks": 0,
         "name": step.name,
     }
+    from .engine import _reads_outside
+
+    # Its words quote what it filled in when it began (a time, a folder, a
+    # start's words, a check's arguments and condition): when any of those
+    # read someone outside's words, every ending of this wait is outside
+    # words too, failed or met (review 3 of 09-c: close the kind).
+    if _reads_outside(texts(step) + condition_texts(step), scope):
+        plan["outside"] = True
     if kind == "time":
         at = str(part.get("at") or "").strip()
         if at:
             rendered = render_template(at, scope).strip()
             wake = parse_moment(rendered)
             if wake is None:
-                return _failed(f"“{rendered or at}” is not a date and time, so it could not wait for it")
+                return _failed(f"“{rendered or at}” is not a date and time, so it could not wait for it",
+                               **_mark(plan))
             what = moment_words(wake)
         else:
             wake = start + timedelta(minutes=max(1, int(_whole(part.get("after_minutes")) or 1)))
         if wake <= start:
-            return _done(f"It was already past {moment_words(wake)}, so it did not wait.", met=True)
+            return _done(f"It was already past {moment_words(wake)}, so it did not wait.", met=True,
+                         **_mark(plan))
         if wake > deadline:
             return _failed(
                 f"it would wait until {moment_words(wake)}, past its limit of "
-                f"{minutes_words(limit)}; raise its limit (30 days at most) or wait for an earlier time"
+                f"{minutes_words(limit)}; raise its limit (30 days at most) or wait for an earlier time",
+                **_mark(plan),
             )
         plan["wake_at"] = _iso(wake)
     elif kind == "file":
+        # A folder's file names and the words of a listing that failed are
+        # read from the disk, as read_file's are: outside words, always.
+        plan["outside"] = True
         folder = render_template(str(part.get("folder") or ""), scope).strip()
         glob = render_template(str(part.get("glob") or ""), scope).strip() or "*"
         listed = await list_files(engine, run_id, folder, glob, workspace_root, tool_workspace)
@@ -515,30 +540,29 @@ async def begin(
         if not engine._only_reads(tool):
             return _failed(
                 f"a Wait until checks with a tool that only reads, and “{tool}” changes "
-                "things (or is not on this computer), so it was not called"
+                "things (or is not on this computer), so it was not called",
+                **_mark(plan),
             )
         args = part.get("args") if isinstance(part.get("args"), dict) else {}
         every = _whole(part.get("every_minutes")) or CHECK_EVERY_MIN
         every = max(CHECK_EVERY_MIN, min(every, CHECK_EVERY_MAX))
-        from .engine import _reads_outside
-
         plan.update(
             tool=tool,
             args=_render_args(args, scope),
             condition=_render_condition(part.get("condition"), scope),
             every_minutes=every,
             workspace=workspace_root or tool_workspace(),
-            outside=_reads_outside(condition_texts(step), scope),
         )
         state, said = await run_check(engine, run_id, plan)
         plan["checks"] = 1
         if state == "met":
             # run_check marks the plan outside when the answer came from
             # outside (a page, a file): the line quotes it.
-            return _done(f"Waited until {what}: {said}", met=True, checks=1,
-                         **({"outside": True} if plan.get("outside") else {}))
+            return _done(f"Waited until {what}: {said}", met=True, checks=1, **_mark(plan))
         if state == "error":
-            return _failed(str(said), checks=1)
+            # run_check marked the plan outside when its words may quote a
+            # tool that reads outside words (its error, its answer).
+            return _failed(str(said), checks=1, **_mark(plan))
         plan["next_check_at"] = _iso(start + timedelta(minutes=every))
         note_look(plan, start, state, said)
     plan["what"] = what
@@ -604,6 +628,12 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
         out = await engine._run_tool_step(
             run_id, call, {}, workspace, (lambda: workspace or "."), keep=kept, rendered_args=True,
         )
+    # Review 3 of 09-c (close the kind): EVERY answer below may quote this
+    # call (its answer, its error, a value the condition could not read), so
+    # the plan is marked outside BEFORE any return when the tool reads
+    # outside words, whether the call worked, failed or raised.
+    if out.get("outside") or _reads_untrusted(engine, call.tool):
+        plan["outside"] = True
     if held.refused:
         return "error", (
             f"its check asks no model, and “{call.tool}” asked one, so it stopped "
@@ -617,14 +647,21 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
     try:
         held, said = logic.explain(plan.get("condition"), lambda t: render_template(t, scope))
     except logic.ConditionError as exc:
-        return "error", f"its check could not decide: {exc}. Nothing was guessed."
+        # As the If says it ("… Nothing was guessed." once, never twice).
+        return "error", f"its check could not decide: {exc}."
     if held:
-        if out.get("outside"):
-            plan["outside"] = True
         return "met", f"{said}."
-    if out.get("outside"):
-        plan["outside"] = True
     return "not_yet", f"not yet: {said}."
+
+
+def _reads_untrusted(engine: Any, tool_name: str) -> bool:
+    """Whether the check's tool reads outside words
+    (``returns_untrusted_content``: a page, a file, an extension), so its
+    error is outside words too, even when the call failed or raised and
+    ``_run_tool_step`` set no mark."""
+    registry = getattr(getattr(engine, "platform", None), "registry", None)
+    tool = registry.get(str(tool_name or "")) if registry is not None else None
+    return bool(getattr(tool, "returns_untrusted_content", False))
 
 
 # --------------------------------------------------------------------------- #
@@ -730,6 +767,48 @@ def timeout_words(waiting: dict, what: str) -> str:
     return f"Stopped waiting after {limit}: {what} did not happen"
 
 
+def unwatched(waiting: dict, t: datetime, since: datetime, last_seen: "datetime | None") -> dict:
+    """What a START wait's keeper did not watch, when it ends it at *t* past
+    its limit (review 3 of 09-c, note 3): a start is caught only while Iron
+    Jarvis runs and the computer is awake, so "did not happen" is said only
+    over a time it watched. *since*: when this keeper began (the daemon's
+    start); *last_seen*: its previous look at its list. ``{}`` when it
+    watched all of it."""
+    if waiting.get("until") != "start":
+        return {}
+    started = _parse_iso(waiting.get("started_at"))
+    deadline = _parse_iso(waiting.get("deadline"))
+    if started is None or deadline is None:
+        return {}
+    out: dict = {}
+    if since > started + _LATE_GRACE:
+        out["closed_until"] = _iso(since)
+    if t > deadline + _LATE_GRACE:
+        seen = max(d for d in (since, last_seen, started) if d is not None)
+        out["blind_from"] = _iso(min(seen, deadline))
+        out["blind_to"] = _iso(t)
+    return out
+
+
+def unwatched_words(waiting: dict, what: str, detail: dict) -> str:
+    """The timeout words of a start wait that was not watched all along
+    (:func:`unwatched`), else ""."""
+    closed = _parse_iso(detail.get("closed_until"))
+    a, b = _parse_iso(detail.get("blind_from")), _parse_iso(detail.get("blind_to"))
+    parts: list[str] = []
+    if closed is not None:
+        parts.append(f"Iron Jarvis was not running for part of it, until {moment_words(closed)}")
+    if a is not None and b is not None:
+        parts.append(
+            f"it was not watching from {moment_words(a)} to {moment_words(b)} "
+            "(the computer was asleep or Iron Jarvis was closed)"
+        )
+    if not parts:
+        return ""
+    limit = minutes_words(_whole(waiting.get("limit_minutes")) or MAX_WAIT_MINUTES)
+    return f"Stopped waiting after {limit}: {'; '.join(parts)}, so it does not know whether {what}"
+
+
 def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
     """The step's result when its wait ends (``engine._resume_after_wait``)."""
     what = str(waiting.get("what") or what_words(getattr(step, "until", {})))
@@ -749,7 +828,7 @@ def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
                 pass
         return out
     if reason == "timeout":
-        said = timeout_words(waiting, what)
+        said = unwatched_words(waiting, what, detail) or timeout_words(waiting, what)
         if str(waiting.get("on_timeout") or "fail") == "continue":
             return {**base, "status": "completed", "timed_out": True,
                     "summary": f"{said}, so the run went on, as set."}
@@ -912,6 +991,11 @@ class WaitKeeper:
         #: start kind -> the hub's remover of this keeper's waiter
         self._hub_off: dict[str, Callable[[], None]] = {}
         self._stopped = False
+        #: When this keeper began watching (the daemon's start), and when it
+        #: last looked at its list: a start wait ended long past its limit,
+        #: or one that began before this keeper did, says what it missed.
+        self._since = now()
+        self._seen_at: "datetime | None" = None
 
     # ---- arming --------------------------------------------------------- #
 
@@ -1088,6 +1172,7 @@ class WaitKeeper:
         stopped = emergency_stop_on(getattr(self.platform, "config", None))
         moved: list[str] = []
         t = now()
+        last_seen, self._seen_at = self._seen_at, t
         for row in rows:
             rid = row["id"]
             with self._lock:
@@ -1123,7 +1208,7 @@ class WaitKeeper:
                         moved.append(rid)
                     continue
             if late:
-                if await self._resume(rid, "timeout", {}):
+                if await self._resume(rid, "timeout", unwatched(w, t, self._since, last_seen)):
                     moved.append(rid)
         return moved
 
