@@ -12,7 +12,11 @@
  *    card, and Merge it posts exactly the preview's id;
  *  - a drop between other lanes reads nothing and posts nothing;
  *  - one main button per lane (Needs you: Answer; Ready to review: Merge);
- *    Stop is in Move to… while it works;
+ *    Stop is in Move to… while it works, and goes to the route of what runs
+ *    (a Chat › Code reply, a night task, a Build › Code reply); Escape
+ *    closes the menu;
+ *  - a merge refused because something changed shows the words and the NEW
+ *    preview, and Merge it then sends the new preview's id;
  *  - a project's page shows the coding cards of its folders, and nothing
  *    while it has none;
  *  - on screen: Merged, never landed.
@@ -36,6 +40,8 @@ const api = vi.hoisted(() => {
     gets: [] as string[],
     posts: [] as { path: string; body: unknown }[],
     board: null as unknown,
+    /** When set, POST /board/coding/merge is refused with it (a 409). */
+    mergeRefusal: null as unknown,
   };
 });
 
@@ -100,6 +106,7 @@ vi.mock("@/lib/api", () => ({
   post: (p: string, body: unknown) => {
     api.posts.push({ path: p, body });
     if (p === "/board/coding/merge") {
+      if (api.mergeRefusal) return Promise.reject(api.mergeRefusal);
       return Promise.resolve({ merge: { id: "m1", state: "running", steps: [], merged: 0, words: "" } });
     }
     return Promise.resolve({});
@@ -153,6 +160,7 @@ beforeEach(() => {
   api.gets = [];
   api.posts = [];
   api.board = boardData();
+  api.mergeRefusal = null;
   dnd.props = null;
 });
 afterEach(() => cleanup());
@@ -280,6 +288,71 @@ describe("the drag and the Move to… menu reach the same act", () => {
     fireEvent.click(screen.getByTestId("coding-move-code:chat_3"));
     fireEvent.click(await screen.findByTestId("coding-move-stop"));
     await waitFor(() => expect(api.posts).toEqual([{ path: "/chat/turns/turn_9/stop", body: {} }]));
+  });
+
+  it("Stop goes to the route of what runs: a night task's cancel, a Build › Code reply's interrupt", async () => {
+    const night: CodingCardView = {
+      id: "night:nt_1", kind: "night", lane: "working", title: "Tidy the docs", tool: "jarvis",
+      folder: "D:\\code\\shop", folder_name: "shop", branch: "", pr: null, check: "",
+      why: "Working on it.", at: "2026-12-06T12:00:00Z", task_id: "nt_1",
+      tonight: false, merge: false, stop: "night",
+    };
+    const tool: CodingCardView = {
+      id: "tool:app_7", kind: "tool", lane: "working", title: "Speed up search", tool: "codex",
+      folder: "D:\\code\\shop", folder_name: "shop", branch: "", pr: null, check: "",
+      why: "Working on it.", at: "2026-12-06T12:00:00Z", session_id: "app_7",
+      tonight: true, merge: false, stop: "tool",
+    };
+    api.board = boardData([night, tool]);
+    render(<CodingBoard />);
+    await screen.findByText("Tidy the docs");
+    fireEvent.click(screen.getByTestId("coding-move-night:nt_1"));
+    fireEvent.click(await screen.findByTestId("coding-move-stop"));
+    await waitFor(() => expect(api.posts).toEqual([{ path: "/build/night/nt_1/cancel", body: {} }]));
+    fireEvent.click(screen.getByTestId("coding-move-tool:app_7"));
+    fireEvent.click(await screen.findByTestId("coding-move-stop"));
+    await waitFor(() =>
+      expect(api.posts).toEqual([
+        { path: "/build/night/nt_1/cancel", body: {} },
+        { path: "/build/app/sessions/app_7/interrupt", body: {} },
+      ]),
+    );
+  });
+
+  it("Escape closes the Move to… menu and chooses nothing", async () => {
+    render(<CodingBoard />);
+    await screen.findByText("Fix the cart");
+    fireEvent.click(screen.getByTestId("coding-move-code:chat_1"));
+    const menu = await screen.findByRole("menu", { name: "Move to…" });
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Move to…" })).toBeNull());
+    expect(lookCalls()).toEqual([]);
+    expect(api.posts).toEqual([]);
+  });
+
+  it("a merge refused because something changed shows the words and the NEW preview, and Merge it then sends the new id", async () => {
+    render(<CodingBoard />);
+    await screen.findByText("Add CSV export");
+    fireEvent.click(screen.getByTestId("coding-main-tool:app_1"));
+    const card = await screen.findByTestId("coding-merge-card");
+    expect(await within(card).findByText("export.py")).toBeInTheDocument();
+    const fresh = mergeLook("tool:app_1");
+    fresh.landing.id = "lp_two";
+    fresh.landing.steps[0].files = [{ path: "import.py", status: "created", added: 3, removed: 0 }];
+    const words = "Something changed since you looked (a branch or main moved), so nothing was merged. Look again.";
+    api.mergeRefusal = new api.ApiError(words, 409, false, { detail: words, preview: fresh });
+    fireEvent.click(within(card).getByTestId("merge-confirm"));
+    expect(await within(card).findByTestId("coding-merge-problem")).toHaveTextContent(words);
+    expect(await within(card).findByText("import.py")).toBeInTheDocument();
+    expect(within(card).queryByText("export.py")).toBeNull();
+    api.mergeRefusal = null;
+    fireEvent.click(within(card).getByTestId("merge-confirm"));
+    await waitFor(() =>
+      expect(api.posts).toEqual([
+        { path: "/board/coding/merge", body: { card: "tool:app_1", preview_id: "lp_one" } },
+        { path: "/board/coding/merge", body: { card: "tool:app_1", preview_id: "lp_two" } },
+      ]),
+    );
   });
 
   it("Answer opens the session", async () => {
