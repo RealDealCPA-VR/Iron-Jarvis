@@ -324,32 +324,45 @@ def _setup_step(platform: Any, thread_id: str, plan: dict[str, Any]) -> None:
     ports = list((plan["recipe"] or {}).get("ports") or [])
     if ports:
         spec["ports"] = ports
+    clean = R.clean_spec(spec)
+    if clean is None:
+        failed("its settings could not be used")
+        return
+    # The room STARTS before the session is called ready (a room that cannot
+    # start is a setup that failed, in its words).
+    try:
+        room = R.room_for(thread, clean, home=_home_of(platform), engine=_engine_of(platform))
+        room.start()
+    except R.RoomRefused as exc:
+        R.end_room(thread)
+        failed(str(exc))
+        return
+    except Exception as exc:  # noqa: BLE001
+        R.end_room(thread)
+        failed(f"its engine could not start it ({type(exc).__name__})")
+        return
     with _LOCK:
         if _JOBS.get(thread) is not job or box["stop"]:
-            return  # turned off meanwhile: nothing is kept
+            R.end_room(thread)  # turned off meanwhile: nothing is kept, the room goes
+            return
         try:
             def _keep(setup: dict[str, Any]) -> None:
                 if setup.get(R.SWITCH_KEY) is not True:
                     raise SealRefused("turned off meanwhile")
-                setup[R.SETUP_KEY] = spec
+                setup[R.SETUP_KEY] = clean
 
             _write_switch(_engine_of(platform), thread, _keep)
         except SealRefused:
+            R.end_room(thread)
             return
         except Exception as exc:  # noqa: BLE001
-            job.update(state="failed", why=SETUP_FAILED.format(why=f"it could not be saved ({type(exc).__name__})"))
+            R.end_room(thread)
+            words = SETUP_FAILED.format(why=f"it could not be saved ({type(exc).__name__})")
+            job.update(state="failed", why=words)
+            R.seal_pending(thread, words)
             return
-        R.seal(thread, spec)
+        R.seal(thread, clean)
         _JOBS.pop(thread, None)
-    try:
-        room = R.room_for(thread, R.clean_spec(spec) or spec, home=_home_of(platform), engine=_engine_of(platform))
-        room.start()
-    except R.RoomRefused as exc:
-        # Kept sealed (the switch is on, its room set up): the session's next
-        # command tries to start it again and refuses in these words.
-        log.warning("a sealed session's room did not start: %s", exc)
-    except Exception:  # noqa: BLE001
-        log.warning("a sealed session's room did not start", exc_info=True)
 
 
 async def run_setup(platform: Any, thread_id: str, plan: "dict[str, Any] | None") -> None:

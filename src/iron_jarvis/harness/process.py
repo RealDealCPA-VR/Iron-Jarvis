@@ -647,14 +647,6 @@ def _resolve_cwd(ctx: Any, raw_cwd: Any, *, exists: bool = True) -> Path:
     return folder
 
 
-#: 29-a: what ``process_start`` answered in a sealed session for a program
-#: meant to keep running. 29-b runs it in the room instead; kept for the
-#: words of older records.
-SEALED_NO_PROGRAMS = (
-    "Nothing was started: this session's commands run only in its sealed room, and a program "
-    "cannot be kept running in the background there yet. Run the command so that it finishes "
-    "(the shell tool, or this tool with until_exit) instead."
-)
 #: 29-b: said under a program started in a room with a page door.
 DOOR_WORDS = (
     "Its page: port {port} in the sealed room is {address} on this PC (open it in the Browser pane)."

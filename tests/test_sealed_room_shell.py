@@ -252,17 +252,30 @@ async def test_a_time_out_kills_the_command_inside_the_room(platform, tmp_path, 
     assert [c for c in fake.calls() if c[:1] == ["exec"] and "kill -KILL" in " ".join(c)]
 
 
-async def test_a_background_program_is_refused_in_a_sealed_session(platform, tmp_path, fake):
+async def test_a_background_program_runs_in_the_sealed_room_not_on_the_pc(platform, tmp_path, fake):
+    """29-b: a background program of a sealed session starts IN ITS ROOM (the
+    engine's ``exec -i``), never on this PC (29-a refused it; the rest is in
+    ``tests/test_sealed_room_programs.py``)."""
+    from iron_jarvis.harness import process as P
+
     repo = _repo(tmp_path)
     thread = "sealed-shell-programs"
     _seal(platform, thread, repo)
     res = await platform.registry.get("process_start").execute(
-        {"command": _py("open('bg.txt','w').write('x')")}, _ctx(platform, repo, thread))
-    assert not res.ok
-    assert "sealed room" in (res.error or "")
-    assert res.data["confinement"] == CONFINEMENT_ROOM_REFUSED
-    assert not (repo / "bg.txt").exists()
-    assert not [c for c in fake.calls() if c[:1] == ["exec"]]
+        {"command": _py("open('bg.txt','w').write('x')"), "wait_ms": 3000}, _ctx(platform, repo, thread))
+    try:
+        assert res.ok, res
+        assert res.data["confinement"] == CONFINEMENT_ROOM
+        assert res.data["pid"] is None
+        for _ in range(100):
+            if [c for c in fake.calls() if c[:2] == ["exec", "-i"]]:
+                break
+            await asyncio.sleep(0.1)
+        assert [c for c in fake.calls() if c[:2] == ["exec", "-i"]]
+    finally:
+        for mp in P.TABLE.sessions(f"build:{thread}"):
+            P._stop(mp)
+            P.TABLE.remove(mp)
 
 
 async def test_a_command_waited_on_runs_in_the_room_until_it_ends(platform, tmp_path, fake):

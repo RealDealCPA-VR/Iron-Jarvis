@@ -95,6 +95,43 @@ def finish(child, threads):
     return code
 
 
+def relay(port):
+    """The page door's relay: this PC's 127.0.0.1:port stands in for the
+    room's own loopback."""
+    import socket
+
+    with open(LOG, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"relay": port}) + "\n")
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    except OSError:
+        return 1
+    s.settimeout(None)
+
+    def down():
+        try:
+            while True:
+                d = s.recv(65536)
+                if not d:
+                    break
+                sys.stdout.buffer.write(d)
+                sys.stdout.buffer.flush()
+        except OSError:
+            pass
+        os._exit(0)
+
+    threading.Thread(target=down, daemon=True).start()
+    try:
+        while True:
+            d = sys.stdin.buffer.read1(65536)
+            if not d:
+                break
+            s.sendall(d)
+    except OSError:
+        pass
+    os._exit(0)
+
+
 def main(argv):
     log({"argv": argv})
     if not argv:
@@ -180,6 +217,8 @@ def main(argv):
     if cmd == "exec":
         rest = argv[1:]
         workdir = "/workspace"
+        if rest[:1] == ["-i"]:  # 29-b: a background program / the page door keep the input open
+            rest = rest[1:]
         if rest[:1] == ["-w"]:
             workdir, rest = rest[1], rest[2:]
         name, rest = rest[0], rest[1:]
@@ -187,7 +226,16 @@ def main(argv):
         if room is None:
             sys.stderr.write("Error: No such container: %s\n" % name)
             return 1
+        if rest[:1] == ["cat"]:  # 29-b: the room's /proc/net/tcp (ports in listening.txt)
+            p = STATE / "listening.txt"
+            ports = [int(x) for x in p.read_text().split()] if p.exists() else []
+            print("  sl  local_address rem_address   st")
+            for i, port in enumerate(ports):
+                print("   %d: 00000000:%04X 00000000:0000 0A 00000000:00000000" % (i, port))
+            return 0
         script, token = rest[2], rest[4]
+        if script.startswith('p="$1"'):  # 29-b: the page door's relay, to that port ON THIS PC
+            return relay(int(token))
         if "kill -KILL" in script:
             pid_file = STATE / ("pid-" + token)
             if pid_file.exists():
@@ -220,7 +268,20 @@ class FakeEngine:
         log = self.state / "log.jsonl"
         if not log.exists():
             return []
-        return [json.loads(ln)["argv"] for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        rows = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        return [r["argv"] for r in rows if "argv" in r]
+
+    def relays(self) -> list[int]:
+        """29-b: the ports the page door's relay connected to."""
+        log = self.state / "log.jsonl"
+        if not log.exists():
+            return []
+        rows = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        return [int(r["relay"]) for r in rows if "relay" in r]
+
+    def listen(self, *ports: int) -> None:
+        """29-b: the ports a program "in the room" listens on."""
+        (self.state / "listening.txt").write_text(" ".join(str(p) for p in ports), encoding="utf-8")
 
     def set(self, name: str, on: bool = True, text: str = "") -> None:
         path = self.state / name
