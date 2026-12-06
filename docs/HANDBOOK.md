@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.687.0 (2026-11-19).*
+holds itself to. Current as of v1.688.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Watch and steer coding work from your phone (v1.687.0)
+## Watch and steer coding work from your phone (v1.688.0)
 
 On a **paired phone**, Chat › Code opens as it does on your PC: your coding
 sessions, last night's tasks, a session's changes and its branch, laid out
@@ -497,9 +497,9 @@ the internet. It is off until you turn it on.
   The phone may turn **Emergency stop** on but never off, and may not turn a
   chat's **Local only** off. A card that asks before something that cannot be
   taken back or that costs is answered on the phone only within a day of
-  signing it in (since v1.687.0, above). Each of these says why and **Open
+  signing it in (since v1.688.0, above). Each of these says why and **Open
   this on your PC**. So does any page not made for a phone yet: every page
-  but the chat and, since v1.687.0, its Code view.
+  but the chat and, since v1.688.0, its Code view.
 - **Work that runs on its own does not do these either.** Once a phone has
   been paired with this PC, even after you remove it, those same changes
   (webhooks, destinations, two-way listening, apps, model servers, accounts,

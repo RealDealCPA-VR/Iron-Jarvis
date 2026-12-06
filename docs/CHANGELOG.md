@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.688.0
+
+**Watch and steer coding work from your phone.** On a **paired phone**, Chat › Code opens as it does on your PC: your coding sessions, last night's tasks, a session's changes and its branch, laid out for a phone's width (the changes show one under the other, never side by side).
+
 ## v1.687.0
 
 **Noticed the third time, and a skill for one client.** When you finish the same kind of task in chat for the third time, on three different days within five weeks, the reply that finished it carries one quiet line that says so and offers a skill for it from tonight's review, with **Not for this** and **Stop noticing repeats**.
@@ -77,7 +81,3 @@
 ## v1.670.0
 
 **What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**.
-
-## v1.669.0
-
-**The night review looks at more of the day, and catches up a night your PC slept through.** If the night review is on, it now does three more things.
