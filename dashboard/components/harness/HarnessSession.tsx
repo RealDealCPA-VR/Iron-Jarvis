@@ -34,11 +34,15 @@ import {
   GitFork,
   House,
   Loader2,
+  Lock,
   MoreHorizontal,
   Pencil,
   Square,
   TriangleAlert,
 } from "lucide-react";
+// 29-b (R4.33): the session's own sealed room (its switch and its mark).
+import { SealedRoomSwitch } from "@/components/harness/SealedRoomSwitch";
+import { SEALED_MARK, SEALED_MARK_TITLE } from "@/lib/sealedRoom";
 import { branchLine, getBranchStatus, type BranchStatus } from "@/lib/buildGit";
 // v1.406.0 part 4: the next-step box under the newest settled reply.
 import { NextStepBox } from "@/components/chat/NextStepBox";
@@ -3812,6 +3816,17 @@ export function HarnessSession({
                     · planning
                   </span>
                 ) : null}
+                {/* 29-b (R4.33): the session's sealed room is on. */}
+                {view.sealedRoom ? (
+                  <span
+                    data-testid="harness-sealed-mark"
+                    title={SEALED_MARK_TITLE}
+                    className="ml-1 inline-flex shrink-0 items-center gap-0.5 text-tone-success"
+                  >
+                    <Lock size={11} aria-hidden />
+                    {SEALED_MARK}
+                  </span>
+                ) : null}
               </p>
             )}
             {view.git ? (
@@ -3972,6 +3987,17 @@ export function HarnessSession({
                   <p data-testid="harness-local-only-held" className="px-2.5 pb-1.5 text-[11px] text-zinc-500">
                     {sessionLocalOnlyHeldWords(view.setup.localOnlyHolds)}
                   </p>
+                ) : null}
+                {/* 29-b (R4.33): the session's own sealed room (off asks;
+                    a held session says why). Not for a session with no
+                    folder. */}
+                {!view.noFolder ? (
+                  <SealedRoomSwitch
+                    threadId={threadId}
+                    sealed={view.sealedRoom}
+                    hasCopy={!!view.git && !view.git.removed}
+                    onChange={(sealed) => setView((v) => (v ? { ...v, sealedRoom: sealed } : v))}
+                  />
                 ) : null}
                 {/* 24-a (R3.6): the Board's Coding view, through this menu
                     (never a new header button). */}

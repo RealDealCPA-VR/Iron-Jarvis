@@ -42,6 +42,7 @@ import {
   FolderOpen,
   FolderX,
   Loader2,
+  Lock,
   Moon,
   MoreHorizontal,
   Pencil,
@@ -58,6 +59,7 @@ import { CODING_SESSIONS_LIST } from "@/lib/buildWords";
 import { PaneDot, stateWord } from "@/components/terminal/PaneState";
 import type { RailPane } from "@/components/terminal/PaneRail";
 import { formatAge } from "@/lib/threadStatus";
+import { SEALED_MARK, SEALED_MARK_TITLE } from "@/lib/sealedRoom";
 import { archivedCount, BRING_BACK_WORDS, type BuildFolder } from "@/lib/buildSessions";
 import { SESSION_DRAG_TYPE } from "@/lib/codeSplit";
 import { HARNESS_LIST_ATTR, HARNESS_ROW_ATTR, moveRowFocus } from "@/lib/harnessKeys";
@@ -325,6 +327,14 @@ function FolderGroup({
               >
                 <SessionDot running={s.running} waiting={s.waiting} />
                 <span className="min-w-0 flex-1 truncate">{s.title}</span>
+                {/* 29-b (R4.33): the "Sealed" mark (an icon; its name for
+                    a screen reader and on hover). */}
+                {s.sealed ? (
+                  <span data-testid={`harness-row-sealed-${s.id}`} title={SEALED_MARK_TITLE} className="shrink-0 text-tone-success">
+                    <Lock size={11} aria-hidden />
+                    <span className="sr-only">{SEALED_MARK}</span>
+                  </span>
+                ) : null}
                 <span className="shrink-0 text-[11px] text-zinc-600">
                   {s.waiting ? "needs you" : s.running ? "working" : formatAge(s.updatedAt)}
                 </span>

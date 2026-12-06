@@ -39,7 +39,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUp, House, Loader2 } from "lucide-react";
+import { ArrowUp, House, Loader2, Lock } from "lucide-react";
+// 29-b (R4.33): the start box's "Sealed room" switch and the folder's card.
+import { SealedRoomCard } from "@/components/harness/SealedRoomCard";
+import { ROOM_NAME, SEALED_START_TITLE, type RoomAsk } from "@/lib/sealedRoom";
 import { FolderChip } from "@/components/folders/FolderChip";
 import { PickUpCard } from "@/components/work/PickUpCard";
 import { CONTINUE_SENTENCE, continuedTitle } from "@/lib/pickUp";
@@ -98,6 +101,11 @@ import {
   type HarnessFile,
 } from "@/components/harness/HarnessAttachments";
 
+/** 29-b: Try on makes more sessions, each on its own copy, which the sealed
+ *  room does not cover yet. */
+export const SEALED_NO_TRY_ON =
+  "Try on cannot be used with the sealed room yet. Turn one of them off, then press Send.";
+
 /** What Send hands the host: the create's fields and the first message. */
 export interface StartRequest {
   /** "" = no folder (the session makes its own with this message). */
@@ -126,6 +134,9 @@ export interface StartRequest {
    *  member back. */
   teamMembers?: KnownMembers;
   local_only?: boolean;
+  /** 29-b (R4.33): start the session with its sealed room on (it then works
+   *  on its own copy of the folder). Only when the switch was shown. */
+  sealed?: boolean;
   /** v1.437.0: the models the FIRST MESSAGE is tried on ("Try on…") — it
    *  rides that message (`try_on`), never the create. */
   tryOn?: TryOnPick[];
@@ -158,6 +169,11 @@ export function startCreateBody(req: StartRequest): Record<string, unknown> {
       req.team && req.team.workers.length ? { workers: req.team.workers, reviewer: req.team.reviewer || "" } : null;
   }
   if (req.local_only) out.local_only = true;
+  // 29-b: a sealed session works on its own copy: the branch rides with it.
+  if (req.sealed) {
+    out.sealed = true;
+    out.branch = true;
+  }
   return out;
 }
 
@@ -269,7 +285,13 @@ export function HarnessStartComposer({
   seed = null,
   again = null,
   onStart,
+  roomAsk = null,
+  onRoomAnswered,
 }: {
+  /** 29-b: a sealed start refused because the folder's room is not set up
+   *  yet: the folder's card (its yes keeps the answer; Send again starts). */
+  roomAsk?: RoomAsk | null;
+  onRoomAnswered?: () => void;
   /** v1.418.0 review: open with what a refused first message held. */
   seed?: StartSeed | null;
   /** v1.418.0 review: New session pressed again while this box is open. */
@@ -324,6 +346,8 @@ export function HarnessStartComposer({
     void councilTools().then(setCouncilToolRows);
   }, []);
   const [localOnly, setLocalOnly] = useState(!!seeded?.local_only);
+  // 29-b (R4.33): OFF unless the user turns it on (it downloads and sets up).
+  const [sealed, setSealed] = useState(!!seeded?.sealed);
   const [localNote, setLocalNote] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [accounts, setAccounts] = useState<AccountsView | null | undefined>(undefined);
@@ -640,6 +664,11 @@ export function HarnessStartComposer({
       setProblem(TRY_ON_WORDS_ONLY);
       return;
     }
+    const sealing = sealed && canBranch;
+    if (trying && sealing) {
+      setProblem(SEALED_NO_TRY_ON);
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     setProblem(null);
@@ -654,6 +683,7 @@ export function HarnessStartComposer({
       ...(team !== undefined ? { team } : {}),
       ...(team && Object.keys(teamMembers).length ? { teamMembers } : {}),
       ...(localOnly ? { local_only: true } : {}),
+      ...(sealing ? { sealed: true, branch: true } : {}),
       ...(trying ? { tryOn } : {}),
       ...(title ? { title } : {}),
       text: words,
@@ -857,6 +887,22 @@ export function HarnessStartComposer({
           <House size={13} aria-hidden />
           Local only
         </button>
+        {/* 29-b (R4.33): the session's sealed room, from its start (only
+            where it can have its own copy of the folder). */}
+        {canBranch ? (
+          <button
+            type="button"
+            data-testid="harness-new-sealed"
+            aria-pressed={sealed}
+            disabled={busy}
+            onClick={() => setSealed((v) => !v)}
+            title={SEALED_START_TITLE}
+            className={`${CHIP} ${sealed ? "font-medium text-tone-success shadow-[0_0_0_1px_rgb(var(--tone-success)/0.45)]" : ""}`}
+          >
+            <Lock size={13} aria-hidden />
+            {ROOM_NAME}
+          </button>
+        ) : null}
         {canBranch ? (
           <label
             data-testid="harness-new-branch"
@@ -865,8 +911,8 @@ export function HarnessStartComposer({
             <input
               type="checkbox"
               data-testid="harness-new-branch-switch"
-              checked={onBranch}
-              disabled={busy}
+              checked={onBranch || sealed}
+              disabled={busy || sealed}
               onChange={(e) => setOnBranch(e.target.checked)}
               className="mt-0.5 accent-accent"
             />
@@ -879,6 +925,11 @@ export function HarnessStartComposer({
           <span data-testid="harness-new-folder-note" className="self-center px-1 text-[11px] text-zinc-500">
             {gitNote}
           </span>
+        ) : null}
+        {roomAsk && sealed ? (
+          <div data-testid="harness-new-sealed-ask" className="w-full px-1">
+            <SealedRoomCard ask={roomAsk} forSession onAnswered={() => onRoomAnswered?.()} />
+          </div>
         ) : null}
         {/* v1.437.0: what turning Local only on left out, in words. */}
         {localNote ? (

@@ -46,6 +46,10 @@ import {
   branchWords,
   earlierAttachments,
   fetchPrograms,
+  doorWords,
+  roomHeadline,
+  roomHoldsWords,
+  type SessionRoom,
   fetchSessionInstructions,
   helpersWorking,
   instructionLayerWords,
@@ -706,6 +710,8 @@ function Background({
 }) {
   const [programs, setPrograms] = useState<SessionProgram[] | null>(null);
   const [others, setOthers] = useState(0);
+  // 29-b (R4.33): what the session's sealed room holds (null = not sealed).
+  const [room, setRoom] = useState<SessionRoom | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
   const [stopping, setStopping] = useState<string | null>(null);
@@ -714,6 +720,7 @@ function Background({
       .then((got) => {
         setPrograms(got.programs);
         setOthers(got.others);
+        setRoom(got.room);
         setReadError(null);
       })
       .catch((e: unknown) => {
@@ -730,7 +737,8 @@ function Background({
   useEffect(() => {
     read();
   }, [read, refreshKey]);
-  const anyRunning = !!programs?.some((p) => p.running) || others > 0;
+  const anyRunning =
+    !!programs?.some((p) => p.running) || others > 0 || room?.state === "getting_ready";
   useVisibleInterval(read, PROGRAMS_POLL_MS, anyRunning || busy);
 
   async function stop(id: string) {
@@ -801,6 +809,32 @@ function Background({
           ))}
         </ul>
       )}
+      {room ? (
+        <div data-testid="session-rail-room" className="space-y-0.5">
+          <p className="text-[13px] text-zinc-300">{roomHeadline(room)}</p>
+          <p className={`${QUIET} break-words`} title={room.copy || undefined}>
+            {roomHoldsWords(room)}
+          </p>
+          {room.door.map((d) => (
+            <p key={d.port} data-testid="session-rail-room-door" className={`${QUIET} break-words`}>
+              {doorWords(d)}
+              {d.address && d.listening ? (
+                <>
+                  {" "}
+                  <a
+                    href={d.address}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-zinc-400 underline decoration-white/20 underline-offset-2 hover:text-zinc-100"
+                  >
+                    Open in a new tab
+                  </a>
+                </>
+              ) : null}
+            </p>
+          ))}
+        </div>
+      ) : null}
       {others > 0 ? (
         <p data-testid="session-rail-others" className={QUIET}>
           {othersWords(others)}

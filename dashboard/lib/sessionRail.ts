@@ -170,6 +170,8 @@ export interface SessionProgram {
   exitCode: number | null;
   /** How long it ran (to now while it runs), in seconds. */
   ranS: number;
+  /** 29-b: it runs in the session's sealed room, not on this PC. */
+  room?: boolean;
 }
 
 const rec = (v: unknown): Record<string, unknown> | null =>
@@ -191,6 +193,7 @@ export function decodeProgram(raw: unknown): SessionProgram | null {
     stopped,
     exitCode: !running && !stopped && typeof r.exit_code === "number" && Number.isInteger(r.exit_code) ? r.exit_code : null,
     ranS: secs(r.ran_s),
+    ...(r.room === true ? { room: true } : {}),
   };
 }
 
@@ -200,6 +203,76 @@ export function decodeProgram(raw: unknown): SessionProgram | null {
 export interface SessionPrograms {
   programs: SessionProgram[];
   others: number;
+  /** 29-b: what the session's sealed room holds (null = not sealed). */
+  room: SessionRoom | null;
+}
+
+/** 29-b (R4.33): one port of the room's page door. */
+export interface RoomDoor {
+  port: number;
+  /** Its address on this PC ("" = the door is not open). */
+  address: string;
+  /** A program in the room serves it now. */
+  listening: boolean;
+}
+
+/** 29-b: what the Session tab lists of a sealed session's room. */
+export interface SessionRoom {
+  state: "ready" | "getting_ready" | "not_ready";
+  why: string;
+  image: string;
+  /** The session's own copy of the folder (the only folder the room holds). */
+  copy: string;
+  /** The package folders its setup filled. */
+  packages: string[];
+  /** The room is up now. */
+  running: boolean;
+  door: RoomDoor[];
+}
+
+function decodeRoom(raw: unknown): SessionRoom | null {
+  const r = rec(raw);
+  if (!r || r.on !== true) return null;
+  const str = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : "");
+  const door = (Array.isArray(r.door) ? r.door : [])
+    .map((d): RoomDoor | null => {
+      const x = rec(d);
+      const port = x?.port;
+      if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+      const address = str(x?.address, 200);
+      // Only an address on this PC is ever shown as the door's.
+      return { port, address: /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(address) ? address : "", listening: x?.listening === true };
+    })
+    .filter((d): d is RoomDoor => d !== null)
+    .slice(0, 4);
+  return {
+    state: r.state === "ready" || r.state === "getting_ready" ? r.state : "not_ready",
+    why: str(r.why, 400),
+    image: str(r.image, 200),
+    copy: str(r.copy, 1000),
+    packages: (Array.isArray(r.packages) ? r.packages : []).map((x) => str(x, 200)).filter(Boolean).slice(0, 6),
+    running: r.running === true,
+    door,
+  };
+}
+
+/** The room's lines on the Session tab. */
+export function roomHeadline(room: SessionRoom): string {
+  if (room.state === "getting_ready") return "Sealed room: getting ready";
+  if (room.state === "not_ready") return `Sealed room: not ready (${room.why || "not set up"})`;
+  return `Sealed room: ${room.running ? "running" : "ready"}${room.image ? ` (${room.image})` : ""}`;
+}
+
+export function roomHoldsWords(room: SessionRoom): string {
+  const pk = room.packages.length ? `, its packages (${room.packages.join(", ")})` : "";
+  return `It holds only this session's copy of the folder${pk}. No network, none of your other files.`;
+}
+
+export function doorWords(d: RoomDoor): string {
+  if (!d.address) return `Port ${d.port}: its page door opens when the room runs.`;
+  return d.listening
+    ? `Port ${d.port} in the room is ${d.address} on this PC.`
+    : `Port ${d.port} in the room is ${d.address} on this PC (nothing serves it yet).`;
 }
 
 export function decodePrograms(raw: unknown): SessionPrograms {
@@ -208,6 +281,7 @@ export function decodePrograms(raw: unknown): SessionPrograms {
   return {
     programs: Array.isArray(list) ? list.map(decodeProgram).filter((p): p is SessionProgram => p !== null) : [],
     others: secs(r?.others),
+    room: decodeRoom(r?.room),
   };
 }
 
@@ -225,6 +299,7 @@ export function durationWords(s: number): string {
 /** A program's state in words: "Running · 3 min", "Stopped after 4 s",
  *  "Ended (exit 0) after 12 s". */
 export function programWords(p: SessionProgram): string {
+  if (p.room && p.running) return `Running in the sealed room · ${durationWords(p.ranS)}`;
   if (p.leftRunning) return `Its command ended; what it started still runs · ${durationWords(p.ranS)}`;
   if (p.running) return `Running · ${durationWords(p.ranS)}`;
   if (p.stopped) return `Stopped after ${durationWords(p.ranS)}`;

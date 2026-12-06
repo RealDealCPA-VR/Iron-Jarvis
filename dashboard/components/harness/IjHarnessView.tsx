@@ -57,6 +57,7 @@ import { modelRowName } from "@/lib/onboarding";
 import { friendlyModelName } from "@/lib/friendlyModelName";
 import { FOLDER_POSTURES, codeDefaultsWords, type CodeDefaults } from "@/lib/folderDefaults";
 import type { PermissionMode } from "@/lib/permissionLevels";
+import { sealedRefusal, type RoomAsk } from "@/lib/sealedRoom";
 import {
   ONE,
   SESSION_DRAG_TYPE,
@@ -217,6 +218,8 @@ export function IjHarnessView({
   const [folders, setFolders] = useState<BuildFolder[] | null>(initial.kept?.folders ?? null);
   // v1.379.0: where a session with no folder keeps its files (the list says).
   const [workRoot, setWorkRoot] = useState(initial.kept?.workRoot ?? "");
+  // 29-b (R4.33): a sealed start's folder card (its room not set up yet).
+  const [startRoomAsk, setStartRoomAsk] = useState<RoomAsk | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   // v1.406.0 part 7: the open session(s) — one column, or two side by side.
   const [split, setSplit] = useState<CodeSplit>(initial.split);
@@ -513,10 +516,15 @@ export function IjHarnessView({
    *  its first message. */
   async function startFromComposer(req: StartRequest): Promise<string | null> {
     let made: BuildSessionView | null;
+    setStartRoomAsk(null);
     try {
       made = await createSession(req.folder, startCreateBody(req));
     } catch (e) {
-      return e instanceof Error ? e.message : String(e);
+      // 29-b: a sealed start in a folder whose room is not set up shows the
+      // folder's card in the box.
+      const refused = req.sealed ? sealedRefusal(e) : null;
+      if (refused?.ask) setStartRoomAsk(refused.ask);
+      return refused?.words ?? (e instanceof Error ? e.message : String(e));
     }
     if (!made) return "The session could not be started.";
     keepView(made.id, made);
@@ -719,6 +727,8 @@ export function IjHarnessView({
               pickFrom={pickFrom}
               workRoot={workRoot}
               onStart={startFromComposer}
+              roomAsk={startRoomAsk}
+              onRoomAnswered={() => setStartRoomAsk(null)}
             />
           </div>
         ) : tonight ? (

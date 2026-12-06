@@ -8,6 +8,10 @@
  * internet (D-29.2). One main press (Set it up) and one quiet one (Not for
  * this folder); either answer is kept for the folder, and Settings › Night
  * shift can ask again. Calm: no new style, it stacks at 390 px.
+ *
+ * 29-b (R4.33): the same card when a Chat › Code SESSION is to be sealed in a
+ * folder not set up yet (`forSession`: its sentence speaks of the session and
+ * its page door; the answer is the folder's, kept for its night tasks too).
  */
 
 import { useState } from "react";
@@ -15,9 +19,11 @@ import { Lock } from "lucide-react";
 import {
   ASK_RISK,
   NOT_HERE_WORDS,
+  NOT_NOW_WORDS,
   SET_UP_WORDS,
   answerRoom,
   askWords,
+  sessionAskWords,
   type RoomAsk,
 } from "@/lib/sealedRoom";
 
@@ -26,16 +32,31 @@ function folderLabel(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-export function SealedRoomCard({ ask, onAnswered }: { ask: RoomAsk; onAnswered: () => void }) {
+export function SealedRoomCard({
+  ask,
+  onAnswered,
+  forSession = false,
+}: {
+  ask: RoomAsk;
+  /** `which`: the answer given (a session turns its switch on after a yes). */
+  onAnswered: (which: "yes" | "no") => void;
+  forSession?: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   async function answer(which: "yes" | "no") {
+    // 29-b: from a session, the quiet press only closes the card (the folder's
+    // night tasks keep whatever they had: nothing is saved for them).
+    if (forSession && which === "no") {
+      onAnswered("no");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       await answerRoom(ask.folder, which, ask);
-      onAnswered();
+      onAnswered(which);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -52,7 +73,9 @@ export function SealedRoomCard({ ask, onAnswered }: { ask: RoomAsk; onAnswered: 
       <p className="flex items-center gap-1.5 text-[13px] font-medium text-zinc-200">
         <Lock size={13} aria-hidden /> Sealed room for {folderLabel(ask.folder)}
       </p>
-      <p className="break-words text-[12px] text-zinc-400">{askWords(ask, folderLabel(ask.folder))}</p>
+      <p className="break-words text-[12px] text-zinc-400">
+        {forSession ? sessionAskWords(ask, folderLabel(ask.folder)) : askWords(ask, folderLabel(ask.folder))}
+      </p>
       {ask.prepare ? <p className="break-words text-[12px] text-zinc-500">{ASK_RISK}</p> : null}
       {error ? (
         <p role="alert" className="text-[12px] text-tone-danger">
@@ -76,7 +99,7 @@ export function SealedRoomCard({ ask, onAnswered }: { ask: RoomAsk; onAnswered: 
           onClick={() => void answer("no")}
           className="inline-flex min-h-8 items-center rounded-lg px-2 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-50"
         >
-          {NOT_HERE_WORDS}
+          {forSession ? NOT_NOW_WORDS : NOT_HERE_WORDS}
         </button>
       </div>
     </div>

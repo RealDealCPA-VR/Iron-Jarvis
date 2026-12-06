@@ -25,6 +25,7 @@ import type { FinishRecord, FinishReview } from "@/lib/stepWords";
 import { decodeSessionTeam, decodeTeamNames, type SessionTeam, type TeamNames } from "@/lib/sessionTeam";
 import { localOnlyHeldTitle } from "@/lib/localOnly";
 import { olderCount } from "@/lib/olderMessages";
+import { decodeSessionSealed, type SessionSealed } from "@/lib/sealedRoom";
 
 // Where a Build session opens lives in the import-free lib/buildLinks (the
 // bell and the Activity rows read it); re-exported here for the screen.
@@ -47,6 +48,8 @@ export interface BuildSessionRow {
   archived: boolean;
   /** v1.375.0: the session's own git branch ("" = it works in its folder). */
   branch: string;
+  /** 29-b: the "Sealed" mark (its sealed room is on). */
+  sealed?: boolean;
 }
 
 export interface BuildFolder {
@@ -96,6 +99,7 @@ function decodeRow(raw: unknown): BuildSessionRow | null {
     waiting: r.waiting === true,
     archived: r.archived === true,
     branch: str(r.branch, 300),
+    ...(r.sealed === true ? { sealed: true } : {}),
   };
 }
 
@@ -227,6 +231,8 @@ export interface BuildSessionView extends BuildSessionRow {
    *  to them (lib/olderMessages). null = not said (an older Iron Jarvis, or
    *  the session went while it was read): the count the view holds stays. */
   older: number | null;
+  /** 29-b: the session's sealed room (lib/sealedRoom); null = not sealed. */
+  sealedRoom: SessionSealed | null;
 }
 
 /** A transcript line: the chat page's own message shape (the daemon keeps
@@ -658,6 +664,7 @@ export function decodeSessionView(raw: unknown): BuildSessionView | null {
     team: decodeSessionTeam(r.team),
     takesComments: r.takes_comments === true,
     older: olderCount(r.older),
+    sealedRoom: decodeSessionSealed(r.sealed),
   };
 }
 
