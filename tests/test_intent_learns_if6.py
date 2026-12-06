@@ -360,8 +360,8 @@ async def test_only_the_users_own_words_are_kept_never_an_attached_files_line(de
 async def test_a_step_whose_model_leaves_this_network_never_sees_words_that_stayed_here(desk, monkeypatch):
     app, ws = desk
     eng = app.state.platform.engine
-    L.keep_example(eng, words=RENAME, tools=["rename_file"], provider="custom", stays_here=True)
-    L.keep_example(eng, words="rename these files: a.txt becomes b.txt", tools=["rename_file"],
+    L.keep_example(eng, words=RENAME, tools=["rename_file"], folder="", provider="custom", stays_here=True)
+    L.keep_example(eng, words="rename these files: a.txt becomes b.txt", tools=["rename_file"], folder="",
                    provider="openai", stays_here=False)
     import iron_jarvis.capability_search.task_step as TS
 
@@ -488,7 +488,7 @@ def test_the_caps_hold(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "EXAMPLES_MAX", 5)
     t0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
     for n in range(8):
-        L.keep_example(eng, words=f"rename these files number {n} into order", tools=["rename_file"],
+        L.keep_example(eng, words=f"rename these files number {n} into order", tools=["rename_file"], folder="",
                        now=t0 + timedelta(minutes=n))
     words = [r[0] for r in _rows(app, "askedexample", "words")]
     assert len(words) == 5 and words[0].endswith("3 into order"), "the oldest go"
@@ -611,7 +611,7 @@ async def test_kept_examples_never_reach_another_provider_through_failover(desk,
 
     app, ws = desk
     platform = app.state.platform
-    L.keep_example(platform.engine, words=RENAME, tools=["rename_file"], provider="openai", stays_here=False)
+    L.keep_example(platform.engine, words=RENAME, tools=["rename_file"], folder="", provider="openai", stays_here=False)
     down, other = _Down("openai"), _Elsewhere("anthropic")
     router = ModelRouter(_Manager({"openai": down, "anthropic": other}), "openai", EventBus(),
                          strict_pin=lambda: False)
@@ -632,7 +632,7 @@ async def test_kept_examples_never_reach_another_provider_through_failover(desk,
 async def test_no_named_provider_means_no_examples(desk, monkeypatch):
     app, ws = desk
     platform = app.state.platform
-    L.keep_example(platform.engine, words=RENAME, tools=["rename_file"], provider="auto", stays_here=True)
+    L.keep_example(platform.engine, words=RENAME, tools=["rename_file"], folder="", provider="auto", stays_here=True)
     monkeypatch.setattr(platform.config, "default_provider", "auto")
     assert RT.held_provider(platform, "") == "" and RT.held_provider(platform, "auto") == ""
     assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER, provider="")
@@ -736,3 +736,105 @@ def test_a_feature_this_pc_lacks_is_no_miss_and_a_tool_is_never_shown_by_its_inn
                        "at": "2026-12-01T00:00:00"}, {"list_files": "List the files in a folder"})
     assert it["title"] == "“tidy the notes folder” was done with: a tool of Iron Jarvis, List the files in a folder"
     assert "process start" not in json.dumps(it)
+
+
+# =========================================================================== #
+# review 2
+# =========================================================================== #
+def _two_clients(app, monkeypatch):
+    """Two made-up confirmed clients, each with its own folder; returns the
+    step's message as a turn in *folder* sees it."""
+    from iron_jarvis.workmap import keys
+    from iron_jarvis.workmap.clients import ClientRoot, store, wall
+    from iron_jarvis.workmap.clients import names as client_names
+
+    eng = app.state.platform.engine
+
+    def _k(folder):
+        return keys.folder_key(keys.home_folder(folder))
+
+    a, b = "client_0000000000a1", "client_0000000000b1"
+    cmap = store.ClientMap(
+        version=1,
+        confirmed=(ClientRoot(a, "Alpha", _k(ALPHA), ALPHA), ClientRoot(b, "Beta", _k(BETA), BETA)),
+        waiting=(),
+        names={a: ("Alpha", client_names.signature("Alpha"), ()), b: ("Beta", client_names.signature("Beta"), ())},
+        waiting_names={},
+    )
+    monkeypatch.setattr(store, "load_map", lambda engine: cmap)
+
+    async def shown_in(folder: str) -> str:
+        with wall.turn_scope(wall.turn_wall(eng, folder, RENAME_LATER)):
+            return await _ask_step(app, RENAME_LATER)
+
+    return shown_in
+
+
+@pytest.mark.asyncio
+async def test_a_new_chats_first_message_is_walled_by_its_folder(desk, monkeypatch):
+    """Review 2: a new chat's first message has no thread id yet; the seam
+    keeps the turn's folder, and the wall judges the example by it."""
+    from iron_jarvis.workmap import keys
+
+    app, ws = desk
+    shown_in = _two_clients(app, monkeypatch)
+    words = "rename these files: a1.txt becomes alpha.txt"
+    body = SimpleNamespace(messages=[{"role": "user", "content": words}], thread_id="", turn_id="first",
+                           local_only=False, workspace_dir=ALPHA + r"\2026", project_id="")
+    await CT.learn_from_reply(SimpleNamespace(platform=app.state.platform), body, None, understood=None,
+                              tools_used=["rename_file"], trust_state={}, provider="mock", model="mock")
+    assert _rows(app, "askedexample", "thread_id, folder") == [("", keys.home_folder(ALPHA + r"\2026"))]
+    assert "alpha.txt" not in await shown_in(BETA + r"\2026"), "another client's words in this client's folder"
+    assert "alpha.txt" in await shown_in(ALPHA + r"\2026")
+
+
+@pytest.mark.asyncio
+async def test_an_example_with_neither_a_folder_nor_a_chat_is_never_shown(desk):
+    app, ws = desk
+    L.keep_example(app.state.platform.engine, words=RENAME, tools=["rename_file"], provider="mock")
+    assert _rows(app, "askedexample", "thread_id, folder") == [("", None)]
+    assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER)
+
+
+@LANES
+@pytest.mark.asyncio
+async def test_both_lanes_keep_the_turns_folder(desk, lane):
+    from iron_jarvis.workmap import keys
+
+    app, ws = desk
+    model = Model([_call(1, "rename_file", path="f0.txt", new_path="first.txt"), "Done."])
+    await _lane(app, ws, lane, RENAME, model)
+    assert [f for (f,) in _rows(app, "askedexample", "folder")] == [keys.home_folder(str(ws))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,word", [("/capability/examples/{id}/forget", "id"),
+                                       ("/capability/examples/forget-all", "all")])
+async def test_a_forget_that_could_not_be_recorded_never_promises_undo(desk, monkeypatch, path, word):
+    """Review 2 note: the note follows whether the forget was recorded."""
+    from iron_jarvis.settings import page_records
+
+    app, ws = desk
+    await _reply_seam(app, ws, RENAME, ran=["rename_file"])
+    eid = _rows(app, "askedexample", "id")[0][0]
+    monkeypatch.setattr(page_records, "journal_removal", lambda *a, **k: "")
+    status, raw = await _asgi_post(app, path.format(id=eid), {})
+    got = json.loads(raw)
+    assert status == 200 and got["action_id"] == ""
+    assert "Undo is in Activity" not in got["note"] and "can't be undone here" in got["note"]
+
+
+@pytest.mark.asyncio
+async def test_a_wall_that_failed_closed_shows_no_example_even_in_its_own_folder(desk, monkeypatch):
+    from iron_jarvis.workmap import keys
+    from iron_jarvis.workmap.clients import TurnWall, wall
+
+    app, ws = desk
+    _two_clients(app, monkeypatch)
+    L.keep_example(app.state.platform.engine, words=RENAME, tools=["rename_file"], provider="mock",
+                   folder=ALPHA)
+    shut = TurnWall(ok=False, folder_key=keys.folder_key(keys.home_folder(ALPHA)))
+    with wall.turn_scope(shut):
+        assert RT.EXAMPLES_LEAD not in await _ask_step(app, RENAME_LATER)
+    with wall.turn_scope(wall.turn_wall(app.state.platform.engine, ALPHA, RENAME_LATER)):
+        assert RENAME in await _ask_step(app, RENAME_LATER), "the control: its own client's folder sees it"

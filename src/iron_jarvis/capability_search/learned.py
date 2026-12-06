@@ -317,10 +317,22 @@ def tools_that_did_it(ran: Iterable[str], failed: Iterable[str] = (), refused: I
     return out[:TOOLS_KEPT]
 
 
+def _folder(folder: Any) -> "str | None":
+    """The turn's folder as the client wall reads it (``keys.home_folder``);
+    "" for none, None for not known."""
+    if folder is None:
+        return None
+    from ..workmap import keys
+
+    raw = str(folder).strip()
+    return keys.home_folder(raw)[:1000] if raw else ""
+
+
 def keep_example(engine: Any, *, words: Any, tools: Iterable[str], provider: Any = "",
-                 stays_here: bool = False, thread_id: Any = "", now: Any = None) -> str:
+                 stays_here: bool = False, thread_id: Any = "", folder: Any = None, now: Any = None) -> str:
     """Keep ONE example: the user's own *words* and the *tools* that did the
-    job. The same words and tools again refresh the one kept. At most
+    job, with the turn's *folder* (:func:`_folder`) and chat. The same words
+    and tools again refresh the one kept. At most
     :data:`EXAMPLES_MAX` are kept (the oldest go). Returns its id ("" when
     nothing was kept). BLOCKING; RAISES when the write fails."""
     from sqlalchemy import delete, func, text
@@ -342,10 +354,13 @@ def keep_example(engine: Any, *, words: Any, tools: Iterable[str], provider: Any
                 same.created_at = at
                 same.provider = _id(provider, 80)
                 same.stays_here = bool(stays_here)
+                same.thread_id = str(thread_id or "")[:200]
+                same.folder = _folder(folder)
                 eid = same.id
             else:
                 row = AskedExample(words=kept_words, tools_json=tools_json, provider=_id(provider, 80),
-                                   stays_here=bool(stays_here), thread_id=str(thread_id or "")[:200], created_at=at)
+                                   stays_here=bool(stays_here), thread_id=str(thread_id or "")[:200],
+                                   folder=_folder(folder), created_at=at)
                 db.add(row)
                 db.flush()
                 eid = row.id
@@ -370,9 +385,11 @@ def _tools_of(raw: Any) -> list[str]:
 def _told(engine: Any, rows: list[Any]) -> list[Any]:
     """The *rows* the turn in flight may be shown: never one kept from a chat
     switched to Local only since (``egress.local_only_thread_ids``), and only
-    what the client wall lets this turn be told (``wall.tell_passages`` with
-    the turn's own wall, ``wall.current()``). Either read failing = none
-    (fail closed). BLOCKING."""
+    what the client wall lets this turn be told (the turn's own wall,
+    ``wall.current()``): a row's chat through ``wall.tell_passages`` AND its
+    kept folder through ``wall.may_tell``. A row with neither a folder nor
+    a chat is never shown (review 2), and any read failing = none (fail
+    closed). BLOCKING."""
     if not rows:
         return []
     from ..providers.egress import local_only_thread_ids
@@ -384,11 +401,32 @@ def _told(engine: Any, rows: list[Any]) -> list[Any]:
     rows = [r for r in rows if not str(r.thread_id or "") or str(r.thread_id) not in local]
     if not rows:
         return []
-    verdicts = wall.tell_passages(engine, wall.current(),
-                                  [(wall.PASSAGE_CHAT, str(r.thread_id or ""), "", str(r.words or "")) for r in rows])
+    from ..workmap.clients import store
+
+    turn = wall.current()
+    if not getattr(turn, "ok", False):
+        return []
+    cmap = store.load_map(engine)
+    if not isinstance(cmap, store.ClientMap):
+        return []
+    chats = [r for r in rows if str(r.thread_id or "")]
+    verdicts = wall.tell_passages(engine, turn, [(wall.PASSAGE_CHAT, str(r.thread_id), "", str(r.words or ""))
+                                                 for r in chats]) if chats else []
     if verdicts is None:
         return []
-    return [r for r, ok in zip(rows, verdicts) if ok]
+    chat_ok = {id(r) for r, ok in zip(chats, verdicts) if ok}
+    out = []
+    for r in rows:
+        folder = getattr(r, "folder", None)
+        has_chat = bool(str(r.thread_id or ""))
+        if not has_chat and folder is None:
+            continue  # nothing the wall can judge it by
+        if has_chat and id(r) not in chat_ok:
+            continue
+        if folder is not None and not wall.may_tell(turn, cmap, folder=folder, snippet=str(r.words or "")):
+            continue
+        out.append(r)
+    return out
 
 
 def closest(engine: Any, message: Any, *, provider: Any = "", stays_here: bool = False,
@@ -535,7 +573,8 @@ def _copy(row: Any) -> dict[str, Any]:
     at = getattr(row, "created_at", None)
     return {"id": str(row.id), "words": str(row.words or ""), "tools_json": str(row.tools_json or "[]"),
             "provider": str(row.provider or ""), "stays_here": bool(row.stays_here),
-            "thread_id": str(row.thread_id or ""), "created_at": at.isoformat() if at is not None else ""}
+            "thread_id": str(row.thread_id or ""), "folder": getattr(row, "folder", None),
+            "created_at": at.isoformat() if at is not None else ""}
 
 
 def forget(engine: Any, example_id: str) -> list[dict[str, Any]]:
@@ -607,7 +646,9 @@ def restore(engine: Any, prior: Any) -> int:
                 db.add(AskedExample(id=str(c["id"]), words=str(c.get("words") or ""),
                                     tools_json=str(c.get("tools_json") or "[]"),
                                     provider=str(c.get("provider") or ""), stays_here=bool(c.get("stays_here")),
-                                    thread_id=str(c.get("thread_id") or ""), created_at=at))
+                                    thread_id=str(c.get("thread_id") or ""),
+                                    folder=c.get("folder") if isinstance(c.get("folder"), str) else None,
+                                    created_at=at))
                 back += 1
             db.commit()
             total = int(db.exec(select(func.count()).select_from(AskedExample)).one() or 0)

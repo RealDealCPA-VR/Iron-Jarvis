@@ -87,6 +87,10 @@ class AskedExample(SQLModel, table=True):
     * ``provider``: the reply's provider; ``stays_here``: that provider never
       leaves this network. A step whose model leaves it is shown an example
       only when the example's words already went to that same provider.
+    * ``folder``: the turn's folder as the client wall reads it
+      (``keys.home_folder``), "" for a turn with no folder, None when it
+      was not known (review 2: a new chat's first message has no thread id,
+      so its folder is the only thing the wall can judge it by).
     """
 
     __tablename__ = "askedexample"
@@ -97,4 +101,5 @@ class AskedExample(SQLModel, table=True):
     provider: str = ""
     stays_here: bool = False
     thread_id: str = ""
+    folder: str | None = Field(default=None, nullable=True)
     created_at: datetime = Field(default_factory=utcnow, index=True)

@@ -5896,13 +5896,26 @@ async def learn_from_reply(d, body, ctx, *, understood: Any, tools_used: Any, fa
         stays = not leaves_network(platform, provider or None, model or None)
 
         def _keep() -> None:
+            # Review 2: the turn's folder, read the way the client wall reads
+            # it (client_wall_for): a new chat's first message has no thread
+            # id, so the folder is what the wall judges the example by. A
+            # folder that could not be read is None (never shown).
+            folder: "str | None"
+            try:
+                proj = None
+                pid = (getattr(body, "project_id", "") or "").strip()
+                if pid and not (getattr(body, "workspace_dir", "") or "").strip():
+                    proj = _load_project(platform, pid)
+                folder = turn_work_folder(body, proj)
+            except Exception:  # noqa: BLE001 — unknown: the example is never shown
+                folder = None
             for source, feature, why in wrong:
                 _learned.keep_went_wrong(platform.engine, source=source, feature=feature, why=why,
                                          title=_learned.feature_title(platform, feature), words=words,
                                          reply_key=reply_key)
             if did:
                 _learned.keep_example(platform.engine, words=words, tools=did, provider=str(provider or ""),
-                                      stays_here=stays, thread_id=thread)
+                                      stays_here=stays, thread_id=thread, folder=folder)
 
         await asyncio.wait_for(asyncio.to_thread(_keep), timeout=MISS_KEEP_S)
     except asyncio.TimeoutError:
