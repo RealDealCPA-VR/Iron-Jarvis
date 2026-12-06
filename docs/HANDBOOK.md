@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.692.0 (2026-11-19).*
+holds itself to. Current as of v1.693.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A request that needs one of your extensions finds it (v1.691.0)
+## A request that needs one of your extensions finds it (v1.693.0)
 
 When you ask for something only a connected extension can do, Iron Jarvis
 now finds that extension's tool from what you mean, not only from the words
