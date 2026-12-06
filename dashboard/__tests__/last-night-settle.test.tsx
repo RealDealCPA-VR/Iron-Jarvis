@@ -96,7 +96,7 @@ const SETTLED = {
 const PUT_BACK = {
   ...RUNNING,
   state: "put_back",
-  words: "Not settled: Its tests failed. Its branch is back as it was.",
+  words: "Not settled: 2 tests failed after settling it. Its branch is back as it was.",
 };
 
 /** The night's preview: night_b clashes (with Settle it), or it is being
@@ -231,7 +231,7 @@ describe("Settle it", () => {
     });
     const result = await screen.findByTestId("settle-result-night_b");
     await waitFor(() => expect(result.dataset.state).toBe("put_back"));
-    expect(result.textContent).toBe("Not settled: Its tests failed. Its branch is back as it was.");
+    expect(result.textContent).toBe("Not settled: 2 tests failed after settling it. Its branch is back as it was.");
     expect(screen.getByTestId("last-night-clash-night_b").textContent).toBe("Merging would clash in src/cart.ts.");
     expect((await screen.findByTestId("settle-it-night_b")).textContent).toBe("Settle it");
   });

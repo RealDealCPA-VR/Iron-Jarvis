@@ -1501,40 +1501,97 @@ def settle_check(facts: dict[str, str], *, before: str, base_sha: str, files: li
     return ""
 
 
-def settle_put_back(home: Any, facts: dict[str, str], *, before: str, task_id: str = "") -> dict[str, Any]:
-    """The branch back at ``before``, byte for byte: a merge under way is
-    aborted, the branch reset to ``before`` (``reset --hard`` in the task's
-    copy, on its branch), and every file the turn made that git does not
-    track (the copy was clean before) MOVES to ``<home>/trash/<stamp>/`` —
-    never deleted. Answers ``{trash, moved}``; :class:`GitRefused` in words
-    when it could not. BLOCKING; under the git lock."""
+def settle_touched(facts: dict[str, str], *, before: str, base_sha: str) -> str:
+    """Has the task's copy moved on from where a settle left it? "" = no: on
+    its branch, HEAD still ``before``, and either the merge Iron Jarvis started
+    still under way (bringing in ``base_sha``) or no merge at all in a clean
+    copy (it never started). Else why, as a clause ("its branch moved"). A
+    commit, a merge taken back or redone, another branch: the user's work, so
+    a put-back that is not the run's own leaves the copy alone. BLOCKING;
+    under the git lock."""
     wt = B._live(facts)
+    try:
+        B._require_on_branch(facts, wt)
+    except B.GitRefused:
+        return "its copy is on another branch now"
+    if _rev(wt, "HEAD") != before:
+        return "its branch moved since"
+    merging = _merging(wt)
+    if merging:
+        return "" if merging == base_sha else "the merge in its copy changed since"
+    if B._porcelain(wt):
+        return "its copy changed since"
+    return ""
+
+
+def _kept_copies(wt: Path, before: str, base_sha: str) -> list[str]:
+    """The tracked files in ``wt`` whose bytes differ from ``before`` AND (with
+    a merge) from ``base_sha``: what a settle's reply, or anyone, changed in
+    the copy (a file git merely brought in from the base equals the base's).
+    Regular files only (a deleted file is in git already)."""
+    def changed(ref: str) -> list[str]:
+        got = B._g(["diff", "--name-only", "--no-renames", "-z", ref], wt, reads=True)
+        return [n for n in (got.out or "").split("\0") if n.strip()] if got.ok else []
+
+    names = changed(before)
+    if base_sha:
+        other = set(changed(base_sha))
+        names = [n for n in names if n in other]
+    return [n for n in dict.fromkeys(names) if (wt / n).is_file() and not (wt / n).is_symlink()]
+
+
+def settle_put_back(home: Any, facts: dict[str, str], *, before: str, task_id: str = "", base_sha: str = "",
+                    untouched_only: bool = False) -> dict[str, Any]:
+    """The branch back at ``before``, byte for byte, and NOTHING LOST: every
+    tracked file changed in the copy (:func:`_kept_copies`) is COPIED, and
+    every file git does not track (the copy was clean before) MOVES, to
+    ``<home>/trash/<stamp>/settle-<task>/`` — then a merge under way is
+    aborted and the branch reset to ``before`` (``reset --hard`` in the task's
+    copy, on its branch). With ``untouched_only`` (a put-back that is not the
+    run's own: a settle a closed Iron Jarvis left) it first asks
+    :func:`settle_touched` and, when the copy moved on, changes NOTHING and
+    answers ``{left: why}`` — the check and the reset are one call under the
+    caller's git lock. Answers ``{trash, moved, left}``; :class:`GitRefused` in
+    words when it could not. BLOCKING; under the git lock."""
+    wt = B._live(facts)
+    if untouched_only:
+        why = settle_touched(facts, before=before, base_sha=base_sha)
+        if why:
+            return {"trash": "", "moved": 0, "left": why}
+    B._require_on_branch(facts, wt)
+    place = Path(home) / "trash" / B._stamp() / f"settle-{task_id or wt.name}"
+    moved = 0
+    for rel in _kept_copies(wt, before, base_sha):
+        try:
+            dst = place / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(wt / rel), str(dst))
+            moved += 1
+        except OSError as exc:
+            # A copy that could not be kept stops the put-back: nothing lost.
+            raise B.GitRefused("Iron Jarvis could not keep a copy of a changed file, so it did not put the branch "
+                               "back.", 409, B._masked(str(exc))) from exc
     if _merging(wt):
         B._g(["merge", "--abort"], wt)
-    B._require_on_branch(facts, wt)
     got = B._g(["reset", "-q", "--hard", before], wt)
     if not got.ok or _rev(wt, "HEAD") != before:
         raise B.GitRefused("Git could not put the branch back.", 409, B._masked(got.err or got.out))
     new = B._g(["ls-files", "--others", "--exclude-standard", "-z"], wt, reads=True)
     names = [n for n in (new.out or "").split("\0") if n.strip()] if new.ok else []
-    trash = ""
-    moved = 0
-    if names:
-        place = Path(home) / "trash" / B._stamp() / f"settle-{task_id or wt.name}"
-        for rel in names:
-            src = wt / rel
-            dst = place / rel
-            try:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(src), str(dst))
-                moved += 1
-            except OSError:
-                log.warning("a file the settle turn made could not be moved to the trash", exc_info=True)
-        trash = str(place) if moved else ""
+    for rel in names:
+        src = wt / rel
+        dst = place / rel
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            moved += 1
+        except OSError:
+            log.warning("a file the settle turn made could not be moved to the trash", exc_info=True)
+    trash = str(place) if moved else ""
     if B._porcelain(wt):
         raise B.GitRefused("The branch is back, but its copy of the folder still has changes. Look at it before "
                            "you go on.", 409)
-    return {"trash": trash, "moved": moved}
+    return {"trash": trash, "moved": moved, "left": ""}
 
 
 def settle_commit(facts: dict[str, str], *, before: str, base_sha: str, base: str,
@@ -1572,7 +1629,7 @@ def settle_commit(facts: dict[str, str], *, before: str, base_sha: str, base: st
 __all__ = [
     "SETTLED", "SETTLE_LEFT", "SETTLE_NOTHING", "SETTLE_PUT_BACK", "SETTLE_RUNNING", "SettleRecord",
     "claim_settle", "get_settle", "newest_settles", "settle_begin", "settle_check", "settle_commit", "settle_id",
-    "settle_note", "settle_put_back", "settle_view", "settles_for_night", "settling_words", "update_settle",
+    "settle_note", "settle_put_back", "settle_touched", "settle_view", "settles_for_night", "settling_words", "update_settle",
     "LandRecord", "MERGED", "MOVING", "RUNNING", "STOPPED", "UNDO_PUT_BACK", "UNDO_REFUSED", "UNDO_REVERSE",
     "button_words", "clash_words", "command_for", "create_record", "get_record", "head_words", "into_words",
     "move_base", "night_counts", "preview", "preview_id", "records_for_night", "result_words", "run",

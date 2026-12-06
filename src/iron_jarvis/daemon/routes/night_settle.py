@@ -36,12 +36,15 @@ in a.py.") gets **Settle it**. One press:
    branch (``landing.settle_commit``: the screened commit, "Merge <base> into
    <branch>", only while the copy is exactly what was tested and read).
    Anything else: the branch goes back to its recorded head byte for byte
-   (``landing.settle_put_back``) and the row says why. When the user wrote to
-   the session meanwhile, the merge is LEFT for them, untouched.
+   (``landing.settle_put_back``; every file changed in the copy is kept in
+   the trash first) and the row says why. When the user wrote to the session
+   meanwhile, the merge is LEFT for them, untouched.
 
 Nothing touches the base. Nothing is pushed. Iron Jarvis closing, or Emergency
 stop, puts the branch back; a settle a closed Iron Jarvis left running is put
-back on the next read of the preview (:func:`settle_stale`).
+back on the next read of the preview (:func:`settle_stale`) ONLY while its copy
+is exactly as Iron Jarvis left it and the user wrote nothing since; else it is
+left as it is, and the row says so.
 
 * ``POST /build/night/summaries/{night}/settle {task_id, settle_id}``
 * ``GET /build/night/settle/{id}`` — one settle's record.
@@ -56,6 +59,7 @@ import logging
 import secrets
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +89,15 @@ PUT_BACK = "Not settled: {why} Its branch is back as it was."
 EMERGENCY_WORDS = "Emergency stop was turned on, so Iron Jarvis stopped settling the clash."
 CLOSING_WORDS = "Iron Jarvis closed while it settled the clash."
 STALE_WORDS = "Iron Jarvis closed while it settled the clash."
+#: A settle a closed Iron Jarvis left, whose copy moved on since (or the user
+#: wrote to the session since): the copy is LEFT as it is ({why} is a clause).
+STALE_LEFT_WORDS = (
+    "Not settled: Iron Jarvis closed while it settled the clash, and {why}, so Iron Jarvis left the task's copy "
+    "as it is. Look at it before you go on."
+)
+WROTE_SINCE = "you wrote to the session since"
+#: Said after a put-back that kept files (every changed file is copied there first).
+TRASH_WORDS = " The files changed in its copy are kept in the trash: {trash}"
 STOPPED_TURN_WORDS = "The settling reply stopped before it finished."
 LOW_TRUST_WORDS = "The settling reply read something flagged and went to low trust."
 NOT_DONE_WORDS = "The settling reply's own check says it is not finished."
@@ -105,6 +118,8 @@ class SettleRun:
 
     record_id: str
     thread_id: str
+    #: The base's commit the merge brings in (a file equal to it is git's, not a change to keep).
+    base_sha: str = ""
     stop: threading.Event = field(default_factory=threading.Event)
     review: "asyncio.Task[Any] | None" = None
     loop: "asyncio.AbstractEventLoop | None" = None
@@ -241,7 +256,8 @@ async def settle(d: Any, night: str, task_id: str, sid: str) -> Any:
     # Held from here (no await between the busy check and the hold).
     _hold(thread_id)
     rid = new_id("settle")
-    run = SettleRun(record_id=rid, thread_id=thread_id, loop=asyncio.get_running_loop())
+    run = SettleRun(record_id=rid, thread_id=thread_id, base_sha=str(land.get("base_sha") or ""),
+                    loop=asyncio.get_running_loop())
     with _GUARD:
         _ACTIVE[rid] = run
     try:
@@ -337,19 +353,28 @@ def _tests_why(rec: dict[str, Any]) -> str:
     return "Its tests did not run after settling it" + (f" ({line.rstrip('.')})." if line else ".")
 
 
-async def _put_back(d: Any, run: SettleRun, facts: dict[str, str], before: str, task_id: str, why: str) -> None:
-    """The branch back at ``before`` (under its git lock), the record ended
-    ``put_back`` with ``why``, and the session's line. Never raises."""
+async def _put_back(d: Any, run: SettleRun, facts: dict[str, str], before: str, task_id: str, why: str, *,
+                    stale: bool = False) -> None:
+    """The branch back at ``before`` (under its git lock; every changed file
+    kept in the trash first), the record ended ``put_back`` with ``why``, and
+    the session's line. ``stale`` (a settle a closed Iron Jarvis left): the
+    copy is put back ONLY while it is exactly as Iron Jarvis left it — the
+    check and the reset are one call under the git lock — else the record
+    ends ``left`` and the copy is not touched. Never raises."""
     engine = d.platform.engine
     trash = ""
     try:
         got = await asyncio.shield(asyncio.to_thread(
             _locked, run.thread_id,
-            lambda: L.settle_put_back(d.platform.config.home, facts, before=before, task_id=task_id)))
+            lambda: L.settle_put_back(d.platform.config.home, facts, before=before, task_id=task_id,
+                                      base_sha=run.base_sha, untouched_only=stale)))
+        if got.get("left"):
+            await _end(d, run, L.SETTLE_LEFT, STALE_LEFT_WORDS.format(why=got["left"]), "left")
+            return
         trash = str(got.get("trash") or "")
         words = PUT_BACK.format(why=why.rstrip())
         if trash:
-            words += f" Files its reply made are in the trash: {trash}"
+            words += TRASH_WORDS.format(trash=trash)
     except B.GitRefused as exc:
         words = (f"Not settled: {why.rstrip()} Iron Jarvis could not put its branch back ({exc}). Look at the "
                  "task's copy before you go on.")
@@ -451,15 +476,17 @@ async def _run(d: Any, run: SettleRun, land: dict[str, Any], step: dict[str, Any
             return
         _hold(tid)
         holding = True
-        if halted():
-            await _put_back(d, run, facts, head, task_id, stopped_why())
-            return
+        # The user's own words first: a merge they wrote into is never put back
+        # (not even by Emergency stop), only left for them.
         row = await asyncio.to_thread(S.get_row, engine, tid)
         messages = await asyncio.to_thread(S._messages, row) if row is not None else []
-        line = N.last_reply_line(messages, {turn_id})
         if W._user_wrote(messages, turn_id):
             await _end(d, run, L.SETTLE_LEFT, LEFT_WORDS, "left")
             return
+        if halted():
+            await _put_back(d, run, facts, head, task_id, stopped_why())
+            return
+        line = N.last_reply_line(messages, {turn_id})
         declined = W._DECLINED.pop(turn_id, [])
         if line is None or line.get("interrupted") or line.get("error"):
             await _put_back(d, run, facts, head, task_id, STOPPED_TURN_WORDS)
@@ -608,12 +635,42 @@ async def _run(d: Any, run: SettleRun, land: dict[str, Any], step: dict[str, Any
 # --------------------------------------------------------------------------- #
 
 
+def _at(value: Any) -> "datetime | None":
+    """A stamp as an aware UTC datetime (a naive one is UTC). None when unreadable."""
+    try:
+        moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+
+
+def _wrote_since(messages: list[Any], turn_id: str, since: Any) -> bool:
+    """The user's own words reached the session after a settle began
+    (``since``): a steer note, or any question that is not the settle turn's
+    own hidden one nor Iron Jarvis's own carry-on. A line with no readable
+    stamp counts as theirs (never put back over words that may be new)."""
+    start = _at(since)
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        if not m.get("steer") and (m.get("continuation") or (turn_id and m.get("turnId") == turn_id)):
+            continue
+        at = _at(m.get("at"))
+        if at is None or start is None or at >= start:
+            return True
+    return False
+
+
 async def settle_stale(d: Any, night: str) -> list[str]:
     """Every settle of ``night`` the records say is running and no run of
     this process holds: the branch goes back to its recorded head (its
-    session held, under its git lock), said on the row. A session busy now
-    (a reply carried on after the restart) is left for a later read. Never
-    raises. Returns the record ids put back."""
+    session held, under its git lock; every changed file kept in the trash
+    first) ONLY while the copy is exactly as Iron Jarvis left it and the user
+    wrote nothing to the session since; otherwise the record ends ``left`` and
+    the copy is not touched (a commit, a merge taken back, a reply of the
+    user's: their work). Said on the row. A session busy now (a reply carried
+    on after the restart) is left for a later read. Never raises. Returns the
+    record ids ended."""
     from . import night_land as NL
 
     engine = d.platform.engine
@@ -634,9 +691,15 @@ async def settle_stale(d: Any, night: str) -> list[str]:
         _hold(tid)
         try:
             facts = (await asyncio.to_thread(NL.facts_by_thread, engine, [tid])).get(tid) or {}
-            run = SettleRun(record_id=rec.id, thread_id=tid)
-            if facts and rec.head_before:
-                await _put_back(d, run, facts, rec.head_before, rec.task_id, STALE_WORDS)
+            run = SettleRun(record_id=rec.id, thread_id=tid, base_sha=str(rec.base_sha or ""))
+            row = await asyncio.to_thread(S.get_row, engine, tid)
+            messages = await asyncio.to_thread(S._messages, row) if row is not None else []
+            if _wrote_since(messages, str(rec.turn_id or ""), rec.created_at):
+                # The user's own words since: whatever they led to is theirs.
+                await _end(d, run, L.SETTLE_LEFT, STALE_LEFT_WORDS.format(why=WROTE_SINCE), "left")
+            elif facts and rec.head_before:
+                # Put back ONLY while the copy is exactly as Iron Jarvis left it.
+                await _put_back(d, run, facts, rec.head_before, rec.task_id, STALE_WORDS, stale=True)
             else:
                 await _end(d, run, L.SETTLE_PUT_BACK, f"Not settled: {STALE_WORDS} Its session or branch is gone.",
                            "put_back")

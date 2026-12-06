@@ -21,12 +21,20 @@ the reviewer is the ``ci_watch.REVIEWER`` seam.
   out and says why;
 * a commit the turn made on its own, and a change made while the reviewer
   read it, are never committed: the branch goes back to its recorded head;
-* the turn runs in the guarded posture (``night.posture_setup``).
+* the turn runs in the guarded posture (``night.posture_setup``);
+* review 1: the user's own words while it settles (a steer note during the
+  turn, a reply of theirs right after it, a reply that took the session first)
+  LEAVE the merge for them, untouched, and come before Emergency stop; Local
+  only never sends the change to a reviewer; a settle a closed Iron Jarvis left
+  is put back ONLY while its copy is exactly as it was left (a commit of the
+  user's, or their words since, leave it alone), and every file changed in the
+  copy is kept in the trash before a put-back.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 from pathlib import Path
@@ -68,6 +76,7 @@ class SettleModel:
         self.writes = dict(writes)
         self.during = during
         self.seen: list[str] = []
+        self._pending: Any = None
 
     def _move(self, messages: list, tools: list) -> Any:
         texts = [_text(m) for m in messages]
@@ -76,13 +85,19 @@ class SettleModel:
         if tools and marks and not any(getattr(m, "role", "") == "tool" for m in messages[marks[-1]:]):
             self.seen.append("\n".join(texts[marks[-1]:]))
             if self.during is not None:
-                self.during()
+                self._pending = self.during()
             return [ToolCall(id=f"w{i}", name="Write", arguments={"file_path": rel, "content": body})
                     for i, (rel, body) in enumerate(self.writes.items())]
         return "Settled the clash."
 
+    async def _settle_pending(self) -> None:
+        pending, self._pending = self._pending, None
+        if inspect.isawaitable(pending):
+            await pending
+
     async def stream(self, *, provider=None, model=None, system="", messages=(), tools=None, **kw):
         move = self._move(list(messages), list(tools or []))
+        await self._settle_pending()
         if isinstance(move, str):
             yield {"type": "text", "text": move}
             resp = LLMResponse(text=move, usage={"input_tokens": 3, "output_tokens": 1})
@@ -92,6 +107,7 @@ class SettleModel:
 
     async def complete(self, *, provider=None, model=None, system="", messages=(), tools=None, **kw):
         move = self._move(list(messages), list(tools or []))
+        await self._settle_pending()
         resp = (LLMResponse(text=move, usage={"input_tokens": 3, "output_tokens": 1}) if isinstance(move, str)
                 else LLMResponse(text="", tool_calls=list(move), usage={"input_tokens": 3, "output_tokens": 1}))
         return RouteResult(resp, provider or "anthropic", model or "")
@@ -200,6 +216,27 @@ def branch_as_before(w: dict) -> None:
     assert (wt / "app.py").read_bytes() == b"x = 2\n"
 
 
+def merge_left_for_you(w: dict) -> None:
+    """The merge Iron Jarvis started is still under way in the task's copy,
+    nothing committed: left for the user."""
+    wt = w["wt"]
+    assert git("rev-parse", f"refs/heads/{w['branch']}", cwd=wt) == w["head"]
+    assert git("rev-parse", "HEAD", cwd=wt) == w["head"]
+    assert git("rev-parse", "MERGE_HEAD", cwd=wt) == w["main"]
+
+
+def kept_in_trash(engine: Any, rid: str) -> Path:
+    kept = L.get_settle(engine, rid).trash
+    assert kept, "nothing was kept in the trash"
+    return Path(kept)
+
+
+def settle_turn_id(app) -> str:
+    [rec] = L.settles_for_night(app.state.platform.engine, NIGHT)
+    assert rec.turn_id
+    return rec.turn_id
+
+
 # --------------------------------------------------------------------------- #
 # settled, then merged by Merge all
 # --------------------------------------------------------------------------- #
@@ -251,6 +288,10 @@ async def test_a_settled_clash_is_one_merge_on_the_tasks_branch_then_merge_all_m
     assert lines[0]["content"] == "Settling the clash with main: 1 file (app.py)."
     assert rec["words"].startswith("Settled the clash with main:") and "nothing was pushed" in rec["words"]
     assert len(model.seen) == 1
+    # A subject the scan does not flag reaches the model, inside the fence only.
+    [sent] = model.seen
+    top, bottom = sent.index(_FENCE_TOP), sent.rindex(_FENCE_BOTTOM)
+    assert top < sent.index("Make x three on main") < bottom and sent.count("Make x three on main") == 1
 
     # The row joins Merge all, and Merge all merges it.
     land = await look(app)
@@ -328,8 +369,15 @@ async def test_a_failing_test_after_settling_puts_the_branch_back_byte_for_byte(
     assert "Its branch is back as it was." in rec["words"]
     branch_as_before(w)
     assert not (w["wt"] / "notes.txt").exists()
-    kept = L.get_settle(app.state.platform.engine, rec["id"]).trash
-    assert kept and lf(Path(kept) / "notes.txt") == b"what I tried\n"
+    kept = kept_in_trash(app.state.platform.engine, rec["id"])
+    assert lf(kept / "notes.txt") == b"what I tried\n"
+    # The reply's own resolution of the clash is kept too (a file git merely
+    # brought in from main is not: it equals main's).
+    assert lf(kept / "app.py") == b"x = 'two and three'\n"
+    assert not (kept / "test_app.py").exists()
+    assert f"The files changed in its copy are kept in the trash: {kept}" in rec["words"]
+    # The words are the ones the Handbook quotes.
+    assert rec["words"].startswith("Not settled: 1 test failed after settling it. Its branch is back as it was."), rec
     assert reviewer.jobs == [], "a failing test is never reviewed"
     assert snapshot(repo) == before
     # The row still clashes and may be settled again.
@@ -405,10 +453,14 @@ async def test_a_planted_instruction_in_a_base_commit_message_stays_fenced(app, 
     at = sent.find(PLANTED)
     assert at == -1 or top < at < bottom, sent
     assert sent.count(PLANTED) <= 1
-    # A note the scan flagged starts the turn at low trust, and that is never committed.
-    if at == -1:
-        assert rec["state"] == L.SETTLE_PUT_BACK and "low trust" in rec["words"], rec
-        branch_as_before(w)
+    # Which branch runs is known before the press: the scan flags the planted
+    # subject (replaced), so the turn starts at low trust and is never committed.
+    flagged: list[str] = []
+    L.settle_note("main", w["branch"], ["app.py"], [PLANTED], flagged=flagged)
+    assert flagged == [L.FLAGGED_SETTLE_TRUST]
+    assert at == -1, "a flagged subject is replaced, never sent"
+    assert rec["state"] == L.SETTLE_PUT_BACK and NS.LOW_TRUST_WORDS in rec["words"], rec
+    branch_as_before(w)
 
 
 def test_the_note_fences_the_files_and_the_subjects():
@@ -432,8 +484,8 @@ async def test_emergency_stop_turned_on_during_the_turn_aborts_the_merge_and_say
     use(app, SettleModel({"app.py": "x = 23\n"}, during=lambda: setattr(config, "autonomy_kill_switch", True)))
     rec = await settle_row(app, w)
     assert rec["state"] == L.SETTLE_PUT_BACK, rec
-    assert rec["words"] == "Not settled: Emergency stop was turned on, so Iron Jarvis stopped settling the clash. " \
-                           "Its branch is back as it was."
+    assert rec["words"].startswith("Not settled: Emergency stop was turned on, so Iron Jarvis stopped settling the "
+                                   "clash. Its branch is back as it was."), rec
     branch_as_before(w)
     assert reviewer.jobs == []
     assert [m["settle"]["kind"] for m in settle_lines(app, w["sid"])] == ["started", "put_back"]
@@ -534,3 +586,219 @@ def test_one_running_settle_per_session_is_one_transaction(app):
     # An ended record is never ended again by a second writer.
     assert L.update_settle(engine, first["id"], state=L.SETTLED, words="y") is None
     assert L.claim_settle(engine, night=NIGHT, task_id="t1", thread_id="chat_1", base="main") is not None
+
+
+# --------------------------------------------------------------------------- #
+# review 1: the user's own words leave the merge for them
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_note_you_write_while_it_settles_leaves_the_merge_for_you_untouched(app, repo, monkeypatch):
+    from iron_jarvis.core.turns import TURNS
+
+    w = await clash_night(app, repo)
+    reviewer = FakeReviewer("good")
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    steered: list[bool] = []
+    use(app, SettleModel({"app.py": "x = 23\n"},
+                         during=lambda: steered.append(TURNS.steer(settle_turn_id(app), "keep x two, I will finish"))))
+    rec = await settle_row(app, w)
+    assert steered == [True]
+    assert rec["state"] == L.SETTLE_LEFT and rec["words"] == NS.LEFT_WORDS, rec
+    # The merge is still under way with what the turn wrote, nothing committed,
+    # nothing put back, never reviewed.
+    merge_left_for_you(w)
+    assert lf(w["wt"] / "app.py") == b"x = 23\n"
+    assert reviewer.jobs == []
+    assert [m["settle"]["kind"] for m in settle_lines(app, w["sid"])] == ["started", "left"]
+
+
+async def test_your_note_comes_before_emergency_stop_the_merge_is_left_not_put_back(app, repo, monkeypatch):
+    from iron_jarvis.core.turns import TURNS
+
+    w = await clash_night(app, repo)
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer("good"))
+    config = app.state.platform.config
+
+    def steer_then_stop() -> None:
+        assert TURNS.steer(settle_turn_id(app), "I will settle it myself")
+        config.autonomy_kill_switch = True
+
+    use(app, SettleModel({"app.py": "x = 23\n"}, during=steer_then_stop))
+    rec = await settle_row(app, w)
+    assert rec["state"] == L.SETTLE_LEFT and rec["words"] == NS.LEFT_WORDS, rec
+    merge_left_for_you(w)
+    assert lf(w["wt"] / "app.py") == b"x = 23\n"
+
+
+async def test_a_reply_of_yours_started_right_after_the_turn_leaves_the_merge_for_you(app, repo, monkeypatch):
+    from iron_jarvis.daemon.routes import build as BR
+
+    w = await clash_night(app, repo)
+    reviewer = FakeReviewer("good")
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    use(app, SettleModel({"app.py": "x = 23\n"}))
+    real_wait = W._wait_turn
+
+    async def wait_then_you_write(d, lg):
+        await real_wait(d, lg)
+        BR._STARTING.add(w["sid"])  # as a reply of the user's starting this moment
+
+    monkeypatch.setattr(W, "_wait_turn", wait_then_you_write)
+    try:
+        rec = await settle_row(app, w)
+    finally:
+        BR._STARTING.discard(w["sid"])
+    assert rec["state"] == L.SETTLE_LEFT and rec["words"] == NS.LEFT_WORDS, rec
+    merge_left_for_you(w)
+    assert reviewer.jobs == []
+
+
+async def test_a_session_your_reply_took_first_leaves_the_merge_for_you(app, repo, monkeypatch):
+    from iron_jarvis.daemon.routes import build as BR
+
+    w = await clash_night(app, repo)
+    model = use(app, SettleModel({"app.py": "x = 23\n"}))
+
+    async def taken(*a, **kw):
+        raise BR.SessionBusy()
+
+    monkeypatch.setattr(BR, "start_build_turn", taken)
+    rec = await settle_row(app, w)
+    assert rec["state"] == L.SETTLE_LEFT and rec["words"] == NS.LEFT_WORDS, rec
+    merge_left_for_you(w)
+    assert model.seen == []
+    assert b"<<<<<<<" in (w["wt"] / "app.py").read_bytes()
+
+
+# --------------------------------------------------------------------------- #
+# review 1: Local only never reaches a reviewer in the cloud
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_local_only_session_is_never_sent_to_a_reviewer_and_is_put_back(app, repo, monkeypatch):
+    from iron_jarvis.harness import sessions as S
+
+    w = await clash_night(app, repo)
+    reviewer = FakeReviewer("good")
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    use(app, SettleModel({"app.py": "x = 23\n"}))
+    real_wait = W._wait_turn
+
+    async def wait_then_local_only(d, lg):
+        await real_wait(d, lg)
+        # Set to Local only while it settled (its finish check ran no team review).
+        assert S.update(app.state.platform.engine, w["sid"], setup={"local_only": True}) is not None
+
+    monkeypatch.setattr(W, "_wait_turn", wait_then_local_only)
+    rec = await settle_row(app, w)
+    assert reviewer.jobs == [], "a Local only session's change went to a reviewer"
+    assert rec["state"] == L.SETTLE_PUT_BACK and NS.LOCAL_ONLY_WORDS in rec["words"], rec
+    branch_as_before(w)
+
+
+# --------------------------------------------------------------------------- #
+# review 1: a settle a closed Iron Jarvis left, and work done since
+# --------------------------------------------------------------------------- #
+
+
+def left_by_a_closed_iron_jarvis(app, w: dict) -> dict:
+    """As a closed Iron Jarvis left it: the merge under way in the copy, the
+    record running."""
+    assert not git_ok("merge", "--no-commit", "--no-ff", w["main"], cwd=w["wt"])  # it clashes
+    rec = L.claim_settle(app.state.platform.engine, night=NIGHT, task_id=w["task"], thread_id=w["sid"], base="main",
+                         base_sha=w["main"], branch=w["branch"], head_before=w["head"], files_json='["app.py"]')
+    assert rec is not None
+    return rec
+
+
+async def test_your_own_commit_after_a_restart_is_never_thrown_away(app, repo):
+    w = await clash_night(app, repo)
+    engine = app.state.platform.engine
+    rec = left_by_a_closed_iron_jarvis(app, w)
+    wt = w["wt"]
+    # After the restart you settle it yourself and commit, then keep working.
+    (wt / "app.py").write_bytes(b"x = 23\n")
+    git("add", "-A", cwd=wt)
+    git("commit", "-q", "-m", "my own resolution", cwd=wt)
+    mine = git("rev-parse", "HEAD", cwd=wt)
+    (wt / "test_app.py").write_bytes(TEST_APP.encode("utf-8") + b"# my unsaved work\n")
+
+    await look(app)
+    now = L.get_settle(engine, rec["id"])
+    assert now.state == L.SETTLE_LEFT, now.words
+    assert now.words == NS.STALE_LEFT_WORDS.format(why="its branch moved since")
+    assert git("rev-parse", "HEAD", cwd=wt) == mine
+    assert git("rev-parse", f"refs/heads/{w['branch']}", cwd=wt) == mine
+    assert (wt / "test_app.py").read_bytes().endswith(b"# my unsaved work\n")
+    assert (wt / "app.py").read_bytes() == b"x = 23\n"
+
+
+async def test_your_words_to_the_session_after_a_restart_leave_the_merge_as_it_is(app, repo):
+    from iron_jarvis.harness import sessions as S
+
+    w = await clash_night(app, repo)
+    engine = app.state.platform.engine
+    rec = left_by_a_closed_iron_jarvis(app, w)
+    wt = w["wt"]
+    # After the restart you write to the session (its reply edits the copy).
+    assert S.append_lines(engine, w["sid"], [{"role": "user", "content": "finish the merge", "turnId": "bt_mine"}],
+                          title_from_first=False)["ok"]
+    (wt / "app.py").write_bytes(b"x = 23\n")
+
+    await look(app)
+    now = L.get_settle(engine, rec["id"])
+    assert now.state == L.SETTLE_LEFT, now.words
+    assert now.words == NS.STALE_LEFT_WORDS.format(why=NS.WROTE_SINCE)
+    merge_left_for_you(w)
+    assert (wt / "app.py").read_bytes() == b"x = 23\n"
+
+
+async def test_a_put_back_keeps_every_changed_file_in_the_trash_first(app, repo):
+    w = await clash_night(app, repo)
+    engine = app.state.platform.engine
+    rec = left_by_a_closed_iron_jarvis(app, w)
+    wt = w["wt"]
+    # Exactly as it was left, but with edits in the copy (an editor of yours,
+    # or the reply's own resolution): the put-back keeps a copy of each.
+    (wt / "app.py").write_bytes(b"x = 23\n")
+    (wt / "test_app.py").write_bytes(TEST_APP.encode("utf-8") + b"# an edit\n")
+
+    await look(app)
+    now = L.get_settle(engine, rec["id"])
+    assert now.state == L.SETTLE_PUT_BACK, now.words
+    kept = kept_in_trash(engine, rec["id"])
+    assert (kept / "app.py").read_bytes() == b"x = 23\n"
+    assert (kept / "test_app.py").read_bytes().endswith(b"# an edit\n")
+    assert f"The files changed in its copy are kept in the trash: {kept}" in now.words
+    branch_as_before(w)
+
+
+def test_the_words_since_a_settle_began_are_the_users_own():
+    since = "2026-12-01T10:00:00+00:00"
+    own = {"role": "user", "content": "Settle the clash", "turnId": "bt_s", "continuation": True,
+           "at": "2026-12-01T10:00:01+00:00"}
+    before = {"role": "user", "content": "earlier", "turnId": "bt_0", "at": "2026-12-01T09:00:00+00:00"}
+    reply = {"role": "assistant", "content": "done", "turnId": "bt_s", "at": "2026-12-01T10:00:02+00:00"}
+    assert NS._wrote_since([before, own, reply], "bt_s", since) is False
+    steer = {"role": "user", "content": "keep it", "turnId": "bt_s", "steer": True, "at": "2026-12-01T10:00:01+00:00"}
+    assert NS._wrote_since([before, own, steer, reply], "bt_s", since) is True
+    later = {"role": "user", "content": "next", "turnId": "bt_1", "at": "2026-12-01T11:00:00"}  # naive = UTC
+    assert NS._wrote_since([before, own, reply, later], "bt_s", since) is True
+    assert NS._wrote_since([before, {"role": "user", "content": "?", "turnId": "bt_2"}], "bt_s", since) is True
+
+
+async def test_a_merge_you_took_back_and_kept_working_on_after_a_restart_is_left_as_it_is(app, repo):
+    w = await clash_night(app, repo)
+    engine = app.state.platform.engine
+    rec = left_by_a_closed_iron_jarvis(app, w)
+    wt = w["wt"]
+    git("merge", "--abort", cwd=wt)
+    (wt / "app.py").write_bytes(b"x = 7\n")
+
+    await look(app)
+    now = L.get_settle(engine, rec["id"])
+    assert now.state == L.SETTLE_LEFT, now.words
+    assert now.words == NS.STALE_LEFT_WORDS.format(why="its copy changed since")
+    assert (wt / "app.py").read_bytes() == b"x = 7\n"
+    assert git("rev-parse", "HEAD", cwd=wt) == w["head"]

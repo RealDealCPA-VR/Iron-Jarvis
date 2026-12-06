@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Settle it: a night branch that would clash, settled on its own branch (v1.680.0)
+## Settle it: a night branch that would clash, settled on its own branch (v1.684.0)
 
 On **Coding sessions › Last night**, a task whose branch would clash with
 your main branch (*Merging would clash in a.py*) now offers a quiet press
@@ -154,15 +154,26 @@ the task's own branch as *Merge main into ij/…*, the row says *Settled the
 clash with main: … Merge all can merge it now.*, and the row joins **Merge
 all that passed**. Nothing goes into main and nothing is pushed.
 
-**Otherwise the branch is put back exactly as it was**, and the row says why:
-*Not settled: Its tests failed. Its branch is back as it was.* A file the
-attempt left behind is moved to Iron Jarvis's trash, never deleted. The same
-happens when a clash mark is left in a file, when the reviewer asks for
-changes, when **Emergency stop** is turned on (*Not settled: Emergency stop
-was turned on, so Iron Jarvis stopped settling the clash. Its branch is back
-as it was.*) and when Iron Jarvis closes part way (the next look puts it
-back). If you write to the session yourself while it settles, Iron Jarvis
-stops and leaves the merge in the task's copy for you to finish.
+**Otherwise the branch is put back exactly as it was**, and the row says why,
+for example *Not settled: 2 tests failed after settling it. Its branch is back
+as it was.* Before it puts the branch back, Iron Jarvis keeps every file that
+was changed or made in the task's copy in its trash (the row names the
+folder), so nothing is deleted. The same happens when a clash mark is left in
+a file, when the reviewer asks for changes, when **Emergency stop** is turned
+on (*Not settled: Emergency stop was turned on, so Iron Jarvis stopped
+settling the clash. Its branch is back as it was.*) and when Iron Jarvis
+closes part way.
+
+**Your own work comes first.** If you write to the session yourself while it
+settles, Iron Jarvis stops and leaves the merge in the task's copy for you to
+finish, even when Emergency stop is turned on. When Iron Jarvis closed part
+way, the next look puts the branch back only if the task's copy is exactly as
+Iron Jarvis left it; if you committed there, changed it after taking the
+merge back, or wrote to the session since, it leaves the copy as it is and the
+row says so.
+
+One press runs one reply on the session's own model and, unless the team's
+Review member already read it, one read by the reviewer.
 
 Settle it sends exactly the clash you saw: if the branch or main moved since,
 nothing is settled and the row says to look again. A task settles one
