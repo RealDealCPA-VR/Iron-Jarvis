@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A workflow can wait until something happens (v1.686.0)
+## A workflow can wait until something happens (v1.694.0)
 
 A workflow step can now be a **Wait until**: the run stops at that step and
 carries on by itself when the thing it waits for happens. Nothing is asked of
@@ -181,20 +181,34 @@ you, and you do not need to keep the page open.
   and why, and names the last look that worked, or says it does not know.
   Something that arrives while Iron Jarvis is closed or the computer is
   asleep is missed, and only a file new since the wait began counts. So a
-  wait for something to arrive says it did not happen only when Iron Jarvis
-  was watching for all of it: when the computer slept at any time during the
-  wait (overnight in the middle of it, or past its limit), or Iron Jarvis
-  started again in the middle, the step names each time it was not watching
-  and says it does not know.
-- **Only what this computer can hear.** A wait for an email, a calendar
-  event, a Slack or phone message, or a file in a watched folder needs
-  something here that listens for it (a mailbox that listens, your
-  calendar's link, Slack, a phone destination, folder watching on), as a
-  rule does. Without it the workflow is not saved, and a run's wait stops
-  at once, in the same words, naming the page that sets it up. Iron Jarvis
-  reads again what listens each time it looks at its waits (about every 10
-  minutes, and at the limit): when the listening was off then, the step
-  names that time and says it does not know, not that it did not happen.
+  wait for something to arrive says it did not happen only when, for all of
+  the wait, Iron Jarvis was running, the computer was awake, and something
+  here listened for it each time Iron Jarvis looked at its waits (see below).
+  When the computer slept at any time during the wait (overnight in the
+  middle of it, or past its limit), Iron Jarvis started again in the middle,
+  or nothing listened at one of those looks, the step names each time it was
+  not watching or nothing listened, and says it does not know.
+- **Only what this computer can hear.** A wait for something to arrive
+  needs something here that hears it:
+  - an email, a calendar event, a Slack or a phone message: a mailbox that
+    listens, your calendar's link, Slack, or a phone destination, as a rule
+    does (**Notifications**, or **Rules** for the calendar);
+  - a file in a watched folder: folder watching on, and at least one folder
+    rule (a rule started by a new file) that is switched on; the wait hears
+    a new file in a folder such a rule watches (**Rules**);
+  - a webhook call: at least one webhook made on **Webhooks**;
+  - a download: Your browser paired and not Off, or the Jarvis browser not
+    Off, the two browsers that tell Iron Jarvis when a download finishes
+    (**Browser**);
+  - another task that ends short: nothing to set up.
+
+  Without it the workflow is not saved, and a run's wait stops at once, in
+  the same words, naming the page that sets it up. When Iron Jarvis cannot
+  read what listens, it counts as nothing listening. It reads again what
+  listens each time it looks at its waits (about every 10 minutes, and at
+  the limit): when nothing listened then, the step names that time and says
+  it does not know, not that it did not happen. Listening turned off and on
+  again between two of those looks is not seen.
 - **Outside words stay words.** What the wait quotes from a file, a page or
   an app (a file name, a check's answer, or the words of a check that did not
   work) is handed to later steps as words to read, never as instructions,
