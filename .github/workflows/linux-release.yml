@@ -1,7 +1,13 @@
 name: door-measure (29-b trial, throwaway)
 on:
-  push:
-    branches: [trial/L07-door]
+  workflow_dispatch:
+    inputs:
+      version:
+        required: false
+        default: ""
+      dry_run:
+        required: false
+        default: "true"
 jobs:
   measure:
     runs-on: ubuntu-latest
