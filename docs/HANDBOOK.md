@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## A workflow can wait until something happens (v1.684.0)
+## A workflow can wait until something happens (v1.686.0)
 
 A workflow step can now be a **Wait until**: the run stops at that step and
 carries on by itself when the thing it waits for happens. Nothing is asked of
