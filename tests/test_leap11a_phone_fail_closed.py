@@ -479,6 +479,76 @@ async def test_a_page_the_dashboard_answers_reaches_the_phone_masked(setup):  # 
     assert r.headers["x-leak"] == STARS
 
 
+async def _page_through_door(door, dashboard, accept: str) -> httpx.Response:  # noqa: ANN001
+    async with phone_client(door) as c:
+        await pair(door, c)
+        door._http = httpx.AsyncClient(transport=httpx.MockTransport(dashboard), base_url="http://127.0.0.1:1")
+        try:
+            return await c.get("/chat", headers={"Accept-Encoding": accept})
+        finally:
+            await door._http.aclose()
+            door._http = None
+
+
+async def test_a_page_a_browser_asks_compressed_reaches_the_phone_masked(setup):  # noqa: F811
+    """A phone browser asks for gzip; a dashboard that honours it would send
+    bytes the masker cannot read. The door asks the dashboard for plain bytes
+    (review 1: it passed the phone's Accept-Encoding on)."""
+    import gzip
+
+    _app, door = setup
+    asked: list[str] = []
+
+    def dashboard(request: httpx.Request) -> httpx.Response:
+        enc = request.headers.get("accept-encoding", "")
+        asked.append(enc)
+        body = f"<script>const t='{INSTALL}'</script>".encode()
+        if "gzip" in enc:
+            return httpx.Response(200, headers={"content-type": "text/html", "content-encoding": "gzip"},
+                                  stream=httpx.ByteStream(gzip.compress(body)))
+        return httpx.Response(200, headers={"content-type": "text/html"}, stream=httpx.ByteStream(body))
+
+    r = await _page_through_door(door, dashboard, "gzip, deflate, br")
+    assert asked == ["identity"], asked
+    assert r.status_code == 200, r.text
+    assert INSTALL not in r.text and r.text == f"<script>const t='{STARS}'</script>"
+
+
+async def test_a_page_the_dashboard_compresses_anyway_reaches_the_phone_masked(setup):  # noqa: F811
+    """A dashboard that compresses whatever it was asked: the door reads the
+    plain bytes, masks them, and sends them plain (no content-encoding)."""
+    import gzip
+
+    _app, door = setup
+    body = f"<p>{INSTALL}</p>".encode()
+
+    def dashboard(request: httpx.Request) -> httpx.Response:
+        packed = gzip.compress(body)
+        return httpx.Response(200, headers={"content-type": "text/html", "content-encoding": "gzip",
+                                            "content-length": str(len(packed))},
+                              stream=httpx.ByteStream(packed))
+
+    r = await _page_through_door(door, dashboard, "gzip")
+    assert r.status_code == 200, r.text
+    assert "content-encoding" not in r.headers
+    assert INSTALL not in r.text and r.text == f"<p>{STARS}</p>"
+
+
+async def test_a_page_in_a_compression_the_door_cannot_read_is_refused(setup):  # noqa: F811
+    """A compression the door cannot decode (so cannot mask) is refused in
+    plain words, never passed on with the encoding stripped."""
+    _app, door = setup
+
+    def dashboard(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/html", "content-encoding": "br"},
+                              stream=httpx.ByteStream(b"\x8b\x02\x80" + INSTALL.encode()))
+
+    r = await _page_through_door(door, dashboard, "br")
+    assert r.status_code == 502, r.text
+    assert r.text == PD.PAGE_UNREADABLE
+    assert INSTALL not in r.text
+
+
 def test_the_masker_masks_every_value_of_a_message():
     m = PD._Masker(INSTALL)
     out = m.message({"type": "websocket.close", "code": 1000, "reason": INSTALL,

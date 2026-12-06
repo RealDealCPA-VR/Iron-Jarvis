@@ -355,6 +355,11 @@ def pair_page(words: str = "") -> bytes:
     )
 
 
+#: A dashboard page sent in a compression the door cannot read (and so
+#: cannot mask): refused, never passed on.
+PAGE_UNREADABLE = "Iron Jarvis could not check that page for your phone. Open it on your PC."
+
+
 def on_your_pc_page() -> bytes:
     """A page that has not been checked at 390 px yet."""
     return _page(
@@ -820,8 +825,12 @@ class PhoneDoor:
             return
         drop = {"cookie", "authorization", "host", "origin", "referer", "connection", "keep-alive",
                 "proxy-authorization", "te", "upgrade", "forwarded", "x-forwarded-for", "x-forwarded-host",
-                "x-forwarded-proto"}
+                "x-forwarded-proto", "accept-encoding"}
         fwd = {k: v for k, v in headers.items() if k not in drop}
+        # Plain bytes only: the masker cannot read a compressed body (H-6
+        # review 1: the phone's Accept-Encoding was passed on, so a gzip page
+        # left unmasked).
+        fwd["accept-encoding"] = "identity"
         qs = (scope.get("query_string") or b"").decode("latin-1")
         url = path + (f"?{qs}" if qs else "")
         try:
@@ -833,6 +842,17 @@ class PhoneDoor:
         try:
             hop = {b"connection", b"keep-alive", b"transfer-encoding", b"te", b"trailer", b"upgrade",
                    b"set-cookie", b"proxy-authenticate"}
+            # A dashboard that compresses anyway: read it decoded and send it
+            # plain, so the masker sees every byte; a compression the door
+            # cannot read is refused, never passed on (fail closed).
+            codings = [c.strip().lower() for c in resp.headers.get("content-encoding", "").split(",")]
+            codings = [c for c in codings if c and c != "identity"]
+            if any(c not in ("gzip", "deflate") for c in codings):
+                await _plain(send, 502, PAGE_UNREADABLE)
+                return
+            encoded = bool(codings)
+            if encoded:
+                hop = hop | {b"content-encoding", b"content-length"}
             out: list[tuple[bytes, bytes]] = []
             for k, v in resp.headers.raw:
                 kl = k.lower()
@@ -842,14 +862,16 @@ class PhoneDoor:
                     v = _local_location(v)
                 out.append((kl, v))
             # The dashboard's answer is masked too (H-6: no page carries the
-            # install token today; if one ever did, it would not leave).
+            # install token today; if one ever did, it would not leave: the
+            # door asks for plain bytes, decodes a gzip or deflate answer and
+            # refuses any other compression).
             mask = _Masker(_install_token())
             started = mask.message({"type": "http.response.start", "status": resp.status_code, "headers": out})
             await send({**started, "headers": list(started["headers"]) + list(extra)})
             if method == "HEAD":
                 await send({"type": "http.response.body", "body": b""})
                 return
-            async for chunk in resp.aiter_raw():
+            async for chunk in (resp.aiter_bytes() if encoded else resp.aiter_raw()):
                 await send(mask.message({"type": "http.response.body", "body": chunk, "more_body": True}))
             await send(mask.message({"type": "http.response.body", "body": b""}))
         finally:
