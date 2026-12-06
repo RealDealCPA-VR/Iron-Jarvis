@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.689.0
+
+**Iron Jarvis learns from requests that went wrong, and from how you ask.** Two new groups on **Improvements**, filled as you work.
+
 ## v1.688.0
 
 **Watch and steer coding work from your phone.** On a **paired phone**, Chat › Code opens as it does on your PC: your coding sessions, last night's tasks, a session's changes and its branch, laid out for a phone's width (the changes show one under the other, never side by side).
@@ -77,7 +81,3 @@
 ## v1.671.0
 
 **Load, unload and remove your models, with the room set for you.** Model servers › Models now has an **Installed** card: each model your model server has, whether it is **Loaded** now, and the presses **Load**, **Unload** and **Remove**.
-
-## v1.670.0
-
-**What Jarvis makes in chat is rehearsed before it runs for real.** A rule, a schedule or a goal you ask for in chat now starts as **Ready to rehearse**.
