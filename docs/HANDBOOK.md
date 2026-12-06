@@ -129,6 +129,60 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Act from the board: tonight, or merge it (v1.692.0)
+
+On the **Board**'s **Coding** view you can now drag a card onto **Queued** to
+do that work tonight, or from **Ready to review** onto **Merged** to merge it;
+a card shows exactly what will happen before anything does.
+
+**Do it tonight.** Drag any card onto **Queued**. A card asks first, **Do
+this tonight?**, and says what tonight will do and when it runs:
+
+- A Chat › Code session on a branch of its own **carries on in that same
+  session** tonight, on its own branch, with its own model. Its task's words
+  are *Carry on with: <its title>*; you can change the words on Tonight's
+  list, but not its folder or model (it runs in that session).
+- Anything else (a Build › Code session, a session that works in your folder
+  itself, a night task that ended) becomes **a new night task in its folder**,
+  with a short written summary of the session for the model to read. A Build
+  › Code session's task starts from that session's own branch.
+
+Press **Queue it** and the card moves to Queued; **Not now** does nothing.
+The same work is never on Tonight's list twice: a second try says *That work
+is already on tonight's list.* A pull request, or one attempt of several, is
+not queued on its own. If a folder's night tasks run in the sealed room, a
+session is carried on only when you sealed it (its **⋯** menu, **Sealed
+room**), so its commands run in its own room.
+
+**Merge it.** Drag a card from **Ready to review** onto **Merged**, or press
+**Merge** on the card. A card shows exactly what would be merged: the branch,
+its commits, its files with lines added and removed, the branch it goes into
+and the tests run after it. A clash is said before you press anything.
+Nothing is merged until you press **Merge it**, and only what that card
+showed is merged: if anything moved since, it says *Something changed since
+you looked* and merges nothing. It is merged the way **Merge all that
+passed** merges (in a copy of the folder, the tests after it, your branch
+moved once, nothing pushed), and its result line offers **Undo** the same
+way.
+
+**Every card** has one main button for its lane (**Answer** in Needs you,
+**Merge** in Ready to review) and **Move to…**, which does the same as a
+drag from the keyboard or on a phone: **Queued**, **Merged**, **Stop** while
+it works, and **Open a pull request** (it opens the session, where that
+button is). With the keyboard you can also drag: focus a card, press Space,
+move with the arrow keys and press Space again. Dropping a card anywhere else
+does nothing.
+
+A **project's Board tab** now shows the coding cards of the project's
+folders above its agent runs, and nothing when there are none.
+
+In chat: *"do the cart fix tonight"* — *coding board* lists each card that
+can go on Tonight's list with its id, and the night task card asks once
+before it is queued. A Local only chat does not queue a board card's work
+(it runs on its session's own model).
+
+---
+
 ## Your skills from the very first message in Chat › Code (v1.691.0)
 
 Type **/** in the box a new Chat › Code session starts from, and the same list

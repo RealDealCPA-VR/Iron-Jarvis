@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.692.0
+
+**Act from the board: tonight, or merge it.** On the **Board**'s **Coding** view you can now drag a card onto **Queued** to do that work tonight, or from **Ready to review** onto **Merged** to merge it; a card shows exactly what will happen before anything does.
+
 ## v1.691.0
 
 **Your skills from the very first message in Chat › Code.** Type **/** in the box a new Chat › Code session starts from, and the same list a session shows opens: your skills, the skills of the folder you chose, and your Claude Code commands for it.
@@ -77,7 +81,3 @@
 ## v1.674.0
 
 **Skipping a rehearsal is always your own yes.** When you ask Jarvis in chat to make a rule, a schedule or a goal live at once ("no rehearsal"), or to keep one that waits without rehearsing it, a card now asks you first.
-
-## v1.673.0
-
-**Your coding tools start with the story, and can leave a recap.** Claude Code and Codex in Build now share Iron Jarvis's record of earlier work.

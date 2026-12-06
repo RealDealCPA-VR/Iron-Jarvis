@@ -2,8 +2,9 @@
 
 One read of every piece of coding work as a card in its lane
 (``harness/board``): Chat › Code and Build › Code sessions, Tonight's list,
-their pull requests and attempts. Read only: acting from the board (24-b)
-calls the routes each session already has.
+their pull requests and attempts. This read only reads; acting from the
+board (24-b: a drop on Queued or on Merged) is ``routes/board_act``, and
+Stop calls the routes each session already has.
 
 The handler is a plain ``def``, so FastAPI runs it in the thread pool (the
 read is BLOCKING: SQLite, a transcript read once per change). Answered with
