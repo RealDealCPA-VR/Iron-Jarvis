@@ -240,6 +240,21 @@ class NightTaskRecord(SQLModel, table=True):
     #: (``choice``: ``anyway`` / ``wait``); ``moved``: it started on another
     #: account of the group. Additive; NULL on an older table reads as "".
     forecast_json: str = ""
+    #: Next leaps 24-b (R4.12): queued from the board's Coding view. ``from_card``
+    #: is the card it came from (``code:<thread>``, ``tool:<session>``,
+    #: ``night:<task>``): ONE not-ended task per card. ``continue_thread``: a
+    #: Chat › Code session on its own branch that this task CARRIES ON (no new
+    #: session; its turn starts in that session under the night posture).
+    #: ``model_note``: Release C's written hand-off of the card's session
+    #: (``hosted/tool_switch.build``, already fenced as data), given to the
+    #: model beside the task's words and never shown as them. ``start_from`` /
+    #: ``start_base``: a Build › Code session's own branch the task's branch
+    #: starts from, and the base it names. Additive; NULL reads as "".
+    from_card: str = Field(default="", index=True)
+    continue_thread: str = Field(default="", index=True)
+    model_note: str = ""
+    start_from: str = ""
+    start_base: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     started_at: datetime | None = None
@@ -357,6 +372,14 @@ def view(row: Any) -> dict[str, Any]:
         # Review 3: a held row's read is said as a clock time, never as an
         # age that was true only when it was written.
         "forecast": _forecast_shown(row),
+        # Next leaps 24-b: queued from the board (the card, the session it
+        # carries on, the branch it starts from). The hand-off itself stays
+        # off every page (``has_handoff`` says there is one).
+        "from_card": str(getattr(row, "from_card", "") or ""),
+        "continue_thread": str(getattr(row, "continue_thread", "") or ""),
+        "has_handoff": bool(str(getattr(row, "model_note", "") or "").strip()),
+        "start_from": str(getattr(row, "start_from", "") or ""),
+        "start_base": str(getattr(row, "start_base", "") or ""),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
         "started_at": _iso(row.started_at),
@@ -398,6 +421,10 @@ TOO_LONG = f"A night task's words are at most {MAX_WORDS:,} characters."
 FULL = f"The night list holds at most {MAX_TASKS} tasks. Remove some first."
 #: 26-c: one not-ended task per issue.
 SOURCE_ON_LIST = "That issue is already on tonight's list."
+#: Next leaps 24-b: one not-ended task per board card (and per session it carries on).
+CARD_ON_LIST = "That work is already on tonight's list."
+#: The longest hand-off a task keeps (``hosted/tool_switch.MAX_CHARS`` and its fence).
+MAX_MODEL_NOTE = 16_000
 
 
 def _queued_rows(db: Any) -> list[NightTaskRecord]:
@@ -411,48 +438,98 @@ def add_task(engine: Any, *, folder: str, words: str, provider: str = "", model:
              team: bool = False, try_on: "list[dict[str, str]] | None" = None,
              account: str = "", start_now: bool = False, asked_from: str = "",
              report_json: str = "", source: str = "", source_ref: str = "", source_url: str = "",
-             outside_json: str = "", local_only: bool = False) -> dict[str, Any]:
+             outside_json: str = "", local_only: bool = False, from_card: str = "",
+             continue_thread: str = "", model_note: str = "", start_from: str = "",
+             start_base: str = "") -> dict[str, Any]:
     """Queue one task LAST. The caller checked the folder and the models
     (the route). ``start_now`` / ``asked_from`` / ``report_json``: next leaps
     12-a, a task the phone's Start made (``harness/phone_code``).
     ``source`` / ``source_ref`` / ``source_url`` / ``outside_json``: 26-c, a
     task made from a GitHub issue (``harness/github_issues.queue``); a second
     one for an issue that is still queued or running is refused. H-1:
-    ``local_only`` for a task queued inside Local only work. BLOCKING."""
+    ``local_only`` for a task queued inside Local only work. Next leaps 24-b:
+    ``from_card`` / ``continue_thread`` / ``model_note`` / ``start_from`` /
+    ``start_base`` for a task queued from the board (``routes/night.
+    from_card_task``); a second one for the same card, or one carrying on a
+    session that already has a task queued or running, is refused — the check
+    and the write are ONE transaction under the record lock, so two drops at
+    once queue it once. BLOCKING."""
     text = str(words or "").strip()
     if not text:
         raise NightRefused(NO_WORDS)
     if len(text) > MAX_WORDS:
         raise NightRefused(TOO_LONG, 413)
+    if from_card or continue_thread:
+        with _RECORD_LOCK, session_scope(engine) as db:
+            open_states = (QUEUED, RUNNING)
+            if from_card and db.exec(
+                select(NightTaskRecord.id).where(NightTaskRecord.from_card == str(from_card))
+                .where(NightTaskRecord.state.in_(open_states))  # type: ignore[attr-defined]
+            ).first() is not None:
+                raise NightRefused(CARD_ON_LIST, 409)
+            if continue_thread and db.exec(
+                select(NightTaskRecord.id).where(
+                    (NightTaskRecord.continue_thread == str(continue_thread))
+                    | (NightTaskRecord.thread_id == str(continue_thread)))
+                .where(NightTaskRecord.state.in_(open_states))  # type: ignore[attr-defined]
+            ).first() is not None:
+                raise NightRefused(CARD_ON_LIST, 409)
+            return _insert_task(
+                db, folder=folder, words=text, provider=provider, model=model, team=team, try_on=try_on,
+                account=account, start_now=start_now, asked_from=asked_from, report_json=report_json,
+                source=source, source_ref=source_ref, source_url=source_url, outside_json=outside_json,
+                local_only=local_only, from_card=from_card, continue_thread=continue_thread,
+                model_note=model_note, start_from=start_from, start_base=start_base,
+            )
     with session_scope(engine) as db:
+        return _insert_task(
+            db, folder=folder, words=text, provider=provider, model=model, team=team, try_on=try_on,
+            account=account, start_now=start_now, asked_from=asked_from, report_json=report_json,
+            source=source, source_ref=source_ref, source_url=source_url, outside_json=outside_json,
+            local_only=local_only,
+        )
+
+
+def _insert_task(db: Any, *, folder: str, words: str, provider: str = "", model: str = "",
+                 team: bool = False, try_on: "list[dict[str, str]] | None" = None,
+                 account: str = "", start_now: bool = False, asked_from: str = "",
+                 report_json: str = "", source: str = "", source_ref: str = "", source_url: str = "",
+                 outside_json: str = "", local_only: bool = False, from_card: str = "",
+                 continue_thread: str = "", model_note: str = "", start_from: str = "",
+                 start_base: str = "") -> dict[str, Any]:
+    """:func:`add_task`'s write, inside the caller's transaction: the list's
+    size, an issue already on the list, then the row, LAST."""
+    total = len(db.exec(select(NightTaskRecord.id)).all())
+    if total >= MAX_TASKS:
+        _prune_ended(db, keep=MAX_TASKS - 1)
         total = len(db.exec(select(NightTaskRecord.id)).all())
         if total >= MAX_TASKS:
-            _prune_ended(db, keep=MAX_TASKS - 1)
-            total = len(db.exec(select(NightTaskRecord.id)).all())
-            if total >= MAX_TASKS:
-                raise NightRefused(FULL, 409)
-        if source and source_ref:
-            twin = db.exec(
-                select(NightTaskRecord.id).where(NightTaskRecord.source_ref == str(source_ref))
-                .where(NightTaskRecord.state.in_((QUEUED, RUNNING)))  # type: ignore[attr-defined]
-            ).first()
-            if twin is not None:
-                raise NightRefused(SOURCE_ON_LIST, 409)
-        queued = _queued_rows(db)
-        position = (max((r.position for r in queued), default=0) + 1) if queued else 1
-        row = NightTaskRecord(
-            folder=str(folder), words=text, provider=str(provider or ""), model=str(model or ""),
-            team=bool(team), try_on_json=json.dumps(list(try_on or [])) if try_on else "",
-            position=position, account=str(account or ""),
-            start_now=bool(start_now), asked_from=str(asked_from or ""), report_json=str(report_json or ""),
-            source=str(source or ""), source_ref=str(source_ref or "") if source else "",
-            source_url=str(source_url or "") if source else "", outside_json=str(outside_json or "") if source else "",
-            local_only=local_only is True,
-        )
-        db.add(row)
-        db.commit()
-        db.refresh(row)
-        return view(row)
+            raise NightRefused(FULL, 409)
+    if source and source_ref:
+        twin = db.exec(
+            select(NightTaskRecord.id).where(NightTaskRecord.source_ref == str(source_ref))
+            .where(NightTaskRecord.state.in_((QUEUED, RUNNING)))  # type: ignore[attr-defined]
+        ).first()
+        if twin is not None:
+            raise NightRefused(SOURCE_ON_LIST, 409)
+    queued = _queued_rows(db)
+    position = (max((r.position for r in queued), default=0) + 1) if queued else 1
+    row = NightTaskRecord(
+        folder=str(folder), words=words, provider=str(provider or ""), model=str(model or ""),
+        team=bool(team), try_on_json=json.dumps(list(try_on or [])) if try_on else "",
+        position=position, account=str(account or ""),
+        start_now=bool(start_now), asked_from=str(asked_from or ""), report_json=str(report_json or ""),
+        source=str(source or ""), source_ref=str(source_ref or "") if source else "",
+        source_url=str(source_url or "") if source else "", outside_json=str(outside_json or "") if source else "",
+        local_only=local_only is True,
+        from_card=str(from_card or ""), continue_thread=str(continue_thread or ""),
+        model_note=str(model_note or "")[:MAX_MODEL_NOTE], start_from=str(start_from or ""),
+        start_base=str(start_base or ""),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return view(row)
 
 
 def _prune_ended(db: Any, *, keep: int) -> None:
@@ -515,6 +592,7 @@ def edit_task(engine: Any, task_id: str, changes: dict[str, Any]) -> dict[str, A
             raise NightRefused(RUNNING_EDIT, 409)
         if row.state != QUEUED:
             raise NightRefused(ENDED_EDIT, 409)
+        _board_edit_refusal(row, changes)
         if "words" in changes:
             text = str(changes["words"] or "").strip()
             if not text:
@@ -543,6 +621,38 @@ def edit_task(engine: Any, task_id: str, changes: dict[str, Any]) -> dict[str, A
         db.commit()
         db.refresh(row)
         return view(row)
+
+
+#: Next leaps 24-b: what a task queued from the board keeps as it was queued.
+CONTINUE_FOLDER = "This task carries on a coding session in its own folder, so its folder cannot change."
+CONTINUE_MODEL = (
+    "This task carries on a coding session on that session's own model and account. Change them in the "
+    "session, or add a new task instead."
+)
+START_FROM_FOLDER = "This task starts from a branch of its folder ({branch}), so its folder cannot change."
+
+
+def _board_edit_refusal(row: Any, changes: dict[str, Any]) -> None:
+    """A task queued from the board (24-b): a task that carries on a session
+    keeps its folder, model, account and one model (it runs in that session,
+    on its own model); one that starts from a session's branch keeps its
+    folder (the branch is that repository's). Only a CHANGE is refused (the
+    edit form sends every field). Raises :class:`NightRefused`. Pure."""
+    from .sessions import folder_key
+
+    folder_changed = "folder" in changes and folder_key(str(changes["folder"] or "")) != folder_key(
+        str(row.folder or ""))
+    if str(getattr(row, "continue_thread", "") or ""):
+        if folder_changed:
+            raise NightRefused(CONTINUE_FOLDER, 409)
+        for key in ("provider", "model", "account"):
+            if key in changes and str(changes[key] or "") != str(getattr(row, key, "") or ""):
+                raise NightRefused(CONTINUE_MODEL, 409)
+        if "try_on" in changes and list(changes["try_on"] or []):
+            raise NightRefused(CONTINUE_MODEL, 409)
+    branch = str(getattr(row, "start_from", "") or "")
+    if branch and folder_changed:
+        raise NightRefused(START_FROM_FOLDER.format(branch=branch), 409)
 
 
 def remove_task(engine: Any, task_id: str) -> None:
@@ -616,6 +726,19 @@ def set_session(engine: Any, task_id: str, *, thread_id: str = "", turn_id: str 
         row.updated_at = utcnow()
         db.add(row)
         db.commit()
+
+
+def model_note_of(engine: Any, task_id: str) -> str:
+    """Next leaps 24-b: the hand-off a task queued from the board carries
+    (already fenced as data), "" for none. Never on a page. BLOCKING; never
+    raises."""
+    try:
+        with session_scope(engine) as db:
+            row = db.get(NightTaskRecord, str(task_id or ""))
+            return str(getattr(row, "model_note", "") or "") if row is not None else ""
+    except Exception:  # noqa: BLE001 — no note is the task's own words alone
+        log.warning("a night task's hand-off could not be read", exc_info=True)
+        return ""
 
 
 def set_main_before(engine: Any, task_id: str, raw: str) -> None:

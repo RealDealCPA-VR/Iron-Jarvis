@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import json
 import logging
 import re
@@ -5421,7 +5422,8 @@ class CreateRefused(Exception):
 
 
 async def create_session_row(d: Any, folder: str, *, title: str, setup: dict[str, Any],
-                             branch: "bool | None") -> "tuple[Any, str]":
+                             branch: "bool | None", start_point: str = "",
+                             base: "str | None" = None) -> "tuple[Any, str]":
     """THE ONE CREATE PATH for a session in ``folder`` (v1.398.0, lifted out
     of the route so the night loop makes its sessions exactly as New session
     does): on its own branch ``ij/<name>`` in a worktree beside the
@@ -5431,7 +5433,11 @@ async def create_session_row(d: Any, folder: str, *, title: str, setup: dict[str
     True: a folder that cannot have a branch is refused in words
     (:class:`CreateRefused`); None: it works in the folder and the second
     value says why ("" otherwise); False: the folder directly, no git call.
-    Every git call is off the loop. Answers ``(row, branch_note)``."""
+    Every git call is off the loop. Answers ``(row, branch_note)``.
+
+    Next leaps 24-b: ``start_point`` / ``base`` (a night task queued from a
+    Build › Code session's card): the new branch starts from that commit and
+    names that base (``branches.start``'s own two, as a branched session's)."""
     from ...harness import branches as B
 
     engine = d.platform.engine
@@ -5450,7 +5456,11 @@ async def create_session_row(d: Any, folder: str, *, title: str, setup: dict[str
         row = await asyncio.to_thread(S.create, engine, folder, title, setup)
         return row, str(info["note"] or "")
     try:
-        started = await asyncio.to_thread(B.start, folder, title=title)
+        if start_point:
+            started = await asyncio.to_thread(
+                functools.partial(B.start, folder, title=title, start_point=start_point, base=base))
+        else:
+            started = await asyncio.to_thread(B.start, folder, title=title)
     except B.GitRefused as exc:
         raise CreateRefused(str(exc), exc.status, exc.details or "") from None
     work = started.pop("folder")

@@ -182,10 +182,24 @@ def preview_view(engine: Any, night: str) -> "dict[str, Any] | None":
             "emergency_stop": False}
 
 
+#: Next leaps 24-b: a merge from the board's Coding view may merge a Build ›
+#: Code session's branch; its step's ``thread_id`` is ``app:<session>``, the
+#: SAME key ``build_app_git`` takes that session's git lock under.
+HOSTED_PREFIX = "app:"
+
+
 def record_session(engine: Any, thread_id: str, changes: dict[str, Any]) -> None:
     """Write a merge's facts onto a night session's git record, onto the facts
     AS STORED NOW (``build_git._record``'s rule); a None value removes the
-    key (Undo). BLOCKING; the caller holds the session's git lock."""
+    key (Undo). BLOCKING; the caller holds the session's git lock.
+
+    24-b: a Build › Code session (``app:<id>``) is written on ITS row
+    (``hosted/store.merge_git(none_removes=True)``) and settled in the coding
+    record under its own id — every writer (the run, a stale record settled,
+    Undo) comes through here."""
+    if str(thread_id or "").startswith(HOSTED_PREFIX):
+        _record_hosted(engine, str(thread_id)[len(HOSTED_PREFIX):], changes)
+        return
     row = S.get_row(engine, thread_id)
     if row is None:
         return
@@ -207,6 +221,22 @@ def record_session(engine: Any, thread_id: str, changes: dict[str, Any]) -> None
         # no branch the user kept: the rows this merge kept are not decided
         # again (review 3 of 25-a).
         unsettle_kept(engine, thread_id)
+
+
+def _record_hosted(engine: Any, sid: str, changes: dict[str, Any]) -> None:
+    """:func:`record_session` for a Build › Code session. BLOCKING."""
+    from ...hosted import session_git as SG
+    from ...hosted import store as HSTORE
+
+    row = HSTORE.get(engine, sid)
+    if row is None or SG.facts_of(row) is None:
+        return
+    HSTORE.merge_git(engine, sid, {k: (None if v is None else str(v)) for k, v in changes.items()},
+                     none_removes=True)
+    if changes.get("merged_at"):
+        settle_kept(engine, sid)
+    elif "merged_at" in changes or changes.get("merge_reversed"):
+        unsettle_kept(engine, sid)
 
 
 def _coding_record() -> Any:
@@ -322,7 +352,8 @@ def _run_locked(d: Any, record_id: str, land: dict[str, Any], stop: threading.Ev
             h.release()
 
 
-async def _run(d: Any, record_id: str, land: dict[str, Any], thread_ids: list[str], stop: threading.Event) -> None:
+async def _run(d: Any, record_id: str, land: dict[str, Any], thread_ids: list[str], stop: threading.Event,
+               on_end: Any = None) -> None:
     """The background merge. ``record_id`` is in ``_ACTIVE`` from BEFORE its
     record was written (a summary read meanwhile never takes it for one a
     closed Iron Jarvis left running) until it ends."""
@@ -346,6 +377,11 @@ async def _run(d: Any, record_id: str, land: dict[str, Any], thread_ids: list[st
         for tid in thread_ids:
             _GIT_ACTING.discard(tid)
             _STARTING.discard(tid)
+        if on_end is not None:
+            try:
+                on_end()
+            except Exception:  # noqa: BLE001 — a hold given back never fails the merge's end
+                log.warning("a merge's hold could not be given back", exc_info=True)
 
 
 def _emergency(d: Any) -> bool:
@@ -365,17 +401,44 @@ def _busy_title(d: Any, steps: list[dict[str, Any]]) -> str:
 
     for s in steps:
         tid = str(s.get("thread_id") or "")
+        if tid.startswith(HOSTED_PREFIX):
+            # 24-b: a Build › Code session merged from the board.
+            if tid in _GIT_ACTING or hosted_busy(d, tid[len(HOSTED_PREFIX):]):
+                return L._quote(str(s.get("title") or "A task"))
+            continue
         if tid and (tid in _GIT_ACTING or tid in _COMPACTING or tid in _STARTING or _running_turn(d, tid)):
             return L._quote(str(s.get("title") or "A task"))
     return ""
 
 
+def hosted_busy(d: Any, sid: str) -> bool:
+    """24-b: a Build › Code session whose branch may not be merged now: a
+    reply running, a press holding it (``live.claim``), its tool still
+    working by itself, or Iron Jarvis checking its tests. Never starts the
+    service (``platform.hosted``). Never raises (busy when unsure)."""
+    svc = getattr(d.platform, "hosted", None)
+    if svc is None:
+        return False
+    try:
+        live = svc.live.get(sid)
+        if live is not None:
+            if live.turn is not None and live.turn.running:
+                return True
+            if str(getattr(live, "claim", "") or ""):
+                return True
+            if live.running and live.keeps_working(svc.clock()):
+                return True
+        from ...hosted import proof as PROOF
+
+        return bool(PROOF.checking(svc, sid))
+    except Exception:  # noqa: BLE001 — unsure: busy (nothing is merged)
+        log.debug("could not tell whether Build › Code session %s is busy", sid, exc_info=True)
+        return True
+
+
 async def land(d: Any, night: str, preview_id: str) -> Any:
     """POST …/land: see the module's words. On the loop: the claims; off it:
     every read and write."""
-    from .build import _STARTING
-    from .build_git import _GIT_ACTING
-
     engine = d.platform.engine
     if _emergency(d):
         return JSONResponse(status_code=409, content={"detail": L.EMERGENCY_ON})
@@ -389,6 +452,24 @@ async def land(d: Any, night: str, preview_id: str) -> Any:
                                                       "preview": fresh})
     if target.get("blocked"):
         return JSONResponse(status_code=409, content={"detail": target["blocked"], "preview": fresh})
+    return await start_landing(d, night, target, preview_id)
+
+
+async def start_landing(d: Any, night: str, target: dict[str, Any], preview_id: str, *,
+                        on_end: Any = None) -> Any:
+    """Start ONE previewed landing (``target``, a fresh preview whose id the
+    press named): Merge all's and (24-b) the board's one-branch merge. On the
+    loop: the claims; off it: every read and write. ``on_end`` runs when the
+    background merge ends (the board gives a Build › Code session's hold
+    back). Answers 202 with the record, or a refusal in words."""
+    from .build import _STARTING
+    from .build_git import _GIT_ACTING
+
+    engine = d.platform.engine
+    if _emergency(d):
+        return JSONResponse(status_code=409, content={"detail": L.EMERGENCY_ON})
+    if target.get("blocked"):
+        return JSONResponse(status_code=409, content={"detail": target["blocked"]})
     steps = [s for s in target["steps"] if s.get("ready")]
     if not steps:
         return JSONResponse(status_code=409, content={"detail": L.NOTHING_READY})
@@ -420,7 +501,7 @@ async def land(d: Any, night: str, preview_id: str) -> Any:
             _GIT_ACTING.discard(tid)
             _STARTING.discard(tid)
         raise
-    task = asyncio.create_task(_run(d, rid, target, thread_ids, stop), name=f"ij-merge-all-{rid}")
+    task = asyncio.create_task(_run(d, rid, target, thread_ids, stop, on_end), name=f"ij-merge-all-{rid}")
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     return JSONResponse(status_code=202, content={"merge": rec})

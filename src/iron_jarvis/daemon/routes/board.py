@@ -30,11 +30,28 @@ def coding_view(d: Any, *, folder: str = "", project_id: str = "") -> dict[str, 
     platform = d.platform
     svc = getattr(platform, "hosted", None)
     return BD.cards(platform.engine, svc, folder=str(folder or "").strip()[:4096],
-                    project_id=str(project_id or "").strip()[:200], states=TURNS.thread_states())
+                    project_id=str(project_id or "").strip()[:200], states=TURNS.thread_states(),
+                    turns=running_turns(d))
+
+
+def running_turns(d: Any) -> dict[str, str]:
+    """24-b: ``{thread id: running turn id}`` of every Chat › Code reply this
+    Iron Jarvis runs (a card's Stop names its turn). Never raises."""
+    try:
+        from .chat import _turn_logs
+
+        return {str(lg.thread_id): str(lg.turn_id) for lg in _turn_logs(d).running() if lg.thread_id}
+    except Exception:  # noqa: BLE001 — no Stop on the card is the honest fallback
+        return {}
 
 
 def register(app: FastAPI, d: Any) -> None:
     BD.install()
+    # 24-b (R4.12): acting from the board (its merge card, what a drop on
+    # Queued would do).
+    from . import board_act
+
+    board_act.register(app, d)
 
     @app.get("/board/coding")
     def board_coding(request: Request, folder: str = "", project_id: str = "") -> Response:

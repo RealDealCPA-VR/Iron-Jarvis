@@ -232,10 +232,13 @@ def _git_view(row: HostedSessionRecord) -> dict[str, Any]:
     return out
 
 
-def merge_git(engine: Any, sid: str, changes: dict[str, Any]) -> HostedSessionRecord | None:
+def merge_git(engine: Any, sid: str, changes: dict[str, Any], *,
+              none_removes: bool = False) -> HostedSessionRecord | None:
     """22-b: write ``changes`` onto the session's git facts AS STORED NOW (one
     transaction; a value of None is left as it was). Only the git routes call
-    this. None when the row is gone."""
+    this. None when the row is gone. Next leaps 24-b: ``none_removes`` — a
+    value of None REMOVES that key (a merge from the board taken back by its
+    Undo, ``routes/night_land.record_session``)."""
     ensure_table(engine)
     with session_scope(engine) as db:
         row = db.get(HostedSessionRecord, str(sid or ""))
@@ -248,6 +251,10 @@ def merge_git(engine: Any, sid: str, changes: dict[str, Any]) -> HostedSessionRe
         if not isinstance(data, dict):
             data = {}
         data.update({k: v for k, v in changes.items() if v is not None})
+        if none_removes:
+            for k, v in changes.items():
+                if v is None:
+                    data.pop(k, None)
         row.git_json = json.dumps(data, sort_keys=True)
         row.updated_at = utcnow()
         db.add(row)

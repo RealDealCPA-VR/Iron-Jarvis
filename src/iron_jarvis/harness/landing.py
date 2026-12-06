@@ -630,42 +630,56 @@ def _preview_folder(engine: Any, night: str, key: str, group: list[dict[str, Any
             # 25-b: the merge under way in its copy is Iron Jarvis's own.
             left.append({**item, "why": f"Iron Jarvis is settling its clash with {base}."})
             continue
-        head = _rev(repo, f"refs/heads/{f.get('branch', '')}")
-        if not head:
-            left.append({**item, "why": "Its branch is gone."})
-            continue
-        before = stopped.get(item["task_id"])
-        if before and str(before.get("head") or "") == head:
-            left.append({**item, "why": f"Your last merge stopped at it: {before.get('words') or 'its tests failed'}"})
-            continue
-        if not base_sha:
-            steps.append({**item, "head": head, "ready": False, "commits": [], "commit_count": 0, "files": [],
-                          "file_count": 0, "added": 0, "removed": 0, "clash": [], "deps": []})
-            continue
-        if B._g(["merge-base", "--is-ancestor", head, base_sha], repo, reads=True).ok:
-            left.append({**item, "why": f"{base} already has everything on it."})
-            continue
-        wt = Path(f.get("worktree", ""))
-        if wt.is_dir() and not f.get("removed_at") and B._porcelain(wt):
-            left.append({**item, "why": "Its copy of the folder has changes that are not committed yet. Open it "
-                                        "and commit them first."})
-            continue
-        mb = B._g(["merge-base", base_sha, head], repo, reads=True)
-        since = mb.out.strip() if mb.ok and mb.out.strip() else base_sha
-        commits, commit_count = _commits(repo, base_sha, head)
-        files = B.commit_files(repo, since, head, cap=FILES_SHOWN)
-        check = B.merge_check(repo, base_sha, head)
-        steps.append({
-            **item, "head": head, "head_short": _short(head), "ready": bool(check["clean"]),
-            "commits": commits, "commit_count": commit_count,
-            "files": files["files"], "file_count": files["count"], "added": files["added"],
-            "removed": files["removed"],
-            "clash": list(check["files"]), "clash_words": "" if check["clean"] else clash_words(check["files"]),
-            "deps": _deps(files["files"]),
-            # 25-b: the consent of this row's Settle it press (a clash only).
-            "settle_id": "" if check["clean"] else settle_id(night, key, repo, base, base_sha, item["task_id"],
-                                                               head, cmd["command"]),
-        })
+        kind, got = _branch_step(repo, base, base_sha, item, f, stopped=stopped, night=night, key=key,
+                                 command=cmd["command"])
+        (steps if kind == "step" else left).append(got)
+    return _finish_landing(land, steps, night=night, key=key, repo=repo, base=base, base_sha=base_sha,
+                           command=cmd["command"])
+
+
+def _branch_step(repo: str, base: str, base_sha: str, item: dict[str, Any], f: dict[str, str], *,
+                 stopped: dict[str, dict[str, Any]], night: str, key: str,
+                 command: str) -> "tuple[str, dict[str, Any]]":
+    """ONE branch against the base, read from git (no write): ``("left",
+    {…, why})`` when it is not offered, else ``("step", step)`` with its
+    commits, files, lines, clash and head. Merge all's preview and (24-b) the
+    board's one-branch preview both build their steps here. BLOCKING."""
+    head = _rev(repo, f"refs/heads/{f.get('branch', '')}")
+    if not head:
+        return "left", {**item, "why": "Its branch is gone."}
+    before = stopped.get(item["task_id"])
+    if before and str(before.get("head") or "") == head:
+        return "left", {**item, "why": f"Your last merge stopped at it: {before.get('words') or 'its tests failed'}"}
+    if not base_sha:
+        return "step", {**item, "head": head, "ready": False, "commits": [], "commit_count": 0, "files": [],
+                        "file_count": 0, "added": 0, "removed": 0, "clash": [], "deps": []}
+    if B._g(["merge-base", "--is-ancestor", head, base_sha], repo, reads=True).ok:
+        return "left", {**item, "why": f"{base} already has everything on it."}
+    wt = Path(f.get("worktree", ""))
+    if wt.is_dir() and not f.get("removed_at") and B._porcelain(wt):
+        return "left", {**item, "why": "Its copy of the folder has changes that are not committed yet. Open it "
+                                       "and commit them first."}
+    mb = B._g(["merge-base", base_sha, head], repo, reads=True)
+    since = mb.out.strip() if mb.ok and mb.out.strip() else base_sha
+    commits, commit_count = _commits(repo, base_sha, head)
+    files = B.commit_files(repo, since, head, cap=FILES_SHOWN)
+    check = B.merge_check(repo, base_sha, head)
+    return "step", {
+        **item, "head": head, "head_short": _short(head), "ready": bool(check["clean"]),
+        "commits": commits, "commit_count": commit_count,
+        "files": files["files"], "file_count": files["count"], "added": files["added"],
+        "removed": files["removed"],
+        "clash": list(check["files"]), "clash_words": "" if check["clean"] else clash_words(check["files"]),
+        "deps": _deps(files["files"]),
+        # 25-b: the consent of this row's Settle it press (a clash only).
+        "settle_id": "" if check["clean"] else settle_id(night, key, repo, base, base_sha, item["task_id"],
+                                                           head, command),
+    }
+
+
+def _finish_landing(land: dict[str, Any], steps: list[dict[str, Any]], *, night: str, key: str, repo: str,
+                    base: str, base_sha: str, command: str) -> dict[str, Any]:
+    """A landing's steps, counts, what blocks it now and its id. BLOCKING."""
     ready = [s for s in steps if s.get("ready")]
     land["steps"] = steps
     land["ready"] = len(ready)
@@ -677,8 +691,73 @@ def _preview_folder(engine: Any, night: str, key: str, group: list[dict[str, Any
             "A branch here changes a dependency file. Its tests run with your folder's installed packages, "
             "not new ones."
         )
-    land["id"] = preview_id(night, key, repo, base, base_sha, cmd["command"], steps) if ready else ""
+    land["id"] = preview_id(night, key, repo, base, base_sha, command, steps) if ready else ""
     return land
+
+
+#: Next leaps 24-b: the board's merges are kept with Merge all's (the same
+#: record, the same Undo) under this key, never a night's date: no night's
+#: summary lists them.
+BOARD_NIGHT = "board"
+
+
+def preview_branch(engine: Any, night: str, item: dict[str, Any], facts: "dict[str, str] | None",
+                   records: list[Any]) -> dict[str, Any]:
+    """THE ONE-BRANCH FORM of the preview (24-b, the board's drop on Merged):
+    the same landing as :func:`preview` makes for a folder, for ONE session's
+    branch (``item``: ``task_id`` = the board card's id, ``thread_id`` = the
+    session's git-lock key, ``title``), into the base it started from. What
+    keeps it from being merged is said, with no step: the branch thrown away,
+    already merged (or merged and reversed), started from a commit, the
+    repository not there. Reads only. BLOCKING; ``GitRefused`` when git
+    cannot read the repository."""
+    from .sessions import folder_key
+
+    f = dict(facts or {})
+    folder = str(f.get("checkout") or "")
+    key = folder_key(folder)
+    land: dict[str, Any] = {
+        "night": night, "folder": folder, "folder_key": key,
+        "folder_name": os.path.basename(os.path.normpath(folder)) or folder,
+        "left": [], "merged": [], "steps": [], "total": 1, "blocked": "", "settles": {},
+    }
+    empty = {"id": "", "ready": 0, "green": 0, "repo": "", "base": "", "base_sha": "", "command": "",
+             "command_words": "", "into": "", "timeout_s": 0}
+    why = ""
+    if not f:
+        why = "Its session or its branch is gone."
+    elif f.get("removed_at"):
+        why = "Its folder was thrown away."
+    elif merge_reversed(f):
+        why = reversed_words(f).replace("Merge all leaves it out", "it cannot be merged again")
+    elif f.get("merged_at"):
+        land["merged"].append({**item, "into": f.get("merged_into") or ""})
+        land.update(empty, total=0)
+        return land
+    elif not f.get("base"):
+        why = "It started from a commit, not from a branch, so there is nothing to merge it into."
+    if why:
+        land["left"].append({**item, "why": why})
+        land.update(empty)
+        return land
+    repo = f.get("main") or f.get("repo") or ""
+    base = f.get("base") or ""
+    if not repo or not Path(repo).is_dir():
+        raise B.GitRefused(f"The repository at {repo or folder} is not there right now, so nothing can be merged.")
+    base_sha = _rev(repo, f"refs/heads/{base}")
+    cmd = command_for(engine, folder or repo)
+    land.update(repo=repo, checkout=folder or repo, base=base, base_sha=base_sha,
+                into=into_words(base, folder or repo), command=cmd["command"], command_words=cmd["words"],
+                timeout_s=cmd["timeout_s"])
+    item = {**item, "branch": f.get("branch", "")}
+    kind, got = _branch_step(repo, base, base_sha, item, f, stopped=stopped_tasks(records), night=night,
+                             key=key, command=cmd["command"])
+    if kind == "left":
+        land["left"].append(got)
+        land.update(id="", ready=0, green=0, blocked=_blocked(repo, base, base_sha), base_short=_short(base_sha))
+        return land
+    return _finish_landing(land, [got], night=night, key=key, repo=repo, base=base, base_sha=base_sha,
+                           command=cmd["command"])
 
 
 def _blocked(repo: str, base: str, base_sha: str) -> str:

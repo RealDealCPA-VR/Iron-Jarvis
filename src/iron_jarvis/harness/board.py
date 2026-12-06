@@ -492,7 +492,8 @@ def _pr_chip(url: str, number: str, checks: str) -> "dict[str, Any] | None":
 
 
 def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "",
-          states: "dict[str, dict[str, bool]] | None" = None, now: "datetime | None" = None) -> dict[str, Any]:
+          states: "dict[str, dict[str, bool]] | None" = None, now: "datetime | None" = None,
+          turns: "dict[str, str] | None" = None) -> dict[str, Any]:
     """The Coding view: ``{cards, parents, counts, truncated}``. Each card:
     ``{id, kind, lane, title, tool, folder, folder_name, branch, pr, check,
     why, at, thread_id | session_id | task_id}``; ``parents`` maps a nested
@@ -500,7 +501,13 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     ``folder`` / ``project_id`` keep only that folder's (or project's)
     cards. ``states``: the turn registry's ``thread_states()`` (the route
     passes it); ``svc``: the running Build › Code service, for its live
-    state. BLOCKING."""
+    state. BLOCKING.
+
+    24-b: each card also says what can be done from it (:func:`acts_of`):
+    ``tonight`` (a drop on Queued queues it), ``merge`` (a drop from Ready to
+    review on Merged opens its merge card) and ``stop`` (``night`` | ``turn``
+    | ``tool`` | ""), with ``turn_id`` for a running Chat › Code reply
+    (``turns``: ``{thread id: running turn id}``, the route passes it)."""
     from ..core.models import BUILD_SURFACE, ChatThreadRecord
     from . import branches as B
     from . import night as N
@@ -531,7 +538,10 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         truncated, tasks = True, tasks[:MAX_PER_KIND]
     night_by_thread: dict[str, dict[str, Any]] = {}
     for t in tasks:
-        tid = str(t.get("thread_id") or "")
+        # 24-b: a task queued from the board that carries on a session is that
+        # session's card from the moment it is queued (ONE card per piece of
+        # work), before its turn names the session.
+        tid = str(t.get("thread_id") or t.get("continue_thread") or "")
         if tid and tid not in night_by_thread:  # newest-shown first: running, queued, newest ended
             night_by_thread[tid] = t
     ci = _ci_rows(engine)
@@ -602,6 +612,11 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         night_turn = str((task or {}).get("turn_id") or "")
         carried_on = bool(night_turn) and any(
             t and t != night_turn for t in (str(rec.get("turn") or ""), str(lf.get("turn") or "")))
+        if not night_turn and str((task or {}).get("continue_thread") or "") == tid:
+            # 24-b: a carry-on that ended before its turn started (refused in
+            # words): the session's own work after it decides.
+            ended = _aware((task or {}).get("ended_at"))
+            carried_on = ended is not None and (_aware(updated) or ended) > ended
         if night_state in (N.FAILED, N.NEEDS_YOU) and not merged_at and not thrown and not carried_on:
             from .night_morning import summary_row
 
@@ -644,6 +659,15 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         }
         if task:
             card["task_id"] = str(task.get("id") or "")
+        on_list = night_state in (N.QUEUED, N.RUNNING)
+        card.update(acts_of(
+            KIND_CODE, lane, own_branch=bool(git) and not thrown, base=str((git or {}).get("base") or ""),
+            merged=bool(merged_at), on_list=on_list, folderless=is_folderless(row),
+            stop=("night" if night_state == N.RUNNING else
+                  "turn" if (turns or {}).get(tid) and facts["running"] else ""),
+        ))
+        if card["stop"] == "turn":
+            card["turn_id"] = str((turns or {}).get(tid) or "")
         pieces.append(card)
         att = facts["attempts"]
         if att is not None:
@@ -653,7 +677,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
                     "title": f"Attempt: {item.get('label') or 'a model'}", "tool": TOOL_JARVIS,
                     "folder": shown, "branch": "", "pr": None, "check": "",
                     "why": "It finished." if item.get("finished") else (item.get("ended") or "It did not finish."),
-                    "at": _iso(updated), "thread_id": tid,
+                    "at": _iso(updated), "thread_id": tid, **acts_of(KIND_ATTEMPT, lane),
                 }
                 pieces.append(child)
                 parents[child["id"]] = card["id"]
@@ -661,7 +685,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     # ---- night tasks with no session card --------------------------------
     archived_ids = {str(r[0]) for r in chat_rows if r[3] is not None}
     for t in tasks:
-        tid = str(t.get("thread_id") or "")
+        tid = str(t.get("thread_id") or t.get("continue_thread") or "")
         if tid and tid in seen_threads:
             continue  # ONE card per piece of work: the session's
         if tid and tid in archived_ids:
@@ -688,6 +712,8 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "folder": str(t.get("folder") or ""), "branch": str(t.get("branch") or ""), "pr": None, "check": "",
             "why": why_of(facts, lane), "at": str(t.get("updated_at") or t.get("created_at") or ""),
             "task_id": str(t.get("id") or ""), "thread_id": tid, "night": True,
+            **acts_of(KIND_NIGHT, lane, on_list=state in (N.QUEUED, N.RUNNING),
+                      from_issue=bool(t.get("source")), stop="night" if state == N.RUNNING else ""),
         })
 
     # ---- a pull request whose session is archived ------------------------
@@ -709,6 +735,7 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "tool": TOOL_JARVIS, "folder": "", "branch": str(getattr(watch, "branch", "") or ""),
             "pr": _pr_chip(pr.get("url", ""), pr.get("number", ""), pr.get("checks", "")),
             "check": "", "why": why_of(facts, lane), "at": _iso(watch.updated_at), "thread_id": tid,
+            **acts_of(KIND_PR, lane),
         })
 
     # ---- Build › Code sessions -------------------------------------------
@@ -792,6 +819,8 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
             "check": counts or (CHECK_PASSED_WORDS if rec["check"] == "passed"
                                 else CHECK_FAILED_WORDS if rec["check"] == "failed" else ""),
             "why": why_of(facts, lane), "at": _iso(getattr(r, "updated_at", None)), "session_id": sid,
+            **acts_of(KIND_TOOL, lane, own_branch=bool(git) and not thrown, base=str((git or {}).get("base") or ""),
+                      merged=bool(merged_at), stop="tool" if running else ""),
         }
         pieces.append(card)
         lead = str(getattr(r, "handed_from", "") or "")
@@ -831,6 +860,35 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
     return {"cards": pieces, "parents": parents, "counts": counts, "truncated": truncated}
 
 
+def acts_of(kind: str, lane: str, *, own_branch: bool = False, base: str = "", merged: bool = False,
+            on_list: bool = False, folderless: bool = False, from_issue: bool = False,
+            stop: str = "") -> dict[str, Any]:
+    """What a card can be moved to or have done from the board (24-b, R4.12),
+    by ONE rule. Pure.
+
+    * ``tonight`` — a drop on Queued queues it for tonight
+      (``POST /build/night {from}``): a Chat › Code or Build › Code session
+      not already on Tonight's list (a Chat › Code session with no folder of
+      its own cannot), or a night task that ended (not one made from a GitHub
+      issue: that one is queued again from the issue). Never a pull request
+      of an archived session or one attempt of several.
+    * ``merge`` — a drop from Ready to review on Merged opens the merge card:
+      a session in Ready to review on its OWN branch (not thrown away, not
+      merged, started from a branch).
+    * ``stop`` — what Stop ends while it works: ``night`` (its night task),
+      ``turn`` (a Chat › Code reply), ``tool`` (a Build › Code reply)."""
+    tonight = False
+    if kind == KIND_CODE:
+        tonight = not on_list and lane != QUEUED and not folderless
+    elif kind == KIND_TOOL:
+        tonight = lane != QUEUED
+    elif kind == KIND_NIGHT:
+        tonight = not on_list and lane != QUEUED and not from_issue
+    merge = (kind in (KIND_CODE, KIND_TOOL) and lane == READY and own_branch and bool(base) and not merged)
+    return {"tonight": bool(tonight), "merge": bool(merge),
+            "stop": stop if lane == WORKING and stop in ("night", "turn", "tool") else ""}
+
+
 def words(view: dict[str, Any], *, folder: str = "") -> str:
     """The board in a few sentences, by lane with counts (chat's
     ``coding_board``). Pure."""
@@ -856,6 +914,7 @@ def words(view: dict[str, Any], *, folder: str = "") -> str:
 
 
 __all__ = [
-    "LANES", "LANE_WORDS", "MAX_PER_KIND", "MERGED_SHOWN_DAYS", "cards", "count_words", "install", "lane_of",
+    "LANES", "LANE_WORDS", "MAX_PER_KIND", "MERGED_SHOWN_DAYS", "acts_of", "cards", "count_words", "install",
+    "lane_of",
     "line_facts", "why_of", "words",
 ]

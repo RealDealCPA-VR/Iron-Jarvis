@@ -1121,6 +1121,13 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
     _STARTING_TASKS.add(tid)
     try:
         try:
+            if str(task.get("continue_thread") or ""):
+                # Next leaps 24-b: a task queued from the board that CARRIES ON
+                # a Chat › Code session on its own branch: no new session, its
+                # turn starts in that session under the night posture.
+                turn_id = await _start_continued(d, task)
+                await _after_start(d, task, turn_id)
+                return True
             folder = S.resolved_folder(task["folder"])
             problem = await asyncio.to_thread(S.folder_problem, folder)
             if problem:
@@ -1164,8 +1171,13 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                     raise
                 moved = False
                 setup = await asyncio.to_thread(_with_initial_account, platform, first_setup, "")
+            # Next leaps 24-b: a task queued from a Build › Code session's card
+            # starts from that session's own branch (its commits), named now.
+            start_point = await _start_point(task)
             row, _note = await create_session_row(
                 d, folder, title=title_of(task["words"]), setup=setup, branch=True,
+                start_point=start_point,
+                base=(str(task.get("start_base") or "") or None) if start_point else None,
             )
             if moved and plan.keep:
                 await asyncio.to_thread(_keep_moved, engine, tid, plan.keep)
@@ -1211,6 +1223,7 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                 # (``github_issues.model_note``); a flagged body starts the
                 # turn at LOW trust, which ends the task "needs you".
                 issue_note, issue_flagged = "", False
+                board_note = await asyncio.to_thread(N.model_note_of, engine, tid)
                 if task.get("source") == GI.SOURCE_ISSUE:
                     raw = await asyncio.to_thread(GI.outside_json_of, engine, tid)
                     issue_note, issue_flagged = await asyncio.to_thread(
@@ -1230,28 +1243,13 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
                         TEAM_NOTE if task.get("team") else "",
                         SEALED_MODEL_NOTE if sealed else "",  # 29-a: where its commands run
                         issue_note,
+                        # 24-b: Release C's hand-off of the board card's session
+                        # (fenced as data when it was written).
+                        board_note,
                     ) if n),
                     low_trust=GI.FLAGGED_TRUST if issue_flagged else "",
                 )
-            await asyncio.to_thread(N.set_session, engine, tid, turn_id=turn_id)
-            # ... and once more right after: a Cancel (or Emergency stop) that
-            # landed while the turn was being made stops it now, the way the
-            # Cancel route stops a running one. The settle pass ends the task
-            # STOPPED once the turn is over.
-            if _emergency(d):
-                _stop_turn(turn_id, by=_stop_author_of(None, True))
-            elif await _has_stop(engine, tid):
-                try:
-                    now_task = await asyncio.to_thread(N.get_task, engine, tid)
-                except Exception:  # noqa: BLE001 — the stop matters more than its author
-                    now_task = None
-                _stop_turn(turn_id, by=_stop_author_of(now_task, False))
-            elif task.get("from_phone"):
-                # Next leaps 12-a: the phone that pressed Start hears it has
-                # started, and on which branch (``phone_code.deliver``).
-                from ...harness.phone_code import STEP_STARTED, publish_now
-
-                await publish_now(getattr(platform, "event_bus", None), tid, STEP_STARTED)
+            await _after_start(d, task, turn_id)
             return True
         except _StoppedWhileStarting:
             # Nothing started: the task ends STOPPED with the user's own note
@@ -1284,6 +1282,126 @@ async def start_task(d: Any, task: dict[str, Any], plan: Any = None) -> bool:
         return False
     finally:
         _STARTING_TASKS.discard(tid)
+
+
+async def _after_start(d: Any, task: dict[str, Any], turn_id: str) -> None:
+    """Right after a task's turn started (lifted for 24-b's carry-on): the
+    task keeps its turn; a Cancel (or Emergency stop) that landed while the
+    turn was being made stops it now, the way the Cancel route stops a running
+    one (the settle pass ends the task STOPPED once the turn is over); the
+    phone that pressed Start hears it started."""
+    platform = d.platform
+    engine = platform.engine
+    tid = task["id"]
+    await asyncio.to_thread(N.set_session, engine, tid, turn_id=turn_id)
+    if _emergency(d):
+        _stop_turn(turn_id, by=_stop_author_of(None, True))
+    elif await _has_stop(engine, tid):
+        try:
+            now_task = await asyncio.to_thread(N.get_task, engine, tid)
+        except Exception:  # noqa: BLE001 — the stop matters more than its author
+            now_task = None
+        _stop_turn(turn_id, by=_stop_author_of(now_task, False))
+    elif task.get("from_phone"):
+        # Next leaps 12-a: the phone that pressed Start hears it has
+        # started, and on which branch (``phone_code.deliver``).
+        from ...harness.phone_code import STEP_STARTED, publish_now
+
+        await publish_now(getattr(platform, "event_bus", None), tid, STEP_STARTED)
+
+
+#: Next leaps 24-b: why a task that carries on a session did not start.
+CONTINUE_GONE = "The coding session it carries on was deleted, so it did not start."
+CONTINUE_ARCHIVED = "The coding session it carries on was archived, so it did not start. Unarchive it first."
+CONTINUE_NO_BRANCH = (
+    "The coding session it carries on no longer has a branch of its own, so it did not start: a night task "
+    "never works in your folder itself."
+)
+#: Said on the morning row (``_NOT_SEALED_WHY``): a session the user started runs as it did by day.
+CONTINUE_NOT_SEALED = "it carried on a coding session you started, which runs on this PC as it does by day."
+START_FROM_GONE = "The branch it starts from, {branch}, is gone, so it did not start."
+
+
+async def _start_point(task: dict[str, Any]) -> str:
+    """24-b: the commit a task queued from a Build › Code session's card
+    starts from — its branch's newest commit NOW — or "" (the folder's
+    current branch, as every task). A branch that is gone refuses in words
+    (``CreateRefused``). Off the loop."""
+    from ...harness import branches as B
+    from .build import CreateRefused
+
+    branch = str(task.get("start_from") or "")
+    if not branch:
+        return ""
+    folder = S.resolved_folder(str(task.get("folder") or ""))
+
+    def read() -> str:
+        info = B.inspect_folder(folder)
+        root = str(info.get("root") or "")
+        return B._ref_sha(Path(root), f"refs/heads/{branch}") if root else ""  # noqa: SLF001
+
+    sha = await asyncio.to_thread(read)
+    if not sha:
+        raise CreateRefused(START_FROM_GONE.format(branch=branch))
+    return sha
+
+
+async def _start_continued(d: Any, task: dict[str, Any]) -> str:
+    """24-b: start a task that CARRIES ON a Chat › Code session: the session
+    must still be there, not archived, on its own branch with its copy of the
+    folder; the pay limit is the session's own model's; a folder whose night
+    tasks run in a sealed room refuses (a session the user started cannot move
+    into one, and its task never runs unsealed there). Then the task keeps the
+    session and branch and the main folder's state, and its turn starts in
+    that session (``started_by=night``: the night posture, through
+    ``night.running_task_for``). Returns the turn's id; raises
+    ``CreateRefused`` in words, ``SessionBusy`` or ``_StoppedWhileStarting``."""
+    from ...harness import branches as B
+    from ...harness import night_room as NR
+    from .build import CreateRefused, _setup_of, start_build_turn
+
+    platform = d.platform
+    engine = platform.engine
+    tid = task["id"]
+    thread = str(task.get("continue_thread") or "")
+    row = await asyncio.to_thread(S.get_row, engine, thread)
+    if row is None:
+        raise CreateRefused(CONTINUE_GONE)
+    if getattr(row, "archived_at", None) is not None:
+        raise CreateRefused(CONTINUE_ARCHIVED)
+    setup = _setup_of(row)
+    git = B.facts_of(setup)
+    if not git or git.get("removed_at"):
+        raise CreateRefused(CONTINUE_NO_BRANCH)
+    work = S.folder_of(row)
+    problem = await asyncio.to_thread(S.folder_problem, work)
+    if problem:
+        raise CreateRefused(f"This folder cannot be used: {problem}")
+    why = await asyncio.to_thread(pay_problem, platform, *_night_pair(
+        platform, {"provider": setup.get("provider"), "model": setup.get("model")}))
+    if why:
+        raise CreateRefused(why)
+    recipe, _why = await asyncio.to_thread(NR.decide, platform.config, engine, task)
+    if recipe is not None:
+        from .board_act import CONTINUE_SEALED
+
+        raise CreateRefused(CONTINUE_SEALED)
+    while len(_NOT_SEALED_WHY) >= 1000:
+        _NOT_SEALED_WHY.pop(next(iter(_NOT_SEALED_WHY)))
+    _NOT_SEALED_WHY[tid] = CONTINUE_NOT_SEALED
+    await asyncio.to_thread(N.set_session, engine, tid, thread_id=thread, branch=str(git.get("branch") or ""))
+    await asyncio.to_thread(_keep_main_before, engine, tid, git, work)
+    turn_id = "bt_" + secrets.token_hex(8)
+    if await _has_stop(engine, tid):
+        raise _StoppedWhileStarting()
+    await start_build_turn(
+        d, thread, task["words"], turn_id, started_by=N.BY_NIGHT,
+        model_note="\n\n".join(n for n in (
+            TEAM_NOTE if task.get("team") else "",
+            await asyncio.to_thread(N.model_note_of, engine, tid),
+        ) if n),
+    )
+    return turn_id
 
 
 def _keep_moved(engine: Any, task_id: str, keep: dict[str, Any]) -> None:
@@ -1450,6 +1568,23 @@ class NightTaskBody(BaseModel):
     #: (its number; 0 = none). Its words are then Iron Jarvis's own ("Work on
     #: GitHub issue #12."), followed by ``words`` when the user gave some.
     issue: int = Field(default=0, ge=0, le=9_999_999)
+    #: Next leaps 24-b (R4.12): a card of the board's Coding view to do
+    #: tonight (``{kind, id}``): the daemon works out the folder, the words
+    #: and the hand-off from its own records (``routes/board_act.
+    #: plan_from_card``); ``folder`` is then ignored.
+    from_: "NightFrom | None" = Field(default=None, alias="from")
+
+    model_config = {"populate_by_name": True}
+
+
+class NightFrom(BaseModel):
+    """24-b: the board card a task is queued from."""
+
+    kind: str = Field(default="", max_length=20)
+    id: str = Field(default="", max_length=300)
+
+
+NightTaskBody.model_rebuild()
 
 
 class NightTaskPatch(BaseModel):
@@ -1563,7 +1698,13 @@ async def add_night_task(d: Any, body: NightTaskBody, *, local_only: bool = Fals
     branch), the models, the account. Queues it LAST and wakes the loop.
     H-1: ``local_only`` (chat's tool, inside Local only work) is kept on the
     task, so its session runs Local only. Raises
-    :class:`~iron_jarvis.harness.night.NightRefused` in words."""
+    :class:`~iron_jarvis.harness.night.NightRefused` in words.
+
+    Next leaps 24-b: ``body.from_`` (a board card) — the folder, the words,
+    the session it carries on and the hand-off come from Iron Jarvis's own
+    records (``board_act.plan_from_card``); ONE not-ended task per card."""
+    if body.from_ is not None:
+        return await _add_from_card(d, body, local_only=local_only)
     folder = await _check_folder(body.folder)
     picks = _picks(body.try_on)
     if body.issue and picks:
@@ -1585,6 +1726,44 @@ async def add_night_task(d: Any, body: NightTaskBody, *, local_only: bool = Fals
             provider=body.provider.strip(), model=body.model.strip(), team=body.team, try_on=picks,
             account=account, local_only=local_only is True,
         )
+    wake_night_loop()
+    return task
+
+
+#: Next leaps 24-b: a task queued from a board card is that card's work, on one model.
+FROM_ONE_MODEL = "Work queued from the board runs on one model. Pick one model, or none, not several."
+
+
+async def _add_from_card(d: Any, body: NightTaskBody, *, local_only: bool = False) -> dict[str, Any]:
+    """``POST /build/night {from}`` (24-b): queue a board card's work for
+    tonight through the same checks as any task (the folder, the models, the
+    account), then ONE ``add_task`` whose duplicate check and write are one
+    transaction under the record lock. Raises ``NightRefused`` in words."""
+    from .board_act import plan_from_card
+
+    assert body.from_ is not None
+    if body.issue or body.try_on:
+        raise N.NightRefused(FROM_ONE_MODEL)
+    plan = await plan_from_card(d, body.from_.kind, body.from_.id)
+    provider = body.provider.strip() or str(plan.get("provider") or "")
+    model = body.model.strip() or str(plan.get("model") or "")
+    team = bool(body.team or plan.get("team"))
+    account = body.account or str(plan.get("account") or "")
+    if plan.get("continue_thread"):
+        # It runs in its own session, on that session's model and account.
+        if body.provider.strip() or body.model.strip() or body.account:
+            raise N.NightRefused(N.CONTINUE_MODEL, 409)
+    else:
+        await _check_models(d, provider, model, team, [])
+        account = await _check_account(d, account, provider, model, [])
+    words = body.words.strip() or str(plan["words"])
+    task = await asyncio.to_thread(functools.partial(
+        N.add_task, d.platform.engine, folder=plan["folder"], words=words, provider=provider, model=model,
+        team=team, account=account, local_only=local_only is True or plan.get("local_only") is True,
+        from_card=plan["from_card"], continue_thread=str(plan.get("continue_thread") or ""),
+        model_note=str(plan.get("model_note") or ""), start_from=str(plan.get("start_from") or ""),
+        start_base=str(plan.get("start_base") or ""),
+    ))
     wake_night_loop()
     return task
 
