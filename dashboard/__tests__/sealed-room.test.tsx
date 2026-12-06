@@ -87,7 +87,9 @@ import {
   sessionAskWords,
   type SessionSealed,
 } from "@/lib/sealedRoom";
-import { decodePrograms, doorWords, programWords, roomHeadline } from "@/lib/sessionRail";
+import { decodePrograms, doorWords, noDoorWords, programWords, roomHeadline } from "@/lib/sessionRail";
+import { SessionRail } from "@/components/harness/HarnessSessionRail";
+import { showInBrowserPane } from "@/components/harness/BrowserPreview";
 
 const SWITCH = "/build/sessions/s1/sealed";
 const READY: SessionSealed = { held: false, state: "ready", why: "", image: "node:22-bookworm-slim", ports: [5173] };
@@ -270,6 +272,42 @@ describe("the words and the reads", () => {
     expect(got.room?.door[1].address).toBe("");
     expect(doorWords(got.room!.door[0])).toBe("Port 5173 in the room is http://127.0.0.1:54321 on this PC.");
     expect(decodePrograms({ programs: [], others: 0 }).room).toBeUndefined();
+  });
+
+  it("opens the door's page in the session's Browser pane, never a new tab, and says when there is no door", async () => {
+    // Review 1 of 29-b: a new tab goes to the user's own browser in the
+    // desktop app, outside the session's pane.
+    const view = decodeSessionView({ id: "s1", title: "t", sealed: { on: true, state: "ready", image: "node:22" } });
+    if (!view) throw new Error("bad fixture");
+    const room = {
+      on: true, state: "ready", image: "node:22", copy: "C:/w/ij/s1", packages: [], running: true, ports: [5173],
+      door: [{ port: 5173, address: "http://127.0.0.1:54321", listening: true }],
+    };
+    api.gets["/build/sessions/s1/programs"] = { programs: [], others: 0, room };
+    const onOpenPage = vi.fn();
+    render(
+      <SessionRail view={view} messages={[]} modelWords="Opus 5.5" refreshKey={0} onOpenChanges={() => {}}
+        onOpenPage={onOpenPage} />,
+    );
+    const open = await screen.findByTestId("session-rail-room-door-open");
+    expect(open.textContent).toBe("Open in the Browser");
+    expect(screen.getByTestId("session-rail-room").querySelector("a[target]")).toBeNull();
+    fireEvent.click(open);
+    expect(onOpenPage).toHaveBeenCalledWith("http://127.0.0.1:54321");
+    expect(screen.queryByTestId("session-rail-room-no-door")).toBeNull();
+    cleanup();
+    // A ready room with no port says it has no page door.
+    api.gets["/build/sessions/s1/programs"] = { programs: [], others: 0, room: { ...room, ports: [], door: [] } };
+    render(<SessionRail view={view} messages={[]} modelWords="Opus 5.5" refreshKey={0} onOpenChanges={() => {}} />);
+    expect(await screen.findByTestId("session-rail-room-no-door")).toHaveTextContent("It has no page door");
+    expect(noDoorWords({ ...decodePrograms({ room }).room!, state: "getting_ready", ports: [] })).toBe("");
+  });
+
+  it("the Browser pane takes only a page on this PC or the user's network from the Session tab", () => {
+    expect(showInBrowserPane("s1", "http://127.0.0.1:54321")).toBe(true);
+    expect(window.localStorage.getItem("ij.build.preview.s1")).toBe("http://127.0.0.1:54321");
+    expect(showInBrowserPane("s1", "https://evil.example/")).toBe(false);
+    expect(window.localStorage.getItem("ij.build.preview.s1")).toBe("http://127.0.0.1:54321");
   });
 });
 

@@ -89,8 +89,12 @@ def _py(code: str) -> str:
     return f'"{sys.executable}" -c "{code}"'
 
 
-async def _read_until(platform, ctx, pid: str, want: str, limit_s: float = 20.0) -> str:
-    seen = ""
+async def _read_until(platform, ctx, pid: str, want: str, limit_s: float = 20.0, seen: str = "") -> str:
+    """Read until ``want`` came; ``seen`` is what process_start already
+    answered (a fast program's first line is there, and a read never gives it
+    again: the cause of tests.yml's red on Windows, run 47594255371)."""
+    if want in seen:
+        return seen
     end = asyncio.get_running_loop().time() + limit_s
     while asyncio.get_running_loop().time() < end:
         res = await platform.registry.get("process_read").execute({"id": pid, "wait_ms": 500}, ctx)
@@ -146,7 +150,7 @@ async def test_a_sealed_sessions_programs_end_with_the_session(platform, tmp_pat
     res = await platform.registry.get("process_start").execute(
         {"command": _py("import time; print('up', flush=True); time.sleep(120)"), "wait_ms": 200}, ctx)
     assert res.ok, res
-    await _read_until(platform, ctx, res.data["id"], "up")
+    await _read_until(platform, ctx, res.data["id"], "up", seen=res.output or "")
     await asyncio.to_thread(procs.end_session, f"build:{thread}")
     assert P.TABLE.sessions(f"build:{thread}") == []
     assert ["rm", "-f", room.name] in fake.calls()  # its room went with it
@@ -160,7 +164,7 @@ async def test_turning_the_room_off_ends_its_programs(platform, tmp_path, fake):
     res = await platform.registry.get("process_start").execute(
         {"command": _py("import time; print('up', flush=True); time.sleep(120)"), "wait_ms": 200}, ctx)
     assert res.ok, res
-    await _read_until(platform, ctx, res.data["id"], "up")
+    await _read_until(platform, ctx, res.data["id"], "up", seen=res.output or "")
     assert P.end_room_programs(room.name)
     assert P.TABLE.sessions(f"build:{thread}") == []
     assert [c for c in fake.calls() if c[:1] == ["exec"] and "kill -KILL" in " ".join(c)]
@@ -189,6 +193,81 @@ async def test_a_program_of_a_session_that_is_not_sealed_runs_on_the_pc_as_befor
     assert res.ok, res
     assert res.data["confinement"] in ("native", "native-unconfined")
     assert not fake.calls()
+
+
+async def test_a_program_on_the_pc_is_never_read_or_typed_into_once_the_session_is_sealed(
+        platform, tmp_path, fake):
+    """Review 1 of 29-b: a program that started on the PC and is still in the
+    table when the session is sealed (the switch's sweep has not reached it)
+    cannot be typed into or read through the session's tools; it can be
+    stopped."""
+    repo = _repo(tmp_path)
+    thread = "sealed-prog-pc-left"
+    ctx = _ctx(platform, repo, thread)
+    res = await platform.registry.get("process_start").execute(
+        {"command": _py("import sys; print(sys.stdin.readline(), flush=True)"), "wait_ms": 100}, ctx)
+    assert res.ok and res.data["confinement"] in ("native", "native-unconfined"), res
+    pid = res.data["id"]
+    _seal(platform, thread, repo)  # sealed, with no sweep: the program is still in the table
+    wrote = await platform.registry.get("process_write").execute({"id": pid, "input": "x\n"}, ctx)
+    assert not wrote.ok and wrote.error == P.OUTSIDE_ROOM.format(handle=pid)
+    read = await platform.registry.get("process_read").execute({"id": pid}, ctx)
+    assert not read.ok and read.error == P.OUTSIDE_ROOM.format(handle=pid)
+    stopped = await platform.registry.get("process_stop").execute({"id": pid}, ctx)
+    assert stopped.ok and stopped.data["was_running"] is True
+
+
+async def test_a_program_starting_on_the_pc_as_the_room_goes_on_is_stopped(platform, tmp_path, fake, monkeypatch):
+    """Review 1 of 29-b: process_start found the session not sealed and
+    started on the PC; the switch went on before the program was in the table
+    (so the switch's sweep could not see it). The start sees the seal, stops
+    the program and says so: it never keeps running as the user."""
+    repo = _repo(tmp_path)
+    thread = "sealed-prog-race"
+    ctx = _ctx(platform, repo, thread)
+    real_spawn = procs.spawn
+    started: list = []
+
+    def spawn_then_seal(*a, **kw):
+        proc = real_spawn(*a, **kw)
+        started.append(proc)
+        _seal(platform, thread, repo)  # the user pressed Sealed room meanwhile
+        return proc
+
+    monkeypatch.setattr(procs, "spawn", spawn_then_seal)
+    res = await platform.registry.get("process_start").execute(
+        {"command": _py("import time; time.sleep(120)"), "wait_ms": 100}, ctx)
+    monkeypatch.setattr(procs, "spawn", real_spawn)
+    assert not res.ok, res
+    assert res.data["confinement"] == CONFINEMENT_ROOM_REFUSED
+    assert res.error == P.SEALED_MEANWHILE.format(handle=res.error.split(" ", 1)[0])
+    assert P.TABLE.sessions(f"build:{thread}") == []
+    assert started and started[0].poll() is not None  # its tree was killed
+
+
+async def test_a_command_running_on_the_pc_as_the_room_goes_on_ends_what_it_left(
+        platform, tmp_path, fake, monkeypatch):
+    """Review 1 of 29-b: a shell command found the session not sealed and ran
+    on the PC; the switch went on while it ran. When it returns, what it left
+    running on the PC is ended (``sealed_session.end_pc_work``)."""
+    repo = _repo(tmp_path)
+    thread = "sealed-shell-race"
+    ctx = _ctx(platform, repo, thread)
+    real = R.sealed_spec
+    asked: list = []
+
+    def sealed_on_the_second_ask(session_id, engine=None):
+        asked.append(session_id)
+        if len(asked) == 1:
+            return None  # not sealed when the command started
+        return {"image": "alpine:3.20", "deps": [], "at": "x"}
+
+    ended: list = []
+    monkeypatch.setattr(R, "sealed_spec", sealed_on_the_second_ask)
+    monkeypatch.setattr(SS, "end_pc_work", lambda t: ended.append(t) or [])
+    res = await platform.registry.get("shell").execute({"command": _py("print(1)")}, ctx)
+    assert res.ok and res.data["confinement"] in ("native", "native-unconfined"), res
+    assert ended == [thread]
 
 
 # --------------------------------------------------------------------------- #
@@ -273,21 +352,41 @@ async def test_the_page_door_carries_a_page_from_the_room_to_this_pc(platform, t
         srv.shutdown()
 
 
+def _ask(sock: socket.socket) -> bytes:
+    """Send a page request on ``sock`` and read the whole answer: b"" when
+    the door had closed it (over its cap)."""
+    try:
+        sock.sendall(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n")
+        got = b""
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                return got
+            got += chunk
+    except OSError:
+        return b""
+    finally:
+        sock.close()
+
+
 async def test_the_door_carries_at_most_its_cap_of_connections(platform, tmp_path, fake, monkeypatch):
-    monkeypatch.setattr(D, "MAX_CONNECTIONS", 1)
+    """A BURST of connections (opened back to back, no wait between them)
+    starts at most MAX_CONNECTIONS engine clients: the place is taken under
+    the door's lock BEFORE a client starts (review 1 of 29-b: the check read
+    the clients already counted, and ten quick connections started ten)."""
     repo = _repo(tmp_path)
     thread = "sealed-door-cap"
-    srv, inside = _serve(b"x")
+    srv, inside = _serve(b"PAGE")
     try:
         room = _seal(platform, thread, repo, ports=[inside])
         await asyncio.to_thread(room.start)
-        outside = (await asyncio.to_thread(room.door))[inside]
-        first = socket.create_connection(("127.0.0.1", outside), timeout=5)
-        await asyncio.sleep(1.0)  # the first is being carried (its relay holds the one place)
-        second = socket.create_connection(("127.0.0.1", outside), timeout=5)
-        second.settimeout(5)
-        assert second.recv(1) == b""  # closed at once: over the cap
-        first.close()
-        second.close()
+        outside = (await asyncio.to_thread(room.door))[inside]  # its socket's queue holds 8
+        monkeypatch.setattr(D, "MAX_CONNECTIONS", 2)
+        conns = [socket.create_connection(("127.0.0.1", outside), timeout=30) for _ in range(6)]
+        answers = await asyncio.gather(*[asyncio.to_thread(_ask, c) for c in conns])
+        carried = [a for a in answers if a]
+        assert len(carried) == 2, [a[:20] for a in answers]
+        assert all(a.endswith(b"PAGE") for a in carried)
+        assert len(fake.relays()) == 2  # two engine clients, never one per connection
     finally:
         srv.shutdown()

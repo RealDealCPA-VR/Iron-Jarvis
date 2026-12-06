@@ -61,6 +61,17 @@ export function previewAddressFor(threadId: string): string {
   return readAddress(threadId);
 }
 
+/** 29-b (review 1): the Session tab's "Open in the Browser pane" for a
+ *  sealed room's page door: the pane opens on this address when it is shown
+ *  next (re-checked: only a page on this PC or the user's network). False
+ *  when the address is not one. */
+export function showInBrowserPane(threadId: string, url: string): boolean {
+  const clean = url.trim();
+  if (!clean || !isPreviewAddress(clean)) return false;
+  writeAddress(threadId, clean);
+  return true;
+}
+
 function writeAddress(threadId: string, url: string): void {
   try {
     if (url) window.localStorage.setItem(PREVIEW_PREFIX + threadId, url);

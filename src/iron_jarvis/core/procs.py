@@ -640,6 +640,30 @@ def end_session(session_id: str) -> list[int]:
     return stopped
 
 
+def end_kept_where(owner_matches: Callable[[str], bool]) -> list[int]:
+    """29-b: stop the windowless members of the kept jobs whose owner
+    ``owner_matches`` (what a finished command left running on this PC), and
+    close those jobs — :func:`end_session`'s first half, without its end
+    hooks (a session sealed mid-way keeps its room). Never raises."""
+    with _KEPT_LOCK:
+        mine = [job for owner, job in _KEPT if _matches(owner_matches, owner)]
+        _KEPT[:] = [(owner, job) for owner, job in _KEPT if not any(job is m for m in mine)]
+    stopped: list[int] = []
+    for job in mine:
+        try:
+            stopped += _end_kept(job)
+        except Exception:  # noqa: BLE001 — one job never stops the rest
+            pass
+    return stopped
+
+
+def _matches(test: Callable[[str], bool], owner: str) -> bool:
+    try:
+        return bool(test(owner))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def end_all() -> list[int]:
     """Daemon shutdown: :func:`end_session` for every session at once."""
     with _KEPT_LOCK:

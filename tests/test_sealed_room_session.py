@@ -135,6 +135,57 @@ async def test_the_switch_is_the_sessions_own_and_its_commands_run_in_its_room(t
     assert R.sealed_spec(f"build:{sid}") is not None
 
 
+def _tool_ctx(app, sid: str) -> ToolContext:
+    platform = app.state.platform
+    row = S.get_row(platform.engine, sid)
+    workspace = Path(S._setup(row)["workspace_dir"])
+    return ToolContext(workspace=workspace, session_id=f"build:{sid}", agent_run_id="r-29b-p",
+                       config=platform.config, event_bus=platform.event_bus, engine=platform.engine)
+
+
+async def test_turning_it_on_ends_the_sessions_programs_on_the_pc(tmp_path, sealed_app, monkeypatch):
+    """Review 1 of 29-b: a program the session started on the PC BEFORE the
+    switch went on (a shell, a dev server) is stopped when it goes on, and
+    what a finished command left running there is ended too: nothing it
+    started keeps running as the user once the screen says Sealed."""
+    from iron_jarvis.core import procs
+    from iron_jarvis.harness import process as P
+    from tests.test_build_git_v1375 import make_repo
+
+    app, _eng = sealed_app
+    platform = app.state.platform
+    repo = make_repo(tmp_path / "proj")
+    sid = (await _session(app, repo, branch=True))["id"]
+    await _yes(app, repo)
+    ctx = _tool_ctx(app, sid)
+    res = await platform.registry.get("process_start").execute(
+        {"command": _py("import time; time.sleep(120)"), "wait_ms": 100}, ctx)
+    assert res.ok and res.data["confinement"] in ("native", "native-unconfined"), res
+    mp = P.TABLE.get(f"build:{sid}", res.data["id"])
+    assert mp is not None and mp.running()
+    kept: list[bool] = []
+    real_kept = procs.end_kept_where
+
+    def spy(match):
+        kept.append(bool(match(f"build:{sid}")) and not match("build:someone-else"))
+        return real_kept(match)
+
+    monkeypatch.setattr(procs, "end_kept_where", spy)
+    try:
+        status, got = await _switch(app, sid, True)
+        assert status == 200, got
+        assert not mp.running()  # stopped as the switch went on
+        assert P.TABLE.sessions(f"build:{sid}") == []
+        assert kept == [True]  # what a finished command left running, for THIS session only
+        await _state(app, sid, SS.READY)
+    finally:
+        for left in P.TABLE.sessions(f"build:{sid}"):
+            P._stop(left)
+            P.TABLE.remove(left)
+        if mp.running():
+            P._stop(mp)
+
+
 async def test_turning_it_off_asks_and_a_held_session_never_turns_it_off(tmp_path, sealed_app):
     from tests.test_build_git_v1375 import make_repo
     from tests.test_build_sessions_v1367 import setup_of
@@ -244,11 +295,22 @@ async def test_while_it_gets_ready_a_command_waits_and_a_failed_setup_never_runs
         return real(*a, **kw)
 
     monkeypatch.setattr(NR, "prepare", slow_prepare)
+    # The command is seen WAITING (inside the room's own wait), not guessed
+    # from a sleep (review 1 of 29-b).
+    waiting = threading.Event()
+    real_wait = R._ready_after_wait
+
+    def seen_waiting(*a, **kw):
+        waiting.set()
+        return real_wait(*a, **kw)
+
+    monkeypatch.setattr(R, "_ready_after_wait", seen_waiting)
     status, got = await _switch(app, sid, True)
     assert status == 200 and got["sealed"]["state"] == SS.GETTING_READY_STATE, got
     command = asyncio.ensure_future(_shell(app, sid, _py("open('never.txt','w').write('x')")))
-    await asyncio.sleep(0.5)
+    assert await asyncio.to_thread(waiting.wait, 30), "the command never waited for its room"
     assert not command.done()  # it WAITS for the room (never runs on the PC meanwhile)
+    assert not (repo / "never.txt").exists()
     gate.set()
     res, workspace = await asyncio.wait_for(command, 60)
     assert not res.ok
@@ -286,6 +348,46 @@ async def test_the_start_box_makes_a_sealed_session_on_its_own_copy_or_nothing(t
     assert view["git"]["worktree"] and view["sealed"]["on"] is True
     assert setup_of(app, view["id"]).get(R.SWITCH_KEY) is True
     await _state(app, view["id"], SS.READY)
+
+
+async def test_a_folder_set_up_before_page_doors_gets_its_door_from_the_folders_own_guess(tmp_path, sealed_app):
+    """Review 1 of 29-b: an answer kept under 29-a names no ports (it was
+    never asked). The session's setup takes the folder's own first guess (a
+    vite project: 5173), so its dev server can be looked at; an answer given
+    since, with NO ports, stays without a door (none is an answer)."""
+    from iron_jarvis.core.ids import utcnow
+    from iron_jarvis.harness import folder_defaults as FD
+    from tests.test_build_git_v1375 import make_repo
+    from tests.test_build_sessions_v1367 import setup_of
+
+    app, _eng = sealed_app
+    engine = app.state.platform.engine
+    repo = make_repo(tmp_path / "proj")
+    (repo / "package.json").write_text('{"scripts": {"dev": "vite"}}', encoding="utf-8")
+    old_answer = {"answer": "yes", "image": "alpine:3.20", "prepare": "", "dep_paths": [], "at": utcnow().isoformat()}
+    kept = FD.save_room(engine, str(repo), old_answer)  # as 29-a kept it: no ports key
+    assert "ports" not in kept
+    sid = (await _session(app, repo, branch=True))["id"]
+    assert (await _switch(app, sid, True))[0] == 200
+    view = await _state(app, sid, SS.READY)
+    assert setup_of(app, sid)[R.SETUP_KEY]["ports"] == [5173]
+    assert view["sealed"]["ports"] == [5173]
+    # An answer given since 29-b with no ports keeps the room without a door.
+    status, _b = await _switch(app, sid, False, confirm=True)
+    assert status == 200
+    FD.save_room(engine, str(repo), {**old_answer, "ports": []})
+    assert (await _switch(app, sid, True))[0] == 200
+    await _state(app, sid, SS.READY)
+    assert not setup_of(app, sid)[R.SETUP_KEY].get("ports")
+
+
+def test_the_chat_cards_yes_names_the_page_doors_port():
+    from iron_jarvis.settings import records_build as RB
+
+    guess = {"image": "node:22", "source": "Docker Hub", "prepare": "npm ci", "ports": [5173]}
+    words = RB.room_card_words("C:/w/shop", guess)
+    assert "page door for port 5173" in words and "on this PC only" in words
+    assert "page door" not in RB.room_card_words("C:/w/shop", {**guess, "ports": []})
 
 
 async def test_a_switch_left_on_with_no_room_refuses_after_a_restart(tmp_path, sealed_app):
@@ -353,7 +455,11 @@ async def test_from_chat_off_asks_in_every_posture_and_undo_puts_it_back(tmp_pat
     await _state(app, sid, SS.READY)
     check = await tool.spend_check({"on": False}, ctx)
     assert check is not None and check.ask is True and check.dont_ask_skips is False
-    assert check.words == SS.OFF_ASK
+    # The card names the session it turns off: its title and its folder.
+    row = S.get_row(platform.engine, sid)
+    assert check.words.startswith("Turn off the sealed room for \"") and str(repo) in check.words, check.words
+    assert check.words == SS.OFF_ASK_NAMED.format(session=RB._session_label(row))
+    assert (row.title or "untitled")[:80] in check.words
     # A held session never turns it off, from chat either.
     S.update(platform.engine, sid, setup={R.HOLDS_KEY: ["night"]})
     res = await tool.execute({"on": False}, ctx)
@@ -390,6 +496,42 @@ async def test_from_chat_it_never_guesses_the_session(tmp_path, sealed_app):
     res = await tool.execute({"on": True, "session": sid2}, _chat_ctx(app, ""))
     assert not res.ok and res.data["code"] == SS.CODE_SETUP and "night_room_set" in res.error
     assert setup_of(app, sid2).get(R.SWITCH_KEY) is None
+
+
+async def test_from_chat_words_that_name_two_sessions_change_neither(tmp_path, sealed_app):
+    """Review 1 of 29-b: "turn off the sealed room for login" from a plain
+    chat, with two sessions whose titles hold "login": refused in words naming
+    both, no card, and neither session changes (never the first of them)."""
+    from iron_jarvis.settings import records_build as RB
+    from tests.test_build_git_v1375 import make_repo
+    from tests.test_build_sessions_v1367 import setup_of
+
+    app, _eng = sealed_app
+    platform = app.state.platform
+    repo = make_repo(tmp_path / "proj")
+    await _yes(app, repo)
+    a = (await _session(app, repo, branch=True))["id"]
+    b = (await _session(app, repo, branch=True))["id"]
+    S.update(platform.engine, a, title="Fix the login page")
+    S.update(platform.engine, b, title="Login rate limits")
+    for sid in (a, b):
+        assert (await _switch(app, sid, True))[0] == 200
+        await _state(app, sid, SS.READY)
+    tool = platform.registry.get("coding_session_sealed")
+    ctx = _chat_ctx(app, "")
+    assert await tool.spend_check({"on": False, "session": "login"}, ctx) is None  # no card to say yes to
+    assert await tool.capture_undo({"on": False, "session": "login"}, ctx) is None
+    res = await tool.execute({"on": False, "session": "login"}, ctx)
+    assert not res.ok and res.error.startswith("More than one coding session matches \"login\"")
+    assert "Fix the login page" in res.error and "Login rate limits" in res.error
+    assert setup_of(app, a).get(R.SWITCH_KEY) is True and setup_of(app, b).get(R.SWITCH_KEY) is True
+    # More words name one: its card names it.
+    check = await tool.spend_check({"on": False, "session": "rate limits"}, ctx)
+    assert check is not None and "\"Login rate limits\"" in check.words
+    # Words that ARE one title name that one, even inside another's title.
+    S.update(platform.engine, a, title="login")
+    check = await tool.spend_check({"on": False, "session": "login"}, ctx)
+    assert check is not None and check.words.startswith("Turn off the sealed room for \"login\"")
 
 
 def RB_NO_SESSION() -> str:  # noqa: N802

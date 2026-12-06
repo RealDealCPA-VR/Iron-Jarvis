@@ -228,6 +228,8 @@ export interface SessionRoom {
   /** The room is up now. */
   running: boolean;
   door: RoomDoor[];
+  /** The ports its page door leads to (none: the room has no page door). */
+  ports: number[];
 }
 
 function decodeRoom(raw: unknown): SessionRoom | null {
@@ -253,7 +255,17 @@ function decodeRoom(raw: unknown): SessionRoom | null {
     packages: (Array.isArray(r.packages) ? r.packages : []).map((x) => str(x, 200)).filter(Boolean).slice(0, 6),
     running: r.running === true,
     door,
+    ports: (Array.isArray(r.ports) ? r.ports : [])
+      .filter((p): p is number => typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535)
+      .slice(0, 4),
   };
+}
+
+/** Review 1 of 29-b: a ready room with no page door says so (a dev server
+ *  in it cannot be looked at); "" otherwise. */
+export function noDoorWords(room: SessionRoom): string {
+  if (room.state !== "ready" || room.ports.length > 0) return "";
+  return "It has no page door: this folder's room names no port, so a page served in it cannot be seen here.";
 }
 
 /** The room's lines on the Session tab. */

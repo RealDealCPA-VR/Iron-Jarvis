@@ -77,6 +77,9 @@ def _r(key: str, methods: frozenset[str] | set[str], pattern: str, words: str, h
 
 
 _CONNECTIONS = "/settings?section=connections"
+_SEALED_ROOM_WORDS = (
+    "A coding session's sealed room is turned on and off on your PC. Open this on your PC: Chat › Code."
+)
 _SECRETS = (
     "Secrets and keys are typed on your PC only, on its secure card. Open this on your PC: "
     "Settings › Connections."
@@ -171,6 +174,9 @@ REFUSED: tuple[Refusal, ...] = (
        "This card is answered on your PC: open Iron Jarvis there.", "/computeruse"),
     _r("cards", WRITES, r"^/browser/jarvis/(replays/\{schedule\}/allow|sites/\{host\})$",
        "This is answered on your PC: open Iron Jarvis there.", "/settings"),
+    # 29-b: a coding session's sealed room is turned on and off on the PC
+    # (off lets the session's commands reach your files and the network).
+    _r("sealed_room", WRITES, r"^/build/sessions/\{thread_id\}/sealed$", _SEALED_ROOM_WORDS, "/chat?view=code"),
     _r("developer", ANY, r"^/(docs|redoc|openapi\.json)(/|$)",
        "This page is not on your phone. Open this on your PC.", "/"),
 )
@@ -397,6 +403,9 @@ PHONE_HELD_TOOLS: dict[str, str] = {
     "model_server_remove": _MODEL_SERVERS_WORDS,
     "account_add": _ACCOUNTS_WORDS,
     "memory_base_add": _ACCOUNTS_WORDS,
+    # 29-b: off lets a coding session's commands reach your files and the
+    # network (its card waits for the PC; on is pressed there too)
+    "coding_session_sealed": _SEALED_ROOM_WORDS,
     # a key is typed on the PC's secure card only
     "config_secret": _SECRETS,
     "secret_set": _SECRETS,
@@ -774,6 +783,9 @@ PC_UNDO_KINDS: frozenset[str] = frozenset({
     "webhook",
     # v1.672.0: a program Jarvis may read again (it reads more of this PC).
     "desktop_program",
+    # 29-b: putting back a coding session's sealed room as it was can turn it
+    # off (its commands reach your files and the network again).
+    "session_sealed",
 })
 
 

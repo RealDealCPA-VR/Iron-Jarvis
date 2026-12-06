@@ -147,7 +147,9 @@ before any model writes a line, and the port of its page. **Set it up** keeps
 that answer for the folder (its night tasks use it too); **Not now** keeps
 nothing. While the room is set up the menu says *Getting ready* and the
 session's commands wait for it; if the setup fails, it says why and offers
-**Try again**. Nothing ever runs on your PC instead.
+**Try again**. Nothing ever runs on your PC instead. A program the session
+started on your PC before you turned it on (a dev server, a shell) is stopped
+as it turns on, so nothing it started keeps running as you.
 
 A sealed session wears a **Sealed** mark beside its folder and on its row in
 the list.
@@ -160,15 +162,20 @@ session the night shift runs in the sealed room stays sealed and says so.
 **Its page.** A dev server started in the room (`npm run dev`) gets a **page
 door**: an address on this PC (`http://127.0.0.1:…`) that leads to the port
 it serves inside the room. The session's reply says the address; open it in
-the **Browser pane**, where Jarvis's own pictures of the page work as for any
-page of the session. The room itself keeps no network: the door carries only
+the session's **Browser** (the Session tab's **Open in the Browser** does it),
+where Jarvis's own pictures of the page work as for any page of the session.
+A folder set up for night tasks before this version gets the port its own
+files suggest (a vite project: 5173). The room itself keeps no network: the door carries only
 the page's own traffic, and only from this PC. The **Session** tab lists what
 the room holds (its copy of the folder and its packages) and each door, with
-whether a program serves it yet.
+whether a program serves it yet, or says the room has no page door.
 
 **From chat**: "turn on the sealed room for this session" or "run this coding
 session without the sealed room". Turning it off asks on its card, whatever
-your approval setting; Undo puts back what it was.
+your approval setting, and the card names the session (its title and folder);
+words that match more than one session's title change none and name them.
+Undo puts back what it was. From a paired phone it is turned on and off on
+your PC.
 
 ---
 

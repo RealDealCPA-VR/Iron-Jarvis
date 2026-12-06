@@ -818,8 +818,12 @@ def room_card_words(folder: str, guess: dict[str, Any]) -> str:
             "on, before any model has written a line. That step runs the project's own install scripts and holds "
             "a copy of the folder's code, so a harmful package could send that code out."
             if guess.get("prepare") else "")
+    ports = [int(p) for p in (guess.get("ports") or []) if isinstance(p, int)]
+    # 29-b (review 1): the page door's ports, as the card on screen names them.
+    door = (f" A coding session sealed in this folder gets a page door for port {', '.join(map(str, ports))}: a page "
+            "a program serves there can be seen on this PC only." if ports else "")
     return (f"Set up the sealed room for night tasks in {folder}: it downloads {guess['image']} from "
-            f"{guess['source']} when it is not on this PC.{step} The night task itself has no network.")
+            f"{guess['source']} when it is not on this PC.{step} The night task itself has no network.{door}")
 
 
 def restore_night_room(platform: Any, folder: str, prior: Any, desc: dict[str, Any]) -> str:
@@ -2926,12 +2930,50 @@ def coding_session(platform: Any, ctx: Any, ref: Any) -> Any:
             select(ChatThreadRecord).where(ChatThreadRecord.surface == BUILD_SURFACE)
             .order_by(col(ChatThreadRecord.updated_at).desc()).limit(200)
         ).all()
-    return next((r for r in rows if want.lower() in (r.title or "").lower()), None)
+    found = [r for r in rows if want.casefold() in (r.title or "").casefold()]
+    if len(found) > 1:
+        # Review 1 of 29-b: several titles hold the words: NEVER the first of
+        # them (the user's yes would change a session they did not mean),
+        # unless exactly one title IS the words.
+        exact = [r for r in found if (r.title or "").strip().casefold() == want.casefold()]
+        if len(exact) == 1:
+            return exact[0]
+        raise SessionAmbiguous(MANY_CODING_SESSIONS.format(
+            want=want[:80], names="; ".join(_session_label(r) for r in found[:5])))
+    return found[0] if found else None
+
+
+class SessionAmbiguous(Exception):
+    """29-b: the words name more than one coding session; ``str()`` says
+    which, in words."""
+
+
+def _session_label(row: Any) -> str:
+    """A coding session as a card or a refusal names it: its title and its
+    folder — a Local only session as "a Local only coding session" when the
+    turn in flight may not hear about it (``_withhold_local_only``)."""
+    if _local_only_session(row) and _withhold_local_only():
+        return "a Local only coding session"
+    title = (getattr(row, "title", "") or "").strip()[:80] or "untitled"
+    try:
+        setup = json.loads(getattr(row, "setup_json", "") or "{}")
+    except (TypeError, ValueError):
+        setup = {}
+    folder = ""
+    if isinstance(setup, dict):
+        git = setup.get("git") if isinstance(setup.get("git"), dict) else {}
+        folder = str(git.get("checkout") or setup.get("workspace_dir") or "")
+    return f"\"{title}\" ({folder})" if folder else f"\"{title}\""
 
 
 #: 29-b: no session named and this chat is not one.
 NO_CODING_SESSION = (
     "Which coding session? Name it (a word of its title), or ask from inside the Chat › Code session itself."
+)
+#: 29-b (review 1): the words name more than one session.
+MANY_CODING_SESSIONS = (
+    "More than one coding session matches \"{want}\": {names}. Say which one (more words of its title, or "
+    "ask from inside the session itself)."
 )
 
 
@@ -2963,9 +3005,17 @@ class CodingSessionSealedTool(_BuildTool):
         own yes already (its setup card); the ordinary card covers it."""
         from ..harness import sealed_session as SS
 
-        if args.get("on") is False:
-            return SpendCheck(ask=True, words=SS.OFF_ASK)
-        return None
+        if args.get("on") is not False:
+            return None
+        # Review 1 of 29-b: the card NAMES the session it turns off (its title
+        # and folder): a yes never changes a session the user did not mean.
+        try:
+            row = await asyncio.to_thread(coding_session, self.platform, ctx, args.get("session"))
+        except SessionAmbiguous:
+            row = None  # the call refuses in words (execute); nothing to ask
+        if row is None:
+            return None
+        return SpendCheck(ask=True, words=SS.OFF_ASK_NAMED.format(session=_session_label(row)))
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         await self._begin()
@@ -2983,7 +3033,10 @@ class CodingSessionSealedTool(_BuildTool):
 
         if not isinstance(args.get("on"), bool):
             return ToolResult(ok=False, error="Say whether to turn the sealed room on or off for the session.")
-        row = await asyncio.to_thread(coding_session, self.platform, ctx, args.get("session"))
+        try:
+            row = await asyncio.to_thread(coding_session, self.platform, ctx, args.get("session"))
+        except SessionAmbiguous as exc:
+            return ToolResult(ok=False, error=str(exc))
         if row is None:
             return ToolResult(ok=False, error=NO_CODING_SESSION)
         on = bool(args["on"])

@@ -67,7 +67,7 @@ import { PlanChecklist } from "@/components/chat/PlanChecklist";
 import { fetchTurnChangeSet, type ChangeUndoState, type FileChange } from "@/components/chat/ChangedFiles";
 import { ChangesReview } from "@/components/harness/ChangesReview";
 import { FilesPanel } from "@/components/terminal/FilesPanel";
-import { BrowserPreview } from "@/components/harness/BrowserPreview";
+import { BrowserPreview, showInBrowserPane } from "@/components/harness/BrowserPreview";
 import { BranchView, type BranchPress } from "@/components/harness/HarnessBranch";
 import { HarnessTimeline, type LiveTimelineHandle } from "@/components/harness/HarnessTimeline";
 import { SessionRail } from "@/components/harness/HarnessSessionRail";
@@ -851,6 +851,11 @@ function HarnessPanesImpl({
             onOpenChanges={() => {
               setChangesScope("session");
               choose("changes");
+            }}
+            onOpenPage={(url) => {
+              // 29-b: a sealed room's page opens in the session's own Browser
+              // pane, never in the user's own browser.
+              if (showInBrowserPane(view.id, url)) choose("browser");
             }}
           />
         ) : null}

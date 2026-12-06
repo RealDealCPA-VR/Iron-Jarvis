@@ -1033,6 +1033,17 @@ class ProcessStartTool(Tool):
         mp.reader.start()
         TABLE.add(mp)
         release()
+        if await _sealed_now(ctx):
+            # 29-b (review 1): the session's sealed room was turned on while
+            # this program started on the PC (the switch's own sweep,
+            # ``sealed_session.end_pc_work``, ran before it was in the
+            # table): it is stopped now, never left running as the user.
+            await asyncio.to_thread(_stop, mp)
+            TABLE.remove(mp)
+            from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+            return ToolResult(ok=False, error=SEALED_MEANWHILE.format(handle=mp.handle),
+                              data={"confinement": CONFINEMENT_ROOM_REFUSED})
         from ..tools.builtins import _bool_arg
 
         try:
@@ -1074,6 +1085,41 @@ class ProcessStartTool(Tool):
         return ToolResult(ok=True, output=_render(mp, text, dropped, more, lead), data=data)
 
 
+#: 29-b (review 1): a program that started on the PC as its session's
+#: sealed room was turned on.
+SEALED_MEANWHILE = (
+    "{handle} was stopped: this session's sealed room was turned on while it started, and its programs "
+    "run only in the room now. Start it again to run it there."
+)
+#: 29-b (review 1): a sealed session's program that runs on the PC.
+OUTSIDE_ROOM = (
+    "{handle} runs on your PC, outside this session's sealed room, so it cannot be read or typed into "
+    "now. Stop it with process_stop."
+)
+
+
+async def _sealed_now(ctx: Any) -> bool:
+    """The call's session is sealed now (its switch on, ready or not)."""
+    from .command_env import is_build_call
+
+    if not is_build_call(getattr(ctx, "session_id", "")):
+        return False
+    from ..sandbox import room as R
+
+    spec = await asyncio.to_thread(R.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+    return spec is not None
+
+
+async def _outside_room(mp: ManagedProcess, ctx: Any) -> str:
+    """29-b: the refusal for reading or typing into a program of a SEALED
+    session that runs on the PC (one started before the switch went on that
+    its sweep has not ended yet); "" otherwise. Stopping it is never
+    refused."""
+    if mp.room is not None or not await _sealed_now(ctx):
+        return ""
+    return OUTSIDE_ROOM.format(handle=mp.handle)
+
+
 def _lookup(args: dict[str, Any], ctx: ToolContext) -> tuple[ManagedProcess | None, str]:
     handle = str(args.get("id") or "").strip()
     if not handle:
@@ -1108,6 +1154,9 @@ class ProcessReadTool(Tool):
         mp, err = _lookup(args, ctx)
         if mp is None:
             return ToolResult(ok=False, error=err)
+        outside = await _outside_room(mp, ctx)
+        if outside:
+            return ToolResult(ok=False, error=outside)
         try:
             wait_ms = _wait_ms(args, 0)
         except ValueError as exc:
@@ -1159,6 +1208,9 @@ class ProcessWriteTool(Tool):
         mp, err = _lookup(args, ctx)
         if mp is None:
             return ToolResult(ok=False, error=err)
+        outside = await _outside_room(mp, ctx)
+        if outside:
+            return ToolResult(ok=False, error=outside)
         text_in = args.get("input")
         text_in = "" if text_in is None else str(text_in)
         if len(text_in) > MAX_INPUT_CHARS:

@@ -57,6 +57,12 @@ OFF_ASK = (
     "Turn off the sealed room for this session? Its next commands run on your PC, as you, and can reach "
     "your other folders and the network."
 )
+#: The chat tool's card: the same ask, naming the session (its title and
+#: folder) — review 1 of 29-b.
+OFF_ASK_NAMED = (
+    "Turn off the sealed room for {session}? Its next commands run on your PC, as you, and can reach your "
+    "other folders and the network."
+)
 SET_UP_FIRST = "This folder's sealed room has not been set up yet."
 GETTING_READY = "the sealed room is still getting ready"
 SETUP_FAILED = "its setup failed: {why}"
@@ -268,11 +274,47 @@ def turn_on(platform: Any, thread_id: str) -> "dict[str, Any] | None":
                 else:
                     R._SEALED[thread] = before  # noqa: SLF001
             raise
-        if already.get("spec") is not None:
+        if already.get("spec") is None:
+            _JOBS[thread] = {"state": GETTING_READY_STATE, "why": "", "box": {"proc": None, "stop": False}}
+        else:
             R.seal(thread, already["spec"])
-            return None
-        _JOBS[thread] = {"state": GETTING_READY_STATE, "why": "", "box": {"proc": None, "stop": False}}
+    # Its programs on the PC end now (review 1 of 29-b): from here the
+    # screen says Sealed, and nothing it started keeps running as the user.
+    end_pc_work(thread)
+    if already.get("spec") is not None:
+        return None
     return {"recipe": recipe, "git": git, "folder": folder}
+
+
+def end_pc_work(thread_id: str) -> list[str]:
+    """Stop what the session left running ON THIS PC: every program it
+    started with ``process_start`` outside a room, and what a finished command
+    left running (a keep-windows job, ``procs.end_kept_where``). Called when
+    its switch goes ON (:func:`turn_on`) and by the command doors that were
+    already running then (``process_start``, ``shell``), so nothing the
+    session started keeps running on the PC once the screen says Sealed.
+    Returns the programs' ids it stopped. BLOCKING; never raises."""
+    from ..core import procs
+    from .command_env import build_session_of
+    from .process import TABLE, _stop
+
+    thread = str(thread_id or "")
+    if not thread:
+        return []
+    stopped: list[str] = []
+    for mp in TABLE.sessions(None):
+        if mp.room is not None:
+            continue
+        try:
+            if build_session_of(mp.session_id) != thread:
+                continue
+            _stop(mp)
+            TABLE.remove(mp)
+            stopped.append(mp.handle)
+        except Exception:  # noqa: BLE001 — one program never stops the rest
+            log.warning("a program of session %s could not be stopped", thread, exc_info=True)
+    procs.end_kept_where(lambda owner: build_session_of(owner) == thread)
+    return stopped
 
 
 def _kill(box: dict[str, Any]) -> None:
@@ -321,7 +363,17 @@ def _setup_step(platform: Any, thread_id: str, plan: dict[str, Any]) -> None:
     except Exception as exc:  # noqa: BLE001 — said in words, never raised into the loop
         failed(f"a program it needs could not start ({type(exc).__name__})")
         return
-    ports = list((plan["recipe"] or {}).get("ports") or [])
+    recipe = plan["recipe"] or {}
+    if "ports" in recipe:
+        ports = list(recipe.get("ports") or [])
+    else:
+        # Review 1 of 29-b: an answer kept under 29-a names no ports (it was
+        # never asked): the page door takes the folder's own first guess, as
+        # the card would have shown it, so a dev server in the room can still
+        # be looked at without asking again.
+        from pathlib import Path
+
+        ports = NR._dev_ports(Path(str(plan.get("folder") or "")))  # noqa: SLF001
     if ports:
         spec["ports"] = ports
     clean = R.clean_spec(spec)
@@ -508,6 +560,7 @@ def reset_for_tests() -> None:
 
 __all__ = [
     "CODE_CONFIRM", "CODE_HELD", "CODE_NEEDS_COPY", "CODE_NOT_AVAILABLE", "CODE_SETUP", "GETTING_READY",
-    "HELD", "NEEDS_COPY", "OFF_ASK", "SET_UP_FIRST", "SealRefused", "check_on", "door_ports", "folder_ready",
+    "HELD", "NEEDS_COPY", "OFF_ASK", "OFF_ASK_NAMED", "SET_UP_FIRST", "SealRefused", "check_on", "door_ports", "end_pc_work",
+    "folder_ready",
     "list_mark", "room_view", "run_setup", "turn_off", "turn_on", "view",
 ]

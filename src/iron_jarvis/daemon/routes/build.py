@@ -5884,8 +5884,12 @@ def register(app: FastAPI, d: Any) -> None:
         output or a pid — and ``others``: how many of its commands left a
         program running with no handle to it (``npm run dev &``; they end
         with the session). A helper's own programs run under the helper's run
-        and are not here. In memory (a ``poll`` and a Job query per program,
-        never a process started). Sync: the threadpool runs it."""
+        and are not here. In memory (a ``poll`` and a Job query per program),
+        except for a SEALED session whose room runs with a page door: then
+        ``room`` is read too, which starts one bounded engine ``exec`` (the
+        room's ``/proc/net/tcp``, 30 s at most) per read; the page polls only
+        while the tab is shown and something runs. Sync: the threadpool runs
+        it."""
         from ...core import procs
         from ...harness.process import program_rows
         from ...harness.sealed_session import room_view

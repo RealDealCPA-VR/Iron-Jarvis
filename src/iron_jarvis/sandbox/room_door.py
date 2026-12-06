@@ -110,6 +110,11 @@ class Door:
         self._socks: dict[int, socket.socket] = {}
         #: port -> the engine clients carrying its connections now.
         self._live: dict[int, set[Any]] = {}
+        #: port -> the places taken: a connection takes its place in
+        #: ``_accept`` (checked and counted under the lock, BEFORE its engine
+        #: client starts) and gives it back when it ends, so a burst of
+        #: connections can never start more than MAX_CONNECTIONS clients.
+        self._taken: dict[int, int] = {}
         try:
             for port in list(room.ports):
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -144,14 +149,33 @@ class Door:
             except OSError:
                 return
             with self._lock:
-                full = self._closed or len(self._live.get(port, ())) >= MAX_CONNECTIONS
+                full = self._closed or self._taken.get(port, 0) >= MAX_CONNECTIONS
+                if not full:
+                    self._taken[port] = self._taken.get(port, 0) + 1
             if full:
                 _close(conn)
                 continue
-            threading.Thread(target=self._carry, args=(port, conn), daemon=True,
-                             name=f"ij-room-door-{port}-conn").start()
+            try:
+                threading.Thread(target=self._carry, args=(port, conn), daemon=True,
+                                 name=f"ij-room-door-{port}-conn").start()
+            except Exception:  # noqa: BLE001 — no thread: the place is given back
+                self._give_back(port)
+                _close(conn)
+
+    def _give_back(self, port: int) -> None:
+        with self._lock:
+            self._taken[port] = max(0, self._taken.get(port, 0) - 1)
 
     def _carry(self, port: int, conn: socket.socket) -> None:
+        """One connection, in the place ``_accept`` took for it: the place is
+        given back however it ends (the spawn failed, the door closed, either
+        side hung up)."""
+        try:
+            self._carry_in_place(port, conn)
+        finally:
+            self._give_back(port)
+
+    def _carry_in_place(self, port: int, conn: socket.socket) -> None:
         from .room import _engine, engine_env
 
         proc = None

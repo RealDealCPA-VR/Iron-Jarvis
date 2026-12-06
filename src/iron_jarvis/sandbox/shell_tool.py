@@ -552,6 +552,19 @@ class SandboxedShellTool(Tool):
                 except asyncio.CancelledError:
                     pass
             raise
+        if is_build_call(ctx.session_id):
+            # 29-b (review 1): the session's sealed room was turned on while
+            # this command ran on the PC: what it left running here (a dev
+            # server started with `&`) ends now, as the switch's own sweep
+            # ended the rest (``sealed_session.end_pc_work``).
+            from . import room as _room
+
+            spec_now = await asyncio.to_thread(_room.sealed_spec, ctx.session_id, getattr(ctx, "engine", None))
+            if spec_now is not None:
+                from ..harness.command_env import build_session_of
+                from ..harness.sealed_session import end_pc_work
+
+                await asyncio.to_thread(end_pc_work, build_session_of(ctx.session_id))
         if result is None and ran["refused"]:
             # The `;` guard (v1.386.0) — or, in bash, a `start /switch` or a
             # command bash cannot be handed (review): an ordinary failed

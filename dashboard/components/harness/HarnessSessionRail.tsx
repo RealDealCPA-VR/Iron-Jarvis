@@ -47,6 +47,7 @@ import {
   earlierAttachments,
   fetchPrograms,
   doorWords,
+  noDoorWords,
   roomHeadline,
   roomHoldsWords,
   type SessionRoom,
@@ -119,8 +120,12 @@ export function SessionRail({
   onCompact,
   compacting = false,
   onMakeDefault,
+  onOpenPage,
 }: {
   view: BuildSessionView;
+  /** 29-b: open a sealed room's page door in the session's Browser pane
+   *  (absent: the door's address is said, with no button). */
+  onOpenPage?: (url: string) => void;
   /** v1.420.0 (fix plan C2.11): make the session's account the default for
    *  new sessions (the header's account chip, which offered it, is gone —
    *  the account is named once, in the model chip). Resolves to the refusal
@@ -178,7 +183,7 @@ export function SessionRail({
         refreshKey={refreshKey}
         onOpenChanges={onOpenChanges}
       />
-      <Background view={view} helpers={helpers} busy={busy} refreshKey={refreshKey} />
+      <Background view={view} helpers={helpers} busy={busy} refreshKey={refreshKey} onOpenPage={onOpenPage} />
       <FixRequestButton session={view.id} />
     </div>
   );
@@ -702,11 +707,13 @@ function Background({
   helpers,
   busy,
   refreshKey,
+  onOpenPage,
 }: {
   view: BuildSessionView;
   helpers: readonly HelperView[];
   busy: boolean;
   refreshKey: number;
+  onOpenPage?: (url: string) => void;
 }) {
   const [programs, setPrograms] = useState<SessionProgram[] | null>(null);
   const [others, setOthers] = useState(0);
@@ -818,21 +825,29 @@ function Background({
           {room.door.map((d) => (
             <p key={d.port} data-testid="session-rail-room-door" className={`${QUIET} break-words`}>
               {doorWords(d)}
-              {d.address && d.listening ? (
+              {d.address && d.listening && onOpenPage ? (
                 <>
                   {" "}
-                  <a
-                    href={d.address}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-zinc-400 underline decoration-white/20 underline-offset-2 hover:text-zinc-100"
+                  {/* Review 1 of 29-b: the session's own Browser pane, never
+                      a new tab (the desktop app sends that to the user's own
+                      browser, outside the session's pane). */}
+                  <button
+                    type="button"
+                    data-testid="session-rail-room-door-open"
+                    onClick={() => onOpenPage(d.address)}
+                    className="text-zinc-400 underline decoration-white/20 underline-offset-2 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
                   >
-                    Open in a new tab
-                  </a>
+                    Open in the Browser
+                  </button>
                 </>
               ) : null}
             </p>
           ))}
+          {noDoorWords(room) ? (
+            <p data-testid="session-rail-room-no-door" className={`${QUIET} break-words`}>
+              {noDoorWords(room)}
+            </p>
+          ) : null}
         </div>
       ) : null}
       {others > 0 ? (

@@ -398,7 +398,10 @@ def clean_room(raw: Any) -> "dict[str, Any] | None":
         return None
     out: dict[str, Any] = {"answer": "yes", "image": image, "prepare": prepare.strip(), "dep_paths": deps,
                            "at": at}
-    if ports:
+    if "ports" in raw:
+        # Kept even when empty: an answer given since 29-b said its ports (none
+        # is an answer); an answer kept before 29-b has no key, and the
+        # session's setup step guesses them then (``sealed_session``).
         out["ports"] = ports
     return out
 
