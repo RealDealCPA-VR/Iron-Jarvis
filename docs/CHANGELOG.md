@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.684.0
+
+**Queued work goes to whichever of your computers is free.** When you give an agent a task to do later (on its screen, **Assign work**), and another computer running Iron Jarvis is paired with this one, the task now has a chip: **Where it may run**.
+
 ## v1.683.1
 
 **A folder suggestion keeps Local only, and Emergency stop holds the watch on checks.** A suggestion about a folder you work in is now kept on this PC and your own network when **any** of your work in that folder is **Local only**, not only the newest: it is never sent to your phone, and in chat only a Local only chat's model is told its words.
@@ -77,7 +81,3 @@
 ## v1.666.0
 
 **A copied fix request says what Iron Jarvis took your request to need.** When you copy a reply with the bug button (**Copy as a fix request**), the report now has a part headed "What Iron Jarvis took the request to need": the features Iron Jarvis picked for your request, and for each one whether it was ready to use, asked you first, or had no place in that reply and why.
-
-## v1.665.0
-
-**What the agent checked in its browser, step by step, under the reply.** When a reply in a coding session (Chat › Code) has the agent check a page in its own invisible browser (opening it, clicking, typing into a field, reading it), the reply ends with one line such as **Checked in the browser: 6 steps**.
