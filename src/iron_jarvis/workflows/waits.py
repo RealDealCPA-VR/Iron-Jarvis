@@ -1070,5 +1070,6 @@ class WaitKeeper:
 
     async def settle(self) -> None:
         """Tests: wait for every resume this keeper started."""
-        while self._jobs:
-            await asyncio.gather(*list(self._jobs), return_exceptions=True)
+        from ..core.tasks import drain_tasks
+
+        await drain_tasks(self._jobs)

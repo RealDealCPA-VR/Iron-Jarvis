@@ -8,7 +8,7 @@
 
 ## v1.684.0
 
-**Queued work goes to whichever of your computers is free.** When you give an agent a task to do later (on its screen, **Assign work**), and another computer running Iron Jarvis is paired with this one, the task now has a chip: **Where it may run**.
+**A workflow can wait until something happens.** A workflow step can now be a **Wait until**: the run stops at that step and carries on by itself when the thing it waits for happens. **Queued work goes to whichever of your computers is free.** When you give an agent a task to do later (on its screen, **Assign work**), and another computer running Iron Jarvis is paired with this one, the task now has a chip: **Where it may run**.
 
 ## v1.683.1
 
