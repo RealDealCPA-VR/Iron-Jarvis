@@ -16,7 +16,10 @@ through the door (a connection only ever starts on this PC's side).
 
 It works with whatever the image holds: python3, node, busybox ``nc`` or bash
 (:data:`RELAY`). A server listening only on 127.0.0.1 inside the room is seen
-too (``vite`` as it starts by default).
+too (``vite`` as it starts by default), and so is one listening only on ``::1``
+(a "localhost" that resolved to IPv6): every relay tries 127.0.0.1, then ::1
+(review 2 of 29-b), so a port ``Room.listening`` counts is one the door can
+carry.
 
 BOUNDED: at most :data:`MAX_CONNECTIONS` connections per port at once (each
 is one engine client), a connection quiet for :data:`IDLE_S` is closed, and
@@ -48,7 +51,8 @@ POLL_S = 0.5
 #: The relay inside the room, in Python (``$1`` is the port).
 RELAY_PY = (
     "import os,socket,sys,threading\n"
-    "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])))\n"
+    "try: s=socket.create_connection(('127.0.0.1',int(sys.argv[1])))\n"
+    "except OSError: s=socket.create_connection(('::1',int(sys.argv[1])))\n"
     "def down():\n"
     "    try:\n"
     "        while True:\n"
@@ -68,19 +72,25 @@ RELAY_PY = (
 )
 #: ...in Node.
 RELAY_JS = (
-    "const c=require('net').connect(+process.argv[1],'127.0.0.1');"
-    "process.stdin.pipe(c);c.pipe(process.stdout);"
-    "c.on('error',()=>process.exit(1));c.on('close',()=>process.exit(0));"
-    "process.stdin.on('end',()=>process.exit(0));"
+    "const net=require('net'),p=+process.argv[1];"
+    "function go(h,next){const c=net.connect(p,h);"
+    "c.once('error',()=>next?go(next,''):process.exit(1));"
+    "c.once('connect',()=>{c.removeAllListeners('error');c.on('error',()=>process.exit(1));"
+    "process.stdin.pipe(c);c.pipe(process.stdout);c.on('close',()=>process.exit(0));"
+    "process.stdin.on('end',()=>process.exit(0));});}"
+    "go('127.0.0.1','::1');"
 )
 #: ...in bash (its own /dev/tcp).
-RELAY_BASH = 'exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 1; cat <&3 & cat >&3; kill $! 2>/dev/null'
+RELAY_BASH = (
+    '{ exec 3<>"/dev/tcp/127.0.0.1/$1"; } 2>/dev/null || { exec 3<>"/dev/tcp/::1/$1"; } 2>/dev/null || exit 1; '
+    'cat <&3 & cat >&3; kill $! 2>/dev/null'
+)
 #: The relay: the first of python3, node, nc and bash the image holds.
 RELAY = (
     'p="$1"; '
     'if command -v python3 >/dev/null 2>&1; then exec python3 -c "$2" "$p"; fi; '
     'if command -v node >/dev/null 2>&1; then exec node -e "$3" "$p"; fi; '
-    'if command -v nc >/dev/null 2>&1; then exec nc 127.0.0.1 "$p"; fi; '
+    'if command -v nc >/dev/null 2>&1; then nc 127.0.0.1 "$p" 2>/dev/null || exec nc ::1 "$p"; exit 0; fi; '
     'if command -v bash >/dev/null 2>&1; then exec bash -c "$4" ij "$p"; fi; '
     'echo "nothing in this room can carry its page" >&2; exit 127'
 )
@@ -204,6 +214,10 @@ class Door:
                     ready, _w, _x = select.select([conn], [], [], POLL_S)
                     if not ready:
                         if time.monotonic() - last[0] > IDLE_S:
+                            # Quiet too long: the client ends too (busybox
+                            # nc may keep reading after its input closes).
+                            _close(conn)
+                            _end(proc)
                             break
                         continue
                     data = conn.recv(65536)

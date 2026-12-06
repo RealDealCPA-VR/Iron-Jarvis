@@ -129,6 +129,9 @@ def relay(port):
             s.sendall(d)
     except OSError:
         pass
+    if flag("relay_keeps_reading"):
+        # Like busybox nc: its input closed, it keeps reading the server.
+        threading.Event().wait()
     os._exit(0)
 
 

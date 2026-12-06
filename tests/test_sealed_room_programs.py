@@ -443,3 +443,43 @@ async def test_a_command_that_raises_still_ends_what_it_left_on_the_pc(platform,
     assert res is None or not res.ok, res
     assert ended == [thread]
     assert R._PC_RUNNING == {}
+
+
+async def test_a_quiet_connection_ends_its_engine_client_too(platform, tmp_path, fake, monkeypatch):
+    """Review 2 of 29-b (note 6): a connection quiet for IDLE_S is closed AND
+    its engine client is ended, even a relay that keeps reading after its
+    input closes (busybox nc), so neither the client nor its thread stays."""
+    repo = _repo(tmp_path)
+    thread = "sealed-door-idle"
+    held: list = []
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    inside = srv.getsockname()[1]
+
+    def hold() -> None:  # a server that answers nothing and never hangs up
+        try:
+            held.append(srv.accept()[0])
+        except OSError:
+            pass
+
+    threading.Thread(target=hold, daemon=True).start()
+    fake.set("relay_keeps_reading")
+    monkeypatch.setattr(D, "IDLE_S", 1.0)
+    try:
+        room = _seal(platform, thread, repo, ports=[inside])
+        await asyncio.to_thread(room.start)
+        outside = (await asyncio.to_thread(room.door))[inside]
+        conn = socket.create_connection(("127.0.0.1", outside), timeout=30)
+        got = await asyncio.to_thread(conn.recv, 1)  # b"": the door closed it
+        conn.close()
+        assert got == b""
+        end = asyncio.get_running_loop().time() + 20
+        while room._door._live.get(inside):
+            assert asyncio.get_running_loop().time() < end, "the quiet connection's client still runs"
+            await asyncio.sleep(0.05)
+        assert fake.relays() == [inside]
+    finally:
+        for c in held:
+            c.close()
+        srv.close()

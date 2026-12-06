@@ -124,3 +124,89 @@ def test_the_five_proofs_with_a_real_engine():
         "stop_kills": True,
         "nothing_left": True,
     }, out
+
+
+#: A small public image with python3 in it: the page's server, and the relay
+#: the door uses first (``room_door.RELAY_PY``).
+DOOR_IMAGE = "python:3.12-alpine"
+
+
+def _wait_for(check, what: str, limit_s: float = 60.0):
+    import time
+
+    end = time.monotonic() + limit_s
+    while time.monotonic() < end:
+        got = check()
+        if got:
+            return got
+        time.sleep(0.2)
+    pytest.fail(f"{what} never happened within {limit_s:.0f} s")
+
+
+def test_the_page_door_carries_a_page_with_a_real_engine(tmp_path):
+    """29-b (review 2): a page served IN a real sealed room reaches this PC
+    through its page door (the engine's ``exec`` relay), from a server bound
+    to 127.0.0.1 and from one bound to ::1 only; the room still reaches
+    nothing outside. Same opt-in as the five proofs above."""
+    import secrets
+    import subprocess
+    import urllib.request
+
+    required = os.environ.get("IJ_ROOM_LIVE_REQUIRED") == "1"
+    if not required and os.environ.get("IJ_ROOM_LIVE") != "1":
+        pytest.skip("the real-engine room check runs only when asked for (IJ_ROOM_LIVE=1)")
+    st = _engine_ready()
+    if not st.ready:
+        if required:
+            pytest.fail(f"no engine where one is required: {st.reason}")
+        pytest.skip(f"no Linux-container engine here: {st.reason}")
+    pulled = False
+    if not R.image_present(DOOR_IMAGE):
+        R.pull(DOOR_IMAGE)
+        pulled = True
+    token = secrets.token_hex(6)
+    repo, folder = tmp_path / "repo", tmp_path / "folder"
+    repo.mkdir()
+    (repo / "index.html").write_text(f"page-{token}\n", encoding="utf-8")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=str(tmp_path), check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main", str(repo))
+    git("-C", str(repo), "add", "-A")
+    git("-C", str(repo), "-c", "user.email=door@check", "-c", "user.name=door check", "commit", "-q", "-m", "door")
+    git("-C", str(repo), "worktree", "add", "-q", "-b", "door", str(folder))
+    room = R.Room(f"door-{token}", home=tmp_path / "home", worktree=str(folder), branch="door",
+                  image=DOOR_IMAGE, deps=[], ports=[8000, 8001])
+    servers: list = []
+    try:
+        room.start()
+        has_v6 = bool(room.run("cat /proc/net/if_inet6", cwd=folder, timeout=30).stdout.strip())
+        binds = {8000: "127.0.0.1", **({8001: "::1"} if has_v6 else {})}
+        for port, host in binds.items():
+            argv = room.program_argv(f"exec python3 -m http.server {port} --bind {host}", cwd=folder,
+                                     token=f"door-{port}-{token}")
+            servers.append(procs.spawn(argv, shell=False, env=R.engine_env(), stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        _wait_for(lambda: set(binds) <= room.listening(), "the servers in the room listening")
+        door = room.door()
+        assert set(door) == {8000, 8001}, door
+        for port, host in binds.items():
+            got = urllib.request.urlopen(f"http://127.0.0.1:{door[port]}/index.html", timeout=30).read()
+            assert got == f"page-{token}\n".encode(), (port, host, got)
+        if not has_v6:
+            print("this engine's rooms have no ::1: the ::1 case cannot arise here")
+        # The room still has no way out: only the loopback, and no address answers.
+        assert room.run("ls /sys/class/net", cwd=folder, timeout=30).stdout.split() == ["lo"]
+        out = room.run("python3 -c \"import socket; socket.create_connection(('1.1.1.1', 80), timeout=5)\"",
+                       cwd=folder, timeout=60)
+        assert out.returncode != 0, out
+    finally:
+        for proc in servers:
+            try:
+                procs.kill_tree(proc)
+            except Exception:  # noqa: BLE001
+                pass
+        room.remove()
+        if pulled:
+            subprocess.run([*R._engine().cmd, "image", "rm", DOOR_IMAGE], capture_output=True, timeout=120)
