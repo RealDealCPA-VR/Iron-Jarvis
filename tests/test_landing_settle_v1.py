@@ -15,7 +15,13 @@ the reviewer is the ``ci_watch.REVIEWER`` seam.
   review) aborts the merge and says so; a review that asks for changes puts
   it back; a settle a closed Iron Jarvis left running is put back on the next
   read; a press with a stale id, or while Emergency stop is on, changes
-  nothing.
+  nothing;
+* Emergency stop through its own door (``Orchestrator.stop_unattended``)
+  cancels a review in flight; while a settle runs, Merge all leaves the task
+  out and says why;
+* a commit the turn made on its own, and a change made while the reviewer
+  read it, are never committed: the branch goes back to its recorded head;
+* the turn runs in the guarded posture (``night.posture_setup``).
 """
 
 from __future__ import annotations
@@ -92,8 +98,9 @@ class SettleModel:
 
 
 class FakeReviewer:
-    def __init__(self, verdict: str = "good") -> None:
+    def __init__(self, verdict: str = "good", on_review: Any = None) -> None:
         self.verdict = verdict
+        self.on_review = on_review
         self.jobs: list[W.ReviewJob] = []
         self.hold: "asyncio.Event | None" = None
         self.entered = asyncio.Event()
@@ -101,6 +108,8 @@ class FakeReviewer:
     async def __call__(self, d: Any, job: W.ReviewJob) -> W.ReviewResult:
         self.jobs.append(job)
         self.entered.set()
+        if self.on_review is not None:
+            self.on_review(job)
         if self.hold is not None:
             await self.hold.wait()
         report = {"good": "Both sides kept.\nVERDICT: approved",
@@ -209,12 +218,22 @@ async def test_a_settled_clash_is_one_merge_on_the_tasks_branch_then_merge_all_m
         return real_note(turn_id, thread_id, by)
 
     monkeypatch.setattr(N, "note_unattended_turn", note)
+    postures: list[str] = []
+    real_posture = N.posture_setup
+
+    def posture(setup, config, task=None):
+        postures.append("night" if task else "guarded")
+        return real_posture(setup, config, task)
+
+    monkeypatch.setattr(N, "posture_setup", posture)
     before = snapshot(repo)
 
     rec = await settle_row(app, w)
 
     assert rec["state"] == L.SETTLED, rec
     assert started_by == [N.BY_SETTLE]
+    # The turn read anyone's words (the base's commit messages): it ran in the guarded posture.
+    assert postures == ["guarded"]
     wt = w["wt"]
     tip = git("rev-parse", f"refs/heads/{w['branch']}", cwd=wt)
     assert git("rev-list", "--parents", "-n", "1", tip, cwd=wt).split() == [tip, w["head"], w["main"]]
@@ -295,6 +314,37 @@ async def test_a_clash_mark_left_in_a_file_is_never_committed(app, repo, monkeyp
     assert reviewer.jobs == []
 
 
+async def test_a_commit_the_turn_made_on_its_own_is_refused_and_the_branch_goes_back_to_its_head(app, repo, monkeypatch):
+    w = await clash_night(app, repo)
+    reviewer = FakeReviewer("good")
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    wt = w["wt"]
+
+    def its_own_commit() -> None:
+        # As a turn that took the merge back and committed a change of its own.
+        git("merge", "--abort", cwd=wt)
+        (wt / "app.py").write_bytes(b"x = 9\n")
+        git("commit", "-q", "-am", "my own way", cwd=wt)
+
+    use(app, SettleModel({"app.py": "x = 23\n"}, during=its_own_commit))
+    rec = await settle_row(app, w)
+    assert rec["state"] == L.SETTLE_PUT_BACK and "Its branch is back as it was." in rec["words"], rec
+    branch_as_before(w)
+    assert reviewer.jobs == []
+
+
+async def test_a_change_made_while_the_reviewer_read_it_is_never_committed(app, repo, monkeypatch):
+    w = await clash_night(app, repo)
+    wt = w["wt"]
+    reviewer = FakeReviewer("good", on_review=lambda job: (wt / "app.py").write_bytes(b"x = 99\n"))
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    use(app, SettleModel({"app.py": "x = 23\n"}))
+    rec = await settle_row(app, w)
+    assert len(reviewer.jobs) == 1
+    assert rec["state"] == L.SETTLE_PUT_BACK, rec
+    branch_as_before(w)
+
+
 # --------------------------------------------------------------------------- #
 # outside text stays fenced
 # --------------------------------------------------------------------------- #
@@ -359,6 +409,38 @@ async def test_stop_all_during_the_review_cancels_it_and_puts_the_branch_back(ap
     assert NS.stop_all() == [f"settle:{out['settle']['id']}"]
     rec = await ended(app, out["settle"]["id"])
     assert rec["state"] == L.SETTLE_PUT_BACK and NS.CLOSING_WORDS in rec["words"], rec
+    branch_as_before(w)
+
+
+async def test_emergency_stop_through_its_own_door_cancels_the_review_and_a_running_settle_is_left_out_of_merge_all(
+        app, repo, monkeypatch):
+    from iron_jarvis.agents.orchestrator import Orchestrator
+
+    w = await clash_night(app, repo)
+    reviewer = FakeReviewer("good")
+    reviewer.hold = asyncio.Event()
+    monkeypatch.setattr(W, "REVIEWER", reviewer)
+    use(app, SettleModel({"app.py": "x = 23\n"}))
+    land = await look(app)
+    status, out = await press(app, w["task"], step_of(land, w["task"])["settle_id"])
+    assert status == 202, out
+    rid = out["settle"]["id"]
+    try:
+        await asyncio.wait_for(reviewer.entered.wait(), 240)
+        # While it settles, the merge under way in its copy is Iron Jarvis's own:
+        # Merge all leaves the task out and says why.
+        land = await look(app)
+        assert w["task"] not in [s["task_id"] for s in land["steps"]], land["steps"]
+        assert {"task_id": w["task"], "why": "Iron Jarvis is settling its clash with main."}.items() <= next(
+            x for x in land["left"] if x["task_id"] == w["task"]).items()
+        assert land["settles"][w["task"]]["state"] == L.SETTLE_RUNNING
+        app.state.platform.config.autonomy_kill_switch = True
+        stopped = await asyncio.to_thread(Orchestrator(app.state.platform).stop_unattended)
+        assert f"settle:{rid}" in stopped, stopped
+        rec = await ended(app, rid, seconds=60)
+    finally:
+        reviewer.hold.set()
+    assert rec["state"] == L.SETTLE_PUT_BACK and NS.EMERGENCY_WORDS in rec["words"], rec
     branch_as_before(w)
 
 
