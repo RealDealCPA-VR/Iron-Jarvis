@@ -149,7 +149,9 @@ nothing. While the room is set up the menu says *Getting ready* and the
 session's commands wait for it; if the setup fails, it says why and offers
 **Try again**. Nothing ever runs on your PC instead. A program the session
 started on your PC before you turned it on (a dev server, a shell) is stopped
-as it turns on, so nothing it started keeps running as you.
+as it turns on, and so is a command still running there (its result says it
+was stopped; run it again and it runs in the room), so nothing it started
+keeps running as you.
 
 A sealed session wears a **Sealed** mark beside its folder and on its row in
 the list.
@@ -171,7 +173,8 @@ the room holds (its copy of the folder and its packages) and each door, with
 whether a program serves it yet, or says the room has no page door.
 
 **From chat**: "turn on the sealed room for this session" or "run this coding
-session without the sealed room". Turning it off asks on its card, whatever
+session without the sealed room", typed in the session itself (in another
+chat, name the session by a word of its title). Turning it off asks on its card, whatever
 your approval setting, and the card names the session (its title and folder);
 words that match more than one session's title change none and name them.
 Undo puts back what it was. From a paired phone it is turned on and off on
