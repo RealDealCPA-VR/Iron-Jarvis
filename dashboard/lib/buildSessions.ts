@@ -554,12 +554,12 @@ const LINE_KEYS = [
   // 26-a (R2.16): review comments arrived on the session's pull request
   // ({ids, n, authors, stopped}; raw, lib/prComments decodePrCommentsLine).
   "prComments",
-  // v1.406.0 part 3: a line Iron Jarvis wrote about the session's pull
-  // request's checks ({kind, round}; its words are the content).
-  "ci",
   // 25-b (R4.11): a line Iron Jarvis wrote while it settled a clash of the
   // session's branch ({kind}; its words are the content).
   "settle",
+  // v1.406.0 part 3: a line Iron Jarvis wrote about the session's pull
+  // request's checks ({kind, round}; its words are the content).
+  "ci",
 ] as const;
 
 export function decodeMessage(raw: unknown): BuildMessage | null {
