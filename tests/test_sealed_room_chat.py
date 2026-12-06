@@ -186,3 +186,64 @@ async def test_the_folders_reader_says_its_answer_and_no_folder_is_guessed(tmp_p
     assert not res.ok and "will not guess" in res.error
     res = await tool.execute({"folder": str(folder), "answer": "maybe"}, None)
     assert not res.ok
+
+
+#: The Handbook's own words for a coding session's switch (29-b, "From chat").
+_SESSION_ORDERS = (
+    "turn on the sealed room for this session",
+    "turn off the sealed room for this session",
+    "run this coding session without the sealed room",
+)
+
+
+def test_a_coding_sessions_own_turn_arms_the_switch_for_the_handbooks_words():
+    """Review 2 of 29-b: typed INSIDE a Chat › Code session, the Handbook's
+    words arm the session's switch (by the plain chat's own rule); a question
+    and plan mode arm no writer."""
+    from iron_jarvis.daemon import chat_turn as CT
+    from iron_jarvis.daemon.schemas import ChatBody
+
+    def body(t):
+        return ChatBody(messages=[{"role": "user", "content": t}])
+
+    for words in _SESSION_ORDERS:
+        assert "coding_session_sealed" in CT.harness_asked_tools(body(words)), words
+        assert "coding_session_sealed" in RB.build_tools_for(words), words
+        assert "coding_session_sealed" not in CT.harness_asked_tools(body(words), plan_mode=True), words
+    asked = CT.harness_asked_tools(body("is the sealed room on for this session?"))
+    assert "coding_session_sealed" not in asked and "night_room_set" not in asked
+    assert CT.harness_asked_tools(body("fix the failing test")) == []
+
+
+@pytest.mark.parametrize("lane", ["stream", "post"])
+@pytest.mark.parametrize("words", _SESSION_ORDERS)
+async def test_both_lanes_of_a_coding_session_offer_the_switch_on_its_own_tier(tmp_path, lane, words, monkeypatch):
+    """Review 2 of 29-b, through the real arming of a harness turn: the stream
+    lane offers the switch (ask tier: it renders its card); the POST lane,
+    which can card nobody, drops it."""
+    from iron_jarvis.daemon.chat_stream import stream_chat_turn
+    from iron_jarvis.daemon.chat_turn import run_chat_turn
+    from iron_jarvis.daemon.schemas import ChatBody
+    from iron_jarvis.personas.builtins import BUILTIN_PERSONAS
+    from iron_jarvis.platform import build_platform
+    from tests.test_build_sessions_v1367 import CLAUDE, Script
+
+    platform = build_platform(str(tmp_path / "home"))
+    script = Script(["ok."])
+    monkeypatch.setattr(platform.router, "stream", script.stream)
+    monkeypatch.setattr(platform.router, "complete", script.complete)
+    work = tmp_path / "work"
+    work.mkdir()
+    body = ChatBody(messages=[{"role": "user", "content": words}],
+                    provider=CLAUDE[0], model=CLAUDE[1], workspace_dir=str(work))
+    kw = {"harness": True, "session_id": "build:sealed-lane"}
+    if lane == "stream":
+        async for _ in await stream_chat_turn(platform, BUILTIN_PERSONAS, body, **kw):
+            pass
+    else:
+        await run_chat_turn(platform, BUILTIN_PERSONAS, body, **kw)
+    tools = set(script.calls[0]["tools"])
+    if lane == "stream":
+        assert "coding_session_sealed" in tools
+    else:
+        assert "coding_session_sealed" not in tools

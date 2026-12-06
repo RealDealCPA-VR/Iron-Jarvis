@@ -3598,6 +3598,25 @@ _ISSUE_SWITCH = re.compile(
 )
 
 
+def room_tools_for(text: str) -> list[str]:
+    """29-a / 29-b: the sealed room's tools a message asks for. An order
+    naming the sealed room arms its two writers (a folder's room for night
+    tasks, a coding session's own switch) and the folder's reader; a question
+    arms the reader, which says the answer. ONE rule for a plain chat
+    (:func:`build_tools_for`) and a coding session's own turn
+    (``chat_turn.harness_asked_tools``, review 2 of 29-b: "turn on the sealed
+    room for this session" typed in Chat › Code). Never raises."""
+    try:
+        t = (text or "")[:4000]
+        if _ROOM_WORDS.search(t) is None:
+            return []
+        if R.is_question(t):
+            return ["build_folder_show"]
+        return ["night_room_set", "coding_session_sealed", "build_folder_show"]
+    except Exception:  # noqa: BLE001 — a matcher fault arms nothing
+        return []
+
+
 def build_tools_for(text: str) -> list[str]:
     """The tools of this module a chat message asks for (called ONCE by
     ``records.record_tools_for``). A request about tonight's list arms the
@@ -3630,11 +3649,7 @@ def build_tools_for(text: str) -> list[str]:
         # 29-a (R3.9): a folder's sealed room for night tasks — an order
         # naming the sealed room arms the answer (a question arms the
         # folder's reader, which says the answer).
-        if _ROOM_WORDS.search(t) is not None:
-            if R.is_question(t):
-                out.append("build_folder_show")
-            else:
-                out += ["night_room_set", "coding_session_sealed", "build_folder_show"]
+        out += room_tools_for(t)
         # 26-c (R3.11): GitHub issues labelled for Tonight — an order arms the
         # folder's switch, a question the Tonight list (which says it).
         if _ISSUE_SWITCH.search(t) is not None:

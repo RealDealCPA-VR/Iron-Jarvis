@@ -6859,6 +6859,14 @@ def harness_asked_tools(body, *, plan_mode: bool = False) -> "list[str]":
         names = settings_tools_for(text, auto_tools=not plan_mode)
         if names and not plan_mode and settings_ask(text).writers:
             names += list(ASK_CONFIG_TOOLS)
+        if not plan_mode:
+            # 29-b (review 2): "turn on the sealed room for this session"
+            # typed in the session itself: the switch's tool on its own ask
+            # tier (the stream lane cards it, the POST lane drops it), by the
+            # plain chat's own rule (``records_build.room_tools_for``).
+            from ..settings.records_build import room_tools_for
+
+            names += [n for n in room_tools_for(text) if n not in names]
         return names
     except Exception:  # noqa: BLE001 — a matcher fault arms nothing new
         return []
