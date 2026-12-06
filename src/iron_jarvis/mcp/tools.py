@@ -338,19 +338,21 @@ def _vet_schema(node: Any, depth: int = 0) -> "tuple[Any, bool]":
 
 
 #: Settled choice C2 of the extensions plan (2026-12-04; intent-first release
-#: 7): a call of an extension's tool that CHANGES something, whose connection
-#: broke while it was in flight, may or may not have happened. It is never
-#: sent again by Iron Jarvis (the transport never retries one either:
-#: ``client.MCPServerStopped``); the reply says it could not confirm, and the
-#: user's own Try again under the reply is the only way it is sent again.
+#: 7): a call of an extension's tool that CHANGES something that got no
+#: answer (its connection broke, the server stopped, it went silent and was
+#: given up or cancelled after it may have been written) may or may not have
+#: happened (:func:`settled`). It is never sent again by Iron Jarvis in that
+#: reply or run (the transport never retries one either:
+#: ``client.MCPServerStopped``); the model is told it could not confirm, and
+#: the user's own Try again under the reply is the only way it is sent again.
 UNCONFIRMED_WORDS = (
     "Iron Jarvis could not confirm whether “{tool}” of the extension “{app}” finished: "
-    "the connection to it broke during the call. It was not sent again. Tell the user to check "
+    "it got no answer (the connection broke or it stopped answering). It was not sent again. Tell the user to check "
     "{app} first, and that pressing Try again under this reply sends it again"
 )
 NOT_SENT_AGAIN = (
     "Not sent again: an earlier call of “{tool}” of the extension “{app}” in this reply "
-    "lost its connection, and Iron Jarvis could not confirm whether it finished. Tell the user to "
+    "got no answer, and Iron Jarvis could not confirm whether it finished. Tell the user to "
     "check {app} first, and that pressing Try again under this reply sends it again"
 )
 
@@ -362,65 +364,96 @@ def _reads_only(tool: Any) -> bool:
     return rev in (Reversibility.READONLY, Reversibility.READONLY.value)
 
 
-def connection_broke(exc: BaseException) -> bool:
-    """Did *exc* break the connection while the call was in flight (the
-    server stopped, the pipe or socket broke, it went silent past its bound)?
-    A JSON-RPC error the server ANSWERED with, or a call cancelled before it
-    was written, did not. Never raises."""
+def settled(exc: BaseException) -> bool:
+    """Is the outcome of a call that raised *exc* KNOWN: the server answered
+    it (a JSON-RPC error: it said no), asked for a sign-in first (a 401 before
+    anything ran), or it was given up before its request was written (the
+    server never saw it)? Anything else (the server stopped, a broken pipe or
+    socket, a silence the client gave up on after writing it, an HTTP error
+    status, a malformed answer, anything unknown) is NOT settled: the call
+    may have happened (C2). Never raises (unknown = not settled)."""
     try:
-        from .client import MCPServerStopped
+        from .client import MCPNotSent, MCPServerAnswered, SignInNeeded
 
-        if isinstance(exc, (MCPServerStopped, OSError, EOFError, TimeoutError)):
-            return True
-        try:
-            import httpx
-        except ImportError:  # pragma: no cover — httpx is a dependency
-            return False
-        cause = exc.__cause__
-        return isinstance(exc, httpx.TransportError) or isinstance(cause, httpx.TransportError)
+        return isinstance(exc, (MCPNotSent, MCPServerAnswered, SignInNeeded))
     except Exception:  # noqa: BLE001
         return False
 
 
 class _Unconfirmed:
-    """Per reply or run (the call's ``turn_id``, else its run id): the write
-    tools whose call lost its connection (C2). Bounded; never raises."""
+    """Per reply or run: the write tools whose call may have happened without
+    an answer (C2). Keyed by the chat turn's ``turn_id`` (each send and each
+    Try again mints a new one); with none (the desk-reply and phone doors, an
+    API caller that leaves it out) by the reply's own facts object
+    (``eval.reply_facts.current()``: both chat lanes open one per reply, an
+    agent run one per run), held WEAKLY so the mark ends with the reply. Never
+    by ``agent_run_id``: every chat turn's is the shared "chat" (or a Build
+    session's id), so a mark there would block the tool in every later turn
+    until a restart. With neither key nothing is marked: no mark is safer
+    than one that outlives its reply (the transport itself never re-sends).
+    Bounded; never raises."""
 
     MAX_KEYS = 256
 
     def __init__(self) -> None:
         import threading as _threading
+        import weakref as _weakref
         from collections import OrderedDict as _OrderedDict
 
         self._lock = _threading.Lock()
         self._by: "_OrderedDict[str, set[str]]" = _OrderedDict()
+        self._by_reply: "_weakref.WeakKeyDictionary[Any, set[str]]" = _weakref.WeakKeyDictionary()
 
     @staticmethod
-    def _key(ctx: Any) -> str:
-        return str(getattr(ctx, "turn_id", "") or getattr(ctx, "agent_run_id", "") or "")
+    def _reply() -> Any:
+        try:
+            from ..eval.reply_facts import current
 
-    def note(self, ctx: Any, name: str) -> None:
-        key = self._key(ctx)
-        if not key:
-            return
-        with self._lock:
-            got = self._by.get(key)
-            if got is None:
+            return current()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _box(self, ctx: Any, make: bool) -> "set[str] | None":
+        """The set for *ctx*'s reply (under the lock), or None."""
+        turn = str(getattr(ctx, "turn_id", "") or "")
+        if turn:
+            got = self._by.get(turn)
+            if got is None and make:
                 while len(self._by) >= self.MAX_KEYS:
                     self._by.popitem(last=False)
-                got = self._by[key] = set()
-            got.add(str(name))
+                got = self._by[turn] = set()
+            return got
+        reply = self._reply()
+        if reply is None:
+            return None
+        try:
+            got = self._by_reply.get(reply)
+            if got is None and make:
+                got = self._by_reply[reply] = set()
+            return got
+        except TypeError:  # cannot be held weakly: nothing is marked
+            return None
+
+    def note(self, ctx: Any, name: str) -> None:
+        try:
+            with self._lock:
+                box = self._box(ctx, True)
+                if box is not None:
+                    box.add(str(name))
+        except Exception:  # noqa: BLE001
+            return
 
     def holds(self, ctx: Any, name: str) -> bool:
-        key = self._key(ctx)
-        if not key:
+        try:
+            with self._lock:
+                return str(name) in (self._box(ctx, False) or ())
+        except Exception:  # noqa: BLE001
             return False
-        with self._lock:
-            return str(name) in (self._by.get(key) or ())
 
     def clear(self) -> None:
         with self._lock:
             self._by.clear()
+            self._by_reply.clear()
 
 
 UNCONFIRMED = _Unconfirmed()
@@ -539,9 +572,18 @@ class MCPRemoteTool(Tool):
             # or run; only the user's own Try again (a new reply) sends it.
             return ToolResult(ok=False, error=NOT_SENT_AGAIN.format(tool=self.remote_name, app=self.app_name),
                               data={"unconfirmed": True})
+        # C2: a write is settled only by an answer, or by being known never
+        # to have been sent. A cancel (the registry's own deadline, Stop), a
+        # written call the client gave up on, a broken connection or anything
+        # unknown leaves it marked: never sent again in this reply or run.
+        known = False
         try:
             result = await self.client.call_tool(self.remote_name, args)
+            known = True
+        except asyncio.CancelledError:
+            raise  # marked in ``finally``
         except Exception as exc:  # a remote failure must never crash the runtime
+            known = settled(exc)
             # v1.342.0: the pack's load record learns of the failure (state
             # "failing", a count, the masked reason) and the FIRST failure of
             # an episode is announced as `mcp.pack_failed` on the bus the
@@ -563,15 +605,17 @@ class MCPRemoteTool(Tool):
                 return ToolResult(
                     ok=False, error=text, data={"sign_in": {"server": self.server_name, "again": exc.again}}
                 )
-            if changes and connection_broke(exc):
+            if changes and not known:
                 # C2: it may have happened. Said so, never sent again here.
-                UNCONFIRMED.note(ctx, self.name)
                 return ToolResult(
                     ok=False,
                     error=f"{UNCONFIRMED_WORDS.format(tool=self.remote_name, app=self.app_name)}. What it said: {text}",
                     data={"unconfirmed": True},
                 )
             return ToolResult(ok=False, error=text)
+        finally:
+            if changes and not known:
+                UNCONFIRMED.note(ctx, self.name)
 
         # The pack ANSWERED: the episode (if any) is over. A tool-level
         # `isError` is the remote tool saying no to these arguments, not the

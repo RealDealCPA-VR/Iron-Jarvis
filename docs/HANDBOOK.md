@@ -149,10 +149,11 @@ you used. Nothing to set up.
 - **An extension's own description is only a description.** Iron Jarvis
   shortens it and never takes it as an instruction: it cannot add a tool or
   skip a card.
-- **When the connection breaks.** If an extension stops answering while it
-  is changing something, Iron Jarvis does not send it again. The reply says
-  it could not confirm whether it finished; check the extension, then press
-  **Try again** under the reply if it did not happen.
+- **When an extension stops answering.** If an extension stops answering,
+  or its connection breaks, while it is changing something, Iron Jarvis does
+  not send that change again in the same reply, because it cannot tell
+  whether it happened. Check the extension, then press **Try again** under
+  the reply if it did not happen.
 
 ---
 

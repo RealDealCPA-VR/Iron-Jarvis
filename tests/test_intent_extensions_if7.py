@@ -51,7 +51,7 @@ from iron_jarvis.core.db import session_scope
 from iron_jarvis.core.models import AgentRun
 from iron_jarvis.daemon.app import create_app
 from iron_jarvis.mcp import tools as MT
-from iron_jarvis.mcp.client import FakeTransport, MCPClient, MCPError, MCPServerStopped
+from iron_jarvis.mcp.client import FakeTransport, MCPClient, MCPError, MCPServerAnswered, MCPServerStopped
 from iron_jarvis.mcp.tools import MCPRemoteTool
 from tests.test_route_first_v1489 import Routing
 from tests.test_route_first_v1489 import _post as _post_lane
@@ -521,7 +521,110 @@ def test_6_a_reader_or_an_answered_error_is_not_held(desk):
     assert "could not confirm" not in out.error
     asyncio.run(reader.execute({}, _ctx()))
     assert _sent(sent_r) == 2, "a reader changes nothing: it may be asked again"
-    said_no = MCPRemoteTool(MCPClient(FakeTransport(raise_on="tools/call", error=MCPError("-32602: bad args")),
+    said_no = MCPRemoteTool(MCPClient(FakeTransport(raise_on="tools/call", error=MCPServerAnswered("-32602: bad args")),
                                       name=APP), APP, "send_document", "Send it.", None, {})
     out = asyncio.run(said_no.execute({}, _ctx()))
     assert "could not confirm" not in out.error and not MT.UNCONFIRMED.holds(_ctx(), said_no.name)
+
+
+# --------------------------------------------------------------------------- #
+# review round 1: the deadline, a written call given up, and the key
+# --------------------------------------------------------------------------- #
+class _Silent:
+    """A stand-in extension server that takes the call and never answers."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def request(self, method, params=None):
+        if method == "tools/call":
+            self.calls += 1
+            await asyncio.Event().wait()  # never set: only a cancel ends it
+        return {}
+
+
+def _registry_ctx(platform, ws, turn: str):
+    from iron_jarvis.tools.base import ToolContext
+
+    return ToolContext(workspace=ws, session_id="chat", agent_run_id="chat", config=platform.config,
+                       event_bus=platform.event_bus, engine=platform.engine, turn_id=turn)
+
+
+def test_6_a_write_cut_off_by_the_registrys_own_deadline_is_never_sent_again_in_that_turn(desk):
+    """The registry's deadline cancels the call (CancelledError, never an
+    ``Exception``): the write is marked, the same turn's next call is refused
+    without reaching the server, and a new turn id (Try again) sends it."""
+    app, ws = desk
+    p = app.state.platform
+    silent = _Silent()
+    tool = MCPRemoteTool(MCPClient(silent, name=APP), APP, "send_document", "Send it.", None, {})
+    p.registry.register(tool, mcp=True)
+    allow = {tool.name, "mcp_call"}
+
+    def call(turn: str):
+        return asyncio.run(p.registry.invoke(tool.name, {"to": "bank"}, _registry_ctx(p, ws, turn),
+                                             p.permissions, session_allow=allow, deadline_s=0.2))
+
+    first = call("turn-deadline")
+    assert first.ok is False and silent.calls == 1, first.error
+    assert MT.UNCONFIRMED.holds(_ctx("turn-deadline"), tool.name)
+    again = call("turn-deadline")
+    assert again.ok is False and "Not sent again" in (again.error or ""), again.error
+    assert silent.calls == 1, "the same turn's second call never reached the extension"
+    call("turn-deadline-try-again")
+    assert silent.calls == 2, "the user's Try again (a new turn) sends it"
+
+
+def test_6_a_written_call_the_stdio_client_gave_up_on_is_unconfirmed_and_one_never_written_is_not(desk):
+    from iron_jarvis.mcp import client as C
+
+    transport = C.StdioTransport("standin-never-started")
+    conn = C._Conn(None, None, None, None)
+    conn.rx = 5  # the server kept sending other messages: it is not killed
+    written = C._Waiter(1, "tools/call", None, None, __import__("contextvars").copy_context(), None)
+    written.state, written.rx_at_write = "written", 1
+    conn.pending[1] = written
+    err = transport._give_up(conn, written, "timeout", 1.0)
+    assert type(err) is C.MCPError and MT.settled(err) is False, (type(err), err)
+    fresh = C._Waiter(2, "tools/call", None, None, __import__("contextvars").copy_context(), None)
+    conn.pending[2] = fresh
+    err = transport._give_up(conn, fresh, "cancel")
+    assert isinstance(err, C.MCPNotSent) and MT.settled(err) is True
+    # Through the tool: the given-up kind is marked, the never-written kind is not.
+    gave_up, sent_g = _broken_tool(False, MCPError("the MCP server did not answer within 1 s; the call was cancelled"))
+    assert "could not confirm" in asyncio.run(gave_up.execute({}, _ctx("turn-gu"))).error
+    asyncio.run(gave_up.execute({}, _ctx("turn-gu")))
+    assert _sent(sent_g) == 1
+    never, sent_n = _broken_tool(False, C.MCPNotSent("the call was cancelled before it was sent"))
+    asyncio.run(never.execute({}, _ctx("turn-ns")))
+    asyncio.run(never.execute({}, _ctx("turn-ns")))
+    assert _sent(sent_n) == 2, "known never sent: it may be sent"
+
+
+def test_6_a_turn_with_no_turn_id_never_blocks_a_later_one(desk):
+    """The desk-reply and phone doors send no turn id, and every chat turn's
+    run id is the shared "chat": a mark lasts only for the reply it was made
+    in (its own reply facts), never for the next one."""
+    from iron_jarvis.eval import reply_facts
+
+    tool, transport = _broken_tool(False, MCPServerStopped("stopped"))
+    no_turn = SimpleNamespace(turn_id="", agent_run_id="chat", event_bus=None, session_id="chat")
+
+    async def one_reply(times: int):
+        reply_facts.begin()
+        return [await tool.execute({}, no_turn) for _ in range(times)]
+
+    first = asyncio.run(one_reply(2))
+    assert "could not confirm" in first[0].error and first[1].error.startswith("Not sent again"), first
+    assert _sent(transport) == 1, "within the reply it is never sent again"
+    asyncio.run(one_reply(1))
+    assert _sent(transport) == 2, "a later reply with no turn id is not blocked"
+    # With no reply at all to hold the mark, nothing is marked.
+    import contextvars
+
+    def bare():
+        return asyncio.run(tool.execute({}, no_turn))
+
+    contextvars.Context().run(bare)
+    contextvars.Context().run(bare)
+    assert _sent(transport) == 4

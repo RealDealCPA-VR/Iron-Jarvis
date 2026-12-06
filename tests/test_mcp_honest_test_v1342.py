@@ -408,7 +408,10 @@ def test_execute_notes_a_failure_on_the_context_bus_and_a_success_after():
         return r1, r2
 
     r1, r2 = asyncio.run(run())
-    assert r1.ok is False and r1.error.startswith("MCPError: the MCP server closed the connection")
+    # Moved on purpose (intent-first release 7, C2): "search" declares no
+    # read-only hint, so it is a write whose server closed the connection
+    # mid-call: the words say it could not confirm, then what it said.
+    assert r1.ok is False and "What it said: MCPError: the MCP server closed the connection" in r1.error
     assert r2.ok is False
     rec = load_status("srv")
     assert rec["state"] == "failing" and rec["failures"] == 2

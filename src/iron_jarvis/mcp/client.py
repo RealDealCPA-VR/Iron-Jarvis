@@ -205,8 +205,8 @@ def _extract_result(response: dict[str, Any]) -> dict[str, Any]:
     if response.get("error") is not None:
         err = response["error"]
         if isinstance(err, dict):
-            raise MCPError(f"{err.get('code', '?')}: {err.get('message', err)}")
-        raise MCPError(str(err))
+            raise MCPServerAnswered(f"{err.get('code', '?')}: {err.get('message', err)}")
+        raise MCPServerAnswered(str(err))
     result = response.get("result")
     return result if isinstance(result, dict) else {}
 
@@ -347,6 +347,17 @@ def _call_read_timeout() -> "float | None | EllipsisType":
 
 class MCPError(RuntimeError):
     """A protocol- or transport-level MCP failure."""
+
+
+class MCPNotSent(MCPError):
+    """The call was given up BEFORE its request was written: the server never
+    saw it (intent-first release 7, C2: such a write is known not to have
+    happened, so it is not "unconfirmed")."""
+
+
+class MCPServerAnswered(MCPError):
+    """The server ANSWERED the request with a JSON-RPC error: it said no
+    (intent-first release 7, C2: an answer, not a broken call)."""
 
 
 class MCPServerStopped(MCPError):
@@ -1245,7 +1256,7 @@ class StdioTransport:
             # kill): kill the fresh server before it is ever spoken to. Same
             # for a transport shut down meanwhile (the connect timeout).
             self.close()
-            raise MCPError("the call was cancelled before it was sent")
+            raise MCPNotSent("the call was cancelled before it was sent")
         if plan is None:
             self._handshake()
             if self.direct is not None and not self._direct_failed:
@@ -1640,7 +1651,7 @@ class StdioTransport:
             written = waiter.state == "written"
             waiter.state = "given_up" if written else "abandoned"
         if not written:
-            err: BaseException = MCPError("the call was cancelled before it was sent")
+            err: BaseException = MCPNotSent("the call was cancelled before it was sent")
             waiter.finish(error=err)
             return err
         # The handshake is never left half-done; otherwise only a server that
@@ -1922,7 +1933,7 @@ class StdioTransport:
                 # A cancelled request is NEVER written (it may have side effects).
                 with conn.lock:
                     conn.pending.pop(rid, None)
-                raise MCPError("the call was cancelled before it was sent")
+                raise MCPNotSent("the call was cancelled before it was sent")
             with conn.lock:
                 waiter.rx_at_write = conn.rx
             try:
@@ -1971,10 +1982,10 @@ class StdioTransport:
             # while another call starts the server never sends at all.
             while not self._lock.acquire(timeout=0.1):
                 if cancel is not None and cancel.is_set():
-                    raise MCPError("the call was cancelled before it was sent")
+                    raise MCPNotSent("the call was cancelled before it was sent")
             try:
                 if cancel is not None and cancel.is_set():
-                    raise MCPError("the call was cancelled before it was sent")
+                    raise MCPNotSent("the call was cancelled before it was sent")
                 self._shut = False  # a NEW call: a past shutdown() is over
                 spawned_before = self.spawn_count
                 self._tls.cancel = cancel  # the handshake's call is this one's
@@ -1993,7 +2004,7 @@ class StdioTransport:
                         conn is None or not conn.written()
                     ):
                         self.close()
-                    raise MCPError("the call was cancelled before it was sent")
+                    raise MCPNotSent("the call was cancelled before it was sent")
                 conn = self._conn
             finally:
                 self._lock.release()
