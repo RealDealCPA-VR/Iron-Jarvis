@@ -743,7 +743,7 @@ wheels = [
 
 [[package]]
 name = "iron-jarvis"
-version = "1.691.0"
+version = "1.692.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
