@@ -269,7 +269,7 @@ describe("the words and the reads", () => {
     expect(got.room?.door[0]).toEqual({ port: 5173, address: "http://127.0.0.1:54321", listening: true });
     expect(got.room?.door[1].address).toBe("");
     expect(doorWords(got.room!.door[0])).toBe("Port 5173 in the room is http://127.0.0.1:54321 on this PC.");
-    expect(decodePrograms({ programs: [], others: 0 }).room).toBeNull();
+    expect(decodePrograms({ programs: [], others: 0 }).room).toBeUndefined();
   });
 });
 

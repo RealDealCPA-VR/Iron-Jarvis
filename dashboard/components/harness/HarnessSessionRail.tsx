@@ -720,7 +720,7 @@ function Background({
       .then((got) => {
         setPrograms(got.programs);
         setOthers(got.others);
-        setRoom(got.room);
+        setRoom(got.room ?? null);
         setReadError(null);
       })
       .catch((e: unknown) => {

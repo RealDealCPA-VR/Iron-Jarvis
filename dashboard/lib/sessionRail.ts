@@ -203,8 +203,8 @@ export function decodeProgram(raw: unknown): SessionProgram | null {
 export interface SessionPrograms {
   programs: SessionProgram[];
   others: number;
-  /** 29-b: what the session's sealed room holds (null = not sealed). */
-  room: SessionRoom | null;
+  /** 29-b: what the session's sealed room holds (absent = not sealed). */
+  room?: SessionRoom;
 }
 
 /** 29-b (R4.33): one port of the room's page door. */
@@ -278,10 +278,11 @@ export function doorWords(d: RoomDoor): string {
 export function decodePrograms(raw: unknown): SessionPrograms {
   const r = rec(raw);
   const list = r?.programs;
+  const room = decodeRoom(r?.room);
   return {
     programs: Array.isArray(list) ? list.map(decodeProgram).filter((p): p is SessionProgram => p !== null) : [],
     others: secs(r?.others),
-    room: decodeRoom(r?.room),
+    ...(room ? { room } : {}),
   };
 }
 
