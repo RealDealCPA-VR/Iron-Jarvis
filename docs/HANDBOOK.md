@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.683.0 (2026-11-19).*
+holds itself to. Current as of v1.683.1 (2026-11-19).*
 
 ---
 
@@ -126,6 +126,21 @@ Slack…), which opens the Directory; that is also an optional checklist step,
 something needs you — work cut off by a restart, a background task failing, a
 job waiting for an answer — one quiet line appears above the chat box, with
 **Open**.
+
+---
+
+## A folder suggestion keeps Local only, and Emergency stop holds the watch on checks (v1.683.1)
+
+A suggestion about a folder you work in is now kept on this PC and your own
+network when **any** of your work in that folder is **Local only**, not only
+the newest: it is never sent to your phone, and in chat only a Local only
+chat's model is told its words. The help under the mail and calendar switches
+now says exactly who is told a suggestion. While **Emergency stop** is on, the
+watch on a pull request's checks (Chat › Code and Build › Code) reads nothing
+from GitHub (except, for a push it cut off, whether that push had already gone
+out), runs no git, says nothing and starts no fix; its one line is the one
+that says what Emergency stop stopped. When you turn the stop off, the watch
+carries on from where it was.
 
 ---
 

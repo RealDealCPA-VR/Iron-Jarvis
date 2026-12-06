@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.683.1
+
+**A folder suggestion keeps Local only, and Emergency stop holds the watch on checks.** A suggestion about a folder you work in is now kept on this PC and your own network when **any** of your work in that folder is **Local only**, not only the newest: it is never sent to your phone, and in chat only a Local only chat's model is told its words.
+
 ## v1.683.0
 
 **Every kind of change you accepted shows its result.** Under **Results of changes you accepted** on Improvements, more kinds of change now show a before and after, counted from Iron Jarvis's own records.
@@ -77,7 +81,3 @@
 ## v1.665.0
 
 **What the agent checked in its browser, step by step, under the reply.** When a reply in a coding session (Chat › Code) has the agent check a page in its own invisible browser (opening it, clicking, typing into a field, reading it), the reply ends with one line such as **Checked in the browser: 6 steps**.
-
-## v1.664.0
-
-**Undo under the reply that made the change.** Under a chat reply that changed something, one quiet line now says what it changed: **Changed 3 things: 2 files, 1 setting**.
