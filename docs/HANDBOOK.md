@@ -142,14 +142,19 @@ you, and you do not need to keep the page open.
   or another task that ends short, with words it must contain if you like),
   or **A check passes** (a tool that changes nothing is asked, and the step
   goes on when its answer says what you chose).
-- **At most 30 days.** A wait lasts 30 days unless you choose fewer
-  (**Stop waiting after**, in days). **If it never happens** says what then:
-  **Fail the run** (the default) or **Carry on**, and the step says which.
+- **At most 30 days.** A wait lasts 30 days unless you choose less
+  (**Stop waiting after**, in days, hours or minutes). **If it never
+  happens** says what then: **Fail the run** (the default) or **Carry on**,
+  and the step says which.
 - **Checks at most every 15 minutes, each counted against the run's limits,
   and stop near account limits.** A new file or a check is looked at no more
-  often than every 15 minutes. Every look counts as one step of the run, so a
-  wait can never take more than a run is allowed (2,000 steps); when it would,
-  it stops and says so. A check calls one tool that changes nothing and
+  often than every 15 minutes. Every look counts as one step of the run, and a
+  wait's looks take at most half the steps the run has left (a run is allowed
+  2,000), so the steps after it have room. A long wait spaces its looks out
+  and still lasts as long as you chose: in a short run, a wait of up to 10
+  days looks every 15 minutes and a 30-day wait about every 44. A wait that
+  would still go past the run's steps stops and says how many looks it made.
+  A check calls one tool that changes nothing and
   never asks a model, so it never uses a model account: a tool that would
   ask one is stopped there, and the step says so. A tool that would cost
   money is refused by its own check, as in any run.
@@ -163,7 +168,9 @@ you, and you do not need to keep the page open.
   start yourself with Run, and holds them while it is on.
 - **A restart keeps it.** The wait is kept in the run's own record, so a
   restart, sleep or update loses none: it is picked up when Iron Jarvis
-  starts again (a time that passed meanwhile carries the run on at once).
+  starts again (a time that passed meanwhile carries the run on at once, and
+  a new file or a check gets one last look when its limit comes, before the
+  step says it did not happen).
   Something that arrives while Iron Jarvis is closed is missed, and only a
   file new since the wait began counts.
 - **Inside a For each.** A For each with a Wait until in it works through
