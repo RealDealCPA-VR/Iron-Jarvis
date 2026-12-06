@@ -26,8 +26,8 @@ How to use this file: read the contents list, then read only the entries your ch
 - L665: **A paired computer uses this computer's models only through its "Use my models" switch, only a model that stays on this computer's network, with this computer's own work first, and never with this computer's keys leaving it** (v1.658.0)
 - L673: **A paired computer's task may ask the computer that sent it a question only while that computer's "Ask me questions about tasks I send it" switch is on, only from the task's own run, one question at a time and three a task, and the answer is fenced data from the sending computer only, never an OK** (v1.667.0)
 - L678: **A paired phone reaches only the phone's own door, only through Tailscale, with its own key; the install token never leaves the PC, and every daemon route is classed for the phone or it is refused** (v1.682.0)
-- L687: **A queued task goes to another computer only while this PC is busy, only to a pairing THIS PC put in the pool, only when that computer says it has a free slot, once, and its answer is the only thing that finishes its row here** (v1.684.0)
-- L695: **A card that always asks, and a push, a pull request or a merge pressed on a paired phone, go through only while its sign-in is under a day old; a press made there is named on the work; the coding view opens on the phone** (v1.686.0)
+- L688: **A queued task goes to another computer only while this PC is busy, only to a pairing THIS PC put in the pool, only when that computer says it has a free slot, once, and its answer is the only thing that finishes its row here** (v1.684.0)
+- L696: **A card that always asks, and a push, a pull request or a merge pressed on a paired phone, go through only while its sign-in is under a day old; a press made there is named on the work; the coding view opens on the phone** (v1.687.0)
 <!-- contents:end -->
 
 <!-- also:start (written once by the split; edit by hand) -->
