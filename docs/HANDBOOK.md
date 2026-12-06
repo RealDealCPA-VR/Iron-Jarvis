@@ -1,7 +1,7 @@
 # Iron Jarvis — The Handbook
 
 *The user guide. What this app is, how to work it daily, and the rules it
-holds itself to. Current as of v1.684.0 (2026-11-19).*
+holds itself to. Current as of v1.685.0 (2026-11-19).*
 
 ---
 
@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Iron Jarvis learns which kinds of suggestion you want (v1.684.0)
+## Iron Jarvis learns which kinds of suggestion you want (v1.685.0)
 
 Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things
 about your work") now learn from your own answers. You do nothing
