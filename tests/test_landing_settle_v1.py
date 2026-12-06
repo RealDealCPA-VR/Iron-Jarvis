@@ -266,6 +266,49 @@ async def test_a_settled_clash_is_one_merge_on_the_tasks_branch_then_merge_all_m
     assert lf(repo / "app.py") == b"x = 23\n"
 
 
+async def test_two_night_branches_that_clash_one_merged_the_other_settled_then_merged_by_merge_all(
+        app, repo, monkeypatch):
+    """The phase's own "done when": two night branches change the same line;
+    Merge all merges the first and stops at the second (it clashes); Settle
+    it settles the second on its own branch; Merge all then merges it."""
+    from tests.test_landing_v1 import finished
+
+    (repo / "test_app.py").write_bytes(TEST_APP.encode("utf-8"))
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "a test of app", cwd=repo)
+    keep_command(app, repo)
+    a = await night_branch(app, repo, {"app.py": "x = 2\n"}, "Make x two")
+    b = await night_branch(app, repo, {"app.py": "x = 5\n"}, "Make x five")
+    ta = night_task(app, repo, a, "Make x two", position=1, started_min=0)
+    tb = night_task(app, repo, b, "Make x five", position=2, started_min=10)
+    summary(app, [ta, tb])
+    monkeypatch.setattr(W, "REVIEWER", FakeReviewer("good"))
+    use(app, SettleModel({"app.py": "x = 25\n"}))
+
+    land = await look(app)
+    status, started = await asgi(app, "POST", f"/build/night/summaries/{NIGHT}/land", {"preview_id": land["id"]})
+    assert status == 202, started
+    first = await finished(app, started["merge"]["id"])
+    assert first["merged"] == 1, first
+    assert git("show", "main:app.py", cwd=repo) == "x = 2"
+    head_b = git("rev-parse", "HEAD", cwd=b["wt"])
+    main_now = git("rev-parse", "main", cwd=repo)
+
+    rec = await settle_row(app, {**b, "task": tb})
+    assert rec["state"] == L.SETTLED, rec
+    tip = git("rev-parse", f"refs/heads/{b['branch']}", cwd=b["wt"])
+    assert git("rev-list", "--parents", "-n", "1", tip, cwd=b["wt"]).split() == [tip, head_b, main_now]
+
+    land = await look(app)
+    step = step_of(land, tb)
+    assert step["ready"] is True and step["clash"] == [], step
+    status, started = await asgi(app, "POST", f"/build/night/summaries/{NIGHT}/land", {"preview_id": land["id"]})
+    assert status == 202, started
+    second = await finished(app, started["merge"]["id"])
+    assert second["state"] == L.MERGED and second["merged"] == 1, second
+    assert git("show", "main:app.py", cwd=repo) == "x = 25"
+
+
 # --------------------------------------------------------------------------- #
 # not settled: put back byte for byte
 # --------------------------------------------------------------------------- #
