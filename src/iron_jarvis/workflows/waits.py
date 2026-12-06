@@ -540,8 +540,7 @@ async def begin(
         if state == "error":
             return _failed(str(said), checks=1)
         plan["next_check_at"] = _iso(start + timedelta(minutes=every))
-        plan["last_look_at"] = _iso(start)
-        plan["last_check"] = str(said)[:300]
+        note_look(plan, start, state, said)
     plan["what"] = what
     plan["line"] = f"Waiting until {what}."
     return {"park": plan}
@@ -580,12 +579,14 @@ async def list_files(
 
 async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
     """ONE look at a check: ``("met", words)``, ``("not_yet", words)`` or
-    ``("error", words)``. The tool is called through the registry (its tier,
+    ``("error", words)``, or ``("unseen", words)`` when the tool ran and
+    failed: that look saw nothing, so it never counts as having looked
+    (:func:`note_look`). The tool is called through the registry (its tier,
     its own check and the ledger apply) with the arguments rendered when the
     wait began; the condition is worked out by ``workflows/logic`` on its
     answer (``{{result}}``). A call that was refused, or a condition that
     cannot be worked out, is an error (the step fails, never loops on it); a
-    call that ran and failed is "not yet" (the next look tries again)."""
+    call that ran and failed is "unseen" (the next look tries again)."""
     from . import logic
     from .engine import Step, render_template
 
@@ -611,7 +612,7 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
     if "result" not in kept:
         return "error", f"its check could not be made: {out.get('summary') or 'the tool was not called'}"
     if out.get("status") != "completed":
-        return "not_yet", f"the last check did not work: {out.get('summary') or 'the tool failed'}"
+        return "unseen", f"the check did not work: {out.get('summary') or 'the tool failed'}"
     scope = {RESULT_NAME: out}
     try:
         held, said = logic.explain(plan.get("condition"), lambda t: render_template(t, scope))
@@ -631,37 +632,100 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
 # --------------------------------------------------------------------------- #
 
 
-def bound_words(what: str, checks: int) -> str:
+def note_look(waiting: dict, t: datetime, state: str, said: Any) -> None:
+    """Record one look at a file or a check that did not end the wait. A look
+    that SAW (``not_yet``) sets ``last_look_at``; a look that could not be
+    made (``unseen``: the folder could not be listed, the check's tool
+    failed) sets ``last_failed_at`` and ``last_failed`` instead, so no word
+    ever claims what such a look did not see (:func:`_looked`)."""
+    words = str(said)[:300]
+    waiting["last_check"] = words
+    if state == "unseen":
+        waiting["last_failed_at"] = _iso(t)
+        waiting["last_failed"] = words
+    else:
+        waiting["last_look_at"] = _iso(t)
+        waiting.pop("last_failed_at", None)
+        waiting.pop("last_failed", None)
+
+
+def _last_attempt(waiting: dict) -> "datetime | None":
+    """When it last tried to look (a look that saw or one that failed), else
+    when the wait began: the pacing counts both."""
+    tries = [d for d in (_parse_iso(waiting.get("last_look_at")),
+                         _parse_iso(waiting.get("last_failed_at"))) if d is not None]
+    return max(tries) if tries else _parse_iso(waiting.get("started_at"))
+
+
+def _first_sentence(text: str) -> str:
+    text = " ".join(str(text or "").split())
+    head = text.split(". ", 1)[0]
+    return head.rstrip(" .") or "it could not be made"
+
+
+def _looked(waiting: dict) -> "tuple[datetime | None, str | None]":
+    """``(seen, failed)`` of a file or a check: when its last look that SAW
+    was (None: none did), and, when its latest look could not be made, the
+    words that say so (``its last look, <moment>, could not be made
+    (<why>)``), else None."""
+    seen = _parse_iso(waiting.get("last_look_at"))
+    failed_at = _parse_iso(waiting.get("last_failed_at"))
+    if failed_at is None or (seen is not None and seen >= failed_at):
+        return seen, None
+    why = _first_sentence(str(waiting.get("last_failed") or ""))
+    return seen, f"its last look, {moment_words(failed_at)}, could not be made ({why})"
+
+
+def bound_words(what: str, checks: int, waiting: "dict | None" = None) -> str:
     """A wait that reached the run's step limit: its OWN words (how many
-    looks, and that nothing came), never a For each's advice."""
+    looks, and what they saw), never a For each's advice, and never "did not
+    happen" over a look it did not make or one that could not be made."""
     from . import engine as _engine
 
-    looks = f"{checks:,} look{'' if checks == 1 else 's'}"
-    return (
-        f"Stopped waiting after {looks}: with the steps before it, this run reached "
-        f"{_engine.MAX_STEP_RUNS:,} steps, the most one run may take, and {what} "
-        "did not happen by the last look."
+    reached = (
+        f"with the steps before it, this run reached {_engine.MAX_STEP_RUNS:,} steps, "
+        "the most one run may take"
     )
+    seen, failed = _looked(waiting or {})
+    if checks <= 0 or (waiting is not None and seen is None and failed is None):
+        return f"Stopped waiting before its first look: {reached}, so it does not know whether {what}."
+    looks = f"{checks:,} look{'' if checks == 1 else 's'}"
+    if failed and seen is None:
+        return f"Stopped waiting after {looks}: {reached}; {failed}, so it does not know whether {what}."
+    if failed:
+        return (
+            f"Stopped waiting after {looks}: {reached}; {failed}, and {what} had not "
+            f"happened by its last look that worked, {moment_words(seen)}."
+        )
+    return f"Stopped waiting after {looks}: {reached}, and {what} did not happen by the last look."
 
 
 def timeout_words(waiting: dict, what: str) -> str:
     """A wait that reached its limit, in words that claim only what was
     looked at: a time or a start is watched all along ("did not happen"); a
-    file or a check only at its looks, so unless its last look was at its
-    limit the words name that look, and a wait that never looked says so."""
+    file or a check only at its looks, so unless its last look SAW, at its
+    limit, the words name that look (one that could not be made says so and
+    why), and a wait that never looked says so."""
     limit = minutes_words(_whole(waiting.get("limit_minutes")) or MAX_WAIT_MINUTES)
     if waiting.get("until") in ("file", "check"):
-        last = _parse_iso(waiting.get("last_look_at"))
+        seen, failed = _looked(waiting)
         deadline = _parse_iso(waiting.get("deadline"))
-        if last is None:
+        if failed and seen is None:
+            return f"Stopped waiting after {limit}: {failed}, so it does not know whether {what}"
+        if failed:
+            return (
+                f"Stopped waiting after {limit}: {failed}; {what} had not happened by "
+                f"its last look that worked, {moment_words(seen)}"
+            )
+        if seen is None:
             return (
                 f"Stopped waiting after {limit}: it reached its limit before its first "
                 f"look, so it does not know whether {what}"
             )
-        if deadline is None or last < deadline:
+        if deadline is None or seen < deadline:
             return (
                 f"Stopped waiting after {limit}: {what} had not happened by the last "
-                f"look, {moment_words(last)}"
+                f"look, {moment_words(seen)}"
             )
     return f"Stopped waiting after {limit}: {what} did not happen"
 
@@ -691,7 +755,7 @@ def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
                     "summary": f"{said}, so the run went on, as set."}
         return {**base, "status": "failed", "timed_out": True, "summary": f"{said}."}
     if reason == "bound":
-        return {**base, "status": "failed", "bound": True, "summary": bound_words(what, checks)}
+        return {**base, "status": "failed", "bound": True, "summary": bound_words(what, checks, waiting)}
     return {**base, "status": "failed", "summary": words or "its wait could not go on"}
 
 
@@ -816,7 +880,7 @@ def look_share(base_runs: int, max_runs: int) -> int:
 def _may_look_again(waiting: dict, t: datetime) -> bool:
     """At the limit: may it make one last look now, keeping the pacing (no two
     looks closer than :data:`CHECK_EVERY_MIN` minutes)?"""
-    last = _parse_iso(waiting.get("last_look_at")) or _parse_iso(waiting.get("started_at"))
+    last = _last_attempt(waiting)
     return last is None or t - last >= timedelta(minutes=CHECK_EVERY_MIN)
 
 
@@ -1083,7 +1147,7 @@ class WaitKeeper:
                     ws, (lambda: ws or "."),
                 )
                 if listed.get("problem"):
-                    state, said = "not_yet", str(listed["problem"])
+                    state, said = "unseen", str(listed["problem"])
                 else:
                     seen = set(w.get("seen") or [])
                     new = [n for n in listed["names"] if n not in seen]
@@ -1106,8 +1170,7 @@ class WaitKeeper:
             if state == "error":
                 await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
                 return await self._resume(rid, "error", {"words": str(said)})
-            w["last_look_at"] = _iso(t)
-            w["last_check"] = str(said)[:300]
+            note_look(w, t, state, said)
             if final:
                 await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
                 return await self._resume(rid, "timeout", {})

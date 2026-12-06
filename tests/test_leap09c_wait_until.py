@@ -699,6 +699,227 @@ def test_the_timeout_words_never_say_did_not_happen_over_a_time_nobody_looked_at
         assert waits.timeout_words({**base, "until": kind}, what).endswith("did not happen")
 
 
+# --------------------------------------------------------------------------- #
+# a look that could not be made (review 3): it never counts as having looked
+# --------------------------------------------------------------------------- #
+
+
+class Flaky(Tool):
+    """A read-only check whose call fails when its script says "fail"."""
+
+    name = "t_leap09c_flaky"
+    reversibility = Reversibility.READONLY
+    input_schema = {"type": "object", "properties": {}}
+    description = "test-only"
+
+    def __init__(self, script: list[str]) -> None:
+        self.script = list(script)
+        self.calls = 0
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        self.calls += 1
+        state = self.script.pop(0) if self.script else "pending"
+        if state == "fail":
+            return ToolResult(ok=False, error="the service did not answer")
+        return ToolResult(ok=True, output=f"state {state}", data={"state": state})
+
+
+FLAKY_WHAT = "the check with “t_leap09c_flaky” passes ({{result.data.state}} is done)"
+
+
+def _at(minutes: int) -> str:
+    return waits.moment_words(T0 + timedelta(minutes=minutes))
+
+
+async def _flaky_run(tmp_path, clock, script, limit, *, every=None, ticks=(), **wait):
+    flaky = Flaky(script)
+    platform, note = _setup(tmp_path, flaky)
+    wf = _check_wf("t_leap09c_flaky", **({"every_minutes": every} if every else {}))
+    wf["steps"][0]["timeout_minutes"] = limit
+    wf["steps"][0].update(wait)
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    assert rec.status == WAITING_UNTIL, rec.outputs_json
+    keeper = await _keeper(platform)
+    for m in ticks:
+        clock[0] = T0 + timedelta(minutes=m)
+        await keeper.tick()
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    return row, json.loads(row.outputs_json)["Wait"], flaky, note
+
+
+async def test_a_file_wait_whose_folder_is_gone_at_its_last_look_never_says_did_not_happen(tmp_path, clock):
+    """Limit 30: the look at 15 sees no new file; the folder is removed; the
+    look at 30 cannot list it. The words say that look could not be made and
+    name the look that saw, never "did not happen"."""
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    platform, note = _setup(tmp_path / "home")
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"file": {"folder": str(inbox)}}, timeout_minutes=30)
+    ))
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == []
+    inbox.rmdir()
+    clock[0] = T0 + timedelta(minutes=30)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "failed"
+    out = json.loads(row.outputs_json)["Wait"]
+    assert out["timed_out"] is True and out["checks"] == 2
+    said = out["summary"]
+    assert said.startswith(
+        f"Stopped waiting after 30 minutes: its last look, {_at(30)}, could not be made "
+        f"(could not list the folder {inbox}"
+    ), said
+    assert said.endswith(
+        f"; a new file is in {inbox} had not happened by its last look that worked, {_at(15)}."
+    ), said
+    assert "did not happen" not in said, said
+
+
+async def test_a_file_wait_that_could_never_list_its_folder_says_it_does_not_know(tmp_path, clock):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    platform, note = _setup(tmp_path / "home")
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"file": {"folder": str(inbox)}}, timeout_minutes=15)
+    ))
+    inbox.rmdir()
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    out = json.loads(_row(platform, rec.id).outputs_json)["Wait"]
+    said = out["summary"]
+    assert said.startswith(
+        f"Stopped waiting after 15 minutes: its last look, {_at(15)}, could not be made "
+        f"(could not list the folder {inbox}"
+    ), said
+    assert said.endswith(f"), so it does not know whether a new file is in {inbox}."), said
+    assert "did not happen" not in said and "had not happened" not in said, said
+
+
+async def test_a_check_whose_tool_fails_at_its_last_look_names_the_look_that_worked(tmp_path, clock):
+    row, out, flaky, note = await _flaky_run(tmp_path, clock, ["pending", "fail"], 15, ticks=(15,))
+    assert flaky.calls == 2 and row.status == "failed" and out["checks"] == 2
+    said = out["summary"]
+    assert said.startswith(
+        f"Stopped waiting after 15 minutes: its last look, {_at(15)}, could not be made "
+        "(the check did not work: "
+    ), said
+    assert "the service did not answer" in said, said
+    assert said.endswith(f"; {FLAKY_WHAT} had not happened by its last look that worked, {_at(0)}."), said
+    assert "did not happen" not in said, said
+
+
+async def test_a_check_set_to_go_on_says_its_last_look_failed_and_goes_on(tmp_path, clock):
+    row, out, flaky, note = await _flaky_run(
+        tmp_path, clock, ["pending", "fail"], 15, ticks=(15,), on_timeout="continue",
+    )
+    assert row.status == "completed" and len(note.calls) == 1
+    said = out["summary"]
+    assert f"its last look, {_at(15)}, could not be made (the check did not work: " in said, said
+    assert said.endswith(
+        f"; {FLAKY_WHAT} had not happened by its last look that worked, {_at(0)}, so the run went on, as set."
+    ), said
+
+
+async def test_a_check_whose_every_look_failed_says_it_does_not_know(tmp_path, clock):
+    row, out, flaky, note = await _flaky_run(tmp_path, clock, ["fail", "fail"], 15, ticks=(15,))
+    assert flaky.calls == 2 and out["checks"] == 2
+    said = out["summary"]
+    assert said.startswith(
+        f"Stopped waiting after 15 minutes: its last look, {_at(15)}, could not be made "
+        "(the check did not work: "
+    ), said
+    assert said.endswith(f"), so it does not know whether {FLAKY_WHAT}."), said
+    assert "did not happen" not in said and "had not happened" not in said, said
+
+
+async def test_a_check_whose_first_look_failed_and_last_look_saw_did_not_happen(tmp_path, clock):
+    # A look that SAW, at the limit, after one that failed: "did not happen".
+    row, out, flaky, note = await _flaky_run(tmp_path, clock, ["fail", "pending"], 15, ticks=(15,))
+    assert out["summary"] == f"Stopped waiting after 15 minutes: {FLAKY_WHAT} did not happen.", out["summary"]
+
+
+async def test_a_failed_look_before_the_limit_keeps_the_pacing_and_is_named(tmp_path, clock):
+    # every 60, limit 70: looks at 0 (saw) and 60 (failed); at 70 no look (10
+    # minutes after the failed one), so the words name both.
+    row, out, flaky, note = await _flaky_run(
+        tmp_path, clock, ["pending", "fail", "done"], 70, every=60, ticks=(60, 70),
+    )
+    assert flaky.calls == 2, "a look 10 minutes after the one that failed"
+    said = out["summary"]
+    assert said.startswith(
+        f"Stopped waiting after 1 hour and 10 minutes: its last look, {_at(60)}, could not be made "
+        "(the check did not work: "
+    ), said
+    assert said.endswith(f"had not happened by its last look that worked, {_at(0)}."), said
+
+
+async def test_a_file_wait_at_the_step_limit_before_its_first_look_says_so(tmp_path, clock, monkeypatch):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    platform, note = _setup(tmp_path / "home")
+    monkeypatch.setattr(engine_mod, "MAX_STEP_RUNS", 4)
+    wf = _wf({"file": {"folder": str(inbox)}}, timeout_minutes=1440)
+    wf["steps"] = [
+        {"name": f"Before {i}", "kind": "tool", "tool": "t_leap09c_note", "args": {"what": str(i)}}
+        for i in range(4)
+    ] + wf["steps"]
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    assert rec.status == WAITING_UNTIL, rec.outputs_json
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    out = json.loads(_row(platform, rec.id).outputs_json)["Wait"]
+    assert out["bound"] is True and out["checks"] == 0
+    assert out["summary"] == (
+        "Stopped waiting before its first look: with the steps before it, this run reached 4 steps, "
+        f"the most one run may take, so it does not know whether a new file is in {inbox}."
+    ), out["summary"]
+
+
+async def test_a_check_at_the_step_limit_after_a_failed_look_says_it_does_not_know(tmp_path, clock, monkeypatch):
+    flaky = Flaky(["fail"] * 5)
+    platform, note = _setup(tmp_path, flaky)
+    monkeypatch.setattr(engine_mod, "MAX_STEP_RUNS", 4)
+    wf = _check_wf("t_leap09c_flaky")
+    wf["steps"] = [
+        {"name": f"Before {i}", "kind": "tool", "tool": "t_leap09c_note", "args": {"what": str(i)}}
+        for i in range(3)
+    ] + wf["steps"]
+    rec = await WorkflowEngine(platform).run(load_workflow(wf))
+    assert rec.status == WAITING_UNTIL and flaky.calls == 1
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    out = json.loads(_row(platform, rec.id).outputs_json)["Wait"]
+    assert out["bound"] is True and flaky.calls == 1
+    said = out["summary"]
+    assert said.startswith(
+        "Stopped waiting after 1 look: with the steps before it, this run reached 4 steps, the most "
+        f"one run may take; its last look, {_at(0)}, could not be made (the check did not work: "
+    ), said
+    assert said.endswith(f"), so it does not know whether {FLAKY_WHAT}."), said
+    assert "did not happen" not in said, said
+
+
+def test_the_bound_words_after_a_failed_look_name_the_look_that_worked():
+    w = {"last_look_at": T0.isoformat(), "last_failed_at": (T0 + timedelta(minutes=15)).isoformat(),
+         "last_failed": "the check did not work: down. Try later."}
+    said = waits.bound_words("it is done", 2, w)
+    assert said.endswith(
+        f"; its last look, {_at(15)}, could not be made (the check did not work: down), and it is done "
+        f"had not happened by its last look that worked, {_at(0)}."
+    ), said
+
+
 def test_the_words_say_has_for_one_unit_and_have_for_more():
     assert waits.what_words({"time": {"after_minutes": 60}}) == "1 hour has passed"
     assert waits.what_words({"time": {"after_minutes": 1}}) == "1 minute has passed"
