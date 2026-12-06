@@ -65,3 +65,16 @@ def test_both_workflows_run_vitest_in_three_parts_with_everything_once():
 def test_publish_still_needs_every_part_and_every_shard():
     needs = _yaml("release.yml")["jobs"]["publish"]["needs"]
     assert {"plan", "suite", "python", "windows-installer"} <= set(needs)
+
+
+def test_the_release_flow_rules_name_the_shard_count_the_workflows_run():
+    """docs/rules/ci.md's release flow (where CLAUDE.md sends an agent) says how
+    many Python shards the gate runs; it moves with SHARDS, never stays behind."""
+    import re
+
+    words = {12: "twelve", 20: "twenty"}
+    rules = Path(__file__).resolve().parents[1] / "docs" / "rules" / "ci.md"
+    text = rules.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    flow = re.search(r"`python` \((\w+) shards since", text)
+    assert flow, "the release flow no longer names the Python shard count"
+    assert flow.group(1) == words[SHARDS], flow.group(0)
