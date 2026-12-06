@@ -2796,6 +2796,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         "stop isolating this folder's night tasks",
         'let night tasks here run without protection',
     ),
+    'coding_session_sealed': (
+        'run this coding session in the safe box',
+        'keep this session away from my other files',
+        'turn off the isolated box for this session',
+        'let this coding session run on my PC again',
+        'lock this session down with no network',
+        'put the dev server of this session in the box',
+        'stop isolating this session',
+        'protect my PC from what this session runs',
+    ),
     'night_issues_set': (
         'queue issues I label jarvis for tonight',
         'stop picking up GitHub issues for this repo',

@@ -375,6 +375,31 @@ async def run_setup(platform: Any, thread_id: str, plan: "dict[str, Any] | None"
     await asyncio.to_thread(_setup_step, platform, thread_id, plan)
 
 
+#: The setup steps running now (kept so a task is not collected mid-way).
+_TASKS: set[Any] = set()
+
+
+def launch_setup(platform: Any, thread_id: str, plan: "dict[str, Any] | None") -> None:
+    """Start :func:`run_setup` in the background (the route, the chat tool and
+    Undo answer at once). On the event loop: a task; from a worker thread
+    (an Undo): its own thread. Never raises."""
+    import asyncio
+
+    if not plan:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None:
+        task = loop.create_task(run_setup(platform, thread_id, plan))
+        _TASKS.add(task)
+        task.add_done_callback(_TASKS.discard)
+        return
+    threading.Thread(target=_setup_step, args=(platform, thread_id, plan), name="ij-sealed-setup",
+                     daemon=True).start()
+
+
 # --------------------------------------------------------------------------- #
 # turning it off
 # --------------------------------------------------------------------------- #

@@ -142,7 +142,7 @@ PR_TOOLS: tuple[str, ...] = ("pr_comments_list", "pr_comments_quiet")
 #: 24-a (R3.6): the board's Coding view (read only).
 BOARD_TOOLS: tuple[str, ...] = ("coding_board",)
 #: 29-a (R3.9): a folder's sealed room for night tasks (the Tonight card's answer).
-ROOM_TOOLS: tuple[str, ...] = ("night_room_set",)
+ROOM_TOOLS: tuple[str, ...] = ("night_room_set", "coding_session_sealed")
 #: 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch.
 ISSUE_TOOLS: tuple[str, ...] = ("night_issues_set",)
 #: Next leaps 46-b (R3.31): the answer to a night task held because it would
@@ -170,6 +170,9 @@ TIERS: dict[str, str] = {
     "pr_comments_quiet": "ask",
     "coding_board": "allow",
     "night_room_set": "ask",
+    # 29-b (R4.33): a coding session's own "Sealed room" switch (off ASKS on
+    # its card in every posture; on names the setup's download and install).
+    "coding_session_sealed": "ask",
     "night_issues_set": "ask",
     # 46-b: Start anyway starts unattended work on an account the look ahead
     # says will likely run out: the user says yes on a card (with an Undo).
@@ -177,7 +180,7 @@ TIERS: dict[str, str] = {
 }
 #: The record kinds this module's Undo serves (``records.restore``).
 KINDS: tuple[str, ...] = ("night_task", "night_order", "build_defaults", "build_team", "build_checks",
-                          "pr_comments_quiet", "night_room", "night_issues", "night_answer")
+                          "pr_comments_quiet", "night_room", "night_issues", "night_answer", "session_sealed")
 
 #: A tool needs the running app (the route bodies take its deps object).
 NEEDS_THE_APP = "This can only be done while the Iron Jarvis app is running."
@@ -839,6 +842,48 @@ def restore_night_room(platform: Any, folder: str, prior: Any, desc: dict[str, A
     return f"undo: put back the sealed room's answer for {folder} ({room_answer_words(prior)})"
 
 
+def snap_session_sealed(platform: Any, thread_id: str) -> "bool | None":
+    """29-b: a coding session's "Sealed room" switch (None = no such session)."""
+    from ..harness import sealed_session as SS
+    from ..harness import sessions as S
+
+    row = S.get_row(_engine(platform), thread_id)
+    if row is None:
+        return None
+    return SS.view(thread_id, S._setup(row)) is not None  # noqa: SLF001
+
+
+def sealed_words(on: Any) -> str:
+    return ("on: its commands and programs run in the sealed room" if on
+            else "off: its commands run on this PC")
+
+
+def restore_session_sealed(platform: Any, thread_id: str, prior: Any, desc: dict[str, Any]) -> str:
+    """``POST /undo`` for a session's "Sealed room" switch changed from chat:
+    what it was comes back only while it is still what the change left (the
+    Undo press is the user's own answer to the off's ask). Turning it back on
+    sets its room up again in the background. Blocking."""
+    from ..harness import sealed_session as SS
+
+    current = snap_session_sealed(platform, thread_id)
+    if current is None:
+        raise R.RecordError(SS.GONE + " Undo has nothing to change.")
+    before = bool(prior)
+    if current == before:
+        return f"undo: that coding session's sealed room was already {sealed_words(before).split(':')[0]}"
+    if current != bool(desc.get("after")):
+        raise R.RecordError("That coding session's sealed room was changed again after this change, so Undo leaves it.")
+    try:
+        if before:
+            plan = SS.turn_on(platform, thread_id)
+            SS.launch_setup(platform, thread_id, plan)
+        else:
+            SS.turn_off(platform, thread_id, confirm=True)
+    except SS.SealRefused as exc:
+        raise R.RecordError(_refusal_words(exc)) from exc
+    return f"undo: that coding session's sealed room is {sealed_words(before)} again"
+
+
 #: 26-c: the Undo record's name for ONE offered issue (set aside from chat),
 #: ``offer:<its id>``; any other name is a folder (its switch).
 OFFER_NAME = "offer:"
@@ -909,6 +954,7 @@ SNAP = {
     "night_room": snap_night_room,
     "night_issues": snap_night_issues,
     "night_answer": snap_night_answer,
+    "session_sealed": snap_session_sealed,
 }
 _RESTORE = {
     "night_task": restore_night_task,
@@ -920,6 +966,7 @@ _RESTORE = {
     "night_room": restore_night_room,
     "night_issues": restore_night_issues,
     "night_answer": restore_night_answer,
+    "session_sealed": restore_session_sealed,
 }
 
 
@@ -2857,6 +2904,119 @@ class PrCommentsQuietTool(_BuildTool):
         )
 
 
+def coding_session(platform: Any, ctx: Any, ref: Any) -> Any:
+    """BLOCKING: the Chat › Code session ``ref`` names (its id, or words of its
+    title); with no ``ref``, the session this chat IS. None when there is
+    none (never a guess at another session)."""
+    from sqlmodel import col, select
+
+    from ..core.db import session_scope
+    from ..core.models import BUILD_SURFACE, ChatThreadRecord
+
+    want = " ".join(str(ref or "").split())
+    here = str(getattr(ctx, "thread_id", "") or "")
+    with session_scope(_engine(platform)) as db:
+        if not want:
+            row = db.get(ChatThreadRecord, here) if here else None
+            return row if row is not None and row.surface == BUILD_SURFACE else None
+        row = db.get(ChatThreadRecord, want)
+        if row is not None and row.surface == BUILD_SURFACE:
+            return row
+        rows = db.exec(
+            select(ChatThreadRecord).where(ChatThreadRecord.surface == BUILD_SURFACE)
+            .order_by(col(ChatThreadRecord.updated_at).desc()).limit(200)
+        ).all()
+    return next((r for r in rows if want.lower() in (r.title or "").lower()), None)
+
+
+#: 29-b: no session named and this chat is not one.
+NO_CODING_SESSION = (
+    "Which coding session? Name it (a word of its title), or ask from inside the Chat › Code session itself."
+)
+
+
+class CodingSessionSealedTool(_BuildTool):
+    """29-b (R4.33): a Chat › Code session's own "Sealed room" switch, from
+    chat, with Undo. Off ASKS on its card in every posture (D-29: turning it
+    off mid-session asks); a session the night holds never turns it off."""
+
+    name = "coding_session_sealed"
+    RECORD = "session_sealed"
+    description = (
+        "Turn the sealed room on or off for ONE Chat › Code session: on = its commands and its background "
+        "programs (a dev server) run in a box on this PC that holds only the session's own copy of the folder, "
+        "with no network and none of the user's other files (it needs Docker or Podman, the folder's room set "
+        "up, and a session on its own branch); a dev server's page can then be seen through the room's page "
+        "door. off = its next commands run on this PC as before (the user is asked first). `session` is its id "
+        "or a word of its title; leave it out for the session this chat is. A folder's room for night tasks is "
+        "night_room_set. Undo puts back what it was."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {"session": {"type": "string"}, "on": {"type": "boolean"}},
+        "required": ["on"],
+    }
+
+    async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        """OFF asks in every posture, "Don't ask" included: the session's next
+        commands reach the user's files and the network. ON is the folder's
+        own yes already (its setup card); the ordinary card covers it."""
+        from ..harness import sealed_session as SS
+
+        if args.get("on") is False:
+            return SpendCheck(ask=True, words=SS.OFF_ASK)
+        return None
+
+    async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
+        await self._begin()
+        try:
+            row = await asyncio.to_thread(coding_session, self.platform, ctx, args.get("session"))
+            if row is None:
+                return None
+            prior = await asyncio.to_thread(snap_session_sealed, self.platform, row.id)
+        except Exception:  # noqa: BLE001 — no snapshot, no undo row
+            return None
+        return _capture(self.RECORD, row.id, bool(prior))
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..harness import sealed_session as SS
+
+        if not isinstance(args.get("on"), bool):
+            return ToolResult(ok=False, error="Say whether to turn the sealed room on or off for the session.")
+        row = await asyncio.to_thread(coding_session, self.platform, ctx, args.get("session"))
+        if row is None:
+            return ToolResult(ok=False, error=NO_CODING_SESSION)
+        on = bool(args["on"])
+        was = await asyncio.to_thread(snap_session_sealed, self.platform, row.id)
+        try:
+            if on:
+                plan = await asyncio.to_thread(SS.turn_on, self.platform, row.id)
+                SS.launch_setup(self.platform, row.id, plan)
+            else:
+                # The card above WAS the ask: this call runs only after a yes.
+                await asyncio.to_thread(SS.turn_off, self.platform, row.id, confirm=True)
+        except SS.SealRefused as exc:
+            words = _refusal_words(exc)
+            if exc.code == SS.CODE_SETUP:
+                words += (" Set it up first: answer yes for the folder (night_room_set, or the card in the "
+                          "session's menu), then turn it on.")
+            return ToolResult(ok=False, error=words, data={"code": exc.code})
+        _note(after=on)
+        if _local_only_session(row) and _withhold_local_only():
+            which = "a Local only coding session"
+        else:
+            which = f"\"{(row.title or '').strip()[:80] or 'untitled'}\""
+        out = (f"The sealed room is on for {which}: its setup runs now (the session's commands wait for it), "
+               "then its commands and programs run in the room." if on else
+               f"The sealed room is off for {which}: its room was removed, and its next commands run on this PC.")
+        return ToolResult(
+            ok=True, output=out,
+            data={"record_change": self._card(
+                "Sealed room", f"Sealed room for {which}", sealed_words(was), sealed_words(on),
+                f"session_sealed.{row.id}")},
+        )
+
+
 class CodingBoardTool(Tool):
     """24-a (R3.6): the board's Coding view in words (read only)."""
 
@@ -2905,7 +3065,7 @@ def coding_board_view(platform: Any, folder: str = "") -> dict[str, Any]:
 
 
 def build_record_tools(platform: Any) -> list[Tool]:
-    """The eighteen tools, for ``records.record_tools``."""
+    """The nineteen tools, for ``records.record_tools``."""
     return [
         CodeStartTool(platform),
         NightTaskAddTool(platform),
@@ -2923,6 +3083,7 @@ def build_record_tools(platform: Any) -> list[Tool]:
         PrCommentsQuietTool(platform),
         CodingBoardTool(platform),
         NightRoomSetTool(platform),
+        CodingSessionSealedTool(platform),
         NightIssuesSetTool(platform),
         NightTaskAnswerTool(platform),
     ]
@@ -3420,7 +3581,7 @@ def build_tools_for(text: str) -> list[str]:
             if R.is_question(t):
                 out.append("build_folder_show")
             else:
-                out += ["night_room_set", "build_folder_show"]
+                out += ["night_room_set", "coding_session_sealed", "build_folder_show"]
         # 26-c (R3.11): GitHub issues labelled for Tonight — an order arms the
         # folder's switch, a question the Tonight list (which says it).
         if _ISSUE_SWITCH.search(t) is not None:

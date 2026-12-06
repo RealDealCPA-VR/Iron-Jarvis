@@ -147,6 +147,9 @@ RECORD_TOOL_TIERS: dict[str, str] = {
     # 29-a (R3.9): a folder's sealed room for night tasks (the Tonight card's
     # answer: yes, no or forget; with an Undo).
     "night_room_set": "ask",
+    # 29-b (R4.33): a coding session's own "Sealed room" switch (off asks on
+    # its card in every posture; with an Undo).
+    "coding_session_sealed": "ask",
     # 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch (with an Undo).
     "night_issues_set": "ask",
     # Next leaps 46-b (R3.31): Start anyway / Wait for the reset on a night
@@ -2417,7 +2420,7 @@ def _rb() -> Any:
 #: v1.438.0 (Wave 4 group A): a night task, tonight's order, a folder's
 #: coding defaults and its coding team (settings/records_build).
 _BUILD_KINDS = ("night_task", "night_order", "build_defaults", "build_team", "build_checks", "pr_comments_quiet",
-                "night_room", "night_issues", "night_answer")
+                "night_room", "night_issues", "night_answer", "session_sealed")
 _SNAP.update({k: (lambda kind: lambda p, n: _rb().SNAP[kind](p, n))(k) for k in _BUILD_KINDS})
 def _conn_snap(kind: str) -> Any:
     def _snap(platform: Any, name: str) -> Any:

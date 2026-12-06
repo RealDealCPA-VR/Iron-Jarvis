@@ -445,6 +445,8 @@ ASK_WORDS: dict[str, str] = {
     "build_checks_set": "turn tests after each Build › Code reply on or off in a folder",
     # 29-a (R3.9): a folder's sealed room for night tasks.
     "night_room_set": "answer whether a folder's night tasks use the sealed room",
+    # 29-b (R4.33): a coding session's own sealed room.
+    "coding_session_sealed": "turn the sealed room on or off for a coding session",
     # Next leaps 12-a: the phone's card before coding work starts.
     "code_start": "ask on your phone before starting coding work in a folder",
     "pr_comments_quiet": "stop or start telling you about new review comments on a pull request",
@@ -816,6 +818,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "coding_reply_check": ("looked up whether a coding reply's tests passed", "test result lookup"),
     # 29-a (R3.9): a folder's sealed room for night tasks. Twin: lib/runWords.ts.
     "night_room_set": ("answered whether a folder's night tasks use the sealed room", "sealed room answer"),
+    # 29-b (R4.33): a coding session's own sealed room. Twin: lib/runWords.ts.
+    "coding_session_sealed": ("switched the sealed room on or off for a coding session", "sealed room switch"),
     # Next leaps 12-a: the phone's card before coding work starts.
     # Twin: lib/runWords.ts AGENT_TOOLS.
     "code_start": ("asked on your phone before starting coding work in a folder", "coding work card"),

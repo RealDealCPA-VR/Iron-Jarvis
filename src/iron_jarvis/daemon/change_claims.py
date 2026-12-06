@@ -183,7 +183,7 @@ _RECORD_TOOLS: dict[str, frozenset[str]] = {
     "coding_checks": frozenset({"build_checks_set"}),
     # 29-a (R3.9): a folder's sealed room for night tasks (its card's answer;
     # "the sealed room" also names the setting night_sealed: either backs it).
-    "night_room": frozenset({"night_room_set"}),
+    "night_room": frozenset({"night_room_set", "coding_session_sealed"}),
     # v1.438.0 (chat-first plan Wave 4 group B, settings/records_connections).
     "model_server": frozenset({"model_server_add", "model_server_remove"}),
     "account": frozenset({"account_add"}),

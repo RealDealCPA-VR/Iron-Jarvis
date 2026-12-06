@@ -613,6 +613,10 @@ def default_permissions() -> dict[str, str]:
         # consent to download its image and run its install step with the
         # internet on, so it asks (with an Undo).
         "night_room_set": "ask",
+        # 29-b (R4.33): a coding session's own "Sealed room" switch — off lets
+        # its commands reach the user's files and the network again, so it
+        # asks (on its card in every posture; with an Undo).
+        "coding_session_sealed": "ask",
         # 26-c (R3.11): a folder's "Queue issues labelled jarvis" switch —
         # turning it on lets labelled issues queue night work, so it asks
         # (with an Undo).

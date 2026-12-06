@@ -308,6 +308,10 @@
       "ok": "looked up whether a coding reply's tests passed",
       "failed": "tried a test result lookup and it failed"
     },
+    "coding_session_sealed": {
+      "ok": "switched the sealed room on or off for a coding session",
+      "failed": "tried a sealed room switch and it failed"
+    },
     "compare_documents": {
       "ok": "compared documents",
       "failed": "tried a document compare and it failed"

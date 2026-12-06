@@ -764,6 +764,12 @@
       "desktop": "answer whether a folder's night tasks use the sealed room"
     },
     {
+      "tool": "coding_session_sealed",
+      "kind": "table",
+      "card": "turn the sealed room on or off for a coding session",
+      "desktop": "turn the sealed room on or off for a coding session"
+    },
+    {
       "tool": "night_issues_set",
       "kind": "table",
       "card": "turn queuing a folder's GitHub issues labelled jarvis for tonight on or off, or set one aside",

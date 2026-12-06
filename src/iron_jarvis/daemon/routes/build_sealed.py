@@ -23,10 +23,6 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-#: The setup steps running now (kept so a task is not collected mid-way).
-_TASKS: set[asyncio.Task] = set()
-
-
 class SealedSwitch(BaseModel):
     on: bool
     confirm: bool = False
@@ -45,11 +41,7 @@ def start_setup(d: Any, thread_id: str, plan: "dict[str, Any] | None") -> None:
     """Start a session's setup step in the background (nothing to wait on)."""
     from ...harness import sealed_session as SS
 
-    if not plan:
-        return
-    task = asyncio.ensure_future(SS.run_setup(d.platform, thread_id, plan))
-    _TASKS.add(task)
-    task.add_done_callback(_TASKS.discard)
+    SS.launch_setup(d.platform, thread_id, plan)
 
 
 def register(app: FastAPI, d: Any) -> None:

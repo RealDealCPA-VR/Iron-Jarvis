@@ -304,3 +304,102 @@ async def test_a_switch_left_on_with_no_room_refuses_after_a_restart(tmp_path, s
     assert not (workspace / "never.txt").exists()
     view = await _state(app, sid, SS.NOT_READY)
     assert view["sealed"]["why"] == R.NOT_FINISHED
+
+
+# --------------------------------------------------------------------------- #
+# from chat: coding_session_sealed
+# --------------------------------------------------------------------------- #
+
+
+def _chat_ctx(app, thread_id: str = "") -> ToolContext:
+    platform = app.state.platform
+    return ToolContext(workspace=Path(platform.config.home), session_id="chat:t", agent_run_id="r-29b-chat",
+                       config=platform.config, event_bus=platform.event_bus, engine=platform.engine,
+                       thread_id=thread_id)
+
+
+async def test_from_chat_off_asks_in_every_posture_and_undo_puts_it_back(tmp_path, sealed_app):
+    import json
+
+    from iron_jarvis.settings import records as REC
+    from iron_jarvis.settings import records_build as RB
+    from tests.test_build_git_v1375 import make_repo
+    from tests.test_build_sessions_v1367 import setup_of
+
+    app, _eng = sealed_app
+    platform = app.state.platform
+    tool = platform.registry.get("coding_session_sealed")
+    assert tool is not None
+    assert RB.TIERS["coding_session_sealed"] == REC.RECORD_TOOL_TIERS["coding_session_sealed"] == "ask"
+    assert platform.permissions.authorize("coding_session_sealed", {}).allowed is False  # it asks
+    repo = make_repo(tmp_path / "proj")
+    sid = (await _session(app, repo, branch=True))["id"]
+    await _yes(app, repo)
+    ctx = _chat_ctx(app, sid)  # asked from inside the session itself
+    # ON from chat: its setup runs in the background; Undo puts it back off.
+    assert await tool.spend_check({"on": True}, ctx) is None
+    desc = await tool.capture_undo({"on": True}, ctx)
+    res = await tool.execute({"on": True}, ctx)
+    assert res.ok, res
+    assert res.data["record_change"]["old"] == RB.sealed_words(False)
+    await _state(app, sid, SS.READY)
+    meta = json.loads(desc["pre_inline"])
+    assert meta["record"] == "session_sealed" and meta["prior"] is False and meta["after"] is True
+    said = await asyncio.to_thread(RB.restore_kind, platform, "session_sealed", sid, meta["prior"], meta)
+    assert "off" in said
+    assert setup_of(app, sid).get(R.SWITCH_KEY) is None
+    # OFF asks on its card in EVERY posture ("Don't ask" too): never skipped.
+    await _switch(app, sid, True)
+    await _state(app, sid, SS.READY)
+    check = await tool.spend_check({"on": False}, ctx)
+    assert check is not None and check.ask is True and check.dont_ask_skips is False
+    assert check.words == SS.OFF_ASK
+    # A held session never turns it off, from chat either.
+    S.update(platform.engine, sid, setup={R.HOLDS_KEY: ["night"]})
+    res = await tool.execute({"on": False}, ctx)
+    assert not res.ok and res.error.startswith(SS.HELD[:40]) and res.data["code"] == SS.CODE_HELD
+    assert setup_of(app, sid).get(R.SWITCH_KEY) is True
+    S.update(platform.engine, sid, setup={R.HOLDS_KEY: None})
+    # After the card's yes: off, and Undo turns it on again.
+    desc = await tool.capture_undo({"on": False}, ctx)
+    res = await tool.execute({"on": False}, ctx)
+    assert res.ok, res
+    assert setup_of(app, sid).get(R.SWITCH_KEY) is None and R.sealed_spec(f"build:{sid}") is None
+    meta = json.loads(desc["pre_inline"])
+    said = await asyncio.to_thread(RB.restore_kind, platform, "session_sealed", sid, meta["prior"], meta)
+    assert "on" in said
+    await _state(app, sid, SS.READY)
+
+
+async def test_from_chat_it_never_guesses_the_session(tmp_path, sealed_app):
+    from tests.test_build_git_v1375 import make_repo
+    from tests.test_build_sessions_v1367 import setup_of
+
+    app, _eng = sealed_app
+    platform = app.state.platform
+    repo = make_repo(tmp_path / "proj")
+    sid = (await _session(app, repo, branch=True))["id"]
+    await _yes(app, repo)
+    tool = platform.registry.get("coding_session_sealed")
+    res = await tool.execute({"on": True}, _chat_ctx(app, ""))  # a plain chat, no session named
+    assert not res.ok and res.error == RB_NO_SESSION()
+    assert setup_of(app, sid).get(R.SWITCH_KEY) is None
+    # A folder with no room set up says so, and how.
+    other = make_repo(tmp_path / "other")
+    sid2 = (await _session(app, other, branch=True))["id"]
+    res = await tool.execute({"on": True, "session": sid2}, _chat_ctx(app, ""))
+    assert not res.ok and res.data["code"] == SS.CODE_SETUP and "night_room_set" in res.error
+    assert setup_of(app, sid2).get(R.SWITCH_KEY) is None
+
+
+def RB_NO_SESSION() -> str:  # noqa: N802
+    from iron_jarvis.settings import records_build as RB
+
+    return RB.NO_CODING_SESSION
+
+
+def test_chat_arms_the_switch_for_an_order_naming_the_sealed_room():
+    from iron_jarvis.settings import records_build as RB
+
+    assert "coding_session_sealed" in RB.build_tools_for("turn on the sealed room for this session")
+    assert "coding_session_sealed" not in RB.build_tools_for("is this session in the sealed room?")

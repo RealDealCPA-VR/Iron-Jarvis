@@ -5024,6 +5024,7 @@ const TOOL_WORDS = {
   build_checks_set: "turn tests after each Build › Code reply on or off in a folder",
   // 29-a (R3.9): a folder's sealed room for night tasks (pinned equal).
   night_room_set: "answer whether a folder's night tasks use the sealed room",
+  coding_session_sealed: "turn the sealed room on or off for a coding session",
   // Next leaps 12-a: the phone's card before coding work starts (pinned equal).
   code_start: "ask on your phone before starting coding work in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat (pinned equal).
@@ -5157,6 +5158,7 @@ const TOOL_WORDS_BUILTIN = {
   coding_board: "look at the board's coding work",
   coding_record: "look up how each model did in this folder",
   coding_reply_check: "look up whether a coding reply's tests passed",
+  coding_session_sealed: "turn the sealed room on or off for a coding session",
   compare_documents: "compare documents",
   computer_use_status: "check the computer control settings",
   config_change: "change a setting",

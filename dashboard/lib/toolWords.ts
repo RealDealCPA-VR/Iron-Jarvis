@@ -211,6 +211,7 @@ const WORDS: Record<string, string> = {
   build_checks_set: "turn tests after each Build › Code reply on or off in a folder",
   // 29-a (R3.9): a folder's sealed room for night tasks.
   night_room_set: "answer whether a folder's night tasks use the sealed room",
+  coding_session_sealed: "turn the sealed room on or off for a coding session",
   // Next leaps 12-a: the phone's card before coding work starts.
   code_start: "ask on your phone before starting coding work in a folder",
   // 26-a (R2.16): "Stop telling me about comments here" from chat.
