@@ -1890,18 +1890,25 @@ def test_every_kind_a_wait_may_wait_for_says_what_hears_it():
     assert set(waits._HEARS) == set(waits.WAIT_START_KINDS)
 
 
-@pytest.mark.parametrize("kind,watching,words", [
-    ("email", True, "A rule started by email needs a mailbox that listens."),
-    ("slack", True, "A rule started by a Slack message needs Slack set up to listen."),
-    ("phone", True, "A rule started by a message from your phone needs a phone destination that listens."),
-    ("calendar", True, "A rule started by a calendar event needs your calendar's link."),
-    ("file", False, "Folder watching is turned off on this PC"),
-    ("file", True, "A file in a watched folder is heard through a folder rule. Open Rules"),
-    ("webhook", True, "A webhook call is heard through a webhook made here. Open Webhooks"),
-    ("download", True, "A download is heard from a browser Iron Jarvis can see. Open Browser"),
-])
+_DOWNLOAD_DEAF = "A download is heard from a browser Iron Jarvis can see. Open Browser"
+
+
+@pytest.mark.parametrize("kind,watching,words,settings", [
+    ("email", True, "A rule started by email needs a mailbox that listens.", {}),
+    ("slack", True, "A rule started by a Slack message needs Slack set up to listen.", {}),
+    ("phone", True, "A rule started by a message from your phone needs a phone destination that listens.", {}),
+    ("calendar", True, "A rule started by a calendar event needs your calendar's link.", {}),
+    ("file", False, "Folder watching is turned off on this PC", {}),
+    ("file", True, "A file in a watched folder is heard through a folder rule. Open Rules", {}),
+    ("webhook", True, "A webhook call is heard through a webhook made here. Open Webhooks", {}),
+    ("download", True, _DOWNLOAD_DEAF, {}),
+    # Review 8: "Your browser" switched on but never paired (the platform's
+    # real PairingStore, holding no pairing) hears no download either.
+    ("download", True, _DOWNLOAD_DEAF, {"browser_access": "read_only"}),
+], ids=["email", "slack", "phone", "calendar", "file-watching-off", "file", "webhook",
+        "download", "download-browser-on-but-unpaired"])
 async def test_a_wait_for_something_nothing_here_listens_for_never_parks(
-    tmp_path, clock, monkeypatch, kind, watching, words,
+    tmp_path, clock, monkeypatch, kind, watching, words, settings,
 ):
     # A bare platform has no mailbox, calendar link, Slack, phone, folder
     # rule, webhook or browser it can see.
@@ -1910,6 +1917,10 @@ async def test_a_wait_for_something_nothing_here_listens_for_never_parks(
     else:
         monkeypatch.setenv("IRONJARVIS_SENTINELS", "off")
     platform, note = _setup(tmp_path, mailbox=False)
+    for setting, value in settings.items():
+        setattr(platform.config, setting, value)
+    if settings:
+        assert platform.browser.pairing.paired() is False, "the real store, holding no pairing"
     platform.start_hub = StartHub(None)
     rec = await WorkflowEngine(platform).run(load_workflow(
         _wf({"start": {"kind": kind}}, timeout_minutes=60)
@@ -1939,6 +1950,20 @@ async def test_a_wait_for_something_heard_here_parks(tmp_path, clock, monkeypatc
 
 async def test_a_download_is_heard_from_your_browser_once_it_is_paired_and_on(tmp_path, clock):
     platform, note = _setup(tmp_path, mailbox=False)
+    # Review 8: "Your browser" on, but the platform's REAL PairingStore holds
+    # no pairing: nothing hears a download, and the wait does not begin.
+    real = platform.browser.pairing
+    assert real is not None and real.paired() is False
+    platform.config.browser_access = "read_only"
+    assert waits.deaf_kinds(platform, {"download"}) == {"download"}, "on but not paired"
+    platform.start_hub = StartHub(None)
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"start": {"kind": "download"}}, timeout_minutes=60)
+    ))
+    assert rec.status == "failed", rec.status
+    assert _DOWNLOAD_DEAF in json.loads(rec.outputs_json)["Wait"]["summary"]
+    assert (await _keeper(platform)).armed() == [], "nothing parked"
+    platform.config.browser_access = "off"
 
     class Paired:
         def paired(self) -> bool:
