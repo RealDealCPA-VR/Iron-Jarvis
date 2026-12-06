@@ -71,6 +71,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/backgrounds/{bg_id}/view'),
     ('GET', '/blackboard/{board_id}'),
     ('GET', '/board/coding'),
+    ('GET', '/board/coding/merge'),
+    ('GET', '/board/coding/tonight'),
     ('GET', '/brain'),
     ('GET', '/brain/effective'),
     ('GET', '/brain/pending'),

@@ -393,9 +393,11 @@ def _emergency(d: Any) -> bool:
         return False
 
 
-def _busy_title(d: Any, steps: list[dict[str, Any]]) -> str:
+def _busy_title(d: Any, steps: list[dict[str, Any]], own_holds: "dict[str, str] | None" = None) -> str:
     """The first session of ``steps`` that may not be merged now (a reply,
-    Compact or another git action runs in it), by its task's title; ""."""
+    Compact or another git action runs in it), by its task's title; "".
+    ``own_holds`` (24-b): Build › Code sessions this press itself holds, by
+    id, with the hold's words — that hold is not "busy"."""
     from .build import _COMPACTING, _STARTING, _running_turn
     from .build_git import _GIT_ACTING
 
@@ -403,7 +405,8 @@ def _busy_title(d: Any, steps: list[dict[str, Any]]) -> str:
         tid = str(s.get("thread_id") or "")
         if tid.startswith(HOSTED_PREFIX):
             # 24-b: a Build › Code session merged from the board.
-            if tid in _GIT_ACTING or hosted_busy(d, tid[len(HOSTED_PREFIX):]):
+            sid = tid[len(HOSTED_PREFIX):]
+            if tid in _GIT_ACTING or hosted_busy(d, sid, own_claim=(own_holds or {}).get(sid, "")):
                 return L._quote(str(s.get("title") or "A task"))
             continue
         if tid and (tid in _GIT_ACTING or tid in _COMPACTING or tid in _STARTING or _running_turn(d, tid)):
@@ -411,10 +414,12 @@ def _busy_title(d: Any, steps: list[dict[str, Any]]) -> str:
     return ""
 
 
-def hosted_busy(d: Any, sid: str) -> bool:
+def hosted_busy(d: Any, sid: str, *, own_claim: str = "") -> bool:
     """24-b: a Build › Code session whose branch may not be merged now: a
     reply running, a press holding it (``live.claim``), its tool still
-    working by itself, or Iron Jarvis checking its tests. Never starts the
+    working by itself, or Iron Jarvis checking its tests. ``own_claim``: the
+    hold the CALLER itself took (the board's merge holds the session before
+    it starts the merge), which is not "a press holding it". Never starts the
     service (``platform.hosted``). Never raises (busy when unsure)."""
     svc = getattr(d.platform, "hosted", None)
     if svc is None:
@@ -424,7 +429,8 @@ def hosted_busy(d: Any, sid: str) -> bool:
         if live is not None:
             if live.turn is not None and live.turn.running:
                 return True
-            if str(getattr(live, "claim", "") or ""):
+            claim = str(getattr(live, "claim", "") or "")
+            if claim and not (own_claim and claim == own_claim):
                 return True
             if live.running and live.keeps_working(svc.clock()):
                 return True
@@ -456,12 +462,13 @@ async def land(d: Any, night: str, preview_id: str) -> Any:
 
 
 async def start_landing(d: Any, night: str, target: dict[str, Any], preview_id: str, *,
-                        on_end: Any = None) -> Any:
+                        on_end: Any = None, own_holds: "dict[str, str] | None" = None) -> Any:
     """Start ONE previewed landing (``target``, a fresh preview whose id the
     press named): Merge all's and (24-b) the board's one-branch merge. On the
     loop: the claims; off it: every read and write. ``on_end`` runs when the
     background merge ends (the board gives a Build › Code session's hold
-    back). Answers 202 with the record, or a refusal in words."""
+    back); ``own_holds`` names that hold so it is not read as busy. Answers
+    202 with the record, or a refusal in words."""
     from .build import _STARTING
     from .build_git import _GIT_ACTING
 
@@ -473,7 +480,7 @@ async def start_landing(d: Any, night: str, target: dict[str, Any], preview_id: 
     steps = [s for s in target["steps"] if s.get("ready")]
     if not steps:
         return JSONResponse(status_code=409, content={"detail": L.NOTHING_READY})
-    busy = _busy_title(d, steps)
+    busy = _busy_title(d, steps, own_holds)
     if busy:
         return JSONResponse(status_code=409, content={"detail": SESSION_BUSY.format(title=busy)})
     if not _claim_repo(target["repo"]):

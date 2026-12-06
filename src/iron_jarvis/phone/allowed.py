@@ -77,6 +77,11 @@ def _r(key: str, methods: frozenset[str] | set[str], pattern: str, words: str, h
 
 
 _CONNECTIONS = "/settings?section=connections"
+#: 24-b: the words a merge pressed on the board on a paired phone is refused in.
+BOARD_MERGE_ON_PC = (
+    "A branch is merged from the Board on your PC, where its whole merge card is shown, so nothing was "
+    "merged. Open this on your PC: Agent runs › Board."
+)
 _SEALED_ROOM_WORDS = (
     "A coding session's sealed room is turned on and off on your PC. Open this on your PC: Chat › Code."
 )
@@ -177,6 +182,10 @@ REFUSED: tuple[Refusal, ...] = (
     # 29-b: a coding session's sealed room is turned on and off on the PC
     # (off lets the session's commands reach your files and the network).
     _r("sealed_room", WRITES, r"^/build/sessions/\{thread_id\}/sealed$", _SEALED_ROOM_WORDS, "/chat?view=code"),
+    # 24-b (D-25.2, "May you land from your phone? No"): a branch is merged
+    # from the board on the PC, where its merge card is shown in full. The
+    # phone may LOOK (the board, the merge card, what Queued would do).
+    _r("board_merge", WRITES, r"^/board/coding/merge$", BOARD_MERGE_ON_PC, "/sessions?view=board&work=coding"),
     _r("developer", ANY, r"^/(docs|redoc|openapi\.json)(/|$)",
        "This page is not on your phone. Open this on your PC.", "/"),
 )

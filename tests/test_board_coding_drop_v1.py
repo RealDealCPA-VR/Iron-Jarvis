@@ -147,6 +147,7 @@ def test_the_drop_rule_says_what_each_card_allows():
     assert acts("code", BD.NEEDS_YOU, folderless=True)["tonight"] is False
     assert acts("tool", BD.READY)["tonight"] is True
     assert acts("tool", BD.QUEUED)["tonight"] is False
+    assert acts("tool", BD.READY, on_list=True)["tonight"] is False
     assert acts("night", BD.NEEDS_YOU)["tonight"] is True
     assert acts("night", BD.NEEDS_YOU, from_issue=True)["tonight"] is False
     assert acts("night", BD.QUEUED, on_list=True)["tonight"] is False
@@ -291,6 +292,70 @@ async def test_a_race_of_presses_queues_one_task(app, repo, carries_on):
     assert len(night_rows(app)) == 1
 
 
+@pytest.mark.parametrize("carries_on", [True, False], ids=["carry-on", "new-task"])
+async def test_a_second_press_waits_for_the_record_lock_between_the_first_ones_check_and_its_write(
+        app, repo, monkeypatch, carries_on):
+    """The race made certain (no timing): the first press is held INSIDE its
+    transaction, after its duplicate check and before its write, until the
+    second press has either asked for the record lock or reached the write
+    itself. Under the lock the second waits, then sees the first's row and is
+    refused: one task. Without the lock both write."""
+    s = await branch_work(app, repo, {"a.py": "A = 1\n"}, "Held", check="failed")
+    engine = app.state.platform.engine
+    card = s["card"] if carries_on else "tool:app_held"
+    inside = threading.Event()
+    go = threading.Event()
+    calls: list[str] = []
+    second: dict[str, threading.Thread] = {}
+    real_insert = N._insert_task  # noqa: SLF001
+    real_lock = N._RECORD_LOCK  # noqa: SLF001
+
+    class SpyLock:
+        def __enter__(self):
+            if threading.current_thread() is second.get("t"):
+                go.set()  # the second press asked for the lock
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+
+    def held_insert(db, **kw):
+        calls.append(threading.current_thread().name)
+        if len(calls) == 1:
+            inside.set()
+            assert go.wait(60), "the second press neither asked for the lock nor reached the write"
+        else:
+            go.set()  # the second press reached the write: no lock held it
+        return real_insert(db, **kw)
+
+    monkeypatch.setattr(N, "_RECORD_LOCK", SpyLock())
+    monkeypatch.setattr(N, "_insert_task", held_insert)
+    got: list[str] = []
+    refused: list[str] = []
+    errors: list[BaseException] = []
+
+    def press():
+        try:
+            t = N.add_task(engine, folder=str(repo), words="Carry on with: Held", from_card=card,
+                           continue_thread=s["sid"] if carries_on else "")
+            got.append(t["id"])
+        except N.NightRefused as exc:
+            refused.append(str(exc))
+        except BaseException as exc:  # noqa: BLE001 — a write that collided
+            errors.append(exc)
+
+    first = threading.Thread(target=press, name="first")
+    first.start()
+    assert inside.wait(60)
+    second["t"] = threading.Thread(target=press, name="second")
+    second["t"].start()
+    first.join(60)
+    second["t"].join(60)
+    assert (len(got), refused, errors) == (1, [N.CARD_ON_LIST], []), (got, refused, errors)
+    assert calls == ["first"]
+    assert len(night_rows(app)) == 1
+
+
 async def test_a_session_whose_night_task_already_runs_is_not_queued_again(app, repo):
     """The same work by another door: a night task whose session it is."""
     s = await branch_work(app, repo, {"a.py": "A = 1\n"}, "Busy", check="failed")
@@ -421,6 +486,93 @@ async def test_a_drop_on_merged_needs_the_cards_own_id_and_then_merges_that_one_
     # A second merge of it is refused: it is not ready to review any more.
     status, out = await asgi(app, "GET", f"/board/coding/merge?card={s['card']}")
     assert status == 409 and out["detail"] == BA.MERGE_ONLY_READY
+
+
+async def test_a_build_code_card_merges_from_the_board_and_its_own_hold_is_not_busy(app, repo, monkeypatch):
+    """24-b review: a Build › Code session on its own branch (the real route,
+    a stand-in tool) is merged from the board. The board HOLDS the session
+    before it starts the merge; that hold is the press's own, never "busy".
+    While the merge runs, the session is held (another press is refused) and
+    the hold is given back when it ends. Its new night task makes its card
+    offer Queued no more."""
+    from iron_jarvis.hosted import service as HS
+    from iron_jarvis.hosted import words as HW
+
+    from ._build_app_helpers_v1409 import stop_all
+    from .test_build_app_history_v1418 import fake_tool
+
+    FD.save_checks(app.state.platform.engine, str(repo), {
+        "command": f'"{PY}" -m unittest discover -q', "confirmed_at": "2026-12-06T07:00:00Z", "source": "chat"})
+    svc = HS.service_for(app.state.platform)
+    fake_tool(svc, monkeypatch)
+    try:
+        status, made = await asgi(app, "POST", "/build/app/sessions",
+                                  {"harness": "codex", "folder": str(repo), "branch": True})
+        assert status == 201, made
+        sid = made["id"]
+        wt = Path(made["git"]["worktree"])
+        (wt / "b.py").write_bytes(b"B = 2\n")
+        (wt / "test_b.py").write_bytes(PASSING.format(n="b").encode("utf-8"))
+        git("add", "-A", cwd=wt)
+        git("commit", "-q", "-m", "Add b", cwd=wt)
+        engine = app.state.platform.engine
+        assert SB.note(engine, session_id=sid, ref=f"{sid}:t1", folder=str(repo), surface=SB.SURFACE_CODE,
+                       tool=SB.TOOL_JARVIS, checked="passed")
+        card_id = f"tool:{sid}"
+        card = card_of(await board(app), card_id)
+        assert card["lane"] == BD.READY and card["merge"] is True and card["tonight"] is True, card
+
+        # Queued once: its card offers Queued no more while the task is on the list.
+        status, task = await asgi(app, "POST", "/build/night", {"from": {"kind": "tool", "id": sid}})
+        assert status == 201, task
+        assert card_of(await board(app), card_id)["tonight"] is False
+        status, _ = await asgi(app, "DELETE", f"/build/night/{task['id']}")
+        assert status in (200, 204)
+        assert card_of(await board(app), card_id)["tonight"] is True
+
+        before = git("rev-parse", "main", cwd=repo)
+        status, look = await asgi(app, "GET", f"/board/coding/merge?card={card_id}")
+        assert status == 200, look
+        land = look["landing"]
+        assert land["button"] == "Merge it" and land["blocked"] == "", land
+
+        seen_claims: list[str] = []
+        real_end = NL._run  # noqa: SLF001
+
+        async def watched(d, rid, target, thread_ids, stop, on_end=None):
+            seen_claims.append(svc.live[sid].claim)
+            # Held while the merge runs: another press on the session is refused.
+            with pytest.raises(HS.Refused) as no:
+                svc._claim(svc.live[sid], "another press")  # noqa: SLF001
+            assert no.value.sentence == HW.CLAIMED.format(what=BA.CLAIM_MERGE)
+            return await real_end(d, rid, target, thread_ids, stop, on_end)
+
+        monkeypatch.setattr(NL, "_run", watched)
+        status, started = await asgi(app, "POST", "/board/coding/merge", {"card": card_id, "preview_id": land["id"]})
+        assert status == 202, started
+        rec = await finished(app, started["merge"]["id"])
+        assert rec["state"] == L.MERGED and rec["merged"] == 1, rec
+        assert seen_claims == [BA.CLAIM_MERGE]
+        assert svc.live[sid].claim == "", "the hold is given back when the merge ends"
+        assert (repo / "b.py").read_bytes() == b"B = 2\n"
+        assert git("rev-parse", "main", cwd=repo) != before
+        got = SG.facts_of(HSTORE.get(engine, sid))
+        assert got["merged_into"] == "main" and got["merged_at"]
+        assert card_of(await board(app), card_id)["lane"] == BD.MERGED
+
+        # Only the press's OWN hold is not busy: another press's hold is
+        # (an Undo of this merge reads it), and so is a hold of another name.
+        d = app.state.d
+        assert NL.hosted_busy(d, sid) is False
+        svc.live[sid].claim = "committing its changes"
+        try:
+            assert NL.hosted_busy(d, sid) is True
+            assert NL.hosted_busy(d, sid, own_claim=BA.CLAIM_MERGE) is True
+            assert NL.hosted_busy(d, sid, own_claim="committing its changes") is False
+        finally:
+            svc.live[sid].claim = ""
+    finally:
+        await stop_all(app)
 
 
 async def test_a_drop_between_other_lanes_changes_nothing_on_the_daemon(app, repo):

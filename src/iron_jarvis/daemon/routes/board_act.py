@@ -419,7 +419,8 @@ async def merge(d: Any, card: str, preview_id: str) -> Any:
         if release is None:
             return JSONResponse(status_code=409, content={"detail": why})
     try:
-        resp = await NL.start_landing(d, L.BOARD_NIGHT, target, preview_id, on_end=release)
+        resp = await NL.start_landing(d, L.BOARD_NIGHT, target, preview_id, on_end=release,
+                                      own_holds={cid: CLAIM_MERGE} if release is not None else None)
     except BaseException:
         if release is not None:
             release()

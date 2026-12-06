@@ -544,6 +544,10 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
         tid = str(t.get("thread_id") or t.get("continue_thread") or "")
         if tid and tid not in night_by_thread:  # newest-shown first: running, queued, newest ended
             night_by_thread[tid] = t
+    # 24-b review: the board cards a queued or running night task was made
+    # from (a Build › Code card's new task never names its session).
+    cards_on_list = {str(t.get("from_card") or "") for t in tasks
+                     if t.get("from_card") and str(t.get("state") or "") in (N.QUEUED, N.RUNNING)}
     ci = _ci_rows(engine)
 
     # ---- Build › Code sessions -------------------------------------------
@@ -820,7 +824,8 @@ def cards(engine: Any, svc: Any = None, *, folder: str = "", project_id: str = "
                                 else CHECK_FAILED_WORDS if rec["check"] == "failed" else ""),
             "why": why_of(facts, lane), "at": _iso(getattr(r, "updated_at", None)), "session_id": sid,
             **acts_of(KIND_TOOL, lane, own_branch=bool(git) and not thrown, base=str((git or {}).get("base") or ""),
-                      merged=bool(merged_at), stop="tool" if running else ""),
+                      merged=bool(merged_at), on_list=f"{KIND_TOOL}:{sid}" in cards_on_list,
+                      stop="tool" if running else ""),
         }
         pieces.append(card)
         lead = str(getattr(r, "handed_from", "") or "")
@@ -881,7 +886,7 @@ def acts_of(kind: str, lane: str, *, own_branch: bool = False, base: str = "", m
     if kind == KIND_CODE:
         tonight = not on_list and lane != QUEUED and not folderless
     elif kind == KIND_TOOL:
-        tonight = lane != QUEUED
+        tonight = not on_list and lane != QUEUED
     elif kind == KIND_NIGHT:
         tonight = not on_list and lane != QUEUED and not from_issue
     merge = (kind in (KIND_CODE, KIND_TOOL) and lane == READY and own_branch and bool(base) and not merged)
