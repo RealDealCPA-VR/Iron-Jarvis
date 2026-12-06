@@ -129,7 +129,7 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
-## Iron Jarvis learns which kinds of suggestion you want (v1.680.0)
+## Iron Jarvis learns which kinds of suggestion you want (v1.684.0)
 
 Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things
 about your work") now learn from your own answers. You do nothing
@@ -161,8 +161,8 @@ differently; it calls no model and sends nothing anywhere.
   answer names the kinds you stopped too.
 - **An answer stays your answer.** A **No** pressed on a suggestion you
   already answered (in another window, or under an older reply) changes
-  nothing and says so: *That suggestion was already answered, so nothing
-  changed.*
+  nothing and says so, for example on Improvements: *That suggestion was
+  already answered, so nothing changed.*
 
 ---
 

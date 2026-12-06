@@ -18,7 +18,10 @@ No that CHANGED the row (a second press of the same No, or a No on a row
 that was already answered, changes nothing and asks nothing), and only the
 third (the fourth, fifth... in the same run ask nothing). The write and the
 count run under ONE lock (:data:`_ANSWER_LOCK`) in ONE transaction, so two
-Nos pressed at once never both count themselves third. Never asked for a
+Nos pressed at once never both count themselves third; the write is ONE
+conditional UPDATE (only a ``pending`` or ``withdrawn`` row), so a Yes
+pressed at the same moment on another door, which does not take the lock,
+is never written over. Never asked for a
 Stop (that already stops the kind), nor for a kind that is off.
 
 THE ORDER (:func:`rank`, :func:`by_rank`): kinds you say Yes to come first.
@@ -50,7 +53,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, TypeVar
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlmodel import select
 
 from ..core.db import session_scope
@@ -170,10 +173,21 @@ def answer_no(platform: Any, proposal_id: str, *, stop: bool = False,
         kind = str(rec.kind or "")
         if rec.status not in TAKES_A_NO:
             return NoAnswer(status=str(rec.status), kind=kind, changed=False)
-        rec.status = NO_STATUS
-        rec.decided_at = when
-        db.add(rec)
-        db.flush()
+        # ONE conditional write (compare-and-set in SQL): a Yes pressed on
+        # another door does not take this lock, so a Yes that lands between
+        # the read above and this write leaves no row to change, and the No
+        # is "already answered" instead of written over the Yes.
+        wrote = db.execute(
+            update(ProposalRecord)
+            .where(ProposalRecord.id == rec.id)
+            .where(ProposalRecord.status.in_(TAKES_A_NO))  # type: ignore[attr-defined]
+            .values(status=NO_STATUS, decided_at=when)
+            .execution_options(synchronize_session=False)
+        )
+        if not wrote.rowcount:
+            db.rollback()
+            db.refresh(rec)
+            return NoAnswer(status=str(rec.status), kind=kind, changed=False)
         ask = ""
         if not stop and kind in N.SETTING_OF and N.kind_on(platform, kind) \
                 and _ends_a_run_of(db, kind, rec.id) == ASK_AFTER:

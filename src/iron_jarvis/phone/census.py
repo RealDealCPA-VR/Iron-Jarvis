@@ -502,6 +502,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/missions'),
     ('POST', '/missions/{session_id}/retry-failed'),
     ('GET', '/models'),
+    ('POST', '/notices/kinds/{kind}/on'),
+    ('POST', '/notices/kinds/{kind}/stop'),
     ('POST', '/notices/{which}/decline'),
     ('POST', '/notices/{which}/on'),
     ('GET', '/office/live/now'),

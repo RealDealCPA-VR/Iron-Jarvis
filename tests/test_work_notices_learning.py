@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import sqlite3
 import threading
 import uuid
 from datetime import timedelta
@@ -24,6 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select
 
 import iron_jarvis.sentinels.models  # noqa: F401 — the watcher table, before init_db
@@ -223,6 +225,40 @@ def test_a_no_never_writes_over_an_answer(desk):
     assert yes_gone.status_code == 404 and yes_gone.json()["detail"] == L.NOT_THERE
 
 
+def test_a_yes_landing_between_the_nos_read_and_its_write_keeps_the_yes(desk):
+    """A Yes pressed on another door does not take the answer lock. When it
+    lands after the No has read the row as "pending" and before the No
+    writes, the No changes nothing (its write is ONE conditional UPDATE) and
+    says "already answered", instead of writing "rejected" over the Yes."""
+    _history(desk, "open_item", "NN")
+    pid = _row(desk, "open_item")
+    db_path = desk.engine.url.database
+    landed: list[str] = []
+
+    def yes_lands_first(conn, cursor, statement, params, context, executemany):
+        if landed or not statement.lstrip().upper().startswith("UPDATE PROPOSALRECORD"):
+            return
+        landed.append(statement)
+        other = sqlite3.connect(db_path, timeout=30)
+        try:
+            other.execute("UPDATE proposalrecord SET status = 'approved', decided_at = ? WHERE id = ?",
+                          (utcnow().strftime("%Y-%m-%d %H:%M:%S.%f"), pid))
+            other.commit()
+        finally:
+            other.close()
+
+    event.listen(desk.engine, "before_cursor_execute", yes_lands_first)
+    try:
+        got = L.answer_no(desk.platform, pid)
+    finally:
+        event.remove(desk.engine, "before_cursor_execute", yes_lands_first)
+    assert landed, "the No never wrote the row"
+    assert _status(desk, pid) == "approved"
+    assert got is not None and (got.changed, got.status, got.ask) == (False, "approved", "")
+    # The route says it in plain words.
+    assert _no(desk, pid).json()["detail"] == L.ALREADY_ANSWERED
+
+
 def _press_two_at_once(desk, monkeypatch, first_pid: str, second_pid: str) -> dict[str, "L.NoAnswer"]:
     """Two Nos pressed at the same moment, ordered by EVENTS, never by a
     wait (CLAUDE.md: time through events, never a sleep). The first press
@@ -299,8 +335,9 @@ def test_two_nos_at_once_ask_once(desk, monkeypatch):
 def test_the_same_no_pressed_twice_at_once_changes_once_and_asks_once(desk, monkeypatch):
     """The same No pressed twice at the same moment (two windows, the page
     and the phone): the status check, the write and the count are under ONE
-    lock, so only one press changes the row and only one asks. Without the
-    lock both presses read "pending" and both ask."""
+    lock, and the write is ONE conditional UPDATE, so only one press changes
+    the row and only one asks. Without both, both presses read "pending" and
+    both ask."""
     _history(desk, "open_item", "NN")
     pid = _row(desk, "open_item")
     got = _press_two_at_once(desk, monkeypatch, pid, pid)
