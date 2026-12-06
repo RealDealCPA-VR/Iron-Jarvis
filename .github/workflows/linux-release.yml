@@ -24,14 +24,13 @@ jobs:
           $E --version
           IMG=docker.io/library/python:3.12-alpine
           $E pull -q $IMG >/dev/null
-          SRV="mkdir -p /w && echo \$1 > /w/index.html && cd /w && exec python -m http.server \$2 --bind \$3"
-          measure() { # name net-args label
+          SRV='mkdir -p /w && echo $1 > /w/index.html && cd /w && exec python -m http.server $2 --bind $3'
+          measure() {
             n=$1; shift; label=$1; shift
             $E run -d --name $n "$@" --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1::8080 $IMG sh -c "$SRV" ij $label 8080 0.0.0.0 >/dev/null; echo "run exit=$?"
             sleep 4
             echo "running=$($E inspect --format '{{.State.Running}}' $n)"
-            echo "port: $($E port $n 2>&1 | tr '
-' ' ')"
+            echo "port: $($E port $n 2>&1 | paste -sd' ')"
             hp=$($E port $n 8080/tcp 2>/dev/null | grep 127.0.0.1 | head -1 | sed 's/.*://')
             echo "host port=$hp"
             if [ -n "$hp" ]; then echo "curl: $(curl -s -m 5 http://127.0.0.1:$hp/) exit=$?"; fi
@@ -40,21 +39,18 @@ jobs:
           echo "== A: internal network"
           $E network create --internal ijnet-a >/dev/null
           echo "internal=$($E network inspect --format '{{.Internal}}' ijnet-a)"
-          measure ija --network ijnet-a door-internal
+          measure ija door-internal --network ijnet-a
           echo "-- reach out from the room (expect failure)"
           $E exec ija python -c "import urllib.request as u; u.urlopen('http://1.1.1.1/', timeout=4)" >/dev/null 2>&1; echo "out exit=$?"
-          $E exec ija sh -c 'cat /proc/net/route; ls /sys/class/net'
-          echo "-- a server bound to 127.0.0.1 inside only, through the door"
-          $E exec -d ija sh -c 'mkdir -p /w2 && echo lo-only > /w2/index.html && cd /w2 && python -m http.server 8081 --bind 127.0.0.1'
+          $E exec ija sh -c 'cat /proc/net/route; ls /sys/class/net; cat /proc/net/tcp'
           $E rm -f ija >/dev/null; $E network rm ijnet-a >/dev/null
           echo "== B: --network none + -p"
           $E run -d --name ijb --network none -p 127.0.0.1::8080 $IMG sleep 30 >/dev/null; echo "run exit=$?"
-          echo "port: $($E port ijb 2>&1 | tr '
-' ' ')"
+          echo "port: $($E port ijb 2>&1 | paste -sd' ')"
           $E rm -f ijb >/dev/null 2>&1
           echo "== C: normal bridge (control)"
           $E network create ijnet-c >/dev/null
-          measure ijc --network ijnet-c control
+          measure ijc control --network ijnet-c
           $E rm -f ijc >/dev/null; $E network rm ijnet-c >/dev/null
           echo "== E: internal, server bound to 127.0.0.1 inside"
           $E network create --internal ijnet-e >/dev/null
