@@ -759,6 +759,9 @@ PHONE_UNDO_KINDS: frozenset[str] = frozenset({
     "goal_contract", "memory_fix", "night_answer", "night_issues", "night_order", "night_room",
     "night_task", "persona", "pr_comments_quiet", "preference", "project", "reflex", "schedule",
     "sentinel", "workflow",
+    # Intent-first release 6: a way you asked for something, put back on
+    # this PC's own list (it is shown only to the provider it went to).
+    "asked_example",
 })
 
 #: The record kinds whose Undo is pressed on the PC: putting one back lets a

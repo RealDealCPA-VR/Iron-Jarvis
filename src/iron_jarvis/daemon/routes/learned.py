@@ -29,10 +29,10 @@ from fastapi import FastAPI, HTTPException
 NOTED_NOTE = "Kept on this PC as a note for the next version of Iron Jarvis. Nothing was sent anywhere."
 DECLINED_NOTE = "Iron Jarvis won't list this again."
 FORGOT_NOTE = "Forgotten. Iron Jarvis won't use this way of asking again. Undo is in Activity › Your day."
-FORGOT_ALL_NOTE = "Forgotten: {n}. Iron Jarvis keeps new ones as replies do the job. Undo is in Activity › Your day."
+FORGOT_ALL_NOTE = "Forgotten: {n}. Iron Jarvis keeps new ones as replies do what you asked. Undo is in Activity › Your day."
 #: Review 2: when the forget could not be recorded there is no Undo to offer.
 FORGOT_NOTE_UNRECORDED = "Forgotten. Iron Jarvis won't use this way of asking again. This one can't be undone here."
-FORGOT_ALL_NOTE_UNRECORDED = ("Forgotten: {n}. Iron Jarvis keeps new ones as replies do the job. "
+FORGOT_ALL_NOTE_UNRECORDED = ("Forgotten: {n}. Iron Jarvis keeps new ones as replies do what you asked. "
                               "This can't be undone here.")
 #: The line Activity › Your day shows for the recorded change.
 FORGOT_SUMMARY = "Forgot a way you asked for something."
