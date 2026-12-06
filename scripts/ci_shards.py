@@ -19,9 +19,12 @@ gate silently stopped running, which is worse than a slow release. So:
   fails, naming the file, if pytest collects a test file that no shard runs.
   CI runs it once, so a discovery rule that drifts from pytest's goes red.
 
-Regenerate the measurements after big changes to the suite:
+Regenerate the measurements after big changes to the suite, ON GITHUB (never
+on the owner's PC; docs/rules/ci.md has the steps): add
+``--durations=0 --durations-min=0`` to the backend shards' pytest line on a
+throwaway branch, run tests.yml there, then
 
-    uv run pytest -q -n auto --durations=0 --durations-min=0 > durations.txt
+    gh run view <id> --log > durations.txt
     uv run python scripts/ci_shards.py --write-durations durations.txt
 
 Stdlib only: the shard jobs call it before anything else is installed.
@@ -40,6 +43,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DURATIONS = Path(__file__).with_name("ci_test_durations.json")
+#: The most measured seconds one shard may be planned to hold (H-7,
+#: 2026-12-06). On GitHub's 4-core Windows runner a shard's pytest took 0.54x
+#: its summed per-test seconds (two runs of all twelve shards: 16,156 s and
+#: 16,220 s of pytest for 29,877 measured s), so 1,650 s is about 15 minutes
+#: of pytest. A re-measure that plans a shard past it needs more shards (both
+#: workflows' matrix and ``--shards``), never a bigger budget.
+SHARD_BUDGET_S = 1650.0
 #: pytest's default ``python_files`` (this repo does not override it).
 PYTHON_FILES = ("test_*.py", "*_test.py")
 
@@ -102,9 +112,12 @@ def plan(files: list[str], durations: dict[str, float], shards: int) -> list[lis
 
 def parse_durations(text: str) -> dict[str, float]:
     """Seconds per test FILE from a ``--durations=0`` report (setup, call and
-    teardown all count: a slow fixture is time the shard spends)."""
+    teardown all count: a slow fixture is time the shard spends). Reads the
+    report as pytest printed it, or as ``gh run view <id> --log`` saved it
+    (each line starting ``<job>\\t<step>\\t<timestamp> ``)."""
     per: dict[str, float] = {}
-    for m in re.finditer(r"^\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(\S+?\.py)::", text, re.M):
+    line = r"^(?:[^\t\n]*\t[^\t\n]*\t\S+Z )?\s*([\d.]+)s\s+(?:setup|call|teardown)\s+(\S+?\.py)::"
+    for m in re.finditer(line, text, re.M):
         path = m.group(2).replace("\\", "/")
         per[path] = per.get(path, 0.0) + float(m.group(1))
     return {k: round(v, 2) for k, v in sorted(per.items())}
@@ -134,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         if not per:
             print("no durations found in that report", file=sys.stderr)
             return 1
-        DURATIONS.write_text(json.dumps(per, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        DURATIONS.write_text(json.dumps(per, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         print(f"wrote {len(per)} files, {sum(per.values()):.0f} s, to {DURATIONS.name}")
         return 0
 

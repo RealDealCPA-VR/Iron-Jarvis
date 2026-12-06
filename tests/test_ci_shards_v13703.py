@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import random
+import statistics
 from pathlib import Path
 
 import pytest
@@ -103,6 +104,19 @@ def test_parse_durations_sums_setup_call_and_teardown_per_file():
     assert S.parse_durations(report) == {"tests/test_a.py": 14.0, "tests/test_b.py": 3.0}
 
 
+def test_parse_durations_reads_the_saved_github_log_as_it_is():
+    """`gh run view <id> --log` starts every line with the job, the step and a
+    timestamp; the re-measure reads that file without hand-editing it."""
+    step = "Run this shard of the offline suite"
+    report = (
+        f"backend (1)\t{step}\t2026-12-06T05:44:01.1234567Z 12.50s call     tests/test_a.py::test_one\n"
+        f"backend (1)\t{step}\t2026-12-06T05:44:01.1234568Z 1.25s setup    tests/test_a.py::test_one\n"
+        f"backend (7)\t{step}\t2026-12-06T05:44:02.0000000Z 3.00s teardown tests\\test_b.py::test_y\n"
+        f"backend (7)\t{step}\t2026-12-06T05:44:02.0000001Z 3440 passed in 1726.11s (0:28:46)\n"
+    )
+    assert S.parse_durations(report) == {"tests/test_a.py": 13.75, "tests/test_b.py": 3.0}
+
+
 def test_check_collected_names_a_test_file_no_shard_runs(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(S, "discover", lambda root=S.ROOT: ["tests/test_a.py"])
     report = tmp_path / "collected.txt"
@@ -120,6 +134,24 @@ def test_the_timings_file_is_valid_and_names_real_files():
     assert data and all(isinstance(v, (int, float)) and v >= 0 for v in data.values())
     real = set(S.discover())
     assert len(set(data) & real) >= 0.9 * len(real), "re-measure: most files have no timing"
+
+
+def test_no_shard_is_planned_past_its_budget():
+    """H-7 (2026-12-06): twelve shards had grown to 19-29 min each and Release
+    47612166201's shard 2 was cancelled at 30 min. A re-measure that shows the
+    suite has outgrown its shards goes red HERE, on the branch that re-measured,
+    instead of as a cancelled release gate."""
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    n = len(wf["jobs"]["python"]["strategy"]["matrix"]["shard"])
+    durations = S.load_durations()
+    files = S.discover()
+    known = [durations[f] for f in files if f in durations]
+    fallback = statistics.median(known)
+    loads = [sum(durations.get(f, fallback) for f in s) for s in S.plan(files, durations, n)]
+    assert max(loads) <= S.SHARD_BUDGET_S, (
+        f"a shard of {n} is planned at {max(loads):.0f} measured s, past the "
+        f"{S.SHARD_BUDGET_S:.0f} s budget: add shards to both workflows"
+    )
 
 
 @pytest.mark.parametrize("workflow,job", [("release.yml", "python"), ("tests.yml", "backend")])

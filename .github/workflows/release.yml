@@ -200,7 +200,8 @@ jobs:
             [ -f "$f" ] && node --check "$f"
           done
 
-  # The Python suite, split by test FILE across twelve runners (six until v1.446.1)
+  # The Python suite, split by test FILE across twenty runners (twelve until
+  # H-7 of 2026-12-06, six until v1.446.1)
   # (scripts/ci_shards.py: every file in exactly one shard, balanced by the
   # measured seconds in scripts/ci_test_durations.json). One shard also checks
   # that pytest collects no test file the plan missed, so a test can never
@@ -209,11 +210,16 @@ jobs:
     needs: plan
     if: needs.plan.outputs.publish == 'true'
     runs-on: windows-latest # mirrors the packaged product (ConPTY terminals etc.)
-    timeout-minutes: 30 # ~10-12 min expected per shard of 12 (v1.446.1; ~17-23 of 6)
+    # H-7 (2026-12-06): twelve shards had grown to 19-29 min each (the suite's measured
+    # seconds +27%, 149 files never timed) and shard 2 was cancelled at 30 min
+    # (Release 47612166201). Twenty shards on fresh timings: ~13-14 min of
+    # pytest, ~16-17 min a job; 40 keeps a stalled runner from failing a
+    # green release. A hung TEST is named sooner by pytest-timeout.
+    timeout-minutes: 40
     strategy:
       fail-fast: false # one red shard must not hide what the others found
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - uses: actions/checkout@v4
 
@@ -280,7 +286,7 @@ jobs:
         shell: bash
         run: |
           uv run pytest --collect-only -q -p no:cacheprovider > collected.txt
-          uv run python scripts/ci_shards.py --shards 12 --check-collected collected.txt
+          uv run python scripts/ci_shards.py --shards 20 --check-collected collected.txt
 
       - name: Run this shard of the offline suite (a red suite must not ship an installer)
         shell: bash
@@ -291,7 +297,7 @@ jobs:
           # summary, then fail with pytest's own status. PIPESTATUS[0] is pytest's,
           # never tee's: piping pytest into tee/tail is the documented way to
           # report a red run as green.
-          files="$(uv run python scripts/ci_shards.py --shards 12 --index ${{ matrix.shard }})"
+          files="$(uv run python scripts/ci_shards.py --shards 20 --index ${{ matrix.shard }})"
           echo "shard ${{ matrix.shard }}: $(wc -w <<< "$files") test files"
           set +e
           # -n auto: one worker per core of this runner.

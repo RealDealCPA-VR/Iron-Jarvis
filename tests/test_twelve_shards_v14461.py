@@ -26,12 +26,19 @@ def _steps(wf: dict, job: str) -> list[dict]:
     return wf["jobs"][job]["steps"]
 
 
-def test_both_workflows_run_twelve_python_shards():
+#: Twenty since H-7 (2026-12-06): twelve shards had grown to 19-29 min each and
+#: one was cancelled at the gate's limit (tests/test_ci_shards_v13703.py keeps
+#: every planned shard under its budget).
+SHARDS = 20
+
+
+def test_both_workflows_run_twenty_python_shards():
     for name, job in (("release.yml", "python"), ("tests.yml", "backend")):
         j = _yaml(name)["jobs"][job]
-        assert j["strategy"]["matrix"]["shard"] == list(range(1, 13)), name
+        assert j["strategy"]["matrix"]["shard"] == list(range(1, SHARDS + 1)), name
         run = "\n".join(str(s.get("run", "")) for s in j["steps"])
-        assert "--shards 12 --index ${{ matrix.shard }}" in run and "--shards 12 --check-collected" in run, name
+        assert f"--shards {SHARDS} --index ${{{{ matrix.shard }}}}" in run, name
+        assert f"--shards {SHARDS} --check-collected" in run, name
 
 
 def test_both_workflows_run_vitest_in_three_parts_with_everything_once():
