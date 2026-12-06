@@ -152,9 +152,9 @@ differently; it calls no model and sends nothing anywhere.
   picked first for the line under a reply.
 - **Kinds you stopped.** Under the suggestions on Improvements, **Kinds you
   stopped** lists each kind you turned off, with **Suggest again**. That is
-  a settings change, with Undo. Mail and meetings are listed only if they
-  were on once: if you said **Not now** to them, they are not offered
-  again here. When you ask in chat what suggestions are waiting, the
+  a settings change, with Undo. Mail and meetings are listed only once
+  they have made a suggestion: if you said **Not now** to them, they are
+  not offered again here. When you ask in chat what suggestions are waiting, the
   answer names the kinds you stopped too.
 - **An answer stays your answer.** A **No** pressed on a suggestion you
   already answered (in another window, or under an older reply) changes

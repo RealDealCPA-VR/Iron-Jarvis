@@ -15,6 +15,7 @@ Made-up names and folders only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 import uuid
@@ -186,36 +187,90 @@ def test_a_no_never_writes_over_an_answer(desk):
     assert _no(desk, "prop_000000000000").status_code == 404
 
 
-def test_two_nos_at_once_ask_once(desk):
-    """The No's write and the count of its run are under one lock: two Nos
-    pressed at the same moment never both count themselves third."""
-    _history(desk, "open_item", "NN")
-    a, b = _row(desk, "open_item"), _row(desk, "open_item")
-    real = L._ends_a_run_of
-    started = threading.Event()
+def _press_two_at_once(desk, monkeypatch, first_pid: str, second_pid: str) -> dict[str, "L.NoAnswer"]:
+    """Two Nos pressed at the same moment, ordered by EVENTS, never by a
+    wait (CLAUDE.md: time through events, never a sleep). The first press
+    holds its count open until the second press has either reached the
+    answer lock or (with no lock) read its row; then both finish."""
+    real_count, real_scope, real_lock = L._ends_a_run_of, L.session_scope, L._ANSWER_LOCK
+    counting, arrived = threading.Event(), threading.Event()
+    seen: dict[str, bool] = {}
+
+    class _Gate:
+        """The answer lock, which says when the second press reaches it."""
+
+        def __enter__(self):
+            if threading.current_thread().name == "second":
+                arrived.set()
+            real_lock.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            real_lock.release()
+            return False
+
+    @contextlib.contextmanager
+    def scope(engine):
+        with real_scope(engine) as db:
+            if threading.current_thread().name == "second":
+                real_get = db.get
+
+                def get(*a, **k):
+                    out = real_get(*a, **k)
+                    arrived.set()  # the second press has read its row
+                    return out
+
+                db.get = get
+            yield db
+
+    def held(db, kind, pid):
+        if threading.current_thread().name == "first":
+            counting.set()
+            seen["second arrived"] = arrived.wait(30)
+        return real_count(db, kind, pid)
+
     got: dict[str, L.NoAnswer] = {}
 
-    def slow(db, kind, pid):
-        started.set()
-        # Hold the count open while the other No tries to land.
-        threading.Event().wait(0.4)
-        return real(db, kind, pid)
+    def press(name: str, pid: str) -> None:
+        got[name] = L.answer_no(desk.platform, pid)
 
-    def press(pid):
-        got[pid] = L.answer_no(desk.platform, pid)
+    monkeypatch.setattr(L, "_ends_a_run_of", held)
+    monkeypatch.setattr(L, "session_scope", scope)
+    monkeypatch.setattr(L, "_ANSWER_LOCK", _Gate())
+    t1 = threading.Thread(target=press, args=("first", first_pid), name="first")
+    t1.start()
+    assert counting.wait(30)
+    t2 = threading.Thread(target=press, args=("second", second_pid), name="second")
+    t2.start()
+    t1.join(60)
+    t2.join(60)
+    assert not t1.is_alive() and not t2.is_alive()
+    assert seen == {"second arrived": True}, seen
+    return got
 
-    L._ends_a_run_of = slow
-    try:
-        t1 = threading.Thread(target=press, args=(a,))
-        t1.start()
-        assert started.wait(5)
-        t2 = threading.Thread(target=press, args=(b,))
-        t2.start()
-        t1.join(10)
-        t2.join(10)
-    finally:
-        L._ends_a_run_of = real
+
+def test_two_nos_at_once_ask_once(desk, monkeypatch):
+    """Two Nos to two suggestions of one kind pressed at the same moment
+    never both count themselves third (the lock, and SQLite's own write
+    lock, keep the count with its write)."""
+    _history(desk, "open_item", "NN")
+    a, b = _row(desk, "open_item"), _row(desk, "open_item")
+    got = _press_two_at_once(desk, monkeypatch, a, b)
     assert sorted(bool(g.ask) for g in got.values()) == [False, True], got
+    assert {_status(desk, a), _status(desk, b)} == {"rejected"}
+
+
+def test_the_same_no_pressed_twice_at_once_changes_once_and_asks_once(desk, monkeypatch):
+    """The same No pressed twice at the same moment (two windows, the page
+    and the phone): the status check, the write and the count are under ONE
+    lock, so only one press changes the row and only one asks. Without the
+    lock both presses read "pending" and both ask."""
+    _history(desk, "open_item", "NN")
+    pid = _row(desk, "open_item")
+    got = _press_two_at_once(desk, monkeypatch, pid, pid)
+    assert sorted(g.changed for g in got.values()) == [False, True], got
+    assert sorted(bool(g.ask) for g in got.values()) == [False, True], got
+    assert _status(desk, pid) == "rejected"
 
 
 # ---- every door that says No hears the question --------------------------------

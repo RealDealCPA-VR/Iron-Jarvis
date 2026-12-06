@@ -206,6 +206,47 @@ def test_two_answers_no(phone):
     assert prompt.status == "answered"
 
 
+def _two_nos_on_record(s, kind: str = "stalled_work") -> None:
+    """Two No answers to ``kind`` already on record (next leaps 03-d)."""
+    now = utcnow()
+    with session_scope(s.engine) as db:
+        for n in range(2):
+            db.add(ProposalRecord(
+                title=f"An earlier {kind} suggestion", source="notice", kind=kind,
+                subject_key=f"test:earlier-{next(_IDS)}", status="rejected", risk="low",
+                created_at=now - timedelta(days=9), decided_at=now - timedelta(days=8, hours=n),
+            ))
+        db.commit()
+
+
+def test_two_on_the_third_no_in_a_row_hears_the_question_through_the_poller(phone):
+    """03-d through the REAL two-way door: the poller builds the reply the
+    destination gets. The third No in a row for one kind hears "Stop
+    suggesting this kind?" and where to answer it."""
+    _two_nos_on_record(phone)
+    _on(phone)
+    row = _stalled(phone)
+    res = _say(phone, "2")
+    assert res[0]["status"] == "suggestion_answered", res
+    reply = phone.fake.texts[-1]
+    assert reply.endswith(
+        f"{NP.SAID_NO} That is your third No in a row to work that did not finish. "
+        "Stop suggesting this kind? Answer 3 on the next one, or turn them off in Settings › Automation."
+    ), reply
+    assert _row(phone, row.id).status == "rejected"
+    assert phone.platform.config.notice_stalled_work is True  # the question switches nothing off
+    (prompt,) = _prompts(phone)
+    assert prompt.status == "answered"
+
+
+def test_two_on_a_first_no_hears_no_question_through_the_poller(phone):
+    _on(phone)
+    _stalled(phone)
+    _say(phone, "2")
+    assert phone.fake.texts[-1].endswith(NP.SAID_NO)
+    assert "Stop suggesting this kind?" not in phone.fake.texts[-1]
+
+
 def test_three_stops_the_kind_through_the_settings_writer_with_undo(phone):
     from iron_jarvis.core.models import UndoJournal
 
