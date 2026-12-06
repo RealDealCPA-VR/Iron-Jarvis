@@ -7,6 +7,7 @@ import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { TriangleAlert } from "lucide-react";
 import { agentMeta, KIND_META, type StepKind, type StepNodeData } from "./agents";
+import { waitStepWords } from "./wait";
 
 const handleClass =
   "!h-3 !w-3 !rounded-full !border-2 !border-ink-950 !bg-accent " +
@@ -77,6 +78,9 @@ function StepNodeImpl({ data, selected }: NodeProps) {
         <p className="line-clamp-2 text-[12px] leading-relaxed text-zinc-400">
           {kind === "tool" ? (
             <span className="font-mono">{d.tool || "pick a tool…"}</span>
+          ) : kind === "wait_until" ? (
+            // 09-c: what it waits for, in the daemon's words.
+            <span data-testid="wait-card-words">{waitStepWords(d.until)}</span>
           ) : kind === "ask" || kind === "notify" ? (
             (d.message ?? "").trim() || (
               <span className="italic text-zinc-600">

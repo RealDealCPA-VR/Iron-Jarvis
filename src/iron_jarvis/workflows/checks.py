@@ -101,6 +101,12 @@ def _step_texts(step: Any) -> list[str]:
         files = over.get("files") if isinstance(over.get("files"), dict) else {}
         texts.extend(files[k] for k in ("folder", "glob") if isinstance(files.get(k), str))
         return texts
+    if kind == "wait_until":
+        # Idea 09 (09-c): what a wait fills in when it begins, and the names
+        # its check's condition reads from earlier steps.
+        from .waits import reads_before
+
+        return reads_before(step)
     if kind == "tool":
         texts: list[str] = []
         for v in (getattr(step, "args", None) or {}).values():

@@ -2179,13 +2179,15 @@ class Orchestrator:
             from sqlalchemy import update as _sql_update
 
             from ..workflows.engine import STARTED_BY_PERSON
-            from ..workflows.models import WorkflowRunRecord
+            from ..workflows.models import PARKED_RUN_STATUSES, WorkflowRunRecord
 
             with session_scope(self.p.engine) as db:
                 rows = db.exec(
                     select(WorkflowRunRecord.id, WorkflowRunRecord.notes_json)
                     .where(
-                        WorkflowRunRecord.status == "waiting",
+                        # 09-c: a run waiting UNTIL something is parked too,
+                        # and would carry on by itself: stopped the same way.
+                        WorkflowRunRecord.status.in_(PARKED_RUN_STATUSES),  # type: ignore[attr-defined]
                         # v1.359.0 review: a row parked before v1.352.0 on an
                         # UPGRADED install holds NULL here (the reconcile adds
                         # the column nullable), and SQL's ``NULL != 'person'``
@@ -2212,7 +2214,7 @@ class Orchestrator:
                         _sql_update(WorkflowRunRecord)
                         .where(
                             WorkflowRunRecord.id == run_id,
-                            WorkflowRunRecord.status == "waiting",
+                            WorkflowRunRecord.status.in_(PARKED_RUN_STATUSES),  # type: ignore[attr-defined]
                         )
                         .values(
                             status="cancelled",

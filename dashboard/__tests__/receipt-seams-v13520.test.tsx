@@ -202,7 +202,9 @@ describe("(a) ONE status table covers every outcome wave 1 stores", () => {
     expect(written).toEqual(expect.arrayContaining(["ok", "error", "needs_you", "partial", "cancelled", "skipped"]));
     // v1.358.0 (lane 8A, updated on purpose): the outcome leads.
     // v1.503.0 (north-star 3.11, moved on purpose): + "Did nothing".
-    const known = new Set(["Done", "Needs you", "Part failed", "Did nothing", "Failed", "Stopped", "Skipped", "Missed"]);
+    // Idea 09 (09-c, moved on purpose): + "Waiting" (a workflow that waits
+    // until something and carries on by itself).
+    const known = new Set(["Done", "Needs you", "Part failed", "Did nothing", "Failed", "Stopped", "Skipped", "Missed", "Waiting"]);
     for (const v of written) {
       expect(known.has(scheduleRunWords(v).word), v).toBe(true);
       // lib/scheduleOutcome keeps no second copy of the words.

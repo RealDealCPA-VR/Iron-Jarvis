@@ -161,6 +161,21 @@ describe("WorkflowCanvas — polling a live run", () => {
     expect(runReads()).toBe(10);
   });
 
+  it("09-c: a run that waits until something is read once a minute, never every 2 s", async () => {
+    getMock.mockImplementation(async (path: string) =>
+      path === RUN_PATH
+        ? { ...PARKED, status: "waiting_until", waiting_json: JSON.stringify({ kind: "until", line: "Waiting until 30 minutes have passed." }) }
+        : { workflows: [] },
+    );
+    await startParkedRun();
+    await advanceEach(2000, 1);
+    expect(runReads()).toBe(1);
+    await advanceEach(2000, 25); // 50 s more: no read
+    expect(runReads()).toBe(1);
+    await advanceEach(2000, 5); // past a minute since the first read
+    expect(runReads()).toBe(2);
+  });
+
   it("a hidden window reads a parked run NEVER, then ONCE the moment it is visible again", async () => {
     await startParkedRun();
     await advanceEach(2000, 2);

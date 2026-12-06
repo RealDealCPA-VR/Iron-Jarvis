@@ -244,7 +244,12 @@ def tier_refusal_words(step: "Step", decision: Any) -> str:
 #: every item of a list). An unknown kind is REFUSED by name when a workflow
 #: is loaded (:class:`UnknownStepKind`), never turned into an agent step: a
 #: block from a newer version would have run as an agent on an empty task.
-STEP_KINDS: tuple[str, ...] = ("agent", "tool", "ask", "notify", "if", "for_each")
+#: Idea 09 (09-c) adds "wait_until": the run parks (``models.WAITING_UNTIL``)
+#: until a time, a new file, a start of a kind, or a check that passes, and
+#: ``workflows/waits.WaitKeeper`` carries it on by itself.
+STEP_KINDS: tuple[str, ...] = ("agent", "tool", "ask", "notify", "if", "for_each", "wait_until")
+#: The step that waits (09-c).
+WAIT_KIND = "wait_until"
 #: The kinds that hold steps of their own (``validate.BLOCK_KINDS``).
 BLOCK_KINDS: tuple[str, ...] = ("if", "for_each")
 #: What a failed step does to the run. Unknown values coerce to "halt".
@@ -339,6 +344,16 @@ class Step:
     max_items: int = DEFAULT_MAX_ITEMS
     #: ``for_each``: how many items at once, 1 to :data:`MAX_PARALLEL`.
     parallel: int = 1
+    #: Idea 09 (09-c), ``wait_until`` only: what it waits for, ONE of
+    #: ``{time: {at | after_minutes}}``, ``{file: {folder, glob}}``,
+    #: ``{start: {kind, match}}``, ``{check: {tool, args, condition,
+    #: every_minutes}}`` (``workflows/waits``).
+    until: dict = field(default_factory=dict)
+    #: ``wait_until``: the longest it waits (D-09.2: 30 days, the most too).
+    timeout_minutes: int = 43200
+    #: ``wait_until``: what its timeout does, ``fail`` (the step fails and the
+    #: run tells you) or ``continue`` (the run goes on, the step says so).
+    on_timeout: str = "fail"
 
 
 @dataclass
@@ -442,6 +457,12 @@ def _load_steps(raw_steps: Any, depth: int = 0) -> list[Step]:
             step.else_steps = _load_steps(raw.get("else_steps"), depth + 1)
             step.max_items = _whole_or(raw.get("max_items"), DEFAULT_MAX_ITEMS)
             step.parallel = _whole_or(raw.get("parallel"), 1)
+        if kind == WAIT_KIND:
+            until = raw.get("until")
+            step.until = until if isinstance(until, dict) else {}
+            step.timeout_minutes = _whole_or(raw.get("timeout_minutes"), 43200)
+            on_timeout = str(raw.get("on_timeout") or "fail").strip().lower()
+            step.on_timeout = on_timeout if on_timeout in ("fail", "continue") else "fail"
         steps.append(step)
     return steps
 
@@ -488,6 +509,10 @@ def step_to_dict(s: Step) -> dict:
         out["else_steps"] = [step_to_dict(x) for x in s.else_steps]
         out["max_items"] = s.max_items
         out["parallel"] = s.parallel
+    if s.kind == WAIT_KIND:
+        out["until"] = s.until
+        out["timeout_minutes"] = s.timeout_minutes
+        out["on_timeout"] = s.on_timeout
     return out
 
 
@@ -845,6 +870,18 @@ class _AskPark(Exception):
         self.at = at
 
 
+class _WaitPark(_AskPark):
+    """Raised inside the step loop when a ``wait_until`` step has to wait
+    (09-c): the run PARKS as ``models.WAITING_UNTIL`` instead of finishing.
+    ``question`` is the line it reads ("Waiting until …"); ``plan`` is what
+    ``workflows/waits`` needs to carry it on (written into ``waiting_json``
+    with ``kind: "until"``). Goes up through a block exactly as an ask does."""
+
+    def __init__(self, *a: Any, plan: "dict | None" = None, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self.plan = dict(plan or {})
+
+
 class _RehearsalEnd(_AskPark):
     """Leap 06-b review: a REHEARSAL ends here, the way it ends at an ask:
     the next decision or read would be made on what a held change would have
@@ -947,10 +984,14 @@ def _leaf_runs(outputs: dict) -> int:
     for o in (outputs or {}).values():
         if (
             isinstance(o, dict)
-            and o.get("kind") in ("agent", "tool", "ask", "notify")
+            and o.get("kind") in ("agent", "tool", "ask", "notify", WAIT_KIND)
             and o.get("status") in ("completed", "failed", "cancelled")
         ):
             n += 1
+        if isinstance(o, dict) and o.get("kind") == WAIT_KIND:
+            # 09-c: every check a "Wait until" made counts against the run's
+            # limit, as a step run does.
+            n += _whole_or(o.get("checks"), 0)
     return n
 
 
@@ -1280,7 +1321,7 @@ class WorkflowEngine:
         n = len(steps)
         # Idea 09: a block (If, For each) is ALWAYS solo too (``validate``
         # refuses a group on one; this keeps an unchecked def honest).
-        solo = ("ask", *BLOCK_KINDS)
+        solo = ("ask", WAIT_KIND, *BLOCK_KINDS)
         while i < n:
             s = steps[i]
             if s.group and s.kind not in solo:
@@ -1624,7 +1665,22 @@ class WorkflowEngine:
                     # A cancel landed while the ask batch executed — honor
                     # it instead of parking (and notifying) a dead run.
                     final_status = "cancelled"
+                    if isinstance(ask, _WaitPark):
+                        # 09-c: a wait stopped as it began reads Stopped.
+                        outputs[ask.step] = {"status": "cancelled", "kind": WAIT_KIND, "summary": ask.question}
                     for s in (steps[i] for i in range(batch[0], len(steps))):
+                        outputs.setdefault(s.name, {"status": "skipped"})
+                    break
+                if isinstance(ask, _WaitPark):
+                    # Idea 09 (09-c): PARK on a "Wait until". Nothing is asked
+                    # and nothing is delivered; ``workflows/waits`` carries it
+                    # on. A cancel that lands first wins (compare-and-set).
+                    if await self._park_wait(run_id, workflow.name, ask, outputs):
+                        refreshed = await asyncio.to_thread(self._get_record, run_id)
+                        return refreshed if refreshed is not None else record
+                    final_status = "cancelled"
+                    outputs[ask.step] = {"status": "cancelled", "kind": WAIT_KIND, "summary": ask.question}
+                    for s in (steps[i] for i in range(batch[0] + 1, len(steps))):
                         outputs.setdefault(s.name, {"status": "skipped"})
                     break
                 if self.rehearsal_of(run_id):
@@ -1997,40 +2053,204 @@ class WorkflowEngine:
             )
         if folded.get("status") == "failed" and not folded.get("handled"):
             # halt (or an exhausted retry): the run fails, the tail never ran.
-            for s in wf.steps[idx + 1 :]:
-                outputs.setdefault(s.name, {"status": "skipped"})
-            final = await self._persist(
-                record.id,
-                status="failed",
-                current_session_id=None,
-                outputs=outputs,
-                finished_at=utcnow(),
-                waiting_json="",
-            )
-            await self._publish(
-                EventType.WORKFLOW_COMPLETED,
-                {
-                    "workflow": record.workflow_name,
-                    "status": "failed",
-                    "run_id": record.id,
-                    "sessions": session_ids,
-                    # v1.361.0 (lane 11A): the ask step that ended it has no
-                    # run of its own (see run_record's completion).
-                    "failed_session": ended_by_session(
-                        (s.name for s in wf.steps), outputs
-                    ),
-                    **(await self._chat_payload(record.id, final)),
-                },
-                run_id=record.id,
-            )
-            await self._report_end(
-                record.id, record.workflow_name, "failed",
-                steps=[s.name for s in wf.steps], outputs=outputs,
-            )
-            return final if final is not None else record
+            return await self._fail_after_park(record, wf, idx, outputs, session_ids)
         await self._persist(
             record.id, status="running", outputs=outputs, waiting_json=""
         )
+        return await self.run_record(
+            record, wf, start_index=idx + 1, outputs=outputs, session_ids=session_ids
+        )
+
+    async def _fail_after_park(
+        self, record: WorkflowRunRecord, wf: WorkflowDef, idx: int,
+        outputs: dict, session_ids: list,
+    ) -> WorkflowRunRecord:
+        """A parked step (an ask, 09-c's "Wait until") that settled FAILED with
+        no skip, at the workflow's own level: the run fails there and the tail
+        never ran. One ending: the record, ``workflow.completed``, the chat
+        report."""
+        for s in wf.steps[idx + 1 :]:
+            outputs.setdefault(s.name, {"status": "skipped"})
+        final = await self._persist(
+            record.id,
+            status="failed",
+            current_session_id=None,
+            outputs=outputs,
+            finished_at=utcnow(),
+            waiting_json="",
+        )
+        await self._publish(
+            EventType.WORKFLOW_COMPLETED,
+            {
+                "workflow": record.workflow_name,
+                "status": "failed",
+                "run_id": record.id,
+                "sessions": session_ids,
+                # v1.361.0 (lane 11A): the ask step that ended it has no
+                # run of its own (see run_record's completion).
+                "failed_session": ended_by_session(
+                    (s.name for s in wf.steps), outputs
+                ),
+                **(await self._chat_payload(record.id, final)),
+            },
+            run_id=record.id,
+        )
+        await self._report_end(
+            record.id, record.workflow_name, "failed",
+            steps=[s.name for s in wf.steps], outputs=outputs,
+        )
+        return final if final is not None else record
+
+    # ------------------------------------------------------------------ #
+    # "Wait until" (idea 09, phase 09-c)
+    # ------------------------------------------------------------------ #
+
+    async def _park_wait(
+        self, run_id: str, workflow_name: str, park: "_WaitPark", outputs: dict
+    ) -> bool:
+        """Park the run on its "Wait until": the step reads "Waiting until
+        ...", the run ``models.WAITING_UNTIL`` with the wait's plan in
+        ``waiting_json`` (``kind: "until"``). Written ONLY while the run is
+        still running (compare-and-set): a cancel that landed first wins and
+        False is returned. Then ``workflow.waiting_until`` (quiet: no bell,
+        no phone) and the daemon's keeper is told."""
+        from .models import WAITING_UNTIL
+
+        outputs[park.step] = {"status": "waiting", "kind": WAIT_KIND, "summary": park.question}
+        waiting = {
+            **park.plan,
+            "kind": "until",
+            "index": park.index,
+            "step": park.step,
+            "line": park.question,
+            **({"at": park.at} if park.at else {}),
+        }
+        seq = next(_WRITE_SEQ)
+        parked = await asyncio.to_thread(
+            self._park_cas, run_id, seq, WAITING_UNTIL, dumps(dict(outputs)), dumps(waiting)
+        )
+        if not parked:
+            return False
+        await self._publish(
+            "workflow.waiting_until",
+            {"run_id": run_id, "workflow": workflow_name, "step": park.step, "line": park.question},
+            run_id=run_id,
+        )
+        keeper = getattr(self.platform, "wait_keeper", None)
+        if keeper is not None:
+            try:
+                keeper.note_parked(run_id)
+            except Exception:  # noqa: BLE001 — the keeper's boot pass finds it anyway
+                log.warning("workflow run %s: the wait keeper was not told", run_id, exc_info=True)
+        return True
+
+    def _park_cas(self, run_id: str, seq: int, status: str, outputs_json: str, waiting_json: str) -> bool:
+        """``running``/``resuming`` -> *status* with the outputs and the wait,
+        in ONE ``UPDATE ... WHERE status IN (...)`` (blocking). False when the
+        run is no longer running (a cancel came first)."""
+        from sqlalchemy import update as _sql_update
+
+        with _WRITE_LOCK:
+            with session_scope(self.platform.engine) as db:
+                done = db.exec(
+                    _sql_update(WorkflowRunRecord)
+                    .where(
+                        WorkflowRunRecord.id == run_id,
+                        WorkflowRunRecord.status.in_(("running", "resuming")),  # type: ignore[attr-defined]
+                    )
+                    .values(
+                        status=status, outputs_json=outputs_json,
+                        waiting_json=waiting_json, current_session_id=None,
+                    )
+                )
+                db.commit()
+                ok = getattr(done, "rowcount", 0) == 1
+            if ok and seq > _LAST_SEQ.get(run_id, -1):
+                _LAST_SEQ[run_id] = seq
+            return ok
+
+    async def resume_after_wait(
+        self, record: WorkflowRunRecord, reason: str, detail: "dict | None" = None
+    ) -> WorkflowRunRecord:
+        """:meth:`_resume_after_wait`, ended honestly when it raises
+        (v1.505.0, :meth:`_settled_on_raise`), as the other resumes are."""
+        return await self._settled_on_raise(
+            record.id,
+            record.workflow_name,
+            self._resume_after_wait(record, reason, detail or {}),
+        )
+
+    async def _resume_after_wait(
+        self, record: WorkflowRunRecord, reason: str, detail: dict
+    ) -> WorkflowRunRecord:
+        """Carry on a run whose "Wait until" ended (09-c). The CALLER claimed
+        it (``waiting_until`` -> ``resuming``, ``waits.claim``).
+        *reason*: ``met`` (what it waited for happened), ``timeout`` (its
+        limit passed: ``on_timeout`` decides), ``bound`` (the run's step
+        limit), ``error`` (a check that cannot run). The step's result is
+        written under its key and the run is driven on, from the block it
+        sits in (as after an answer) or from the next step; a failure with no
+        skip ends the run there. Everything is rebuilt from the record."""
+        from . import waits as _waits
+
+        try:
+            waiting = json.loads(record.waiting_json or "{}")
+        except (TypeError, ValueError):
+            waiting = {}
+        if not isinstance(waiting, dict) or waiting.get("kind") != "until":
+            raise ValueError("this run's wait could not be reconstructed")
+        idx = int(waiting.get("index", -1))
+        steps_raw = json.loads(record.steps_json or "[]")
+        wf = load_workflow(
+            {"name": record.workflow_name, "steps": steps_raw, "project_id": record.project_id}
+        )
+        at = waiting.get("at") if isinstance(waiting.get("at"), list) else None
+        if idx < 0 or idx >= len(wf.steps):
+            raise ValueError("this run's wait could not be reconstructed")
+        step = step_at(wf, at) if at else wf.steps[idx]
+        name = str(waiting.get("step") or step.name)
+        outputs = json.loads(record.outputs_json or "{}") or {}
+        session_ids = json.loads(record.session_ids_json or "[]")
+        latest = await asyncio.to_thread(self._get_record, record.id)
+        if latest is not None and latest.status in ("cancelling", "cancelled"):
+            # A cancel between the claim and here: it is never undone.
+            if latest.status == "cancelling":
+                await self._persist(
+                    record.id, status="cancelled", finished_at=utcnow(), waiting_json=""
+                )
+            return await asyncio.to_thread(self._get_record, record.id) or latest
+        out = _waits.settled_output(step, waiting, reason, detail)
+        if out.get("status") == "failed" and step.on_failure == "skip" and not out.get("bound"):
+            out["handled"] = "skipped"
+        if at and out.get("status") == "failed":
+            # As a folded answer: the block reads it as the step's result.
+            out["folded"] = True
+        outputs[name] = out
+        await self._publish(
+            EventType.WORKFLOW_STEP_COMPLETED,
+            {
+                "run_id": record.id,
+                "workflow": record.workflow_name,
+                "step": name,
+                "index": idx,
+                "total": len(wf.steps),
+                "agent": "",
+                "kind": WAIT_KIND,
+                "session_id": "",
+                "status": str(out.get("status") or ""),
+                "summary": str(out.get("summary") or "")[:_MAX_STEP_SUMMARY],
+                **({"block": wf.steps[idx].name} if at else {}),
+            },
+            run_id=record.id,
+        )
+        if at:
+            await self._persist(record.id, status="running", outputs=outputs, waiting_json="")
+            return await self.run_record(
+                record, wf, start_index=idx, outputs=outputs, session_ids=session_ids
+            )
+        if out.get("status") == "failed" and not out.get("handled"):
+            return await self._fail_after_park(record, wf, idx, outputs, session_ids)
+        await self._persist(record.id, status="running", outputs=outputs, waiting_json="")
         return await self.run_record(
             record, wf, start_index=idx + 1, outputs=outputs, session_ids=session_ids
         )
@@ -2197,6 +2417,31 @@ class WorkflowEngine:
 
         attempts = 2 if step.on_failure == "retry" else 1
         out: dict = {}
+        if step.kind == WAIT_KIND and not absent and not unreadable:
+            # Idea 09 (09-c): a "Wait until" either is already met (or cannot
+            # wait), and is a finished step now, or PARKS the run
+            # (``_WaitPark``); ``workflows/waits`` carries it on.
+            from . import waits as _waits
+
+            if self.rehearsal_of(run_id):
+                # Leap 06-b: a rehearsal never waits; it ends here and says
+                # what it would wait for (one "stop" row, as at a held read).
+                raise _RehearsalEnd(
+                    idx if park_index is None else park_index, key,
+                    f"wait until {_waits.what_words(step.until)}",
+                    at=at if view is not None else None,
+                )
+            got = await _waits.begin(
+                self, run_id, step, scope, workspace_root, tool_workspace, key=key,
+            )
+            if got.get("park"):
+                plan = got["park"]
+                raise _WaitPark(
+                    idx if park_index is None else park_index, key, plan["line"],
+                    at=at if view is not None else None, plan=plan,
+                )
+            out = got["out"]
+            attempts = 0
         if absent:
             attempts = 0
             out = {
@@ -3093,6 +3338,7 @@ class WorkflowEngine:
         tool_workspace,
         *,
         keep: "dict | None" = None,
+        rendered_args: bool = False,
     ) -> dict:
         """ONE deterministic tool call — no LLM, no session. Same permission
         engine as every other tool invocation (a workflow must not be a
@@ -3117,7 +3363,11 @@ class WorkflowEngine:
                 "tool": step.tool,
                 "kind": "tool",
             }
-        rendered = _render_args(step.args, outputs)
+        # 09-c: a "Wait until"'s check renders its arguments ONCE, when the
+        # wait begins, and runs that same call at every check
+        # (``rendered_args``): rendering again would blank a value that
+        # happens to hold "{{...}}".
+        rendered = dict(step.args) if rendered_args else _render_args(step.args, outputs)
         # GRANT POLICY (v1.121.0 security review): a STORED workflow def is
         # NOT interactive consent — defs can be authored by agents
         # (workflow_create) and fired headless by schedules, so blanket

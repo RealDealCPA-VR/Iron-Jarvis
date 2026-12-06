@@ -1,0 +1,702 @@
+"""Idea 09, phase 09-c: "Wait until" (master plan R4.21, D-09.2).
+
+A ``wait_until`` step parks the run as ``waiting_until`` (never ``waiting``:
+nothing is asked of anyone) until a time, a new file in a folder, a start
+that reaches the hub, or a check that passes; ``workflows/waits.WaitKeeper``
+carries it on by itself, even after a restart. Time comes from an injected
+clock (``waits.set_clock``), never a sleep: each test moves the clock and
+calls ``keeper.tick()`` itself.
+"""
+
+from __future__ import annotations
+
+# Register the workflow tables BEFORE any platform is built.
+import iron_jarvis.workflows.models  # noqa: F401
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from iron_jarvis.core.db import session_scope
+from iron_jarvis.platform import build_platform
+from iron_jarvis.tools.base import Reversibility, Tool, ToolContext, ToolResult
+from iron_jarvis.triggers.starts import START_KINDS, StartHub
+from iron_jarvis.workflows import engine as engine_mod
+from iron_jarvis.workflows import waits
+from iron_jarvis.workflows.engine import STEP_RUNS_WORDS, WorkflowEngine, load_workflow
+from iron_jarvis.workflows.models import WAITING_UNTIL, WorkflowRunRecord
+from iron_jarvis.workflows.validate import problems
+
+T0 = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+
+
+class Note(Tool):
+    """Writes nothing: records what each later step was handed."""
+
+    name = "t_leap09c_note"
+    reversibility = Reversibility.READONLY
+    input_schema = {"type": "object", "properties": {}}
+    description = "test-only"
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        self.calls.append(dict(args))
+        return ToolResult(ok=True, output=f"noted {args.get('what')}")
+
+
+class Status(Tool):
+    """A read-only check: answers each call with the next state."""
+
+    name = "t_leap09c_status"
+    reversibility = Reversibility.READONLY
+    input_schema = {"type": "object", "properties": {}}
+    description = "test-only"
+
+    def __init__(self, states: list[str]) -> None:
+        self.states = list(states)
+        self.calls = 0
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        self.calls += 1
+        state = self.states.pop(0) if self.states else "pending"
+        return ToolResult(ok=True, output=f"state {state}", data={"state": state})
+
+
+class Writer(Tool):
+    """A tool that changes something: a check may never call it."""
+
+    name = "t_leap09c_writer"
+    reversibility = Reversibility.REVERSIBLE
+    input_schema = {"type": "object", "properties": {}}
+    description = "test-only"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        self.calls += 1
+        return ToolResult(ok=True, output="wrote", data={"state": "done"})
+
+
+@pytest.fixture
+def clock():
+    now = [T0]
+    waits.set_clock(lambda: now[0])
+    try:
+        yield now
+    finally:
+        waits.set_clock(None)
+
+
+def _setup(tmp_path, *extra: Tool):
+    platform = build_platform(str(tmp_path))
+    note = Note()
+    platform.registry.register(note)
+    for t in extra:
+        platform.registry.register(t)
+    return platform, note
+
+
+def _row(platform, run_id) -> WorkflowRunRecord:
+    with session_scope(platform.engine) as db:
+        return db.get(WorkflowRunRecord, run_id)
+
+
+def _wf(until: dict, **wait) -> dict:
+    return {
+        "name": "wait then note",
+        "steps": [
+            {"name": "Wait", "kind": "wait_until", "until": until, **wait},
+            {"name": "Note", "kind": "tool", "tool": "t_leap09c_note", "args": {"what": "{{Wait}}"}},
+        ],
+    }
+
+
+async def _keeper(platform) -> waits.WaitKeeper:
+    keeper = waits.WaitKeeper(platform)
+    await keeper.arm_all()
+    return keeper
+
+
+# --------------------------------------------------------------------------- #
+# a time
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_time_wait_parks_quietly_and_resumes_once_at_its_time(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"time": {"after_minutes": 30}})))
+    assert rec.status == WAITING_UNTIL, "a wait parks as waiting_until, never as a question"
+    w = json.loads(rec.waiting_json)
+    assert w["kind"] == "until" and w["until"] == "time"
+    assert w["line"] == "Waiting until 30 minutes have passed."
+    assert "question" not in w, "nothing reads it as a question"
+    assert json.loads(rec.outputs_json)["Wait"]["status"] == "waiting"
+    assert note.calls == []
+
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=29)
+    assert await keeper.tick() == []
+    assert _row(platform, rec.id).status == WAITING_UNTIL
+
+    clock[0] = T0 + timedelta(minutes=30)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    done = _row(platform, rec.id)
+    assert done.status == "completed", done.outputs_json
+    outs = json.loads(done.outputs_json)
+    assert outs["Wait"]["status"] == "completed"
+    assert outs["Wait"]["summary"].startswith("Waited until 30 minutes have passed")
+    assert len(note.calls) == 1
+
+    # Once: a later look moves nothing (it is no longer parked).
+    clock[0] = T0 + timedelta(hours=2)
+    assert await keeper.tick() == []
+    await keeper.settle()
+    assert len(note.calls) == 1
+
+
+async def test_a_restart_in_the_middle_keeps_the_wait(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"time": {"after_minutes": 60}})))
+    first = await _keeper(platform)
+    assert first.armed() == [rec.id]
+    clock[0] = T0 + timedelta(minutes=10)
+    assert await first.tick() == []
+    await first.stop()
+
+    # A restart: a NEW platform on the same home, a NEW keeper, from the
+    # database alone.
+    platform2 = build_platform(str(tmp_path))
+    platform2.registry.register(note)
+    second = await _keeper(platform2)
+    assert second.armed() == [rec.id], "the wait was lost in the restart"
+    clock[0] = T0 + timedelta(minutes=61)
+    assert await second.tick() == [rec.id]
+    await second.settle()
+    assert _row(platform2, rec.id).status == "completed"
+    assert len(note.calls) == 1
+
+
+async def test_a_time_already_past_does_not_wait(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"time": {"at": "2026-12-01T08:00:00+00:00"}})))
+    assert rec.status == "completed"
+    assert "already past" in json.loads(rec.outputs_json)["Wait"]["summary"]
+    assert len(note.calls) == 1
+
+
+async def test_a_time_past_its_limit_fails_before_it_waits(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"time": {"at": "2026-12-20T08:00:00+00:00"}}, timeout_minutes=60)
+    ))
+    assert rec.status == "failed"
+    assert "past its limit of 1 hour" in json.loads(rec.outputs_json)["Wait"]["summary"]
+    assert note.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# the limit (D-09.2): fail or continue as set
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_timeout_set_to_fail_ends_the_run_failed_and_says_so(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    platform.start_hub = StartHub(None)
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"start": {"kind": "email", "match": "invoice"}}, timeout_minutes=60)
+    ))
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=59)
+    assert await keeper.tick() == []
+    clock[0] = T0 + timedelta(minutes=60)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "failed"
+    wait = json.loads(row.outputs_json)["Wait"]
+    assert wait["timed_out"] is True
+    assert wait["summary"] == (
+        "Stopped waiting after 1 hour: an email arrives that says “invoice” did not happen."
+    )
+    assert note.calls == [], "the step after a failed wait never ran"
+
+
+async def test_a_timeout_set_to_continue_goes_on_and_says_so(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    platform.start_hub = StartHub(None)
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"start": {"kind": "email"}}, timeout_minutes=60, on_timeout="continue")
+    ))
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=61)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "completed"
+    assert "so the run went on, as set" in json.loads(row.outputs_json)["Wait"]["summary"]
+    assert len(note.calls) == 1
+
+
+# --------------------------------------------------------------------------- #
+# a start through the hub
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_hub_signal_of_its_kind_and_words_resumes_it(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    hub = StartHub(None)
+    platform.start_hub = hub
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"start": {"kind": "email", "match": "invoice"}})
+    ))
+    keeper = await _keeper(platform)
+    assert [k for k, _fn in hub._waiters] == ["email"], "one waiter, for the kind it waits on"
+
+    await hub.signal("slack", fields={"text": "invoice", "channel": "c", "sender": "s"})
+    await hub.signal("email", fields={"sender": "a@example.test", "subject": "Lunch", "body": "hi"})
+    await keeper.settle()
+    assert _row(platform, rec.id).status == WAITING_UNTIL, "another kind, or other words, end nothing"
+
+    await hub.signal("email", fields={"sender": "a@example.test", "subject": "Invoice 42", "body": "attached"})
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "completed", row.outputs_json
+    wait = json.loads(row.outputs_json)["Wait"]
+    assert wait["outside"] is True, "a signal's words are outside words"
+    assert json.loads(wait["data"])["subject"] == "Invoice 42"
+    assert hub._waiters == [], "no waiter is left once nothing waits"
+    assert len(note.calls) == 1
+
+
+# --------------------------------------------------------------------------- #
+# a file (the phase's "done when")
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_file_wait_survives_a_restart_and_finishes_when_the_file_appears(tmp_path, clock):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "old.pdf").write_text("x", encoding="utf-8")
+    platform, note = _setup(tmp_path / "home")
+    rec = await WorkflowEngine(platform).run(load_workflow(
+        _wf({"file": {"folder": str(inbox), "glob": "*.pdf"}})
+    ))
+    assert rec.status == WAITING_UNTIL
+    w = json.loads(rec.waiting_json)
+    assert w["seen"] == ["old.pdf"], "a file already there when the wait began is not new"
+    first = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await first.tick() == []
+    assert json.loads(_row(platform, rec.id).waiting_json)["checks"] == 1
+    await first.stop()
+
+    platform2 = build_platform(str(tmp_path / "home"))
+    platform2.registry.register(note)
+    second = await _keeper(platform2)
+    (inbox / "notes.txt").write_text("not a pdf", encoding="utf-8")
+    (inbox / "new.pdf").write_text("y", encoding="utf-8")
+    clock[0] = T0 + timedelta(minutes=29)
+    assert await second.tick() == [], "looked at most every 15 minutes"
+    clock[0] = T0 + timedelta(minutes=30)
+    assert await second.tick() == [rec.id]
+    await second.settle()
+    row = _row(platform2, rec.id)
+    assert row.status == "completed", row.outputs_json
+    wait = json.loads(row.outputs_json)["Wait"]
+    assert wait["summary"] == f"Waited until a new file named *.pdf is in {inbox}: “new.pdf” is there."
+    assert json.loads(wait["data"])["path"] == str(inbox / "new.pdf")
+    assert wait["checks"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# a check: paced, counted, read-only
+# --------------------------------------------------------------------------- #
+
+
+def _check_wf(tool: str = "t_leap09c_status", **check) -> dict:
+    return _wf({"check": {
+        "tool": tool,
+        "args": {},
+        "condition": {"left": "{{result.data.state}}", "op": "is", "right": "done"},
+        **check,
+    }})
+
+
+async def test_a_check_is_made_at_most_every_15_minutes_and_ends_when_it_passes(tmp_path, clock):
+    status = Status(["pending", "pending", "done"])
+    platform, note = _setup(tmp_path, status)
+    rec = await WorkflowEngine(platform).run(load_workflow(_check_wf()))
+    assert rec.status == WAITING_UNTIL and status.calls == 1, "it looks once when it begins"
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=14)
+    assert await keeper.tick() == [] and status.calls == 1
+    clock[0] = T0 + timedelta(minutes=15)
+    assert await keeper.tick() == [] and status.calls == 2
+    w = json.loads(_row(platform, rec.id).waiting_json)
+    assert w["checks"] == 2 and w["next_check_at"] == (T0 + timedelta(minutes=30)).isoformat()
+    clock[0] = T0 + timedelta(minutes=30)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "completed"
+    wait = json.loads(row.outputs_json)["Wait"]
+    assert wait["checks"] == 3 and status.calls == 3
+    assert "“done” is “done”" in wait["summary"]
+    # After the wait, its 3 checks still count against the run's limit (a
+    # resume of a later ask reads the record): the wait + 3 checks + Note.
+    assert engine_mod._leaf_runs(json.loads(row.outputs_json)) == 5
+
+
+async def test_every_check_counts_against_the_runs_step_limit(tmp_path, clock, monkeypatch):
+    status = Status(["pending"] * 10)
+    platform, note = _setup(tmp_path, status)
+    monkeypatch.setattr(engine_mod, "MAX_STEP_RUNS", 3)
+    rec = await WorkflowEngine(platform).run(load_workflow(_check_wf()))
+    keeper = await _keeper(platform)
+    for minutes in (15, 30, 45):
+        clock[0] = T0 + timedelta(minutes=minutes)
+        await keeper.tick()
+    await keeper.settle()
+    row = _row(platform, rec.id)
+    assert row.status == "failed"
+    wait = json.loads(row.outputs_json)["Wait"]
+    assert wait["summary"] == STEP_RUNS_WORDS and wait["bound"] is True
+    assert status.calls == 3, "the look past the limit was never made"
+
+
+async def test_a_check_with_a_tool_that_changes_things_is_never_called(tmp_path, clock):
+    writer = Writer()
+    platform, note = _setup(tmp_path, writer)
+    rec = await WorkflowEngine(platform).run(load_workflow(_check_wf("t_leap09c_writer")))
+    assert rec.status == "failed"
+    assert "only reads" in json.loads(rec.outputs_json)["Wait"]["summary"]
+    assert writer.calls == 0
+
+
+async def test_emergency_stop_holds_an_unattended_wait_and_lets_a_persons_run_go_on(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    eng = WorkflowEngine(platform)
+    wf = load_workflow(_wf({"time": {"after_minutes": 5}}))
+    alone = await eng.run(wf)
+    person = await eng.run(wf, started_by="person")
+    keeper = await _keeper(platform)
+    platform.config.autonomy_kill_switch = True
+    clock[0] = T0 + timedelta(minutes=6)
+    assert await keeper.tick() == [person.id], "only the run a person started moves"
+    await keeper.settle()
+    assert _row(platform, alone.id).status == WAITING_UNTIL
+    assert _row(platform, person.id).status == "completed"
+
+    # And Emergency stop's own stop ends the unattended wait, as it ends a
+    # run waiting on a question.
+    from iron_jarvis.agents.orchestrator import Orchestrator
+
+    stopped = Orchestrator(platform)._stop_waiting_workflows("Emergency stop was turned on")
+    assert stopped == [alone.id]
+    assert _row(platform, alone.id).status == "cancelled"
+    platform.config.autonomy_kill_switch = False
+    clock[0] = T0 + timedelta(minutes=20)
+    assert await keeper.tick() == []
+
+
+# --------------------------------------------------------------------------- #
+# inside a block, a rehearsal, the save check
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_wait_inside_a_for_each_waits_for_each_item_in_turn(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    wf = load_workflow({"name": "each waits", "steps": [{
+        "name": "Each", "kind": "for_each", "over": {"from": '["a", "b"]'},
+        "steps": [
+            {"name": "Pause", "kind": "wait_until", "until": {"time": {"after_minutes": 10}}},
+            {"name": "Note", "kind": "tool", "tool": "t_leap09c_note", "args": {"what": "{{item}}"}},
+        ],
+    }]})
+    rec = await WorkflowEngine(platform).run(wf)
+    assert json.loads(rec.waiting_json)["step"] == "Each/1/Pause"
+    keeper = await _keeper(platform)
+    clock[0] = T0 + timedelta(minutes=10)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    mid = _row(platform, rec.id)
+    assert mid.status == WAITING_UNTIL and json.loads(mid.waiting_json)["step"] == "Each/2/Pause"
+    assert [c["what"] for c in note.calls] == ["a"]
+    await keeper.arm_all()
+    clock[0] = T0 + timedelta(minutes=20)
+    assert await keeper.tick() == [rec.id]
+    await keeper.settle()
+    done = _row(platform, rec.id)
+    assert done.status == "completed", done.outputs_json
+    assert [c["what"] for c in note.calls] == ["a", "b"], "an item was done twice"
+    assert json.loads(done.outputs_json)["Each"]["summary"] == "2 of 2 done"
+
+
+async def test_a_rehearsal_stops_at_a_wait_and_says_what_it_would_wait_for(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    eng = WorkflowEngine(platform)
+    wf = load_workflow(_wf({"time": {"after_minutes": 30}}))
+    rec = eng.create_record(wf, rehearsal_id="rh_leap09c")
+    out = await eng.run_record(rec, wf)
+    assert out.status != WAITING_UNTIL, "a rehearsal never parks"
+    wait = json.loads(_row(platform, rec.id).outputs_json)["Wait"]
+    assert wait["summary"] == "Not rehearsed: it would wait until 30 minutes have passed."
+    assert note.calls == []
+
+
+def test_the_save_check_refuses_a_wait_that_would_run_wrongly():
+    def first(step: dict) -> str:
+        found = problems([step])
+        return found[0] if found else ""
+
+    base = {"name": "W", "kind": "wait_until"}
+    assert "needs what it waits for" in first(base)
+    assert "ONE thing" in first({**base, "until": {"time": {"after_minutes": 5}, "file": {"folder": "x"}}})
+    assert "every_minutes" in first({**base, "until": {"check": {
+        "tool": "t", "condition": {"left": "{{result}}", "op": "not_empty"}, "every_minutes": 5,
+    }}})
+    assert "timeout_minutes" in first({**base, "until": {"time": {"after_minutes": 5}}, "timeout_minutes": 43201})
+    assert "after_minutes" in first({**base, "until": {"time": {"after_minutes": 90}}, "timeout_minutes": 60})
+    assert "its kind" in first({**base, "until": {"start": {"kind": "schedule"}}})
+    assert "not tried again" in first({**base, "until": {"time": {"after_minutes": 5}}, "on_failure": "retry"})
+    assert "is not a date and time" in first({**base, "until": {"time": {"at": "tomorrowish"}}})
+    # {{result}} is the check's own answer; any other name must be an earlier step.
+    assert first({**base, "until": {"check": {
+        "tool": "t", "condition": {"left": "{{result.data.state}}", "op": "is", "right": "done"},
+    }}}) == ""
+    assert "refers to a step named 'Nope'" in first({**base, "until": {"check": {
+        "tool": "t", "condition": {"left": "{{Nope.data.x}}", "op": "is", "right": "{{result}}"},
+    }}})
+    # A For each with a wait works one item at a time.
+    each = {"name": "E", "kind": "for_each", "over": {"from": "[1]"}, "parallel": 2,
+            "steps": [{**base, "until": {"time": {"after_minutes": 5}}}]}
+    assert "with a Wait until in it works on one item at a time" in first(each)
+    # And a run is refused for it too, before the run exists.
+    assert problems([base], structure_only=True)
+
+
+def test_a_wait_waits_for_every_start_kind_but_a_schedule():
+    assert set(waits.WAIT_START_KINDS) == set(START_KINDS) - {"schedule"}
+    assert waits.MAX_WAIT_MINUTES == 30 * 24 * 60, "D-09.2: 30 days"
+    assert waits.CHECK_EVERY_MIN == 15, "the row's calm note"
+
+
+# --------------------------------------------------------------------------- #
+# through the real daemon: Stop, the answer door, the bell's list, a schedule
+# --------------------------------------------------------------------------- #
+
+
+def _on_app_loop(platform, coro, timeout: float = 20.0):
+    """Run *coro* on the daemon's own loop (where the keeper and the runs
+    live) and hand back its result."""
+    loop = platform.wait_keeper._loop
+    return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout)
+
+
+def _app(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    client = TestClient(create_app(str(tmp_path)))
+    return client
+
+
+def test_stop_ends_a_waiting_run_and_its_keeper_never_carries_it_on(tmp_path, clock):
+    with _app(tmp_path) as client:
+        platform = client.app.state.platform
+        note = Note()
+        platform.registry.register(note)
+        keeper = platform.wait_keeper
+        assert keeper is not None, "the daemon starts the keeper"
+        rec = _on_app_loop(platform, WorkflowEngine(platform).run(
+            load_workflow(_wf({"time": {"after_minutes": 30}}))))
+        assert rec.status == WAITING_UNTIL
+        _on_app_loop(platform, keeper.settle())  # the arm the park started
+        assert rec.id in keeper.armed(), "a parked wait is armed at once"
+        # The answer door has nothing to answer: plain words, never the
+        # engine's status name.
+        r = client.post(f"/workflows/runs/{rec.id}/answer", json={"answer": "yes"})
+        assert r.status_code == 409 and "waiting_until" not in r.json()["detail"]
+        assert _row(platform, rec.id).status == WAITING_UNTIL, "a refused answer moved nothing"
+        # The bell lists questions only.
+        assert client.get("/workflows/runs", params={"status": "waiting"}).json()["runs"] == []
+        r = client.post(f"/workflows/runs/{rec.id}/cancel")
+        assert r.status_code == 200 and r.json()["status"] == "cancelled", r.text
+        stopped = _row(platform, rec.id)
+        assert stopped.status == "cancelled" and stopped.waiting_json == ""
+        assert json.loads(stopped.outputs_json)["Wait"]["status"] == "cancelled"
+        clock[0] = T0 + timedelta(minutes=31)
+        assert _on_app_loop(platform, keeper.tick()) == []
+        _on_app_loop(platform, keeper.settle())
+        assert _row(platform, rec.id).status == "cancelled", "a stopped run carried on"
+        assert note.calls == []
+        assert client.post(f"/workflows/runs/{rec.id}/cancel").status_code == 409
+
+
+def test_a_scheduled_workflow_that_waits_reads_waiting_then_its_end(tmp_path, clock):
+    from sqlmodel import select
+
+    from iron_jarvis.scheduling import run_outcome as ro
+    from iron_jarvis.scheduling.models import ScheduledTaskRecord
+    from tests.test_schedule_outcomes_v13510 import _mock_channel, _schedule_messages
+
+    def row():
+        with session_scope(platform.engine) as db:
+            return db.exec(select(ScheduledTaskRecord).where(ScheduledTaskRecord.name == "later")).first()
+
+    with _app(tmp_path) as client:
+        platform = client.app.state.platform
+        note = Note()
+        platform.registry.register(note)
+        wf = _wf({"time": {"after_minutes": 30}})
+        wf["name"] = "wait-then-note"
+        assert client.post("/workflows", json=wf).status_code < 300
+        r = client.post("/schedules", json={
+            "name": "later", "cron": "0 3 * * *", "kind": "workflow", "payload": {"workflow": "wait-then-note"},
+        })
+        assert r.status_code == 200, r.text
+        mock = _mock_channel(client.app)
+        before = len(mock.sent)
+        body = client.post("/schedules/later/run").json()
+        # Never "Done" over work still to come, never "Needs you": nothing is asked.
+        assert body["last_status"] == ro.STATUS_WAITING, body
+        assert body["last_detail"] == (
+            "Your workflow “wait-then-note”: Waiting until 30 minutes have passed. It carries on by itself."
+        ), body
+        assert _schedule_messages(mock, before, "later") == [], "a wait is quiet"
+        assert note.calls == []
+        clock[0] = T0 + timedelta(minutes=31)
+        keeper = platform.wait_keeper
+        moved = _on_app_loop(platform, keeper.tick())
+        assert len(moved) == 1
+        _on_app_loop(platform, keeper.settle())
+        assert len(note.calls) == 1
+        # The run's end restamps the row in the run's own words (the bus
+        # handler runs on a worker thread: read until it lands, bounded).
+        for _ in range(200):
+            got = row()
+            if got.last_status != ro.STATUS_WAITING:
+                break
+            _on_app_loop(platform, asyncio.sleep(0.01))
+        assert got.last_status == ro.STATUS_OK, got.last_detail
+        assert got.last_detail == "Your workflow “wait-then-note” finished after its wait."
+
+
+def test_a_waiting_run_ends_nothing_for_a_rule_and_no_reader_keeps_its_own_live_list():
+    import re
+    from pathlib import Path
+
+    from iron_jarvis.triggers.starts import _VERDICT_OF_SCHEDULE, _VERDICT_OF_WORKFLOW
+
+    # "When a run ends" rules start nothing for a run that waits.
+    assert WAITING_UNTIL not in _VERDICT_OF_WORKFLOW
+    assert "waiting" not in _VERDICT_OF_SCHEDULE
+    # ONE list of a workflow run's live statuses (models.LIVE_RUN_STATUSES):
+    # a second, hand-written list holding "running" AND "waiting" is how a
+    # new parked status went missing from one reader.
+    src = Path(__file__).resolve().parents[1] / "src" / "iron_jarvis"
+    seq = re.compile(r"""[(\[][^()\[\]]*["']running["'][^()\[\]]*[)\]]""")
+    hits = []
+    for path in src.rglob("*.py"):
+        if path.name == "models.py" and path.parent.name == "workflows":
+            continue
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if "WorkflowRunRecord" not in text and "workflow" not in path.name:
+            continue
+        for m in seq.finditer(text):
+            if re.search(r"""["']waiting["']""", m.group(0)):
+                hits.append(f"{path.relative_to(src)}: {m.group(0)}")
+    assert hits == [], hits
+
+
+def test_a_chat_draft_keeps_a_wait_and_its_limits():
+    from iron_jarvis.daemon.chat_turn import _sanitize_draft
+
+    got = _sanitize_draft({"name": "after the file", "steps": [
+        {"kind": "wait until", "until": {"file": {"folder": "inbox", "glob": "*.pdf"}},
+         "timeout_minutes": "120", "on_timeout": "Continue"},
+        {"name": "Tell", "kind": "notify", "message": "it came: {{Wait until}}"},
+    ]})
+    wait = got["steps"][0]
+    assert wait["kind"] == "wait_until" and wait["name"] == "Wait until"
+    assert wait["until"] == {"file": {"folder": "inbox", "glob": "*.pdf"}}
+    assert wait["timeout_minutes"] == 120 and wait["on_timeout"] == "continue"
+    assert problems(got["steps"]) == []
+
+
+# --------------------------------------------------------------------------- #
+# exactly one of them: the keeper, a signal and Stop all claim by compare-and-set
+# --------------------------------------------------------------------------- #
+
+
+async def test_two_carry_ons_at_once_carry_the_run_on_once_and_none_after_stop(tmp_path, clock):
+    platform, note = _setup(tmp_path)
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"time": {"after_minutes": 30}})))
+    keeper = await _keeper(platform)
+    # A signal and a due time land together: one of them carries it on.
+    got = await asyncio.gather(keeper._resume(rec.id, "met", {}), keeper._resume(rec.id, "met", {}))
+    await keeper.settle()
+    assert sorted(got) == [False, True]
+    assert _row(platform, rec.id).status == "completed"
+    assert len(note.calls) == 1, "the run was carried on twice"
+
+    # Stop wrote first: a carry-on that read the wait before it claims nothing.
+    rec2 = await WorkflowEngine(platform).run(load_workflow(_wf({"time": {"after_minutes": 30}})))
+    with session_scope(platform.engine) as db:
+        row = db.get(WorkflowRunRecord, rec2.id)
+        row.status = "cancelled"
+        db.add(row)
+        db.commit()
+    assert await keeper._resume(rec2.id, "met", {}) is False
+    await keeper.settle()
+    assert _row(platform, rec2.id).status == "cancelled"
+    assert len(note.calls) == 1
+
+
+@pytest.mark.parametrize("when", ["while the wait begins", "after the last look, before the park is written"])
+async def test_a_stop_pressed_as_the_wait_parks_ends_the_run_and_parks_nothing(tmp_path, clock, monkeypatch, when):
+    platform, note = _setup(tmp_path)
+    real_begin = waits.begin
+    real_get = WorkflowEngine._get_record
+    state = {"began": False, "stopped": False}
+
+    def press_stop(run_id):
+        with session_scope(platform.engine) as db:
+            row = db.get(WorkflowRunRecord, run_id)
+            row.status = "cancelling"
+            db.add(row)
+            db.commit()
+        state["stopped"] = True
+
+    async def begin(engine, run_id, *a, **kw):
+        got = await real_begin(engine, run_id, *a, **kw)
+        state["began"] = True
+        if when == "while the wait begins":
+            press_stop(run_id)
+        return got
+
+    def get_record(self, run_id):
+        rec = real_get(self, run_id)
+        if when != "while the wait begins" and state["began"] and not state["stopped"]:
+            # The engine's last look said "running"; Stop lands right after
+            # it, before the park is written: the park's compare-and-set.
+            press_stop(run_id)
+        return rec
+
+    monkeypatch.setattr(waits, "begin", begin)
+    monkeypatch.setattr(WorkflowEngine, "_get_record", get_record)
+    keeper = waits.WaitKeeper(platform)
+    platform.wait_keeper = keeper
+    rec = await WorkflowEngine(platform).run(load_workflow(_wf({"time": {"after_minutes": 30}})))
+    row = _row(platform, rec.id)
+    assert row.status == "cancelled", row.status
+    assert json.loads(row.outputs_json)["Wait"]["status"] == "cancelled"
+    assert keeper.armed() == [], "a stopped run was armed to carry on"
+    assert note.calls == []

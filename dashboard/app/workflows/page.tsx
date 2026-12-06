@@ -27,6 +27,7 @@ import WorkflowCanvas from "@/components/workflow/WorkflowCanvas";
 import { SavedWorkflows } from "@/components/workflow/SavedWorkflows";
 import { BlockRunDetail } from "@/components/workflow/BlockRunDetail";
 import { blockStatus, isBlockKind } from "@/components/workflow/blocks";
+import { WAIT_POLL_MS, WAITING_UNTIL, waitingUntilLine } from "@/components/workflow/wait";
 import {
   CalmSection,
   WF_CHIP,
@@ -658,7 +659,8 @@ function runTimestamp(r: WorkflowRun): string | null {
   return raw ?? null;
 }
 
-const FINISH_EVENTS = { types: ["workflow.completed", "workflow.waiting"] };
+// 09-c: "workflow.waiting_until" — a run parked on a Wait until shows at once.
+const FINISH_EVENTS = { types: ["workflow.completed", "workflow.waiting", "workflow.waiting_until"] };
 
 function RunHistory() {
   // Newest-first, capped server-side.
@@ -778,7 +780,10 @@ function RunHistory() {
   // v1.333.0: only these two types reach this window.
   const { events } = useEvents(50, FINISH_EVENTS);
   const lastCompleted = events.find(
-    (e) => e.type === "workflow.completed" || e.type === "workflow.waiting",
+    (e) =>
+      e.type === "workflow.completed" ||
+      e.type === "workflow.waiting" ||
+      e.type === "workflow.waiting_until",
   );
   useEffect(() => {
     if (lastCompleted) reload();
@@ -792,10 +797,13 @@ function RunHistory() {
   // WORKFLOW_RUN_TERMINAL set decides), keep the table fresh: a resumed run's
   // progress emits no workflow.completed until the END, so events alone leave
   // the history stale for the whole run.
-  const hasLive = runs.some(isLiveRun);
+  // 09-c: a run that WAITS until something (for up to 30 days) is not work
+  // in hand: with only such runs live, the table is read once a minute.
+  const hasLive = runs.some((r) => isLiveRun(r) && r.status !== WAITING_UNTIL);
+  const hasWaitOnly = !hasLive && runs.some((r) => r.status === WAITING_UNTIL);
   // v1.250.0 (S-09): only while the window is visible — a minimised dashboard
   // refetched the run table every 5 s for as long as anything was live.
-  useVisibleInterval(reload, 5000, hasLive);
+  useVisibleInterval(reload, hasLive ? 5000 : WAIT_POLL_MS, hasLive || hasWaitOnly);
 
   // Newest first (records carry a started_at timestamp).
   const ordered = [...runs].sort((a, b) => {
@@ -904,7 +912,9 @@ function RunHistory() {
                               title={
                                 r.status === "waiting"
                                   ? "Stops the run now; the question it is waiting on is dropped."
-                                  : "Stops the run before its next step."
+                                  : r.status === WAITING_UNTIL
+                                    ? "Stops the run now; it stops waiting and does nothing more."
+                                    : "Stops the run before its next step."
                               }
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -933,6 +943,20 @@ function RunHistory() {
                             </button>
                           )}
                         </div>
+                        {(() => {
+                          // 09-c: what a waiting run waits for, on the
+                          // collapsed row (its own line).
+                          const line = waitingUntilLine(r);
+                          if (!line) return null;
+                          return (
+                            <p
+                              data-testid={`run-wait-line-${String(r.id)}`}
+                              className="mt-1 max-w-[36rem] text-[12px] text-zinc-400 [overflow-wrap:anywhere]"
+                            >
+                              {line} It carries on by itself.
+                            </p>
+                          );
+                        })()}
                         {(() => {
                           // v1.455.0 (Wave F, item 16): why it failed, on the
                           // collapsed row — the first failed step's words.
@@ -1049,7 +1073,10 @@ function RunHistory() {
                               const o = outs[nm];
                               // Idea 09: a block a finished run ended inside
                               // reads Stopped, never Working.
-                              const st = blockStatus(o?.status, !isLiveRun(r)) || "pending";
+                              const st0 = blockStatus(o?.status, !isLiveRun(r)) || "pending";
+                              // 09-c: the step a run waits on reads "Waiting",
+                              // never "Waiting for you".
+                              const st = st0 === "waiting" && r.status === WAITING_UNTIL ? WAITING_UNTIL : st0;
                               const failed = st === "failed";
                               return (
                                 <li

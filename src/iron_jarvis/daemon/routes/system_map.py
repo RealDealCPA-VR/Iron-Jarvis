@@ -391,7 +391,7 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
         )
 
     def workflows() -> dict[str, Any]:
-        from ...workflows.models import WorkflowRecord, WorkflowRunRecord
+        from ...workflows.models import LIVE_RUN_STATUSES, WorkflowRecord, WorkflowRunRecord
 
         total = _count(db, select(func.count()).select_from(WorkflowRecord))
         from ...workflows.models import real_runs
@@ -403,7 +403,7 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
             db,
             select(func.count())
             .select_from(WorkflowRunRecord)
-            .where(WorkflowRunRecord.status.in_(["running", "waiting", "cancelling", "resuming"]),  # type: ignore[attr-defined]
+            .where(WorkflowRunRecord.status.in_(list(LIVE_RUN_STATUSES)),  # type: ignore[attr-defined]
                    real_runs()),
         )
         return _node(

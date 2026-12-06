@@ -101,8 +101,10 @@ export function agentLabel(agent: string): string {
 
 /* ---- Node data shapes ---------------------------------------------------- */
 
-/** What a step IS (v1.121.0) — mirrors the engine's STEP_KINDS. */
-export const STEP_KINDS = ["agent", "tool", "ask", "notify"] as const;
+/** What a step IS (v1.121.0) — mirrors the engine's STEP_KINDS (the two
+ *  blocks, If and For each, are boxes of their own: components/workflow/
+ *  blocks.ts). Idea 09 (09-c): a Wait until is a step. */
+export const STEP_KINDS = ["agent", "tool", "ask", "notify", "wait_until"] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
 
 export const KIND_META: Record<StepKind, { label: string; blurb: string; chip: string }> = {
@@ -125,6 +127,11 @@ export const KIND_META: Record<StepKind, { label: string; blurb: string; chip: s
     label: "Notify",
     blurb: "Sends a message to your destinations.",
     chip: "border-tone-success/30 bg-tone-success/10 text-tone-success",
+  },
+  wait_until: {
+    label: "Wait until",
+    blurb: "The run waits for a time, a new file, something arriving or a check, then carries on by itself.",
+    chip: "border-accent/30 bg-accent/10 text-accent-soft",
   },
 };
 
@@ -162,6 +169,12 @@ export interface StepNodeData {
   message?: string;
   /** v1.170.0 — optional deterministic post-step checks (see StepExpect). */
   expect?: StepExpect | null;
+  /** Idea 09 (09-c), a Wait until: what it waits for (ONE of time, file,
+   *  start, check), how long at most (minutes, default 30 days) and what
+   *  happens if it never comes (fail | continue). */
+  until?: Record<string, unknown>;
+  timeout_minutes?: number;
+  on_timeout?: string;
   /** 1-based index shown on the card; kept in sync by the canvas. */
   index?: number;
   /** v1.170.0 — set by the canvas when this step's parallel group is split by

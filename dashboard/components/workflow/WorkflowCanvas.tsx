@@ -47,6 +47,7 @@ import {
   CalendarClock,
   CopyPlus,
   MessageCircleQuestion,
+  Hourglass,
   TriangleAlert,
   X,
   Info,
@@ -67,6 +68,7 @@ import {
   LoaderInline,
 } from "@/components/ui";
 import { StepNode } from "./StepNode";
+import { WAIT_KIND, WAIT_POLL_MS, WAITING_UNTIL, waitingUntilLine } from "./wait";
 import { TriggerNode } from "./TriggerNode";
 import { NodeInspector } from "./NodeInspector";
 import { EachNode, type BlockNodeData } from "./EachNode";
@@ -265,6 +267,14 @@ function stepNodes(
     // v1.170.0: `expect` rides through load → edit → save untouched (null
     // when absent so the serializer knows to omit the key entirely).
     expect: s.expect && typeof s.expect === "object" ? s.expect : null,
+    // Idea 09 (09-c): a Wait until's three fields ride the same way.
+    ...(kind === WAIT_KIND
+      ? {
+          until: s.until && typeof s.until === "object" ? s.until : {},
+          ...(s.timeout_minutes != null ? { timeout_minutes: s.timeout_minutes } : {}),
+          ...(s.on_timeout ? { on_timeout: s.on_timeout } : {}),
+        }
+      : {}),
     ...placed,
   };
   return [Object.assign(node, inside)];
@@ -380,6 +390,14 @@ function serializeNode(n: Node, nodes: Node[], i: number): CanvasStep {
       args: d.args ?? {},
       message: d.message ?? "",
     };
+    if (kind === WAIT_KIND) {
+      // 09-c: what it waits for, its limit and what happens after it; a
+      // wait has no group (the save check refuses one).
+      step.until = d.until && typeof d.until === "object" ? d.until : {};
+      if (d.timeout_minutes != null) step.timeout_minutes = d.timeout_minutes;
+      if (d.on_timeout) step.on_timeout = d.on_timeout;
+      step.group = null;
+    }
     if (kind === "agent" || kind === "tool") {
       const files = (d.expect?.files ?? []).filter((f) => f && f.trim());
       const contains = (d.expect?.summary_contains ?? []).filter(
@@ -735,10 +753,14 @@ export function runStepViews(run: WorkflowRun): RunStepView[] {
         status = "waiting";
         liveAssigned = true;
       } else status = "pending";
-    } else if (active && !liveAssigned) {
+    } else if (active && !liveAssigned && String(run.status ?? "") !== WAITING_UNTIL) {
+      // 09-c: a run waiting until something runs no step meanwhile.
       status = "running";
       liveAssigned = true;
     } else status = "pending";
+    // 09-c: the step a run waits on reads "Waiting" (it carries on by
+    // itself), never "waiting on you".
+    if (status === "waiting" && String(run.status ?? "") === WAITING_UNTIL) status = WAITING_UNTIL;
     return {
       name: nm,
       agent: s.agent,
@@ -756,6 +778,8 @@ const CHIP_TONE: Record<string, string> = {
   completed: "border-tone-success/30 bg-tone-success/10 text-tone-success",
   running: "border-accent/40 bg-accent/10 text-accent-soft animate-pulse",
   waiting: "border-tone-warn/30 bg-tone-warn/10 text-tone-warn",
+  // 09-c: waiting until something, by itself — calm, never amber.
+  waiting_until: "border-accent/30 bg-accent/10 text-accent-soft",
   failed: "border-tone-danger/30 bg-tone-danger/10 text-tone-danger",
   skipped: "border-white/[0.08] text-zinc-500",
   pending: "border-white/[0.08] text-zinc-500",
@@ -766,6 +790,7 @@ function ChipIcon({ status }: { status: string }) {
   if (status === "failed") return <CircleX size={12} />;
   if (status === "running") return <Loader2 size={12} className="animate-spin" />;
   if (status === "waiting") return <MessageCircleQuestion size={12} />;
+  if (status === WAITING_UNTIL) return <Hourglass size={12} />;
   if (status === "skipped") return <MinusCircle size={12} />;
   return <Circle size={12} />;
 }
@@ -790,6 +815,8 @@ export function RunProgress({
   const status = String(run.status ?? "running");
   const active = !WORKFLOW_RUN_TERMINAL.has(status);
   const waiting = parseWaiting(run);
+  // 09-c: what a run that waits until something waits for (its own line).
+  const waitLine = waitingUntilLine(run);
   // Idea 09: what each block did is read from the run's own record.
   const allOutputs = parseOutputs((run as { outputs_json?: string }).outputs_json);
   const blockDefs = new Map(
@@ -852,6 +879,8 @@ export function RunProgress({
           <Badge variant="calm" value="waiting on you" tone="amber" />
         ) : status === "resuming" ? (
           <Badge variant="calm" value="resuming" tone="cyan" />
+        ) : status === WAITING_UNTIL ? (
+          <Badge variant="calm" value="Waiting" tone="cyan" keepCase />
         ) : (
           <Badge variant="calm" value={status} />
         )}
@@ -876,7 +905,7 @@ export function RunProgress({
         {steps.map((s) => (
           <span
             key={s.name}
-            title={`${s.name}: ${s.status === "waiting" ? "waiting on you" : s.status}`}
+            title={`${s.name}: ${s.status === "waiting" ? "waiting on you" : s.status === WAITING_UNTIL ? "waiting" : s.status}`}
             className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
               CHIP_TONE[s.status] ?? CHIP_TONE.pending
             }`}
@@ -895,6 +924,15 @@ export function RunProgress({
           </span>
         ))}
       </div>
+
+      {/* 09-c: a run waiting until something says what for, and that it
+          carries on by itself (Cancel above stops it). */}
+      {waitLine && (
+        <p data-testid="run-wait-line" className="flex items-start gap-2 text-[13px] leading-relaxed text-zinc-300">
+          <Hourglass size={14} className="mt-0.5 shrink-0 text-accent-soft" />
+          <span>{waitLine} It carries on by itself.</span>
+        </p>
+      )}
 
       {/* Ask gate (v1.170.0): the run is parked on an ask step — the question
           and an inline answer box, right where the user is watching the run.
@@ -1095,7 +1133,13 @@ function Canvas() {
     }
   }, [stopPolling]);
   // Unmounting mid-run tears the interval down with the component.
-  useVisibleInterval(() => void pollRun(), 2000, pollRunId !== null);
+  // 09-c: a run that waits until something (for up to 30 days) is read once
+  // a minute, not every 2 seconds.
+  useVisibleInterval(
+    () => void pollRun(),
+    String(activeRun?.status ?? "") === WAITING_UNTIL ? WAIT_POLL_MS : 2000,
+    pollRunId !== null,
+  );
 
   /* Saved/agent-authored workflow defs for the Load ▾ dropdown. */
   const [defs, setDefs] = useState<WorkflowDef[]>([]);

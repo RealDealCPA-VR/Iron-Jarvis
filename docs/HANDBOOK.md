@@ -129,6 +129,54 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## A workflow can wait until something happens (v1.684.0)
+
+A workflow step can now be a **Wait until**: the run stops at that step and
+carries on by itself when the thing it waits for happens. Nothing is asked of
+you, and you do not need to keep the page open.
+
+- **What it can wait for.** **A time** (after a while, or at a date and
+  time), **A new file in a folder** (a file name such as `*.pdf` if you
+  like), **Something arrives** (an email, a phone or Slack message, a
+  webhook call, a calendar event, a download, a file in a watched folder,
+  or another task that ends short, with words it must contain if you like),
+  or **A check passes** (a tool that changes nothing is asked, and the step
+  goes on when its answer says what you chose).
+- **At most 30 days.** A wait lasts 30 days unless you choose fewer
+  (**Stop waiting after**, in days). **If it never happens** says what then:
+  **Fail the run** (the default) or **Carry on**, and the step says which.
+- **Checks at most every 15 minutes, each counted against the run's limits,
+  and stop near account limits.** A new file or a check is looked at no more
+  often than every 15 minutes. Every look counts as one step of the run, so a
+  wait can never take more than a run is allowed (2,000 steps); when it would,
+  it stops and says so. A check calls one tool that changes nothing and no
+  model, so it uses no model account; a tool that would cost something is
+  refused by its own check, as in any run.
+- **What you see.** Run history and the canvas say **Waiting** (calm, never
+  "Waiting for you") and the run's line: "Waiting until a new file named
+  *.pdf is in Downloads. It carries on by itself." A scheduled workflow's row
+  reads **Waiting**, then how it ended ("finished after its wait"). No bell
+  row, no phone message and no notice: a wait is quiet until the run ends.
+- **Stop.** **Stop** on the run's row ends it at once; it stops waiting and
+  does nothing more. **Emergency stop** stops every wait that you did not
+  start yourself with Run, and holds them while it is on.
+- **A restart keeps it.** The wait is kept in the run's own record, so a
+  restart, sleep or update loses none: it is picked up when Iron Jarvis
+  starts again (a time that passed meanwhile carries the run on at once).
+  Something that arrives while Iron Jarvis is closed is missed, and only a
+  file new since the wait began counts.
+- **Inside a For each.** A For each with a Wait until in it works through
+  one item at a time.
+- **Rehearsals.** A rehearsal stops at a wait and says what it would have
+  waited for.
+- **From chat.** "Every Monday, wait until the report lands in Downloads,
+  then summarise it" makes a workflow with a Wait until on a draft card, the
+  same as one built on the canvas.
+
+There is nothing to set up, no new page and no new notice.
+
+---
+
 ## Iron Jarvis learns which kinds of suggestion you want (v1.685.0)
 
 Iron Jarvis's suggestions about your work (see "Iron Jarvis notices things

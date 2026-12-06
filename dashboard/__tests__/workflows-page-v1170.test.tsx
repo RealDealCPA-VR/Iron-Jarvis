@@ -700,6 +700,44 @@ describe("RunHistory (via the page)", () => {
     expect(api.calls.filter((p) => p === RUNS_PATH).length).toBe(before);
   });
 
+  it("09-c: a run that waits until something says what for, reads Waiting, and is read once a minute", async () => {
+    vi.useFakeTimers();
+    api.responses[RUNS_PATH] = {
+      runs: [
+        run({
+          status: "waiting_until",
+          steps_json: JSON.stringify([
+            { name: "Wait", kind: "wait_until", until: { time: { after_minutes: 30 } } },
+            { name: "Tell", kind: "notify", message: "done" },
+          ]),
+          outputs_json: JSON.stringify({ Wait: { status: "waiting", kind: "wait_until", summary: "Waiting until 30 minutes have passed." } }),
+          waiting_json: JSON.stringify({ kind: "until", line: "Waiting until 30 minutes have passed." }),
+        } as Partial<WorkflowRun>),
+      ],
+    };
+    renderHistory();
+    await act(async () => {});
+    expect(screen.getByTestId("run-wait-line-r1").textContent).toBe(
+      "Waiting until 30 minutes have passed. It carries on by itself.",
+    );
+    expect(screen.getByTestId("run-stop-r1").getAttribute("title")).toBe(
+      "Stops the run now; it stops waiting and does nothing more.",
+    );
+    expect(screen.queryByText("Waiting for you")).toBeNull();
+    expect(screen.getAllByText("Waiting").length).toBeGreaterThan(0);
+    const before = api.calls.filter((p) => p === RUNS_PATH).length;
+    await act(async () => {
+      vi.advanceTimersByTime(12000);
+    });
+    await act(async () => {});
+    expect(api.calls.filter((p) => p === RUNS_PATH).length, "a wait was read every 5 seconds").toBe(before);
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await act(async () => {});
+    expect(api.calls.filter((p) => p === RUNS_PATH).length).toBeGreaterThan(before);
+  });
+
   it("an expanded row names what each step IS (tool / ask hints)", async () => {
     api.responses[RUNS_PATH] = { runs: [run({ status: "interrupted" })] };
     renderHistory();

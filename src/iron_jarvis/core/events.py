@@ -489,6 +489,9 @@ class EventType:
 OTHER_PUBLISHED_TYPES: frozenset[str] = frozenset(
     {
         "workflow.waiting",
+        # Idea 09 (09-c): a run parked on a "Wait until" (quiet: no bell row,
+        # no phone line; the Workflows page reads it).
+        "workflow.waiting_until",
         "comm.desktop",
         "comm.email_composed",
         "slack.event",

@@ -1,0 +1,1074 @@
+""""Wait until": a workflow step that waits, and the keeper that carries it on
+(idea 09, phase 09-c; master plan R4.21, D-09.2).
+
+A ``wait_until`` step waits for ONE thing:
+
+* ``{time: {at}}`` or ``{time: {after_minutes}}``: a moment (a time with no
+  zone is the PC's own, the scheduler's zone);
+* ``{file: {folder, glob}}``: a NEW file matching ``glob`` in ``folder`` (one
+  that was not there when the wait began), listed through the registry's own
+  ``list_folder`` so the folder's permissions apply;
+* ``{start: {kind, match}}``: a start of that kind reaching the start hub
+  (``triggers/starts.StartHub``, a waiter: it reads a signal, never starts
+  one), with ``match`` in its words when given;
+* ``{check: {tool, args, condition, every_minutes}}``: ONE call of a tool that
+  only reads, through the registry (its tier, its own check and the ledger
+  apply), whose answer (``{{result}}``, ``{{result.data.field}}``) meets the
+  condition (``workflows/logic``, no model).
+
+Pacing and limits (the row's calm note). A file or a check is looked at
+again at most every :data:`CHECK_EVERY_MIN` minutes (``every_minutes`` may
+only be longer). Every look is counted against the run's step limit
+(``engine.MAX_STEP_RUNS``): a wait that reaches it ends the run with the
+limit's words. A look calls no model and so spends no account; a check whose
+tool changes something, or whose tier or own check would ask, is refused.
+While Emergency stop is on, nothing is looked at and nothing carries on for a
+run nobody pressed Run on (Emergency stop also stops those runs, as it stops
+a run waiting on a question). The longest any wait waits is D-09.2's 30 days
+(:data:`MAX_WAIT_MINUTES`); then ``on_timeout`` decides: ``fail`` (the step
+fails and the run says so) or ``continue``.
+
+Where it lives. A waiting run is ``models.WAITING_UNTIL`` with its plan in
+``waiting_json`` (``kind: "until"``): the run's own record is the ONE place a
+wait is kept, so a restart loses nothing (:meth:`WaitKeeper.arm_all`). The
+keeper is on the platform (``platform.wait_keeper``), started by the daemon;
+its loop runs only while a wait is parked. Ending a wait is ONE
+compare-and-set (:func:`claim`, ``waiting_until`` -> ``resuming``), so a
+cancel, a signal and a check that land together carry it on at most once.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from ..core.logging import get_logger
+
+log = get_logger("workflows.waits")
+
+#: D-09.2: the longest a "Wait until" waits before it stops and tells you
+#: (30 days), and the default.
+MAX_WAIT_MINUTES = 30 * 24 * 60
+#: The row's calm note: a file or a check is looked at at most this often.
+CHECK_EVERY_MIN = 15
+#: The longest gap between two looks one may set (a day).
+CHECK_EVERY_MAX = 24 * 60
+#: The kinds of start a wait may wait for: every start kind but a schedule's
+#: (``triggers/starts.START_KINDS``; a test keeps the two in step).
+WAIT_START_KINDS: tuple[str, ...] = (
+    "webhook", "email", "calendar", "phone", "slack", "file", "download", "run_ended",
+)
+#: The four things a wait can wait for.
+UNTIL_KINDS: tuple[str, ...] = ("time", "file", "start", "check")
+#: What a timeout does.
+ON_TIMEOUT: tuple[str, ...] = ("fail", "continue")
+#: The longest the keeper's loop sleeps before it looks at its list again.
+_MAX_SLEEP_S = 600.0
+#: How many file names a file wait remembers from when it began.
+_SEEN_CAP = 1000
+
+_START_WORDS = {
+    "webhook": "a webhook call",
+    "email": "an email",
+    "calendar": "a calendar event",
+    "phone": "a phone message",
+    "slack": "a Slack message",
+    "file": "a file in a watched folder",
+    "download": "a download",
+    "run_ended": "another task that ends short",
+}
+
+_TEMPLATE_RX = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+
+# --------------------------------------------------------------------------- #
+# the clock (tests inject one; never a sleep)
+# --------------------------------------------------------------------------- #
+
+_CLOCK: list[Callable[[], datetime]] = []
+
+
+def now() -> datetime:
+    """Aware UTC now, through the injected clock when a test set one."""
+    if _CLOCK:
+        return _CLOCK[0]()
+    return datetime.now(timezone.utc)
+
+
+def set_clock(fn: "Callable[[], datetime] | None") -> None:
+    """Tests: read time from *fn* (None puts the real clock back)."""
+    _CLOCK.clear()
+    if fn is not None:
+        _CLOCK.append(fn)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def _parse_iso(text: Any) -> "datetime | None":
+    try:
+        dt = datetime.fromisoformat(str(text or "").strip())
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _local_zone() -> Any:
+    """The scheduler's zone (a schedule's time and a wait's mean the same)."""
+    try:
+        from ..scheduling.service import _safe_local_tz
+
+        return _safe_local_tz()[0]
+    except Exception:  # noqa: BLE001 — a clock label never breaks a wait
+        return timezone.utc
+
+
+def parse_moment(text: Any) -> "datetime | None":
+    """A moment written as ``2026-12-06 15:00`` or ``2026-12-06T15:00`` (an
+    ISO date and time; with no zone it is the PC's own), as aware UTC, or
+    None when it is not one."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace(" ", "T", 1) if "T" not in raw else raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_local_zone())
+    return dt.astimezone(timezone.utc)
+
+
+def moment_words(dt: datetime) -> str:
+    """"Sat 6 Dec 2026, 15:00" in the PC's own zone."""
+    local = dt.astimezone(_local_zone())
+    return f"{local:%a} {local.day} {local:%b %Y}, {local:%H:%M}"
+
+
+def minutes_words(n: int) -> str:
+    """"30 days", "2 hours", "45 minutes", "1 day and 6 hours"."""
+    n = max(0, int(n))
+    days, rest = divmod(n, 1440)
+    hours, mins = divmod(rest, 60)
+    parts = []
+    for value, word in ((days, "day"), (hours, "hour"), (mins, "minute")):
+        if value:
+            parts.append(f"{value} {word}{'' if value == 1 else 's'}")
+    if not parts:
+        return "0 minutes"
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+# --------------------------------------------------------------------------- #
+# words and the save-time check
+# --------------------------------------------------------------------------- #
+
+
+def until_kind(until: Any) -> "str | None":
+    """Which of :data:`UNTIL_KINDS` *until* waits for (None for none or two)."""
+    if not isinstance(until, dict):
+        return None
+    found = [k for k in UNTIL_KINDS if isinstance(until.get(k), dict)]
+    return found[0] if len(found) == 1 else None
+
+
+def what_words(until: Any) -> str:
+    """What a wait waits for, as written (no values filled in): the run's
+    line, the canvas's card, the draft card and the rehearsal's stop."""
+    kind = until_kind(until)
+    part = until.get(kind) if kind else {}
+    if kind == "time":
+        if part.get("after_minutes") is not None and not str(part.get("at") or "").strip():
+            try:
+                return f"{minutes_words(int(part.get('after_minutes')))} have passed"
+            except (TypeError, ValueError):
+                return "a time"
+        at = str(part.get("at") or "").strip()
+        moment = parse_moment(at)
+        return moment_words(moment) if moment is not None else (at or "a time")
+    if kind == "file":
+        folder = str(part.get("folder") or "").strip() or "a folder"
+        glob = str(part.get("glob") or "").strip()
+        named = f" named {glob}" if glob and glob != "*" else ""
+        return f"a new file{named} is in {folder}"
+    if kind == "start":
+        start = str(part.get("kind") or "").strip().lower()
+        words = _START_WORDS.get(start, "a start")
+        match = " ".join(str(part.get("match") or "").split())[:80]
+        return f"{words} arrives" + (f" that says “{match}”" if match else "")
+    if kind == "check":
+        tool = str(part.get("tool") or "").strip() or "a tool"
+        from .logic import describe
+
+        cond = describe(part.get("condition"))
+        return f"the check with “{tool}” passes" + (f" ({cond})" if cond else "")
+    return "something"
+
+
+def _whole(value: Any) -> "int | None":
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _cond_problem(condition: Any) -> "str | None":
+    from .logic import condition_problem
+
+    p = condition_problem(condition)
+    if p is None:
+        return None
+    p = (
+        p.replace("an If needs a condition", "it needs a condition")
+        .replace("an If may hold", "it may hold")
+        .replace("an If's checks", "its checks")
+        .replace("an If's check", "it")
+        .replace("an If's “", "a “")
+        .replace("the If's “", "the “")
+    )
+    return f"its check: {p}"
+
+
+def problem(raw: dict) -> "str | None":
+    """What a ``wait_until`` step got wrong, in a few words, or None (the
+    save check, ``validate``; also asked before a run starts)."""
+    until = raw.get("until")
+    if not isinstance(until, dict) or not until:
+        return (
+            "a Wait until needs what it waits for: a time, a new file in a folder, "
+            "a start of some kind, or a check that passes"
+        )
+    found = [k for k in UNTIL_KINDS if k in until]
+    if len(found) != 1 or not isinstance(until.get(found[0]), dict):
+        return (
+            "a Wait until waits for ONE thing: a time, a file, a start or a check "
+            "(" + ", ".join(UNTIL_KINDS) + ")"
+        )
+    kind = found[0]
+    part = until[kind]
+    limit_raw = raw.get("timeout_minutes")
+    limit = MAX_WAIT_MINUTES
+    if limit_raw is not None:
+        n = _whole(limit_raw)
+        if n is None or not 1 <= n <= MAX_WAIT_MINUTES:
+            return (
+                "timeout_minutes is the longest it waits, a whole number of minutes "
+                f"from 1 to {MAX_WAIT_MINUTES:,} (30 days)"
+            )
+        limit = n
+    on_timeout = raw.get("on_timeout")
+    if on_timeout is not None and str(on_timeout).strip().lower() not in ON_TIMEOUT:
+        return f"on_timeout is what its limit does: {' or '.join(ON_TIMEOUT)}"
+    if str(raw.get("on_failure") or "").strip().lower() == "retry":
+        return "a Wait until is not tried again; set it to stop the run or to skip and go on"
+    if str(raw.get("group") or "").strip():
+        return "a Wait until runs on its own, so it cannot be in a parallel group; remove its group"
+    if kind == "time":
+        at = str(part.get("at") or "").strip()
+        after = part.get("after_minutes")
+        if bool(at) == (after is not None):
+            return "a Wait until a time needs ONE of: at (a date and time) or after_minutes"
+        if after is not None:
+            n = _whole(after)
+            if n is None or not 1 <= n <= limit:
+                return (
+                    f"after_minutes is a whole number of minutes from 1 to its limit "
+                    f"({limit:,})"
+                )
+        elif not _TEMPLATE_RX.search(at) and parse_moment(at) is None:
+            return f"“{at}” is not a date and time; write it like 2026-12-06 15:00"
+    elif kind == "file":
+        if not str(part.get("folder") or "").strip():
+            return "a Wait until a file needs the folder it looks in"
+    elif kind == "start":
+        start = str(part.get("kind") or "").strip().lower()
+        if start not in WAIT_START_KINDS:
+            return "a Wait until a start needs its kind: " + ", ".join(WAIT_START_KINDS)
+    elif kind == "check":
+        if not str(part.get("tool") or "").strip():
+            return "a Wait until a check needs the tool it calls"
+        if part.get("args") is not None and not isinstance(part.get("args"), dict):
+            return "a Wait until a check's args are named values"
+        bad = _cond_problem(part.get("condition"))
+        if bad:
+            return bad
+        every = part.get("every_minutes")
+        if every is not None:
+            n = _whole(every)
+            if n is None or not CHECK_EVERY_MIN <= n <= CHECK_EVERY_MAX:
+                return (
+                    f"every_minutes is how often it checks, from {CHECK_EVERY_MIN} "
+                    f"(the most often) to {CHECK_EVERY_MAX:,}"
+                )
+    return None
+
+
+def texts(raw: Any) -> list[str]:
+    """The texts of a wait that are filled in from earlier steps' values
+    WHEN IT BEGINS (``checks._step_texts``, the save check's references): a
+    time, a folder and its names, a start's words, a check's arguments. A
+    check's condition is read at each check, with ``{{result}}`` its answer
+    (:func:`condition_texts`)."""
+    until = raw.get("until") if isinstance(raw, dict) else getattr(raw, "until", None)
+    kind = until_kind(until)
+    if kind is None:
+        return []
+    part = until[kind]
+    out: list[str] = []
+    if kind == "time" and isinstance(part.get("at"), str):
+        out.append(part["at"])
+    elif kind == "file":
+        out.extend(part[k] for k in ("folder", "glob") if isinstance(part.get(k), str))
+    elif kind == "start" and isinstance(part.get("match"), str):
+        out.append(part["match"])
+    elif kind == "check":
+        args = part.get("args") if isinstance(part.get("args"), dict) else {}
+        for v in args.values():
+            if isinstance(v, str):
+                out.append(v)
+            elif isinstance(v, list):
+                out.extend(x for x in v if isinstance(x, str))
+    return out
+
+
+def condition_texts(raw: Any) -> list[str]:
+    """A check's condition's two sides (``{{result}}`` is its own answer)."""
+    until = raw.get("until") if isinstance(raw, dict) else getattr(raw, "until", None)
+    if until_kind(until) != "check":
+        return []
+    from .logic import condition_texts as _ct
+
+    return _ct(until["check"].get("condition"))
+
+
+def reads_before(raw: Any) -> list[str]:
+    """Every text of a wait that names values from EARLIER steps: what it
+    fills in when it begins (:func:`texts`) and its check's condition with
+    its own ``{{result…}}`` left out (the save check and ``missing_values``
+    read these, so a misspelt step name stops it before it waits)."""
+    out = list(texts(raw))
+    for t in condition_texts(raw):
+        out.append(_TEMPLATE_RX.sub(
+            lambda m: "" if _ref_base(m.group(1)) == RESULT_NAME else m.group(0), t
+        ))
+    return out
+
+
+#: The name a check's own answer goes by in its condition.
+RESULT_NAME = "result"
+
+
+def _ref_base(ref: str) -> str:
+    return ref.split(".", 1)[0].strip()
+
+
+def _render_keeping_result(text: str, scope: dict) -> str:
+    """Fill in every ``{{name}}`` of *text* now, except ``{{result…}}`` (the
+    check's own answer, filled in at each check)."""
+    from .engine import render_template
+
+    def _sub(m: re.Match) -> str:
+        if _ref_base(m.group(1)) == RESULT_NAME:
+            return m.group(0)
+        return render_template(m.group(0), scope)
+
+    return _TEMPLATE_RX.sub(_sub, text or "")
+
+
+def _render_condition(condition: Any, scope: dict) -> Any:
+    if isinstance(condition, list):
+        return [_render_condition(c, scope) for c in condition]
+    if not isinstance(condition, dict):
+        return condition
+    out: dict = {}
+    for k, v in condition.items():
+        if k in ("left", "right") and isinstance(v, str):
+            out[k] = _render_keeping_result(v, scope)
+        elif k in ("all", "any"):
+            out[k] = _render_condition(v, scope)
+        else:
+            out[k] = v
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# beginning a wait (called by the engine's step executor)
+# --------------------------------------------------------------------------- #
+
+
+def _failed(words: str, **extra: Any) -> dict:
+    return {"out": {"status": "failed", "kind": "wait_until", "summary": words, **extra}}
+
+
+def _done(words: str, **extra: Any) -> dict:
+    return {"out": {"status": "completed", "kind": "wait_until", "summary": words, **extra}}
+
+
+async def begin(
+    engine: Any, run_id: str, step: Any, scope: dict, workspace_root: "str | None",
+    tool_workspace: Callable[[], str], *, key: str,
+) -> dict:
+    """Begin the wait of *step*: ``{"out": …}`` when it is a finished step
+    now (already met, or it cannot wait: a time past its limit, a folder it
+    cannot list, a check it may not make), else ``{"park": plan}``, the plan
+    ``waiting_json`` keeps (``line`` is the run's "Waiting until …")."""
+    from .engine import render_template
+
+    until = step.until if isinstance(step.until, dict) else {}
+    kind = until_kind(until)
+    if kind is None:
+        return _failed(problem({"until": until}) or "it does not say what it waits for")
+    part = until[kind]
+    limit = max(1, min(int(step.timeout_minutes or MAX_WAIT_MINUTES), MAX_WAIT_MINUTES))
+    start = now()
+    deadline = start + timedelta(minutes=limit)
+    what = what_words(until)
+    plan: dict = {
+        "until": kind,
+        "started_at": _iso(start),
+        "deadline": _iso(deadline),
+        "limit_minutes": limit,
+        "on_timeout": step.on_timeout if step.on_timeout in ON_TIMEOUT else "fail",
+        "checks": 0,
+        "name": step.name,
+    }
+    if kind == "time":
+        at = str(part.get("at") or "").strip()
+        if at:
+            rendered = render_template(at, scope).strip()
+            wake = parse_moment(rendered)
+            if wake is None:
+                return _failed(f"“{rendered or at}” is not a date and time, so it could not wait for it")
+            what = moment_words(wake)
+        else:
+            wake = start + timedelta(minutes=max(1, int(_whole(part.get("after_minutes")) or 1)))
+        if wake <= start:
+            return _done(f"It was already past {moment_words(wake)}, so it did not wait.", met=True)
+        if wake > deadline:
+            return _failed(
+                f"it would wait until {moment_words(wake)}, past its limit of "
+                f"{minutes_words(limit)}; raise its limit (30 days at most) or wait for an earlier time"
+            )
+        plan["wake_at"] = _iso(wake)
+    elif kind == "file":
+        folder = render_template(str(part.get("folder") or ""), scope).strip()
+        glob = render_template(str(part.get("glob") or ""), scope).strip() or "*"
+        listed = await list_files(engine, run_id, folder, glob, workspace_root, tool_workspace)
+        if listed.get("problem"):
+            return _failed(str(listed["problem"]), outside=True)
+        plan.update(folder=listed["path"], glob=glob, seen=listed["names"][:_SEEN_CAP],
+                    workspace=workspace_root or tool_workspace())
+        plan["next_check_at"] = _iso(start + timedelta(minutes=CHECK_EVERY_MIN))
+        what = what_words({"file": {"folder": listed["path"], "glob": glob}})
+    elif kind == "start":
+        kind_s = str(part.get("kind") or "").strip().lower()
+        match = render_template(str(part.get("match") or ""), scope).strip()
+        plan.update(start_kind=kind_s, match=match[:200])
+        what = what_words({"start": {"kind": kind_s, "match": match}})
+    else:  # check
+        from .engine import _render_args
+
+        tool = str(part.get("tool") or "").strip()
+        if not engine._only_reads(tool):
+            return _failed(
+                f"a Wait until checks with a tool that only reads, and “{tool}” changes "
+                "things (or is not on this computer), so it was not called"
+            )
+        args = part.get("args") if isinstance(part.get("args"), dict) else {}
+        every = _whole(part.get("every_minutes")) or CHECK_EVERY_MIN
+        every = max(CHECK_EVERY_MIN, min(every, CHECK_EVERY_MAX))
+        from .engine import _reads_outside
+
+        plan.update(
+            tool=tool,
+            args=_render_args(args, scope),
+            condition=_render_condition(part.get("condition"), scope),
+            every_minutes=every,
+            workspace=workspace_root or tool_workspace(),
+            outside=_reads_outside(condition_texts(step), scope),
+        )
+        state, said = await run_check(engine, run_id, plan)
+        plan["checks"] = 1
+        if state == "met":
+            # run_check marks the plan outside when the answer came from
+            # outside (a page, a file): the line quotes it.
+            return _done(f"Waited until {what}: {said}", met=True, checks=1,
+                         **({"outside": True} if plan.get("outside") else {}))
+        if state == "error":
+            return _failed(str(said), checks=1)
+        plan["next_check_at"] = _iso(start + timedelta(minutes=every))
+        plan["last_check"] = str(said)[:300]
+    plan["what"] = what
+    plan["line"] = f"Waiting until {what}."
+    return {"park": plan}
+
+
+async def list_files(
+    engine: Any, run_id: str, folder: str, glob: str, workspace_root: "str | None",
+    tool_workspace: Callable[[], str],
+) -> dict:
+    """``{path, names}`` of the files matching *glob* in *folder*, listed by
+    the registry's own ``list_folder`` (the folder's permission, the ledger),
+    or ``{problem}`` in words. A listing cut short is a problem: a wait never
+    reads part of a folder as all of it."""
+    from .engine import FOLDER_LIST_CAP, Step, folder_unlisted_words
+
+    listing = Step(
+        name="Wait until", kind="tool", tool="list_folder",
+        args={"path": folder, "pattern": glob or "*", "limit": FOLDER_LIST_CAP},
+    )
+    kept: dict = {}
+    out = await engine._run_tool_step(
+        run_id, listing, {}, workspace_root, tool_workspace, keep=kept, rendered_args=True
+    )
+    result = kept.get("result")
+    if out.get("status") != "completed" or result is None:
+        return {"problem": f"could not list the folder {folder}: {out.get('summary') or 'it could not be read'}"}
+    data = result.data if isinstance(result.data, dict) else {}
+    entries = [e for e in (data.get("entries") or []) if isinstance(e, dict)]
+    listed = int(data.get("total") or 0)
+    base = str(data.get("path") or folder)
+    if data.get("scan_capped") or listed > len(entries):
+        return {"problem": folder_unlisted_words(base, listed, len(entries), bool(data.get("scan_capped")))}
+    names = sorted(str(e.get("name")) for e in entries if not e.get("dir") and e.get("name"))
+    return {"path": base, "names": names}
+
+
+async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
+    """ONE look at a check: ``("met", words)``, ``("not_yet", words)`` or
+    ``("error", words)``. The tool is called through the registry (its tier,
+    its own check and the ledger apply) with the arguments rendered when the
+    wait began; the condition is worked out by ``workflows/logic`` on its
+    answer (``{{result}}``). A call that was refused, or a condition that
+    cannot be worked out, is an error (the step fails, never loops on it); a
+    call that ran and failed is "not yet" (the next look tries again)."""
+    from . import logic
+    from .engine import Step, render_template
+
+    call = Step(name=str(plan.get("name") or "Wait until"), kind="tool", tool=str(plan.get("tool") or ""),
+                args=dict(plan.get("args") or {}))
+    workspace = str(plan.get("workspace") or "") or None
+    kept: dict = {}
+    out = await engine._run_tool_step(
+        run_id, call, {}, workspace, (lambda: workspace or "."), keep=kept, rendered_args=True,
+    )
+    if "result" not in kept:
+        return "error", f"its check could not be made: {out.get('summary') or 'the tool was not called'}"
+    if out.get("status") != "completed":
+        return "not_yet", f"the last check did not work: {out.get('summary') or 'the tool failed'}"
+    scope = {RESULT_NAME: out}
+    try:
+        held, said = logic.explain(plan.get("condition"), lambda t: render_template(t, scope))
+    except logic.ConditionError as exc:
+        return "error", f"its check could not decide: {exc}. Nothing was guessed."
+    if held:
+        if out.get("outside"):
+            plan["outside"] = True
+        return "met", f"{said}."
+    if out.get("outside"):
+        plan["outside"] = True
+    return "not_yet", f"not yet: {said}."
+
+
+# --------------------------------------------------------------------------- #
+# ending a wait
+# --------------------------------------------------------------------------- #
+
+
+def settled_output(step: Any, waiting: dict, reason: str, detail: dict) -> dict:
+    """The step's result when its wait ends (``engine._resume_after_wait``)."""
+    what = str(waiting.get("what") or what_words(getattr(step, "until", {})))
+    checks = _whole(waiting.get("checks")) or 0
+    base: dict = {"kind": "wait_until", "checks": checks}
+    if waiting.get("outside") or detail.get("outside"):
+        base["outside"] = True
+    words = str(detail.get("words") or "").strip()
+    if reason == "met":
+        out = {**base, "status": "completed", "met": True,
+               "summary": f"Waited until {what}" + (f": {words}" if words else ".")}
+        data = detail.get("data")
+        if data is not None:
+            try:
+                out["data"] = json.dumps(data, ensure_ascii=False, default=str)[:8000]
+            except (TypeError, ValueError):
+                pass
+        return out
+    if reason == "timeout":
+        limit = minutes_words(_whole(waiting.get("limit_minutes")) or MAX_WAIT_MINUTES)
+        said = f"Stopped waiting after {limit}: {what} did not happen"
+        if str(waiting.get("on_timeout") or "fail") == "continue":
+            return {**base, "status": "completed", "timed_out": True,
+                    "summary": f"{said}, so the run went on, as set."}
+        return {**base, "status": "failed", "timed_out": True, "summary": f"{said}."}
+    if reason == "bound":
+        from .engine import STEP_RUNS_WORDS
+
+        return {**base, "status": "failed", "bound": True, "summary": STEP_RUNS_WORDS}
+    return {**base, "status": "failed", "summary": words or "its wait could not go on"}
+
+
+def claim(db_engine: Any, run_id: str) -> Any:
+    """``waiting_until`` -> ``resuming`` in ONE ``UPDATE … WHERE``: the record
+    when THIS caller claimed it, else None (a cancel, a signal or a check got
+    there first). BLOCKING."""
+    from sqlalchemy import update as _sql_update
+
+    from ..core.db import session_scope
+    from .models import WAITING_UNTIL, WorkflowRunRecord
+
+    with session_scope(db_engine) as db:
+        done = db.exec(
+            _sql_update(WorkflowRunRecord)
+            .where(WorkflowRunRecord.id == run_id, WorkflowRunRecord.status == WAITING_UNTIL)
+            .values(status="resuming")
+        )
+        db.commit()
+        if getattr(done, "rowcount", 0) != 1:
+            return None
+        return db.get(WorkflowRunRecord, run_id)
+
+
+def _write_plan(db_engine: Any, run_id: str, waiting: dict) -> bool:
+    """Keep a look's count and the next look's time, ONLY while the run still
+    waits (``UPDATE … WHERE status = waiting_until``). BLOCKING."""
+    from sqlalchemy import update as _sql_update
+
+    from ..core.db import session_scope
+    from .models import WAITING_UNTIL, WorkflowRunRecord
+
+    with session_scope(db_engine) as db:
+        done = db.exec(
+            _sql_update(WorkflowRunRecord)
+            .where(WorkflowRunRecord.id == run_id, WorkflowRunRecord.status == WAITING_UNTIL)
+            .values(waiting_json=json.dumps(waiting, ensure_ascii=False, default=str))
+        )
+        db.commit()
+        return getattr(done, "rowcount", 0) == 1
+
+
+def _waiting_rows(db_engine: Any, ids: "list[str] | None" = None) -> list[dict]:
+    """Every run waiting until something (or those of *ids*), with what the
+    keeper needs. BLOCKING."""
+    from sqlmodel import select
+
+    from ..core.db import session_scope
+    from .models import WAITING_UNTIL, WorkflowRunRecord
+
+    with session_scope(db_engine) as db:
+        stmt = select(WorkflowRunRecord).where(WorkflowRunRecord.status == WAITING_UNTIL)
+        if ids is not None:
+            stmt = stmt.where(WorkflowRunRecord.id.in_(ids))  # type: ignore[attr-defined]
+        rows = list(db.exec(stmt))
+        out = []
+        for r in rows:
+            try:
+                waiting = json.loads(r.waiting_json or "{}")
+            except (TypeError, ValueError):
+                waiting = {}
+            try:
+                outputs = json.loads(r.outputs_json or "{}")
+            except (TypeError, ValueError):
+                outputs = {}
+            out.append({
+                "id": r.id,
+                "waiting": waiting if isinstance(waiting, dict) else {},
+                "outputs": outputs if isinstance(outputs, dict) else {},
+                "person": (r.started_by or "") == "person",
+            })
+        return out
+
+
+def _matches(match: str, context: dict) -> bool:
+    if not match:
+        return True
+    want = match.casefold()
+    for v in (context or {}).values():
+        if isinstance(v, str) and want in v.casefold():
+            return True
+    return False
+
+
+def _signal_data(kind: str, context: dict) -> dict:
+    """What a start that ended a wait leaves for later steps (its words are
+    outside words: fenced when an agent step reads them)."""
+    keep = {}
+    for k in ("text", "subject", "sender", "file", "path", "folder", "site", "slug", "title"):
+        v = (context or {}).get(k)
+        if isinstance(v, str) and v.strip():
+            keep[k] = v[:500]
+    return {"kind": kind, **keep}
+
+
+class WaitKeeper:
+    """Carries on every run that waits until something (09-c). One per
+    daemon (``platform.wait_keeper``). Its loop exists only while a wait is
+    parked (nothing moves while idle) and sleeps until the next thing is due;
+    a start reaches it through the hub at once. ``spawn(run_id, coro)`` runs
+    a resume (the daemon's managed background runner); tests leave it out and
+    await :meth:`settle`."""
+
+    def __init__(
+        self, platform: Any, orchestrator: Any = None, *,
+        spawn: "Callable[[str, Any], Any] | None" = None,
+        on_tick: "Callable[[bool, Any], None] | None" = None,
+    ) -> None:
+        self.platform = platform
+        self.orchestrator = orchestrator
+        self._spawn = spawn
+        self._on_tick = on_tick
+        #: run id -> {"waiting", "person", "base_runs"}
+        self._armed: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self._loop: "asyncio.AbstractEventLoop | None" = None
+        self._task: "asyncio.Task | None" = None
+        self._wake: "asyncio.Event | None" = None
+        self._jobs: set = set()
+        self._busy: set[str] = set()
+        #: start kind -> the hub's remover of this keeper's waiter
+        self._hub_off: dict[str, Callable[[], None]] = {}
+        self._stopped = False
+
+    # ---- arming --------------------------------------------------------- #
+
+    def start(self, loop: "asyncio.AbstractEventLoop | None" = None) -> None:
+        """Arm every parked wait (a restart loses none). On the daemon's loop."""
+        self._loop = loop or asyncio.get_event_loop()
+        fut = asyncio.ensure_future(self.arm_all(), loop=self._loop)
+        self._jobs.add(fut)
+        fut.add_done_callback(self._jobs.discard)
+
+    async def stop(self) -> None:
+        self._stopped = True
+        for off in list(self._hub_off.values()):
+            off()
+        self._hub_off.clear()
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def arm_all(self) -> int:
+        """Read every run that waits until something and arm it."""
+        rows = await asyncio.to_thread(_waiting_rows, self.platform.engine)
+        for row in rows:
+            self._arm_row(row)
+        self._kick()
+        return len(rows)
+
+    def note_parked(self, run_id: str) -> None:
+        """The engine parked *run_id* (any thread: a schedule's fire runs on
+        its own loop). Armed on the keeper's loop."""
+        loop = self._loop
+        if loop is None or self._stopped:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            fut = asyncio.ensure_future(self.arm_run(run_id))
+            self._jobs.add(fut)
+            fut.add_done_callback(self._jobs.discard)
+        else:
+            asyncio.run_coroutine_threadsafe(self.arm_run(run_id), loop)
+
+    async def arm_run(self, run_id: str) -> bool:
+        rows = await asyncio.to_thread(_waiting_rows, self.platform.engine, [run_id])
+        for row in rows:
+            self._arm_row(row)
+        self._kick()
+        return bool(rows)
+
+    def _arm_row(self, row: dict) -> None:
+        waiting = row.get("waiting") or {}
+        if waiting.get("kind") != "until":
+            return
+        from .engine import _leaf_runs
+
+        with self._lock:
+            self._armed[row["id"]] = {
+                "waiting": waiting,
+                "person": bool(row.get("person")),
+                "base_runs": _leaf_runs(row.get("outputs") or {}),
+            }
+        self._sync_hub()
+
+    def _forget(self, run_id: str) -> None:
+        with self._lock:
+            self._armed.pop(run_id, None)
+        self._sync_hub()
+
+    def armed(self) -> list[str]:
+        with self._lock:
+            return list(self._armed)
+
+    def _hub(self) -> Any:
+        hub = getattr(self.platform, "start_hub", None)
+        if hub is None:
+            from ..triggers.starts import hub_for
+
+            hub = hub_for(getattr(self.platform, "reflex_router", None))
+        return hub
+
+    def _sync_hub(self) -> None:
+        """One hub waiter per start kind a parked wait listens for, and none
+        for a kind nobody waits on (a file wait listens for ``file`` and
+        ``download`` starts too, so a watched folder ends it at once)."""
+        with self._lock:
+            want: set[str] = set()
+            for info in self._armed.values():
+                w = info["waiting"]
+                if w.get("until") == "start" and w.get("start_kind"):
+                    want.add(str(w["start_kind"]))
+                elif w.get("until") == "file":
+                    want.update(("file", "download"))
+        hub = self._hub()
+        if hub is None:
+            return
+        for kind in list(self._hub_off):
+            if kind not in want:
+                self._hub_off.pop(kind)()
+        for kind in want:
+            if kind not in self._hub_off and not self._stopped:
+                self._hub_off[kind] = hub.add_waiter(kind, self.on_signal)
+
+    # ---- the loop ------------------------------------------------------- #
+
+    def _kick(self) -> None:
+        if self._stopped or self._loop is None:
+            return
+        with self._lock:
+            empty = not self._armed
+        if empty:
+            return
+        if self._wake is None:
+            self._wake = asyncio.Event()
+        if self._task is None or self._task.done():
+            self._task = asyncio.ensure_future(self._run(), loop=self._loop)
+        else:
+            self._wake.set()
+
+    def _next_due(self) -> "datetime | None":
+        due: list[datetime] = []
+        with self._lock:
+            for info in self._armed.values():
+                w = info["waiting"]
+                for key in ("deadline", "wake_at", "next_check_at"):
+                    dt = _parse_iso(w.get(key)) if w.get(key) else None
+                    if dt is not None:
+                        due.append(dt)
+        return min(due) if due else None
+
+    async def _run(self) -> None:
+        while not self._stopped:
+            with self._lock:
+                if not self._armed:
+                    break
+            due = self._next_due()
+            delay = _MAX_SLEEP_S if due is None else (due - now()).total_seconds()
+            delay = max(0.0, min(delay, _MAX_SLEEP_S))
+            if self._wake is not None:
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+            ok, exc = True, None
+            try:
+                await self.tick()
+            except Exception as e:  # noqa: BLE001 — a wait never takes the daemon down
+                ok, exc = False, e
+                log.warning("the Wait until keeper's look failed", exc_info=True)
+            if self._on_tick is not None:
+                try:
+                    self._on_tick(ok, exc)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._task = None
+
+    async def tick(self) -> list[str]:
+        """Look at every parked wait once: end those that are met or past
+        their limit, check those that are due. Returns the run ids it carried
+        on (or ended). Called by the loop; tests call it with their clock."""
+        ids = self.armed()
+        if not ids:
+            return []
+        rows = await asyncio.to_thread(_waiting_rows, self.platform.engine, ids)
+        still = {r["id"] for r in rows}
+        for rid in ids:
+            if rid not in still:
+                self._forget(rid)  # cancelled, stopped or carried on elsewhere
+        from ..agents.orchestrator import emergency_stop_on
+
+        stopped = emergency_stop_on(getattr(self.platform, "config", None))
+        moved: list[str] = []
+        t = now()
+        for row in rows:
+            rid = row["id"]
+            with self._lock:
+                info = self._armed.get(rid)
+            if info is None or rid in self._busy:
+                continue
+            info["waiting"] = row["waiting"]  # the record's own is the truth
+            w = info["waiting"]
+            if stopped and not info["person"]:
+                continue  # Emergency stop: nothing nobody pressed Run on moves
+            deadline = _parse_iso(w.get("deadline"))
+            if deadline is not None and t >= deadline:
+                if await self._resume(rid, "timeout", {}):
+                    moved.append(rid)
+                continue
+            kind = w.get("until")
+            if kind == "time":
+                wake = _parse_iso(w.get("wake_at"))
+                if wake is not None and t >= wake:
+                    if await self._resume(rid, "met", {"words": f"it is {moment_words(t)}."}):
+                        moved.append(rid)
+                continue
+            if kind not in ("file", "check"):
+                continue
+            nxt = _parse_iso(w.get("next_check_at"))
+            if nxt is not None and t < nxt:
+                continue
+            if await self._look(rid, info, t):
+                moved.append(rid)
+        return moved
+
+    async def _look(self, rid: str, info: dict, t: datetime) -> bool:
+        """One paced look at a file or a check (counted against the run's
+        step limit). True when the wait ended."""
+        from .engine import MAX_STEP_RUNS, WorkflowEngine
+
+        w = dict(info["waiting"])
+        checks = int(_whole(w.get("checks")) or 0)
+        if info["base_runs"] + checks >= MAX_STEP_RUNS:
+            return await self._resume(rid, "bound", {})
+        self._busy.add(rid)
+        try:
+            engine = WorkflowEngine(self.platform, self.orchestrator)
+            if w.get("until") == "file":
+                ws = str(w.get("workspace") or "") or None
+                listed = await list_files(
+                    engine, rid, str(w.get("folder") or ""), str(w.get("glob") or "*"),
+                    ws, (lambda: ws or "."),
+                )
+                if listed.get("problem"):
+                    state, said = "not_yet", str(listed["problem"])
+                else:
+                    seen = set(w.get("seen") or [])
+                    new = [n for n in listed["names"] if n not in seen]
+                    if new:
+                        path = str(Path(listed["path"]) / new[0])
+                        w["checks"] = checks + 1
+                        await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
+                        return await self._resume(rid, "met", {
+                            "words": f"“{new[0]}” is there.",
+                            "data": {"name": new[0], "path": path, "new": new[:50]},
+                            "outside": True,
+                        })
+                    state, said = "not_yet", "no new file yet."
+            else:
+                state, said = await run_check(engine, rid, w)
+            w["checks"] = checks + 1
+            if state == "met":
+                await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
+                return await self._resume(rid, "met", {"words": str(said), "outside": bool(w.get("outside"))})
+            if state == "error":
+                await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
+                return await self._resume(rid, "error", {"words": str(said)})
+            every = int(_whole(w.get("every_minutes")) or CHECK_EVERY_MIN)
+            w["next_check_at"] = _iso(t + timedelta(minutes=max(CHECK_EVERY_MIN, every)))
+            w["last_check"] = str(said)[:300]
+            if await asyncio.to_thread(_write_plan, self.platform.engine, rid, w):
+                with self._lock:
+                    if rid in self._armed:
+                        self._armed[rid]["waiting"] = w
+            else:
+                self._forget(rid)
+            return False
+        finally:
+            self._busy.discard(rid)
+
+    async def on_signal(self, kind: str, context: dict) -> None:
+        """A start reached the hub: end every wait it is for."""
+        with self._lock:
+            items = list(self._armed.items())
+        from ..agents.orchestrator import emergency_stop_on
+
+        stopped = emergency_stop_on(getattr(self.platform, "config", None))
+        for rid, info in items:
+            if rid in self._busy or (stopped and not info["person"]):
+                continue
+            w = info["waiting"]
+            if w.get("until") == "start" and w.get("start_kind") == kind:
+                if _matches(str(w.get("match") or ""), context):
+                    await self._resume(rid, "met", {
+                        "words": f"{_START_WORDS.get(kind, 'a start')} arrived.",
+                        "data": _signal_data(kind, context),
+                        "outside": True,
+                    })
+            elif w.get("until") == "file" and kind in ("file", "download"):
+                folder = str(w.get("folder") or "")
+                seen = set(w.get("seen") or [])
+                glob = str(w.get("glob") or "*")
+                from .logic import wildcard_match
+
+                import os
+
+                want = os.path.normcase(os.path.abspath(folder)) if folder else ""
+                for p in str((context or {}).get("path") or "").splitlines():
+                    pp = Path(p.strip())
+                    if not p.strip() or pp.name in seen:
+                        continue
+                    # Text only (no disk on the loop): the same folder?
+                    same = bool(want) and os.path.normcase(os.path.abspath(str(pp.parent))) == want
+                    if same and wildcard_match(pp.name, glob):
+                        await self._resume(rid, "met", {
+                            "words": f"“{pp.name}” is there.",
+                            "data": {"name": pp.name, "path": str(pp)},
+                            "outside": True,
+                        })
+                        break
+
+    async def _resume(self, rid: str, reason: str, detail: dict) -> bool:
+        """Claim the run (compare-and-set) and carry it on. False when
+        something else got there first."""
+        self._busy.add(rid)
+        try:
+            record = await asyncio.to_thread(claim, self.platform.engine, rid)
+        finally:
+            self._busy.discard(rid)
+        self._forget(rid)
+        if record is None:
+            return False
+        from .engine import WorkflowEngine
+
+        engine = WorkflowEngine(self.platform, self.orchestrator)
+        coro = engine.resume_after_wait(record, reason, detail)
+        task = None
+        if self._spawn is not None:
+            # None: queued behind a full set of slots (it starts when one
+            # frees), or refused while the daemon drains (the runner closed
+            # it; the start-up reconcile marks the run Interrupted).
+            task = self._spawn(rid, coro)
+        else:
+            task = asyncio.ensure_future(coro)
+        if isinstance(task, asyncio.Future):
+            self._jobs.add(task)
+            task.add_done_callback(self._jobs.discard)
+        return True
+
+    async def settle(self) -> None:
+        """Tests: wait for every resume this keeper started."""
+        while self._jobs:
+            await asyncio.gather(*list(self._jobs), return_exceptions=True)

@@ -42,6 +42,11 @@ STATUS_SKIPPED = "skipped"
 #: ``SHORT_STATUSES`` (the home line's "need a look" and the dashboard's
 #: pinned twin list); its own words on the row and the notice, never "Done".
 STATUS_DID_NOTHING = "did_nothing"
+#: Idea 09 (09-c): the fire started a workflow that now WAITS until something
+#: (a time, a file, a start, a check) and carries on by itself. Not done, not
+#: short and nothing for the person to do: the row reads "Waiting" until the
+#: run ends, then the run's end is stamped (``workflow_waited``).
+STATUS_WAITING = "waiting"
 
 #: A row whose last run FAILED (the Status map's "failed on its last run").
 #: ``failed`` is not a value the scheduler writes; it is counted too so a row
@@ -107,6 +112,8 @@ def fire_status(outcome: object) -> str:
         return STATUS_CANCELLED
     if value == STATUS_SKIPPED:
         return STATUS_SKIPPED
+    if value == STATUS_WAITING:
+        return STATUS_WAITING
     return STATUS_OK
 
 
@@ -125,6 +132,7 @@ def delivery_head(status: str) -> str:
         STATUS_ERROR: "FAILED",
         STATUS_CANCELLED: "stopped",
         STATUS_SKIPPED: "skipped",
+        STATUS_WAITING: "waiting",
     }.get(str(status or ""), str(status or "") or "done")
 
 
@@ -146,6 +154,48 @@ def workflow_waiting_detail(ref: object) -> str:
     (``needs_you``, v1.358.0 lane 8A): where the answer is given."""
     name = " ".join(str(ref or "").split()) or "inline"
     return f"Your workflow “{name}” is waiting for your answer on the Workflows page."
+
+
+def workflow_waiting_until_detail(ref: object, line: object) -> str:
+    """The row detail for a scheduled workflow that now WAITS until something
+    (09-c): what it waits for, and that it carries on by itself."""
+    name = " ".join(str(ref or "").split()) or "inline"
+    said = " ".join(str(line or "").split()).rstrip(".") or "Waiting"
+    return f"Your workflow “{name}”: {said}. It carries on by itself."
+
+
+def workflow_waited(run_status: object, ref: object) -> tuple[str, str] | None:
+    """A scheduled workflow that WAITED until something has finished (09-c):
+    the ``(last_status, detail)`` its row now says, or None for a status that
+    settles nothing (it parked again: the row keeps what it says)."""
+    name = " ".join(str(ref or "").split()) or "inline"
+    status = str(run_status or "").strip().lower()
+    if status == "completed":
+        return STATUS_OK, f"Your workflow “{name}” finished after its wait."
+    if status == "completed_with_failures":
+        return STATUS_PARTIAL, (
+            f"Your workflow “{name}” finished after its wait, but part of it failed — "
+            "its run history on the Workflows page says which step."
+        )
+    if status == "failed":
+        return STATUS_ERROR, failure_detail(
+            f"your workflow “{name}” failed after its wait — its run history on the "
+            "Workflows page says where."
+        )
+    if status == "cancelled":
+        return STATUS_CANCELLED, f"Your workflow “{name}” was stopped after its wait."
+    return None
+
+
+def workflow_stopped_waiting_until(ref: object, *, by_emergency_stop: bool = False) -> tuple[str, str]:
+    """A scheduled workflow STOPPED while it waited until something (09-c)."""
+    name = " ".join(str(ref or "").split()) or "inline"
+    if by_emergency_stop:
+        return (
+            STATUS_CANCELLED,
+            f"Emergency stop was turned on, so your workflow “{name}” was stopped while it waited.",
+        )
+    return STATUS_CANCELLED, f"Your workflow “{name}” was stopped while it waited."
 
 
 def workflow_answered(run_status: object, ref: object) -> tuple[str, str] | None:

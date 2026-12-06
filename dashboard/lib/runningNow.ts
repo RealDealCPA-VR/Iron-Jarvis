@@ -68,7 +68,15 @@ export const RUNNING_MEDIA_PATH = "/media/jobs?limit=50";
 export const RUNNING_NIGHT_PATH = "/build/night";
 /** Workflow run statuses that are still live (workflows/engine + the Stop
  *  press's own `cancelling`): everything in `WORKFLOW_RUN_TERMINAL` is not. */
-export const LIVE_WORKFLOW_STATUSES: ReadonlySet<string> = new Set(["running", "resuming", "waiting", "cancelling"]);
+export const LIVE_WORKFLOW_STATUSES: ReadonlySet<string> = new Set([
+  "running",
+  "resuming",
+  "waiting",
+  // Idea 09 (09-c): a run that waits until something is still live (it
+  // carries on by itself); it reads "Waiting", never "Waiting for you".
+  "waiting_until",
+  "cancelling",
+]);
 /** Media job statuses still in flight (media/models.LIVE_STATUSES). */
 export const LIVE_MEDIA_STATUSES: ReadonlySet<string> = new Set(["queued", "running"]);
 

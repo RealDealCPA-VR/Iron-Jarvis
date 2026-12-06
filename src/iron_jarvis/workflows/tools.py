@@ -100,7 +100,7 @@ class WorkflowCreateTool(Tool):
                         # description above (every word here is sent with
                         # every agent step that offers this tool).
                         "name": {"type": "string"},
-                        "kind": {"type": "string", "description": "agent|tool|ask|notify|if|for_each"},
+                        "kind": {"type": "string", "description": "agent|tool|ask|notify|if|for_each|wait_until"},
                         "agent": {"type": "string"},
                         "task": {"type": "string"},
                         "tool": {"type": "string"},
@@ -113,6 +113,10 @@ class WorkflowCreateTool(Tool):
                         "else_steps": {"type": "array", "items": {"type": "object"}},
                         "max_items": {"type": "integer", "description": "for_each: default 200"},
                         "parallel": {"type": "integer", "description": "for_each: 1-4 at once"},
+                        # Idea 09 (09-c): a Wait until's three fields.
+                        "until": {"type": "object"},
+                        "timeout_minutes": {"type": "integer", "description": "wait_until: default 43200"},
+                        "on_timeout": {"type": "string", "description": "wait_until: fail|continue"},
                     },
                 },
             },

@@ -151,7 +151,9 @@ BAD = {
         "steps: the step name “Each file/1/Tell” starts with “Each file/”",
     ),
     "a kind this version does not know": (
-        [{"name": "Wait", "kind": "wait_until"}], "steps[0].kind: 'wait_until' is not one of agent|tool|ask|notify|if|for_each",
+        # 09-c made wait_until a real kind: a kind no version knows stands in.
+        [{"name": "Wait", "kind": "repeat_until"}],
+        "steps[0].kind: 'repeat_until' is not one of agent|tool|ask|notify|if|for_each|wait_until",
     ),
 }
 
@@ -255,12 +257,12 @@ def test_the_engine_refuses_a_block_that_would_run_wrongly_before_the_run_exists
 
 def test_a_step_of_a_kind_this_version_does_not_know_is_refused_by_name(tmp_path):
     with pytest.raises(UnknownStepKind) as raised:
-        load_workflow({"name": "w", "steps": [{"name": "Hold on", "kind": "wait_until", "task": "x"}]})
+        load_workflow({"name": "w", "steps": [{"name": "Hold on", "kind": "repeat_until", "task": "x"}]})
     words = str(raised.value)
-    assert words.startswith("The step “Hold on” is a “wait_until” step, which this version of Iron Jarvis does not know")
+    assert words.startswith("The step “Hold on” is a “repeat_until” step, which this version of Iron Jarvis does not know")
     assert "Workflows page" in words
     with TestClient(create_app(str(tmp_path))) as client:
-        r = client.post("/workflows/run", json={"name": "w", "steps": [{"name": "Hold on", "kind": "wait_until"}]})
+        r = client.post("/workflows/run", json={"name": "w", "steps": [{"name": "Hold on", "kind": "repeat_until"}]})
         assert r.status_code == 400 and r.json()["detail"] == words
         assert client.get("/workflows/runs").json()["runs"] == []
 

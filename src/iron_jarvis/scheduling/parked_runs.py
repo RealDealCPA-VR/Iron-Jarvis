@@ -121,3 +121,18 @@ class ParkedRuns:
                 return any(v.get("run_id") == run_id for v in self._read().values())
         except Exception:  # noqa: BLE001
             return False
+
+    def schedule_of(self, run_id: str) -> "tuple[str, str] | None":
+        """09-c: ``(schedule, ref)`` the still-parked run ``run_id`` belongs
+        to, WITHOUT settling it (a run that waited and now asks is still
+        parked). None when no schedule parked it. Never raises."""
+        if not run_id:
+            return None
+        try:
+            with self._lock:
+                for name, v in self._read().items():
+                    if v.get("run_id") == run_id:
+                        return name, str(v.get("ref") or "")
+        except Exception:  # noqa: BLE001
+            return None
+        return None
