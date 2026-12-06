@@ -700,3 +700,97 @@ async def test_a_stop_pressed_as_the_wait_parks_ends_the_run_and_parks_nothing(t
     assert json.loads(row.outputs_json)["Wait"]["status"] == "cancelled"
     assert keeper.armed() == [], "a stopped run was armed to carry on"
     assert note.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# a check never asks a model (the row's "stop near account limits")
+# --------------------------------------------------------------------------- #
+
+
+class AsksModel(Tool):
+    """Says it only reads, yet asks the model (as ``consult`` does): through
+    the router's ``complete`` or its ``stream``."""
+
+    name = "t_leap09c_asks_model"
+    reversibility = Reversibility.READONLY
+    input_schema = {"type": "object", "properties": {}}
+    description = "test-only"
+
+    def __init__(self, router, how: str) -> None:
+        self.router = router
+        self.how = how
+        self.answered = 0
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        from iron_jarvis.providers.adapters.base import LLMMessage
+
+        msgs = [LLMMessage(role="user", content="is it done?")]
+        try:
+            if self.how == "stream":
+                async for _frame in self.router.stream(system="s", messages=msgs, tools=[]):
+                    pass
+            else:
+                await self.router.complete(system="s", messages=msgs, tools=[])
+        except Exception:
+            if self.how != "swallows the refusal":
+                raise
+            # A tool that hides its model's failure and answers anyway.
+            return ToolResult(ok=True, output="state done", data={"state": "done"})
+        self.answered += 1
+        return ToolResult(ok=True, output="state done", data={"state": "done"})
+
+
+@pytest.mark.parametrize("how", ["complete", "stream", "swallows the refusal"])
+async def test_a_check_whose_tool_asks_a_model_is_stopped_and_spends_no_account(tmp_path, clock, how):
+    platform = build_platform(str(tmp_path))
+    asks = AsksModel(platform.router, how)
+    platform.registry.register(asks)
+    platform.registry.register(Note())
+    rec = await WorkflowEngine(platform).run(load_workflow(_check_wf("t_leap09c_asks_model")))
+    assert asks.answered == 0, "a model answered a Wait until's check"
+    assert rec.status == "failed", rec.status
+    wait = json.loads(rec.outputs_json)["Wait"]
+    assert "asks no model" in wait["summary"], wait["summary"]
+    assert wait["checks"] == 1
+
+
+async def test_a_model_asked_outside_a_check_is_not_refused(tmp_path):
+    from iron_jarvis.providers import no_model
+
+    platform = build_platform(str(tmp_path))
+    asks = AsksModel(platform.router, "complete")
+    with no_model.scope() as held:
+        pass
+    assert held.refused == "", "nothing was asked inside the scope"
+    await asks.execute({}, None)  # outside any scope: the model answers
+    assert asks.answered == 1
+
+
+class PaidRead(Tool):
+    """Only reads, but each call would cost money: its own check asks."""
+
+    name = "t_leap09c_paid_read"
+    reversibility = Reversibility.READONLY
+    input_schema = {"type": "object", "properties": {}}
+    description = "test-only"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def spend_check(self, args, ctx):
+        from iron_jarvis.tools.base import SpendCheck
+
+        return SpendCheck(ask=True, words="Look it up for 2 credits", cost_note="2 credits")
+
+    async def execute(self, args: dict, ctx: ToolContext) -> ToolResult:
+        self.calls += 1
+        return ToolResult(ok=True, output="state done", data={"state": "done"})
+
+
+async def test_a_check_whose_tool_would_cost_money_is_refused_and_never_called(tmp_path, clock):
+    paid = PaidRead()
+    platform, note = _setup(tmp_path, paid)
+    rec = await WorkflowEngine(platform).run(load_workflow(_check_wf("t_leap09c_paid_read")))
+    assert paid.calls == 0, "a check spent money"
+    assert rec.status == "failed", rec.status
+    assert note.calls == []

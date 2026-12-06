@@ -149,9 +149,10 @@ you, and you do not need to keep the page open.
   and stop near account limits.** A new file or a check is looked at no more
   often than every 15 minutes. Every look counts as one step of the run, so a
   wait can never take more than a run is allowed (2,000 steps); when it would,
-  it stops and says so. A check calls one tool that changes nothing and no
-  model, so it uses no model account; a tool that would cost something is
-  refused by its own check, as in any run.
+  it stops and says so. A check calls one tool that changes nothing and
+  never asks a model, so it never uses a model account: a tool that would
+  ask one is stopped there, and the step says so. A tool that would cost
+  money is refused by its own check, as in any run.
 - **What you see.** Run history and the canvas say **Waiting** (calm, never
   "Waiting for you") and the run's line: "Waiting until a new file named
   *.pdf is in Downloads. It carries on by itself." A scheduled workflow's row

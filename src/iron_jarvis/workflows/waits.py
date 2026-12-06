@@ -20,8 +20,11 @@ Pacing and limits (the row's calm note). A file or a check is looked at
 again at most every :data:`CHECK_EVERY_MIN` minutes (``every_minutes`` may
 only be longer). Every look is counted against the run's step limit
 (``engine.MAX_STEP_RUNS``): a wait that reaches it ends the run with the
-limit's words. A look calls no model and so spends no account; a check whose
-tool changes something, or whose tier or own check would ask, is refused.
+limit's words. A look asks no model and so spends no account: a check is
+made inside ``providers/no_model.scope``, so the router refuses a model
+request its tool makes (``consult`` says it only reads, yet asks one) and the
+wait stops and says so. A check whose tool changes something, or whose tier
+or own check would ask, is refused.
 While Emergency stop is on, nothing is looked at and nothing carries on for a
 run nobody pressed Run on (Emergency stop also stops those runs, as it stops
 a run waiting on a question). The longest any wait waits is D-09.2's 30 days
@@ -559,9 +562,21 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
                 args=dict(plan.get("args") or {}))
     workspace = str(plan.get("workspace") or "") or None
     kept: dict = {}
-    out = await engine._run_tool_step(
-        run_id, call, {}, workspace, (lambda: workspace or "."), keep=kept, rendered_args=True,
-    )
+    from ..providers import no_model
+
+    # The row's "stop near account limits": a check asks NO model, so it
+    # spends no account. A tool that says it only reads yet asks one (as
+    # ``consult`` does) is refused by the router inside this scope, and the
+    # wait stops and says so instead of asking again in 15 minutes.
+    with no_model.scope() as held:
+        out = await engine._run_tool_step(
+            run_id, call, {}, workspace, (lambda: workspace or "."), keep=kept, rendered_args=True,
+        )
+    if held.refused:
+        return "error", (
+            f"its check asks no model, and “{call.tool}” asked one, so it stopped "
+            "(a Wait until never uses a model account)"
+        )
     if "result" not in kept:
         return "error", f"its check could not be made: {out.get('summary') or 'the tool was not called'}"
     if out.get("status") != "completed":
