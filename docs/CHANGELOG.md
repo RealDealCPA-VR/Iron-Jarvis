@@ -2,6 +2,10 @@
 
 *One paragraph per version, made from the Handbook's own sections. Settings › System › Updates shows the paragraph for the version you are on; the Handbook holds the full story of each change.*
 
+## v1.687.0
+
+**Noticed the third time, and a skill for one client.** When you finish the same kind of task in chat for the third time, on three different days within five weeks, the reply that finished it carries one quiet line that says so and offers a skill for it from tonight's review, with **Not for this** and **Stop noticing repeats**.
+
 ## v1.686.0
 
 **Settle it: a night branch that would clash, settled on its own branch.** On **Coding sessions › Last night**, a task whose branch would clash with your main branch (*Merging would clash in a.py*) now offers a quiet press under that line: **Settle it**.
@@ -77,7 +81,3 @@
 ## v1.669.0
 
 **The night review looks at more of the day, and catches up a night your PC slept through.** If the night review is on, it now does three more things.
-
-## v1.668.0
-
-**Replies read aloud in a natural voice made on this PC, that you can talk over.** Iron Jarvis can read its replies aloud in a **natural voice** that is made right here on this PC.
