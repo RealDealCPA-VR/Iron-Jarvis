@@ -39,6 +39,8 @@ vi.mock("@/lib/api", () => ({
   post: (path: string, body?: unknown) => {
     api.posts.push({ path, body });
     const r = api.postResponses[path];
+    // 03-d review 2: a refusal is an Error the page catches.
+    if (r instanceof Error) return Promise.reject(r);
     return Promise.resolve(r === undefined ? {} : r);
   },
   put: () => Promise.resolve({}),
@@ -135,5 +137,45 @@ describe("03-d: the Autonomy page's Reject", () => {
     await reject();
     expect(await screen.findByText(/^Rejected "/)).toBeInTheDocument();
     expect(screen.queryByTestId("improvements-ask-stop")).toBeNull();
+  });
+});
+
+describe("03-d review 2: the Autonomy page", () => {
+  const SECOND = {
+    id: "prop_1a2b3c4d5e6f", goal_id: null, title: "“Water the beds” has been open for 9 days. Pick it up?",
+    rationale: "", action: {}, risk: "low", source: "notice", status: "pending", session_id: null, tokens: 0,
+    created_at: "2026-12-04T10:00:00Z",
+  };
+
+  it("the question shows in the Suggestions card, takes the focus, and a later Reject leaves it", async () => {
+    prime();
+    const listed = api.responses["/proposals?status=pending"] as { proposals: unknown[] };
+    listed.proposals.push(SECOND);
+    api.postResponses["/proposals/prop_0a1b2c3d4e5f/reject"] = { status: "rejected", ask_stop: ASK };
+    api.postResponses["/proposals/prop_1a2b3c4d5e6f/reject"] = { status: "rejected" };
+    render(<AutonomyPage />);
+    fireEvent.click((await screen.findAllByRole("button", { name: /^\s*Reject\s*$/ }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm\?/ }));
+    const ask = await screen.findByTestId("improvements-ask-stop");
+    const card = screen.getByText("“Water the beds” has been open for 9 days. Pick it up?").closest("[class*='rounded-xl']")!
+      .parentElement!.parentElement!;
+    expect(card.contains(screen.getByTestId("autonomy-ask-stop-spot"))).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(ask));
+    // Another Reject that asks nothing leaves the question where it is.
+    fireEvent.click((await screen.findAllByRole("button", { name: /^\s*Reject\s*$/ }))[1]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm\?/ }));
+    await waitFor(() => expect(api.posts.map((p) => p.path)).toContain("/proposals/prop_1a2b3c4d5e6f/reject"));
+    expect(await screen.findByText(/^Rejected "“Water the beds”/)).toBeInTheDocument();
+    expect(screen.getByTestId("improvements-ask-stop")).toBeTruthy();
+  });
+
+  it("a Reject on a suggestion answered elsewhere says so in plain words", async () => {
+    prime();
+    const ANSWERED = "That suggestion was already answered, so nothing changed.";
+    api.postResponses["/proposals/prop_0a1b2c3d4e5f/reject"] = new api.FakeApiError(ANSWERED, 409);
+    render(<AutonomyPage />);
+    await reject();
+    expect(await screen.findByText(ANSWERED)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/proposal is already/);
   });
 });

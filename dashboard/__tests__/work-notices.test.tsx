@@ -330,3 +330,114 @@ describe("03-d: the shared question", () => {
     expect(H.posts).toEqual([{ path: "/notices/kinds/open_item/stop", body: {} }]);
   });
 });
+
+// --------------------------------------------------------------------------- //
+// 03-d review 2: the question is seen where the No was pressed, and stays
+// until answered; an answered suggestion is refused in plain words
+// --------------------------------------------------------------------------- //
+function noticedN(n: number) {
+  const ref = `prop_${n}`;
+  return {
+    ...NOTICED,
+    id: `noticed:${ref}`,
+    ref,
+    title: `Suggestion number ${n}. Pick it up?`,
+    accept: act("Yes", `/proposals/${ref}/approve`),
+    decline: act("No", `/proposals/${ref}/reject`),
+    stop: act("Stop suggesting this kind", `/proposals/${ref}/reject`, { body: { stop_kind: true } }),
+  };
+}
+
+/** The server: an answered suggestion leaves the list it reads next. */
+function answeredLeave(answers: Record<string, unknown>) {
+  return (path: string) => {
+    const ref = path.split("/")[2];
+    const inbox = H.inbox as ReturnType<typeof inboxOf>;
+    H.inbox = inboxOf(inbox.items.filter((i) => (i as { ref: string }).ref !== ref));
+    return answers[path] ?? { status: "ok" };
+  };
+}
+
+describe("03-d review 2: where the question shows", () => {
+  it("a No on the last card of a long list asks next to that card, takes the focus, and is heard", async () => {
+    H.inbox = inboxOf([1, 2, 3, 4, 5].map(noticedN));
+    H.postAnswer = answeredLeave({ "/proposals/prop_5/reject": { status: "rejected", ask_stop: ASK } });
+    render(<ImprovementsInbox />);
+    const last = await screen.findByTestId("improvement-noticed:prop_5");
+    fireEvent.click(within(last).getByTestId("improvement-decline"));
+    const ask = await screen.findByTestId("improvements-ask-stop");
+    // In the answered card's place: inside its group, right after the card above it.
+    await waitFor(() => expect(screen.queryByTestId("improvement-noticed:prop_5")).toBeNull());
+    const group = screen.getByTestId("improvements-group-noticed");
+    expect(group.contains(screen.getByTestId("improvements-ask-stop"))).toBe(true);
+    const above = screen.getByTestId("improvement-noticed:prop_4");
+    expect(above.nextElementSibling).toBe(screen.getByTestId("improvements-ask-stop-spot"));
+    // It takes the focus (so it is in view), and the status line reads it out.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("improvements-ask-stop")));
+    expect(ask.getAttribute("aria-label")).toBe("Stop suggesting this kind?");
+    expect(screen.getByTestId("improvements-note").textContent).toContain(
+      "That is your third No in a row to open items that have waited a while. Stop suggesting this kind?",
+    );
+  });
+
+  it("a later Yes on another card leaves the question in place", async () => {
+    H.inbox = inboxOf([1, 2, 3, 4, 5].map(noticedN));
+    H.postAnswer = answeredLeave({
+      "/proposals/prop_3/reject": { status: "rejected", ask_stop: ASK },
+      "/proposals/prop_1/approve": { status: "executed", session_id: "session_1" },
+    });
+    render(<ImprovementsInbox />);
+    fireEvent.click(within(await screen.findByTestId("improvement-noticed:prop_3")).getByTestId("improvement-decline"));
+    await screen.findByTestId("improvements-ask-stop");
+    await waitFor(() => expect(screen.queryByTestId("improvement-noticed:prop_3")).toBeNull());
+    fireEvent.click(within(screen.getByTestId("improvement-noticed:prop_1")).getByTestId("improvement-accept"));
+    await waitFor(() => expect(screen.queryByTestId("improvement-noticed:prop_1")).toBeNull());
+    expect(screen.getByTestId("improvements-ask-stop")).toBeTruthy();
+    // Still where the No was pressed: after the card that was above it.
+    expect(screen.getByTestId("improvement-noticed:prop_2").nextElementSibling)
+      .toBe(screen.getByTestId("improvements-ask-stop-spot"));
+    expect(H.posts.map((p) => p.path)).toEqual(["/proposals/prop_3/reject", "/proposals/prop_1/approve"]);
+  });
+
+  it("with no card left in its group, it shows at the top of the page", async () => {
+    H.postAnswer = answeredLeave({ "/proposals/prop_1/reject": { status: "rejected", ask_stop: ASK } });
+    render(<ImprovementsInbox />);
+    fireEvent.click(within(await screen.findByTestId("improvement-noticed:prop_1")).getByTestId("improvement-decline"));
+    await waitFor(() => expect(screen.queryByTestId("improvement-noticed:prop_1")).toBeNull());
+    const ask = await screen.findByTestId("improvements-ask-stop");
+    expect(screen.queryByTestId("improvements-ask-stop-spot")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(ask));
+  });
+
+  it("a kind stopped since needs no question", async () => {
+    H.postAnswer = (path: string) => {
+      H.inbox = {
+        ...inboxOf([]),
+        stopped_kinds: [{ kind: "open_item", about: "Open items", setting: "notice_open_items",
+                          again: act("Suggest again", "/notices/kinds/open_item/on") }],
+      };
+      return path.endsWith("/reject") ? { status: "rejected", ask_stop: ASK } : {};
+    };
+    render(<ImprovementsInbox />);
+    fireEvent.click(within(await screen.findByTestId("improvement-noticed:prop_1")).getByTestId("improvement-decline"));
+    await screen.findByTestId("improvements-stopped-kinds");
+    expect(screen.queryByTestId("improvements-ask-stop")).toBeNull();
+  });
+});
+
+describe("03-d review 2: an answered suggestion, in plain words", () => {
+  it("a No on a suggestion answered elsewhere shows the route's plain sentence on the card and the page", async () => {
+    const { post, ApiError } = await import("@/lib/api");
+    const ANSWERED = "That suggestion was already answered, so nothing changed.";
+    vi.mocked(post).mockImplementationOnce(async (path: string, body: unknown) => {
+      H.posts.push({ path, body });
+      throw new (ApiError as unknown as new (m: string, s: number) => Error)(ANSWERED, 409);
+    });
+    render(<ImprovementsInbox />);
+    const card = await screen.findByTestId("improvement-noticed:prop_1");
+    fireEvent.click(within(card).getByTestId("improvement-decline"));
+    await waitFor(() => expect(screen.getByTestId("improvements-note").textContent).toBe(ANSWERED));
+    expect(card.textContent).toContain(ANSWERED);
+    expect(document.body.textContent).not.toMatch(/proposal|already rejected|already approved/);
+  });
+});

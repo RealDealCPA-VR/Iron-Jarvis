@@ -43,13 +43,16 @@
  *
  * 03-d: the third No in a row to one kind of suggestion noticed in your work
  * carries "Stop suggesting this kind?" (the reject route's `ask_stop`): it
- * shows ONCE, under the page's note, with Stop suggesting this kind (that
- * kind's own stop route) and Keep suggesting (presses nothing). Under the
+ * shows ONCE, in the place of the card whose No was pressed (at the top of
+ * the page when its group shows no more cards), takes the focus, is read out
+ * by the note's status line, and stays until answered (another card's answer
+ * leaves it be), with Stop suggesting this kind (that kind's own stop route)
+ * and Keep suggesting (presses nothing). Under the
  * list, "Kinds you stopped" lists each kind whose switch is off, with a quiet
  * Suggest again (that kind's own route; Undo in Settings).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Lightbulb } from "lucide-react";
 import { get, post, put } from "@/lib/api";
@@ -280,6 +283,32 @@ function CopyReportButton({ text, busy }: { text: string; busy: boolean }) {
       {copied === "yes" ? "Copied" : copied === "no" ? "Could not copy" : "Copy report"}
     </button>
   );
+}
+
+/** 03-d: the question and where its No was pressed: the group, and the ids
+ *  of the cards shown above that card then. */
+type AskPlace = { view: AskStop; group: string; above: string[] };
+
+function askPlace(view: AskStop, answered: string, groups: ReturnType<typeof groupsToShow>): AskPlace {
+  for (const g of groups) {
+    const at = g.items.findIndex((i) => i.id === answered);
+    if (at >= 0) return { view, group: g.kind, above: g.items.slice(0, at).map((i) => i.id) };
+  }
+  return { view, group: "", above: [] };
+}
+
+/** Where the question shows now: after the last card that was above the
+ *  answered one and still shows (-1 = first in its group), or at the top of
+ *  the page when its group shows no more cards. */
+function askSpot(place: AskPlace, groups: ReturnType<typeof groupsToShow>): { top: boolean; group: string; after: number } {
+  const g = groups.find((x) => x.kind === place.group && x.items.length > 0);
+  if (!g) return { top: true, group: "", after: -1 };
+  const above = new Set(place.above);
+  let after = -1;
+  g.items.forEach((item, i) => {
+    if (above.has(item.id)) after = i;
+  });
+  return { top: false, group: g.kind, after };
 }
 
 function ImprovementCard({
@@ -565,8 +594,11 @@ export function ImprovementsInbox() {
   const [failure, setFailure] = useState<FailureLike | null>(null);
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState("");
-  // 03-d: the question the third No in a row carried (shown until answered).
-  const [ask, setAsk] = useState<AskStop | null>(null);
+  // 03-d: the question the third No in a row carried, and where its No was
+  // pressed (the group, and the cards shown above it then), so it shows in
+  // that card's place. Shown until answered: another card's answer leaves
+  // it be (it is asked once per run of Nos).
+  const [ask, setAsk] = useState<AskPlace | null>(null);
   const seq = useRef(0);
   const readAt = useRef(0);
   const here = useRef(true);
@@ -638,13 +670,14 @@ export function ImprovementsInbox() {
     return () => clearTimeout(t);
   }, [newest, load]);
 
+  const shownGroups = useRef<ReturnType<typeof groupsToShow>>([]);
   const decided = useCallback(
     (item: ImprovementItem, accepted: boolean, said: string, stopped?: boolean, asked?: AskStop | null) => {
       setGone((prev) => new Set(prev).add(item.id));
       // The route's own note is for an accept (and for 03-a's Stop, which
       // says what it turned off); a decline is just taken off.
       setNote(accepted ? said || acceptedWords(item.kind) : stopped ? said || TAKEN_OFF : TAKEN_OFF);
-      setAsk(asked ?? null);
+      if (asked) setAsk(askPlace(asked, item.id, shownGroups.current));
       void load();
     },
     [load],
@@ -668,15 +701,24 @@ export function ImprovementsInbox() {
   );
 
   const groups = useMemo(() => (inbox ? groupsToShow(inbox, gone) : []), [inbox, gone]);
+  shownGroups.current = groups;
   const waiting = groups.reduce((n, g) => n + g.items.length + g.more, 0);
+  // 03-d: a kind stopped since (here, on another door) needs no question.
+  const openAsk = ask && !inbox?.stoppedKinds.some((k) => k.kind === ask.view.kind) ? ask : null;
+  const askAt = openAsk ? askSpot(openAsk, groups) : null;
+  const askLine = openAsk ? (
+    <AskStopLine key={openAsk.view.kind} ask={openAsk.view} onDone={changed} onKeep={() => setAsk(null)} />
+  ) : null;
 
   return (
     <div data-testid="improvements-inbox" className="space-y-6">
       {/* Always mounted, so a screen reader hears the words when they come. */}
       <p role="status" data-testid="improvements-note" className="min-h-5 text-[13px] text-zinc-300">
         {note}
+        {/* 03-d: the question is heard, wherever on the page it shows. */}
+        {openAsk ? <span className="sr-only">{` ${openAsk.view.why} ${openAsk.view.question}`}</span> : null}
       </p>
-      {ask ? <AskStopLine key={ask.kind} ask={ask} onDone={changed} onKeep={() => setAsk(null)} /> : null}
+      {askAt?.top ? askLine : null}
 
       {failure && !inbox ? (
         <LoadFailedLine thing="Your suggestions" error={failure} onRetry={() => void load()} testId="improvements-failed" />
@@ -736,8 +778,16 @@ export function ImprovementsInbox() {
             {g.label} <span className="text-zinc-500">· {g.items.length + g.more}</span>
           </h2>
           <ul className="space-y-2">
-            {g.items.map((item) => (
-              <ImprovementCard key={item.id} item={item} onDecided={decided} onChanged={changed} />
+            {askAt && !askAt.top && askAt.group === g.kind && askAt.after < 0 ? (
+              <li data-testid="improvements-ask-stop-spot">{askLine}</li>
+            ) : null}
+            {g.items.map((item, i) => (
+              <Fragment key={item.id}>
+                <ImprovementCard item={item} onDecided={decided} onChanged={changed} />
+                {askAt && !askAt.top && askAt.group === g.kind && askAt.after === i ? (
+                  <li data-testid="improvements-ask-stop-spot">{askLine}</li>
+                ) : null}
+              </Fragment>
             ))}
           </ul>
           {g.more > 0 ? (

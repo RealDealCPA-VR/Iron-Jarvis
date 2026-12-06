@@ -15,9 +15,14 @@
  * take the question away. Used where a No to such a suggestion is pressed on
  * a page: Improvements and the Autonomy page (the line under a chat reply has
  * its own, in its own type size: components/chat/WorkNotice).
+ *
+ * It is asked ONCE per run of Nos, so it must be seen: the page shows it
+ * where the No was pressed, and it takes the focus when it appears (the
+ * card that was answered is gone, so the focus had nowhere to be), which
+ * also brings it into view and has a screen reader read it.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { post } from "@/lib/api";
 import { answerNote, TAKEN_OFF, type AskStop } from "@/lib/improvements";
 
@@ -38,6 +43,10 @@ export function AskStopLine({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.focus();
+  }, []);
   async function stop() {
     setBusy(true);
     setError(null);
@@ -51,7 +60,14 @@ export function AskStopLine({
     }
   }
   return (
-    <div data-testid="improvements-ask-stop" className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] px-3 py-2">
+    <div
+      ref={box}
+      tabIndex={-1}
+      role="group"
+      aria-label={ask.question}
+      data-testid="improvements-ask-stop"
+      className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] px-3 py-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+    >
       <p className="break-words text-[13px] text-zinc-200">
         {ask.why ? <span className="text-zinc-400">{ask.why + " "}</span> : null}
         {ask.question}

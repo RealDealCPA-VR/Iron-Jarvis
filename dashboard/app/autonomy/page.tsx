@@ -396,11 +396,12 @@ export default function AutonomyPage() {
 
   async function reject(p: Proposal) {
     flash(null);
-    setAsk(null);
     try {
       const answer = await post<unknown>(`/proposals/${encodeURIComponent(p.id)}/reject`);
       flash(`Rejected "${p.title}".`);
-      setAsk(askStopOf(answer));
+      // Asked once per run of Nos: another answer never takes it away unseen.
+      const asked = askStopOf(answer);
+      if (asked) setAsk(asked);
       proposals.reload();
       status.reload();
     } catch (err) {
@@ -550,7 +551,6 @@ export default function AutonomyPage() {
           </div>
         </Reveal>
       )}
-      {ask ? <AskStopLine key={ask.kind} ask={ask} onDone={(words) => flash(words)} onKeep={() => setAsk(null)} /> : null}
 
       {/* Status tiles — v1.316.0 (UX wave 4): FIRST, so whether autonomy is
           on is the first thing the page says (it used to be the third block,
@@ -606,6 +606,13 @@ export default function AutonomyPage() {
             title={`Suggestions${pending.length ? ` · ${pending.length}` : ""}`}
             icon={<Inbox size={15} />}
           >
+            {/* 03-d: the question shows where its Reject was pressed, and
+                takes the focus (components/improvements/AskStopLine). */}
+            {ask ? (
+              <div className="mb-2.5" data-testid="autonomy-ask-stop-spot">
+                <AskStopLine key={ask.kind} ask={ask} onDone={(words) => flash(words)} onKeep={() => setAsk(null)} />
+              </div>
+            ) : null}
             {proposals.loading && !proposals.data ? (
               <SkeletonRows rows={3} />
             ) : proposals.error && proposals.error.status !== 0 ? (

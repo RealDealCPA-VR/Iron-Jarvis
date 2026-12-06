@@ -141,11 +141,14 @@ differently; it calls no model and sends nothing anywhere.
   suggesting this kind?* **Stop suggesting this kind** turns that kind off
   (Settings › Automation turns it back on); **Keep suggesting** changes
   nothing. The fourth No in a row does not ask again, and a **Yes** starts
-  the count over. A suggestion Iron Jarvis took off the list by itself is
-  not an answer, so it does not count. It asks where you said No: on
-  Improvements, on the Autonomy page, under the reply in a chat, in chat, and on your two-way
-  destination (if you send suggestions there), which says to answer 3 on
-  the next one or to turn them off in Settings › Automation.
+  the count over (turning a kind back on does not). A suggestion Iron Jarvis
+  took off the list by itself is not an answer, so it does not count. It
+  asks where you said No: on Improvements (in the place of the suggestion
+  you answered, and it stays there until you answer it), on the Autonomy
+  page (in its Suggestions), under the reply in a chat, in chat, and on
+  your two-way destination (if you send suggestions there), which says to
+  answer 3 on the next suggestion of that kind or to turn them off in
+  Settings › Automation.
 - **Kinds you say Yes to come first.** When there is more to suggest than
   the day's limit, the kinds you said Yes to more often in the last 90 days
   are suggested first. They are also listed first on Improvements and
@@ -158,7 +161,8 @@ differently; it calls no model and sends nothing anywhere.
   answer names the kinds you stopped too.
 - **An answer stays your answer.** A **No** pressed on a suggestion you
   already answered (in another window, or under an older reply) changes
-  nothing and says so.
+  nothing and says so: *That suggestion was already answered, so nothing
+  changed.*
 
 ---
 

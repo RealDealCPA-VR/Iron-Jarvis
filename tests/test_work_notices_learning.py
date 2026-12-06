@@ -123,6 +123,17 @@ def test_a_yes_starts_the_count_again(desk):
     assert _no(desk, c).json()["ask_stop"]["kind"] == "open_item"
 
 
+def test_turning_a_kind_back_on_does_not_restart_the_count(desk):
+    """Asked once per run: Stop, then Suggest again, then a No counts on
+    (fourth) and asks nothing; only a Yes starts the count over."""
+    _history(desk, "stalled_work", "NNN")
+    assert desk.client.post("/notices/kinds/stalled_work/stop").status_code == 200
+    assert desk.client.post("/notices/kinds/stalled_work/on").status_code == 200
+    assert desk.platform.config.notice_stalled_work is True
+    res = _no(desk, _row(desk, "stalled_work"))
+    assert res.status_code == 200 and "ask_stop" not in res.json()
+
+
 def test_a_withdrawn_suggestion_is_not_an_answer(desk):
     _history(desk, "open_item", "NWN")
     assert _no(desk, _row(desk, "open_item")).json()["ask_stop"]["kind"] == "open_item"
