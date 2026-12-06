@@ -256,3 +256,79 @@ def test_a_waiting_row_folded_with_local_only_work_becomes_local_only(desk):
         evidence=row.decoded_evidence(), local_only=False)
     (row,) = _rows(desk)
     assert row.local_only is True
+
+
+def _older_work_table(s, column: str) -> None:
+    """The work record as an older database holds it: ``column`` added by the
+    reconciler, so NULL is allowed (as ``_older_table`` does for proposals)."""
+    with s.engine.begin() as conn:
+        ddl = conn.execute(sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='workentry'")).scalar()
+        assert ddl and f"{column} BOOLEAN NOT NULL" in ddl, ddl
+        conn.execute(sql("ALTER TABLE workentry RENAME TO workentry_h5_old"))
+        conn.execute(sql(ddl.replace(f"{column} BOOLEAN NOT NULL", f"{column} BOOLEAN")))
+        conn.execute(sql("INSERT INTO workentry SELECT * FROM workentry_h5_old"))
+        conn.execute(sql("DROP TABLE workentry_h5_old"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("column", ["local_only", "keep_home"])
+async def test_an_older_work_entry_whose_switch_cannot_be_read_gives_a_local_only_row(desk, column):
+    """H-5 review: the folder's OLDER work has its switch NULL (an older
+    table): unsure, so the row is Local only (fail closed). The newest work
+    is plainly not Local only."""
+    from iron_jarvis.workmap import keys
+
+    garden = _folder(desk, "Garden", older_local_only=False)
+    _older_work_table(desk, column)
+    with desk.engine.begin() as conn:
+        older = conn.execute(sql("SELECT id FROM workentry WHERE folder_key = :k ORDER BY updated_at LIMIT 1"),
+                             {"k": keys.folder_key(garden)}).scalar()
+        conn.execute(sql(f"UPDATE workentry SET {column} = NULL WHERE id = :i"), {"i": older})
+        got = conn.execute(sql(f"SELECT {column} FROM workentry WHERE folder_key = :k ORDER BY updated_at"),
+                           {"k": keys.folder_key(garden)}).scalars().all()
+    assert got == [None, 0], got
+    await _pass(desk)
+    (row,) = _rows(desk)
+    assert row.folder == garden
+    assert row.local_only is True, f"an older entry's {column} that cannot be read holds the row home"
+    assert desk.fake.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_folder_whose_work_cannot_be_read_gives_a_local_only_row(desk, monkeypatch):
+    """H-5 review: the read of whether the folder holds Local only work
+    RAISES (only that read; the rest of the pass is real): the row is made
+    Local only (fail closed), and the phone gets nothing."""
+    from contextlib import contextmanager
+
+    real = N.session_scope
+    failed: list[str] = []
+
+    class _Db:
+        def __init__(self, db):
+            self._db = db
+
+        def exec(self, stmt, *a, **k):
+            text = str(stmt)
+            where = text.split("WHERE", 1)[1] if "WHERE" in text else ""
+            if "workentry" in text and ("local_only" in where or "keep_home" in where):
+                failed.append(text)
+                raise RuntimeError("the work record could not be read")
+            return self._db.exec(stmt, *a, **k)
+
+        def __getattr__(self, name):
+            return getattr(self._db, name)
+
+    @contextmanager
+    def scope(engine, *a, **k):
+        with real(engine, *a, **k) as db:
+            yield _Db(db)
+
+    monkeypatch.setattr(N, "session_scope", scope)
+    pond = _folder(desk, "Pond", older_local_only=False)  # nothing Local only on record
+    await _pass(desk)
+    assert failed, "the folder's Local only read was reached"
+    (row,) = _rows(desk)
+    assert row.folder == pond
+    assert row.local_only is True, "a folder whose Local only cannot be read gives a Local only row"
+    assert desk.fake.sent == []

@@ -69,7 +69,8 @@ function act(label: string, path: string, more: Record<string, unknown> = {}) {
 const MAIL_WHY =
   "Every few hours Iron Jarvis can look at the mailbox of your email destination and suggest a follow-up when " +
   "something you sent has had no reply for 3 days. It reads subjects and dates only, no message text. It calls " +
-  "no model, sends nothing and marks nothing as read, and the suggestions stay on this PC.";
+  "no model, sends nothing and marks nothing as read. The suggestions stay on this PC and your own network: " +
+  "they are never sent to your phone, and in chat only a Local only chat's model is told their words.";
 const ON_NOTE = "Iron Jarvis looks at your mail from its next look, every few hours. Settings › Automation can turn it off again, with Undo.";
 
 const OFFER = {

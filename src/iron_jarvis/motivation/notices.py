@@ -1373,8 +1373,9 @@ OFFER_WORDS: dict[str, dict[str, str]] = {
         "why": (
             "Every few hours Iron Jarvis can look at the mailbox of your email destination and suggest a "
             "follow-up when something you sent has had no reply for 3 days. It reads subjects and dates "
-            "only, no message text. It calls no model, sends nothing and marks nothing as read, and the "
-            "suggestions stay on this PC."
+            "only, no message text. It calls no model, sends nothing and marks nothing as read. The "
+            "suggestions stay on this PC and your own network: they are never sent to your phone, and in "
+            "chat only a Local only chat's model is told their words."
         ),
         "on_note": ("Iron Jarvis looks at your mail from its next look, every few hours. Settings › Automation "
                     "can turn it off again, with Undo."),
@@ -1386,8 +1387,9 @@ OFFER_WORDS: dict[str, dict[str, str]] = {
         "why": (
             "Every few hours Iron Jarvis can read your calendar link and, when a meeting in the next 3 days "
             "names a folder that still has open items, suggest a look at them first. It reads titles and "
-            "dates only, no event text. It calls no model and sends nothing, and the suggestions stay on "
-            "this PC."
+            "dates only, no event text. It calls no model and sends nothing. The suggestions stay on this "
+            "PC and your own network: they are never sent to your phone, and in chat only a Local only "
+            "chat's model is told their words."
         ),
         "on_note": ("Iron Jarvis looks at your calendar from its next look, every few hours. Settings › "
                     "Automation can turn it off again, with Undo."),

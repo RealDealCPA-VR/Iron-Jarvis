@@ -456,6 +456,8 @@ async def _tend(d: Any, w: Watched, seat: AppSeat, rec: dict[str, Any], out: dic
             # until it does not, the failure waits with that said once.
             why = await asyncio.to_thread(W.folder_ready, w.sid, w.facts, str(rec.get("base_sha") or ""),
                                           [str(x) for x in rec.get("own_commits") or []])
+            if _emergency(d):
+                return  # H-5 review: pressed while the folder was read: no HELD line, no bell row, still HELD
             if why:
                 if not W.said_before(rec, not_ready_words(w, [str(x) for x in rec.get("failed") or []], why)):
                     await _hold_not_ready(w, seat, rec, why, expect=CI.HELD, rounds=int(rec.get("rounds") or 0))

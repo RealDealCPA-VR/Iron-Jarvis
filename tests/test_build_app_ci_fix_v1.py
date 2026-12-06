@@ -1206,6 +1206,33 @@ async def test_a_yes_under_emergency_stop_runs_no_git_and_the_failure_stays_held
     await stop_all(app)
 
 
+async def test_emergency_stop_pressed_while_the_held_step_reads_the_folder_says_nothing(
+        app, tmp_path, fake, monkeypatch):
+    """H-5 review: the yes came while the watch rests HELD and the copy holds
+    the user's own commit; the stop lands while the HELD step reads the
+    folder (real git). The not-ready line is not said, no bell row is made,
+    nothing is sent, and the failure stays HELD."""
+    from ._ci_watch_stop_h5 import stop_after
+
+    w = await _world(app, tmp_path, fake, monkeypatch, consent=None)
+    await w.step()
+    assert w.rec()["state"] == CI.HELD and len(w.ci_lines()) == 1
+    _commit_mine(w)
+    w.config.ci_autofix_build_code = True
+    lines, bells = len(w.ci_lines()), len(w.events)
+    made = stop_after(monkeypatch, W, "folder_ready", w.config)
+    await w.step()
+    assert len(made) == 1, "the HELD step read the folder"
+    assert (len(w.ci_lines()), len(w.events)) == (lines, bells), w.ci_lines()[lines:]
+    assert w.sent() == [] and w.rec()["state"] == CI.HELD
+    # The stop off: the same step now says the not-ready line once (the
+    # harness is not empty).
+    w.config.autonomy_kill_switch = False
+    await w.step()
+    assert len(w.ci_lines()) == lines + 1 and w.rec()["state"] == CI.HELD
+    await stop_all(app)
+
+
 async def test_the_fix_step_itself_does_nothing_under_emergency_stop(app, tmp_path, fake, monkeypatch):
     """H-5: ``_start_fix`` refuses on its own (it is reached only past other
     checks, so it is called directly): no git, no GitHub, no line, nothing

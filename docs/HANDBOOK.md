@@ -473,8 +473,9 @@ suggestions*, with the reason, and open the page that fixes it: Channels
 for the mail, Rules for the calendar link.
 
 **What stays where.** Noticing calls no model and sends nothing. A
-suggestion from your mail or calendar stays on this PC: it is never sent to
-your two-way destination, never carried by an alert or a webhook, and when
+suggestion from your mail or calendar stays on this PC and your own network:
+it is never sent to your two-way destination, never carried by an alert or a
+webhook, and in chat only a Local only chat's model is told its words; when
 you ask about your suggestions in a chat whose model is not on your network,
 it is named without its words. A suggestion about a folder is kept the same
 way when any of your work in that folder is Local only. A subject or title that reads like an

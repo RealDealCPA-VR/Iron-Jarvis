@@ -1034,8 +1034,8 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Every few hours Iron Jarvis looks at the mailbox of your email destination and suggests a "
       "follow-up when something you sent has had no reply for 3 days (up to 30 days back). It reads "
       "subjects and dates only, no message text, calls no model, sends nothing and marks nothing as "
-      "read. The suggestion stays on this PC: it is never sent to your phone, and in chat only a Local "
-      "only chat's model, on this PC or your own network, is told its words. A Yes "
+      "read. The suggestion stays on this PC and your own network: it is never sent to your phone, and "
+      "in chat only a Local only chat's model is told its words. A Yes "
       "opens a new chat with the request in the box; nothing is sent until you send it. Not set: "
       "Iron Jarvis asks you once on Improvements.",
       tier="allow", floor_when=(True,), section="Suggestions about your work", unset_ok=True,
@@ -1044,7 +1044,9 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Every few hours Iron Jarvis reads your calendar link and, when a meeting in the next 3 days "
       "names a folder that still has open items, suggests a look at them first. It reads titles and "
       "dates only, never an event's notes, place or people, calls no model and sends nothing. The "
-      "suggestion stays on this PC. Not set: Iron Jarvis asks you once on Improvements.",
+      "suggestion stays on this PC and your own network: it is never sent to your phone, and in chat "
+      "only a Local only chat's model is told its words. Not set: Iron Jarvis asks you once on "
+      "Improvements.",
       tier="allow", floor_when=(True,), section="Suggestions about your work", unset_ok=True,
       aliases=("calendar suggestions", "meeting suggestions", "meetings coming up")),
     S("notice_max_per_day", "Suggestions about your work: most in a day", "automation", "number",
