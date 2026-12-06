@@ -9609,6 +9609,13 @@ async def chat_stream(
         await _chat_turn.keep_lookup_miss(
             d, body, ctx, tools_used=tools_used, trust_state=_trust_state, escalate=escalate, reply=reply,
         )
+        # INTENT-FIRST RELEASE 6: the lock-step copy of chat_turn's — what
+        # went wrong joins its group, what worked is kept as an example.
+        await _chat_turn.learn_from_reply(
+            d, body, ctx, understood=_understood, tools_used=tools_used,
+            failed=[_k[0] for _k in _failed_calls], refused=refused_tools,
+            trust_state=_trust_state, escalate=escalate, provider=route_provider, model=route_model,
+        )
         done_frame: dict[str, Any] = {
             "reply": reply,
             "provider": route_provider,

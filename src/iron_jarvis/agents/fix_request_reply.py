@@ -880,8 +880,32 @@ def render(g: ReplyGathered, *, max_chars: int = REPORT_CHARS) -> str:
     return "\n\n".join([text, body, tail])
 
 
+def miss_of_report(g: "ReplyGathered") -> "tuple[str, str, str] | None":
+    """Intent-first release 6: the bug icon pressed under a reply is a miss
+    for Improvements (``capability_search/learned``, source ``report``):
+    ``(feature, why, the user's own words)``, or None. NEVER for a chat or
+    reply any record says is (or may be) Local only, a phone chat (its
+    message came in from outside), or a reply whose question was not kept.
+    The feature is the first pick of the understanding step that got no
+    place, else the first call that failed or was refused, else "" (one
+    group for every other flagged reply). Pure; never raises."""
+    try:
+        if g.local_only or g.local_only_reply or g.phone or not g.asked:
+            return None
+        for rec in g.understood or ():
+            for pick in (rec or {}).get("picks") or () if isinstance(rec, dict) else ():
+                if isinstance(pick, dict) and pick.get("got") == "none" and pick.get("id"):
+                    return str(pick["id"]), "report", str(g.asked)
+        for c in g.calls or ():
+            if c.outcome in ("failed", "refused") and c.tool:
+                return str(c.tool), "report", str(g.asked)
+        return "", "report", str(g.asked)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def build_report(engine: Any, *, thread_id: Any, turn_id: Any, version: "str | None" = None,
-                 os_name: "str | None" = None) -> dict[str, Any]:
+                 os_name: "str | None" = None, on_gathered: Any = None) -> dict[str, Any]:
     """``{"text", "complete", "local_only_left_out", "calls"}`` — the route's
     answer. ``complete`` is False when something the report should hold was
     not recorded or could not be read (the text says which);
@@ -897,6 +921,11 @@ def build_report(engine: Any, *, thread_id: Any, turn_id: Any, version: "str | N
     except Exception:  # noqa: BLE001 — gather never raises; a last guard (fail closed)
         log.warning("fix request (reply) failed", exc_info=True)
         g = ReplyGathered(version=str(version or "not known"), os=os_name or "not known", local_only=UNKNOWN)
+    if on_gathered is not None:
+        try:
+            on_gathered(g)  # release 6: the press is kept as a miss (never part of the report)
+        except Exception:  # noqa: BLE001
+            log.warning("fix request (reply): the press could not be kept for Improvements", exc_info=True)
     text = render(g)
     local = 1 if g.local_only else 0
     return {
@@ -910,5 +939,5 @@ def build_report(engine: Any, *, thread_id: Any, turn_id: Any, version: "str | N
 __all__ = [
     "CHAT_LOCAL_ONLY", "EXPECTED", "INSTRUCTION", "LOCAL_ONLY_UNKNOWN", "LOOKUP_TOOL", "MAX_CALLS", "NotAChat",
     "REPLY_LOCAL_ONLY", "REPORT_CHARS", "ReplyCall", "ReplyGathered", "TITLE", "UnknownChat", "UnknownReply",
-    "build_report", "find_reply", "gather", "model_line", "render",
+    "build_report", "find_reply", "gather", "miss_of_report", "model_line", "render",
 ]

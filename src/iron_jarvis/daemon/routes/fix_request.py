@@ -58,8 +58,25 @@ def register(app: FastAPI, d) -> None:
         """The fix request about ONE chat reply (see the module docstring).
         Never a 500 for an unreadable record."""
         engine = getattr(getattr(d, "platform", None), "engine", None)
+        tid, rid = thread_id.strip()[:200], turn.strip()
+
+        def _kept(g: Any) -> None:
+            # Intent-first release 6: pressing the bug icon under a reply is
+            # a miss for Improvements, in the user's own words (never a Local
+            # only or a phone chat: ``FRR.miss_of_report``). One per reply.
+            found = FRR.miss_of_report(g)
+            if found is None or engine is None:
+                return
+            from ...capability_search import learned as L
+            from ...capability_search.task_step import own_words
+
+            feature, why, words = found
+            L.keep_went_wrong(engine, source=L.SOURCE_REPORT, feature=feature, why=why,
+                              title=L.feature_title(d.platform, feature) if feature else "",
+                              words=own_words(words), reply_key=f"{tid}:{rid}")
+
         try:
-            return FRR.build_report(engine, thread_id=thread_id.strip()[:200], turn_id=turn.strip())
+            return FRR.build_report(engine, thread_id=tid, turn_id=rid, on_gathered=_kept)
         except FRR.UnknownChat:
             raise HTTPException(status_code=404, detail=UNKNOWN_CHAT) from None
         except FRR.NotAChat:

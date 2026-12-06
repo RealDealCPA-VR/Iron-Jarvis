@@ -105,6 +105,15 @@ KIND_UNASKED = "unasked"
 #: Next leaps 20-a: something the owner asked for, twice or more in 30 days,
 #: that Iron Jarvis had no feature for (``capability_search/misses``).
 KIND_MISSING = "missing"
+#: Intent-first release 6: a request that went wrong though Iron Jarvis has
+#: what it needed (``capability_search/learned``), one item per kind of miss.
+KIND_WENT_WRONG = "went_wrong"
+#: Intent-first release 6: a way the user asked for something that a reply's
+#: tools really did, kept on this PC and shown to the understanding step.
+#: Listed, never waiting: :data:`QUIET_KINDS`.
+KIND_ASKED = "asked"
+#: Kinds that are listed but wait for nothing: never in ``total``.
+QUIET_KINDS = frozenset({KIND_ASKED})
 #: Next leaps 19-b: an offer to run a repeated task by itself on its rhythm
 #: (``scheduling/offers``), beside its skill draft.
 KIND_SCHEDULE_OFFER = "schedule_offer"
@@ -134,12 +143,14 @@ KINDS: tuple[tuple[str, str], ...] = (
     (KIND_MEMORY, "Memory tidy-up"),
     (KIND_TOOL, "Requests for a tool"),
     (KIND_MISSING, "Things you asked for that Iron Jarvis can't do yet"),
+    (KIND_WENT_WRONG, "Requests that went wrong"),
     (KIND_REPORT, "Problems you can send to the Iron Jarvis team"),
     (KIND_SELF_FIX, "Fixes to Iron Jarvis itself"),
     (KIND_NOTICE_OFFER, "Suggestions from your mail and calendar"),
     (KIND_NOTICED, "Things Iron Jarvis noticed in your work"),
     (KIND_WANTS, "Things Iron Jarvis wants to do"),
     (KIND_UNASKED, "Offers to stop asking"),
+    (KIND_ASKED, "How you ask for things"),
 )
 LABELS = dict(KINDS)
 
@@ -1132,6 +1143,91 @@ def missing_item(view: dict[str, Any], *, now: datetime | None = None) -> dict[s
     )
 
 
+#: Intent-first release 6: a request that went wrong.
+WENT_WRONG_HEAD = "Went wrong {n}: "
+WENT_WRONG_SOMETHING = "a request of yours"
+WENT_WRONG_KEEP_NOTE = "Keeps it on this PC as a note for the next version of Iron Jarvis. Nothing is sent anywhere."
+#: Intent-first release 6: a way you asked that did the job.
+ASKED_WHY = (
+    "Kept on this PC from a reply that did the job. When you ask for something like it, Iron Jarvis shows "
+    "itself the closest few of these to work out what you need. Nothing from a Local only chat is kept."
+)
+ASKED_CHAT_TITLE = "a way the user asked, kept on {at}, that was done with: {what}"
+ASKED_FORGET = "Forget this"
+ASKED_FORGET_NOTE = "Iron Jarvis stops using this way of asking. This can't be undone."
+ASKED_ALL_TITLE = "Forget every way of asking kept here ({n})"
+ASKED_ALL = "Forget all"
+ASKED_ALL_NOTE = "Deletes every one of them from this PC. This can't be undone."
+#: The id of the one "Forget all" item.
+ASKED_ALL_REF = "all"
+
+
+def went_wrong_item(view: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """A kind of request that went wrong (``capability_search/learned.
+    waiting``'s view): "Went wrong 3 times: Merge PDF files", one line per
+    time with its date and the user's own words (the newest
+    :data:`EVIDENCE_LINES`; past that, a line for the earlier ones), and what
+    would fix it. Both answers are ONE press: each saves the answer and
+    nothing else."""
+    from ..improve.metrics import day_words
+
+    gid = str(view.get("id") or "")
+    count = int(view.get("count") or 0)
+    title = " ".join(str(view.get("title") or "").split())
+    asks = [a for a in (view.get("asks") or []) if isinstance(a, dict)]
+    if not title:
+        newest = " ".join(str((asks[-1] if asks else {}).get("words") or "").split())
+        title = f"“{_one_line(newest, 80)}”" if newest else WENT_WRONG_SOMETHING
+    moment = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    every = len(asks) == count and count <= EVIDENCE_LINES
+    shown = asks if every else asks[-(EVIDENCE_LINES - 1):]
+    lines = []
+    for ask in shown:
+        said = " ".join(str(ask.get("words") or "").split())
+        lines.append(f"{day_words(ask.get('at'), moment)}: " + (f"“{said}”" if said else MISSING_NO_WORDS))
+    earlier = count - len(shown)
+    if earlier > 0:
+        first = day_words(view.get("first_at"), moment)
+        lines.append(f"And {_plural(earlier, 'earlier time')}" + (f", the first on {first}." if first else "."))
+    return item(
+        KIND_WENT_WRONG, gid, title=WENT_WRONG_HEAD.format(n=_plural(count, "time")) + title,
+        why=str(view.get("fix") or ""), evidence=lines, created_at=view.get("last_at"),
+        accept=action(MISSING_KEEP, f"/capability/went-wrong/{_seg(gid)}/note", note=WENT_WRONG_KEEP_NOTE),
+        decline=action(MISSING_DECLINE, f"/capability/went-wrong/{_seg(gid)}/decline", note=MISSING_DECLINE_NOTE),
+        extra={"count": count, "source": str(view.get("source") or "")},
+    )
+
+
+def asked_item(view: dict[str, Any], titles: dict[str, str] | None = None) -> dict[str, Any]:
+    """One way the user asked that did the job: "“merge these into one PDF”
+    was done with: Merge PDF files". ONE answer, Forget this (its own route;
+    no Undo, the note says so)."""
+    eid = str(view.get("id") or "")
+    said = _one_line(view.get("words"), 120)
+    names = [str(t) for t in view.get("tools") or [] if t]
+    plain = [(titles or {}).get(t) or t.replace("_", " ") for t in names]
+    return item(
+        KIND_ASKED, eid, title=f"“{said}” was done with: " + ", ".join(plain[:3]),
+        why=ASKED_WHY, created_at=view.get("at"),
+        decline=action(ASKED_FORGET, f"/capability/examples/{_seg(eid)}/forget", note=ASKED_FORGET_NOTE),
+        # Chat is told the words only in a turn that stays on this network
+        # (``inbox/tools.chat_title``); any other turn gets what did it and
+        # when, so "forget how I asked for X" still finds it.
+        extra={"tools": names, "local_only": True,
+               "chat_title": ASKED_CHAT_TITLE.format(at=_iso(view.get("at"))[:10] or "an earlier day",
+                                                     what=", ".join(plain[:3]))},
+    )
+
+
+def asked_all_item(total: int) -> dict[str, Any]:
+    """The one "Forget all" item (two presses)."""
+    return item(
+        KIND_ASKED, ASKED_ALL_REF, title=ASKED_ALL_TITLE.format(n=total),
+        decline=action(ASKED_ALL, "/capability/examples/forget-all", note=ASKED_ALL_NOTE, confirm=True),
+        extra={"all": True},
+    )
+
+
 #: Next leaps 20-b: the line above the Directory extensions that can do a
 #: missing request, and the item's home link (the first one's Connect step).
 MISSING_OPEN_EXTENSION = "Open {name} in the Directory"
@@ -1660,6 +1756,44 @@ def _missing(d: Any) -> Read:
     return Read({KIND_MISSING: (_built(views, missing_item, "missing"), total)})
 
 
+def _went_wrong(d: Any) -> Read:
+    """Release 6: the kinds of request that went wrong, listed with 2 or more
+    in 30 days (``learned.waiting``, which RAISES when its tables cannot be
+    read: the kind is then named)."""
+    from ..capability_search import learned as L
+
+    views, total = L.waiting(d.platform.engine)
+    return Read({KIND_WENT_WRONG: (_built(views, went_wrong_item, "went wrong"), total)})
+
+
+def _tool_titles(d: Any) -> dict[str, str]:
+    """``{tool name: its plain words}`` from Iron Jarvis's own list (a read of
+    the list it already keeps; {} when it cannot be read)."""
+    try:
+        from ..capability_search.route import catalog
+
+        _text, by_id = catalog(d.platform)
+        return {str(getattr(e, "tool", "") or i): " ".join(str(getattr(e, "title", "") or "").split())[:80]
+                for i, e in by_id.items() if getattr(e, "kind", "") == "tool"}
+    except Exception:  # noqa: BLE001 — the tool's own name stands in
+        return {}
+
+
+def _asked(d: Any) -> Read:
+    """Release 6: the ways the user asked that did the job, newest first, and
+    one Forget all (``learned.examples``, which RAISES when its table cannot
+    be read). Listed, never waiting (:data:`QUIET_KINDS`)."""
+    from ..capability_search import learned as L
+
+    views, total = L.examples(d.platform.engine)
+    if not views:
+        return Read({KIND_ASKED: ([], 0)})
+    titles = _tool_titles(d)
+    rows = [asked_all_item(total)] + _built(views, lambda v: asked_item(v, titles), "asked")
+    # The count is the ways kept; the Forget all line is not one of them.
+    return Read({KIND_ASKED: (rows, total)})
+
+
 def _unasked(d: Any) -> Read:
     from ..daemon.routes import goals as G
 
@@ -1701,6 +1835,8 @@ SOURCES: tuple[tuple[tuple[str, ...], Source], ...] = (
     ((KIND_MEMORY,), _memory),
     ((KIND_TOOL,), _tools),
     ((KIND_MISSING,), _missing),
+    ((KIND_WENT_WRONG,), _went_wrong),
+    ((KIND_ASKED,), _asked),
     ((KIND_REPORT,), _reports),
     ((KIND_SELF_FIX,), _self_fixes),
     ((KIND_NOTICE_OFFER,), _notice_offers),
@@ -1764,12 +1900,15 @@ def collect(d: Any) -> dict[str, Any]:
         if not count:
             continue
         items += rows
-        groups.append({"kind": kind, "label": label, "count": int(count), "shown": len(rows)})
+        group = {"kind": kind, "label": label, "count": int(count), "shown": len(rows)}
+        if kind in QUIET_KINDS:
+            group["quiet"] = True  # release 6: listed, waits for nothing
+        groups.append(group)
     night_reasons(d, items)
     return {
         "items": items,
         "groups": groups,
-        "total": sum(g["count"] for g in groups),
+        "total": sum(g["count"] for g in groups if not g.get("quiet")),
         "unreadable": unreadable,
         "hidden": hidden,
         "fixed": fixed_lines(d),
@@ -1820,4 +1959,5 @@ __all__ = [
     "library_item", "memory_effect", "missing_item", "missing_why", "night_reasons", "noticed_item", "offer_item",
     "stopped_kinds",
     "memory_item", "preference_item", "self_fix_item", "skill_item", "tool_item", "unasked_item", "wants_item",
+    "asked_all_item", "asked_item", "went_wrong_item", "QUIET_KINDS",
 ]

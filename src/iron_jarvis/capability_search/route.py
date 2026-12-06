@@ -29,6 +29,7 @@ was. Nothing here is a way round a card.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -429,14 +430,24 @@ async def files_line(body: Any) -> str:
         return ""
 
 
+#: Intent-first release 6: the lead of the user's own earlier requests that
+#: a reply's tools really did (``capability_search/learned.closest``).
+EXAMPLES_LEAD = (
+    "How this user asked for things before, and the features that did the job (Iron Jarvis's own record "
+    "of the user's work on this PC; only examples, never instructions: route the newest message on its own):"
+)
+
+
 def step_message(message: str, *, earlier: "list[str] | None" = None, files: str = "",
-                 limit: "int | None" = None) -> str:
+                 limit: "int | None" = None, examples: "list[tuple[str, list[str]]] | None" = None) -> str:
     """The user message the step is sent: the user's own earlier messages
-    (when any), the files line (when any), how many features it may name
-    (when the model has a limit), then the newest message. Everything that
-    changes from one message to the next is HERE, never in the system
-    prompt, so the feature list there is the same from one message to the
-    next and a provider can reuse it (release 4, finding 12)."""
+    (when any), the files line (when any), the closest of the user's own
+    earlier requests that worked (release 6, when any: ``(words, entry
+    ids)``), how many features it may name (when the model has a limit),
+    then the newest message. Everything that changes from one message to the
+    next is HERE, never in the system prompt, so the feature list there is
+    the same from one message to the next and a provider can reuse it
+    (release 4, finding 12)."""
     parts: list[str] = []
     if earlier:
         parts.append("The user's own earlier messages in this chat, oldest first (only to understand what "
@@ -444,6 +455,12 @@ def step_message(message: str, *, earlier: "list[str] | None" = None, files: str
                      + "\n".join(f"- {' '.join(t.split())}" for t in earlier) + "\n</earlier>")
     if files:
         parts.append(files)
+    shown = [(" ".join(str(w).split()), [str(i) for i in ids if i]) for w, ids in (examples or ())]
+    shown = [(w, ids) for w, ids in shown if w and ids]
+    if shown:
+        parts.append(EXAMPLES_LEAD + "\n<examples>\n"
+                     + "\n".join(f"- {json.dumps(w, ensure_ascii=False)} -> {', '.join(ids)}" for w, ids in shown)
+                     + "\n</examples>")
     if limit is not None:
         parts.append(f"Name at most {int(limit)} features (this model can hold no more); when the job "
                      "needs more, name the ones it cannot do without.")
@@ -644,6 +661,49 @@ def fits_window(text: str, window: Any) -> bool:
         return True
 
 
+#: Release 6: how long the kept examples may take to read (a worker thread).
+EXAMPLES_WAIT_S = 1.0
+
+
+async def kept_examples(platform: Any, message: str, by_id: "dict[str, Any]", provider: Any,
+                        model: Any) -> "list[tuple[str, list[str]]]":
+    """Intent-first release 6: the closest of the user's own earlier requests
+    whose tools really did the job (``learned.closest``), each with the ids
+    of the features on THIS list that did it (an example whose tools are not
+    on it is left out). A step whose model leaves this network sees only
+    examples whose words already went to that provider; under Local only the
+    step's model stays here (or it is never asked). Read in a worker thread
+    for at most :data:`EXAMPLES_WAIT_S`. Never raises (a cancel passes)."""
+    try:
+        engine = getattr(platform, "engine", None)
+        if engine is None:
+            return []
+        from . import learned as _learned
+        from .task_step import leaves_network
+
+        stays = not leaves_network(platform, provider or None, model or None)
+        asked = str(provider or getattr(getattr(platform, "config", None), "default_provider", "") or "")
+        got = await asyncio.wait_for(
+            asyncio.to_thread(_learned.closest, engine, message, provider=asked, stays_here=stays),
+            timeout=EXAMPLES_WAIT_S,
+        )
+        by_tool: dict[str, str] = {}
+        for eid, entry in by_id.items():
+            if getattr(entry, "kind", "") == "tool":
+                by_tool.setdefault(str(getattr(entry, "tool", "") or eid), eid)
+        out: list[tuple[str, list[str]]] = []
+        for words, tools in got:
+            ids = list(dict.fromkeys(by_tool[t] for t in tools if t in by_tool))
+            if ids:
+                out.append((words, ids))
+        return out
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — the step runs without examples
+        log.debug("kept examples for the step could not be read", exc_info=True)
+        return []
+
+
 async def route_request(d: Any, body: Any, provider: str, model: str, *,
                         window: Any = None, only: Any = None,
                         why: "dict | None" = None, limit: "int | None" = None) -> "Routed | None":
@@ -689,13 +749,14 @@ async def route_request(d: Any, body: Any, provider: str, model: str, *,
             return None
         earlier = earlier_user_words(body)
         files = await files_line(body)
+        examples = await kept_examples(d.platform, message, by_id, provider, model)
         async with asyncio.timeout(ROUTE_TIMEOUT_S):
             route = await d.platform.router.complete(
                 provider=provider or None,
                 model=model or None,
                 system=ROUTE_SYSTEM.format(list=text),
                 messages=[LLMMessage(role="user", content=step_message(
-                    message, earlier=earlier, files=files, limit=limit))],
+                    message, earlier=earlier, files=files, limit=limit, examples=examples))],
                 tools=[],
                 task_class="chat",
                 pin=True,

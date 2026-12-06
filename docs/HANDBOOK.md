@@ -129,6 +129,37 @@ job waiting for an answer — one quiet line appears above the chat box, with
 
 ---
 
+## Iron Jarvis learns from requests that went wrong, and from how you ask (v1.689.0)
+
+Two new groups on **Improvements**, filled as you work. Nothing to set up.
+
+- **Requests that went wrong.** A request Iron Jarvis could have done but
+  did not: the reply said it couldn't though Iron Jarvis has what it needed,
+  part of the job was left out (for example because the model answering
+  could take on only a few things at once), or you pressed the bug icon
+  under the reply. The same kind of miss is one entry with a count ("Went
+  wrong 3 times: …"), with the date and your own words for each time and
+  what would fix it. Like the things Iron Jarvis can't do yet, an entry waits
+  there once it happened twice in 30 days, and at most 30 are listed. Its
+  answers are **Keep as a note for the next version** and **Not needed**
+  (it is not listed again).
+- **How you ask for things.** When a reply did the job and every step of it
+  worked, Iron Jarvis keeps your words and what did it ("“rename these
+  files …” was done with: Rename a file"). When you later ask for something
+  like it, it looks at the closest few of these to work out what you need.
+  These wait for nothing, so they are not counted as suggestions. **Forget
+  this** deletes one, **Forget all** deletes every one (it asks twice);
+  neither can be undone. In chat, "forget how I asked for renaming files"
+  does the same, on an approval card.
+
+Kept on this PC only, with any password or key in your words hidden. Nothing
+from a Local only chat is kept, and neither is a reply that read something
+flagged as unsafe. Only your own message is kept, never the text of a file,
+a page or a tool. Your words are shown to a cloud model only when they
+already went to that same service.
+
+---
+
 ## Watch and steer coding work from your phone (v1.688.0)
 
 On a **paired phone**, Chat › Code opens as it does on your PC: your coding

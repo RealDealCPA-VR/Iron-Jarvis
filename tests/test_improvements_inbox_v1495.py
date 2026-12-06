@@ -23,6 +23,7 @@ from sqlmodel import select
 from iron_jarvis.capability.models import CapabilityProposalRecord
 from iron_jarvis.capability.store import CapabilityProposalStore
 from iron_jarvis.capability_search.miss_models import CapabilityMiss, MissGroup
+from iron_jarvis.capability_search.learned_models import AskedExample, WentWrong, WentWrongGroup
 from iron_jarvis.improve.models import SelfFixRecord
 from iron_jarvis.improve.report_models import ProblemReportRecord
 from iron_jarvis.scheduling.offers import ScheduleOfferRecord
@@ -305,6 +306,25 @@ def seed_missing(desk) -> str:
     return gid
 
 
+def seed_went_wrong(desk) -> str:
+    """Intent-first release 6: two requests of one kind that went wrong (the
+    kind is listed from two in 30 days)."""
+    from iron_jarvis.capability_search import learned as L
+
+    gid = ""
+    for n, words in enumerate(("turn these notes into a chart", "make a chart from my notes")):
+        gid = L.keep_went_wrong(desk.engine, source=L.SOURCE_NO_PLACE, feature="make_chart", why="places",
+                                title="Make a chart", words=words, reply_key=f"t1:r{n}")
+    return gid
+
+
+def seed_asked(desk) -> str:
+    """Intent-first release 6: one way of asking that did the job."""
+    from iron_jarvis.capability_search import learned as L
+
+    return L.keep_example(desk.engine, words="tidy the notes folder", tools=["list_files"], provider="ollama")
+
+
 def seed_report(desk) -> str:
     """Problem reports 2c: one problem Iron Jarvis could send to its team
     (written as the daily count writes it)."""
@@ -358,12 +378,14 @@ def seed_everything(desk):
         "coach": seed_coach(desk),
         "habit": seed_habit(desk), "lesson": seed_lesson(desk), "session_edit": seed_session_edit(desk),
         "memory": seed_memory(desk), "tool": seed_tool(desk), "missing": seed_missing(desk),
+        "went_wrong": seed_went_wrong(desk),
         "report": seed_report(desk),
         "self_fix": seed_self_fix(desk),
         "notice_offer": seed_notice_offer(desk),
         "noticed": seed_noticed(desk),
         "wants": seed_wants(desk),
         "unasked": seed_goal_with_approved_asks(desk),
+        "asked": seed_asked(desk),
     }
 
 
@@ -388,12 +410,19 @@ def test_every_kind_is_listed_once_in_the_pages_order(desk):
     kinds = [g["kind"] for g in got["groups"]]
     assert kinds == [k for k, _label in C.KINDS]
     assert [g["label"] for g in got["groups"]] == [label for _k, label in C.KINDS]
-    assert all(g["count"] == 1 and g["shown"] == 1 for g in got["groups"])
-    assert got["total"] == len(C.KINDS) and got["unreadable"] == []
+    # Moved on purpose (intent-first release 6): "How you ask for things" is
+    # listed but waits for nothing (C.QUIET_KINDS): it is not in the total,
+    # and its one way of asking comes with one Forget all line.
+    waiting = [g for g in got["groups"] if g["kind"] not in C.QUIET_KINDS]
+    assert all(g["count"] == 1 and g["shown"] == 1 for g in waiting)
+    assert [g.get("quiet") for g in got["groups"] if g["kind"] in C.QUIET_KINDS] == [True]
+    assert [(g["count"], g["shown"]) for g in got["groups"] if g["kind"] in C.QUIET_KINDS] == [(1, 2)]
+    assert got["total"] == len(waiting) == len(C.KINDS) - len(C.QUIET_KINDS) and got["unreadable"] == []
     ids = [i["id"] for i in got["items"]]
-    assert len(ids) == len(set(ids)) == len(C.KINDS)
-    # Items come grouped in the same order as the groups.
-    assert [i["kind"] for i in got["items"]] == kinds
+    assert len(ids) == len(set(ids)) == len(C.KINDS) + len(C.QUIET_KINDS)
+    # Items come grouped in the same order as the groups (the quiet group's
+    # two lines sit together).
+    assert list(dict.fromkeys(i["kind"] for i in got["items"])) == kinds
 
 
 def test_each_item_says_what_it_is_in_plain_words(desk):
@@ -563,6 +592,9 @@ def test_every_home_link_is_the_screen_the_suggestion_lives_on(desk):
         "tool": "/tools",
         # 20-a: a thing you asked for lives on Improvements itself.
         "missing": None,
+        # Intent-first release 6: both live on Improvements itself.
+        "went_wrong": None,
+        "asked": None,
         # Problem reports 2c: a problem to send lives on Improvements itself.
         "report": None,
         # 21-a: the page that changes why Fix it tonight waits (Self-development
@@ -770,6 +802,9 @@ TABLES = [
     (CapabilityProposalRecord, ["tool"]),
     (CapabilityMiss, ["missing"]),
     (MissGroup, ["missing"]),
+    (WentWrong, ["went_wrong"]),
+    (WentWrongGroup, ["went_wrong"]),
+    (AskedExample, ["asked"]),
     (ProblemReportRecord, ["report"]),
     (SelfFixRecord, ["self_fix"]),
     (ProposalRecord, ["noticed", "wants"]),
@@ -833,7 +868,7 @@ def test_reading_the_inbox_changes_nothing(desk):
     tables = (LessonRecord, SkillProposalRecord, CoachProposalRecord, HarnessLibraryRecord,
               MemoryProposalRecord, CapabilityProposalRecord, ProposalRecord, EventRecord, GoalContractRecord,
               WorkClient, WorkClientFolder, CapabilityMiss, MissGroup, ScheduleOfferRecord, ProblemReportRecord,
-              SelfFixRecord)
+              SelfFixRecord, WentWrong, WentWrongGroup, AskedExample)
 
     def snapshot():
         with session_scope(desk.engine) as db:

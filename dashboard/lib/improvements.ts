@@ -62,6 +62,9 @@ export interface ImprovementGroup {
   count: number;
   /** How many of them are in `items`. */
   shown: number;
+  /** Intent-first release 6: listed, but waits for nothing (the ways you
+   *  ask for things): never counted as waiting. */
+  quiet?: boolean;
 }
 
 /**
@@ -270,6 +273,11 @@ const DECISION_PATHS: RegExp[] = [
   // Next leaps 21-a: Fix it tonight (refused in this version, in one sentence
   // shown before the press) and Not now on a fix to Iron Jarvis itself.
   new RegExp(`^/self-fixes/${ID}/(queue|decline)$`),
+  // Intent-first release 6: a request that went wrong (Keep as a note, Not
+  // needed), and Forget on a way you asked (one, or all at once).
+  new RegExp(`^/capability/went-wrong/${ID}/(note|decline)$`),
+  new RegExp(`^/capability/examples/${ID}/forget$`),
+  /^\/capability\/examples\/forget-all$/,
 ];
 
 /** 21-a: the one address "Copy the report" may read (a GET: it changes
@@ -545,7 +553,9 @@ export function decodeInbox(raw: unknown): ImprovementsInbox {
       const o = record(g);
       const kind = o ? text(o.kind, 40) : "";
       if (!o || !kind) return null;
-      return { kind, label: text(o.label, 80) || kind, count: count(o.count), shown: count(o.shown) };
+      const group: ImprovementGroup = { kind, label: text(o.label, 80) || kind, count: count(o.count), shown: count(o.shown) };
+      if (o.quiet === true) group.quiet = true;
+      return group;
     })
     .filter((g): g is ImprovementGroup => g !== null);
   const unreadable = (Array.isArray(r.unreadable) ? r.unreadable : [])
@@ -705,14 +715,18 @@ export function stillWaiting(item: ImprovementItem): boolean {
 export function groupsToShow(
   inbox: ImprovementsInbox,
   gone: ReadonlySet<string>,
-): { kind: string; label: string; items: ImprovementItem[]; more: number }[] {
+): { kind: string; label: string; items: ImprovementItem[]; more: number; quiet: boolean; count: number }[] {
   return inbox.groups
     .map((g) => {
       const mine = inbox.items.filter((i) => i.kind === g.kind);
       const items = mine.filter((i) => !gone.has(i.id) && stillWaiting(i));
       // Everything that waits and is not drawn here: past the list's bound,
       // or an item this page could not read.
-      return { kind: g.kind, label: g.label, items, more: Math.max(0, g.count - mine.length) };
+      // Release 6: a quiet group's "Forget all" line is not one of the
+      // things it counts.
+      const quiet = g.quiet === true;
+      const counted = quiet ? mine.filter((i) => i.extra.all !== true).length : mine.length;
+      return { kind: g.kind, label: g.label, items, more: Math.max(0, g.count - counted), quiet, count: g.count };
     })
     .filter((g) => g.items.length > 0 || g.more > 0);
 }

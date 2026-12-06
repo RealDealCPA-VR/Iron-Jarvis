@@ -82,6 +82,10 @@ ANSWERS = ("accept", "decline")
 RESULT_ANSWERS = ("undo", "keep")
 
 NOTHING_WAITING = "No suggestion is waiting for an answer."
+#: Intent-first release 6: the heading of the ways the user asked that did
+#: the job (kept on this PC; each forgotten with suggestion_answer decline).
+ASKED_HEAD = ("How the user asked for things, kept on this PC from replies that did the job (to forget one, or "
+              "all with the \"asked:all\" line, answer it \"decline\" with suggestion_answer):")
 NO_ROUTE = "Iron Jarvis can only answer a suggestion while its window is running."
 RESULTS_HEAD = "Results of changes you accepted (counted from Iron Jarvis's own records):"
 NO_RESULTS = (
@@ -239,7 +243,9 @@ class SuggestionListTool(Tool):
         "tonight waits), things it noticed in the user's work (an open item "
         "that has waited, work that did not finish, new files in a folder, mail waiting for a reply, a "
         "meeting coming up, and the offer to turn each of the last two on), and "
-        "things it wants to do on its own. Each line has the "
+        "things it wants to do on its own, requests that went wrong though Iron Jarvis has what they needed, "
+        "and the ways the user asked for things that a reply did (kept on this PC; answer one \"decline\" "
+        "to forget it: \"forget how I asked for X\"). Each line has the "
         "suggestion's id in brackets; answer one with suggestion_answer. `from_last_night` true lists "
         "only what last night's review made, each with why it was made (\"what did you find last "
         "night?\"). `report` with the id of a fix to Iron Jarvis itself gives that fix's problem report "
@@ -274,7 +280,13 @@ class SuggestionListTool(Tool):
             return ToolResult(ok=False, error=NO_ROUTE)
         from .collect import LABELS
 
-        items = list(got.get("items") or [])
+        from .collect import QUIET_KINDS
+
+        everything = list(got.get("items") or [])
+        # Intent-first release 6: the ways the user asked that did the job
+        # wait for nothing; they are listed under their own heading below.
+        items = [i for i in everything if str(i.get("kind") or "") not in QUIET_KINDS]
+        asked = [i for i in everything if str(i.get("kind") or "") in QUIET_KINDS]
         await asyncio.to_thread(wall_noticed, self.platform, items)
         unreadable = [str(u.get("label") or "") for u in got.get("unreadable") or [] if isinstance(u, dict)]
         rid = str((args or {}).get("report") or "").strip()
@@ -314,9 +326,13 @@ class SuggestionListTool(Tool):
             lines.append(STOPPED_HEAD + ": " + "; ".join(
                 f"{k.get('about') or k.get('kind')} (Suggest again = turn the setting {k['setting']} on)"
                 for k in stopped) + ".")
+        if asked:
+            lines.append("")
+            lines.append(ASKED_HEAD)
+            lines += [_line(n, it, "Kept") for n, it in enumerate(asked[:LIST_MAX], 1)]
         rows = [
             {"id": it.get("id"), "kind": it.get("kind"), "title": chat_title(it)}
-            for it in items[:LIST_MAX]
+            for it in (items[:LIST_MAX] + asked[:LIST_MAX])
         ]
         return ToolResult(ok=True, output="\n".join(lines), data={"suggestions": rows, "total": got.get("total", 0)})
 
@@ -967,6 +983,21 @@ _SELF_FIX_WORDS = re.compile(
 )
 
 
+#: Intent-first release 6: "forget how I asked for the PDF merge", "forget the
+#: way I ask for reports", "what have you learned about how I ask?": the ways
+#: the user asked that did the job (the Improvements kind ``asked``). A
+#: question keeps the list; a forget brings the answer too (asked on a card).
+_FORGET_ASKED_WORDS = re.compile(
+    r"\bforget\b[^.!?\n]{0,24}?\b(?:how|the\s+way|the\s+ways)\s+(?:I|we)\s+(?:ask(?:ed)?|request(?:ed)?|say|said)\b"
+    r"|\bforget\b[^.!?\n]{0,24}?\b(?:my|the)\s+(?:kept\s+)?(?:examples?|ways?\s+of\s+asking)\b",
+    re.IGNORECASE,
+)
+_ASKED_LIST_WORDS = re.compile(
+    r"\b(?:learn(?:ed|t)?|kept|remember(?:ed)?|know)\b[^.!?\n]{0,30}?\bhow\s+I\s+(?:ask|usually\s+ask|word)\b",
+    re.IGNORECASE,
+)
+
+
 def suggestion_tools_for(text: str) -> list[str]:
     """The suggestion tools a chat message asks for (linear: each pattern's
     gaps are bounded). A question keeps the readers only."""
@@ -995,6 +1026,11 @@ def suggestion_tools_for(text: str) -> list[str]:
         out.append(LIST)
     if _RUN_REVIEW_WORDS.search(t):
         out.append(NIGHT_RUN)
+    if _FORGET_ASKED_WORDS.search(t):
+        # Release 6: forget a way of asking (the list, then its answer).
+        out += [n for n in (LIST, ANSWER) if n not in out]
+    elif _ASKED_LIST_WORDS.search(t) and LIST not in out:
+        out.append(LIST)
     return out
 
 
@@ -1002,4 +1038,4 @@ def suggestion_tools_for(text: str) -> list[str]:
 READERS = (LIST, RESULTS)
 
 ALL_PATTERNS = (_SUGGESTION_WORDS, _ANSWER_WORDS, _RESULT_WORDS, _MISSING_WORDS, _LAST_NIGHT_WORDS,
-                _RUN_REVIEW_WORDS, _RESULT_ANSWER_WORDS, _SELF_FIX_WORDS)
+                _RUN_REVIEW_WORDS, _RESULT_ANSWER_WORDS, _SELF_FIX_WORDS, _FORGET_ASKED_WORDS, _ASKED_LIST_WORDS)

@@ -450,6 +450,12 @@ function ImprovementCard({
         <p data-testid="improvement-does" className="text-[12px] text-zinc-500">
           {accept.note}
         </p>
+      ) : !accept && item.decline?.note ? (
+        // Release 6: a decline-only item (Forget this) says before the press
+        // what it does, and that it can't be undone.
+        <p data-testid="improvement-does" className="text-[12px] text-zinc-500">
+          {item.decline.note}
+        </p>
       ) : null}
       {!item.accept && !item.decline ? (
         <p data-testid="improvement-offer-only" className="text-[12px] text-zinc-500">
@@ -676,7 +682,16 @@ export function ImprovementsInbox() {
       setGone((prev) => new Set(prev).add(item.id));
       // The route's own note is for an accept (and for 03-a's Stop, which
       // says what it turned off); a decline is just taken off.
-      setNote(accepted ? said || acceptedWords(item.kind) : stopped ? said || TAKEN_OFF : TAKEN_OFF);
+      // Release 6: an item whose one answer is its decline (Forget this)
+      // says what its route did ("This can't be undone").
+      const onlyDecline = !item.accept && !!item.decline;
+      setNote(
+        accepted
+          ? said || acceptedWords(item.kind)
+          : stopped || onlyDecline
+            ? said || TAKEN_OFF
+            : TAKEN_OFF,
+      );
       if (asked) setAsk(askPlace(asked, item.id, shownGroups.current));
       void load();
     },
@@ -702,7 +717,8 @@ export function ImprovementsInbox() {
 
   const groups = useMemo(() => (inbox ? groupsToShow(inbox, gone) : []), [inbox, gone]);
   shownGroups.current = groups;
-  const waiting = groups.reduce((n, g) => n + g.items.length + g.more, 0);
+  // Release 6: a quiet group (the ways you ask for things) waits for nothing.
+  const waiting = groups.reduce((n, g) => (g.quiet ? n : n + g.items.length + g.more), 0);
   // 03-d: a kind stopped since (here, on another door) needs no question.
   const openAsk = ask && !inbox?.stoppedKinds.some((k) => k.kind === ask.view.kind) ? ask : null;
   const askAt = openAsk ? askSpot(openAsk, groups) : null;
@@ -775,7 +791,7 @@ export function ImprovementsInbox() {
       {groups.map((g) => (
         <section key={g.kind} data-testid={`improvements-group-${g.kind}`} aria-label={g.label} className="space-y-2">
           <h2 className="text-[13px] font-medium text-zinc-300">
-            {g.label} <span className="text-zinc-500">· {g.items.length + g.more}</span>
+            {g.label} <span className="text-zinc-500">· {g.quiet ? g.count : g.items.length + g.more}</span>
           </h2>
           <ul className="space-y-2">
             {askAt && !askAt.top && askAt.group === g.kind && askAt.after < 0 ? (

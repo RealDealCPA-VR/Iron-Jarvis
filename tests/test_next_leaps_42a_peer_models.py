@@ -2918,6 +2918,9 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("skills/own_model.py", "preferred"): "a pick (None when it leaves); available is asked after",
         ("capability_search/task_step.py", "understand"): "a Local only run skips its understanding step "
                                                            "(recorded off; the word rules arm it), never words",
+        # Intent-first release 6: which kept examples the step may see.
+        ("capability_search/route.py", "kept_examples"): "picks which kept examples go to the step; never words",
+        ("daemon/chat_turn.py", "learn_from_reply"): "marks a kept example as staying here; never words",
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.

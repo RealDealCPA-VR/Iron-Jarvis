@@ -5026,6 +5026,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
     from .routes import capability_misses as _capability_misses_routes
 
     _capability_misses_routes.register(app, d)
+    # Intent-first release 6: the answers to a request that went wrong, and
+    # Forget on a way of asking kept from a reply that did the job.
+    from .routes import learned as _learned_routes
+
+    _learned_routes.register(app, d)
     # Problem reports 2c: Send and Not now on a problem Iron Jarvis could
     # send to its team (its item on Improvements names them).
     from .routes import problem_reports as _problem_reports_routes

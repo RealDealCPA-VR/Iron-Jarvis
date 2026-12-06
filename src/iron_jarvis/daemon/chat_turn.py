@@ -5843,6 +5843,74 @@ async def keep_lookup_miss(d, body, ctx, *, tools_used: Any, trust_state: dict[s
         return None
 
 
+async def learn_from_reply(d, body, ctx, *, understood: Any, tools_used: Any, failed: Any = (),
+                           refused: Any = (), trust_state: dict[str, Any], escalate: bool = False,
+                           provider: Any = "", model: Any = "") -> None:
+    """Intent-first release 6 (``capability_search/learned``): what this reply
+    teaches, kept on this PC from the user's OWN words only.
+
+    * WHAT WENT WRONG: a feature the understanding step named that got no
+      place for a reason that is a miss (release 2's record:
+      ``learned.no_place_misses``), and a reply that said it could not though
+      Iron Jarvis has a feature for it, when nothing the check brought then
+      ran (release 3's record and the reply's ledger: ``learned.cant_misses``),
+      each joins the group of its kind for Improvements.
+    * WHAT WORKED: when every call of the reply RAN (*tools_used*; none in
+      *failed* or *refused*: the reply's ledger, never its closing words) the
+      user's words and the tools that did it are kept as an example the step
+      is shown later (``learned.keep_example``).
+
+    NOTHING is kept for a Local only chat (the scope of the turn, or its
+    setup), a low-trust turn, a reply handed to an agent, or a turn without
+    the user's own words (attachment lines are taken out: never a file's
+    text). Off the loop, bounded by :data:`MISS_KEEP_S`; never raises and
+    never changes the reply. MIRROR NOTE (lock-step): both lanes call it at
+    the same seam, right after :func:`keep_lookup_miss`."""
+    try:
+        if escalate or finish_low_trust(trust_state):
+            return
+        from ..capability_search import learned as _learned
+        from ..capability_search import route as _route
+        from ..capability_search.task_step import own_words
+        from ..providers import egress
+
+        if egress.current_scope().on or getattr(body, "local_only", False) is True:
+            return
+        if not _route.last_user_text(body):
+            return  # not plain words of the user's own (an attachment's blocks)
+        words = own_words(_owner_words_of_turn(body))
+        if not words:
+            return
+        record = understood.record() if understood is not None else None
+        ran = [str(n) for n in tools_used or ()]
+        wrong = _learned.no_place_misses(record) + _learned.cant_misses(record, ran)
+        did = _learned.tools_that_did_it(ran, failed, refused)
+        if not wrong and not did:
+            return
+        platform = d.platform
+        thread = str(getattr(body, "thread_id", "") or "")
+        turn = str(getattr(body, "turn_id", "") or "")
+        reply_key = f"{thread}:{turn}" if turn else ""
+        from ..capability_search.task_step import leaves_network
+
+        stays = not leaves_network(platform, provider or None, model or None)
+
+        def _keep() -> None:
+            for source, feature, why in wrong:
+                _learned.keep_went_wrong(platform.engine, source=source, feature=feature, why=why,
+                                         title=_learned.feature_title(platform, feature), words=words,
+                                         reply_key=reply_key)
+            if did:
+                _learned.keep_example(platform.engine, words=words, tools=did, provider=str(provider or ""),
+                                      stays_here=stays, thread_id=thread)
+
+        await asyncio.wait_for(asyncio.to_thread(_keep), timeout=MISS_KEEP_S)
+    except asyncio.TimeoutError:
+        log.warning("keeping what this reply teaches took longer than %.0f s", MISS_KEEP_S)
+    except Exception:  # noqa: BLE001 — what a reply teaches is never part of it
+        log.warning("what this reply teaches could not be kept", exc_info=True)
+
+
 def page_steps_block(body: Any, platform: Any = None) -> str:
     """The plain lines the model is given for a step only a page can do and
     for what Iron Jarvis does not offer (v1.436.0, Wave 5 B3 —
@@ -17836,6 +17904,13 @@ async def run_chat_turn(
     # MIRROR NOTE (lock-step): routes/chat.py calls the SAME helper here.
     await keep_lookup_miss(d, body, ctx, tools_used=tools_used, trust_state=_trust_state, escalate=escalate,
                            reply=reply)
+    # INTENT-FIRST RELEASE 6: what went wrong joins its group for Improvements,
+    # and what worked is kept as an example for the step (this PC only; never
+    # a Local only chat). MIRROR NOTE (lock-step): routes/chat.py, same seam.
+    await learn_from_reply(d, body, ctx, understood=_understood, tools_used=tools_used,
+                           failed=[_k[0] for _k in _failed_calls], refused=refused_tools,
+                           trust_state=_trust_state, escalate=escalate,
+                           provider=route.provider, model=route.model)
     out: dict[str, Any] = {
         "reply": reply,
         "provider": route.provider,
