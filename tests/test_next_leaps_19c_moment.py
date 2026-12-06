@@ -81,6 +81,17 @@ ALIKE = "turn this survey export into a summary sheet with the totals per region
 TOOLS = ("excel_read", "excel_edit")
 FILES = ("C:/Work/survey-export.csv", "C:/Work/summary.xlsx")
 
+@pytest.fixture(autouse=True)
+def _a_line_never_misses_its_wait_on_a_busy_runner(monkeypatch):
+    """The lanes give the repeat line's check REPEAT_LINE_WAIT_S of wall
+    clock (1 s) before the reply goes out without it. A loaded CI runner can
+    take longer than that, so a test that waits for a line saw None and
+    passed only on its retry (v1.687.0's Linux release). Every test here
+    gets a wait no runner reaches; the wait itself is pinned by
+    test_a_line_past_the_lanes_wait_takes_nothing, which sets its own."""
+    monkeypatch.setattr(CT, "REPEAT_LINE_WAIT_S", 60.0)
+
+
 H_ID = "client_00000000000a"  # Hartleys
 S_ID = "client_00000000000b"  # Smith
 
@@ -644,6 +655,39 @@ def test_a_claim_past_the_reply_s_deadline_takes_nothing(desk):
     got = RL.claim_for_turn(desk.platform, words=ALIKE, turn_id=turn, thread_id="", folder="", low_trust=False,
                             ended_well=True, deadline=_time.monotonic() + 30)
     assert got == _line(desk)
+
+
+def test_a_line_past_the_lanes_wait_takes_nothing(desk, monkeypatch):
+    """The lanes' wait (REPEAT_LINE_WAIT_S) is also the claim's deadline: a
+    check that runs past it shows no line and leaves the near repeat waiting
+    (the moment passes; tonight's review still finds it)."""
+    turn = "turn-19c-lane-late"
+    _seed_turn_rows(desk.engine, turn)
+
+    def run():
+        b = ChatBody(messages=[{"role": "user", "content": ALIKE}], auto_tools=False, turn_id=turn)
+        return asyncio.run(CT.repeat_line_for(desk.platform, b, folder="", dashboard=True,
+                                              low_trust=False, ended_well=True))
+
+    import time as _time
+
+    real = RL.claim_for_turn
+
+    def late(platform, **kw):
+        # the check runs only once the lane's deadline has passed: decided by
+        # the clock's value, never by how long a sleep happened to last
+        deadline = kw.get("deadline")
+        while deadline is not None and _time.monotonic() <= deadline:
+            _time.sleep(0.01)
+        return real(platform, **kw)
+
+    monkeypatch.setattr(RL, "claim_for_turn", late)
+    monkeypatch.setattr(CT, "REPEAT_LINE_WAIT_S", 0.05)
+    # asyncio.run waits for the worker thread, so the late check has run here
+    assert run() is None and _row(desk, desk.row.id).status == RL.WAITING
+    monkeypatch.setattr(RL, "claim_for_turn", real)
+    monkeypatch.setattr(CT, "REPEAT_LINE_WAIT_S", 60.0)
+    assert run() == _line(desk)
 
 
 # --------------------------------------------------------------------------- #
